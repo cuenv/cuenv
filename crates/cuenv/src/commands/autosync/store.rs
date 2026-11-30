@@ -127,6 +127,7 @@ impl Store {
     pub fn open(root: &Path) -> Option<Self> {
         let dir = root.join(STORE_DIR);
         fs::create_dir_all(&dir).ok()?;
+        ignore_store_files(&dir);
         let lock = lock(&dir.join(LOCK_FILE));
         let path = dir.join(STORE_FILE);
         let prints = fs::read(&path)
@@ -162,6 +163,30 @@ impl Store {
         if let Err(error) = result {
             tracing::debug!(path = %self.path.display(), %error, "autosync fingerprints not saved");
         }
+    }
+}
+
+/// Keep the store out of version control in every project cuenv runs in,
+/// without asking the project to ignore `.cuenv/`. Only the store's own
+/// files are listed: `.cuenv/` can also hold content a project commits, such
+/// as a vendored VCS dependency. An existing file is left alone so a project
+/// can replace it.
+fn ignore_store_files(dir: &Path) {
+    const IGNORE: &str = "# Written by cuenv: local autosync state, not for version control.\n\
+                          /.gitignore\n\
+                          /autosync.json\n\
+                          /autosync.lock\n\
+                          /.tmp*\n";
+    let path = dir.join(".gitignore");
+    let result = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(IGNORE.as_bytes()));
+    if let Err(error) = result
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        tracing::debug!(path = %path.display(), %error, "autosync ignore file not written");
     }
 }
 
