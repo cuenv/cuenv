@@ -23,7 +23,7 @@ toml = { workspace = true, optional = true }
 serde_yaml = { workspace = true, optional = true }
 jsonc-parser = { version = "0.28", optional = true }
 cargo-lock = { version = "11.0", optional = true }
-cargo_toml = { version = "0.22", optional = true }
+cargo_toml = { version = "1.0", optional = true }
 glob = { workspace = true, optional = true }
 walkdir = { workspace = true, optional = true }
 
