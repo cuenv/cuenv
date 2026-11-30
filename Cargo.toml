@@ -124,7 +124,7 @@ hmac = "0.13"
 
 # Bazel Remote Execution API v2. `bazel-remote-apis` ships pre-generated
 # prost/tonic bindings, so building it needs no `protoc` on the host.
-bazel-remote-apis = "0.29"
+bazel-remote-apis = "0.31"
 prost = "0.14"
 tonic = { version = "0.14", features = ["tls-ring", "tls-native-roots"] }
 tonic-prost = "0.14"
