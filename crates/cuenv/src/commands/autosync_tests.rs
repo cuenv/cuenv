@@ -42,6 +42,24 @@ fn fingerprints_survive_a_reopen_of_the_store() {
 }
 
 #[test]
+fn the_store_ignores_its_own_files_and_keeps_a_custom_ignore() {
+    let dir = tempfile::tempdir().unwrap();
+    let ignore = dir.path().join(".cuenv/.gitignore");
+    {
+        let store = Store::open(dir.path()).unwrap();
+        store.save();
+    }
+    let written = fs::read_to_string(&ignore).unwrap();
+    for entry in ["/.gitignore", "/autosync.json", "/autosync.lock", "/.tmp*"] {
+        assert!(written.lines().any(|line| line == entry), "{entry} missing");
+    }
+
+    fs::write(&ignore, "custom\n").unwrap();
+    drop(Store::open(dir.path()).unwrap());
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "custom\n");
+}
+
+#[test]
 fn a_disabled_process_claims_nothing() {
     let autosync = AutoSync::default();
     *autosync.mode.lock().unwrap() = AutoSyncMode::Write;
