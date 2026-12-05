@@ -41,7 +41,7 @@ More properties live beside the code they cover:
 
 Property tests run a few hundred generated cases on every pull request.
 Coverage-guided fuzzing explores much deeper but needs a nightly toolchain, so
-it lives in `fuzz/`, a workspace of its own that the root workspace never
+it lives in `tools/fuzz/`, a workspace of its own that the root workspace never
 builds. The targets are:
 
 | Target | What must hold |
@@ -55,12 +55,11 @@ Run one locally:
 
 ```bash
 cargo install cargo-fuzz --locked
-cd fuzz
-cargo +nightly fuzz run lockfile_load -- -max_total_time=60
+cargo +nightly fuzz run --fuzz-dir tools/fuzz lockfile_load -- -max_total_time=60
 ```
 
 The `fuzz` pipeline (`cuenv-fuzz.yml`) runs every target nightly and on demand:
 `gh workflow run cuenv-fuzz.yml --ref <branch>`. It never runs on pull requests,
 so the hot path and the PR gate are unaffected. A crash prints the failing input;
-reproduce it with `cargo +nightly fuzz run <target> <artifact>`, turn it into a
+reproduce it with `cargo +nightly fuzz run --fuzz-dir tools/fuzz <target> <artifact>`, turn it into a
 regression test beside the code, and fix the root cause.

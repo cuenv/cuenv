@@ -593,7 +593,7 @@ schema.#Project & {
 		}
 
 		// --- Fuzzing ---
-		// Coverage-guided fuzzing of the parsers and redaction (`fuzz/`). It
+		// Coverage-guided fuzzing of the parsers and redaction (`tools/fuzz/`). It
 		// needs a nightly toolchain and sanitizer flags, so it never runs on
 		// pull requests: the `fuzz` pipeline runs it nightly and on demand.
 		// The property tests in the workspace cover the same code on every PR.
@@ -612,10 +612,10 @@ schema.#Project & {
 				cargo +nightly install cargo-fuzz --locked --version 0.13.2
 
 				seconds="${FUZZ_SECONDS:-120}"
-				cd fuzz
-				for target in $(cargo +nightly fuzz list); do
+				fuzz="--fuzz-dir tools/fuzz"
+				for target in $(cargo +nightly fuzz list $fuzz); do
 					echo "::group::fuzz $target (${seconds}s)"
-					cargo +nightly fuzz run "$target" -- -max_total_time="$seconds"
+					cargo +nightly fuzz run $fuzz "$target" -- -max_total_time="$seconds"
 					echo "::endgroup::"
 				done
 				"""
@@ -623,7 +623,7 @@ schema.#Project & {
 				"Cargo.toml",
 				"Cargo.lock",
 				"crates/**",
-				"fuzz/**",
+				"tools/fuzz/**",
 			]
 		}
 

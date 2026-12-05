@@ -14,10 +14,10 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-cuenv-events = { path = "../crates/events" }
-cuenv-infrastructure = { path = "../crates/infrastructure" }
-cuenv-manifest = { path = "../crates/manifest" }
-cuenv-services = { path = "../crates/services" }
+cuenv-events = { path = "../../crates/events" }
+cuenv-infrastructure = { path = "../../crates/infrastructure" }
+cuenv-manifest = { path = "../../crates/manifest" }
+cuenv-services = { path = "../../crates/services" }
 
 [[bin]]
 name = "lockfile_load"
