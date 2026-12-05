@@ -8,7 +8,10 @@
     "deny.toml",
     "env.cue",
     "llms.txt",
-    "nix/source-files.json"
+    "nix/source-files.json",
+    "scripts/ci/advisories.sh",
+    "scripts/ci/flake-source-check.sh",
+    "scripts/ci/fuzz.sh"
   ],
   "trees": [
     ".agents/skills",
