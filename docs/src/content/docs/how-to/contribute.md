@@ -124,7 +124,10 @@ blocks the fix.
   `cuenv task security.audit` against the live database every day, on every
   push to `main` and on demand, with the yanked check on. When it goes red, a
   new advisory affects the lockfile: update the dependency, or add an
-  exception with its blocking chain. Then move the pin forward with
+  exception with its blocking chain. The task runs `cargo fetch --locked` first
+  because the yanked check reads the crates.io index cache: on a runner with
+  a cold cache it otherwise fails for every crate, hiding the real findings.
+  Then move the pin forward with
   `nix flake update advisory-db` so `checks.audit` covers it too.
 
 `cargo deny --locked check advisories` reads the advisory exceptions in
