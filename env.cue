@@ -14,6 +14,20 @@ import (
 // Command template for cargo tasks
 #cargo: schema.#Task & {command: "cargo"}
 
+// A task that runs host tools (`bash`, `bun`, `gh`, ...) and so keeps `PATH`
+// inside its hermetic environment. Nothing else leaks in.
+#host: schema.#Task & {hermetic: {passthrough: ["PATH"]}}
+
+// Builds flake checks. `_checks` names them, `_system` picks the platform, so
+// the Linux, macOS and ARM pipelines differ by one field.
+#nixBuild: schema.#Task & {
+	_system: string | *"x86_64-linux"
+	_checks: [...string]
+	command: "nix"
+	args:    ["build", for check in _checks {".#checks.\(_system).\(check)"}, "-L", "--accept-flake-config"]
+	inputs:  _flakeInputs
+}
+
 // Shared input patterns for Rust tasks
 let _baseInputs = [
 	"Cargo.toml",
@@ -98,8 +112,8 @@ schema.#Project & {
 
 		environment: production: {
 			CLOUDFLARE_API_TOKEN: schema.#OnePasswordRef & {ref: "op://cuenv-github/cloudflare/password"}
-			CODECOV_TOKEN: schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
-			VSCE_PAT: schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
+			CODECOV_TOKEN:        schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
+			VSCE_PAT:             schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
 		}
 	}
 
@@ -155,7 +169,7 @@ schema.#Project & {
 			trustedPublishing: cueRegistry: true
 
 			artifacts: {
-				paths: [".cuenv/reports/"]
+				paths:          [".cuenv/reports/"]
 				ifNoFilesFound: "ignore"
 			}
 		}
@@ -276,7 +290,7 @@ schema.#Project & {
 				when: {
 					release: ["published"]
 					manual: tag_name: {
-						description: "Tag to release (e.g., v0.16.0)"
+						description: "Tag to release (e.g., 0.16.0)"
 						required:    true
 						type:        "string"
 					}
@@ -323,24 +337,22 @@ schema.#Project & {
 				// Runs the cuenv on the host PATH.
 				hermetic: false
 				command:  "cuenv"
-				args: ["sync", "--check"]
-				inputs: ["env.cue", "schema/**", "contrib/**", "cuenv.lock"]
+				args:     ["sync", "--check"]
+				inputs:   ["env.cue", "schema/**", "contrib/**", "cuenv.lock"]
 			}
 
-			"schema-docs-check": schema.#Task & {
+			"schema-docs-check": #host & {
 				command: "bash"
-				args: ["scripts/check-schema-docs.sh"]
-				inputs: _schemaDocsInputs
-				hermetic: {passthrough: ["PATH"]}
+				args:    ["scripts/check-schema-docs.sh"]
+				inputs:  _schemaDocsInputs
 			}
 
 			// The flake's derivation paths as a task exec root sees them: only
 			// the declared inputs, no git metadata.
-			"flake-drv-paths": schema.#Task & {
-				hermetic: {passthrough: ["PATH"]}
+			"flake-drv-paths": #host & {
 				command: "bash"
-				args: ["scripts/flake-drv-paths.sh", "target/flake-drv-paths/exec-root.txt"]
-				inputs: list.Concat([_flakeInputs, ["scripts/flake-drv-paths.sh"]])
+				args:    ["scripts/flake-drv-paths.sh", "target/flake-drv-paths/exec-root.txt"]
+				inputs:  list.Concat([_flakeInputs, ["scripts/flake-drv-paths.sh"]])
 				outputs: ["target/flake-drv-paths/exec-root.txt"]
 			}
 
@@ -351,31 +363,18 @@ schema.#Project & {
 			// turns binary-cache hits into full rebuilds.
 			"flake-source-check": schema.#Task & {
 				// Evaluates the checkout itself, git metadata included.
-				hermetic: false
+				hermetic:  false
 				dependsOn: [_t.ci."flake-drv-paths"]
-				script: """
-					#!/usr/bin/env bash
-					set -euo pipefail
-
-					bash scripts/flake-drv-paths.sh target/flake-drv-paths/checkout.txt
-					if ! diff -u target/flake-drv-paths/checkout.txt target/flake-drv-paths/exec-root.txt; then
-					  echo "The flake evaluates differently in a task exec root than in the checkout." >&2
-					  echo "Either the flake reads a file nix/source-files.json does not list, or the" >&2
-					  echo "exec root picked up untracked or ignored files under a listed tree" >&2
-					  echo "(see git status --ignored); input globs do not consult .gitignore." >&2
-					  exit 1
-					fi
-					echo "Exec-root and checkout evaluations match."
-					"""
-				inputs: [{task: "ci.flake-drv-paths"}, "scripts/flake-drv-paths.sh"]
+				script:    _ @embed(file=scripts/ci/flake-source-check.sh,type=text)
+				inputs:    [{task: "ci.flake-drv-paths"}, "scripts/flake-drv-paths.sh", "scripts/ci/flake-source-check.sh"]
 			}
 
 			// Evaluates every example and tests/schema-compat fixture as a
 			// consumer module at language v0.18.0. Installs configured
 			// CUE releases with `go install`.
-			"schema-compat": schema.#Task & {
+			"schema-compat": #host & {
 				command: "bash"
-				args: ["scripts/check-schema-compat.sh"]
+				args:    ["scripts/check-schema-compat.sh"]
 				inputs: [
 					"scripts/check-schema-compat.sh",
 					"cue.mod/**",
@@ -384,15 +383,15 @@ schema.#Project & {
 					"examples/**",
 					"tests/schema-compat/**",
 				]
-				hermetic: {passthrough: ["PATH"]}
 			}
 		}
 
 		// --- CI Check (flake-owned lint, tests, security) ---
-		check: schema.#Task & {
+		// Every flake check in one `nix flake check`; `checks.*` runs them one per task.
+		"flake-check": schema.#Task & {
 			command: "nix"
-			args: ["flake", "check", "-L", "--accept-flake-config"]
-			inputs: _flakeInputs
+			args:    ["flake", "check", "-L", "--accept-flake-config"]
+			inputs:  _flakeInputs
 		}
 
 		checks: {
@@ -406,99 +405,37 @@ schema.#Project & {
 			// would compile the same derivation twice at once. If `sync-check` is
 			// narrowed or removed, or `ci.cuenv.source` stops being `nix`, list it
 			// here again.
-			audit: schema.#Task & {
-				command: "nix"
-				args: ["build", ".#checks.x86_64-linux.cuenv-audit", "-L", "--accept-flake-config"]
-				inputs: _flakeInputs
-			}
+			audit: #nixBuild & {_checks: ["cuenv-audit"]}
 
-			bdd: schema.#Task & {
-				command: "nix"
-				args: ["build", ".#checks.x86_64-linux.cuenv-bdd", "-L", "--accept-flake-config"]
-				inputs: _flakeInputs
-			}
+			bdd: #nixBuild & {_checks: ["cuenv-bdd"]}
 
 			// The parameter-style check enforces the no-bool / at-most-three
 			// parameter rule; it shares the clippy runner. So does the Go
 			// bridge's `go vet` and test suite: no Rust derivation waits for it,
 			// so it runs beside the Rust build instead of in front of it.
-			clippy: schema.#Task & {
-				command: "nix"
-				args: [
-					"build",
-					".#checks.x86_64-linux.cuenv-clippy",
-					".#checks.x86_64-linux.cuenv-rust-parameter-style",
-					".#checks.x86_64-linux.cuenv-cue-bridge-test",
-					"-L",
-					"--accept-flake-config",
-				]
-				inputs: _flakeInputs
-			}
+			clippy: #nixBuild & {_checks: ["cuenv-clippy", "cuenv-rust-parameter-style", "cuenv-cue-bridge-test"]}
 
-			deny: schema.#Task & {
-				command: "nix"
-				args: ["build", ".#checks.x86_64-linux.cuenv-deny", "-L", "--accept-flake-config"]
-				inputs: _flakeInputs
-			}
+			deny: #nixBuild & {_checks: ["cuenv-deny"]}
 
-			fmt: schema.#Task & {
-				command: "nix"
-				args: ["build", ".#checks.x86_64-linux.cuenv-fmt", "-L", "--accept-flake-config"]
-				inputs: _flakeInputs
-			}
+			fmt: #nixBuild & {_checks: ["cuenv-fmt"]}
 
-			doctest: schema.#Task & {
-				command: "nix"
-				args: ["build", ".#checks.x86_64-linux.cuenv-doctest", "-L", "--accept-flake-config"]
-				inputs: _flakeInputs
-			}
+			doctest: #nixBuild & {_checks: ["cuenv-doctest"]}
 
 			// Runs the ignored infrastructure suites against sqld and real/fake
 			// Terraform providers inside the Nix sandbox. The suite is built from
 			// the fake provider and numeric-interop checks, so naming them here
 			// costs nothing and keeps them covered if that ever changes.
-			"infrastructure-e2e": schema.#Task & {
-				command: "nix"
-				args: [
-					"build",
-					".#checks.x86_64-linux.cuenv-infrastructure-e2e",
-					".#checks.x86_64-linux.cuenv-fake-terraform-provider",
-					".#checks.x86_64-linux.cuenv-numeric-interop",
-					"-L",
-					"--accept-flake-config",
-				]
-				inputs: _flakeInputs
-			}
+			"infrastructure-e2e": #nixBuild & {_checks: ["cuenv-infrastructure-e2e", "cuenv-fake-terraform-provider", "cuenv-numeric-interop"]}
 
 			// cuetty is a separate Cargo workspace that links cuengine, so a
 			// release that misses `apps/cuetty/Cargo.lock` fails here. Its four
 			// checks share one job, so a pull request takes one runner, not four.
-			cuetty: schema.#Task & {
-				command: "nix"
-				args: [
-					"build",
-					".#checks.x86_64-linux.cuetty",
-					".#checks.x86_64-linux.cuetty-test",
-					".#checks.x86_64-linux.cuetty-clippy",
-					".#checks.x86_64-linux.cuetty-fmt",
-					"-L",
-					"--accept-flake-config",
-				]
-				inputs: _flakeInputs
-			}
+			cuetty: #nixBuild & {_checks: ["cuetty", "cuetty-test", "cuetty-clippy", "cuetty-fmt"]}
 
-			nextest: schema.#Task & {
-				command: "nix"
-				args: ["build", ".#checks.x86_64-linux.cuenv-nextest", "-L", "--accept-flake-config"]
-				inputs: _flakeInputs
-			}
+			nextest: #nixBuild & {_checks: ["cuenv-nextest"]}
 
 			// Model-checks the Quint specs in specs/quint with TLC.
-			quint: schema.#Task & {
-				command: "nix"
-				args: ["build", ".#checks.x86_64-linux.cuenv-quint-specs", "-L", "--accept-flake-config"]
-				inputs: _flakeInputs
-			}
+			quint: #nixBuild & {_checks: ["cuenv-quint-specs"]}
 		}
 
 		// The same flake checks built for aarch64-darwin. They run on the macOS
@@ -509,16 +446,14 @@ schema.#Project & {
 		darwin: {
 			type: "group"
 
-			clippy: schema.#Task & {
-				command: "nix"
-				args: ["build", ".#checks.aarch64-darwin.cuenv-clippy", ".#checks.aarch64-darwin.cuenv-cue-bridge-test", "-L", "--accept-flake-config"]
-				inputs: _flakeInputs
+			clippy: #nixBuild & {
+				_system: "aarch64-darwin"
+				_checks: ["cuenv-clippy", "cuenv-cue-bridge-test"]
 			}
 
-			nextest: schema.#Task & {
-				command: "nix"
-				args: ["build", ".#checks.aarch64-darwin.cuenv-nextest", "-L", "--accept-flake-config"]
-				inputs: _flakeInputs
+			nextest: #nixBuild & {
+				_system: "aarch64-darwin"
+				_checks: ["cuenv-nextest"]
 			}
 		}
 
@@ -527,38 +462,37 @@ schema.#Project & {
 		arm: {
 			type: "group"
 
-			cuenv: schema.#Task & {
-				command: "nix"
-				args: ["build", ".#checks.aarch64-linux.cuenv", ".#checks.aarch64-linux.cuenv-cue-bridge-test", "-L", "--accept-flake-config"]
-				inputs: _flakeInputs
+			cuenv: #nixBuild & {
+				_system: "aarch64-linux"
+				_checks: ["cuenv", "cuenv-cue-bridge-test"]
 			}
 		}
 
 		// --- Linting ---
 		lint: #cargo & {
-			args: ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
-			inputs: _baseInputs
+			args:      ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
+			inputs:    _baseInputs
 			dependsOn: [cargo.compile]
 		}
 
 		// --- Testing ---
 		tests: {
-			type: "group"
+			type:      "group"
 			dependsOn: [cargo.compile]
 
 			unit: #cargo & {
-				args: ["nextest", "run", "--workspace", "--all-features"]
+				args:   ["nextest", "run", "--workspace", "--all-features"]
 				inputs: list.Concat([_baseInputs, ["_tests/**", "examples/**", "schema/**", "cue.mod/**", ".agents/skills/**"]])
 			}
 
 			doc: #cargo & {
-				args: ["test", "--doc", "--workspace"]
+				args:   ["test", "--doc", "--workspace"]
 				inputs: _baseInputs
 			}
 
 			bdd: #cargo & {
-				args: ["test", "--test", "bdd"]
-				inputs: list.Concat([_baseInputs, ["_tests/**", "schema/**", "cue.mod/**"]])
+				args:    ["test", "--test", "bdd"]
+				inputs:  list.Concat([_baseInputs, ["_tests/**", "schema/**", "cue.mod/**"]])
 				outputs: [".test"]
 			}
 		}
@@ -568,33 +502,13 @@ schema.#Project & {
 			type: "group"
 
 			deny: #cargo & {
-				args: ["deny", "check", "bans", "licenses"]
+				args:   ["deny", "check", "bans", "licenses"]
 				inputs: list.Concat([_baseInputs, ["deny.toml"]])
 			}
 
 			audit: schema.#Task & {
-				script: """
-					#!/usr/bin/env bash
-					set -euo pipefail
-
-					audit_db="$(mktemp -d "${TMPDIR:-/tmp}/cuenv-audit-db.XXXXXX")"
-					trap 'rm -rf "$audit_db"' EXIT
-
-					git clone --quiet https://github.com/RustSec/advisory-db.git "$audit_db"
-					find "$audit_db" -name '*.md' -exec sed -E -i.bak '/^cvss = "CVSS:4\\.0\\//d' {} +
-					find "$audit_db" -name '*.bak' -delete
-
-					# The yanked check reads the crates.io index cache that
-					# `--no-fetch` never fills. A runner without a warm cache
-					# (a cold Namespace volume) reports every crate as "not in the
-					# index" and fails whatever the advisories say, so fill it.
-					cargo fetch --locked
-
-					# Ignores live in .cargo/audit.toml, shared with the pinned
-					# `checks.audit` flake check.
-					cargo audit --db "$audit_db" --no-fetch --deny warnings
-					"""
-				inputs: list.Concat([_baseInputs, [".cargo/audit.toml"]])
+				script: _ @embed(file=scripts/ci/advisories.sh,type=text)
+				inputs: list.Concat([_baseInputs, [".cargo/audit.toml", "scripts/ci/advisories.sh"]])
 			}
 		}
 
@@ -604,51 +518,32 @@ schema.#Project & {
 		// pull requests: the `fuzz` pipeline runs it nightly and on demand.
 		// The property tests in the workspace cover the same code on every PR.
 		fuzz: schema.#Task & {
-			script: """
-				#!/usr/bin/env bash
-				set -euo pipefail
-
-				# cargo-fuzz needs `cargo +nightly`, which only rustup's proxies
-				# provide, so the flake's pinned toolchain stays untouched.
-				if ! command -v rustup >/dev/null 2>&1; then
-					curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-				fi
-				export PATH="$HOME/.cargo/bin:$PATH"
-				rustup toolchain install nightly --profile minimal
-				cargo +nightly install cargo-fuzz --locked --version 0.13.2
-
-				seconds="${FUZZ_SECONDS:-120}"
-				fuzz="--fuzz-dir tools/fuzz"
-				for target in $(cargo +nightly fuzz list $fuzz); do
-					echo "::group::fuzz $target (${seconds}s)"
-					cargo +nightly fuzz run $fuzz "$target" -- -max_total_time="$seconds"
-					echo "::endgroup::"
-				done
-				"""
+			script: _ @embed(file=scripts/ci/fuzz.sh,type=text)
 			inputs: [
 				"Cargo.toml",
 				"Cargo.lock",
 				"crates/**",
 				"tools/fuzz/**",
+				"scripts/ci/fuzz.sh",
 			]
 		}
 
 		sbom: #cargo & {
-			args: ["cyclonedx", "--override-filename", "sbom.json"]
-			inputs: _baseInputs
+			args:    ["cyclonedx", "--override-filename", "sbom.json"]
+			inputs:  _baseInputs
 			outputs: ["sbom.json"]
 		}
 
 		coverage: #cargo & {
-			args: ["llvm-cov", "nextest", "--workspace", "--all-features", "--lcov", "--output-path", "lcov.info"]
-			inputs: list.Concat([_baseInputs, ["_tests/**", "examples/**", "schema/**", "cue.mod/**", ".agents/skills/**"]])
+			args:    ["llvm-cov", "nextest", "--workspace", "--all-features", "--lcov", "--output-path", "lcov.info"]
+			inputs:  list.Concat([_baseInputs, ["_tests/**", "examples/**", "schema/**", "cue.mod/**", ".agents/skills/**"]])
 			outputs: ["lcov.info"]
-			labels: ["coverage"]
+			labels:  ["coverage"]
 		}
 
 		// --- Benchmarks ---
 		bench: #cargo & {
-			args: ["bench", "--workspace", "--no-fail-fast"]
+			args:   ["bench", "--workspace", "--no-fail-fast"]
 			inputs: _baseInputs
 		}
 
@@ -656,8 +551,16 @@ schema.#Project & {
 		docs: {
 			type: "group"
 
-			build: schema.#Task & {
-				hermetic: {passthrough: ["PATH"]}
+			// What `bun install` and `wrangler` need: the lockfile, the
+			// workspace manifests and, for the Worker, its config.
+			let _bunInputs = [
+				"package.json",
+				"bun.lock",
+				"integrations/*/package.json",
+			]
+			let _workerInputs = list.Concat([_bunInputs, ["docs/package.json", "docs/wrangler.jsonc"]])
+
+			build: #host & {
 				command: "bash"
 				args: ["-c", """
 					set -euo pipefail
@@ -665,18 +568,12 @@ schema.#Project & {
 					cd docs
 					bun run build
 					"""]
-				inputs: [
-					"package.json",
-					"bun.lock",
-					"integrations/*/package.json",
-					"docs/**",
-				]
+				inputs:  list.Concat([_bunInputs, ["docs/**"]])
 				outputs: ["docs/dist"]
 			}
 
-			deploy: schema.#Task & {
+			deploy: #host & {
 				// The task output carries docs/dist; this adds Wrangler's config.
-				hermetic: {passthrough: ["PATH"]}
 				command: "bash"
 				args: ["-c", """
 					set -euo pipefail
@@ -685,55 +582,18 @@ schema.#Project & {
 					bunx --no-install wrangler deploy
 					"""]
 				dependsOn: [_t.docs.build]
-				inputs: [
-					{task: "docs.build"},
-					"package.json",
-					"bun.lock",
-					"integrations/*/package.json",
-					"docs/package.json",
-					"docs/wrangler.jsonc",
-				]
+				inputs:    list.Concat([[{task: "docs.build"}], _workerInputs])
 			}
 
-			preview: schema.#Task & {
+			preview: #host & {
 				// Uploads docs/dist as the `pr-<number>` Preview of the Worker and
 				// prints its URL for the `url` capture. Requires wrangler 4.135+.
-				hermetic: {passthrough: ["PATH"]}
 				env: REF: schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
 				captures: url: pattern: "(?m)^Docs preview: (https://\\S+)$"
-				command: "bash"
-				args: ["-c", """
-					set -euo pipefail
-					# Pull request runs check out refs/pull/<number>/merge.
-					pr="${REF%%/*}"
-					if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
-						echo "docs.preview runs on pull requests only (ref: $REF)" >&2
-						exit 1
-					fi
-
-					bun install --frozen-lockfile
-					cd docs
-					output="$(bunx --no-install wrangler preview --name "pr-$pr" --message "PR #$pr" --json)"
-					printf '%s\\n' "$output"
-					# Wrangler prints upload progress to stdout before the JSON.
-					json="$(sed -n '/^{/,$p' <<<"$output")"
-					if ! url="$(jq -er '.preview.urls[0] // empty' <<<"$json")"; then
-						echo "Preview pr-$pr has no URL. Enable Preview URLs on the Worker" >&2
-						echo "(preview_urls in wrangler.jsonc takes effect on wrangler deploy)." >&2
-						exit 1
-					fi
-
-					echo "Docs preview: $url"
-					"""]
+				command:   "bash"
+				args:      ["scripts/ci/docs-preview.sh"]
 				dependsOn: [_t.docs.build]
-				inputs: [
-					{task: "docs.build"},
-					"package.json",
-					"bun.lock",
-					"integrations/*/package.json",
-					"docs/package.json",
-					"docs/wrangler.jsonc",
-				]
+				inputs:    list.Concat([[{task: "docs.build"}], _workerInputs, ["scripts/ci/docs-preview.sh"]])
 			}
 		}
 
@@ -742,17 +602,16 @@ schema.#Project & {
 			type: "group"
 
 			compile: #cargo & {
-				args: ["build", "--workspace", "--all-targets", "--all-features"]
+				args:   ["build", "--workspace", "--all-targets", "--all-features"]
 				inputs: _baseInputs
 			}
 
 			// GitHub release binaries use their own toolchain and portable Go
 			// bridge. The public flake package is the Nix-native CLI.
-			build: schema.#Task & {
+			build: #host & {
 				// Needs nothing from cuenv, so release jobs don't wait for a build
 				// of it, and the jobs producing release binaries hold no 1Password token.
 				ci: github: execution: "direct"
-				hermetic: {passthrough: ["PATH"]}
 				env: CUENV_ARCH: schema.#EnvPassthrough & {name: "CUENV_ARCH"}
 				command: "nix"
 				args:    ["develop", "--accept-flake-config", "--no-write-lock-file", "--file", ".github/release-tools.nix", "--command", "bash", ".github/scripts/release-build.sh"]
@@ -761,12 +620,12 @@ schema.#Project & {
 			}
 
 			quick: #cargo & {
-				args: ["build", "--workspace", "--all-features", "--profile", "quick"]
+				args:   ["build", "--workspace", "--all-features", "--profile", "quick"]
 				inputs: _baseInputs
 			}
 
 			install: #cargo & {
-				args: ["install", "--path", "./crates/cuenv"]
+				args:   ["install", "--path", "./crates/cuenv"]
 				inputs: _baseInputs
 			}
 		}
@@ -774,14 +633,10 @@ schema.#Project & {
 		cross: {
 			type: "group"
 
-			linux: schema.#Task & {
-				hermetic: {passthrough: ["PATH"]}
-				command: "bash"
-				args: ["-c", """
-					set -euo pipefail
-					nix build .#cuenv -L --accept-flake-config
-					"""]
-				inputs: _flakeInputs
+			linux: #host & {
+				command: "nix"
+				args:    ["build", ".#cuenv", "-L", "--accept-flake-config"]
+				inputs:  _flakeInputs
 				outputs: ["result/bin/cuenv"]
 			}
 		}
@@ -790,24 +645,16 @@ schema.#Project & {
 		publish: {
 			type: "group"
 
-			github: schema.#Task & {
+			github: #host & {
 				ci: github: permissions: contents: "write"
 				// Stage CI-downloaded binaries and explicitly pass release context.
-				hermetic: {passthrough: ["PATH"]}
 				env: {
-					TAG: schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
+					TAG:      schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
 					GH_TOKEN: schema.#EnvPassthrough & {name: "GITHUB_TOKEN"}
 				}
-				inputs: ["dist/*/cuenv"]
 				command: "bash"
-				args: ["-c", """
-					set -euo pipefail
-					for dir in dist/*/; do
-						platform=$(basename "$dir")
-						cp "$dir/cuenv" "dist/cuenv-$platform"
-					done
-					gh release upload "$TAG" -R cuenv/cuenv dist/cuenv-*
-					"""]
+				args:    ["scripts/ci/publish-github.sh"]
+				inputs:  ["dist/*/cuenv", "scripts/ci/publish-github.sh"]
 				outputs: ["dist/cuenv-*"]
 			}
 
@@ -817,36 +664,9 @@ schema.#Project & {
 				hermetic: false
 				env: TAG: schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
 				command: "bash"
-				args: ["-c", """
-					set -euo pipefail
-					task_root="$PWD"
-					source_root="$task_root/.cuenv-source"
-					mkdir -p .cuenv-cache .cuenv-tmp .git/refs .git/objects "$source_root"
-					trap 'rm -rf "$task_root/.cuenv-cache" "$task_root/.cuenv-tmp" "$source_root"' EXIT
-					export XDG_CACHE_HOME="$PWD/.cuenv-cache"
-					export CUE_CACHE_DIR="$PWD/.cuenv-cache/cue"
-					export TMPDIR="$PWD/.cuenv-tmp"
-					export TMP="$TMPDIR"
-					export TEMP="$TMPDIR"
-					export GIT_CONFIG_NOSYSTEM=1
-					export GIT_CONFIG_GLOBAL=/dev/null
-
-					TAG=${TAG:-$(git describe --tags --abbrev=0 2>/dev/null || echo "")}
-					if [ -z "$TAG" ]; then
-						echo "Error: No git tag found"
-						exit 1
-					fi
-
-					# Recreate the complete checked-out commit, including tracked
-					# symlinks and contrib packages, then give CUE its clean tree.
-					git archive --format=tar HEAD | tar -x -C "$source_root"
-					git -C "$source_root" init --quiet
-					git -C "$source_root" add --force -A
-					git -C "$source_root" -c user.name=cuenv -c user.email=cuenv@localhost commit --quiet -m "CUE release source"
-					cd "$source_root"
-					cue mod publish "v$TAG"
-					"""]
+				args:    ["scripts/ci/publish-cue.sh"]
 				inputs: [
+					"scripts/ci/publish-cue.sh",
 					".git/HEAD",
 					".git/objects/**",
 					".git/refs/**",
@@ -856,10 +676,10 @@ schema.#Project & {
 
 			homebrew: schema.#Task & {
 				// Publishing token and tag are explicit task environment inputs.
-				hermetic: {passthrough: ["PATH"]}
+				hermetic:  {passthrough: ["PATH"]}
 				dependsOn: [_t.publish.github]
 				env: {
-					TAG: schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
+					TAG:      schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
 					GH_TOKEN: schema.#OnePasswordRef & {ref: "op://cuenv-github/homebrew-tap/password"}
 				}
 				command: "bash"
@@ -961,34 +781,18 @@ schema.#Project & {
 
 			let _inputs = ["llms.txt", "schema/**", "prompts/**"]
 
-			"task-gen": schema.#Task & {
-				command: "gh"
-				args: ["models", "eval", "prompts/cuenv-task-generation.prompt.yml"]
-				inputs: _inputs
-			}
-
-			"task-script": schema.#Task & {
-				command: "gh"
-				args: ["models", "eval", "prompts/cuenv-task-script-generation.prompt.yml"]
-				inputs: _inputs
-			}
-
-			"task-script-embed": schema.#Task & {
-				command: "gh"
-				args: ["models", "eval", "prompts/cuenv-task-script-embed.prompt.yml"]
-				inputs: _inputs
-			}
-
-			"env-gen": schema.#Task & {
-				command: "gh"
-				args: ["models", "eval", "prompts/cuenv-env-generation.prompt.yml"]
-				inputs: _inputs
-			}
-
-			qa: schema.#Task & {
-				command: "gh"
-				args: ["models", "eval", "prompts/cuenv-question-answering.prompt.yml"]
-				inputs: _inputs
+			for name, prompt in {
+				"task-gen":          "cuenv-task-generation"
+				"task-script":       "cuenv-task-script-generation"
+				"task-script-embed": "cuenv-task-script-embed"
+				"env-gen":           "cuenv-env-generation"
+				qa:                  "cuenv-question-answering"
+			} {
+				(name): schema.#Task & {
+					command: "gh"
+					args:    ["models", "eval", "prompts/\(prompt).prompt.yml"]
+					inputs:  _inputs
+				}
 			}
 		}
 	}

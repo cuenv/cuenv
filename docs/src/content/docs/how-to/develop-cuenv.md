@@ -80,21 +80,29 @@ cuenv/
 
 ## Project automation (this repo)
 
-This repository defines its own tasks in `env.cue`. Use these as the canonical way to format, lint, test, and build:
+This repository defines its own tasks in `env.cue`. Run `cuenv task` to list them. The common ones:
 
 ```bash
-cuenv task fmt.check
-cuenv task lint
-cuenv task test.unit
-cuenv task build
+cuenv fmt --fix                 # format
+cuenv task lint                 # clippy with -D warnings
+cuenv task tests.unit           # nextest
+cuenv task cargo.compile        # build the workspace
 cuenv task coverage
+cuenv task flake-check          # the whole `nix flake check`
+cuenv task checks.clippy        # one flake check per task: checks.*
 ```
 
-If you want to apply formatting changes:
+How `env.cue` is organised:
 
-```bash
-cuenv task fmt.fix
-```
+- `#nixBuild` builds flake checks (`_checks` lists them, `_system` picks the
+  platform), so `checks.*`, `darwin.*` and `arm.*` are one line each.
+- `#host` marks a task that runs host tools such as `bash`, `bun` and `gh` and
+  keeps `PATH` in its hermetic environment.
+- Scripts longer than a few lines live in `scripts/ci/` and are embedded with
+  `@embed` (inline tasks) or run by path (`bash`-command tasks, which list the
+  file in `inputs`). Do not paste long shell into CUE strings.
+- After changing pipelines or task inputs, run `cuenv sync ci` and commit the
+  generated workflows. `cuenv sync ci --check` fails when they drift.
 
 ## Running cuenv from source
 

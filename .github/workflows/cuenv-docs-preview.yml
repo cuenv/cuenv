@@ -25,6 +25,11 @@ on:
     - package.json/**
     - schema/*.cue
     - schema/codegen/*.cue
+    - scripts/ci/advisories.sh
+    - scripts/ci/docs-preview.sh
+    - scripts/ci/docs-preview.sh/**
+    - scripts/ci/flake-source-check.sh
+    - scripts/ci/fuzz.sh
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true

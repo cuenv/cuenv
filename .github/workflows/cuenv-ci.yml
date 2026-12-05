@@ -53,6 +53,9 @@ on:
     - schema/**
     - schema/*.cue
     - schema/codegen/*.cue
+    - scripts/ci/advisories.sh
+    - scripts/ci/flake-source-check.sh
+    - scripts/ci/fuzz.sh
     - specs/quint/**
     - tools/function-enum/Cargo.lock
     - tools/function-enum/Cargo.lock/**
@@ -111,6 +114,9 @@ on:
     - schema/**
     - schema/*.cue
     - schema/codegen/*.cue
+    - scripts/ci/advisories.sh
+    - scripts/ci/flake-source-check.sh
+    - scripts/ci/fuzz.sh
     - specs/quint/**
     - tools/function-enum/Cargo.lock
     - tools/function-enum/Cargo.lock/**
