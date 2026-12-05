@@ -28,3 +28,39 @@ cargo test -p cuenv-task-graph --test proptest_graph_tests
 A failing property prints a minimal counterexample. Proptest also records it in
 a `proptest-regressions/` file next to the test; commit that file so the case
 is replayed on every run.
+
+More properties live beside the code they cover:
+
+| Crate | File | Invariant |
+| --- | --- | --- |
+| `cuenv-ci` | `tests/ir_validation_properties.rs` | IR cycle detection agrees with an independent oracle on arbitrary graphs, backward-only graphs always validate, a missing dependency is always reported, and the IR survives a JSON round trip. |
+| `cuenv-infrastructure` | `tests/object_key_properties.rs` | A bucket key that parses is the canonical spelling of the tenant it names, keys built for a tenant parse back to it, and no input panics the key or S3 XML parsers. |
+| `cuenv-services` | `tests/duration_properties.rs` | Duration parsing never panics, whole units are exact and compound durations sum. |
+
+## Fuzzing
+
+Property tests run a few hundred generated cases on every pull request.
+Coverage-guided fuzzing explores much deeper but needs a nightly toolchain, so
+it lives in `fuzz/`, a workspace of its own that the root workspace never
+builds. The targets are:
+
+| Target | What must hold |
+| --- | --- |
+| `lockfile_load` | Any bytes load or are refused without a panic; what loads saves and loads back equal. |
+| `redaction` | No registered secret survives redaction of any text. |
+| `object_store_parsers` | The object-store key grammar and S3 XML parsers never panic, and a parsed key is canonical. |
+| `duration` | Duration parsing never panics. |
+
+Run one locally:
+
+```bash
+cargo install cargo-fuzz --locked
+cd fuzz
+cargo +nightly fuzz run lockfile_load -- -max_total_time=60
+```
+
+The `fuzz` pipeline (`cuenv-fuzz.yml`) runs every target nightly and on demand:
+`gh workflow run cuenv-fuzz.yml --ref <branch>`. It never runs on pull requests,
+so the hot path and the PR gate are unaffected. A crash prints the failing input;
+reproduce it with `cargo +nightly fuzz run <target> <artifact>`, turn it into a
+regression test beside the code, and fix the root cause.

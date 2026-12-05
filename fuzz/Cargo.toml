@@ -1,0 +1,48 @@
+[package]
+name = "cuenv-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Coverage-guided fuzz targets for cuenv parsers and redaction (cargo-fuzz)"
+
+# A workspace of its own: cargo-fuzz builds with a nightly toolchain and
+# sanitizer flags that the root workspace must never inherit.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+cuenv-events = { path = "../crates/events" }
+cuenv-infrastructure = { path = "../crates/infrastructure" }
+cuenv-manifest = { path = "../crates/manifest" }
+cuenv-services = { path = "../crates/services" }
+
+[[bin]]
+name = "lockfile_load"
+path = "fuzz_targets/lockfile_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "redaction"
+path = "fuzz_targets/redaction.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "object_store_parsers"
+path = "fuzz_targets/object_store_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "duration"
+path = "fuzz_targets/duration.rs"
+test = false
+doc = false
+bench = false

@@ -199,6 +199,17 @@ schema.#Project & {
 				tasks: [_t.security.audit]
 			}
 
+			// Coverage-guided fuzzing of the parsers and secret redaction. Needs
+			// nightly Rust, so it runs nightly and on demand, never per pull request:
+			//   gh workflow run cuenv-fuzz.yml --ref <branch>
+			fuzz: {
+				when: {
+					scheduled: "43 3 * * *"
+					manual:    true
+				}
+				tasks: [_t.fuzz]
+			}
+
 			// Pull requests validate x86_64 Linux only. macOS checks run after
 			// merge, and on demand for a branch that needs them sooner:
 			//   gh workflow run cuenv-darwin.yml --ref <branch>
@@ -579,6 +590,41 @@ schema.#Project & {
 					"""
 				inputs: list.Concat([_baseInputs, [".cargo/audit.toml"]])
 			}
+		}
+
+		// --- Fuzzing ---
+		// Coverage-guided fuzzing of the parsers and redaction (`fuzz/`). It
+		// needs a nightly toolchain and sanitizer flags, so it never runs on
+		// pull requests: the `fuzz` pipeline runs it nightly and on demand.
+		// The property tests in the workspace cover the same code on every PR.
+		fuzz: schema.#Task & {
+			script: """
+				#!/usr/bin/env bash
+				set -euo pipefail
+
+				# cargo-fuzz needs `cargo +nightly`, which only rustup's proxies
+				# provide, so the flake's pinned toolchain stays untouched.
+				if ! command -v rustup >/dev/null 2>&1; then
+					curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+				fi
+				export PATH="$HOME/.cargo/bin:$PATH"
+				rustup toolchain install nightly --profile minimal
+				cargo +nightly install cargo-fuzz --locked --version 0.13.2
+
+				seconds="${FUZZ_SECONDS:-120}"
+				cd fuzz
+				for target in $(cargo +nightly fuzz list); do
+					echo "::group::fuzz $target (${seconds}s)"
+					cargo +nightly fuzz run "$target" -- -max_total_time="$seconds"
+					echo "::endgroup::"
+				done
+				"""
+			inputs: [
+				"Cargo.toml",
+				"Cargo.lock",
+				"crates/**",
+				"fuzz/**",
+			]
 		}
 
 		sbom: #cargo & {
