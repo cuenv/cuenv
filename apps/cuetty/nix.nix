@@ -63,13 +63,15 @@ let
     "clippy.toml"
   ];
   # - The repository's CUE package, which `discovers_the_repository_cuenv_task_catalog`
-  #   evaluates: env.cue (and the source-files.json it embeds), the module
-  #   file, the schema, and the three contrib packages env.cue imports.
+  #   evaluates: env.cue and the files it embeds (source-files.json, and
+  #   every embeddedFiles entry), the module file, the schema, and the three
+  #   contrib packages env.cue imports.
   repositoryCueFiles = [
     (toRepoPath "env.cue")
     (toRepoPath "nix/source-files.json")
     (toRepoPath "cue.mod/module.cue")
   ]
+  ++ map toRepoPath sourceFiles.embeddedFiles
   ++ map (tree: fs.fileFilter (file: file.hasExt "cue") (toRepoPath tree)) [
     "schema"
     "contrib/codecov"

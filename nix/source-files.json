@@ -10,6 +10,11 @@
     "llms.txt",
     "nix/source-files.json"
   ],
+  "embeddedFiles": [
+    "scripts/ci/advisories.sh",
+    "scripts/ci/flake-source-check.sh",
+    "scripts/ci/fuzz.sh"
+  ],
   "trees": [
     ".agents/skills",
     "contrib",
