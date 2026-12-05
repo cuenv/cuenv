@@ -100,7 +100,10 @@ How `env.cue` is organised:
   keeps `PATH` in its hermetic environment.
 - Scripts longer than a few lines live in `scripts/ci/` and are embedded with
   `@embed` (inline tasks) or run by path (`bash`-command tasks, which list the
-  file in `inputs`). Do not paste long shell into CUE strings.
+  file in `inputs`). Do not paste long shell into CUE strings. A file that
+  `env.cue` embeds must also be listed under `embeddedFiles` in
+  `nix/source-files.json`; the flake checks and cuetty's tests evaluate
+  `env.cue` from that source set.
 - After changing pipelines or task inputs, run `cuenv sync ci` and commit the
   generated workflows. `cuenv sync ci --check` fails when they drift.
 

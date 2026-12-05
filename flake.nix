@@ -244,7 +244,7 @@
         fs = pkgs.lib.fileset;
         toRepoPath = relative: ./. + "/${relative}";
         sourceFileset = fs.unions (
-          map toRepoPath (sourceFiles.files ++ sourceFiles.trees)
+          map toRepoPath (sourceFiles.files ++ sourceFiles.embeddedFiles ++ sourceFiles.trees)
           ++ map (tree: fs.fileFilter (file: file.hasExt "cue") (toRepoPath tree)) sourceFiles.cueTrees
         );
         targetFreeFileset = fs.fromSource (pkgs.lib.cleanSourceWith {

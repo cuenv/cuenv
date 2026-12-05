@@ -44,6 +44,7 @@ _flakeSourceFiles: _ @embed(file="nix/source-files.json")
 let _flakeInputs = list.Concat([
 	["flake.nix", "flake.lock"],
 	_flakeSourceFiles.files,
+	_flakeSourceFiles.embeddedFiles,
 	_flakeSourceFiles.fmtFiles,
 	_flakeSourceFiles.rustStyleFiles,
 	_flakeSourceFiles.cuettyFiles,
