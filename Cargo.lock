@@ -1991,6 +1991,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pgp",
+ "proptest",
  "prost",
  "quick-xml",
  "reqwest 0.13.4",
