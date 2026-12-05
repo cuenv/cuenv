@@ -103,6 +103,11 @@ formatters: {
         enabled:  true           // default: true
         includes: ["**/*.rs"]    // default: ["*.rs"]
         edition:  "2024"         // optional: "2018" | "2021" | "2024"
+        config: {                // optional: passed as --config key=value,...
+            imports_granularity:   "Module"
+            hex_literal_case:      "Lower"
+            format_macro_matchers: "true"
+        }
     }
 }
 ```
@@ -112,6 +117,7 @@ formatters: {
 | `enabled`  | `bool`        | `true`     | Enable/disable this formatter     |
 | `includes` | `[...string]` | `["*.rs"]` | Glob patterns for files to format |
 | `edition`  | `string`      | —          | Rust edition for formatting rules |
+| `config`   | `{[string]: string}` | —   | rustfmt options, passed as `--config key=value,...` in key order. For options rustfmt's configuration file rejects on stable, such as `imports_granularity` |
 
 ### Nix (`nixfmt` or `alejandra`)
 

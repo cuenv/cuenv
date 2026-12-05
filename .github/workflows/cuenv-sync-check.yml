@@ -65,6 +65,8 @@ on:
     - flake.nix/**
     - llms.txt
     - llms.txt/**
+    - nix/rustfmt.json
+    - nix/rustfmt.json/**
     - nix/source-files.json
     - nix/source-files.json/**
     - prompts/**
@@ -156,6 +158,8 @@ on:
     - flake.nix/**
     - llms.txt
     - llms.txt/**
+    - nix/rustfmt.json
+    - nix/rustfmt.json/**
     - nix/source-files.json
     - nix/source-files.json/**
     - prompts/**

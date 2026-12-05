@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 // ============================================================================
 // Formatter Types
@@ -44,6 +45,10 @@ pub struct RustFormatter {
     /// Rust edition for formatting rules
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edition: Option<String>,
+
+    /// rustfmt options passed as `--config key=value,...`, in key order
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config: BTreeMap<String, String>,
 }
 
 impl Default for RustFormatter {
@@ -52,6 +57,7 @@ impl Default for RustFormatter {
             enabled: true,
             includes: default_rs_includes(),
             edition: None,
+            config: BTreeMap::new(),
         }
     }
 }

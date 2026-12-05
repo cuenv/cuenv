@@ -10,7 +10,7 @@ use cuenv_core::environment::Environment;
 use cuenv_core::manifest::{Formatters, NixFormatter, NixFormatterTool, RustFormatter};
 use cuenv_core::{DryRun, Result};
 use glob::Pattern;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -376,6 +376,21 @@ fn ensure_formatter_succeeded(output: &Output, failure: &str) -> Result<()> {
     )))
 }
 
+/// `key=value,key=value` for rustfmt's `--config`, in key order, or `None`
+/// when no option is set.
+fn rustfmt_config_option(config: &BTreeMap<String, String>) -> Option<String> {
+    if config.is_empty() {
+        return None;
+    }
+    Some(
+        config
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+
 /// Run rustfmt on files.
 ///
 /// # Errors
@@ -402,6 +417,10 @@ pub fn run_rust_formatter(
     if let Some(edition) = config.and_then(|cfg| cfg.edition.as_ref()) {
         args.push("--edition".into());
         args.push(edition.into());
+    }
+    if let Some(options) = config.and_then(|cfg| rustfmt_config_option(&cfg.config)) {
+        args.push("--config".into());
+        args.push(options.into());
     }
 
     let invocation = FormatterInvocation {
@@ -732,6 +751,7 @@ mod tests {
                 enabled: true,
                 includes: vec!["*.rs".to_string()],
                 edition: None,
+                config: BTreeMap::new(),
             }),
             ..Default::default()
         };
@@ -749,6 +769,7 @@ mod tests {
                 enabled: false,
                 includes: vec!["*.rs".to_string()],
                 edition: None,
+                config: BTreeMap::new(),
             }),
             ..Default::default()
         };
@@ -763,6 +784,7 @@ mod tests {
                 enabled: true,
                 includes: vec!["src/**/*.rs".to_string(), "tests/**/*.rs".to_string()],
                 edition: Some("2024".to_string()),
+                config: BTreeMap::new(),
             }),
             ..Default::default()
         };
@@ -814,6 +836,7 @@ mod tests {
                 enabled: true,
                 includes: vec!["*.rs".to_string()],
                 edition: None,
+                config: BTreeMap::new(),
             }),
             nix: Some(NixFormatter {
                 enabled: true,
@@ -975,6 +998,7 @@ mod tests {
                     enabled: true,
                     includes: vec!["*.rs".to_string()],
                     edition: None,
+                    config: BTreeMap::new(),
                 }),
                 ..Default::default()
             };
@@ -1001,6 +1025,7 @@ mod tests {
                 enabled: true,
                 includes: vec!["*.rs".to_string()],
                 edition: Some("2024".to_string()),
+                config: BTreeMap::new(),
             };
 
             let output = run_rust_formatter(
@@ -1015,6 +1040,41 @@ mod tests {
             assert!(recorded.contains("--edition 2024"), "{recorded}");
             assert!(recorded.contains("lib.rs"), "{recorded}");
             assert!(!recorded.contains("--check"), "{recorded}");
+        }
+
+        #[tokio::test]
+        async fn rustfmt_receives_config_options_in_key_order() {
+            let project = FakeProject::new();
+            project.install(RUSTFMT, "echo \"$@\" > \"$FAKE_FORMATTER_MARKER\"");
+            let environments = project.environments();
+            let file = project.root().join("lib.rs");
+            let config = RustFormatter {
+                enabled: true,
+                includes: vec!["*.rs".to_string()],
+                edition: Some("2024".to_string()),
+                config: [
+                    ("imports_granularity", "Module"),
+                    ("format_macro_matchers", "true"),
+                ]
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+            };
+
+            run_rust_formatter(
+                &[file.as_path()],
+                Some(&config),
+                &context(&project, FormatMode::Check, &environments),
+            )
+            .unwrap();
+
+            let recorded = std::fs::read_to_string(project.marker()).unwrap();
+            assert!(
+                recorded.contains(
+                    "--check --edition 2024 --config format_macro_matchers=true,imports_granularity=Module"
+                ),
+                "{recorded}"
+            );
         }
 
         #[tokio::test]

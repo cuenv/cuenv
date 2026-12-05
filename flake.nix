@@ -56,7 +56,12 @@
           inherit path;
           filter = sourceFilter;
         };
-        rustfmtOptions = "imports_granularity=Module,hex_literal_case=Lower,format_macro_matchers=true";
+        # The Rust style options live in nix/rustfmt.json, which env.cue embeds
+        # as the `cuenv fmt` configuration, so both format the same way.
+        rustfmtSettings = builtins.fromJSON (builtins.readFile ./nix/rustfmt.json);
+        rustfmtOptions = pkgs.lib.concatStringsSep "," (
+          pkgs.lib.mapAttrsToList (key: value: "${key}=${value}") rustfmtSettings.config
+        );
         # These command-line options work with the pinned stable rustfmt even
         # though its configuration-file parser rejects them. Verify each toolchain.
         rustfmtProbe = ''

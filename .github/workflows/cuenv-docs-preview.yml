@@ -20,6 +20,7 @@ on:
     - docs/wrangler.jsonc
     - docs/wrangler.jsonc/**
     - integrations/**
+    - nix/rustfmt.json
     - nix/source-files.json
     - package.json
     - package.json/**

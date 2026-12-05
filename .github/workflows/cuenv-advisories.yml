@@ -21,6 +21,7 @@ on:
     - contrib/nix/*.cue
     - crates/**
     - cue.mod/**
+    - nix/rustfmt.json
     - nix/source-files.json
     - schema/*.cue
     - schema/codegen/*.cue
