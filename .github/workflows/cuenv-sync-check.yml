@@ -78,9 +78,11 @@ on:
     - scripts/check-schema-docs.sh
     - scripts/check-schema-docs.sh/**
     - scripts/ci/advisories.sh
+    - scripts/ci/advisories.sh/**
     - scripts/ci/flake-source-check.sh
     - scripts/ci/flake-source-check.sh/**
     - scripts/ci/fuzz.sh
+    - scripts/ci/fuzz.sh/**
     - scripts/flake-drv-paths.sh
     - scripts/flake-drv-paths.sh/**
     - specs/quint/**
@@ -167,9 +169,11 @@ on:
     - scripts/check-schema-docs.sh
     - scripts/check-schema-docs.sh/**
     - scripts/ci/advisories.sh
+    - scripts/ci/advisories.sh/**
     - scripts/ci/flake-source-check.sh
     - scripts/ci/flake-source-check.sh/**
     - scripts/ci/fuzz.sh
+    - scripts/ci/fuzz.sh/**
     - scripts/flake-drv-paths.sh
     - scripts/flake-drv-paths.sh/**
     - specs/quint/**
