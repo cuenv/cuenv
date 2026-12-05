@@ -11,6 +11,9 @@ every reachable state of each model's finite instance.
 | `infrastructure_changes.qnt` | provider changes the state may not learn: in-flight markers, unrecorded-change files and `state recover` (`crates/infrastructure/src/engine/infrastructure_engine.rs`, `crates/infrastructure/src/unrecorded.rs`, `crates/infrastructure/src/in_flight.rs`) | `safety` |
 | `state_migration.qnt` | `state migrate` forward, rollback and copy-back: source fence, target commit receipt, rollback lock and tombstone, manifest (`crates/cuenv/src/commands/infrastructure/migrate.rs`, `crates/infrastructure/src/state/object/store/legacy_migration.rs`) | `safety` |
 | `sql_state_store.qnt` | SQL state backends (Turso, D1): lock row, writes fenced by the lock and serial, retried statements (`crates/infrastructure/src/state/sql/implementation.rs`), and the CLI's release retry | `safety`, `unlockReportsTruth` |
+| `cache_maintenance.qnt` | local cache `gc`, `prune` and `verify --repair` against concurrent tasks: the shared and exclusive `.maintenance.lock`, grace window, evictions (`crates/cas/src/maintenance.rs`, `crates/task-exec/src/executor.rs`) | `safety` |
+| `service_session.qnt` | who owns `.cuenv/run/<hash>/`: two `cuenv up` controllers racing, crashes, PID reuse, and `cuenv down` (`crates/services/src/session.rs`) | `safety` |
+| `vcs_sync.qnt` | `cuenv sync vcs` interrupted between prepare, install and the `cuenv.lock` save: the next sync must not be refused (`crates/cuenv/src/commands/sync/providers/vcs/vcs_sync_provider.rs`, `crates/cuenv/src/commands/sync/providers/vcs/materialization.rs`) | `safety` |
 | `task_cache.qnt` | layered task cache: local and remote CAS and action cache (`crates/cas`, `crates/cas-remote`, `crates/task-exec/src/cache.rs`) | `safety`, `fixes` |
 
 Run what CI runs (the `cuenv-quint-specs` flake check, about a minute):
@@ -49,6 +52,17 @@ source before fencing it each fail `safety`.
 In `sql_state_store.qnt`, writes without the lock guard or without the
 expected serial fail `safety`, and treating a retried lock DELETE that
 removes nothing as "already gone" fails `unlockReportsTruth`.
+In `cache_maintenance.qnt`, a shared lock per cache call instead of per
+transaction, maintenance without its exclusive lock, and a hit materialized
+without the shared lock each fail `safety`.
+In `service_session.qnt`, `LOCKING = "pid"` restores the PID probe: two
+controllers run at once, a running controller is not the one `session.json`
+names, `cuenv down` signals an unrelated process that inherited a dead
+controller's PID, and `cuenv up` refuses to start because of that process;
+each fails `safety`.
+In `vcs_sync.qnt`, `ACCEPT_WANTED = false` restores the check that refuses a
+checkout whose marker names the commit about to be installed; one install and
+a crash before the lockfile save then fails `recoverable`.
 In `task_cache.qnt`, each switch turns off one integrity mechanism of the
 cache and fails `safety` or `fixes`.
 

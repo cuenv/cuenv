@@ -139,3 +139,5 @@ cuenv sync vcs --check
 ```
 
 Run `cuenv sync vcs` from the module root, or use `cuenv sync -A vcs`, when you remove dependencies so cuenv can prune stale lockfile and `.gitignore` entries across the workspace.
+
+If `cuenv sync vcs` is interrupted after it installed a checkout and before it saved `cuenv.lock`, run it again: a checkout whose ownership marker names the commit the sync is about to install is cuenv's own work, so the next run replaces it and saves the lockfile instead of refusing with "ownership marker ... expected ...". Local changes inside a checkout are still refused.

@@ -134,6 +134,14 @@ reports the error without signalling, and `cuenv up` leaves the session director
 in place for inspection.
 A confirmed stale controller can still be replaced by a new session.
 
+A running `cuenv up` owns its session through an exclusive lock on
+`.cuenv/run/<project>.lock`, which the operating system releases when the
+controller exits or crashes. A second `cuenv up` for the same project is
+refused while the lock is held, two of them started together cannot both win,
+and a session whose lock is free is stale whatever the recorded PID is now:
+`cuenv down` never signals a process only because it inherited that PID, and
+`cuenv up` is never refused because of it.
+
 ## Readiness probes
 
 A service is not "up" until it is *ready*. The `readiness` block tells cuenv how to decide. There is one probe per service in v1, chosen by `kind`. The probe runs repeatedly until it succeeds or the timeout elapses.

@@ -29,7 +29,7 @@ pub(super) fn prune_removed_vcs_dependencies(
                 let child_target = target.join(child);
                 if fs::symlink_metadata(&child_target).is_ok() {
                     let child_previous = child_locked(dependency, child, child_tree);
-                    ensure_replaceable_target(&child_target, Some(&child_previous))?;
+                    ensure_replaceable_target(&child_target, Some(&child_previous), None)?;
                     fs::remove_dir_all(&child_target)
                         .map_err(|e| Error::configuration(e.to_string()))?;
                 }
@@ -37,7 +37,7 @@ pub(super) fn prune_removed_vcs_dependencies(
             continue;
         }
         if fs::symlink_metadata(&target).is_ok() {
-            ensure_replaceable_target(&target, Some(dependency))?;
+            ensure_replaceable_target(&target, Some(dependency), None)?;
             fs::remove_dir_all(&target).map_err(|e| Error::configuration(e.to_string()))?;
         }
     }
@@ -217,7 +217,7 @@ pub(super) fn prepare_dependency(request: PrepareDependencyRequest<'_>) -> Resul
     validate_git_input("url", &locked.url)?;
     validate_git_input("reference", &locked.reference)?;
     validate_git_input("commit", &locked.commit)?;
-    ensure_replaceable_target(target, previous)?;
+    ensure_replaceable_target(target, previous, Some(locked))?;
     fs::create_dir_all(temp_root).map_err(|e| Error::configuration(e.to_string()))?;
     if let Some(ref subdir) = locked.subdir {
         return prepare_subdir_dependency(PrepareSubdirDependencyRequest {
@@ -355,7 +355,7 @@ pub(super) fn prepare_overlay_dependency(
     // the filesystem. A previous non-overlay entry owned the whole parent, so a
     // clean parent marker authorizes replacing its children during migration.
     if let Some(parent_previous) = previous_parent_materialization(previous) {
-        ensure_replaceable_target(target, Some(parent_previous))?;
+        ensure_replaceable_target(target, Some(parent_previous), None)?;
     } else {
         for child in locked.children.keys() {
             let child_target = target.join(child);
@@ -364,7 +364,15 @@ pub(super) fn prepare_overlay_dependency(
                     .get(child)
                     .map(|tree| child_locked(prev, child, tree))
             });
-            ensure_replaceable_target(&child_target, child_previous.as_ref())?;
+            let child_wanted = locked
+                .children
+                .get(child)
+                .map(|tree| child_locked(locked, child, tree));
+            ensure_replaceable_target(
+                &child_target,
+                child_previous.as_ref(),
+                child_wanted.as_ref(),
+            )?;
         }
     }
 
@@ -460,7 +468,7 @@ pub(super) fn prune_overlay_children(
             continue;
         }
         let child_previous = child_locked(previous, child, child_tree);
-        if ensure_replaceable_target(&child_target, Some(&child_previous)).is_ok() {
+        if ensure_replaceable_target(&child_target, Some(&child_previous), None).is_ok() {
             fs::remove_dir_all(&child_target).map_err(|e| Error::configuration(e.to_string()))?;
             removed.push(child.clone());
         }
@@ -487,7 +495,7 @@ pub(super) fn install_prepared_overlay_dependency(
     } = request;
     ensure_overlay_parent_target(target)?;
     if let Some(parent_previous) = previous_parent_materialization(previous) {
-        ensure_replaceable_target(target, Some(parent_previous))?;
+        ensure_replaceable_target(target, Some(parent_previous), None)?;
         let parent_target = paths::temporary_target_path(temp_root, target, "overlay")?;
         let parent_guard = TempPath::new(parent_target);
         fs::create_dir_all(parent_guard.path()).map_err(|e| Error::configuration(e.to_string()))?;
@@ -542,7 +550,20 @@ fn ensure_overlay_parent_target(target: &Path) -> Result<()> {
     Ok(())
 }
 
-fn ensure_replaceable_target(target: &Path, previous: Option<&LockedVcsDependency>) -> Result<()> {
+/// Refuse to replace `target` unless cuenv owns it and it holds no local work.
+///
+/// A checkout is owned when its marker names the commit `previous`, the
+/// lockfile entry, records. It is owned too when the marker names the commit
+/// `wanted` is about to install: a sync killed after the install and before
+/// it saved the lockfile leaves exactly that, and refusing it would strand the
+/// project until someone deleted the checkout by hand
+/// (`specs/quint/vcs_sync.qnt`, `recoverable`). The same checks on content
+/// apply either way, against the entry whose commit the marker names.
+fn ensure_replaceable_target(
+    target: &Path,
+    previous: Option<&LockedVcsDependency>,
+    wanted: Option<&LockedVcsDependency>,
+) -> Result<()> {
     match fs::symlink_metadata(target) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(Error::configuration(format!(
@@ -566,20 +587,25 @@ fn ensure_replaceable_target(target: &Path, previous: Option<&LockedVcsDependenc
             target.display()
         )));
     }
-    let previous = previous.ok_or_else(|| {
-        Error::configuration(format!(
-            "Refusing to overwrite VCS target '{}' without an existing lock entry",
-            target.display()
-        ))
-    })?;
-    if marker.trim() != previous.commit {
-        return Err(Error::configuration(format!(
-            "Refusing to overwrite VCS target '{}' with ownership marker {}, expected {}",
-            target.display(),
-            marker.trim(),
-            previous.commit
-        )));
-    }
+    // The lockfile entry wins when it matches: it is what the checkout was
+    // verified against last time, whatever the sync now wants.
+    let owner = previous
+        .filter(|previous| previous.commit == marker.trim())
+        .or_else(|| wanted.filter(|wanted| wanted.commit == marker.trim()));
+    let Some(previous) = owner else {
+        return Err(match previous {
+            Some(previous) => Error::configuration(format!(
+                "Refusing to overwrite VCS target '{}' with ownership marker {}, expected {}",
+                target.display(),
+                marker.trim(),
+                previous.commit
+            )),
+            None => Error::configuration(format!(
+                "Refusing to overwrite VCS target '{}' without an existing lock entry",
+                target.display()
+            )),
+        });
+    };
     validate_git_input("marker", marker.trim())?;
     if is_snapshot_materialization(previous) {
         let expected = expected_snapshot_tree(previous);

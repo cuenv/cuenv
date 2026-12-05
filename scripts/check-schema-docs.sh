@@ -180,6 +180,10 @@ if [[ ! -f "$adr_0009" ]] || ! grep -q '^status: Accepted$' "$adr_0009"; then
 	record_failure "$adr_0009 must document the active sync architecture"
 fi
 
+if ! bash scripts/check-quint-specs.sh; then
+	record_failure "Quint specs are out of step with their code or CI"
+fi
+
 if [[ "$fail" -ne 0 ]]; then
 	exit 1
 fi
