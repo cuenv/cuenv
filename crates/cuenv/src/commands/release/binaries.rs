@@ -107,10 +107,15 @@ pub async fn execute_release_binaries(opts: ReleaseBinariesOptions) -> cuenv_cor
     let release_version = release_binary_version(version, &manifest)?;
     let binary_name = release_binary_name(&manifest, release_config.binary.as_deref())?;
     let release_targets = release_binary_targets(targets.as_deref(), &release_config.targets)?;
-    let config = OrchestratorConfig::new(&binary_name, &release_version)
+    let mut config = OrchestratorConfig::new(&binary_name, &release_version)
         .with_targets(release_targets)
         .with_output_dir("target/release-artifacts")
         .with_dry_run(dry_run);
+    if let Some((owner, repo)) = release_repo(root, &release_config) {
+        config = config.with_download_url(format!(
+            "https://github.com/{owner}/{repo}/releases/download"
+        ));
+    }
     let phase = release_binary_phase(phase);
     let backends = release_binary_backends(BinaryBackendsInput {
         root,
@@ -128,7 +133,7 @@ pub async fn execute_release_binaries(opts: ReleaseBinariesOptions) -> cuenv_cor
     }))
 }
 
-fn release_binary_version(
+pub(super) fn release_binary_version(
     requested: Option<String>,
     manifest: &CargoManifest,
 ) -> cuenv_core::Result<String> {
@@ -142,7 +147,7 @@ fn release_binary_version(
         .map_err(|e| cuenv_core::Error::configuration(format!("Failed to read version: {e}")))
 }
 
-fn release_binary_name(
+pub(super) fn release_binary_name(
     manifest: &CargoManifest,
     configured: Option<&str>,
 ) -> cuenv_core::Result<String> {
@@ -158,7 +163,7 @@ fn release_binary_name(
         .ok_or_else(|| cuenv_core::Error::configuration("No packages found in workspace"))
 }
 
-fn release_binary_targets(
+pub(super) fn release_binary_targets(
     requested: Option<&[String]>,
     configured: &[String],
 ) -> cuenv_core::Result<Vec<Target>> {
@@ -282,12 +287,39 @@ fn add_homebrew_release_backend(
     let formula = config
         .and_then(|cfg| cfg.formula.as_deref())
         .unwrap_or(binary_name);
-    let config = cuenv_homebrew::HomebrewConfig::new(&tap, formula)
-        .with_license("AGPL-3.0-or-later")
-        .with_homepage(format!("https://github.com/{binary_name}"))
-        .with_token_env(token_env)
-        .with_tag_prefix(&release.git.tag_prefix);
+    let config = homebrew_config(&tap, formula, release);
     backends.push(Box::new(cuenv_homebrew::HomebrewBackend::new(config)));
+}
+
+#[cfg(feature = "homebrew")]
+/// The Homebrew backend's settings: the formula's metadata comes from the
+/// project's `release.backends.homebrew`, with the old defaults when unset.
+pub(super) fn homebrew_config(
+    tap: &str,
+    formula: &str,
+    release: &ReleaseConfig,
+) -> cuenv_homebrew::HomebrewConfig {
+    let homebrew = release.backends.as_ref().and_then(|b| b.homebrew.as_ref());
+    let mut config = cuenv_homebrew::HomebrewConfig::new(tap, formula)
+        .with_license(
+            homebrew
+                .and_then(|cfg| cfg.license.as_deref())
+                .unwrap_or("AGPL-3.0-or-later"),
+        )
+        .with_homepage(
+            homebrew
+                .and_then(|cfg| cfg.homepage.as_deref())
+                .map_or_else(|| format!("https://github.com/{formula}"), str::to_string),
+        )
+        .with_token_env(homebrew.map_or("HOMEBREW_TAP_TOKEN", |cfg| cfg.token_env.as_str()))
+        .with_tag_prefix(&release.git.tag_prefix);
+    if let Some(desc) = homebrew.and_then(|cfg| cfg.desc.as_deref()) {
+        config = config.with_desc(desc);
+    }
+    if homebrew.is_some_and(|cfg| cfg.assets == cuenv_release::HomebrewAssets::Binary) {
+        config = config.with_assets(cuenv_homebrew::AssetKind::Binary);
+    }
+    config
 }
 
 async fn run_release_binaries(
@@ -360,6 +392,18 @@ fn format_release_binaries_output(summary: &ReleaseBinariesOutput<'_>) -> String
 
 /// Gets the GitHub owner/repo from the git remote origin.
 #[cfg(feature = "github")]
+/// The GitHub repository a release lives in: `release.backends.github.repo`,
+/// else the `origin` remote.
+pub(super) fn release_repo(root: &Path, release: &ReleaseConfig) -> Option<(String, String)> {
+    release
+        .backends
+        .as_ref()
+        .and_then(|b| b.github.as_ref())
+        .and_then(|cfg| cfg.repo.as_deref())
+        .and_then(parse_repo)
+        .or_else(|| get_github_repo_from_remote(root))
+}
+
 fn get_github_repo_from_remote(root: &Path) -> Option<(String, String)> {
     let repo = gix::discover(root).ok()?;
     let remote = repo.find_remote("origin").ok()?;
@@ -367,15 +411,13 @@ fn get_github_repo_from_remote(root: &Path) -> Option<(String, String)> {
     parse_github_url(&url.to_bstring().to_string())
 }
 
-/// Parses a GitHub URL into (owner, repo).
-#[cfg(feature = "github")]
-fn parse_repo(repo: &str) -> Option<(String, String)> {
+/// Parses an "owner/repo" string.
+pub(super) fn parse_repo(repo: &str) -> Option<(String, String)> {
     let (owner, repo) = repo.split_once('/')?;
     Some((owner.to_string(), repo.to_string()))
 }
 
 /// Parses a GitHub URL into (owner, repo).
-#[cfg(feature = "github")]
 fn parse_github_url(url: &str) -> Option<(String, String)> {
     if let Some(rest) = url.strip_prefix("git@github.com:") {
         let path = rest.strip_suffix(".git").unwrap_or(rest);

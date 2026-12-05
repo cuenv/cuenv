@@ -391,6 +391,33 @@ Useful flags:
 - `--target linux-x64,darwin-arm64` — override the configured targets.
 - `--version <v>` — override the version (defaults to the workspace version).
 
+### Publish the Homebrew formula for uploaded binaries
+
+If your release workflow uploads bare binaries named `<binary>-<target>`
+itself (as cuenv's own does), configure the tap with `assets: "binary"` and run
+`cuenv release homebrew` after the upload:
+
+```cue
+release: {
+    binary: "mytool"
+    backends: {
+        github: repo: "acme/mytool"
+        homebrew: {
+            tap:      "acme/homebrew-tap"
+            desc:     "What mytool does"
+            homepage: "https://github.com/acme/mytool"
+            license:  "MIT"
+            assets:   "binary"
+        }
+    }
+}
+```
+
+```bash
+cuenv release homebrew --dry-run   # downloads the assets, prints the formula
+cuenv release homebrew             # pushes it to the tap
+```
+
 Backends activate from configuration *and* environment: the GitHub backend
 needs `GITHUB_TOKEN`, and the Homebrew backend needs the token named by its
 `tokenEnv` (default `HOMEBREW_TAP_TOKEN`). Backends are also feature-gated at

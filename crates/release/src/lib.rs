@@ -67,7 +67,7 @@ pub use changeset::{BumpType, Changeset, ChangesetManager, PackageChange};
 pub use commit_analyzer::{CommitAnalyzer, PackageAffect};
 pub use config::{
     ChangelogCategory, ChangelogConfig, CratesBackendConfig, CueBackendConfig, GitHubBackendConfig,
-    HomebrewBackendConfig, ReleaseBackendsConfig, ReleaseConfig, ReleaseGitConfig,
+    HomebrewAssets, HomebrewBackendConfig, ReleaseBackendsConfig, ReleaseConfig, ReleaseGitConfig,
     ReleasePackagesConfig, TagType, VersioningStrategy,
 };
 pub use conventional::{CommitParser, ConventionalCommit, TagSelection};

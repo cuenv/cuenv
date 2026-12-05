@@ -209,6 +209,10 @@ fn test_release_config_from_evaluated_env_cue_value() {
                 "homebrew": {
                     "tap": "cuenv/homebrew-tap",
                     "formula": "cuenv",
+                    "desc": "Typed environments",
+                    "homepage": "https://github.com/cuenv/cuenv",
+                    "license": "AGPL-3.0-or-later",
+                    "assets": "binary",
                     "tokenEnv": "TAP_TOKEN"
                 },
                 "crates": {
@@ -238,7 +242,15 @@ fn test_release_config_from_evaluated_env_cue_value() {
 
     let backends = config.backends.unwrap();
     assert!(backends.github.unwrap().draft);
-    assert_eq!(backends.homebrew.unwrap().token_env, "TAP_TOKEN");
+    let homebrew = backends.homebrew.unwrap();
+    assert_eq!(homebrew.token_env, "TAP_TOKEN");
+    assert_eq!(homebrew.desc.as_deref(), Some("Typed environments"));
+    assert_eq!(
+        homebrew.homepage.as_deref(),
+        Some("https://github.com/cuenv/cuenv")
+    );
+    assert_eq!(homebrew.license.as_deref(), Some("AGPL-3.0-or-later"));
+    assert_eq!(homebrew.assets, cuenv_release::HomebrewAssets::Binary);
     assert_eq!(backends.crates.unwrap().token_env, "CRATES_TOKEN");
     assert_eq!(backends.cue.unwrap().token_env, "CUE_TOKEN");
 }

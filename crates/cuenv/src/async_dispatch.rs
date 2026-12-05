@@ -224,7 +224,8 @@ async fn execute_output_command(
         command @ (Command::ReleasePrepare { .. }
         | Command::ReleaseVersion { .. }
         | Command::ReleasePublish { .. }
-        | Command::ReleaseBinaries { .. }) => {
+        | Command::ReleaseBinaries { .. }
+        | Command::ReleaseHomebrew { .. }) => {
             Some(execute_release_command(command, json_format).await)
         }
         _ => None,
@@ -338,6 +339,22 @@ async fn execute_release_command(
                 .with_version(version.clone());
 
             execute_release_binaries(opts, json_format).await
+        }
+        Command::ReleaseHomebrew {
+            path,
+            dry_run,
+            version,
+        } => {
+            let opts = commands::release::ReleaseHomebrewOptions::new(path.clone())
+                .with_dry_run(*dry_run)
+                .with_version(version.clone());
+            match commands::release::execute_release_homebrew(opts).await {
+                Ok(output) => print_enveloped_output(&output, json_format, EnvelopeField::Result),
+                Err(e) => Err(CliError::eval_with_help(
+                    format!("Release homebrew failed: {e}"),
+                    "Check that the release's binaries are uploaded and release.backends.homebrew is set",
+                )),
+            }
         }
         _ => unreachable!("release dispatch called for another command family"),
     }

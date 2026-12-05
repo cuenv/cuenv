@@ -2,7 +2,7 @@
 //!
 //! Generates and pushes Homebrew formulas to a tap repository.
 
-use crate::formula::{BinaryInfo, FormulaData, FormulaGenerator};
+use crate::formula::{AssetKind, BinaryInfo, FormulaData, FormulaGenerator};
 use cuenv_release::PackagedArtifact;
 use cuenv_release::backends::{BackendContext, PublishResult, ReleaseBackend};
 use cuenv_release::error::Result;
@@ -23,6 +23,10 @@ pub struct HomebrewConfig {
     pub license: String,
     /// Project homepage URL
     pub homepage: String,
+    /// One-line description (defaults to "<name> - environment management tool")
+    pub desc: Option<String>,
+    /// What the release's download URLs point at
+    pub assets: AssetKind,
     /// GitHub token for pushing to tap (reads from env if not set)
     pub token: Option<String>,
     /// Token environment variable name (default: `HOMEBREW_TAP_TOKEN`)
@@ -40,6 +44,8 @@ impl HomebrewConfig {
             formula: formula.into(),
             license: String::new(),
             homepage: String::new(),
+            desc: None,
+            assets: AssetKind::Archive,
             token: None,
             token_env: "HOMEBREW_TAP_TOKEN".to_string(),
             tag_prefix: String::new(),
@@ -57,6 +63,20 @@ impl HomebrewConfig {
     #[must_use]
     pub fn with_homepage(mut self, homepage: impl Into<String>) -> Self {
         self.homepage = homepage.into();
+        self
+    }
+
+    /// Sets the formula description.
+    #[must_use]
+    pub fn with_desc(mut self, desc: impl Into<String>) -> Self {
+        self.desc = Some(desc.into());
+        self
+    }
+
+    /// Sets what the release's download URLs point at.
+    #[must_use]
+    pub const fn with_assets(mut self, assets: AssetKind) -> Self {
+        self.assets = assets;
         self
     }
 
@@ -145,7 +165,11 @@ impl HomebrewBackend {
 
         FormulaData {
             class_name,
-            desc: format!("{} - environment management tool", ctx.name),
+            desc: self
+                .config
+                .desc
+                .clone()
+                .unwrap_or_else(|| format!("{} - environment management tool", ctx.name)),
             homepage: self.config.homepage.clone(),
             license: self.config.license.clone(),
             version: ctx.version.clone(),
@@ -157,7 +181,7 @@ impl HomebrewBackend {
     #[must_use]
     pub fn generate_formula(&self, ctx: &BackendContext, artifacts: &[PackagedArtifact]) -> String {
         let data = self.create_formula_data(ctx, artifacts);
-        FormulaGenerator::generate(&data)
+        FormulaGenerator::generate_for(&data, self.config.assets)
     }
 
     /// Creates an authenticated Octocrab client.
@@ -519,5 +543,32 @@ mod tests {
         let config = HomebrewConfig::new("owner/tap", "formula")
             .with_token_env("CUENV_TEST_HOMEBREW_TOKEN_DEFINITELY_MISSING_12345");
         assert!(config.get_token().is_none());
+    }
+
+    #[test]
+    fn test_generate_formula_binary_assets_and_desc() {
+        let config = HomebrewConfig::new("owner/tap", "cuenv")
+            .with_license("AGPL-3.0-or-later")
+            .with_homepage("https://github.com/cuenv/cuenv")
+            .with_desc("Typed environments")
+            .with_assets(AssetKind::Binary);
+        let backend = HomebrewBackend::new(config);
+        let ctx = BackendContext::new("cuenv", "0.82.0")
+            .with_download_url("https://github.com/cuenv/cuenv/releases/download");
+        let artifacts = vec![PackagedArtifact {
+            target: Target::LinuxX64,
+            archive_name: "cuenv-linux-x64".to_string(),
+            sha256: "abc".to_string(),
+            archive_path: std::path::PathBuf::new(),
+            checksum_path: std::path::PathBuf::new(),
+        }];
+
+        let formula = backend.generate_formula(&ctx, &artifacts);
+
+        assert!(formula.contains("desc \"Typed environments\""));
+        assert!(formula.contains(
+            "url \"https://github.com/cuenv/cuenv/releases/download/0.82.0/cuenv-linux-x64\""
+        ));
+        assert!(formula.contains("bin.install binary => \"cuenv\""));
     }
 }
