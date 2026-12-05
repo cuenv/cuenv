@@ -2090,6 +2090,7 @@ dependencies = [
  "libc",
  "miette",
  "notify",
+ "proptest",
  "regex",
  "serde",
  "serde_json",
