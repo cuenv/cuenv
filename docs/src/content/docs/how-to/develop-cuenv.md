@@ -138,6 +138,12 @@ failures:
 - `sql_state_store.qnt`: the SQL state backends (Turso, D1): lock row,
   fenced writes, retried statements and the CLI's release retry
   (`crates/infrastructure/src/state/sql/implementation.rs`).
+- `cache_maintenance.qnt`: local cache `gc`, `prune` and `verify --repair`
+  against concurrent tasks (`crates/cas/src/maintenance.rs`).
+- `service_session.qnt`: ownership of a `cuenv up` session across racing
+  controllers, crashes and PID reuse (`crates/services/src/session.rs`).
+- `vcs_sync.qnt`: `cuenv sync vcs` interrupted between install and the
+  lockfile save (`crates/cuenv/src/commands/sync/providers/vcs/`).
 - `task_cache.qnt`: the layered task cache, local and remote CAS and action
   cache (`crates/cas`, `crates/cas-remote`, `crates/task-exec/src/cache.rs`).
 
@@ -154,6 +160,12 @@ Rust: when you change one of those protocols, change its model in the same
 pull request and keep the invariant list in `flake.nix` in step. Each model
 has mutation switches (constants at the top) that turn off one mechanism, so
 you can confirm an invariant still catches the bug it exists for.
+
+`scripts/check-quint-specs.sh` (part of `cuenv task ci.schema-docs-check`)
+fails when a spec has no row in `specs/quint/README.md`, when the flake check
+does not run it or an invariant the README promises, or when a source file the
+README names no longer exists. Set `QUINT_DRIFT_BASE=origin/main` to also list
+modelled files a branch changed without touching their spec.
 
 ## Working with FFI
 

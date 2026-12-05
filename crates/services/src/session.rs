@@ -3,7 +3,7 @@
 //! Persists service state under `.cuenv/run/<project-hash>/` for
 //! `cuenv ps`, `cuenv logs`, `cuenv down`, and `cuenv restart`.
 
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -55,8 +55,20 @@ pub struct ServiceState {
 }
 
 /// Manages session state on disk.
+///
+/// Ownership of a project's session is an exclusive advisory lock on a
+/// `<hash>.lock` file next to the session directory, taken by `cuenv up` in
+/// [`SessionManager::create`] and held until the controller exits. The kernel
+/// drops the lock when the process dies, so a session is live exactly while
+/// its lock is held. This replaces probing the PID recorded in
+/// `session.json`, which let two controllers start together, signalled
+/// whatever process had inherited a dead controller's PID, and refused to
+/// start while one did. `specs/quint/service_session.qnt` models both.
 pub struct SessionManager {
     root: PathBuf,
+    /// Held by the controller that created the session; `None` for the
+    /// read-only views `load` returns to `ps`, `logs`, `down` and `restart`.
+    _lock: Option<File>,
 }
 
 /// Result of asking a persisted service session to shut down.
@@ -100,19 +112,32 @@ impl SessionManager {
     /// can't be created, or a live session exists.
     pub fn create(project_path: &Path, project_name: &str) -> crate::Result<Self> {
         let root = session_dir(project_path);
+        let lock_path = lock_path(&root);
+        if let Some(parent) = lock_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
 
-        // Check for existing live session
-        if root.join("session.json").exists() {
-            let existing = Self::load_info(&root)?;
-            if is_pid_alive(existing.controller_pid) {
+        // Owning the lock proves no other controller is live, so whatever a
+        // session directory holds is left over from one that exited.
+        let lock = open_lock_file(&lock_path)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                let owner = Self::load_info(&root).map_or_else(
+                    |_| String::new(),
+                    |info| format!(" (PID {})", info.controller_pid),
+                );
                 return Err(crate::Error::Session {
-                    message: format!(
-                        "another cuenv up session is running (PID {})",
-                        existing.controller_pid
-                    ),
+                    message: format!("another cuenv up session is running{owner}"),
                     help: Some("Run `cuenv down` first, or kill the existing process".into()),
                 });
             }
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+
+        if root.join("session.json").exists() {
+            // Unreadable metadata is kept for the user to inspect.
+            Self::load_info(&root)?;
             // Stale session — clean up
             let _ = fs::remove_dir_all(&root);
         }
@@ -132,9 +157,15 @@ impl SessionManager {
 
         let json = serde_json::to_string_pretty(&info)
             .map_err(|e| crate::Error::session(format!("failed to serialize session: {e}")))?;
-        fs::write(root.join("session.json"), json)?;
+        // Readers must never see a half-written file.
+        let staged = root.join("session.json.tmp");
+        fs::write(&staged, json)?;
+        fs::rename(&staged, root.join("session.json"))?;
 
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            _lock: Some(lock),
+        })
     }
 
     /// Load an existing session.
@@ -150,7 +181,7 @@ impl SessionManager {
                 help: Some("Run `cuenv up` first to start services".into()),
             });
         }
-        Ok(Self { root })
+        Ok(Self { root, _lock: None })
     }
 
     /// Read session info.
@@ -162,11 +193,10 @@ impl SessionManager {
         Self::load_info(&self.root)
     }
 
-    /// Whether the session controller process is still alive.
+    /// Whether a session controller still owns this session.
     #[must_use]
     pub fn is_alive(&self) -> bool {
-        self.info()
-            .is_ok_and(|info| is_pid_alive(info.controller_pid))
+        self.info().is_ok() && controller_holds_lock(&self.root)
     }
 
     /// Request graceful shutdown of the session controller.
@@ -177,7 +207,7 @@ impl SessionManager {
     /// process cannot be signalled.
     pub fn request_shutdown(&self) -> crate::Result<ShutdownRequestOutcome> {
         let info = self.info()?;
-        if !is_pid_alive(info.controller_pid) {
+        if !controller_holds_lock(&self.root) {
             return Ok(ShutdownRequestOutcome::Stale {
                 controller_pid: info.controller_pid,
             });
@@ -383,46 +413,37 @@ fn session_dir(project_path: &Path) -> PathBuf {
     project_path.join(".cuenv").join("run").join(short_hash)
 }
 
-/// Check if a process with the given PID is alive.
-///
-/// On Unix, only `ESRCH` establishes that the process is absent. Other probe
-/// errors cannot establish that removing its session is safe.
-fn is_pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-
-    #[cfg(unix)]
-    {
-        let Ok(raw_pid) = i32::try_from(pid) else {
-            return false;
-        };
-        #[expect(
-            unsafe_code,
-            reason = "kill(pid, 0) checks process liveness without sending a signal"
-        )]
-        // SAFETY: kill takes integer arguments and touches no Rust memory;
-        // signal 0 checks process existence without sending a signal.
-        let status = unsafe { libc::kill(raw_pid, 0) };
-        let result = if status == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        };
-        pid_probe_indicates_alive(result)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false // Conservative: assume dead on non-unix
-    }
+/// The lock file that carries ownership of the session in `root`. It sits
+/// beside the session directory, which stale-session cleanup removes.
+fn lock_path(root: &Path) -> PathBuf {
+    root.with_extension("lock")
 }
 
-#[cfg(unix)]
-fn pid_probe_indicates_alive(result: std::io::Result<()>) -> bool {
-    match result {
-        Ok(()) => true,
-        Err(error) => error.raw_os_error() != Some(libc::ESRCH),
+fn open_lock_file(path: &Path) -> crate::Result<File> {
+    Ok(File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?)
+}
+
+/// Whether some process holds the ownership lock of the session in `root`.
+///
+/// A probe that cannot say counts as held: removing a live controller's
+/// session is worse than keeping a stale one.
+fn controller_holds_lock(root: &Path) -> bool {
+    let file = match File::options().read(true).write(true).open(lock_path(root)) {
+        Ok(file) => file,
+        Err(error) => return error.kind() != ErrorKind::NotFound,
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            // The probe took the lock: nobody else holds it.
+            let _ = file.unlock();
+            false
+        }
+        Err(TryLockError::WouldBlock | TryLockError::Error(_)) => true,
     }
 }
 
@@ -530,33 +551,62 @@ mod tests {
     }
 
     #[test]
-    fn test_is_pid_alive_self() {
-        // Our own PID should be alive
-        assert!(is_pid_alive(std::process::id()));
+    fn a_session_is_alive_while_its_controller_holds_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionManager::create(dir.path(), "test-project").unwrap();
+        let viewer = SessionManager::load(dir.path()).unwrap();
+        assert!(viewer.is_alive());
+
+        drop(session);
+        assert!(!viewer.is_alive());
     }
 
     #[test]
-    fn test_is_pid_alive_dead() {
-        // PID 999999 is almost certainly not running
-        assert!(!is_pid_alive(999_999));
+    fn a_second_controller_is_refused_while_the_first_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = SessionManager::create(dir.path(), "first").unwrap();
+
+        let Err(error) = SessionManager::create(dir.path(), "second") else {
+            panic!("a live session must not be replaced");
+        };
+        assert!(error.to_string().contains("another cuenv up session"));
+        assert!(error.to_string().contains(&std::process::id().to_string()));
+        assert_eq!(first.info().unwrap().project_name, "first");
+
+        // Once the first controller is gone, the next one takes over.
+        drop(first);
+        let second = SessionManager::create(dir.path(), "second").unwrap();
+        assert_eq!(second.info().unwrap().project_name, "second");
     }
 
-    #[cfg(unix)]
     #[test]
-    fn only_esrch_proves_a_controller_process_is_absent() {
-        assert!(pid_probe_indicates_alive(Ok(())));
-        assert!(!pid_probe_indicates_alive(Err(
-            std::io::Error::from_raw_os_error(libc::ESRCH)
-        )));
-        assert!(pid_probe_indicates_alive(Err(
-            std::io::Error::from_raw_os_error(libc::EPERM)
-        )));
-        assert!(pid_probe_indicates_alive(Err(
-            std::io::Error::from_raw_os_error(libc::EINVAL)
-        )));
-        assert!(pid_probe_indicates_alive(Err(std::io::Error::other(
-            "probe failed without an OS error code"
-        ))));
+    fn a_live_process_at_the_recorded_pid_is_not_a_live_controller() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionManager::create(dir.path(), "test-project").unwrap();
+        // The controller is gone; its session.json names this very process,
+        // as it would name an unrelated one that inherited the PID.
+        drop(session);
+        let viewer = SessionManager::load(dir.path()).unwrap();
+        assert_eq!(viewer.info().unwrap().controller_pid, std::process::id());
+
+        // `down` must not signal it (this test process would be interrupted),
+        // and `up` must not be refused because of it.
+        assert!(!viewer.is_alive());
+        assert_eq!(
+            viewer.request_shutdown().unwrap(),
+            ShutdownRequestOutcome::Stale {
+                controller_pid: std::process::id()
+            }
+        );
+        SessionManager::create(dir.path(), "replacement").unwrap();
+    }
+
+    #[test]
+    fn session_json_is_replaced_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionManager::create(dir.path(), "test-project").unwrap();
+        assert!(!session.root().join("session.json.tmp").exists());
+        assert!(session.info().is_ok());
     }
 
     #[test]
@@ -570,11 +620,10 @@ mod tests {
     fn test_request_shutdown_reports_stale_controller() {
         let dir = tempfile::tempdir().unwrap();
         let session = SessionManager::create(dir.path(), "test-project").unwrap();
-        let mut info = session.info().unwrap();
-        info.controller_pid = 999_999;
-        let json = serde_json::to_string_pretty(&info).unwrap();
-        fs::write(session.root().join("session.json"), json).unwrap();
+        overwrite_controller_pid(&session, 999_999);
+        drop(session);
 
+        let session = SessionManager::load(dir.path()).unwrap();
         let outcome = session.request_shutdown().unwrap();
         assert_eq!(
             outcome,
@@ -612,8 +661,9 @@ mod tests {
         info.controller_pid = 0;
         let zero_pid = serde_json::to_string(&info).unwrap();
 
+        let path = session.root().join("session.json");
+        drop(session);
         for metadata in [zero_pid, "{invalid json".to_string()] {
-            let path = session.root().join("session.json");
             fs::write(&path, &metadata).unwrap();
             let Err(error) = SessionManager::create(dir.path(), "replacement") else {
                 panic!("corrupt session must not be replaced");
@@ -629,20 +679,7 @@ mod tests {
         let session = SessionManager::create(dir.path(), "test-project").unwrap();
         let stale_marker = session.root().join("stale-marker");
         fs::write(&stale_marker, "old session").unwrap();
-
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--list",
-                "--exact",
-                "session::tests::creating_a_session_still_removes_a_stale_session",
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn a controller process");
-        let pid = child.id();
-        assert!(child.wait().expect("reap controller process").success());
-        overwrite_controller_pid(&session, pid);
+        drop(session);
 
         let replacement = SessionManager::create(dir.path(), "replacement").unwrap();
         assert!(!stale_marker.exists());
@@ -666,6 +703,7 @@ mod tests {
         assert!(error.to_string().contains("corrupt session.json"));
         assert!(error.to_string().contains("does not fit platform pid_t"));
         assert!(!session.is_alive());
+        drop(session);
         let Err(error) = SessionManager::create(dir.path(), "replacement") else {
             panic!("out-of-range PID must not be treated as a stale session");
         };
@@ -699,9 +737,7 @@ mod tests {
                 .expect_err("zero controller PID must be rejected");
             assert!(error.to_string().contains("corrupt session.json"));
             assert!(loaded.root().join("session.json").exists());
-            assert!(!is_pid_alive(0));
             assert!(signal_controller_shutdown(0).is_err());
-            assert!(!is_pid_alive(u32::MAX));
             assert!(signal_controller_shutdown(u32::MAX).is_err());
             return;
         }

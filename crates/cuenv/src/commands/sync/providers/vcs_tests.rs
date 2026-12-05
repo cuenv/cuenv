@@ -564,6 +564,71 @@ fn workspace_sync_allows_renamed_dependency_at_same_path() {
     assert!(lockfile.find_vcs("renamed").is_some());
 }
 
+/// A sync killed after it installed a checkout and before it saved cuenv.lock
+/// leaves a checkout ahead of the lockfile. The next sync must finish the job
+/// rather than refuse the checkout it was about to install
+/// (`specs/quint/vcs_sync.qnt`, `recoverable`).
+#[test]
+fn an_interrupted_sync_is_resumed_by_the_next_one() {
+    let source = create_source_repo();
+    let workspace = create_workspace();
+    let dependency = CollectedVcsDependency {
+        name: "lib".to_string(),
+        spec: VcsDependency {
+            url: source.path().display().to_string(),
+            reference: "main".to_string(),
+            vendor: false,
+            path: ".cuenv/vcs/lib".to_string(),
+            subdir: None,
+            overlay: false,
+        },
+    };
+    sync_vcs!(
+        workspace.path(),
+        vec![dependency.clone()],
+        &SyncOptions::default(),
+        VcsSyncScope::Path,
+    )
+    .expect("first sync should succeed");
+    let lockfile_path = workspace.path().join(LOCKFILE_NAME);
+    let before_update = fs::read(&lockfile_path).expect("read lockfile");
+
+    fs::write(source.path().join("lib.txt"), "newer\n").expect("change source");
+    commit_all(source.path(), "newer").expect("a commit");
+    let update = SyncOptions {
+        update_tools: Some(Vec::new()),
+        ..SyncOptions::default()
+    };
+    sync_vcs!(
+        workspace.path(),
+        vec![dependency.clone()],
+        &update,
+        VcsSyncScope::Path,
+    )
+    .expect("update should succeed");
+
+    // The process died after the install and before the lockfile was saved.
+    fs::write(&lockfile_path, before_update).expect("restore the old lockfile");
+
+    sync_vcs!(
+        workspace.path(),
+        vec![dependency],
+        &update,
+        VcsSyncScope::Path,
+    )
+    .expect("the next sync should resume");
+
+    let lockfile = Lockfile::load(&lockfile_path)
+        .expect("load lockfile")
+        .expect("lockfile remains");
+    let marker = fs::read_to_string(workspace.path().join(".cuenv/vcs/lib/.cuenv-vcs"))
+        .expect("ownership marker");
+    assert_eq!(
+        lockfile.find_vcs("lib").expect("lib is locked").commit,
+        marker.trim()
+    );
+}
+
 fn create_workspace() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     init_repository(dir.path()).expect("a repository");

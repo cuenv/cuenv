@@ -633,6 +633,12 @@
             --invariants safety unlockReportsTruth
           quint verify hook_runs.qnt --backend=tlc --tlc-config=tlc.json \
             --invariants safety
+          quint verify cache_maintenance.qnt --backend=tlc --tlc-config=tlc.json \
+            --invariants safety
+          quint verify service_session.qnt --backend=tlc --tlc-config=tlc.json \
+            --invariants safety
+          quint verify vcs_sync.qnt --backend=tlc --tlc-config=tlc.json \
+            --invariants safety
           touch $out
         '';
 
