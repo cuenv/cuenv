@@ -1013,9 +1013,20 @@ fn is_git_object_id(value: &str) -> bool {
 
 fn validate_locked_vcs_path(path: &str) -> Result<(), String> {
     let components = parse_locked_relative_components(path)?;
-    if components.iter().any(|component| component == ".git")
-        || components.starts_with(&[".cuenv".to_string(), "vcs".to_string(), "cache".to_string()])
-        || components.starts_with(&[".cuenv".to_string(), "vcs".to_string(), "tmp".to_string()])
+    // Compare without regard to case: the default file systems on macOS and
+    // Windows treat `.GIT` as `.git` and `.CUENV/vcs/cache` as the cache.
+    let is_internal = |reserved: &[&str]| {
+        components.len() >= reserved.len()
+            && components
+                .iter()
+                .zip(reserved)
+                .all(|(component, reserved)| component.eq_ignore_ascii_case(reserved))
+    };
+    if components
+        .iter()
+        .any(|component| component.eq_ignore_ascii_case(".git"))
+        || is_internal(&[".cuenv", "vcs", "cache"])
+        || is_internal(&[".cuenv", "vcs", "tmp"])
     {
         return Err("path targets cuenv or git internals".to_string());
     }
@@ -1031,7 +1042,10 @@ fn validate_locked_vcs_path(path: &str) -> Result<(), String> {
 /// directories.
 fn validate_locked_vcs_subdir(subdir: &str) -> Result<(), String> {
     let components = parse_locked_relative_components(subdir)?;
-    if components.iter().any(|component| component == ".git") {
+    if components
+        .iter()
+        .any(|component| component.eq_ignore_ascii_case(".git"))
+    {
         return Err("subdir must not contain a '.git' component".to_string());
     }
     Ok(())

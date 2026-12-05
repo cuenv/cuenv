@@ -29,7 +29,7 @@
     "tools"
   ],
   "rustStyleFiles": [],
-  "rustStyleInputTrees": [],
+  "rustStyleInputTrees": ["tools/fuzz/fuzz_targets"],
   "cueTrees": [
     "cue.mod",
     "schema"

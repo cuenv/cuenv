@@ -1862,6 +1862,7 @@ dependencies = [
  "chrono",
  "criterion",
  "indicatif",
+ "proptest",
  "serde",
  "serde_json",
  "tokio",
@@ -1990,6 +1991,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pgp",
+ "proptest",
  "prost",
  "quick-xml",
  "reqwest 0.13.4",
@@ -2017,8 +2019,10 @@ name = "cuenv-manifest"
 version = "0.81.3"
 dependencies = [
  "cuenv-task-graph",
+ "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "toml 0.9.12+spec-1.1.0",
 ]
@@ -2086,6 +2090,7 @@ dependencies = [
  "libc",
  "miette",
  "notify",
+ "proptest",
  "regex",
  "serde",
  "serde_json",

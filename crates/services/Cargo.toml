@@ -35,6 +35,7 @@ miette = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
+proptest = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

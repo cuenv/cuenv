@@ -56,6 +56,7 @@ fake-s3 = []
 
 [dev-dependencies]
 rusqlite = { workspace = true }
+proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing-subscriber = { workspace = true }
