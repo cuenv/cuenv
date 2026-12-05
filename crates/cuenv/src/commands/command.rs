@@ -267,6 +267,15 @@ pub enum Command {
         /// Version string override.
         version: Option<String>,
     },
+    /// Publish the Homebrew formula for uploaded release binaries.
+    ReleaseHomebrew {
+        /// Path to the repository root.
+        path: String,
+        /// Read the assets and build the formula without pushing it.
+        dry_run: DryRun,
+        /// Version string override.
+        version: Option<String>,
+    },
     /// Generate shell completion scripts.
     Completions {
         /// Target shell for completions.

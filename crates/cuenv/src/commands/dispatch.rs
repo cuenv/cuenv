@@ -113,6 +113,7 @@ impl CommandExecutor {
             | Command::ReleaseVersion { .. }
             | Command::ReleasePublish { .. }
             | Command::ReleaseBinaries { .. }
+            | Command::ReleaseHomebrew { .. }
             | Command::SecretsSetup { .. }
             | Command::RuntimeOciActivate
             | Command::ToolsDownload

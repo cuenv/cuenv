@@ -30,4 +30,4 @@ mod backend;
 mod formula;
 
 pub use backend::{HomebrewBackend, HomebrewConfig};
-pub use formula::{BinaryInfo, FormulaData, FormulaGenerator};
+pub use formula::{AssetKind, BinaryInfo, FormulaData, FormulaGenerator};

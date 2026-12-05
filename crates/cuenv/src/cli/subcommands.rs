@@ -1128,6 +1128,27 @@ pub enum ReleaseCommands {
         #[arg(long, help = "Version to release (default: from Cargo.toml)")]
         version: Option<String>,
     },
+    /// Publish the Homebrew formula for a release whose binaries are uploaded.
+    #[command(
+        about = "Publish the Homebrew formula for a release whose binaries are uploaded",
+        long_about = "Downloads <binary>-<target> of each target from the GitHub release, \
+                      checksums them, and pushes the formula to the tap configured in \
+                      release.backends.homebrew. Run it after the binaries are uploaded."
+    )]
+    Homebrew {
+        /// Path to project root.
+        #[arg(long, short = 'p', help = "Path to project root", default_value = ".")]
+        path: String,
+        /// Read the assets and print the formula without pushing it.
+        #[arg(
+            long,
+            help = "Read the assets and print the formula without pushing it"
+        )]
+        dry_run: bool,
+        /// Version to release (default: from Cargo.toml).
+        #[arg(long, help = "Version to release (default: from Cargo.toml)")]
+        version: Option<String>,
+    },
 }
 
 /// Cache diagnostics and maintenance subcommands.

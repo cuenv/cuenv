@@ -6,12 +6,16 @@
 //! - `cuenv changeset from-commits` - Generate changeset from conventional commits
 //! - `cuenv release version` - Calculate and apply version bumps
 //! - `cuenv release publish` - Publish workspace packages to crates.io in dependency order
+//! - `cuenv release binaries` - Build, package and publish binary releases
+//! - `cuenv release homebrew` - Publish the Homebrew formula for uploaded release binaries
 
 mod binaries;
+mod homebrew;
 mod implementation;
 mod prepare;
 
 pub use binaries::{ReleaseBinariesOptions, ReleaseBinariesPhase, execute_release_binaries};
+pub use homebrew::{ReleaseHomebrewOptions, execute_release_homebrew};
 #[cfg(test)]
 pub use implementation::execute_changeset_status;
 pub use implementation::{

@@ -1501,6 +1501,34 @@ cuenv release binaries --dry-run
 cuenv release binaries --build-only --target x86_64-unknown-linux-gnu,aarch64-apple-darwin
 ```
 
+#### `cuenv release homebrew`
+
+Publish the Homebrew formula for a release whose binaries are already
+uploaded. It downloads `<binary>-<target>` of each target from the GitHub
+release, checksums them, and pushes the formula to the tap named by
+`release.backends.homebrew`. Set `assets: "binary"` there; the release's
+repository is `release.backends.github.repo`, else the `origin` remote.
+
+```bash
+cuenv release homebrew [OPTIONS]
+```
+
+**Options:**
+
+- `-p, --path <PATH>`: Path to project root. Default: `.`
+- `--dry-run`: Read the assets and print the formula without pushing it.
+- `--version <VER>`: Version to release. Default: read from `Cargo.toml`.
+
+The token comes from the env var named by `tokenEnv` (default
+`HOMEBREW_TAP_TOKEN`).
+
+**Example:**
+
+```bash
+# Print the formula for an already published release
+cuenv release homebrew --dry-run --version 0.81.3
+```
+
 :::note[Release backends are partial]
 Config-driven release backends are not complete. Use `--dry-run` to verify behavior, and see [Schema status](/reference/schema/status/) for current support.
 :::

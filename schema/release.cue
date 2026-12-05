@@ -19,6 +19,16 @@ package schema
 	tap!: string
 	// Formula name (default: project name)
 	formula?: string
+	// One-line formula description
+	desc?: string
+	// Project homepage URL
+	homepage?: string
+	// SPDX license identifier (e.g., "AGPL-3.0-or-later")
+	license?: string
+	// What the release's download URLs point at: "archive" for .tar.gz files
+	// holding the binary, "binary" for the bare binary of each platform
+	// (assets named <binary>-<target>, as `cuenv release homebrew` reads them).
+	assets?: "archive" | "binary" | *"archive"
 	// Token env var name for pushing to tap (default: HOMEBREW_TAP_TOKEN)
 	tokenEnv?: string | *"HOMEBREW_TAP_TOKEN"
 }

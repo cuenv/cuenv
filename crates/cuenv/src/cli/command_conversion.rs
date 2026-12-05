@@ -482,6 +482,19 @@ fn release_command(subcommand: ReleaseCommands) -> Command {
             targets: target,
             version,
         },
+        ReleaseCommands::Homebrew {
+            path,
+            dry_run,
+            version,
+        } => Command::ReleaseHomebrew {
+            path,
+            dry_run: if dry_run {
+                cuenv_core::DryRun::Yes
+            } else {
+                cuenv_core::DryRun::No
+            },
+            version,
+        },
     }
 }
 

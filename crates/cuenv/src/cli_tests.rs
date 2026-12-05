@@ -1096,6 +1096,34 @@ fn test_release_binaries_command() {
 }
 
 #[test]
+fn test_release_homebrew_command() {
+    let cli = Cli::try_parse_from([
+        "cuenv",
+        "release",
+        "homebrew",
+        "--dry-run",
+        "--version",
+        "0.82.0",
+    ])
+    .unwrap();
+
+    let Some(Commands::Release {
+        subcommand:
+            ReleaseCommands::Homebrew {
+                path,
+                dry_run,
+                version,
+            },
+    }) = cli.command
+    else {
+        panic!("Expected Release Homebrew command");
+    };
+    assert_eq!(path, ".");
+    assert!(dry_run);
+    assert_eq!(version.as_deref(), Some("0.82.0"));
+}
+
+#[test]
 fn test_changeset_add_package_parsing() {
     let cmd = Commands::Changeset {
         subcommand: ChangesetCommands::Add {

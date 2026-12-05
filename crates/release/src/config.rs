@@ -214,9 +214,28 @@ pub struct HomebrewBackendConfig {
     pub tap: String,
     /// Formula name.
     pub formula: Option<String>,
+    /// One-line formula description.
+    pub desc: Option<String>,
+    /// Project homepage URL.
+    pub homepage: Option<String>,
+    /// SPDX license identifier.
+    pub license: Option<String>,
+    /// What the release's download URLs point at.
+    pub assets: HomebrewAssets,
     /// Token environment variable name.
     #[serde(rename = "tokenEnv")]
     pub token_env: String,
+}
+
+/// What a Homebrew formula's download URLs point at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HomebrewAssets {
+    /// A `.tar.gz` archive that holds the binary.
+    #[default]
+    Archive,
+    /// The bare binary, one file per platform.
+    Binary,
 }
 
 impl Default for HomebrewBackendConfig {
@@ -224,6 +243,10 @@ impl Default for HomebrewBackendConfig {
         Self {
             tap: String::new(),
             formula: None,
+            desc: None,
+            homepage: None,
+            license: None,
+            assets: HomebrewAssets::Archive,
             token_env: "HOMEBREW_TAP_TOKEN".to_string(),
         }
     }

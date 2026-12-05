@@ -2677,6 +2677,10 @@ Updates a Homebrew tap.
 | ---------- | -------- | --------------------- | ---------------------------------------- |
 | `tap`      | `string` | **required**          | Tap repository in `owner/repo` form      |
 | `formula`  | `string` | project name          | Formula name                             |
+| `desc`     | `string` | `<name> - environment management tool` | One-line formula description |
+| `homepage` | `string` | `https://github.com/<formula>` | Project homepage URL            |
+| `license`  | `string` | `AGPL-3.0-or-later`   | SPDX license identifier                  |
+| `assets`   | `"archive" \| "binary"` | `"archive"` | `"archive"` points the formula at `.tar.gz` files holding the binary; `"binary"` at the bare `<binary>-<target>` file of each platform, as `cuenv release homebrew` reads them |
 | `tokenEnv` | `string` | `HOMEBREW_TAP_TOKEN`  | Env var holding the token used to push to the tap |
 
 #### #CratesBackend
