@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 44b7b3c86f9a504b72b3444d8e09e9260dd52df77521b89e8536658649eba014 # shrinks to case = [false, false, false, true], prefix = None, suffix = None
+cc 48eab6ffdedf19725661002bbd6c19a2c021a8d2feb0b5766e3b5d1937241b8d # shrinks to providers = {}, vcs = {"a": LockedVcsDependency { url: "https://a.example/a.git", reference: "0", commit: "0000000000000000000000000000000000000000", tree: "0000000000000000000000000000000000000000", vendor: false, path: ".", subdir: None, subtree: None, overlay: false, children: {} }}
