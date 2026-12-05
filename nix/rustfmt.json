@@ -1,0 +1,8 @@
+{
+  "edition": "2024",
+  "config": {
+    "format_macro_matchers": "true",
+    "hex_literal_case": "Lower",
+    "imports_granularity": "Module"
+  }
+}

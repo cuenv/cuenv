@@ -41,6 +41,10 @@ let _baseInputs = [
 // fails when the two drift.
 _flakeSourceFiles: _ @embed(file="nix/source-files.json")
 
+// The rustfmt settings the flake's formatting check uses (nix/rustfmt.json), so
+// `cuenv fmt` formats the way that check expects.
+_rustfmt: _ @embed(file="nix/rustfmt.json")
+
 let _flakeInputs = list.Concat([
 	["flake.nix", "flake.lock"],
 	_flakeSourceFiles.files,
@@ -94,7 +98,7 @@ schema.#Project & {
 
 	hooks: onEnter: nix: xNix.#NixFlake
 
-	formatters: rust: {edition: "2024"}
+	formatters: rust: {edition: _rustfmt.edition, config: _rustfmt.config}
 
 	// ============================================================================
 	// Configuration

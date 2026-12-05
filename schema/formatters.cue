@@ -19,6 +19,11 @@ package schema
 
 	// Rust edition for formatting rules
 	edition?: "2018" | "2021" | "2024"
+
+	// rustfmt options passed as `--config key=value,...`, in key order. Use
+	// this for options rustfmt's configuration file does not accept on the
+	// stable toolchain, such as `imports_granularity: "Module"`.
+	config?: [string]: string
 }
 
 // #NixFormatter configures Nix file formatting.
