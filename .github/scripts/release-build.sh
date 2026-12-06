@@ -65,7 +65,9 @@ if [[ "$CUENV_ARCH" == linux-* ]]; then
 	fi
 else
 	load_commands="$(otool -l "$binary")"
-	if [[ "$load_commands" == *"/nix/store/"* || "$(otool -L "$binary")" == *"/nix/store/"* ]]; then
+	# otool -L prints the file's own path first; only the libraries matter.
+	linked_libraries="$(otool -L "$binary" | tail -n +2)"
+	if [[ "$load_commands" == *"/nix/store/"* || "$linked_libraries" == *"/nix/store/"* ]]; then
 		echo "Release binary references a Nix store runtime dependency" >&2
 		exit 1
 	fi
