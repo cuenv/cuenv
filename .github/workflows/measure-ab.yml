@@ -1,0 +1,51 @@
+# THROWAWAY measurement workflow. Never merge. Compares Nix check derivations
+# (A) with cargo in the dev shell, with and without the cuenv task cache (B).
+name: measure-ab
+on:
+  pull_request:
+    paths:
+    - .github/workflows/measure-ab.yml
+    - .github/measure/**
+  workflow_dispatch: {}
+
+jobs:
+  measure:
+    name: measure-${{ matrix.part }}
+    runs-on: namespace-profile-cuenv-linux-x86
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [a-warm, a-cold, b-cargo, b-cuenv]
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 2
+    - name: Setup Namespace Nix Cache
+      uses: namespacelabs/nscloud-cache-action@v1
+      with:
+        cache: nix
+    - name: Prepare Namespace Nix Cache
+      run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi\nif [ \"$(uname -s)\" = Linux ] && [ ! -e /run/systemd/system ] && [ -d /nix ] && [ ! -w /nix ]; then\n\tsudo chown -R \"$(id -u):$(id -g)\" /nix\nfi"
+    - name: Install Nix
+      uses: cachix/install-nix-action@v32
+      with:
+        extra_nix_config: accept-flake-config = true
+        install_url: https://releases.nixos.org/nix/nix-2.31.2/install
+    - name: Setup Cachix
+      uses: cachix/cachix-action@v17
+      with:
+        authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
+        name: cuenv
+    - name: Machine
+      run: |
+        nproc; free -g | head -2; uname -r
+    - name: Measure ${{ matrix.part }}
+      run: bash .github/measure/${{ matrix.part }}.sh
+    - name: Upload results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: measure-${{ matrix.part }}
+        path: /tmp/measure/
