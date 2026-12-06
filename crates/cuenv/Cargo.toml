@@ -127,6 +127,7 @@ tempfile = { workspace = true }
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
+proptest = { workspace = true }
 # `test-util` enables paused-clock runtimes (`Builder::start_paused`) in tests.
 tokio = { workspace = true, features = ["test-util"] }
 temp-env = { workspace = true }

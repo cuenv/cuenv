@@ -330,6 +330,14 @@ The `cuenv-release` workflow builds every binary with these outputs:
 repeats the loader, glibc, deployment-target and `/nix/store` checks and the
 smoke test on the result.
 
+The release commands are covered by property tests, not only examples:
+`release verify` is checked against generated ELF and Mach-O headers (every
+store path is refused, system-only linkage passes, damaged input never
+panics), `--since` against every way of naming a boundary, `release prepare`
+against any change to a tracked file, and the Homebrew upload against any
+version and checksum. The `release_verify` target in `tools/fuzz` fuzzes the
+verifier with arbitrary bytes in the nightly `cuenv-fuzz` workflow.
+
 ### How a release happens
 
 1. Run `cuenv release prepare` (`--version X.Y.Z` to choose the version). It

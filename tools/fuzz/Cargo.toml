@@ -17,6 +17,7 @@ libfuzzer-sys = "0.4"
 cuenv-events = { path = "../../crates/events" }
 cuenv-infrastructure = { path = "../../crates/infrastructure" }
 cuenv-manifest = { path = "../../crates/manifest" }
+cuenv-release = { path = "../../crates/release" }
 cuenv-services = { path = "../../crates/services" }
 
 [[bin]]
@@ -43,6 +44,13 @@ bench = false
 [[bin]]
 name = "duration"
 path = "fuzz_targets/duration.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "release_verify"
+path = "fuzz_targets/release_verify.rs"
 test = false
 doc = false
 bench = false
