@@ -177,8 +177,13 @@ fn check_versions(root: &Path, version: &str) -> cuenv_core::Result<Vec<Finding>
         }
     }
 
+    let pins = LockPins {
+        root,
+        packages: &workspace_packages,
+        version,
+    };
     for lock in cargo_locks(root) {
-        findings.extend(check_lock(root, &lock, &workspace_packages, version)?);
+        findings.extend(check_lock(&pins, &lock)?);
     }
     Ok(findings)
 }
@@ -208,14 +213,21 @@ fn cargo_locks(root: &Path) -> Vec<PathBuf> {
     locks
 }
 
+/// What a lockfile must pin its workspace crates to.
+struct LockPins<'a> {
+    root: &'a Path,
+    packages: &'a HashSet<String>,
+    version: &'a str,
+}
+
 /// Checks the entries of a lockfile that are workspace crates: they have no
 /// registry source, and their version must be the release version.
-fn check_lock(
-    root: &Path,
-    lock: &Path,
-    workspace_packages: &HashSet<String>,
-    version: &str,
-) -> cuenv_core::Result<Vec<Finding>> {
+fn check_lock(pins: &LockPins<'_>, lock: &Path) -> cuenv_core::Result<Vec<Finding>> {
+    let LockPins {
+        root,
+        packages: workspace_packages,
+        version,
+    } = *pins;
     let label = lock
         .strip_prefix(root)
         .unwrap_or(lock)
@@ -450,13 +462,18 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    fn run(name: &str, status: &str, conclusion: Option<&str>, created_at: &str) -> WorkflowRun {
+    fn run(name: &str, status: &str, conclusion: Option<&str>) -> WorkflowRun {
         WorkflowRun {
             name: name.to_string(),
             status: status.to_string(),
             conclusion: conclusion.map(str::to_string),
-            created_at: created_at.to_string(),
+            created_at: String::new(),
         }
+    }
+
+    fn at(created_at: &str, mut run: WorkflowRun) -> WorkflowRun {
+        run.created_at = created_at.to_string();
+        run
     }
 
     fn workspace(version: &str, lock_version: &str, app_lock_version: &str) -> TempDir {
@@ -575,15 +592,19 @@ mod tests {
     #[test]
     fn workflows_use_the_latest_run_of_each() {
         let runs = vec![
-            run("ci", "completed", Some("failure"), "2026-12-06T10:00:00Z"),
-            run("ci", "completed", Some("success"), "2026-12-06T10:30:00Z"),
-            run(
-                "darwin",
-                "completed",
-                Some("failure"),
+            at(
                 "2026-12-06T10:00:00Z",
+                run("ci", "completed", Some("failure")),
             ),
-            run("arm", "in_progress", None, "2026-12-06T10:00:00Z"),
+            at(
+                "2026-12-06T10:30:00Z",
+                run("ci", "completed", Some("success")),
+            ),
+            at(
+                "2026-12-06T10:00:00Z",
+                run("darwin", "completed", Some("failure")),
+            ),
+            at("2026-12-06T10:00:00Z", run("arm", "in_progress", None)),
         ];
         let required: Vec<String> = ["ci", "darwin", "arm", "missing"]
             .iter()
