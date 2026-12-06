@@ -10,9 +10,10 @@ python3 - <<'PY'
 import re
 s = open('env.cue').read()
 s = s.replace('''	args:      ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
-			inputs:    _baseInputs''', '''	args:      ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
 			cache: mode: "read-write"
-			inputs:    _baseInputs''')
+			inputs:    list.Concat([_baseInputs, ["clippy.toml", ".cargo/config.toml"]])''', '''	args:      ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
+			cache: mode: "read-write"
+			inputs:    list.Concat([_baseInputs, ["clippy.toml", ".cargo/config.toml"]])''')
 open('env.cue','w').write(s)
 PY
 git diff --stat env.cue | tee /tmp/measure/env-patch.txt
@@ -25,15 +26,16 @@ t C_lint_edit_miss "$CUENV" task lint --skip-dependencies
 cp -r ~/.cache/cuenv /tmp/measure/cuenv-cache-listing 2>/dev/null || true
 "$CUENV" cache stats > /tmp/measure/cache-stats-local.txt 2>&1 || true
 # Remote: does a task publish, and does a fresh runner get a hit?
-nix shell nixpkgs#bazel-remote -c bash -c '
+nix shell --inputs-from . nixpkgs#bazel-remote -c bash -c '
   bazel-remote --dir /tmp/brc --max_size 10 --port 18080 --grpc_port 19092 > /tmp/measure/bazel-remote.log 2>&1 &
   echo $! > /tmp/brpid'
 sleep 5
 export CUENV_REMOTE_CACHE=grpc://127.0.0.1:19092 CUENV_REMOTE_CACHE_UPLOAD=true
 rm -rf ~/.cache/cuenv .cuenv
 t R_lint_miss_upload "$CUENV" task lint --skip-dependencies
-du -sh /tmp/brc | tee /tmp/measure/remote-size-after-upload.txt
+find /tmp/brc -type f | wc -l | tee /tmp/measure/remote-files.txt; du -sh /tmp/brc | tee /tmp/measure/remote-size-after-upload.txt
 rm -rf ~/.cache/cuenv .cuenv
+"$CUENV" cache stats > /tmp/measure/cache-stats-after-upload.txt 2>&1 || true
 t R_lint_fresh_runner "$CUENV" task lint --skip-dependencies
 "$CUENV" task lint --skip-dependencies -o json > /tmp/measure/lint-fresh-json.txt 2>&1 || true
 kill "$(cat /tmp/brpid)" 2>/dev/null || true

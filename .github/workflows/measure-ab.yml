@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [a-warm, a-cold, b-cargo, b-cuenv]
+        part: [a-warm, b-cargo, b-cuenv]
     steps:
     - uses: actions/checkout@v7
       with:

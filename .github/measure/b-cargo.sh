@@ -9,6 +9,7 @@ export CI=true RUSTC_WRAPPER="" CARGO_TARGET_DIR=/tmp/bt CARGO_INCREMENTAL=0
 FEATS="--workspace --all-features"
 fmt()    { cargo fmt --all -- --check; }
 clippy() { cargo clippy $FEATS --all-targets -- -D warnings -D clippy::wildcard_imports -D clippy::undocumented_unsafe_blocks -D clippy::needless_for_each; }
+export CUENV_EXECUTABLE="$CARGO_TARGET_DIR/ci/cuenv" CUENV_TEST_PWSH="$(command -v pwsh)"
 tests()  { cargo nextest run $FEATS --cargo-profile ci; }
 binary() { cargo build --release -p cuenv; }
 t B_cold_fmt fmt
@@ -27,10 +28,11 @@ t B_edit_release_binary binary
 git checkout -- crates/core/src/lib.rs
 du -sh /tmp/bt | tee /tmp/measure/target_size.txt
 # sccache variant: cold target dir, warm sccache (what the dev shell enables by default)
-export RUSTC_WRAPPER=sccache SCCACHE_DIR=/tmp/sccache
+export RUSTC_WRAPPER="$(command -v sccache)" SCCACHE_DIR=/tmp/sccache
 rm -rf /tmp/bt
 t B_sccache_fill_clippy clippy
 rm -rf /tmp/bt
 t B_sccache_hit_clippy clippy
 INNER
-t B_total nix develop --accept-flake-config -c bash /tmp/measure/inner.sh
+# The flake's nextest check also provides fish, zsh and pwsh; match it.
+t B_total nix shell --inputs-from . nixpkgs#fish nixpkgs#zsh nixpkgs#powershell nixpkgs#sccache nixpkgs#util-linux -c nix develop --accept-flake-config -c bash /tmp/measure/inner.sh
