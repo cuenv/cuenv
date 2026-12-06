@@ -68,7 +68,8 @@ else
 	# otool -L prints the file's own path first; only the libraries matter.
 	linked_libraries="$(otool -L "$binary" | tail -n +2)"
 	if [[ "$load_commands" == *"/nix/store/"* || "$linked_libraries" == *"/nix/store/"* ]]; then
-		echo "Release binary references a Nix store runtime dependency" >&2
+		echo "Release binary references a Nix store runtime dependency:" >&2
+		{ printf '%s\n' "$load_commands"; printf '%s\n' "$linked_libraries"; } | grep -n "/nix/store/" >&2 || true
 		exit 1
 	fi
 	minimum="$(printf '%s\n' "$load_commands" | awk '
