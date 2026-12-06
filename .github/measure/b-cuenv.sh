@@ -10,8 +10,7 @@ python3 - <<'PY'
 import re
 s = open('env.cue').read()
 s = s.replace('''	args:      ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
-			cache: mode: "read-write"
-			inputs:    list.Concat([_baseInputs, ["clippy.toml", ".cargo/config.toml"]])''', '''	args:      ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
+			inputs:    _baseInputs''', '''	args:      ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
 			cache: mode: "read-write"
 			inputs:    list.Concat([_baseInputs, ["clippy.toml", ".cargo/config.toml"]])''')
 open('env.cue','w').write(s)
