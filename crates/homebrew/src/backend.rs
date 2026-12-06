@@ -241,24 +241,21 @@ impl HomebrewBackend {
             Err(_) => None,
         };
 
-        // Encode content as base64
-        let encoded_content = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            formula_content.as_bytes(),
-        );
+        // octocrab base64-encodes the content itself; pass the formula as text.
+        let content = formula_content;
 
         // Create or update the file
         let result = if let Some(sha) = existing_sha {
             debug!(sha = %sha, "Updating existing formula");
             repos
-                .update_file(&path, &commit_message, &encoded_content, &sha)
+                .update_file(&path, &commit_message, content, &sha)
                 .branch("main")
                 .send()
                 .await
         } else {
             debug!("Creating new formula");
             repos
-                .create_file(&path, &commit_message, &encoded_content)
+                .create_file(&path, &commit_message, content)
                 .branch("main")
                 .send()
                 .await

@@ -19,5 +19,4 @@ workspace = true
 cuenv-release = { workspace = true }
 octocrab = { workspace = true, features = ["rustls", "rustls-ring", "default-client", "timeout", "retry", "jwt-rust-crypto"] }
 tracing = { workspace = true }
-base64 = { workspace = true }
 
