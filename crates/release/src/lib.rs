@@ -55,6 +55,7 @@ pub mod config;
 pub mod conventional;
 pub mod error;
 pub mod manifest;
+pub mod notes;
 pub mod orchestrator;
 pub mod publish;
 pub mod version;
@@ -73,7 +74,8 @@ pub use config::{
 pub use conventional::{CommitParser, ConventionalCommit, TagSelection};
 pub use cuenv_core::DryRun;
 pub use error::{Error, Result};
-pub use manifest::CargoManifest;
+pub use manifest::{CargoManifest, update_lockfile_versions};
+pub use notes::{ReleaseNotes, render_release_notes};
 pub use orchestrator::{OrchestratorConfig, ReleaseOrchestrator, ReleasePhase, ReleaseReport};
 pub use publish::{PublishPackage, PublishPlan};
 pub use version::{Version, VersionCalculator};

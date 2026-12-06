@@ -295,16 +295,20 @@ script runs its smoke test under `qemu-aarch64` with Nix's ARM glibc. The script
 still builds natively on an ARM Linux host. To run the script's builds in CI
 without publishing, use the `cuenv-release-dry-run` workflow.
 
-cuenv's own releases are cut by hand; no workflow opens a release PR or runs
-`cuenv release prepare`, `version` or `publish`.
+No workflow opens a release PR or runs `cuenv release version` or `publish`;
+a person runs `cuenv release prepare` and `cuenv release check`.
 
 ### How a release happens
 
-1. Open a `release: X.Y.Z` pull request that bumps the versions (see the
-   checklist below) and adds `docs/releases/X.Y.Z.md`. Squash-merge it with the
-   title `release: X.Y.Z`.
-2. Wait for `cuenv-ci`, `cuenv-darwin` and `cuenv-arm` to pass on the merge
-   commit on `main`. Pull requests run neither macOS nor ARM jobs.
+1. Run `cuenv release prepare` (`--version X.Y.Z` to choose the version). It
+   commits `release: X.Y.Z` on `release/X.Y.Z`: the workspace and internal
+   dependency versions, every `Cargo.lock` including `apps/cuetty`, and a draft
+   of `docs/releases/X.Y.Z.md`. Edit the notes, push the branch, and
+   squash-merge the pull request with the title `release: X.Y.Z`.
+2. Run `cuenv release check` on the merge commit. It requires `cuenv-ci`,
+   `cuenv-darwin` and `cuenv-arm` to have passed on `main`, because pull
+   requests run neither macOS nor ARM jobs, and checks that the versions agree
+   and the tag is free.
 3. Push an annotated bare-version tag (`git tag -a X.Y.Z`) and publish the
    GitHub release. The `cuenv-release` workflow then builds the binaries,
    uploads them with `scripts/ci/publish-github.sh`, publishes the CUE module,

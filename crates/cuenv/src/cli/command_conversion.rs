@@ -424,6 +424,7 @@ fn release_command(subcommand: ReleaseCommands) -> Command {
             since,
             dry_run,
             branch,
+            version,
             no_pr,
         } => {
             if no_pr {
@@ -441,6 +442,7 @@ fn release_command(subcommand: ReleaseCommands) -> Command {
                     cuenv_core::DryRun::No
                 },
                 branch,
+                version,
             }
         }
         ReleaseCommands::Version { path, dry_run } => Command::ReleaseVersion {

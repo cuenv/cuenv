@@ -232,7 +232,9 @@ pub enum Command {
         /// Perform a dry run without making changes.
         dry_run: DryRun,
         /// Branch name for the release.
-        branch: String,
+        branch: Option<String>,
+        /// Version to release.
+        version: Option<String>,
     },
     /// Update version numbers based on changesets.
     ReleaseVersion {
