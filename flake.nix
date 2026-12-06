@@ -1013,10 +1013,13 @@
         releaseBinary = arch: target:
           let
             releaseCargoCommand = "cargo zigbuild --release --locked --package cuenv --target ${target.rust}.2.17";
+            # Fixed paths: zig and cargo-zigbuild hand these to cargo (linker
+            # and C compiler wrappers, build script environment), and a path
+            # that changes per build makes every cached dependency stale.
             releaseZigEnv = ''
-              export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache" ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local-cache"
-              export CARGO_ZIGBUILD_CACHE_DIR="$TMPDIR/zigbuild-cache" XDG_CACHE_HOME="$TMPDIR/xdg-cache"
-              echo "DEBUG-ENV-BEGIN"; printenv | grep -E '^(RUST|CARGO|ZIG|CC|CXX|AR|TMP|XDG|NIX_(CFLAGS|LDFLAGS|BUILD))' | sort; echo "DEBUG-ENV-END" # DEBUG-TEMP
+              export ZIG_GLOBAL_CACHE_DIR=/tmp/cuenv-zig/global ZIG_LOCAL_CACHE_DIR=/tmp/cuenv-zig/local
+              export CARGO_ZIGBUILD_CACHE_DIR=/tmp/cuenv-zig/zigbuild XDG_CACHE_HOME=/tmp/cuenv-zig/xdg
+              mkdir -p /tmp/cuenv-zig
             '';
             # Dependencies only, built from the version-pinned stand-in
             # workspace the host build uses, so the derivation (and its Cachix
@@ -1068,7 +1071,7 @@
             ONEPASSWORD_WASM_PATH = onepassword-wasm;
             buildPhaseCargoCommand = ''
               ${releaseZigEnv}
-              export CARGO_LOG=cargo::core::compiler::fingerprint=info # DEBUG-TEMP
+              export CARGO_LOG=cargo::core::compiler::fingerprint=trace # DEBUG-TEMP
               ${releaseCargoCommand}
             '';
             installPhaseCommand = ''
