@@ -1041,6 +1041,7 @@
             nativeBuildInputs = [ pkgs.zig releaseCargoZigbuild ];
             cargoArtifacts = null;
             doCheck = false;
+            doNotPostBuildInstallCargoBinaries = true;
             CUE_BRIDGE_PATH = bridge;
             ONEPASSWORD_WASM_PATH = onepassword-wasm;
             buildPhaseCargoCommand = ''
