@@ -298,6 +298,15 @@ without publishing, use the `cuenv-release-dry-run` workflow.
 No workflow opens a release PR or runs `cuenv release version` or `publish`;
 a person runs `cuenv release prepare` and `cuenv release check`.
 
+The flake also exposes the Linux release binaries as `packages.<system>.release-linux-x64`
+and `release-linux-arm64`, and as the checks `cuenv-release-linux-x64` and
+`cuenv-release-linux-arm64`. They are built with zig against glibc 2.17 and
+keep the system loader, and their install check runs `cuenv release verify`, so
+a change that ties a release binary to `/nix/store` fails the pull request. The
+`cuenv-release` workflow still builds with `.github/scripts/release-build.sh`
+until these outputs have shipped a release; the macOS binary is built on a
+macOS runner.
+
 ### How a release happens
 
 1. Run `cuenv release prepare` (`--version X.Y.Z` to choose the version). It

@@ -986,6 +986,84 @@
           clang # Required for mold integration
         ];
 
+
+        # Release binaries. They are built with zig against glibc 2.17 and the
+        # system loader, never against the Nix store, so they run on any Linux
+        # and are what `cuenv release` publishes. `cuenv release verify` runs
+        # on each result as its install check, which fails the build if the
+        # binary is tied to /nix/store.
+        releaseToolchain = pkgs.rust-bin.stable."1.100.0".default.override {
+          targets = [ "x86_64-unknown-linux-gnu" "aarch64-unknown-linux-gnu" ];
+        };
+        releaseCraneLib = (crane.mkLib pkgs).overrideToolchain releaseToolchain;
+        releaseCargoZigbuild = pkgsUnstable.cargo-zigbuild.override { zig = pkgs.zig; };
+        releaseTargets = {
+          linux-x64 = {
+            rust = "x86_64-unknown-linux-gnu";
+            zig = "x86_64-linux-gnu.2.17";
+            goarch = "amd64";
+          };
+          linux-arm64 = {
+            rust = "aarch64-unknown-linux-gnu";
+            zig = "aarch64-linux-gnu.2.17";
+            goarch = "arm64";
+          };
+        };
+        releaseBinary = arch: target:
+          let
+            bridge = buildGoModule126 (cueBridgeArgs // {
+              pname = "libcue-bridge-release-${arch}";
+              nativeBuildInputs = [ pkgs.zig ];
+              buildPhase = ''
+                runHook preBuild
+                export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache" ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local-cache"
+                mkdir -p "$TMPDIR/bin" $out/release
+                printf '#!/bin/sh\nexec zig cc -target ${target.zig} "$@"\n' > "$TMPDIR/bin/zig-cc"
+                printf '#!/bin/sh\nexec zig c++ -target ${target.zig} "$@"\n' > "$TMPDIR/bin/zig-cxx"
+                chmod +x "$TMPDIR/bin/zig-cc" "$TMPDIR/bin/zig-cxx"
+                export CGO_ENABLED=1 GOOS=linux GOARCH=${target.goarch}
+                export CC="$TMPDIR/bin/zig-cc" CXX="$TMPDIR/bin/zig-cxx"
+                go_sources=$(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' -print | sort)
+                go build -ldflags="-s -w" -buildmode=c-archive -o $out/release/libcue_bridge.a $go_sources
+                cp libcue_bridge.h $out/release/
+                runHook postBuild
+              '';
+              doCheck = false;
+              installPhase = "true";
+              # The archive is linked by zig later; keep it exactly as built.
+              dontFixup = true;
+            });
+          in
+          releaseCraneLib.buildPackage {
+            inherit src version;
+            pname = "cuenv-release-${arch}";
+            strictDeps = true;
+            nativeBuildInputs = [ pkgs.zig releaseCargoZigbuild ];
+            cargoArtifacts = null;
+            doCheck = false;
+            doNotPostBuildInstallCargoBinaries = true;
+            CUE_BRIDGE_PATH = bridge;
+            ONEPASSWORD_WASM_PATH = onepassword-wasm;
+            buildPhaseCargoCommand = ''
+              export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache" ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local-cache"
+              export CARGO_ZIGBUILD_CACHE_DIR="$TMPDIR/zigbuild-cache" XDG_CACHE_HOME="$TMPDIR/xdg-cache"
+              cargo zigbuild --release --locked --package cuenv --target ${target.rust}.2.17
+            '';
+            installPhaseCommand = ''
+              mkdir -p $out/bin
+              install -m755 target/${target.rust}/release/cuenv $out/bin/cuenv
+            '';
+            # Fixup would point the ELF interpreter into the Nix store, which
+            # is exactly what a release binary must never have.
+            dontFixup = true;
+            doInstallCheck = true;
+            installCheckPhase = ''
+              ${cuenv}/bin/cuenv release verify "$out/bin/cuenv"
+            '';
+          };
+        releasePackages = pkgs.lib.optionalAttrs pkgs.stdenv.isLinux (
+          pkgs.lib.mapAttrs' (arch: target: pkgs.lib.nameValuePair "release-${arch}" (releaseBinary arch target)) releaseTargets
+        );
       in
       {
         checks = {
@@ -1012,13 +1090,18 @@
           # Linux only: the specs are platform-independent, so one platform
           # suffices.
           cuenv-quint-specs = quint-specs;
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+          # Builds the portable release binaries and runs `cuenv release verify`
+          # on them, so a change that ties them to the Nix store fails the PR.
+          cuenv-release-linux-x64 = releasePackages.release-linux-x64;
+          cuenv-release-linux-arm64 = releasePackages.release-linux-arm64;
         };
 
         packages = {
           default = cuenv;
           inherit cuenv cue-bridge;
           cuetty = cuetty.package;
-        };
+        } // releasePackages;
 
         devShells.cuetty = cuetty.devShell;
 
