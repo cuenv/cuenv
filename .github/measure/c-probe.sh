@@ -18,7 +18,14 @@ assert marker in s
 open('env.cue','w').write(s.replace(marker, probe, 1))
 PY
 export CI=true
-for i in 1 2; do t "probe_$i" "$CUENV" task probe --skip-dependencies; cp -r ~/.cache/cuenv /tmp/measure/cache-after-$i; done
+# lint with the real definition from env.cue (cache enabled below), run twice
+python3 - <<'PY'
+s = open('env.cue').read()
+old = '\t\t\targs:      ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]\n'
+assert old in s
+open('env.cue', 'w').write(s.replace(old, old + '\t\t\tcache: mode: "read-write"\n', 1))
+PY
+for i in 1 2; do t "lint_$i" "$CUENV" task lint --skip-dependencies; cp -r ~/.cache/cuenv /tmp/measure/cache-after-$i; done
 # The dev shell as cuenv's Nix runtime activates it, twice.
 nix print-dev-env . --json > /tmp/measure/devenv-1.json 2>/dev/null || true
 nix print-dev-env . --json > /tmp/measure/devenv-2.json 2>/dev/null || true
