@@ -1918,7 +1918,6 @@ dependencies = [
 name = "cuenv-homebrew"
 version = "0.82.0"
 dependencies = [
- "base64 0.23.1",
  "cuenv-release",
  "octocrab",
  "tracing",
