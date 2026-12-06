@@ -56,6 +56,7 @@ on:
     - docs/src/content/docs/index.mdx/**
     - docs/src/content/docs/reference/**
     - docs/src/content/docs/tutorials/**
+    - docs/src/showcase/**
     - env.cue
     - env.cue/**
     - examples/**
@@ -151,6 +152,7 @@ on:
     - docs/src/content/docs/index.mdx/**
     - docs/src/content/docs/reference/**
     - docs/src/content/docs/tutorials/**
+    - docs/src/showcase/**
     - env.cue
     - env.cue/**
     - examples/**

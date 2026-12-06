@@ -435,7 +435,7 @@ schema.#Project & {
 				inputs:   ["env.cue", "Cargo.toml", "scripts/ci/cache-hit-check.sh"]
 			}
 
-			"schema-docs-check": #host & #cached & {
+			"schema-docs-check": #host & {
 				command: "bash"
 				args:    ["scripts/check-schema-docs.sh"]
 				inputs:  _schemaDocsInputs
@@ -443,7 +443,7 @@ schema.#Project & {
 
 			// The flake's derivation paths as a task exec root sees them: only
 			// the declared inputs, no git metadata.
-			"flake-drv-paths": #host & #cached & {
+			"flake-drv-paths": #host & {
 				command: "bash"
 				args:    ["scripts/flake-drv-paths.sh", "target/flake-drv-paths/exec-root.txt"]
 				inputs:  list.Concat([_flakeInputs, ["scripts/flake-drv-paths.sh"]])
@@ -475,6 +475,7 @@ schema.#Project & {
 					"schema/**",
 					"contrib/**",
 					"examples/**",
+					"docs/src/showcase/**",
 					"tests/schema-compat/**",
 				]
 			}

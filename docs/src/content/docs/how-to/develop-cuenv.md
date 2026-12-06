@@ -100,12 +100,14 @@ How `env.cue` is organised:
   keeps `PATH` in its hermetic environment.
 - `#cached` turns on the task cache for a task whose result is its exit status
   and its declared `outputs`: `lint`, the `tests.*` tasks, `security.deny`,
-  `sbom`, `coverage`, `docs.build` and the `ci.*` checks. Tasks that leave a
+  `sbom`, `coverage`, `docs.build` and `ci.schema-compat`. Tasks that leave a
   build directory behind (`cargo.compile`), read live data (`security.audit`,
   `fuzz`, `bench`) or publish are not cached. List every file a cached task
   reads under `inputs`, including tool configuration such as `clippy.toml`: in
   its exec root a task sees only what it declares, and the cache key covers
-  only that. `ci.cache-hit-check` runs a cached task twice in the `sync-check`
+  only that: with the cache on, `ci.schema-docs-check` (it reads files across the
+  whole repository) and `ci.flake-drv-paths` failed in their exec roots for
+  want of declared inputs, so they stay uncached until those are complete. `ci.cache-hit-check` runs a cached task twice in the `sync-check`
   pipeline and fails unless the second run hits.
 - Scripts longer than a few lines live in `scripts/ci/` and are embedded with
   `@embed` (inline tasks) or run by path (`bash`-command tasks, which list the
