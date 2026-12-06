@@ -337,6 +337,26 @@ git push -u origin release/next
 gh pr create --fill
 ```
 
+### Lockstep releases
+
+If every crate shares one version, set `packages: strategy: "fixed"`. Then
+`prepare` ignores per-package bumps and writes the whole release commit as
+`release: X.Y.Z` on `release/X.Y.Z`: the workspace version, the internal
+workspace dependency versions, every `Cargo.lock` that pins a workspace crate
+(including `apps/*/Cargo.lock`), and a draft `docs/releases/X.Y.Z.md`.
+
+```cue
+release: packages: strategy: "fixed"
+```
+
+```bash
+cuenv release prepare --dry-run          # next version from the commits
+cuenv release prepare --version 0.83.0   # or choose it
+```
+
+Edit the draft notes, push the branch, merge it, then run
+`cuenv release check` on `main` before you tag.
+
 ## 6. Publish to crates.io
 
 `cuenv release publish` computes a topological publish order from your

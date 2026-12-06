@@ -341,12 +341,14 @@ fn execute_release_command(command: Command, json_format: OutputFormat) -> Resul
             since,
             dry_run,
             branch,
+            version,
         } => {
             let opts = commands::release::ReleasePrepareOptions {
                 path,
                 since,
                 dry_run,
                 branch,
+                version,
             };
             match commands::release::execute_release_prepare(&opts) {
                 Ok(output) => {

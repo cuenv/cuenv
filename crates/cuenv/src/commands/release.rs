@@ -14,6 +14,7 @@ mod binaries;
 mod check;
 mod homebrew;
 mod implementation;
+mod lockstep;
 mod prepare;
 
 pub use binaries::{ReleaseBinariesOptions, ReleaseBinariesPhase, execute_release_binaries};

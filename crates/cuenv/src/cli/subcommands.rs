@@ -1071,10 +1071,15 @@ pub enum ReleaseCommands {
         /// Branch name for the release.
         #[arg(
             long,
-            default_value = "release/next",
-            help = "Branch name for the release"
+            help = "Branch name for the release (default: release/<version> for fixed versioning, else release/next)"
         )]
-        branch: String,
+        branch: Option<String>,
+        /// Version to release, for projects with `packages.strategy: "fixed"`.
+        #[arg(
+            long,
+            help = "Version to release; default: bumped from the conventional commits since the last tag"
+        )]
+        version: Option<String>,
         /// Deprecated and ignored: `prepare` never opens a pull request.
         /// Accepted so that scripts written for earlier releases still run.
         #[arg(long, hide = true)]

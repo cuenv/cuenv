@@ -9,6 +9,9 @@ use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Branch that independent-version releases are committed to by default.
+const DEFAULT_RELEASE_BRANCH: &str = "release/next";
+
 /// Options for the `release prepare` command.
 #[derive(Debug, Clone)]
 pub struct ReleasePrepareOptions {
@@ -19,7 +22,9 @@ pub struct ReleasePrepareOptions {
     /// Preview changes without applying.
     pub dry_run: cuenv_core::DryRun,
     /// Branch name for the release.
-    pub branch: String,
+    pub branch: Option<String>,
+    /// Version to release when the project versions its packages in lockstep.
+    pub version: Option<String>,
 }
 
 /// Information about a package version bump.
@@ -66,6 +71,14 @@ enum ReleasePreparePlan {
 ///
 /// Returns an error if any step fails.
 pub fn execute_release_prepare(opts: &ReleasePrepareOptions) -> cuenv_core::Result<String> {
+    let root = Path::new(&opts.path).canonicalize().map_err(|e| {
+        cuenv_core::Error::configuration(format!("Failed to resolve path '{}': {e}", opts.path))
+    })?;
+    let release_config = super::implementation::load_release_config(&root)?;
+    if release_config.packages.strategy == cuenv_release::config::VersioningStrategy::Fixed {
+        return super::lockstep::execute_lockstep_prepare(opts, &root, &release_config);
+    }
+
     let analysis = match analyze_release_prepare(opts)? {
         ReleasePreparePlan::Ready(analysis) => analysis,
         ReleasePreparePlan::Nothing(message) => return Ok(message),
@@ -303,7 +316,8 @@ fn commit_and_publish_release_prepare(
     analysis: &ReleasePrepareAnalysis,
     output: &mut String,
 ) -> cuenv_core::Result<()> {
-    let _ = writeln!(output, "Creating release branch '{}'...", opts.branch);
+    let branch = opts.branch.as_deref().unwrap_or(DEFAULT_RELEASE_BRANCH);
+    let _ = writeln!(output, "Creating release branch '{branch}'...");
     let commit_msg = format!(
         "chore(release): prepare release\n\n{}",
         analysis
@@ -313,12 +327,11 @@ fn commit_and_publish_release_prepare(
             .collect::<Vec<_>>()
             .join("\n")
     );
-    create_branch_and_commit(&analysis.root, &opts.branch, &commit_msg)?;
+    create_branch_and_commit(&analysis.root, branch, &commit_msg)?;
 
     let _ = writeln!(
         output,
-        "\nCommitted the release to branch '{}'. Push it and open a pull request to continue.",
-        opts.branch
+        "\nCommitted the release to branch '{branch}'. Push it and open a pull request to continue."
     );
 
     Ok(())
@@ -378,7 +391,11 @@ fn update_package_version(manifest_path: &Path, new_version: &str) -> cuenv_core
 /// 3. Create the branch reference pointing to the current HEAD
 /// 4. Point HEAD at the new branch (symbolic ref)
 /// 5. Create a commit on HEAD with the new tree
-fn create_branch_and_commit(root: &Path, branch: &str, message: &str) -> cuenv_core::Result<()> {
+pub(super) fn create_branch_and_commit(
+    root: &Path,
+    branch: &str,
+    message: &str,
+) -> cuenv_core::Result<()> {
     use gix::object::tree::EntryKind;
     use gix::refs::transaction::PreviousValue;
 

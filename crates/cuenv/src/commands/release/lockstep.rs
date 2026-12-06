@@ -1,0 +1,285 @@
+//! `cuenv release prepare` for projects that version every crate together.
+//!
+//! With `release.packages.strategy: "fixed"` a release is one version for the
+//! whole workspace, and the release commit is the same set of edits every
+//! time: the workspace version, the internal `[workspace.dependencies]`, every
+//! lockfile that pins a workspace crate, and the release notes. This module
+//! writes all of them and commits them as `release: X.Y.Z`.
+
+use cuenv_release::{
+    BumpType, CargoManifest, CommitParser, ConventionalCommit, ReleaseConfig, ReleaseNotes,
+    TagSelection, Version, render_release_notes, update_lockfile_versions,
+};
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+
+use super::prepare::{ReleasePrepareOptions, create_branch_and_commit};
+
+/// What a lockstep release will change.
+struct LockstepPlan {
+    current: Version,
+    next: Version,
+    packages: HashSet<String>,
+    locks: Vec<PathBuf>,
+    notes: Option<PathBuf>,
+    title: String,
+    repository_url: Option<String>,
+    commits: Vec<ConventionalCommit>,
+}
+
+/// Prepares the release commit for a project that versions its crates together.
+///
+/// # Errors
+///
+/// Returns an error if the commits, manifests or lockfiles cannot be read or
+/// written, or the requested version is not newer than the current one.
+pub(super) fn execute_lockstep_prepare(
+    opts: &ReleasePrepareOptions,
+    root: &Path,
+    release: &ReleaseConfig,
+) -> cuenv_core::Result<String> {
+    let plan = match plan(opts, root, release)? {
+        Ok(plan) => plan,
+        Err(nothing) => return Ok(nothing),
+    };
+
+    let mut output = format!("Release {} -> {}\n", plan.current, plan.next);
+    let _ = writeln!(
+        output,
+        "  Cargo.toml: [workspace.package] and internal dependencies"
+    );
+    for lock in &plan.locks {
+        let _ = writeln!(output, "  {}", display_relative(root, lock));
+    }
+    if let Some(notes) = &plan.notes {
+        let _ = writeln!(
+            output,
+            "  {} (draft from {} commits)",
+            display_relative(root, notes),
+            plan.commits.len()
+        );
+    }
+    if opts.dry_run.is_dry_run() {
+        let _ = writeln!(output, "\n[DRY RUN] No changes applied.");
+        return Ok(output);
+    }
+
+    apply(root, &plan)?;
+
+    let branch = opts
+        .branch
+        .clone()
+        .unwrap_or_else(|| format!("release/{}", plan.next));
+    create_branch_and_commit(root, &branch, &format!("release: {}", plan.next))?;
+    let _ = writeln!(
+        output,
+        "\nCommitted `release: {}` to branch '{branch}'.\n\
+         Edit the release notes, then push the branch and open a pull request. \
+         After it merges, run `cuenv release check` on main before tagging.",
+        plan.next
+    );
+    Ok(output)
+}
+
+/// Works out the next version and the files to change. The inner `Err` is the
+/// message for a release that has nothing to release.
+fn plan(
+    opts: &ReleasePrepareOptions,
+    root: &Path,
+    release: &ReleaseConfig,
+) -> cuenv_core::Result<Result<LockstepPlan, String>> {
+    let manifest = CargoManifest::new(root);
+    let current = manifest
+        .read_workspace_version()
+        .map_err(|e| cuenv_core::Error::configuration(format!("Failed to read version: {e}")))?;
+
+    let commits = CommitParser::parse_since_tag(
+        root,
+        TagSelection {
+            since_tag: opts.since.as_deref(),
+            tag_prefix: &release.git.tag_prefix,
+            tag_type: release.git.tag_type,
+        },
+    )
+    .map_err(|e| cuenv_core::Error::configuration(format!("Failed to parse commits: {e}")))?;
+
+    let next = if let Some(requested) = &opts.version {
+        requested.parse::<Version>().map_err(|e| {
+            cuenv_core::Error::configuration(format!("Invalid version '{requested}': {e}"))
+        })?
+    } else {
+        let bump = CommitParser::aggregate_bump(&commits);
+        if bump == BumpType::None {
+            return Ok(Err(
+                "No version-bumping commits since the last tag. Nothing to release.\n\
+                 Pass --version to release anyway."
+                    .to_string(),
+            ));
+        }
+        current.bump(current.adjusted_bump_type(bump))
+    };
+    ensure_newer(&current, &next)?;
+
+    let packages: HashSet<String> = manifest
+        .package_names()
+        .map_err(|e| cuenv_core::Error::configuration(format!("Failed to read packages: {e}")))?
+        .into_iter()
+        .collect();
+    let notes_directory = root.join("docs/releases");
+    let notes = notes_directory
+        .is_dir()
+        .then(|| notes_directory.join(format!("{next}.md")))
+        .filter(|path| !path.exists());
+    let title = super::binaries::release_binary_name(&manifest, release.binary.as_deref())?;
+
+    Ok(Ok(LockstepPlan {
+        current,
+        next,
+        packages,
+        locks: super::check::cargo_locks(root),
+        notes,
+        title,
+        repository_url: repository_url(root, release),
+        commits,
+    }))
+}
+
+fn ensure_newer(current: &Version, next: &Version) -> cuenv_core::Result<()> {
+    let newer = match (
+        semver::Version::parse(&next.to_string()),
+        semver::Version::parse(&current.to_string()),
+    ) {
+        (Ok(next), Ok(current)) => next > current,
+        _ => next != current,
+    };
+    if newer {
+        Ok(())
+    } else {
+        Err(cuenv_core::Error::configuration(format!(
+            "Release version {next} must be newer than the current version {current}"
+        )))
+    }
+}
+
+fn apply(root: &Path, plan: &LockstepPlan) -> cuenv_core::Result<()> {
+    let manifest = CargoManifest::new(root);
+    let configuration = |what: &str, e: cuenv_release::error::Error| {
+        cuenv_core::Error::configuration(format!("Failed to update {what}: {e}"))
+    };
+
+    manifest
+        .update_workspace_version(&plan.next)
+        .map_err(|e| configuration("the workspace version", e))?;
+    let versions: HashMap<String, Version> = plan
+        .packages
+        .iter()
+        .map(|name| (name.clone(), plan.next.clone()))
+        .collect();
+    manifest
+        .update_workspace_dependency_versions(&versions)
+        .map_err(|e| configuration("the workspace dependency versions", e))?;
+    for lock in &plan.locks {
+        update_lockfile_versions(lock, &plan.packages, &plan.next)
+            .map_err(|e| configuration(&display_relative(root, lock), e))?;
+    }
+    if let Some(notes) = &plan.notes {
+        let version = plan.next.to_string();
+        let text = render_release_notes(&ReleaseNotes {
+            title: &plan.title,
+            version: &version,
+            commits: &plan.commits,
+            repository_url: plan.repository_url.as_deref(),
+        });
+        std::fs::write(notes, text).map_err(|e| {
+            cuenv_core::Error::configuration(format!("Failed to write {}: {e}", notes.display()))
+        })?;
+    }
+    Ok(())
+}
+
+fn display_relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+#[cfg(feature = "github")]
+fn repository_url(root: &Path, release: &ReleaseConfig) -> Option<String> {
+    super::binaries::release_repo(root, release)
+        .map(|(owner, repo)| format!("https://github.com/{owner}/{repo}"))
+}
+
+#[cfg(not(feature = "github"))]
+fn repository_url(_root: &Path, _release: &ReleaseConfig) -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn newer(current: &str, next: &str) -> bool {
+        ensure_newer(&current.parse().unwrap(), &next.parse().unwrap()).is_ok()
+    }
+
+    #[test]
+    fn a_release_must_be_newer_than_the_current_version() {
+        assert!(newer("0.82.0", "0.83.0"));
+        assert!(newer("0.82.0", "0.82.1"));
+        assert!(newer("0.82.9", "0.83.0"));
+        assert!(!newer("0.82.0", "0.82.0"));
+        assert!(!newer("0.82.0", "0.81.9"));
+    }
+
+    #[test]
+    fn applying_a_plan_rewrites_versions_lockfiles_and_notes() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/foo\"]\n\n[workspace.package]\nversion = \"1.2.3\"\n\n\
+             [workspace.dependencies]\nfoo = { path = \"crates/foo\", version = \"1.2.3\" }\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("crates/foo")).unwrap();
+        fs::write(
+            root.join("crates/foo/Cargo.toml"),
+            "[package]\nname = \"foo\"\nversion.workspace = true\n",
+        )
+        .unwrap();
+        let lock = "version = 4\n\n[[package]]\nname = \"foo\"\nversion = \"1.2.3\"\n";
+        fs::write(root.join("Cargo.lock"), lock).unwrap();
+        fs::create_dir_all(root.join("apps/app")).unwrap();
+        fs::write(root.join("apps/app/Cargo.lock"), lock).unwrap();
+        fs::create_dir_all(root.join("docs/releases")).unwrap();
+
+        let plan = LockstepPlan {
+            current: Version::new(1, 2, 3),
+            next: Version::new(1, 3, 0),
+            packages: ["foo".to_string()].into_iter().collect(),
+            locks: super::super::check::cargo_locks(root),
+            notes: Some(root.join("docs/releases/1.3.0.md")),
+            title: "foo".to_string(),
+            repository_url: None,
+            commits: Vec::new(),
+        };
+        apply(root, &plan).unwrap();
+
+        let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("[workspace.package]\nversion = \"1.3.0\""));
+        assert!(manifest.contains("path = \"crates/foo\", version = \"1.3.0\""));
+        for lock in ["Cargo.lock", "apps/app/Cargo.lock"] {
+            let text = fs::read_to_string(root.join(lock)).unwrap();
+            assert!(text.contains("version = \"1.3.0\""), "{lock}: {text}");
+        }
+        assert!(
+            fs::read_to_string(root.join("docs/releases/1.3.0.md"))
+                .unwrap()
+                .starts_with("# foo 1.3.0\n")
+        );
+    }
+}
