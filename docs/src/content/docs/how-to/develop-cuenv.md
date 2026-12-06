@@ -303,7 +303,7 @@ and `release-linux-arm64`, and as the checks `cuenv-release-linux-x64` and
 `cuenv-release-linux-arm64`. They are built with zig against glibc 2.17 and
 keep the system loader, and their install check runs `cuenv release verify`, so
 a change that ties a release binary to `/nix/store` fails the pull request. The
-Each target compiles its dependencies in a separate crane derivation built from
+The `ci` pipeline builds both release checks on every pull request. Each target compiles its dependencies in a separate crane derivation built from
 the version-pinned stand-in workspace, so Cachix serves them across releases and
 a release only recompiles the workspace crates.
 `cuenv-release` workflow still builds with `.github/scripts/release-build.sh`

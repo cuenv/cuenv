@@ -499,6 +499,12 @@ schema.#Project & {
 
 			// Model-checks the Quint specs in specs/quint with TLC.
 			quint: #nixBuild & {_checks: ["cuenv-quint-specs"]}
+
+			// Builds the portable Linux release binaries and runs `cuenv release
+			// verify` on them, so a change that breaks them or ties them to
+			// /nix/store fails the pull request, and so Cachix holds their
+			// dependency derivations before the first release needs them.
+			release: #nixBuild & {_checks: ["cuenv-release-linux-x64", "cuenv-release-linux-arm64"]}
 		}
 
 		// The same flake checks built for aarch64-darwin. They run on the macOS
