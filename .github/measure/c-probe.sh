@@ -17,15 +17,20 @@ probe = '''\t\t// --- Linting ---
 assert marker in s
 open('env.cue','w').write(s.replace(marker, probe, 1))
 PY
-export CI=true
-for i in 1 2 3; do t "probe_$i" "$CUENV" task probe --skip-dependencies; done
+export CI=true RUST_LOG=cuenv_task_exec=debug,cuenv=info
+for i in 1 2; do t "probe_$i" "$CUENV" task probe --skip-dependencies; done
+grep -hE 'action cache|skipping cache|cache hit|cache miss' /tmp/measure/probe_*.log > /tmp/measure/probe-cache-lines.txt || true
+git status --porcelain --ignored | head -40 > /tmp/measure/status-before-lint.txt
+git checkout -- env.cue
+python3 - <<'PY'
+s = open('env.cue').read()
+old = '\t\t\targs:      ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]\n\t\t\tinputs:    _baseInputs'
+new = '\t\t\targs:      ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]\n\t\t\tcache: mode: "read-write"\n\t\t\tinputs:    list.Concat([_baseInputs, ["clippy.toml", ".cargo/config.toml"]])'
+assert old in s
+open('env.cue', 'w').write(s.replace(old, new))
+PY
+for i in 1 2; do t "lint_$i" "$CUENV" task lint --skip-dependencies; git status --porcelain --ignored | head -40 > /tmp/measure/status-after-lint-$i.txt; git diff --stat > /tmp/measure/diff-stat-after-lint-$i.txt; done
+grep -hE 'action cache|skipping cache|cache hit|cache miss|inputs' /tmp/measure/lint_*.log | cut -c1-300 > /tmp/measure/lint-cache-lines.txt || true
+find ~/.cache/cuenv/ac -type f > /tmp/measure/ac-files.txt
 "$CUENV" cache stats > /tmp/measure/stats.txt 2>&1 || true
-ls -R ~/.cache/cuenv/ac 2>/dev/null | head -20 > /tmp/measure/ac-listing.txt
-mapfile -t ACS < <(find ~/.cache/cuenv/ac -type f | sed 's#.*/sha256/##; s#/##' | sort)
-printf '%s\n' "${ACS[@]}" > /tmp/measure/ac-digests.txt
-if [ "${#ACS[@]}" -ge 2 ]; then
-  "$CUENV" cache diff "${ACS[0]}" "${ACS[1]}" > /tmp/measure/diff-01.txt 2>&1 || true
-  "$CUENV" cache diff "${ACS[0]}" "${ACS[1]}" -o json > /tmp/measure/diff-01.json 2>&1 || true
-  "$CUENV" cache inspect "${ACS[0]}" -o json > /tmp/measure/inspect-0.json 2>&1 || true
-fi
 git checkout -- env.cue
