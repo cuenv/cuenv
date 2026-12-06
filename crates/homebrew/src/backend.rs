@@ -33,6 +33,8 @@ pub struct HomebrewConfig {
     pub token_env: String,
     /// Prefix to use when formatting release tag names
     pub tag_prefix: String,
+    /// GitHub API base URL (default: `https://api.github.com`)
+    pub api_base: Option<String>,
 }
 
 impl HomebrewConfig {
@@ -49,7 +51,15 @@ impl HomebrewConfig {
             token: None,
             token_env: "HOMEBREW_TAP_TOKEN".to_string(),
             tag_prefix: String::new(),
+            api_base: None,
         }
+    }
+
+    /// Sets the GitHub API base URL, for GitHub Enterprise or a test server.
+    #[must_use]
+    pub fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
+        self.api_base = Some(api_base.into());
+        self
     }
 
     /// Sets the license.
@@ -200,8 +210,13 @@ impl HomebrewBackend {
             )
         })?;
 
-        Octocrab::builder()
-            .personal_token(token)
+        let mut builder = Octocrab::builder().personal_token(token);
+        if let Some(api_base) = &self.config.api_base {
+            builder = builder.base_uri(api_base.as_str()).map_err(|e| {
+                cuenv_release::error::Error::backend("Homebrew", e.to_string(), None)
+            })?;
+        }
+        builder
             .build()
             .map_err(|e| cuenv_release::error::Error::backend("Homebrew", e.to_string(), None))
     }
@@ -567,5 +582,93 @@ mod tests {
             "url \"https://github.com/cuenv/cuenv/releases/download/0.82.0/cuenv-linux-x64\""
         ));
         assert!(formula.contains("bin.install binary => \"cuenv\""));
+    }
+
+    /// Serves one GitHub contents API exchange for a formula that does not
+    /// exist yet, and returns the JSON body of the request that created it.
+    async fn capture_formula_upload() -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                let body_start = loop {
+                    let read = socket.read(&mut chunk).await.unwrap();
+                    request.extend_from_slice(&chunk[..read]);
+                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break end + 4;
+                    }
+                    assert!(read > 0, "connection closed before the headers ended");
+                };
+                let head = String::from_utf8_lossy(&request[..body_start]).to_lowercase();
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .map_or(0, |value| value.trim().parse().unwrap());
+                while request.len() < body_start + length {
+                    let read = socket.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "connection closed before the body ended");
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                let is_put = head.starts_with("put ");
+                let (status, body) = if is_put {
+                    ("201 Created", "{}")
+                } else {
+                    ("404 Not Found", r#"{"message":"Not Found"}"#)
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                if is_put {
+                    return String::from_utf8(request[body_start..].to_vec()).unwrap();
+                }
+            }
+        });
+        (base, handle)
+    }
+
+    #[tokio::test]
+    async fn test_pushed_formula_decodes_to_the_generated_formula() {
+        use base64::Engine;
+
+        let (base, upload) = capture_formula_upload().await;
+        let config = HomebrewConfig::new("owner/tap", "cuenv")
+            .with_license("AGPL-3.0-or-later")
+            .with_homepage("https://github.com/cuenv/cuenv")
+            .with_assets(AssetKind::Binary)
+            .with_token("test-token")
+            .with_api_base(base);
+        let backend = HomebrewBackend::new(config);
+        let ctx = BackendContext::new("cuenv", "0.82.0")
+            .with_download_url("https://github.com/cuenv/cuenv/releases/download");
+        let artifacts = vec![PackagedArtifact {
+            target: Target::LinuxX64,
+            archive_name: "cuenv-linux-x64".to_string(),
+            sha256: "abc".to_string(),
+            archive_path: std::path::PathBuf::new(),
+            checksum_path: std::path::PathBuf::new(),
+        }];
+        let formula = backend.generate_formula(&ctx, &artifacts);
+
+        // The stub's `{}` reply is not a valid commit response, so the result
+        // is ignored; the request it received is what matters.
+        let _ = backend.publish(&ctx, &artifacts).await;
+
+        let request: serde_json::Value = serde_json::from_str(&upload.await.unwrap()).unwrap();
+        let content = request["content"].as_str().expect("content field");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(content)
+            .expect("content is base64");
+        let decoded = String::from_utf8(decoded).expect("content decodes to text");
+        // Brew reads the decoded file: it must be the formula itself, not a
+        // second layer of base64 (the 0.82.0 bug).
+        assert_eq!(decoded, formula);
+        assert!(decoded.starts_with("class Cuenv < Formula"));
     }
 }

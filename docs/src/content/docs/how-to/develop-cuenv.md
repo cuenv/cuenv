@@ -295,26 +295,35 @@ script runs its smoke test under `qemu-aarch64` with Nix's ARM glibc. The script
 still builds natively on an ARM Linux host. To run the script's builds in CI
 without publishing, use the `cuenv-release-dry-run` workflow.
 
-Releases are managed by cuenv's native release tooling:
+cuenv's own releases are cut by hand; no workflow opens a release PR or runs
+`cuenv release prepare`, `version` or `publish`.
 
-### Automated Workflow
+### How a release happens
 
-1. Write code with [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `feat!:`)
-2. Push to main - CI automatically creates a release PR with version bumps
-3. Review and merge the release PR
-4. Create a GitHub Release - CI publishes crates and builds artifacts
+1. Open a `release: X.Y.Z` pull request that bumps the versions (see the
+   checklist below) and adds `docs/releases/X.Y.Z.md`. Squash-merge it with the
+   title `release: X.Y.Z`.
+2. Wait for `cuenv-ci`, `cuenv-darwin` and `cuenv-arm` to pass on the merge
+   commit on `main`. Pull requests run neither macOS nor ARM jobs.
+3. Push an annotated bare-version tag (`git tag -a X.Y.Z`) and publish the
+   GitHub release. The `cuenv-release` workflow then builds the binaries,
+   uploads them with `scripts/ci/publish-github.sh`, publishes the CUE module,
+   and runs `cuenv release homebrew` to push the formula to the Homebrew tap.
 
-### Version Bumping
+`cuenv release homebrew` is the only `cuenv release` command the pipeline runs.
+Its generated formula and the way it is pushed to the tap are covered by the
+`cuenv-homebrew` tests, which run on every pull request.
 
-Versions are determined from commit messages:
+### Release tooling for other projects
+
+`cuenv release prepare`, `version`, `publish` and `binaries`, and the
+`cuenv changeset` commands, are available to projects that want version bumps
+from conventional commits or changesets. Versions are determined from commit
+messages:
 
 - `feat:` - Minor version bump (e.g., 0.8.0 → 0.9.0)
 - `fix:` or `perf:` - Patch version bump (e.g., 0.8.0 → 0.8.1)
 - `feat!:` or `BREAKING CHANGE:` - Major version bump (e.g., 0.8.0 → 1.0.0)
-
-### Manual Workflow
-
-For more control, you can manage releases manually:
 
 ```bash
 # Create a changeset for specific packages
