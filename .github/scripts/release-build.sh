@@ -23,8 +23,8 @@ if [[ -e "$output" || -L "$output" ]]; then
 	exit 1
 fi
 
-# The flake builds every release binary: zig against glibc 2.17 for Linux, the
-# flake's own build re-linked against the system libiconv for macOS, with the
+# The flake builds every release binary: zig against glibc 2.17 for Linux, a macOS 11
+# build re-linked against the system libiconv for macOS, with the
 # dependencies in their own derivations so Cachix serves them across releases.
 # Each output's install check already ran `cuenv release verify`; the checks
 # below stay as an independent second look at the same file.

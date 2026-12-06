@@ -308,7 +308,7 @@ its dependencies in a separate crane derivation built from the version-pinned
 stand-in workspace, so Cachix serves them across releases and a release only
 recompiles the workspace crates.
 
-The macOS binary is the flake's own `cuenv` build, re-linked against the
+The macOS binary is the macOS 11 build of the CLI, re-linked against the
 system `libiconv` and signed again, exposed as `packages.aarch64-darwin.release-darwin-arm64`
 and the check `cuenv-release-darwin-arm64`. Its build refuses a binary that loads
 from `/nix/store` or targets above macOS 11. The `darwin` pipeline builds that
