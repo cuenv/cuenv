@@ -1016,6 +1016,7 @@
             releaseZigEnv = ''
               export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache" ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local-cache"
               export CARGO_ZIGBUILD_CACHE_DIR="$TMPDIR/zigbuild-cache" XDG_CACHE_HOME="$TMPDIR/xdg-cache"
+              echo "DEBUG-ENV-BEGIN"; printenv | grep -E '^(RUST|CARGO|ZIG|CC|CXX|AR|TMP|XDG|NIX_(CFLAGS|LDFLAGS|BUILD))' | sort; echo "DEBUG-ENV-END" # DEBUG-TEMP
             '';
             # Dependencies only, built from the version-pinned stand-in
             # workspace the host build uses, so the derivation (and its Cachix
