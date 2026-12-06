@@ -1116,6 +1116,13 @@
             if [[ "$libiconv" == /nix/store/* ]]; then
               install_name_tool -change "$libiconv" /usr/lib/libiconv.2.dylib "$out/bin/cuenv"
             fi
+            # The compiler wrapper adds an rpath to the output's own lib directory.
+            otool -l "$out/bin/cuenv" | awk '$1 == "cmd" && $2 == "LC_RPATH" { rpath = 1; next } rpath && $1 == "path" { print $2; rpath = 0 }' \
+              | while IFS= read -r rpath; do
+                  case "$rpath" in
+                    /nix/store/*) install_name_tool -delete_rpath "$rpath" "$out/bin/cuenv" ;;
+                  esac
+                done
           '';
           doInstallCheck = true;
           installCheckPhase = ''
