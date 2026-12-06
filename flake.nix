@@ -1090,14 +1090,21 @@
         # the deployment target set. The one thing a release binary must not do
         # is load libiconv from the Nix store: point it at the system's copy
         # (fixup signs the binary again after the load command changes).
-        releaseDarwinEnv = { MACOSX_DEPLOYMENT_TARGET = "11.0"; };
-        releaseDarwinCargoArtifacts = depsCraneLib.buildDepsOnly (depsOnlyCommonArgs // cargoArtifactsArgs // releaseDarwinEnv // {
+        # The SDK's setup hook exports the nixpkgs default into every build, so
+        # the variable is set again in `preBuild`, which runs after the hooks.
+        releaseDarwinTarget = "export MACOSX_DEPLOYMENT_TARGET=11.0";
+        releaseDarwinCargoArtifacts = depsCraneLib.buildDepsOnly (depsOnlyCommonArgs // cargoArtifactsArgs // {
+          preBuild = releaseDarwinTarget;
           pname = "cuenv-release-deps-darwin-arm64";
           cargoExtraArgs = cuenvPackageCargoExtraArgs;
           doCheck = false;
           buildPhaseCargoCommand = "cargoWithProfile build ${cuenvPackageCargoExtraArgs}";
         });
-        releaseDarwinBinary = craneLib.buildPackage (commonArgs // releaseDarwinEnv // {
+        releaseDarwinBinary = craneLib.buildPackage (commonArgs // {
+          preBuild = ''
+            ${releaseDarwinTarget}
+            ${setupBridge}
+          '';
           cargoArtifacts = releaseDarwinCargoArtifacts;
           cargoExtraArgs = cuenvPackageCargoExtraArgs;
           pname = "cuenv-release-darwin-arm64";
