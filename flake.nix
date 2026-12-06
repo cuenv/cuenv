@@ -1067,6 +1067,7 @@
             ONEPASSWORD_WASM_PATH = onepassword-wasm;
             buildPhaseCargoCommand = ''
               ${releaseZigEnv}
+              export CARGO_LOG=cargo::core::compiler::fingerprint=info # DEBUG-TEMP
               ${releaseCargoCommand}
             '';
             installPhaseCommand = ''
