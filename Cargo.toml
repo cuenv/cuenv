@@ -156,6 +156,8 @@ toml_edit = "0.25"
 git-conventional = "1.1"
 gix = { version = "0.85", default-features = false, features = ["revision", "blob-diff", "tree-editor", "sha1"] }
 semver = "1"
+# Reads ELF and Mach-O headers to check release binaries are portable.
+goblin = { version = "0.10", default-features = false, features = ["std", "elf32", "elf64", "mach32", "mach64", "endian_fd"] }
 serde_yaml = "0.9"
 glob = "0.3"
 

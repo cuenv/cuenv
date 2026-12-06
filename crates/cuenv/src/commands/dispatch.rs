@@ -113,6 +113,7 @@ impl CommandExecutor {
             | Command::ReleaseVersion { .. }
             | Command::ReleasePublish { .. }
             | Command::ReleaseBinaries { .. }
+            | Command::ReleaseVerify { .. }
             | Command::ReleaseCheck { .. }
             | Command::ReleaseHomebrew { .. }
             | Command::SecretsSetup { .. }

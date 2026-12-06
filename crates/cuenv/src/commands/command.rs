@@ -269,6 +269,11 @@ pub enum Command {
         /// Version string override.
         version: Option<String>,
     },
+    /// Check that release binaries link only to system libraries.
+    ReleaseVerify {
+        /// Binaries to check.
+        files: Vec<String>,
+    },
     /// Check that a commit is ready to be tagged as a release.
     ReleaseCheck {
         /// Path to the repository root.

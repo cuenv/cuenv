@@ -411,6 +411,16 @@ Useful flags:
 - `--target linux-x64,darwin-arm64` — override the configured targets.
 - `--version <v>` — override the version (defaults to the workspace version).
 
+### Never publish a binary tied to Nix
+
+A binary built inside Nix can link against `/nix/store` and then runs only
+where that store path exists. `cuenv release verify <files>` reads each binary's
+headers and fails on a non-system interpreter, RPATH or RUNPATH, a library named
+by path, or a Mach-O dylib outside `/usr/lib` and `/System/Library`.
+`release binaries` runs it on every binary before packaging, and `release
+homebrew` runs it on every downloaded asset before writing the formula, so a
+non-portable binary is refused wherever it enters a release.
+
 ### Check a commit before you tag it
 
 `cuenv release check` reads the repository and GitHub, changes nothing, and

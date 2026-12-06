@@ -67,14 +67,14 @@ pub struct Finding {
 }
 
 impl Finding {
-    fn pass(subject: impl Into<String>) -> Self {
+    pub(super) fn pass(subject: impl Into<String>) -> Self {
         Self {
             subject: subject.into(),
             problem: None,
         }
     }
 
-    fn fail(subject: impl Into<String>, problem: impl Into<String>) -> Self {
+    pub(super) fn fail(subject: impl Into<String>, problem: impl Into<String>) -> Self {
         Self {
             subject: subject.into(),
             problem: Some(problem.into()),

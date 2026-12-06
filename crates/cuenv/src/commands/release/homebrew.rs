@@ -146,6 +146,9 @@ mod imp {
         Ok(artifacts)
     }
 
+    /// Downloads the asset at `url`, refuses it unless it is portable, and
+    /// returns its checksum. A formula must never point at a binary that only
+    /// runs where it was built.
     async fn checksum_asset(client: &reqwest::Client, url: &str) -> cuenv_core::Result<String> {
         let fetch_error = |e: reqwest::Error| {
             cuenv_core::Error::configuration(format!("Failed to download {url}: {e}"))
@@ -156,11 +159,13 @@ mod imp {
             .await
             .and_then(reqwest::Response::error_for_status)
             .map_err(fetch_error)?;
-        let mut hasher = Sha256::new();
+        let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(fetch_error)? {
-            hasher.update(&chunk);
+            bytes.extend_from_slice(&chunk);
         }
-        Ok(hex::encode(hasher.finalize()))
+        cuenv_release::ensure_portable(&bytes, url)
+            .map_err(|e| cuenv_core::Error::configuration(e.to_string()))?;
+        Ok(hex::encode(Sha256::digest(&bytes)))
     }
 }
 

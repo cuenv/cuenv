@@ -1133,6 +1133,19 @@ pub enum ReleaseCommands {
         #[arg(long, help = "Version to release (default: from Cargo.toml)")]
         version: Option<String>,
     },
+    /// Check that release binaries link only to system libraries.
+    #[command(
+        about = "Check that release binaries link only to system libraries",
+        long_about = "Reads the ELF or Mach-O headers of each file and refuses a binary that \
+                      only runs on the machine that built it: an interpreter, RPATH, RUNPATH \
+                      or library outside the system, such as anything under /nix/store. \
+                      Exits non-zero when any file fails."
+    )]
+    Verify {
+        /// Binaries to check.
+        #[arg(required = true, help = "Binaries to check")]
+        files: Vec<String>,
+    },
     /// Check that a commit is ready to be tagged as a release.
     #[command(
         about = "Check that a commit is ready to be tagged as a release",

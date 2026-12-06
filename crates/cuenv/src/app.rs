@@ -187,6 +187,7 @@ const fn requires_async_runtime(cli: &cli::Cli) -> bool {
                 // Binaries needs async for HTTP/process execution
                 cli::ReleaseCommands::Binaries { .. }
                 | cli::ReleaseCommands::Check { .. }
+                | cli::ReleaseCommands::Verify { .. }
                 | cli::ReleaseCommands::Homebrew { .. } => true,
             },
             cli::Commands::Env { subcommand } => match subcommand {
@@ -362,6 +363,7 @@ fn cue_module_command_path(command: &Command) -> Option<&str> {
         | Command::ReleaseVersion { .. }
         | Command::ReleasePublish { .. }
         | Command::ReleaseBinaries { .. }
+        | Command::ReleaseVerify { .. }
         | Command::ReleaseCheck { .. }
         | Command::ReleaseHomebrew { .. }
         | Command::SecretsSetup { .. }
