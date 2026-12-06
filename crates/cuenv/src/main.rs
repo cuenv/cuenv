@@ -19,3 +19,4 @@ fn main() {
     cuenv_task_exec::sandbox::register_linux_launcher();
     app::run_main(hardening_error);
 }
+// release-cache timing probe (reverted next commit)
