@@ -64,8 +64,8 @@ if [[ "$CUENV_ARCH" == linux-* ]]; then
 		runner=("${CUENV_RELEASE_LOADER:?Missing Nix glibc loader}" --library-path "${CUENV_RELEASE_GLIBC_LIB:?Missing Nix glibc library path}")
 	fi
 else
-	load_commands="$(otool -l "$binary")"
-	# otool -L prints the file's own path first; only the libraries matter.
+	# otool prints the file's own path first; only its contents matter.
+	load_commands="$(otool -l "$binary" | tail -n +2)"
 	linked_libraries="$(otool -L "$binary" | tail -n +2)"
 	if [[ "$load_commands" == *"/nix/store/"* || "$linked_libraries" == *"/nix/store/"* ]]; then
 		echo "Release binary references a Nix store runtime dependency:" >&2
