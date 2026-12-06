@@ -1124,6 +1124,20 @@ fn test_release_homebrew_command() {
 }
 
 #[test]
+fn test_release_verify_command() {
+    let cli = Cli::try_parse_from(["cuenv", "release", "verify", "a", "b"]).unwrap();
+
+    let Some(Commands::Release {
+        subcommand: ReleaseCommands::Verify { files },
+    }) = cli.command
+    else {
+        panic!("Expected Release Verify command");
+    };
+    assert_eq!(files, ["a", "b"]);
+    assert!(Cli::try_parse_from(["cuenv", "release", "verify"]).is_err());
+}
+
+#[test]
 fn test_release_check_command() {
     let cli = Cli::try_parse_from([
         "cuenv",

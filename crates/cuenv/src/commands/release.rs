@@ -16,6 +16,7 @@ mod homebrew;
 mod implementation;
 mod lockstep;
 mod prepare;
+mod verify;
 
 pub use binaries::{ReleaseBinariesOptions, ReleaseBinariesPhase, execute_release_binaries};
 pub use check::{CiCheck, ReleaseCheckOptions, ReleaseCheckReport, execute_release_check};
@@ -28,3 +29,4 @@ pub use implementation::{
     execute_changeset_status_with_format, execute_release_publish, execute_release_version,
 };
 pub use prepare::{PackageBumpInfo, ReleasePrepareOptions, execute_release_prepare};
+pub use verify::execute_release_verify;

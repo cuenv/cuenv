@@ -484,6 +484,7 @@ fn release_command(subcommand: ReleaseCommands) -> Command {
             targets: target,
             version,
         },
+        ReleaseCommands::Verify { files } => Command::ReleaseVerify { files },
         ReleaseCommands::Check {
             path,
             version,

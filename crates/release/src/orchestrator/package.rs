@@ -143,6 +143,14 @@ impl ReleaseOrchestrator {
             return Ok(None);
         }
 
+        let bytes = std::fs::read(&binary_path).map_err(|e| {
+            Error::artifact(
+                format!("Failed to read the binary: {e}"),
+                Some(binary_path.clone()),
+            )
+        })?;
+        crate::portable::ensure_portable(&bytes, &binary_path.display().to_string())?;
+
         let artifact = Artifact {
             target,
             binary_path,

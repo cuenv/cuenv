@@ -225,6 +225,7 @@ async fn execute_output_command(
         | Command::ReleaseVersion { .. }
         | Command::ReleasePublish { .. }
         | Command::ReleaseBinaries { .. }
+        | Command::ReleaseVerify { .. }
         | Command::ReleaseCheck { .. }
         | Command::ReleaseHomebrew { .. }) => {
             Some(execute_release_command(command, json_format).await)
@@ -342,6 +343,21 @@ async fn execute_release_command(
                 .with_version(version.clone());
 
             execute_release_binaries(opts, json_format).await
+        }
+        Command::ReleaseVerify { files } => {
+            match commands::release::execute_release_verify(files) {
+                Ok(report) if report.passed() => {
+                    print_enveloped_output(&report.render(), json_format, EnvelopeField::Result)
+                }
+                Ok(report) => Err(CliError::eval_with_help(
+                    report.render(),
+                    "Build the release binaries so they link only to system libraries, then verify again",
+                )),
+                Err(e) => Err(CliError::eval_with_help(
+                    format!("Release verify failed: {e}"),
+                    "Check that each file exists and is readable",
+                )),
+            }
         }
         Command::ReleaseCheck { path, version, ci } => {
             let opts = commands::release::ReleaseCheckOptions::new(path.clone())
