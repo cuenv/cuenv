@@ -2631,6 +2631,7 @@ schema.#Project & {
 | `git`       | `#ReleaseGit`      | No       | -              | Git settings for releases                |
 | `packages`  | `#ReleasePackages` | No       | -              | Package grouping / versioning            |
 | `changelog` | `#ChangelogConfig` | No       | -              | Changelog generation settings            |
+| `requiredWorkflows` | `[...string]` | No    | -              | Workflows that must pass on a release commit (`cuenv release check`) |
 
 ### #Target
 

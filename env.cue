@@ -130,6 +130,9 @@ schema.#Project & {
 	// `publish.github`. `cuenv release homebrew` writes the tap formula from them.
 	release: {
 		binary: "cuenv"
+		// Pull requests run neither macOS nor ARM, so a release commit must
+		// have passed these on main. `cuenv release check` reads them.
+		requiredWorkflows: ["cuenv-ci", "cuenv-darwin", "cuenv-arm"]
 		backends: {
 			github: repo: "cuenv/cuenv"
 			homebrew: {

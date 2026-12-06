@@ -7,14 +7,17 @@
 //! - `cuenv release version` - Calculate and apply version bumps
 //! - `cuenv release publish` - Publish workspace packages to crates.io in dependency order
 //! - `cuenv release binaries` - Build, package and publish binary releases
+//! - `cuenv release check` - Verify a commit is ready to be tagged
 //! - `cuenv release homebrew` - Publish the Homebrew formula for uploaded release binaries
 
 mod binaries;
+mod check;
 mod homebrew;
 mod implementation;
 mod prepare;
 
 pub use binaries::{ReleaseBinariesOptions, ReleaseBinariesPhase, execute_release_binaries};
+pub use check::{CiCheck, ReleaseCheckOptions, ReleaseCheckReport, execute_release_check};
 pub use homebrew::{ReleaseHomebrewOptions, execute_release_homebrew};
 #[cfg(test)]
 pub use implementation::execute_changeset_status;

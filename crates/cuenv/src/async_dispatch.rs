@@ -225,6 +225,7 @@ async fn execute_output_command(
         | Command::ReleaseVersion { .. }
         | Command::ReleasePublish { .. }
         | Command::ReleaseBinaries { .. }
+        | Command::ReleaseCheck { .. }
         | Command::ReleaseHomebrew { .. }) => {
             Some(execute_release_command(command, json_format).await)
         }
@@ -339,6 +340,24 @@ async fn execute_release_command(
                 .with_version(version.clone());
 
             execute_release_binaries(opts, json_format).await
+        }
+        Command::ReleaseCheck { path, version, ci } => {
+            let opts = commands::release::ReleaseCheckOptions::new(path.clone())
+                .with_version(version.clone())
+                .with_ci(*ci);
+            match commands::release::execute_release_check(opts).await {
+                Ok(report) if report.passed() => {
+                    print_enveloped_output(&report.render(), json_format, EnvelopeField::Result)
+                }
+                Ok(report) => Err(CliError::eval_with_help(
+                    report.render(),
+                    "Fix the failed checks, then run `cuenv release check` again",
+                )),
+                Err(e) => Err(CliError::eval_with_help(
+                    format!("Release check failed: {e}"),
+                    "Run from the repository root of the project being released",
+                )),
+            }
         }
         Command::ReleaseHomebrew {
             path,

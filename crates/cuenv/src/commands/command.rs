@@ -267,6 +267,15 @@ pub enum Command {
         /// Version string override.
         version: Option<String>,
     },
+    /// Check that a commit is ready to be tagged as a release.
+    ReleaseCheck {
+        /// Path to the repository root.
+        path: String,
+        /// Version string override.
+        version: Option<String>,
+        /// Whether GitHub is queried for the commit's workflow runs.
+        ci: crate::commands::release::CiCheck,
+    },
     /// Publish the Homebrew formula for uploaded release binaries.
     ReleaseHomebrew {
         /// Path to the repository root.

@@ -77,6 +77,11 @@ package schema
 
 	// CHANGELOG generation configuration
 	changelog?: #ChangelogConfig
+
+	// Names of the workflows that must have passed on the release commit.
+	// `cuenv release check` asks GitHub for them. Pull requests may skip
+	// workflows that only run on the default branch, so list those here.
+	requiredWorkflows?: [...string]
 }
 
 // #TagType defines the versioning scheme for release tags
