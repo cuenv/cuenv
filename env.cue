@@ -215,6 +215,7 @@ schema.#Project & {
 				provider: github: permissions: "id-token": "write"
 				tasks: [
 					_t.ci."sync-check",
+					_t.ci."release-rehearsal",
 					_t.ci."schema-docs-check",
 					_t.ci."schema-compat",
 					_t.ci."flake-source-check",
@@ -294,10 +295,20 @@ schema.#Project & {
 			"release-dry-run": {
 				mode: "expanded"
 				when: manual: true
-				tasks: [{
-					task: _t.cargo.build
-					matrix: arch: ["linux-x64", "linux-arm64", "darwin-arm64"]
-				}]
+				tasks: [
+					{
+						task: _t.cargo.build
+						matrix: arch: ["linux-x64", "linux-arm64", "darwin-arm64"]
+					},
+					{
+						task: _t.publish.verify
+						artifacts: [{
+							from:   "cargo.build"
+							to:     "dist"
+							filter: ""
+						}]
+					},
+				]
 			}
 
 			// Every pull request that touches the docs gets a Worker Preview of
@@ -337,6 +348,14 @@ schema.#Project & {
 						matrix: arch: ["linux-x64", "linux-arm64", "darwin-arm64"]
 					},
 					{
+						task: _t.publish.verify
+						artifacts: [{
+							from:   "cargo.build"
+							to:     "dist"
+							filter: ""
+						}]
+					},
+					{
 						task: _t.publish.github
 						artifacts: [{
 							from:   "cargo.build"
@@ -371,6 +390,18 @@ schema.#Project & {
 				command:  "cuenv"
 				args:     ["sync", "--check"]
 				inputs:   ["env.cue", "schema/**", "contrib/**", "cuenv.lock"]
+			}
+
+			// Rehearses a release on every pull request: reads the commits of this
+			// change, picks the next version and lists the files `release prepare`
+			// would write, without writing any. Plans an arbitrary version so it
+			// keeps working between releases.
+			"release-rehearsal": schema.#Task & {
+				// Reads the checkout's git history.
+				hermetic: false
+				command:  "cuenv"
+				args: ["release", "prepare", "--since", "HEAD~1", "--version", "99.99.99", "--dry-run"]
+				inputs: ["env.cue", "Cargo.toml"]
 			}
 
 			"schema-docs-check": #host & {
@@ -673,12 +704,41 @@ schema.#Project & {
 			}
 		}
 
+		// --- Releasing ---
+		// `cuenv task release.prepare -- --version 0.83.0` writes the release
+		// commit; `cuenv task release.check` gates the tag command.
+		release: {
+			type: "group"
+
+			prepare: schema.#Task & {
+				hermetic: false
+				command:  "cuenv"
+				args:     ["release", "prepare"]
+			}
+
+			check: schema.#Task & {
+				hermetic: false
+				command:  "cuenv"
+				args:     ["release", "check"]
+			}
+		}
+
 		// --- Publishing ---
 		publish: {
 			type: "group"
 
+			// Refuses a release binary that links outside the system, such as into
+			// /nix/store, before anything is uploaded.
+			verify: schema.#Task & {
+				hermetic: false
+				command:  "cuenv"
+				args: ["release", "verify", "dist/linux-x64/cuenv", "dist/linux-arm64/cuenv", "dist/darwin-arm64/cuenv"]
+				inputs: ["dist/*/cuenv"]
+			}
+
 			github: #host & {
 				ci: github: permissions: contents: "write"
+				dependsOn: [_t.publish.verify]
 				// Stage CI-downloaded binaries and explicitly pass release context.
 				env: {
 					TAG:      schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}

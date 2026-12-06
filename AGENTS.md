@@ -88,10 +88,10 @@ matches the already-green `origin/main` commit. `main` is green only when
 `cuenv-ci`, `cuenv-darwin`, and `cuenv-arm` all pass, because pull requests run
 neither macOS nor ARM jobs.
 For those cuts, skip local test
-execution and the full root flake check. Verify the target version is consistent
-across `Cargo.toml` and `Cargo.lock`; run locked Cargo metadata; inspect that
-the lockfile delta only updates workspace package versions; and run
-`git diff --check` before committing, tagging, or publishing.
+execution and the full root flake check. `cuenv release check` verifies the
+version across `Cargo.toml` and every `Cargo.lock`; also run locked Cargo
+metadata, inspect that the lockfile delta only updates workspace package
+versions, and run `git diff --check` before committing, tagging, or publishing.
 
 If a change does not match one of the required full-flake triggers, keep the check focused and record the focused validation in the PR. Keep draft commits isolated, push them, and update the PR with the focused validation that was actually run. If the PR is moving from draft to review, run the full flake check once after the focused commits have landed.
 
@@ -259,14 +259,20 @@ nix flake check -L --accept-flake-config
 
 ## Releasing
 
+Use cuenv's own release commands; do not edit versions by hand.
+
+1. `cuenv release prepare --version X.Y.Z` (or `cuenv task release.prepare -- --version X.Y.Z`) from a clean checkout of `main`. It commits `release: X.Y.Z` on `release/X.Y.Z`: `[workspace.package]`, the internal `[workspace.dependencies]`, every `Cargo.lock` including `apps/cuetty`, and a draft `docs/releases/X.Y.Z.md`. Without `--version` it bumps from the conventional commits. Edit the notes, push the branch, and squash-merge the PR with the title `release: X.Y.Z`.
+2. `cuenv release check` (or `cuenv task release.check`) on the merge commit of `main`. It requires `cuenv-ci`, `cuenv-darwin` and `cuenv-arm` to have passed (`release.requiredWorkflows`), the versions to agree, the release notes to exist and the tag to be free. When it passes, give David the tag and publish command.
+3. Sessions cannot push tags or create releases. David tags and publishes. The `release` workflow builds the binaries, runs `cuenv release verify` on them (a binary that links into `/nix/store` or anywhere outside the system is refused before upload), uploads them, publishes the CUE module, and runs `cuenv release homebrew`.
+
+Rules the commands enforce or leave to you:
+
 - **No `v` prefix** on tags or release titles. Use `0.27.1`, never `v0.27.1`.
 - Git tags must be annotated: `git tag -a 0.27.1 -m "message"`.
 - Release commit message format: `release: 0.27.1`.
-- Version lives in root `Cargo.toml` under `[workspace.package]`. All crates inherit via `version.workspace = true`. Update the workspace version and all `[workspace.dependencies]` version strings.
-- `apps/cuetty` is a separate Cargo workspace. Bump the `cuengine` entry in `apps/cuetty/Cargo.lock` to the new version too; a stale entry fails the `checks.cuetty` CI job on the release commit.
-- Add release notes at `docs/releases/<version>.md`.
 - Do not edit `cue.mod/module.cue` for release-only version bumps unless there is a separate CUE module metadata change. `cuenv sync` never writes `cue.mod/module.cue`; consumer projects update their schema dependency with `cue mod get`.
 - Create a GitHub release with `gh release create <tag>` using the bare version as the title.
+- `gh workflow run cuenv-release-dry-run.yml --ref <branch>` rehearses the binary builds and the `release verify` gate without publishing.
 
 ## Troubleshooting
 
