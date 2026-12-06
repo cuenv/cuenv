@@ -133,6 +133,9 @@ schema.#Project & {
 		// Pull requests run neither macOS nor ARM, so a release commit must
 		// have passed these on main. `cuenv release check` reads them.
 		requiredWorkflows: ["cuenv-ci", "cuenv-darwin", "cuenv-arm"]
+		// Every crate shares one version, so `cuenv release prepare` writes the
+		// whole `release: X.Y.Z` commit.
+		packages: strategy: "fixed"
 		backends: {
 			github: repo: "cuenv/cuenv"
 			homebrew: {

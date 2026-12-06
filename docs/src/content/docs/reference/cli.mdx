@@ -1429,14 +1429,26 @@ cuenv release prepare [OPTIONS]
 - `-p, --path <PATH>`: Path to project root. Default: `.`
 - `-s, --since <REF>`: Git tag or ref to analyze commits from.
 - `--dry-run`: Preview changes without applying.
-- `--branch <NAME>`: Branch name for the release. Default: `release/next`.
+- `--branch <NAME>`: Branch name for the release. Default: `release/next`, or `release/<version>` with `packages.strategy: "fixed"`.
+- `--version <VER>`: Version to release with `packages.strategy: "fixed"`. Default: bumped from the conventional commits since the last tag (`feat` is minor, `fix` and `perf` are patch, breaking is major, or minor before 1.0).
 - `--no-pr`: Deprecated and ignored. `prepare` never opens a pull request; the flag is accepted so that existing scripts still run, and logs a warning.
+
+With `release.packages.strategy: "fixed"` every crate shares one version and
+`prepare` writes the whole release commit, then commits it as `release: X.Y.Z`
+on `release/X.Y.Z`: `[workspace.package].version`, the internal
+`[workspace.dependencies]` versions, the entries of every `Cargo.lock` that pins
+a workspace crate (the root one and each `apps/*/Cargo.lock`), and a draft of
+`docs/releases/X.Y.Z.md` grouped from the commits, with pull request links. Edit
+the draft before merging. `cuenv release check` verifies the result.
 
 **Example:**
 
 ```bash
 # Preview the full prepare flow
 cuenv release prepare --dry-run
+
+# Release a specific version
+cuenv release prepare --version 0.83.0
 
 # Prepare on a custom branch
 cuenv release prepare --branch release/2026-q2

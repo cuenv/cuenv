@@ -164,6 +164,8 @@ fn check_versions(root: &Path, version: &str) -> cuenv_core::Result<Vec<Finding>
         .map_err(|e| cuenv_core::Error::configuration(format!("Failed to read packages: {e}")))?
         .into_iter()
         .collect();
+    let mut internal_dependencies = 0_usize;
+    let mut stale_dependencies = 0_usize;
     for (name, dependency) in dependencies.into_iter().flatten() {
         // Only dependencies on workspace crates carry both a path and a version.
         let (Some(dependency), true) = (dependency.as_table(), dependency.get("path").is_some())
@@ -172,9 +174,18 @@ fn check_versions(root: &Path, version: &str) -> cuenv_core::Result<Vec<Finding>
         };
         workspace_packages.insert(name.clone());
         if let Some(declared) = dependency.get("version").and_then(toml::Value::as_str) {
-            let subject = format!("[workspace.dependencies] {name}");
-            findings.push(version_finding(&subject, declared, version));
+            internal_dependencies += 1;
+            if declared != version {
+                stale_dependencies += 1;
+                let subject = format!("[workspace.dependencies] {name}");
+                findings.push(version_finding(&subject, declared, version));
+            }
         }
+    }
+    if internal_dependencies > 0 && stale_dependencies == 0 {
+        findings.push(Finding::pass(format!(
+            "[workspace.dependencies] {internal_dependencies} internal crate(s) are {version}"
+        )));
     }
 
     let pins = LockPins {
@@ -198,7 +209,7 @@ fn version_finding(subject: &str, found: &str, expected: &str) -> Finding {
 
 /// The root `Cargo.lock` and the lockfile of every app, which is its own
 /// workspace and pins the workspace crates it depends on by path.
-fn cargo_locks(root: &Path) -> Vec<PathBuf> {
+pub(super) fn cargo_locks(root: &Path) -> Vec<PathBuf> {
     let mut locks = vec![root.join("Cargo.lock")];
     if let Ok(apps) = std::fs::read_dir(root.join("apps")) {
         let mut app_locks: Vec<PathBuf> = apps

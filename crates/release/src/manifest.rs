@@ -9,3 +9,4 @@ mod packages;
 mod updates;
 
 pub use cargo_manifest::CargoManifest;
+pub use updates::update_lockfile_versions;
