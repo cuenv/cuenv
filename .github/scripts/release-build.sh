@@ -32,6 +32,15 @@ if [[ -e "$output" || -L "$output" ]]; then
 	exit 1
 fi
 
+if [[ "$CUENV_ARCH" == linux-* ]]; then
+	# The flake builds the Linux binaries: zig against glibc 2.17, with the
+	# dependencies in their own derivation so Cachix serves them across
+	# releases. Its install check already ran `cuenv release verify`; the
+	# checks below stay as an independent second look at the same file.
+	out="$(nix build ".#release-$CUENV_ARCH" --accept-flake-config --no-link --print-out-paths)"
+	binary="$out/bin/cuenv"
+else
+# macOS is built from a copy of the declared sources with the host toolchain.
 # build.rs prefers workspace target/debug and target/release over the bridge
 # override. Copy the declared sources into a fresh workspace so an existing
 # checkout's target directory can never silently replace the release bridge.
@@ -95,12 +104,8 @@ unset CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_AARCH64_UNKNOWN
 export CARGO_TARGET_DIR="$temp_root/cargo-target"
 export XDG_CACHE_HOME="$temp_root/xdg-cache" CARGO_ZIGBUILD_CACHE_DIR="$temp_root/zigbuild-cache"
 cd "$workspace"
-if [[ "$CUENV_ARCH" == linux-* ]]; then
-	cargo zigbuild --release --locked --package cuenv --target "$rust_target.2.17"
-	binary="$CARGO_TARGET_DIR/$rust_target/release/cuenv"
-else
-	cargo build --release --locked --package cuenv
-	binary="$CARGO_TARGET_DIR/release/cuenv"
+cargo build --release --locked --package cuenv
+binary="$CARGO_TARGET_DIR/release/cuenv"
 fi
 
 if [[ "$CUENV_ARCH" == linux-* ]]; then

@@ -283,32 +283,36 @@ cargo build
 
 ## Release Process
 
-The GitHub release build uses the pinned unstable `cargo-zigbuild` package from
-the flake inputs for Linux artifacts. Version 0.23.4 handles the Cortex-A53
+The flake's Linux release outputs use the pinned unstable `cargo-zigbuild` package
+from the flake inputs. Version 0.23.4 handles the Cortex-A53
 linker flag emitted by the current Rust toolchain, which the stable package's
 Zig linker rejects. It filters that flag, so binaries do not receive its
 Cortex-A53 erratum mitigation. The flake's `cuenv` package is built separately
 with Nix's native toolchain and runtime dependencies.
 
 `linux-arm64` artifacts are cross-compiled on x86_64 Linux, where the release
-script runs its smoke test under `qemu-aarch64` with Nix's ARM glibc. The script
-still builds natively on an ARM Linux host. To run the script's builds in CI
+script runs its smoke test under `qemu-aarch64` with Nix's ARM glibc. The flake
+output also builds on an ARM Linux host. To run the script's builds in CI
 without publishing, use the `cuenv-release-dry-run` workflow.
 
 No workflow opens a release PR or runs `cuenv release version` or `publish`;
 a person runs `cuenv release prepare` and `cuenv release check`.
 
-The flake also exposes the Linux release binaries as `packages.<system>.release-linux-x64`
+The flake exposes the Linux release binaries as `packages.<system>.release-linux-x64`
 and `release-linux-arm64`, and as the checks `cuenv-release-linux-x64` and
 `cuenv-release-linux-arm64`. They are built with zig against glibc 2.17 and
 keep the system loader, and their install check runs `cuenv release verify`, so
 a change that ties a release binary to `/nix/store` fails the pull request. The
-The `ci` pipeline builds both release checks on every pull request. Each target compiles its dependencies in a separate crane derivation built from
-the version-pinned stand-in workspace, so Cachix serves them across releases and
-a release only recompiles the workspace crates.
-`cuenv-release` workflow still builds with `.github/scripts/release-build.sh`
-until these outputs have shipped a release; the macOS binary is built on a
-macOS runner.
+`ci` pipeline builds both checks on every pull request. Each target compiles
+its dependencies in a separate crane derivation built from the version-pinned
+stand-in workspace, so Cachix serves them across releases and a release only
+recompiles the workspace crates.
+
+The `cuenv-release` workflow builds the Linux binaries with these outputs:
+`.github/scripts/release-build.sh` runs `nix build .#release-<arch>` and then
+repeats the loader, glibc and `/nix/store` checks and the smoke test on the
+result. The macOS binary is still built on a macOS runner with the host
+toolchain.
 
 ### How a release happens
 
