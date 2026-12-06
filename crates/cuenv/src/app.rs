@@ -185,9 +185,9 @@ const fn requires_async_runtime(cli: &cli::Cli) -> bool {
                 | cli::ReleaseCommands::Publish { .. }
                 | cli::ReleaseCommands::Prepare { .. } => false,
                 // Binaries needs async for HTTP/process execution
-                cli::ReleaseCommands::Binaries { .. } | cli::ReleaseCommands::Homebrew { .. } => {
-                    true
-                }
+                cli::ReleaseCommands::Binaries { .. }
+                | cli::ReleaseCommands::Check { .. }
+                | cli::ReleaseCommands::Homebrew { .. } => true,
             },
             cli::Commands::Env { subcommand } => match subcommand {
                 // env status without --wait, print, and list are sync (CUE evaluation is sync FFI)
@@ -362,6 +362,7 @@ fn cue_module_command_path(command: &Command) -> Option<&str> {
         | Command::ReleaseVersion { .. }
         | Command::ReleasePublish { .. }
         | Command::ReleaseBinaries { .. }
+        | Command::ReleaseCheck { .. }
         | Command::ReleaseHomebrew { .. }
         | Command::SecretsSetup { .. }
         | Command::RuntimeOciActivate

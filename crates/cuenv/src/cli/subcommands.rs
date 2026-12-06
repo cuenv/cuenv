@@ -1128,6 +1128,26 @@ pub enum ReleaseCommands {
         #[arg(long, help = "Version to release (default: from Cargo.toml)")]
         version: Option<String>,
     },
+    /// Check that a commit is ready to be tagged as a release.
+    #[command(
+        about = "Check that a commit is ready to be tagged as a release",
+        long_about = "Reads the repository and GitHub without changing anything: HEAD is the \
+                      tip of the default branch, the version agrees across Cargo.toml and \
+                      every Cargo.lock, release notes exist, the tag is free, and every \
+                      workflow in release.requiredWorkflows passed on the commit. Exits \
+                      non-zero when anything fails."
+    )]
+    Check {
+        /// Path to project root.
+        #[arg(long, short = 'p', help = "Path to project root", default_value = ".")]
+        path: String,
+        /// Version to check (default: from Cargo.toml).
+        #[arg(long, help = "Version to check (default: from Cargo.toml)")]
+        version: Option<String>,
+        /// Skip the GitHub workflow check.
+        #[arg(long, help = "Skip the GitHub workflow check (works offline)")]
+        offline: bool,
+    },
     /// Publish the Homebrew formula for a release whose binaries are uploaded.
     #[command(
         about = "Publish the Homebrew formula for a release whose binaries are uploaded",

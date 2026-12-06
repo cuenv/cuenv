@@ -482,6 +482,19 @@ fn release_command(subcommand: ReleaseCommands) -> Command {
             targets: target,
             version,
         },
+        ReleaseCommands::Check {
+            path,
+            version,
+            offline,
+        } => Command::ReleaseCheck {
+            path,
+            version,
+            ci: if offline {
+                crate::commands::release::CiCheck::Skip
+            } else {
+                crate::commands::release::CiCheck::Run
+            },
+        },
         ReleaseCommands::Homebrew {
             path,
             dry_run,

@@ -1124,6 +1124,34 @@ fn test_release_homebrew_command() {
 }
 
 #[test]
+fn test_release_check_command() {
+    let cli = Cli::try_parse_from([
+        "cuenv",
+        "release",
+        "check",
+        "--offline",
+        "--version",
+        "0.83.0",
+    ])
+    .unwrap();
+
+    let Some(Commands::Release {
+        subcommand:
+            ReleaseCommands::Check {
+                path,
+                version,
+                offline,
+            },
+    }) = cli.command
+    else {
+        panic!("Expected Release Check command");
+    };
+    assert_eq!(path, ".");
+    assert!(offline);
+    assert_eq!(version.as_deref(), Some("0.83.0"));
+}
+
+#[test]
 fn test_changeset_add_package_parsing() {
     let cmd = Commands::Changeset {
         subcommand: ChangesetCommands::Add {

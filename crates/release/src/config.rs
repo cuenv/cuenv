@@ -81,6 +81,9 @@ pub struct ReleaseConfig {
     pub packages: ReleasePackagesConfig,
     /// Changelog generation configuration.
     pub changelog: ChangelogConfig,
+    /// Workflows that must have passed on a commit before it is released.
+    #[serde(rename = "requiredWorkflows")]
+    pub required_workflows: Vec<String>,
 }
 
 /// Git-related release configuration.

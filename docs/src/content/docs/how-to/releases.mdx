@@ -391,6 +391,25 @@ Useful flags:
 - `--target linux-x64,darwin-arm64` — override the configured targets.
 - `--version <v>` — override the version (defaults to the workspace version).
 
+### Check a commit before you tag it
+
+`cuenv release check` reads the repository and GitHub, changes nothing, and
+fails if the commit is not ready to tag: `HEAD` is not the tip of the default
+branch, the version differs between `Cargo.toml` and any `Cargo.lock`, the
+release notes are missing, the tag already exists, or a workflow named in
+`release.requiredWorkflows` has not passed on the commit.
+
+```cue
+release: {
+    // Pull requests run neither macOS nor ARM, so require them on main.
+    requiredWorkflows: ["ci", "darwin", "arm"]
+}
+```
+
+```bash
+cuenv release check --version 0.83.0
+```
+
 ### Publish the Homebrew formula for uploaded binaries
 
 If your release workflow uploads bare binaries named `<binary>-<target>`
