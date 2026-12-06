@@ -996,6 +996,7 @@
           targets = [ "x86_64-unknown-linux-gnu" "aarch64-unknown-linux-gnu" ];
         };
         releaseCraneLib = (crane.mkLib pkgs).overrideToolchain releaseToolchain;
+        releaseDepsCraneLib = pinDepsVersions { } releaseCraneLib;
         releaseCargoZigbuild = pkgsUnstable.cargo-zigbuild.override { zig = pkgs.zig; };
         releaseTargets = {
           linux-x64 = {
@@ -1011,6 +1012,29 @@
         };
         releaseBinary = arch: target:
           let
+            releaseCargoCommand = "cargo zigbuild --release --locked --package cuenv --target ${target.rust}.2.17";
+            # Fixed paths: zig and cargo-zigbuild hand these to cargo (linker
+            # and C compiler wrappers, build script environment), and a path
+            # that changes per build makes every cached dependency stale.
+            releaseZigEnv = ''
+              export ZIG_GLOBAL_CACHE_DIR=/tmp/cuenv-zig/global ZIG_LOCAL_CACHE_DIR=/tmp/cuenv-zig/local
+              export CARGO_ZIGBUILD_CACHE_DIR=/tmp/cuenv-zig/zigbuild XDG_CACHE_HOME=/tmp/cuenv-zig/xdg
+              mkdir -p /tmp/cuenv-zig
+            '';
+            # Dependencies only, built from the version-pinned stand-in
+            # workspace the host build uses, so the derivation (and its Cachix
+            # entry) is the same for every release. The bridge, the 1Password
+            # SDK and the build scripts are not needed to compile them.
+            releaseCargoArtifacts = releaseDepsCraneLib.buildDepsOnly (cargoArtifactsArgs // {
+              pname = "cuenv-release-deps-${arch}";
+              strictDeps = true;
+              nativeBuildInputs = [ pkgs.pkg-config pkgs.zig releaseCargoZigbuild ];
+              doCheck = false;
+              buildPhaseCargoCommand = ''
+                ${releaseZigEnv}
+                ${releaseCargoCommand}
+              '';
+            });
             bridge = buildGoModule126 (cueBridgeArgs // {
               pname = "libcue-bridge-release-${arch}";
               nativeBuildInputs = [ pkgs.zig ];
@@ -1039,15 +1063,15 @@
             pname = "cuenv-release-${arch}";
             strictDeps = true;
             nativeBuildInputs = [ pkgs.zig releaseCargoZigbuild ];
-            cargoArtifacts = null;
+            cargoArtifacts = releaseCargoArtifacts;
+            doInstallCargoArtifacts = false;
             doCheck = false;
             doNotPostBuildInstallCargoBinaries = true;
             CUE_BRIDGE_PATH = bridge;
             ONEPASSWORD_WASM_PATH = onepassword-wasm;
             buildPhaseCargoCommand = ''
-              export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache" ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local-cache"
-              export CARGO_ZIGBUILD_CACHE_DIR="$TMPDIR/zigbuild-cache" XDG_CACHE_HOME="$TMPDIR/xdg-cache"
-              cargo zigbuild --release --locked --package cuenv --target ${target.rust}.2.17
+              ${releaseZigEnv}
+              ${releaseCargoCommand}
             '';
             installPhaseCommand = ''
               mkdir -p $out/bin
