@@ -18,6 +18,12 @@ import (
 // inside its hermetic environment. Nothing else leaks in.
 #host: schema.#Task & {hermetic: {passthrough: ["PATH"]}}
 
+// Caches the task's result, keyed on its declared inputs, command and
+// environment. Only for tasks whose result is the exit status and the declared
+// `outputs`: not for ones that leave a build directory behind, read live
+// data (`audit`, `fuzz`, `bench`) or publish something.
+#cached: schema.#Task & {cache: mode: "read-write"}
+
 // Builds flake checks. `_checks` names them, `_system` picks the platform, so
 // the Linux, macOS and ARM pipelines differ by one field.
 #nixBuild: schema.#Task & {
@@ -33,6 +39,13 @@ let _baseInputs = [
 	"Cargo.toml",
 	"Cargo.lock",
 	"crates/**",
+	// Tool configuration cargo, clippy and nextest read from the workspace
+	// root. Left out, a task in its exec root runs without them (clippy
+	// then lints tests with `unwrap_used` denied) and its cache key cannot see
+	// them change.
+	".cargo/config.toml",
+	".config/nextest.toml",
+	"clippy.toml",
 ]
 
 // The files the flake builds from. flake.nix reads the same list, so a task
@@ -216,6 +229,7 @@ schema.#Project & {
 				tasks: [
 					_t.ci."sync-check",
 					_t.ci."release-rehearsal",
+					_t.ci."cache-hit-check",
 					_t.ci."schema-docs-check",
 					_t.ci."schema-compat",
 					_t.ci."flake-source-check",
@@ -408,6 +422,23 @@ schema.#Project & {
 				inputs: ["env.cue", "Cargo.toml"]
 			}
 
+			// The result of this task is its exit status and the `cargo --version`
+			// of the project's runtime; `cache-hit-check` runs it twice.
+			"cache-probe": schema.#Task & #cached & {
+				command: "cargo"
+				args:    ["--version"]
+				inputs:  ["Cargo.toml"]
+			}
+
+			// Fails when a second identical run of a cached task is not a hit.
+			"cache-hit-check": schema.#Task & {
+				// Runs the cuenv on the host PATH against an empty cache directory.
+				hermetic: false
+				command:  "bash"
+				args:     ["scripts/ci/cache-hit-check.sh"]
+				inputs:   ["env.cue", "Cargo.toml", "scripts/ci/cache-hit-check.sh"]
+			}
+
 			"schema-docs-check": #host & {
 				command: "bash"
 				args:    ["scripts/check-schema-docs.sh"]
@@ -439,7 +470,7 @@ schema.#Project & {
 			// Evaluates every example and tests/schema-compat fixture as a
 			// consumer module at language v0.18.0. Installs configured
 			// CUE releases with `go install`.
-			"schema-compat": #host & {
+			"schema-compat": #host & #cached & {
 				command: "bash"
 				args:    ["scripts/check-schema-compat.sh"]
 				inputs: [
@@ -448,6 +479,7 @@ schema.#Project & {
 					"schema/**",
 					"contrib/**",
 					"examples/**",
+					"docs/src/showcase/**",
 					"tests/schema-compat/**",
 				]
 			}
@@ -549,7 +581,7 @@ schema.#Project & {
 		}
 
 		// --- Linting ---
-		lint: #cargo & {
+		lint: #cargo & #cached & {
 			args:      ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
 			inputs:    _baseInputs
 			dependsOn: [cargo.compile]
@@ -560,17 +592,17 @@ schema.#Project & {
 			type:      "group"
 			dependsOn: [cargo.compile]
 
-			unit: #cargo & {
+			unit: #cargo & #cached & {
 				args:   ["nextest", "run", "--workspace", "--all-features"]
 				inputs: list.Concat([_baseInputs, ["_tests/**", "examples/**", "schema/**", "cue.mod/**", ".agents/skills/**"]])
 			}
 
-			doc: #cargo & {
+			doc: #cargo & #cached & {
 				args:   ["test", "--doc", "--workspace"]
 				inputs: _baseInputs
 			}
 
-			bdd: #cargo & {
+			bdd: #cargo & #cached & {
 				args:    ["test", "--test", "bdd"]
 				inputs:  list.Concat([_baseInputs, ["_tests/**", "schema/**", "cue.mod/**"]])
 				outputs: [".test"]
@@ -581,7 +613,7 @@ schema.#Project & {
 		security: {
 			type: "group"
 
-			deny: #cargo & {
+			deny: #cargo & #cached & {
 				args:   ["deny", "check", "bans", "licenses"]
 				inputs: list.Concat([_baseInputs, ["deny.toml"]])
 			}
@@ -608,13 +640,13 @@ schema.#Project & {
 			]
 		}
 
-		sbom: #cargo & {
+		sbom: #cargo & #cached & {
 			args:    ["cyclonedx", "--override-filename", "sbom.json"]
 			inputs:  _baseInputs
 			outputs: ["sbom.json"]
 		}
 
-		coverage: #cargo & {
+		coverage: #cargo & #cached & {
 			args:    ["llvm-cov", "nextest", "--workspace", "--all-features", "--lcov", "--output-path", "lcov.info"]
 			inputs:  list.Concat([_baseInputs, ["_tests/**", "examples/**", "schema/**", "cue.mod/**", ".agents/skills/**"]])
 			outputs: ["lcov.info"]
@@ -640,7 +672,7 @@ schema.#Project & {
 			]
 			let _workerInputs = list.Concat([_bunInputs, ["docs/package.json", "docs/wrangler.jsonc"]])
 
-			build: #host & {
+			build: #host & #cached & {
 				command: "bash"
 				args: ["-c", """
 					set -euo pipefail

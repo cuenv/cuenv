@@ -83,6 +83,8 @@ cuenv is honest about what works. The matrix in [`docs/design/specs/schema-cover
 
 How each variant supplies an environment differs under the hood. Nix and devenv runtimes are resolved by `cuenv` itself (it runs `nix print-dev-env` / `devenv print-dev-env` and sources the result, per `crates/core/src/runtime.rs`). OCI binaries are extracted by the `#OCIActivate` hook.
 
+A Nix runtime leaves out the scratch directory `nix print-dev-env` makes for each activation (`NIX_BUILD_TOP`, `TMP`, `TMPDIR`, `TEMP` and `TEMPDIR` when they name a `nix-shell.*` directory). Its name is different every time, so keeping it would give every task a new cache key on every run.
+
 ### What you see while a runtime activates
 
 Activating a runtime can take minutes the first time, while Nix evaluates the flake and builds the devShell, or while cuenv downloads the tools in `cuenv.lock`. When activation takes longer than 200 ms, cuenv reports it on stderr; cached activations stay silent.
