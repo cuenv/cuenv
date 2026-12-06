@@ -1085,7 +1085,63 @@
               ${cuenv}/bin/cuenv release verify "$out/bin/cuenv"
             '';
           };
-        releasePackages = pkgs.lib.optionalAttrs pkgs.stdenv.isLinux (
+        # The macOS binary targets macOS 11, which nixpkgs' default (14) would
+        # not, so it has its own dependency derivation and package, built with
+        # the deployment target set. The one thing a release binary must not do
+        # is load libiconv from the Nix store: point it at the system's copy
+        # (fixup signs the binary again after the load command changes).
+        # The SDK's setup hook exports the nixpkgs default into every build, so
+        # the variable is set again in `preBuild`, which runs after the hooks.
+        releaseDarwinTarget = "export MACOSX_DEPLOYMENT_TARGET=11.0";
+        releaseDarwinCargoArtifacts = depsCraneLib.buildDepsOnly (depsOnlyCommonArgs // cargoArtifactsArgs // {
+          preBuild = releaseDarwinTarget;
+          pname = "cuenv-release-deps-darwin-arm64";
+          cargoExtraArgs = cuenvPackageCargoExtraArgs;
+          doCheck = false;
+          buildPhaseCargoCommand = "cargoWithProfile build ${cuenvPackageCargoExtraArgs}";
+        });
+        releaseDarwinBinary = craneLib.buildPackage (commonArgs // {
+          preBuild = ''
+            ${releaseDarwinTarget}
+            ${setupBridge}
+          '';
+          cargoArtifacts = releaseDarwinCargoArtifacts;
+          cargoExtraArgs = cuenvPackageCargoExtraArgs;
+          pname = "cuenv-release-darwin-arm64";
+          inherit version;
+          doCheck = false;
+          nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.darwin.cctools ];
+          postInstall = ''
+            libiconv="$(otool -L "$out/bin/cuenv" | awk '/libiconv\.2\.dylib/ {print $1; exit}')"
+            if [[ "$libiconv" == /nix/store/* ]]; then
+              install_name_tool -change "$libiconv" /usr/lib/libiconv.2.dylib "$out/bin/cuenv"
+            fi
+            # The compiler wrapper adds an rpath to the output's own lib directory.
+            otool -l "$out/bin/cuenv" | awk '$1 == "cmd" && $2 == "LC_RPATH" { rpath = 1; next } rpath && $1 == "path" { print $2; rpath = 0 }' \
+              | while IFS= read -r rpath; do
+                  case "$rpath" in
+                    /nix/store/*) install_name_tool -delete_rpath "$rpath" "$out/bin/cuenv" ;;
+                  esac
+                done
+          '';
+          doInstallCheck = true;
+          installCheckPhase = ''
+            minimum="$(otool -l "$out/bin/cuenv" | awk '
+              $1 == "cmd" && ($2 == "LC_BUILD_VERSION" || $2 == "LC_VERSION_MIN_MACOSX") { in_version = 1; next }
+              in_version && ($1 == "minos" || $1 == "version") { print $2; exit }
+              in_version && $1 == "cmd" { in_version = 0 }
+            ')"
+            if [[ ! "$minimum" =~ ^11\.0(\.0)?$ ]]; then
+              echo "Release binary has unexpected macOS deployment target: ''${minimum:-unknown}" >&2
+              exit 1
+            fi
+            ${cuenv}/bin/cuenv release verify "$out/bin/cuenv"
+            "$out/bin/cuenv" --version
+          '';
+        });
+        releasePackages = pkgs.lib.optionalAttrs (pkgs.stdenv.isDarwin && pkgs.stdenv.hostPlatform.isAarch64) {
+          release-darwin-arm64 = releaseDarwinBinary;
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux (
           pkgs.lib.mapAttrs' (arch: target: pkgs.lib.nameValuePair "release-${arch}" (releaseBinary arch target)) releaseTargets
         );
       in
@@ -1119,6 +1175,9 @@
           # on them, so a change that ties them to the Nix store fails the PR.
           cuenv-release-linux-x64 = releasePackages.release-linux-x64;
           cuenv-release-linux-arm64 = releasePackages.release-linux-arm64;
+        } // pkgs.lib.optionalAttrs (pkgs.stdenv.isDarwin && pkgs.stdenv.hostPlatform.isAarch64) {
+          # Same guard for the macOS binary, built on the macOS runner.
+          cuenv-release-darwin-arm64 = releasePackages.release-darwin-arm64;
         };
 
         packages = {
