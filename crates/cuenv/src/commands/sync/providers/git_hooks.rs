@@ -1,12 +1,15 @@
 //! Git hooks sync provider.
 //!
 //! Syncs git hook scripts from CUE configuration.
-//! Pre-push hooks defined in `hooks.prePush` are converted to synthetic tasks
-//! that can be run via `cuenv task hooks.pre-push.<name>`.
+//!
+//! The `hooks.prePush` entries of every project become one `.git/hooks/pre-push`
+//! script. It runs each hook's command in the hook's directory, in `order`
+//! then name order, and aborts the push at the first one that fails. Every
+//! hook sees the files the push changes in `CUENV_CHANGED_FILES`.
 
 use async_trait::async_trait;
 use cuenv_core::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::commands::git_hooks;
 use crate::commands::sync::provider::{SyncMode, SyncProvider, SyncRequest, SyncResult, SyncScope};
@@ -43,25 +46,15 @@ fn sync_path(request: SyncRequest<'_>) -> Result<SyncResult> {
 
     // Get path-local module and collect pre-push hooks
     let module = executor.module(path)?;
-    let mut all_pre_push_hooks = std::collections::HashMap::new();
+    let steps = collect_pre_push_steps(&module, &git_root)?;
 
-    for instance in module.projects() {
-        if let Ok(project) = instance.deserialize::<cuenv_core::manifest::Project>() {
-            let hooks = project.pre_push_hooks_map();
-            for (name, hook) in hooks {
-                let hook_name = format_hook_name(&instance.path, &project.name, name);
-                all_pre_push_hooks.insert(hook_name, hook);
-            }
-        }
-    }
-
-    if all_pre_push_hooks.is_empty() {
+    if steps.is_empty() {
         return Ok(SyncResult::success(
             "No pre-push hooks configured in this project.",
         ));
     }
 
-    let output = sync_pre_push_hook(&git_root, &options.mode)?;
+    let output = sync_pre_push_hook(&git_root, &options.mode, &steps)?;
 
     Ok(SyncResult::success(output))
 }
@@ -84,33 +77,89 @@ fn sync_workspace(request: SyncRequest<'_>) -> Result<SyncResult> {
 
     // Get all projects across the workspace and collect pre-push hooks
     let module = executor.discover_all_modules(path)?;
-    let mut all_pre_push_hooks = std::collections::HashMap::new();
+    let steps = collect_pre_push_steps(&module, &git_root)?;
 
-    for instance in module.projects() {
-        if let Ok(project) = instance.deserialize::<cuenv_core::manifest::Project>() {
-            let hooks = project.pre_push_hooks_map();
-            for (name, hook) in hooks {
-                // Prefix with project name if not at root
-                let hook_name = format_hook_name(&instance.path, &project.name, name);
-                all_pre_push_hooks.insert(hook_name, hook);
-            }
-        }
-    }
-
-    if all_pre_push_hooks.is_empty() {
+    if steps.is_empty() {
         return Ok(SyncResult::success(
             "No pre-push hooks configured in any project.",
         ));
     }
 
-    let output = sync_pre_push_hook(&git_root, &options.mode)?;
+    let output = sync_pre_push_hook(&git_root, &options.mode, &steps)?;
 
     Ok(SyncResult::success(output))
 }
 
+/// One command of the pre-push script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PrePushStep {
+    /// Hook name, prefixed with its project's name below the module root.
+    name: String,
+    /// Directory the command runs in, relative to the repository root.
+    dir: PathBuf,
+    command: String,
+    args: Vec<String>,
+}
+
+/// Collect the `hooks.prePush` entries of every project of `module`, in
+/// `order` and then name order.
+fn collect_pre_push_steps(
+    module: &cuenv_core::module::ModuleEvaluation,
+    git_root: &Path,
+) -> Result<Vec<PrePushStep>> {
+    let io_error = |what: &'static str, path: &Path, error| {
+        cuenv_core::Error::io_with_path(what, path.to_path_buf(), error)
+    };
+    // `gix` may report the root as `.`, so compare absolute paths.
+    let repo_root = std::fs::canonicalize(git_root)
+        .map_err(|error| io_error("resolve the repository root", git_root, error))?;
+    let module_root = std::fs::canonicalize(&module.root)
+        .map_err(|error| io_error("resolve the module root", &module.root, error))?;
+    let mut ordered = Vec::new();
+    for instance in module.projects() {
+        let Ok(project) = instance.deserialize::<cuenv_core::manifest::Project>() else {
+            continue;
+        };
+        let project_dir = module_root.join(&instance.path);
+        for (name, hook) in project.pre_push_hooks_map() {
+            let dir = lexically_clean(&project_dir.join(hook.dir.as_deref().unwrap_or(".")));
+            let dir = dir.strip_prefix(&repo_root).map_err(|_| {
+                cuenv_core::Error::configuration(format!(
+                    "pre-push hook '{name}' runs in {}, outside the repository",
+                    dir.display()
+                ))
+            })?;
+            let step = PrePushStep {
+                name: format_hook_name(&instance.path, &project.name, name),
+                dir: dir.to_path_buf(),
+                command: hook.command,
+                args: hook.args,
+            };
+            ordered.push((hook.order, step));
+        }
+    }
+    ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    Ok(ordered.into_iter().map(|(_, step)| step).collect())
+}
+
+/// `path` without `.` components and with `..` components resolved.
+fn lexically_clean(path: &Path) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                clean.pop();
+            }
+            other => clean.push(other),
+        }
+    }
+    clean
+}
+
 /// Format a hook name, prefixing with project name when the instance is not at the module root.
-fn format_hook_name(instance_path: &std::path::Path, project_name: &str, name: String) -> String {
-    if instance_path.as_os_str().is_empty() || instance_path == std::path::Path::new(".") {
+fn format_hook_name(instance_path: &Path, project_name: &str, name: String) -> String {
+    if instance_path.as_os_str().is_empty() || instance_path == Path::new(".") {
         name
     } else {
         format!("{project_name}:{name}")
@@ -118,7 +167,7 @@ fn format_hook_name(instance_path: &std::path::Path, project_name: &str, name: S
 }
 
 /// Sync the pre-push hook script.
-fn sync_pre_push_hook(git_root: &Path, mode: &SyncMode) -> Result<String> {
+fn sync_pre_push_hook(git_root: &Path, mode: &SyncMode, steps: &[PrePushStep]) -> Result<String> {
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -127,7 +176,7 @@ fn sync_pre_push_hook(git_root: &Path, mode: &SyncMode) -> Result<String> {
     let pre_push_path = hooks_dir.join("pre-push");
 
     // Generate the hook script content
-    let hook_script = generate_pre_push_script();
+    let hook_script = generate_pre_push_script(steps);
 
     let existed = pre_push_path.try_exists().map_err(|e| {
         cuenv_core::Error::io_with_path("check pre-push hook", pre_push_path.clone(), e)
@@ -261,26 +310,26 @@ fn sync_pre_push_hook(git_root: &Path, mode: &SyncMode) -> Result<String> {
 }
 
 /// Generate the pre-push hook script content.
-fn generate_pre_push_script() -> String {
+/// Quote `value` as one word for a POSIX shell.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// The `.git/hooks/pre-push` script that runs `steps`.
+fn generate_pre_push_script(steps: &[PrePushStep]) -> String {
     let mut script = String::from(
-        r"#!/bin/sh
+        r#"#!/bin/sh
 # Generated by cuenv - do not edit
 # Source: hooks.prePush in env.cue
 #
-# This hook runs cuenv pre-push hook tasks before pushing.
-# Each task is filtered by its inputs to only run when relevant files changed.
+# Runs the pre-push hooks of the project, in order, and aborts the push at the
+# first one that fails. Hooks see the files the push changes in
+# CUENV_CHANGED_FILES, newline separated.
 
 set -e
 
-",
-    );
+cd "$(git rev-parse --show-toplevel)"
 
-    // Add the main logic that runs the aggregator task
-    script.push_str(r#"# Run the pre-push hooks aggregator task
-# This task depends on all individual pre-push hooks and will run them in parallel
-# Each hook task filters itself based on changed files via CUENV_CHANGED_FILES
-
-# Read stdin for refs being pushed (standard git pre-push input)
 while read local_ref local_sha remote_ref remote_sha
 do
     # Get changed files between local and remote
@@ -292,7 +341,6 @@ do
         base_sha="$remote_sha"
     fi
 
-    # Get changed files, with error logging
     if ! changed_files=$(git diff --name-only "$base_sha" "$local_sha" 2>&1); then
         echo "Warning: Failed to get changed files: $changed_files" >&2
         changed_files=""
@@ -307,19 +355,34 @@ do
     export CUENV_PRE_PUSH_LOCAL_SHA="$local_sha"
     export CUENV_PRE_PUSH_REMOTE_SHA="$remote_sha"
 
-    echo "Running pre-push hooks..."
-    cuenv task hooks.pre-push
-    exit_code=$?
+"#,
+    );
 
-    if [ $exit_code -ne 0 ]; then
-        echo "Pre-push hooks failed. Push aborted."
-        exit $exit_code
-    fi
-done
+    for step in steps {
+        let mut command = shell_quote(&step.command);
+        for arg in &step.args {
+            command.push(' ');
+            command.push_str(&shell_quote(arg));
+        }
+        let name = shell_quote(&step.name);
+        let rel = step.dir.to_string_lossy();
+        let dir = shell_quote(if rel.is_empty() { "." } else { rel.as_ref() });
+        for piece in [
+            "    echo \"pre-push: \"",
+            name.as_str(),
+            "\n    if ! (cd ",
+            dir.as_str(),
+            " && ",
+            command.as_str(),
+            "); then\n        echo \"Pre-push hook \"",
+            name.as_str(),
+            "\" failed. Push aborted.\" >&2\n        exit 1\n    fi\n\n",
+        ] {
+            script.push_str(piece);
+        }
+    }
 
-exit 0
-"#);
-
+    script.push_str("done\n\nexit 0\n");
     script
 }
 
@@ -346,7 +409,7 @@ mod tests {
         let hooks = repo.path().join(".git/hooks");
         fs::create_dir_all(&hooks)?;
         let hook = hooks.join("pre-push");
-        fs::write(&hook, generate_pre_push_script())?;
+        fs::write(&hook, generate_pre_push_script(&steps()))?;
         let times = fs::FileTimes::new()
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000));
         fs::File::options()
@@ -357,11 +420,39 @@ mod tests {
         Ok((repo, hook))
     }
 
+    fn steps() -> Vec<PrePushStep> {
+        vec![
+            PrePushStep {
+                name: "fmt".to_string(),
+                dir: PathBuf::from("."),
+                command: "cuenv".to_string(),
+                args: vec!["fmt".to_string()],
+            },
+            PrePushStep {
+                name: "docs:it's".to_string(),
+                dir: PathBuf::from("apps/docs site"),
+                command: "bash".to_string(),
+                args: vec!["-c".to_string(), "echo 'a b'".to_string()],
+            },
+        ]
+    }
+
     #[test]
-    fn test_generate_pre_push_script() {
-        let script = generate_pre_push_script();
-        assert!(script.contains("#!/bin/sh"));
-        assert!(script.contains("cuenv task hooks.pre-push"));
+    fn the_script_runs_each_hook_in_its_directory_and_aborts_on_failure() {
+        let script = generate_pre_push_script(&steps());
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains("if ! (cd '.' && 'cuenv' 'fmt'); then"));
+        assert!(
+            script.contains(r"if ! (cd 'apps/docs site' && 'bash' '-c' 'echo '\''a b'\'''); then")
+        );
+        assert!(script.contains(r#"echo "Pre-push hook "'fmt'" failed. Push aborted." >&2"#));
+        assert!(!script.contains("cuenv task hooks.pre-push"));
+    }
+
+    #[test]
+    fn shell_quote_survives_a_quote_in_the_value() {
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(shell_quote(""), "''");
     }
 
     #[cfg(unix)]
@@ -370,11 +461,14 @@ mod tests {
         let (repo, hook) = matching_hook(0o640)?;
         let before = fs::metadata(&hook)?;
 
-        let error = sync_pre_push_hook(repo.path(), &SyncMode::Check)
+        let error = sync_pre_push_hook(repo.path(), &SyncMode::Check, &steps())
             .err()
             .ok_or("expected missing execute permission to be rejected")?;
         assert!(error.to_string().contains("not executable"));
-        assert_eq!(fs::read_to_string(&hook)?, generate_pre_push_script());
+        assert_eq!(
+            fs::read_to_string(&hook)?,
+            generate_pre_push_script(&steps())
+        );
         let after = fs::metadata(&hook)?;
         assert_eq!(after.permissions().mode() & 0o777, 0o640);
         assert_eq!(after.modified()?, before.modified()?);
@@ -388,10 +482,13 @@ mod tests {
         let before = fs::metadata(&hook)?;
 
         assert_eq!(
-            sync_pre_push_hook(repo.path(), &SyncMode::Write)?,
+            sync_pre_push_hook(repo.path(), &SyncMode::Write, &steps())?,
             "pre-push: Updated permissions"
         );
-        assert_eq!(fs::read_to_string(&hook)?, generate_pre_push_script());
+        assert_eq!(
+            fs::read_to_string(&hook)?,
+            generate_pre_push_script(&steps())
+        );
         let after = fs::metadata(&hook)?;
         assert_eq!(after.permissions().mode() & 0o777, 0o740);
         assert_eq!(after.modified()?, before.modified()?);
@@ -403,7 +500,7 @@ mod tests {
     fn dry_run_reports_an_identical_executable_hook_as_unchanged() -> TestResult {
         let (repo, _hook) = matching_hook(0o750)?;
         assert_eq!(
-            sync_pre_push_hook(repo.path(), &SyncMode::DryRun)?,
+            sync_pre_push_hook(repo.path(), &SyncMode::DryRun, &steps())?,
             "pre-push: unchanged"
         );
         Ok(())
@@ -416,10 +513,13 @@ mod tests {
         let before = fs::metadata(&hook)?;
 
         assert_eq!(
-            sync_pre_push_hook(repo.path(), &SyncMode::DryRun)?,
+            sync_pre_push_hook(repo.path(), &SyncMode::DryRun, &steps())?,
             "pre-push: Would update permissions"
         );
-        assert_eq!(fs::read_to_string(&hook)?, generate_pre_push_script());
+        assert_eq!(
+            fs::read_to_string(&hook)?,
+            generate_pre_push_script(&steps())
+        );
         let after = fs::metadata(&hook)?;
         assert_eq!(after.permissions().mode() & 0o777, 0o640);
         assert_eq!(after.modified()?, before.modified()?);
@@ -433,14 +533,17 @@ mod tests {
         let before = fs::metadata(&hook)?;
 
         assert_eq!(
-            sync_pre_push_hook(repo.path(), &SyncMode::Check)?,
+            sync_pre_push_hook(repo.path(), &SyncMode::Check, &steps())?,
             "pre-push: in sync"
         );
         assert_eq!(
-            sync_pre_push_hook(repo.path(), &SyncMode::Write)?,
+            sync_pre_push_hook(repo.path(), &SyncMode::Write, &steps())?,
             "pre-push: unchanged"
         );
-        assert_eq!(fs::read_to_string(&hook)?, generate_pre_push_script());
+        assert_eq!(
+            fs::read_to_string(&hook)?,
+            generate_pre_push_script(&steps())
+        );
         let after = fs::metadata(&hook)?;
         assert_eq!(after.permissions().mode() & 0o777, 0o700);
         assert_eq!(after.modified()?, before.modified()?);
@@ -456,23 +559,26 @@ mod tests {
         // Privileged users may execute any file with at least one execute bit.
         if rustix::fs::access(&hook, rustix::fs::Access::EXEC_OK).is_ok() {
             assert_eq!(
-                sync_pre_push_hook(repo.path(), &SyncMode::Check)?,
+                sync_pre_push_hook(repo.path(), &SyncMode::Check, &steps())?,
                 "pre-push: in sync"
             );
             assert_eq!(
-                sync_pre_push_hook(repo.path(), &SyncMode::Write)?,
+                sync_pre_push_hook(repo.path(), &SyncMode::Write, &steps())?,
                 "pre-push: unchanged"
             );
             assert_eq!(fs::metadata(&hook)?.permissions().mode() & 0o777, 0o650);
             return Ok(());
         }
-        assert!(sync_pre_push_hook(repo.path(), &SyncMode::Check).is_err());
+        assert!(sync_pre_push_hook(repo.path(), &SyncMode::Check, &steps()).is_err());
         assert_eq!(fs::metadata(&hook)?.permissions().mode() & 0o777, 0o650);
-        sync_pre_push_hook(repo.path(), &SyncMode::Write)?;
+        sync_pre_push_hook(repo.path(), &SyncMode::Write, &steps())?;
         let after = fs::metadata(&hook)?;
         assert_eq!(after.permissions().mode() & 0o777, 0o750);
         assert_eq!(after.modified()?, before.modified()?);
-        assert_eq!(fs::read_to_string(&hook)?, generate_pre_push_script());
+        assert_eq!(
+            fs::read_to_string(&hook)?,
+            generate_pre_push_script(&steps())
+        );
         Ok(())
     }
 
@@ -481,11 +587,14 @@ mod tests {
     fn new_hook_is_installed_with_standard_permissions() -> TestResult {
         let repo = TempDir::new()?;
         assert_eq!(
-            sync_pre_push_hook(repo.path(), &SyncMode::Write)?,
+            sync_pre_push_hook(repo.path(), &SyncMode::Write, &steps())?,
             "pre-push: Created"
         );
         let hook = repo.path().join(".git/hooks/pre-push");
-        assert_eq!(fs::read_to_string(&hook)?, generate_pre_push_script());
+        assert_eq!(
+            fs::read_to_string(&hook)?,
+            generate_pre_push_script(&steps())
+        );
         assert_eq!(fs::metadata(hook)?.permissions().mode() & 0o777, 0o755);
         Ok(())
     }
@@ -496,7 +605,7 @@ mod tests {
         let repo = TempDir::new()?;
         fs::create_dir_all(repo.path().join(".git/hooks/pre-push"))?;
         for mode in [SyncMode::Check, SyncMode::Write] {
-            let error = sync_pre_push_hook(repo.path(), &mode)
+            let error = sync_pre_push_hook(repo.path(), &mode, &steps())
                 .err()
                 .ok_or("expected directory read to fail")?;
             assert!(error.to_string().contains("read pre-push hook"));
