@@ -613,3 +613,117 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, unix))]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+    use std::process::Command;
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    /// Run `script` in a fresh repository, feeding it one pushed ref, and
+    /// return its exit success.
+    fn run_script(script: &str) -> std::result::Result<bool, Box<dyn std::error::Error>> {
+        let repo = tempfile::TempDir::new()?;
+        let git = |args: &[&str]| -> std::io::Result<()> {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(repo.path())
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .status()?;
+            status
+                .success()
+                .then_some(())
+                .ok_or_else(|| std::io::Error::other("git failed"))
+        };
+        git(&["init", "-q"])?;
+        std::fs::write(repo.path().join("a.txt"), "a")?;
+        git(&["add", "."])?;
+        git(&["commit", "-q", "-m", "c1"])?;
+        std::fs::write(repo.path().join("a.txt"), "b")?;
+        git(&["commit", "-q", "-am", "c2"])?;
+        let head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo.path())
+            .output()?;
+        let head = String::from_utf8(head.stdout)?.trim().to_string();
+        let path = repo.path().join("pre-push");
+        std::fs::write(&path, script)?;
+        let mut child = Command::new("sh")
+            .arg(&path)
+            .current_dir(repo.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().ok_or("no stdin")?;
+            let zero = "0".repeat(40);
+            writeln!(stdin, "refs/heads/m {head} refs/heads/m {zero}")?;
+        }
+        Ok(child.wait()?.success())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(16))]
+
+        /// Whatever the hook names and exit codes, the script runs the hooks
+        /// in the given order, stops after the first failure and fails the
+        /// push exactly when some hook failed.
+        #[test]
+        fn hooks_run_in_order_and_abort_on_first_failure(
+            codes in proptest::collection::vec(0u8..3, 1..6),
+            names in proptest::collection::vec("[a-z' ]{1,8}", 6),
+        ) {
+            let log = tempfile::NamedTempFile::new().map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let log_path = log.path().display().to_string();
+            let steps: Vec<PrePushStep> = codes
+                .iter()
+                .enumerate()
+                .map(|(index, code)| PrePushStep {
+                    name: format!("{}{index}", names[index]),
+                    dir: PathBuf::from("."),
+                    command: "sh".to_string(),
+                    args: vec![
+                        "-c".to_string(),
+                        format!("echo {index} >> '{log_path}'; exit {code}"),
+                    ],
+                })
+                .collect();
+            let passed = run_script(&generate_pre_push_script(&steps))
+                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let ran = std::fs::read_to_string(log.path())
+                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let ran: Vec<usize> = ran.lines().filter_map(|l| l.parse().ok()).collect();
+            let first_failure = codes.iter().position(|code| *code != 0);
+            let expected: Vec<usize> = match first_failure {
+                Some(at) => (0..=at).collect(),
+                None => (0..codes.len()).collect(),
+            };
+            prop_assert_eq!(ran, expected);
+            prop_assert_eq!(passed, first_failure.is_none());
+        }
+
+        /// A quoted value is always read back as the single original word.
+        #[test]
+        fn shell_quote_round_trips_through_sh(value in "[ -~]{0,24}") {
+            let out = Command::new("sh")
+                .arg("-c")
+                .arg(format!("printf %s {}", shell_quote(&value)))
+                .output()
+                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            prop_assert_eq!(String::from_utf8_lossy(&out.stdout), value);
+        }
+    }
+
+    #[test]
+    fn harness_detects_a_passing_empty_script() -> TestResult {
+        assert!(run_script(&generate_pre_push_script(&[]))?);
+        Ok(())
+    }
+}

@@ -1624,6 +1624,7 @@ dependencies = [
  "indexmap",
  "libc",
  "miette",
+ "proptest",
  "ratatui",
  "rayon",
  "reqwest 0.13.4",
