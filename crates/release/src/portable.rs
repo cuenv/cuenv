@@ -263,17 +263,17 @@ mod tests {
             // name offset (24), timestamp, current and compatibility versions
             let mut fixed = 24_u32.to_le_bytes().to_vec();
             fixed.extend_from_slice(&[0; 12]);
-            commands.extend(command(0xC, &fixed, dylib));
+            commands.extend(command(0xc, &fixed, dylib));
             count += 1;
         }
         for rpath in rpaths {
-            commands.extend(command(0x8000_001C, &12_u32.to_le_bytes(), rpath));
+            commands.extend(command(0x8000_001c, &12_u32.to_le_bytes(), rpath));
             count += 1;
         }
         let mut out = Vec::new();
         for value in [
-            0xFEED_FACF_u32,
-            0x0100_000C,
+            0xfeed_facf_u32,
+            0x0100_000c,
             0,
             2,
             count,
