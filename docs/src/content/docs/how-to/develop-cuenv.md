@@ -310,9 +310,12 @@ a person runs `cuenv release prepare` and `cuenv release check`.
    requests run neither macOS nor ARM jobs, and checks that the versions agree
    and the tag is free.
 3. Push an annotated bare-version tag (`git tag -a X.Y.Z`) and publish the
-   GitHub release. The `cuenv-release` workflow then builds the binaries,
-   uploads them with `scripts/ci/publish-github.sh`, publishes the CUE module,
-   and runs `cuenv release homebrew` to push the formula to the Homebrew tap.
+   GitHub release. The `cuenv-release` workflow then builds the binaries, runs
+   `cuenv release verify` on them (a binary that links outside the system, such
+   as into `/nix/store`, is refused before anything is uploaded), uploads them
+   with `scripts/ci/publish-github.sh`, publishes the CUE module, and runs
+   `cuenv release homebrew` to push the formula to the Homebrew tap. The
+   `release-dry-run` workflow rehearses the builds and the verify gate.
 
 `cuenv release homebrew` is the only `cuenv release` command the pipeline runs.
 Its generated formula and the way it is pushed to the tap are covered by the

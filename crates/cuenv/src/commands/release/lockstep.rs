@@ -65,6 +65,7 @@ pub(super) fn execute_lockstep_prepare(
         return Ok(output);
     }
 
+    ensure_clean(root)?;
     apply(root, &plan)?;
 
     let branch = opts
@@ -143,6 +144,24 @@ fn plan(
         repository_url: repository_url(root, release),
         commits,
     }))
+}
+
+/// Refuses a working tree with uncommitted changes: the release commit takes
+/// every change in the tree, so anything else in it would ship in the release.
+fn ensure_clean(root: &Path) -> cuenv_core::Result<()> {
+    let repo = gix::discover(root).map_err(|e| {
+        cuenv_core::Error::configuration(format!("Failed to open the git repository: {e}"))
+    })?;
+    let dirty = repo.is_dirty().map_err(|e| {
+        cuenv_core::Error::configuration(format!("Failed to read the working tree status: {e}"))
+    })?;
+    if dirty {
+        return Err(cuenv_core::Error::configuration(
+            "The working tree has uncommitted changes, and the release commit would include them. \
+             Commit or stash them first.",
+        ));
+    }
+    Ok(())
 }
 
 fn ensure_newer(current: &Version, next: &Version) -> cuenv_core::Result<()> {

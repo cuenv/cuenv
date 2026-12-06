@@ -199,6 +199,7 @@ fn resolve_boundary_oid(
 ) -> Result<Option<gix::ObjectId>> {
     if let Some(tag) = selection.since_tag {
         return find_tag_oid(repo, tag)
+            .or_else(|| resolve_commit(repo, tag))
             .map(Some)
             .ok_or_else(|| tag_not_found(repo, selection, tag));
     }
@@ -261,6 +262,14 @@ fn parse_conventional_message(message: &str, hash: String) -> Option<Conventiona
         body: parsed.body().map(str::to_string),
         hash,
     })
+}
+
+/// Resolves any revision the repository understands, such as `HEAD~1`, a
+/// branch or a commit hash, to the commit it names.
+fn resolve_commit(repo: &gix::Repository, revision: &str) -> Option<gix::ObjectId> {
+    let id = repo.rev_parse_single(revision).ok()?;
+    let commit = id.object().ok()?.peel_to_commit().ok()?;
+    Some(commit.id)
 }
 
 /// Find the OID for a given tag name.
@@ -518,5 +527,70 @@ mod tests {
         assert_eq!(levenshtein_distance("", "hello"), 5);
         assert_eq!(levenshtein_distance("hello", ""), 5);
         assert_eq!(levenshtein_distance("", ""), 0);
+    }
+
+    /// Creates a repository whose history is `messages`, oldest first, and
+    /// returns it with the id of each commit.
+    fn repository_with(
+        dir: &std::path::Path,
+        messages: &[&str],
+    ) -> (gix::Repository, Vec<gix::ObjectId>) {
+        let repo = gix::init(dir).unwrap();
+        let signature = gix::actor::SignatureRef {
+            name: "Test".into(),
+            email: "test@example.com".into(),
+            time: "1700000000 +0000",
+        };
+        let tree = repo.empty_tree().id;
+        let mut ids: Vec<gix::ObjectId> = Vec::new();
+        for message in messages {
+            let parents = ids.last().copied();
+            let id = repo
+                .commit_as(signature, signature, "HEAD", *message, tree, parents)
+                .unwrap()
+                .detach();
+            ids.push(id);
+        }
+        (repo, ids)
+    }
+
+    fn descriptions(commits: &[ConventionalCommit]) -> Vec<&str> {
+        commits.iter().map(|c| c.description.as_str()).collect()
+    }
+
+    #[test]
+    fn since_accepts_a_tag_a_commit_and_a_relative_revision() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let (repo, ids) = repository_with(
+            temp.path(),
+            &["feat: one", "fix: two", "feat: three", "fix: four"],
+        );
+        repo.tag_reference("1.0.0", ids[1], gix::refs::transaction::PreviousValue::Any)
+            .unwrap();
+
+        let since = |boundary: &str| {
+            CommitParser::parse_since_tag(
+                temp.path(),
+                TagSelection {
+                    since_tag: Some(boundary),
+                    ..TagSelection::default()
+                },
+            )
+            .unwrap()
+        };
+        let expected = ["four", "three"];
+        assert_eq!(descriptions(&since("1.0.0")), expected);
+        assert_eq!(descriptions(&since(&ids[1].to_string())), expected);
+        assert_eq!(descriptions(&since("HEAD~2")), expected);
+        assert!(
+            CommitParser::parse_since_tag(
+                temp.path(),
+                TagSelection {
+                    since_tag: Some("no-such-revision"),
+                    ..TagSelection::default()
+                },
+            )
+            .is_err()
+        );
     }
 }

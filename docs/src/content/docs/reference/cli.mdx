@@ -1427,7 +1427,7 @@ cuenv release prepare [OPTIONS]
 **Options:**
 
 - `-p, --path <PATH>`: Path to project root. Default: `.`
-- `-s, --since <REF>`: Git tag or ref to analyze commits from.
+- `-s, --since <REF>`: Git tag or revision to analyze commits from: a tag, a branch, a commit hash, or anything else git resolves such as `HEAD~1`.
 - `--dry-run`: Preview changes without applying.
 - `--branch <NAME>`: Branch name for the release. Default: `release/next`, or `release/<version>` with `packages.strategy: "fixed"`.
 - `--version <VER>`: Version to release with `packages.strategy: "fixed"`. Default: bumped from the conventional commits since the last tag (`feat` is minor, `fix` and `perf` are patch, breaking is major, or minor before 1.0).
