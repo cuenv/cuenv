@@ -81,6 +81,8 @@ on:
     - scripts/check-schema-docs.sh/**
     - scripts/ci/advisories.sh
     - scripts/ci/advisories.sh/**
+    - scripts/ci/cache-hit-check.sh
+    - scripts/ci/cache-hit-check.sh/**
     - scripts/ci/flake-source-check.sh
     - scripts/ci/flake-source-check.sh/**
     - scripts/ci/fuzz.sh
@@ -174,6 +176,8 @@ on:
     - scripts/check-schema-docs.sh/**
     - scripts/ci/advisories.sh
     - scripts/ci/advisories.sh/**
+    - scripts/ci/cache-hit-check.sh
+    - scripts/ci/cache-hit-check.sh/**
     - scripts/ci/flake-source-check.sh
     - scripts/ci/flake-source-check.sh/**
     - scripts/ci/fuzz.sh
