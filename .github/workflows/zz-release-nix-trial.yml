@@ -1,0 +1,22 @@
+# Temporary: builds the Nix release outputs on this PR. Removed before merge.
+name: zz-release-nix-trial
+on:
+  pull_request:
+    paths:
+      - flake.nix
+      - .github/workflows/zz-release-nix-trial.yml
+jobs:
+  build:
+    runs-on: namespace-profile-cuenv-linux-x86
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7
+    - uses: cachix/install-nix-action@v31
+      with:
+        extra_nix_config: accept-flake-config = true
+    - name: Build release-linux-x64
+      run: nix build .#release-linux-x64 -L --accept-flake-config
+    - name: Build release-linux-arm64
+      run: nix build .#release-linux-arm64 -L --accept-flake-config --out-link result-arm64
