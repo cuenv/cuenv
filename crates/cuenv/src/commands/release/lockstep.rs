@@ -301,4 +301,78 @@ mod tests {
                 .starts_with("# foo 1.3.0\n")
         );
     }
+
+    mod dirty_tree {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// A repository whose one commit holds `files`, checked out on disk.
+        fn committed(root: &std::path::Path, files: &[(String, String)]) {
+            let repo = gix::init(root).unwrap();
+            let mut editor = repo.edit_tree(repo.empty_tree().id).unwrap();
+            for (name, text) in files {
+                fs::write(root.join(name), text).unwrap();
+                let blob = repo.write_blob(text.as_bytes()).unwrap().detach();
+                editor
+                    .upsert(name, gix::object::tree::EntryKind::Blob, blob)
+                    .unwrap();
+            }
+            let tree = editor.write().unwrap().detach();
+            let signature = gix::actor::SignatureRef {
+                name: "Test".into(),
+                email: "test@example.com".into(),
+                time: "1700000000 +0000",
+            };
+            repo.commit_as(
+                signature,
+                signature,
+                "HEAD",
+                "initial",
+                tree,
+                None::<gix::ObjectId>,
+            )
+            .unwrap();
+            let index = repo.index_from_tree(&tree).unwrap();
+            let mut index = gix::index::File::from_state(index.into(), repo.index_path());
+            index.write(gix::index::write::Options::default()).unwrap();
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(16))]
+
+            #[test]
+            fn a_clean_tree_is_accepted(
+                names in proptest::collection::btree_set("[a-z]{1,8}\\.txt", 1..5),
+                text in "[ -~]{0,40}",
+            ) {
+                let temp = TempDir::new().unwrap();
+                let files: Vec<(String, String)> =
+                    names.into_iter().map(|name| (name, text.clone())).collect();
+                committed(temp.path(), &files);
+                prop_assert!(ensure_clean(temp.path()).is_ok());
+            }
+
+            #[test]
+            fn any_change_to_a_tracked_file_is_refused(
+                names in proptest::collection::btree_set("[a-z]{1,8}\\.txt", 1..5),
+                text in "[ -~]{0,40}",
+                extra in "[ -~]{1,10}",
+                pick in any::<usize>(),
+                delete in any::<bool>(),
+            ) {
+                let temp = TempDir::new().unwrap();
+                let files: Vec<(String, String)> =
+                    names.into_iter().map(|name| (name, text.clone())).collect();
+                committed(temp.path(), &files);
+                let target = &files[pick % files.len()].0;
+                if delete {
+                    fs::remove_file(temp.path().join(target)).unwrap();
+                } else {
+                    fs::write(temp.path().join(target), format!("{text}{extra}")).unwrap();
+                }
+                let error = ensure_clean(temp.path()).unwrap_err().to_string();
+                prop_assert!(error.contains("uncommitted changes"), "{error}");
+            }
+        }
+    }
 }

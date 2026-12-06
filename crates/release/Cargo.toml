@@ -41,5 +41,6 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio-test = { workspace = true }

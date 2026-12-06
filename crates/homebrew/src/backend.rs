@@ -633,8 +633,9 @@ mod tests {
         (base, handle)
     }
 
-    #[tokio::test]
-    async fn test_pushed_formula_decodes_to_the_generated_formula() {
+    /// Publishes a formula for `version` to the stub and returns what the
+    /// formula generator produced and what the GitHub API was sent.
+    async fn pushed_formula(version: &str, sha256: &str) -> (String, String) {
         use base64::Engine;
 
         let (base, upload) = capture_formula_upload().await;
@@ -645,12 +646,12 @@ mod tests {
             .with_token("test-token")
             .with_api_base(base);
         let backend = HomebrewBackend::new(config);
-        let ctx = BackendContext::new("cuenv", "0.82.0")
+        let ctx = BackendContext::new("cuenv", version)
             .with_download_url("https://github.com/cuenv/cuenv/releases/download");
         let artifacts = vec![PackagedArtifact {
             target: Target::LinuxX64,
             archive_name: "cuenv-linux-x64".to_string(),
-            sha256: "abc".to_string(),
+            sha256: sha256.to_string(),
             archive_path: std::path::PathBuf::new(),
             checksum_path: std::path::PathBuf::new(),
         }];
@@ -665,10 +666,36 @@ mod tests {
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(content)
             .expect("content is base64");
-        let decoded = String::from_utf8(decoded).expect("content decodes to text");
+        (
+            formula,
+            String::from_utf8(decoded).expect("content decodes to text"),
+        )
+    }
+
+    #[tokio::test]
+    async fn test_pushed_formula_decodes_to_the_generated_formula() {
+        let (formula, decoded) = pushed_formula("0.82.0", "abc").await;
         // Brew reads the decoded file: it must be the formula itself, not a
         // second layer of base64 (the 0.82.0 bug).
         assert_eq!(decoded, formula);
         assert!(decoded.starts_with("class Cuenv < Formula"));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(12))]
+
+        /// Whatever the release, the file in the tap is the formula, one layer
+        /// of base64 away and no more.
+        #[test]
+        fn the_pushed_formula_round_trips_for_any_release(
+            version in "[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}(-[a-z]{1,6}\\.[0-9]{1,2})?",
+            sha256 in "[0-9a-f]{64}",
+        ) {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let (formula, decoded) = runtime.block_on(pushed_formula(&version, &sha256));
+            proptest::prop_assert!(decoded.contains(&sha256));
+            proptest::prop_assert!(decoded.contains(&version));
+            proptest::prop_assert_eq!(decoded, formula);
+        }
     }
 }

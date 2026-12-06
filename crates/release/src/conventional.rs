@@ -593,4 +593,59 @@ mod tests {
             .is_err()
         );
     }
+
+    mod since_properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(24))]
+
+            /// However a boundary is named, it selects the same commits: those
+            /// after it, newest first.
+            #[test]
+            fn every_way_of_naming_a_boundary_selects_the_same_commits(
+                total in 2_usize..9,
+                back in 1_usize..8,
+                abbreviated in 7_usize..40,
+            ) {
+                let back = back.min(total - 1);
+                let messages: Vec<String> = (0..total).map(|n| format!("fix: change {n}")).collect();
+                let refs: Vec<&str> = messages.iter().map(String::as_str).collect();
+                let temp = tempfile::TempDir::new().unwrap();
+                let (repo, ids) = repository_with(temp.path(), &refs);
+                let boundary = ids[total - 1 - back];
+                repo.tag_reference("9.9.9", boundary, gix::refs::transaction::PreviousValue::Any)
+                    .unwrap();
+
+                let since = |name: &str| {
+                    let commits = CommitParser::parse_since_tag(
+                        temp.path(),
+                        TagSelection { since_tag: Some(name), ..TagSelection::default() },
+                    )
+                    .unwrap();
+                    commits.iter().map(|c| c.description.clone()).collect::<Vec<_>>()
+                };
+                let expected: Vec<String> =
+                    (total - back..total).rev().map(|n| format!("change {n}")).collect();
+                let full = boundary.to_string();
+                prop_assert_eq!(since("9.9.9"), expected.clone());
+                prop_assert_eq!(since(&full), expected.clone());
+                prop_assert_eq!(since(&full[..abbreviated.min(full.len())]), expected.clone());
+                prop_assert_eq!(since(&format!("HEAD~{back}")), expected);
+            }
+
+            /// Text that names no revision is an error, never a silent "everything".
+            #[test]
+            fn a_name_that_is_no_revision_is_refused(name in "[a-z]{3,12}-[0-9]{3}") {
+                let temp = tempfile::TempDir::new().unwrap();
+                let (_repo, _ids) = repository_with(temp.path(), &["fix: one"]);
+                let result = CommitParser::parse_since_tag(
+                    temp.path(),
+                    TagSelection { since_tag: Some(&name), ..TagSelection::default() },
+                );
+                prop_assert!(result.is_err());
+            }
+        }
+    }
 }

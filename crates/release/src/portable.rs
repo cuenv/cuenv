@@ -384,4 +384,133 @@ mod tests {
         assert!(is_system_search_path("/usr/lib64"));
         assert!(!is_system_search_path("/nix/store/abc-glibc-2.40/lib"));
     }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        const SYSTEM_LOADERS: [&str; 3] = [
+            "/lib64/ld-linux-x86-64.so.2",
+            "/lib/ld-linux-aarch64.so.1",
+            "/lib/ld-musl-x86_64.so.1",
+        ];
+
+        /// A store path as Nix writes it: a hash, a name and a file inside.
+        fn store_path() -> impl Strategy<Value = String> {
+            (
+                "[a-z0-9]{32}",
+                "[a-z][a-z0-9._-]{0,15}",
+                "[a-z0-9./_-]{0,24}",
+            )
+                .prop_map(|(hash, name, tail)| format!("/nix/store/{hash}-{name}/{tail}"))
+        }
+
+        fn soname() -> impl Strategy<Value = String> {
+            ("[a-z]{1,8}", 0_u8..10).prop_map(|(stem, major)| format!("lib{stem}.so.{major}"))
+        }
+
+        fn system_loader() -> impl Strategy<Value = &'static str> {
+            proptest::sample::select(SYSTEM_LOADERS.to_vec())
+        }
+
+        fn system_dylib() -> impl Strategy<Value = String> {
+            (
+                prop_oneof![Just("/usr/lib/"), Just("/System/Library/Frameworks/")],
+                "[A-Za-z]{1,10}",
+            )
+                .prop_map(|(dir, name)| format!("{dir}{name}.dylib"))
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(256))]
+
+            #[test]
+            fn an_elf_with_only_system_dependencies_is_portable(
+                loader in system_loader(),
+                needed in proptest::collection::vec(soname(), 0..6),
+                runpath in proptest::option::of(Just("$ORIGIN:/usr/lib")),
+            ) {
+                let needed: Vec<&str> = needed.iter().map(String::as_str).collect();
+                let binary = elf(Some(loader), &needed, runpath);
+                prop_assert_eq!(messages(&binary), Vec::<String>::new());
+            }
+
+            #[test]
+            fn an_elf_interpreter_in_the_store_is_always_refused(
+                path in store_path(),
+                needed in proptest::collection::vec(soname(), 0..4),
+            ) {
+                let needed: Vec<&str> = needed.iter().map(String::as_str).collect();
+                let binary = elf(Some(&path), &needed, None);
+                let found = messages(&binary);
+                prop_assert_eq!(found.len(), 1);
+                prop_assert!(found[0].contains(&path));
+            }
+
+            #[test]
+            fn a_store_path_anywhere_in_an_elf_is_always_refused(
+                path in store_path(),
+                loader in system_loader(),
+                place in 0_u8..3,
+            ) {
+                let binary = match place {
+                    0 => elf(Some(loader), &[&path], None),
+                    1 => elf(Some(loader), &["libc.so.6"], Some(&path)),
+                    _ => elf(Some(loader), &["libc.so.6"], Some(&format!("$ORIGIN:{path}"))),
+                };
+                let found = messages(&binary);
+                prop_assert!(!found.is_empty(), "{path} was accepted");
+                prop_assert!(found.iter().any(|m| m.contains(&path)));
+            }
+
+            #[test]
+            fn a_macho_linking_only_system_libraries_is_portable(
+                dylibs in proptest::collection::vec(system_dylib(), 0..6),
+            ) {
+                let dylibs: Vec<&str> = dylibs.iter().map(String::as_str).collect();
+                prop_assert_eq!(messages(&macho(&dylibs, &[])), Vec::<String>::new());
+            }
+
+            #[test]
+            fn a_store_path_anywhere_in_a_macho_is_always_refused(
+                path in store_path(),
+                system in proptest::collection::vec(system_dylib(), 0..3),
+                as_rpath in any::<bool>(),
+            ) {
+                let mut dylibs: Vec<&str> = system.iter().map(String::as_str).collect();
+                let rpaths: Vec<&str> = if as_rpath { vec![&path] } else { Vec::new() };
+                if !as_rpath {
+                    dylibs.push(&path);
+                }
+                let found = messages(&macho(&dylibs, &rpaths));
+                prop_assert!(found.iter().any(|m| m.contains(&path)), "{path} was accepted");
+            }
+
+            /// The verifier reads whatever it is handed: it may refuse, never panic.
+            #[test]
+            fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
+                let _ = portability_violations(&bytes);
+            }
+
+            /// Damaged real headers are the likely way a malformed binary reaches it.
+            #[test]
+            fn damaged_executables_never_panic(
+                macho_not_elf in any::<bool>(),
+                flips in proptest::collection::vec((any::<usize>(), any::<u8>()), 0..8),
+                keep in 0_usize..400,
+            ) {
+                let mut bytes = if macho_not_elf {
+                    macho(&["/usr/lib/libSystem.B.dylib"], &["@loader_path"])
+                } else {
+                    elf(Some("/lib64/ld-linux-x86-64.so.2"), &["libc.so.6"], Some("$ORIGIN"))
+                };
+                for (at, value) in flips {
+                    let len = bytes.len();
+                    bytes[at % len] = value;
+                }
+                bytes.truncate(keep.max(1).min(bytes.len()));
+                let _ = portability_violations(&bytes);
+            }
+        }
+    }
 }
