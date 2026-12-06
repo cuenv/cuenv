@@ -308,11 +308,16 @@ its dependencies in a separate crane derivation built from the version-pinned
 stand-in workspace, so Cachix serves them across releases and a release only
 recompiles the workspace crates.
 
-The `cuenv-release` workflow builds the Linux binaries with these outputs:
+The macOS binary is the flake's own `cuenv` build, re-linked against the
+system `libiconv` and signed again, exposed as `packages.aarch64-darwin.release-darwin-arm64`
+and the check `cuenv-release-darwin-arm64`. Its build refuses a binary that loads
+from `/nix/store` or targets above macOS 11. The `darwin` pipeline builds that
+check after merge and on demand.
+
+The `cuenv-release` workflow builds every binary with these outputs:
 `.github/scripts/release-build.sh` runs `nix build .#release-<arch>` and then
-repeats the loader, glibc and `/nix/store` checks and the smoke test on the
-result. The macOS binary is still built on a macOS runner with the host
-toolchain.
+repeats the loader, glibc, deployment-target and `/nix/store` checks and the
+smoke test on the result.
 
 ### How a release happens
 

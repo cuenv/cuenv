@@ -275,6 +275,10 @@ schema.#Project & {
 						task: _t.darwin.nextest
 						matrix: arch: ["darwin-arm64"]
 					},
+					{
+						task: _t.darwin.release
+						matrix: arch: ["darwin-arm64"]
+					},
 				]
 			}
 
@@ -523,6 +527,13 @@ schema.#Project & {
 			nextest: #nixBuild & {
 				_system: "aarch64-darwin"
 				_checks: ["cuenv-nextest"]
+			}
+
+			// Builds the macOS release binary from the flake's own build and
+			// refuses one that loads from /nix/store or targets above macOS 11.
+			release: #nixBuild & {
+				_system: "aarch64-darwin"
+				_checks: ["cuenv-release-darwin-arm64"]
 			}
 		}
 

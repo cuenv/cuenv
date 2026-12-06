@@ -1085,7 +1085,38 @@
               ${cuenv}/bin/cuenv release verify "$out/bin/cuenv"
             '';
           };
-        releasePackages = pkgs.lib.optionalAttrs pkgs.stdenv.isLinux (
+        # The macOS binary is the flake's own `cuenv` build, so it shares the
+        # dependency cache and the Go bridge with every other check. The one
+        # thing a release binary must not do is load libiconv from the Nix
+        # store: point it at the system's copy, sign it again (changing a load
+        # command invalidates the signature) and require the macOS 11 baseline.
+        releaseDarwinBinary = pkgs.runCommand "cuenv-release-darwin-arm64-${version}"
+          {
+            nativeBuildInputs = [ pkgs.darwin.cctools pkgs.darwin.sigtool pkgs.gawk ];
+          } ''
+          mkdir -p $out/bin
+          cp ${cuenv}/bin/cuenv $out/bin/cuenv
+          chmod 755 $out/bin/cuenv
+          libiconv="$(otool -L $out/bin/cuenv | awk '/libiconv\.2\.dylib/ {print $1; exit}')"
+          if [[ "$libiconv" == /nix/store/* ]]; then
+            install_name_tool -change "$libiconv" /usr/lib/libiconv.2.dylib $out/bin/cuenv
+            CODESIGN_ALLOCATE="$(command -v codesign_allocate)" codesign -f -s - $out/bin/cuenv
+          fi
+          minimum="$(otool -l $out/bin/cuenv | awk '
+            $1 == "cmd" && ($2 == "LC_BUILD_VERSION" || $2 == "LC_VERSION_MIN_MACOSX") { in_version = 1; next }
+            in_version && ($1 == "minos" || $1 == "version") { print $2; exit }
+            in_version && $1 == "cmd" { in_version = 0 }
+          ')"
+          if [[ ! "$minimum" =~ ^11\.0(\.0)?$ ]]; then
+            echo "Release binary has unexpected macOS deployment target: ''${minimum:-unknown}" >&2
+            exit 1
+          fi
+          ${cuenv}/bin/cuenv release verify $out/bin/cuenv
+          $out/bin/cuenv --version
+        '';
+        releasePackages = pkgs.lib.optionalAttrs (pkgs.stdenv.isDarwin && pkgs.stdenv.hostPlatform.isAarch64) {
+          release-darwin-arm64 = releaseDarwinBinary;
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux (
           pkgs.lib.mapAttrs' (arch: target: pkgs.lib.nameValuePair "release-${arch}" (releaseBinary arch target)) releaseTargets
         );
       in
@@ -1119,6 +1150,9 @@
           # on them, so a change that ties them to the Nix store fails the PR.
           cuenv-release-linux-x64 = releasePackages.release-linux-x64;
           cuenv-release-linux-arm64 = releasePackages.release-linux-arm64;
+        } // pkgs.lib.optionalAttrs (pkgs.stdenv.isDarwin && pkgs.stdenv.hostPlatform.isAarch64) {
+          # Same guard for the macOS binary, built on the macOS runner.
+          cuenv-release-darwin-arm64 = releasePackages.release-darwin-arm64;
         };
 
         packages = {
