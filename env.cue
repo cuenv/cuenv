@@ -33,6 +33,13 @@ let _baseInputs = [
 	"Cargo.toml",
 	"Cargo.lock",
 	"crates/**",
+	// Tool configuration cargo, clippy and nextest read from the workspace
+	// root. Left out, a task in its exec root runs without them (clippy
+	// then lints tests with `unwrap_used` denied) and its cache key cannot see
+	// them change.
+	".cargo/config.toml",
+	".config/nextest.toml",
+	"clippy.toml",
 ]
 
 // The files the flake builds from. flake.nix reads the same list, so a task

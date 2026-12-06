@@ -67,11 +67,38 @@ async fn resolve_nix_runtime_environment(
     };
 
     let activity = Activity::new(nix_activation_message(runtime));
-    capture_runtime_environment(hook, withheld_env, &activity)
+    let mut environment = capture_runtime_environment(hook, withheld_env, &activity)
         .await
         .map_err(|e| {
             crate::Error::configuration(format!("Failed to acquire Nix runtime environment: {e}"))
-        })
+        })?;
+    drop_activation_scratch(&mut environment);
+    Ok(environment)
+}
+
+/// Variables `nix print-dev-env` points at the scratch directory it makes for
+/// each activation.
+const NIX_SCRATCH_VARS: [&str; 5] = ["NIX_BUILD_TOP", "TMP", "TMPDIR", "TEMP", "TEMPDIR"];
+
+/// Remove the per-activation scratch directory `nix print-dev-env` records.
+///
+/// `print-dev-env` names a fresh `nix-shell.XXXXXX` directory in `NIX_BUILD_TOP`,
+/// `TMP`, `TMPDIR`, `TEMP` and `TEMPDIR` on every run. Left in, the value
+/// differs on every activation, so it enters each task's action key and no
+/// cached task ever hits again. The directory is not part of the development
+/// shell. A variable that names some other directory is kept.
+fn drop_activation_scratch(environment: &mut HashMap<String, String>) {
+    let is_scratch = |value: &str| {
+        Path::new(value)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("nix-shell"))
+    };
+    for name in NIX_SCRATCH_VARS {
+        if environment.get(name).is_some_and(|value| is_scratch(value)) {
+            environment.remove(name);
+        }
+    }
 }
 
 async fn resolve_devenv_runtime_environment(
@@ -245,6 +272,36 @@ mod tests {
             devenv_activation_message(&devenv),
             "Activating devenv runtime (devenv print-dev-env in .)"
         );
+    }
+
+    #[test]
+    fn the_activation_scratch_directory_is_dropped_from_a_nix_environment() {
+        let mut environment: HashMap<String, String> = [
+            ("NIX_BUILD_TOP", "/tmp/nix-shell.OAwpQs"),
+            ("TMP", "/tmp/nix-shell.OAwpQs"),
+            ("TMPDIR", "/tmp/nix-shell.OAwpQs"),
+            ("TEMP", "/tmp/nix-shell.OAwpQs"),
+            ("TEMPDIR", "/tmp/nix-shell.OAwpQs"),
+            ("PATH", "/nix/store/x-rust/bin"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+
+        drop_activation_scratch(&mut environment);
+
+        assert_eq!(environment.len(), 1);
+        assert_eq!(environment["PATH"], "/nix/store/x-rust/bin");
+    }
+
+    #[test]
+    fn a_temporary_directory_the_user_chose_is_kept() {
+        let mut environment: HashMap<String, String> =
+            HashMap::from([("TMPDIR".to_string(), "/var/tmp/cache".to_string())]);
+
+        drop_activation_scratch(&mut environment);
+
+        assert_eq!(environment["TMPDIR"], "/var/tmp/cache");
     }
 
     #[test]
