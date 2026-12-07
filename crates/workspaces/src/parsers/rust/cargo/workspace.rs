@@ -159,10 +159,23 @@ fn contains_glob(pattern: &str) -> bool {
 
 fn map_manifest_error(path: &Path, err: CargoManifestError) -> Error {
     match err {
-        CargoManifestError::Parse(source) => Error::Toml {
-            source: *source,
-            path: Some(path.to_path_buf()),
-        },
+        CargoManifestError::Parse(source) => {
+            // `cargo_toml` parses with its own `toml` major version, so its error type
+            // is not ours. Re-parse with the workspace `toml` to report the same failure.
+            match std::fs::read_to_string(path)
+                .ok()
+                .and_then(|content| toml::from_str::<toml::Value>(&content).err())
+            {
+                Some(source) => Error::Toml {
+                    source,
+                    path: Some(path.to_path_buf()),
+                },
+                None => Error::LockfileParseFailed {
+                    path: path.to_path_buf(),
+                    message: source.to_string(),
+                },
+            }
+        }
         CargoManifestError::Io(source) => Error::Io {
             source,
             path: Some(path.to_path_buf()),
