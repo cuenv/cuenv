@@ -354,6 +354,11 @@ cuenv release prepare --dry-run          # next version from the commits
 cuenv release prepare --version 0.83.0   # or choose it
 ```
 
+`prepare` refuses a working tree with uncommitted changes or with untracked
+files that are not gitignored (a stray `target-*` directory, for example),
+because the release commit takes everything in the tree. Remove, commit or
+gitignore them first.
+
 Edit the draft notes, push the branch, merge it, then run
 `cuenv release check` on `main` before you tag.
 
