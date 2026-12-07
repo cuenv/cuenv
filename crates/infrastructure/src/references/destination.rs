@@ -12,6 +12,7 @@ use crate::type_system::{PathStep, Type, Value};
 pub struct ReferenceDestination {
     value_type: Type,
     sensitive: bool,
+    write_only: bool,
 }
 
 impl ReferenceDestination {
@@ -22,6 +23,7 @@ impl ReferenceDestination {
         let mut cursor = Cursor {
             shape: Shape::Block(block),
             sensitive: false,
+            write_only: false,
         };
         let mut steps = Vec::with_capacity(selectors.len());
         for selector in selectors {
@@ -53,6 +55,13 @@ impl ReferenceDestination {
         self.sensitive
     }
 
+    /// Whether the destination is a string argument the provider marks write-only.
+    /// Its value reaches the provider at apply and is never planned or stored.
+    #[must_use]
+    pub const fn is_write_only(&self) -> bool {
+        self.write_only
+    }
+
     /// Whether a resolved value has this exact scalar type. Unknown, null and
     /// composite values are refused; planning handles unknown outputs separately.
     /// Concrete dynamic wrappers must agree with the destination type too.
@@ -73,6 +82,7 @@ impl ReferenceDestination {
         let mut cursor = Cursor {
             shape: Shape::Block(block),
             sensitive: false,
+            write_only: false,
         };
         let mut diagnostic_steps = Vec::new();
         for step in path.steps() {
@@ -91,9 +101,13 @@ impl ReferenceDestination {
             }
             _ => return Err(path.problem("references require a scalar destination")),
         };
+        if cursor.write_only && value_type != Type::String {
+            return Err(path.problem("a write-only argument takes a string reference"));
+        }
         Ok(Self {
             value_type,
             sensitive: cursor.sensitive,
+            write_only: cursor.write_only,
         })
     }
 }
@@ -111,6 +125,9 @@ enum Shape<'schema> {
 struct Cursor<'schema> {
     shape: Shape<'schema>,
     sensitive: bool,
+    /// The attribute just selected is write-only: it can be a destination but
+    /// nothing below it can.
+    write_only: bool,
 }
 
 type TraversalResult<'schema> = std::result::Result<Cursor<'schema>, &'static str>;
@@ -168,6 +185,9 @@ impl<'schema> Cursor<'schema> {
     }
 
     fn select(self, step: &PathStep) -> TraversalResult<'schema> {
+        if self.write_only {
+            return Err("a reference cannot traverse a write-only attribute");
+        }
         let selected = match self.shape {
             Shape::Block(block) => {
                 let PathStep::Attribute(name) = step else {
@@ -181,6 +201,7 @@ impl<'schema> Cursor<'schema> {
                     (None, Some(nested)) => Self {
                         shape: Shape::NestedBlock(nested),
                         sensitive: false,
+                        write_only: false,
                     },
                     (None, None) => {
                         return Err("reference destination is not declared in the schema");
@@ -222,6 +243,7 @@ impl<'schema> Cursor<'schema> {
                         _ => return Err("reference path step does not match the destination type"),
                     }),
                     sensitive: false,
+                    write_only: false,
                 }
             }
         };
@@ -235,15 +257,13 @@ impl<'schema> Cursor<'schema> {
         if attribute.presence == Presence::Computed {
             return Err("a reference cannot target or traverse a computed-only attribute");
         }
-        if attribute.write_only {
-            return Err("a reference cannot target or traverse a write-only attribute");
-        }
         Ok(Self {
             shape: attribute
                 .nested
                 .as_ref()
                 .map_or(Shape::Type(&attribute.value_type), Shape::NestedAttributes),
             sensitive: attribute.sensitive,
+            write_only: attribute.write_only,
         })
     }
 
@@ -255,6 +275,7 @@ impl<'schema> Cursor<'schema> {
         let cursor = Self {
             shape: element,
             sensitive: false,
+            write_only: false,
         };
         match (nesting, step) {
             (Nesting::Single | Nesting::Group, _) => cursor.select(step),
@@ -329,7 +350,7 @@ mod tests {
             .attributes
             .get_mut("leaf")
             .unwrap()
-            .write_only = true;
+            .presence = Presence::Computed;
         let block = block_with(parent);
         let selectors = vec![
             ConfigurationSelector::Field("argument".into()),
@@ -538,7 +559,39 @@ mod tests {
                 .ok_or_else(|| path.problem("missing test leaf"))?;
             leaf.presence = restriction;
             leaf.write_only = restriction == Presence::Optional;
-            assert!(block_with(parent).reference_destination(&path).is_err());
+            // A computed leaf cannot be set. A write-only leaf can: it is the
+            // destination of a write-only reference.
+            assert_eq!(
+                block_with(parent).reference_destination(&path).is_ok(),
+                restriction == Presence::Optional
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_write_only_string_leaf_is_a_write_only_destination() -> Result<()> {
+        let mut write_only = attribute(Type::String);
+        write_only.write_only = true;
+        let path = DestinationPath::attribute("argument");
+        let destination = block_with(write_only).reference_destination(&path)?;
+        assert!(destination.is_write_only());
+        assert!(
+            !block_with(attribute(Type::String))
+                .reference_destination(&path)?
+                .is_write_only()
+        );
+        for value_type in [Type::Number, Type::Boolean] {
+            let mut write_only = attribute(value_type);
+            write_only.write_only = true;
+            let error = block_with(write_only)
+                .reference_destination(&path)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("write-only argument takes a string reference"),
+                "{error}"
+            );
         }
         Ok(())
     }

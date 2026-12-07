@@ -1501,7 +1501,11 @@ Refines a managed string argument marked write-only by its provider to a runtime
 secret that stays out of provider state:
 `value_wo: schema.#WriteOnly & schema.#OnePasswordRef & {ref: "op://vault/item/field"}`.
 The marker is `#Secret & {writeOnly: true}`. Generated field constraints supply
-`#Value`; literals conflict with the secret-only refinement. Native provider names
+`#Value`; literals conflict with the secret-only refinement. A write-only string
+argument also takes an output reference or a string expression
+(`#Format`, `#Sha256`, `#Base64`, `#Join`), such as
+`value_wo: schema.#Sha256 & {of: infrastructure.resources.token.outputs.value}`:
+cuenv evaluates it at apply and never plans, digests or stores it. Native provider names
 are preserved, and only the live schema's `write_only` flag grants write-only behavior.
 Companion version arguments remain manually configured. Existing providers with
 managed write-only fields need same-version repinning for the digest contract
@@ -1626,7 +1630,7 @@ Field rules in `#Configuration`:
 | required attribute | `name!: T` |
 | optional, or optional and computed | `name?: T` (no `\| null`) |
 | computed only | left out |
-| managed write-only string | `#Value & #WriteOnly`; native provider name and requiredness |
+| managed write-only string | `(#Value & #WriteOnly) \| #String`; native provider name and requiredness |
 | `string`, `number`, `bool`, `dynamic` | `string`, `number`, `bool`, `_` |
 | `list(T)`, `set(T)` / `map(T)` / `object({...})` / `tuple([...])` | `[...T]` / `{[string]: T}` / `{a!: T, ...}` / `[A, B]` |
 | nested block, single or group | `name?: {...}` (`name!:` when the provider requires at least one) |

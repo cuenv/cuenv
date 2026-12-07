@@ -4819,6 +4819,126 @@ async fn fake_write_only_value_lifecycle_and_manual_rotation() -> TestResult {
     Ok(())
 }
 
+fn write_only_reference_configuration(version: u64, name: &str) -> serde_json::Value {
+    json!({"resources": {
+        "producer": {"type": "fake_token_source", "configuration": {"name": name}},
+        "thing": {"type": "fake_write_only", "configuration": {
+            "value_wo": native_resource("fake_token_source.producer", "token"),
+            "value_wo_version": version,
+        }},
+    }})
+}
+
+fn sha256_hex(value: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    hex::encode(Sha256::digest(value.as_bytes()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_write_only_argument_takes_an_output_reference_and_never_stores_it() -> TestResult {
+    let fake = Fake::new().await?;
+    let configuration = write_only_reference_configuration(1, "first");
+    let planned = fake.plan_configuration(&configuration).await?;
+    let rendered = cuenv_infrastructure::render_plan(&planned);
+    assert!(rendered.contains("value_wo = (write-only)"), "{rendered}");
+    // The producer has not run, so the value is still unknown and nothing reached the provider.
+    assert!(
+        !fake.journal().contains("write_only: Plan received=true"),
+        "{}",
+        fake.journal()
+    );
+
+    let run = fake
+        .converge_configuration(&configuration, PlanMode::Apply)
+        .await?;
+    run.applied?;
+    let producer = fake.record("producer").await?;
+    let token = producer.state["token"]
+        .as_str()
+        .ok_or("producer token missing")?
+        .to_owned();
+    let consumer = fake.record("thing").await?;
+    assert_eq!(consumer.dependencies, ["fake_token_source.producer"]);
+    assert!(consumer.state["value_wo"].is_null());
+    assert!(consumer.state["value"].is_null());
+    assert!(!serde_json::to_string(&consumer)?.contains(&token));
+    let rendered = cuenv_infrastructure::render_plan(&run.plan);
+    assert!(!rendered.contains(&token), "{rendered}");
+    let consumer_change = run
+        .plan
+        .changes
+        .iter()
+        .find(|change| change.address.name == "thing")
+        .ok_or("consumer not planned")?;
+    assert!(!format!("{consumer_change:?}").contains(&token));
+    let journal = fake.journal();
+    assert!(
+        journal.contains("write_only: Create received=true"),
+        "{journal}"
+    );
+    assert!(
+        journal.contains(&format!("write_only: Create sha256={}", sha256_hex(&token))),
+        "the provider did not receive the producer's token: {journal}"
+    );
+    assert!(!journal.contains(&token), "the journal exposed the token");
+
+    // The value is not state: nothing changes until the companion version does.
+    let unchanged = fake.plan_configuration(&configuration).await?;
+    assert!(!unchanged.has_changes());
+    let bumped = write_only_reference_configuration(2, "first");
+    let updated = fake
+        .converge_configuration(&bumped, PlanMode::Apply)
+        .await?;
+    assert_eq!(updated.plan.summary().update, 1);
+    updated.applied?;
+    let journal = fake.journal();
+    assert!(
+        journal.contains(&format!("write_only: Update sha256={}", sha256_hex(&token))),
+        "{journal}"
+    );
+    assert_eq!(fake.record("thing").await?.state["value_wo_version"], 2);
+    assert!(fake.record("thing").await?.state["value_wo"].is_null());
+    fake.converge_configuration(&bumped, PlanMode::Destroy)
+        .await?
+        .applied?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_write_only_reference_to_an_unchanged_source_is_read_from_state() -> TestResult {
+    let fake = Fake::new().await?;
+    let first = write_only_reference_configuration(1, "stable");
+    fake.converge_configuration(&first, PlanMode::Apply)
+        .await?
+        .applied?;
+    let token = fake.record("producer").await?.state["token"]
+        .as_str()
+        .ok_or("producer token missing")?
+        .to_owned();
+    // The source is not changing, so its output is known while planning. The
+    // value still comes from recorded state at apply, never from the plan.
+    let second = write_only_reference_configuration(2, "stable");
+    let plan = fake.plan_configuration(&second).await?;
+    assert_eq!(plan.summary().update, 1);
+    let consumer = plan
+        .changes
+        .iter()
+        .find(|change| change.address.name == "thing")
+        .ok_or("consumer not planned")?;
+    assert!(!format!("{consumer:?}").contains(&token));
+    fake.converge_configuration(&second, PlanMode::Apply)
+        .await?
+        .applied?;
+    assert!(
+        fake.journal()
+            .contains(&format!("write_only: Update sha256={}", sha256_hex(&token)))
+    );
+    assert!(!fake.journal().contains(&token));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the fake provider and sqld"]
 async fn fake_write_only_provider_echo_never_enters_state_or_recovery() -> TestResult {
@@ -4896,6 +5016,35 @@ async fn fake_write_only_short_and_escaped_diagnostics_are_redacted() -> TestRes
             [] as [cuenv_infrastructure::ManagedResource; 0]
         );
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_write_only_reference_failure_never_echoes_the_value() -> TestResult {
+    let fake = Fake::new().await?;
+    fake.set_flag("write-only-fail-validation")?;
+    let configuration = write_only_reference_configuration(1, "echo");
+    let run = fake
+        .converge_configuration(&configuration, PlanMode::Apply)
+        .await?;
+    let error = run.applied.expect_err("validation must reject the value");
+    let token = fake.record("producer").await?.state["token"]
+        .as_str()
+        .ok_or("producer token missing")?
+        .to_owned();
+    assert!(
+        error
+            .to_string()
+            .contains("validate fake_write_only.thing after resolving references"),
+        "the provider's own validation should have failed: {error}"
+    );
+    assert!(!error.to_string().contains(&token), "{error}");
+    assert!(!fake.journal().contains(&token));
+    assert!(
+        fake.record("thing").await.is_err(),
+        "the rejected consumer must not be recorded"
+    );
     Ok(())
 }
 

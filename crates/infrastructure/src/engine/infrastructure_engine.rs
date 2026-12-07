@@ -212,9 +212,13 @@ impl ResourceChange {
     /// for a final plan: only when an output was unknown while planning.
     /// Known outputs are already in the confirmed plan.
     fn needs_final_plan(&self) -> bool {
-        self.reference_configuration
-            .as_ref()
-            .is_some_and(|configuration| self.references.has_unknown_destination(configuration))
+        // A write-only value is never in the confirmed plan, so apply reads it
+        // from the recorded outputs, whether or not they were known at planning.
+        self.references.has_write_only_references()
+            || self
+                .reference_configuration
+                .as_ref()
+                .is_some_and(|configuration| self.references.has_unknown_destination(configuration))
     }
 }
 
@@ -1190,9 +1194,31 @@ impl InfrastructureEngine {
             ConfigurationPhase::Apply => input.references.resolve(&prepared, resolve),
         }?;
         configuration = input.block.normalize_configuration(configuration);
+        self.register_write_only_references(&input, &configuration)?;
         self.fill_secrets(&input, &projected, &mut configuration)
             .await?;
         Ok(configuration)
+    }
+
+    /// Register each write-only value an output reference put in a
+    /// configuration, so the provider's diagnostics and logs never show it.
+    fn register_write_only_references(
+        &self,
+        input: &ConfigurationInput<'_>,
+        configuration: &Value,
+    ) -> Result<()> {
+        for reference in input.references.write_only_references() {
+            if let Some(Value::String(value)) = reference
+                .destination
+                .value(configuration)
+                .map(Value::untyped)
+            {
+                self.loaded(input.declaration.provider_name())?
+                    .client
+                    .register_write_only_secret(value);
+            }
+        }
+        Ok(())
     }
 
     /// Put each secret's value at its position, for a configuration about to
@@ -3326,8 +3352,16 @@ impl InfrastructureEngine {
             }
         }
         // An argument set from a secret is as sensitive as the secret, whatever
-        // the provider's schema says about it.
-        for attribute in references.secret_attributes() {
+        // the provider's schema says about it. So is a write-only argument set
+        // from an output, even when the output itself is not sensitive.
+        let write_only_attributes = references
+            .write_only_references()
+            .map(|reference| reference.destination_attribute.clone());
+        for attribute in references
+            .secret_attributes()
+            .into_iter()
+            .chain(write_only_attributes)
+        {
             if !sensitive.contains(&attribute) {
                 sensitive.push(attribute);
             }
@@ -4992,13 +5026,8 @@ fn reviewed_plan_text(plan: &Plan) -> String {
             rendered.push_str(&line);
             rendered.push('\n');
         }
-        for argument in change
-            .references
-            .secrets()
-            .iter()
-            .filter(|argument| argument.write_only.is_some())
-        {
-            let _ = writeln!(rendered, "      {} = (write-only)", argument.destination);
+        for destination in change.references.write_only_destinations() {
+            let _ = writeln!(rendered, "      {destination} = (write-only)");
         }
         for path in sensitive_reference_paths(&change.references, &change.sensitive) {
             let _ = writeln!(rendered, "      # {path} = (sensitive)");
@@ -5030,7 +5059,8 @@ pub(super) fn sensitive_reference_paths(
         .references()
         .iter()
         .filter(|reference| {
-            reference.destination.steps().len() > 1
+            !reference.write_only
+                && reference.destination.steps().len() > 1
                 && sensitive.contains(&reference.destination_attribute)
         })
         .map(|reference| reference.destination.to_string())

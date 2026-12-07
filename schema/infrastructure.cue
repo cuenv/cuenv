@@ -58,7 +58,9 @@ import "strings"
 // Compute a value from outputs with #Format, #Sha256, #Base64 and #Join, and
 // read inside a list or object output with #Select. Interpolation,
 // arithmetic and builtins cannot read an output: they fail in CUE. Sets,
-// write-only fields and provider configuration do not take references.
+// data sources' arguments and provider configuration do not take references
+// at write-only fields; a managed resource's write-only string argument takes
+// an output or a string expression, resolved at apply and never stored.
 // A sensitive source attribute may be referenced: plans mask the receiving
 // argument, and a string computed from it is registered for redaction too.
 // References infer dependencies; use `dependsOn` when only ordering is needed.
@@ -71,9 +73,11 @@ import "strings"
 // for redaction first. Plans mask the argument as (sensitive); state stores
 // the value in plaintext, marked sensitive. Provider `configuration` cannot
 // take a `#Secret` yet.
-// Managed string arguments marked write-only by the provider can refine a secret
-// with #WriteOnly. Attribute names stay exactly as the provider declares them;
-// these values stay null in all states and require manual companion-version bumps.
+// Managed string arguments marked write-only by the provider take a secret
+// refined with #WriteOnly, or an output reference or string expression such as
+// `#Sha256 & {of: infrastructure.resources.token.outputs.value}`. Attribute
+// names stay exactly as the provider declares them; these values stay null in
+// all states and require manual companion-version bumps.
 #Infrastructure: {
 	// Where managed resource state lives. One state backend serves the
 	// top-level configuration and every named environment; each has its own

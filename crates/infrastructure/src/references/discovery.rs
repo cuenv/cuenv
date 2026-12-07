@@ -42,16 +42,22 @@ impl ConfigurationReferences {
                     destination.problem("multiple native references have the same destination")
                 );
             }
+            let write_only = block.reference_destination(&destination)?.is_write_only();
             references.push(ResourceOutputReference {
                 destination_attribute: destination.root_attribute().to_string(),
                 destination,
                 source: reference.source.clone(),
                 attribute: reference.attribute.clone(),
                 native: reference.clone(),
+                write_only,
             });
         }
         references.sort_by(|left, right| left.destination.cmp(&right.destination));
-        let secrets = super::secrets::secret_arguments(configuration, block)?;
+        let destinations: Vec<_> = references
+            .iter()
+            .map(|reference| &reference.destination)
+            .collect();
+        let secrets = super::secrets::secret_arguments(configuration, block, &destinations)?;
         Ok(Self {
             references,
             secrets,

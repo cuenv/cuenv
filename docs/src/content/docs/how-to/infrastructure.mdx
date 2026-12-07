@@ -927,15 +927,45 @@ schema's `write_only` flag determines eligibility, regardless of the provider,
 resource type or attribute suffix. Provider validation decides whether ordinary
 and write-only arguments can be configured together.
 
-A generated write-only string field has the constraint `#Value & #WriteOnly`.
-cuenv requires a secret descriptor for that input; unlike Terraform, literal
-write-only values are currently unsupported. Applying `#WriteOnly` to an ordinary
-argument fails before secret resolution. Numbers, booleans, structured write-only
-values, set elements, data sources, provider configuration and project environment
-variables do not accept this refinement.
+A generated write-only string field has the constraint
+`(#Value & #WriteOnly) | #String`: a secret refined with `#WriteOnly`, or an
+output reference or string expression (see the next section). Unlike Terraform,
+literal write-only values are currently unsupported. Applying `#WriteOnly` to an
+ordinary argument fails before secret resolution. Numbers, booleans, structured
+write-only values, set elements, data sources, provider configuration and project
+environment variables do not accept this refinement.
+
+#### Feed a write-only argument from another resource's output
+
+A credential one resource creates can reach another resource without a second
+copy in state. Give the write-only argument an output reference, or a string
+expression built from one:
+
+```cue
+infrastructure: resources: {
+    token: cloudflare_account_token.#Resource & {configuration: {...}}
+    s3_secret: infisical_secret.#Resource & {configuration: {
+        name: "R2_SECRET_ACCESS_KEY"
+        // Neither the token's value nor its hash reaches this resource's state.
+        value_wo: schema.#Sha256 & {of: infrastructure.resources.token.outputs.value}
+        value_wo_version: 1
+    }}
+}
+```
+
+cuenv orders the producer first, reads its recorded output at apply, evaluates the
+expression, registers the result for redaction and gives it to the provider in the
+apply request. Plans show `value_wo = (write-only)`; the value is not in the
+plan, its digest or state. The value is read again for every apply of the
+consumer, so the producer's recorded state must hold it. The
+companion `value_wo_version` still decides whether the consumer updates: a changed
+source output alone plans nothing. Data sources and provider configuration do not
+take a write-only reference. The source's own record still holds the source's
+attribute, as the provider returns it.
 
 **Bump the companion version to rotate the value.** Changing a secret in its
-secret manager without changing `value_wo_version` does not plan an update.
+secret manager, or the output a write-only argument reads, without changing
+`value_wo_version` does not plan an update.
 cuenv does not infer a companion argument or generate its version. Plans show
 `value_wo = (write-only)` alongside the version change. The digest includes the
 configured provider path and argument presence, never the secret or a hash of it.

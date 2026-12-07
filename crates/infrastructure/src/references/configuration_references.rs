@@ -51,6 +51,9 @@ pub struct ResourceOutputReference {
     pub source: SourceAddress,
     /// The output read: a top-level attribute or a position in one.
     pub attribute: super::OutputPath,
+    /// The destination is a string argument the provider marks write-only: its
+    /// value reaches the provider at apply and is never planned or stored.
+    pub write_only: bool,
 }
 
 /// What a configuration takes from outside itself: resource and data-source
@@ -69,18 +72,52 @@ impl ConfigurationReferences {
                 destination.replace_value(&mut value, Value::Null)?;
             }
         }
+        for reference in self.write_only_references() {
+            reference
+                .destination
+                .replace_value(&mut value, Value::Null)?;
+        }
         Ok(value)
     }
 
+    /// References whose destination is a write-only argument, in path order.
+    pub(crate) fn write_only_references(&self) -> impl Iterator<Item = &ResourceOutputReference> {
+        self.references
+            .iter()
+            .filter(|reference| reference.write_only)
+    }
+
+    /// Where every write-only argument is set, from a secret or an output.
+    pub(crate) fn write_only_destinations(&self) -> impl Iterator<Item = &DestinationPath> {
+        self.secrets
+            .iter()
+            .filter_map(|argument| argument.write_only.as_ref())
+            .chain(
+                self.write_only_references()
+                    .map(|reference| &reference.destination),
+            )
+    }
+
+    /// Whether any write-only argument takes its value from an output.
+    #[must_use]
+    pub(crate) fn has_write_only_references(&self) -> bool {
+        self.write_only_references().next().is_some()
+    }
+
     pub(crate) fn reject_write_only(&self) -> Result<()> {
-        if let Some(argument) = self
+        let destination = self
             .secrets
             .iter()
             .find(|argument| argument.write_only.is_some())
-        {
+            .map(|argument| &argument.destination)
+            .or_else(|| {
+                self.write_only_references()
+                    .map(|reference| &reference.destination)
+                    .next()
+            });
+        if let Some(destination) = destination {
             return Err(InfrastructureError::configuration(format!(
-                "configuration.{}: writeOnly is only supported on managed resources",
-                argument.destination
+                "configuration.{destination}: write-only arguments are only supported on managed resources",
             )));
         }
         Ok(())
@@ -279,6 +316,7 @@ mod tests {
             native,
             source,
             attribute: "id".into(),
+            write_only: false,
         }
     }
 

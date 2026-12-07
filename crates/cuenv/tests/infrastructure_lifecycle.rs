@@ -1534,6 +1534,120 @@ infrastructure: {{
     Ok(())
 }
 
+/// A write-only argument takes a function of another resource's output through
+/// the CLI: ordered after the producer, evaluated at apply, handed to the
+/// provider, and kept out of the plan, the transcript and state.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider and Turso/sqld; see module documentation"]
+async fn generated_write_only_argument_takes_an_output_expression_through_cli() -> TestResult {
+    use cuenv_infrastructure::Cancellation;
+    use cuenv_infrastructure::cue_types::{self, ProviderRelease};
+    use cuenv_infrastructure::registry::ProviderSource;
+    use sha2::{Digest as _, Sha256};
+
+    let provider =
+        PathBuf::from(std::env::var("CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER")?).canonicalize()?;
+    let database = Database::start()?;
+    let backend = TursoConfiguration {
+        url: database.url().to_owned(),
+        authentication_token: std::env::var("TURSO_AUTH_TOKEN").ok(),
+    };
+    let directory = prepare_directory()?;
+    let (schema, _) = cue_types::load_schema(&provider, &Cancellation::default()).await?;
+    let source = ProviderSource::parse("example.com/independent/fake")?;
+    let types = cue_types::render(
+        &schema,
+        ProviderRelease {
+            source: &source,
+            version: "0.0.0",
+        },
+    )?;
+    for (relative, content) in &types.files {
+        let path = directory.path().join(&types.directory).join(relative);
+        fs::create_dir_all(path.parent().ok_or("generated file has no parent")?)?;
+        fs::write(path, content)?;
+    }
+    let project = format!("write-only-output-lifecycle-{}", uuid::Uuid::new_v4());
+    let tenant = TenantKey::try_new(MODULE, &project)?;
+    let store = TursoStateStore::try_new(backend.clone())?;
+    let configuration = format!(
+        r#"package examples
+import (
+ "github.com/cuenv/cuenv/schema"
+ "example.com/independent/fake:fake_provider"
+ "example.com/independent/fake/resources/fake_token_source"
+ "example.com/independent/fake/resources/fake_write_only"
+)
+schema.#Project
+name: {project}
+infrastructure: {{
+ state: turso: {{url: {url}, token: {{cuenvPassthrough: true, name: "TURSO_AUTH_TOKEN"}}}}
+ providers: fake: {{
+  source: "example.com/independent/fake"
+  path: {provider}
+  schemaDigest: {digest}
+  configuration: fake_provider.#Configuration & {{directory: {directory}}}
+ }}
+ resources: {{
+  producer: fake_token_source.#Resource & {{configuration: name: "first"}}
+  only: fake_write_only.#Resource & {{configuration: {{
+   value_wo: schema.#Sha256 & {{of: infrastructure.resources.producer.outputs.token}}
+   value_wo_version: 1
+  }}}}
+ }}
+}}
+"#,
+        project = serde_json::to_string(&project)?,
+        url = serde_json::to_string(&backend.url)?,
+        provider = serde_json::to_string(&provider)?,
+        digest = serde_json::to_string(&types.schema_digest)?,
+        directory = serde_json::to_string(directory.path())?,
+    );
+    let lifecycle = Lifecycle::from_configuration(directory, configuration, &backend)?;
+    let preview = lifecycle.execute_text(&["plan"])?;
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let preview_text = String::from_utf8_lossy(&preview.stdout);
+    assert!(
+        preview_text.contains("value_wo = (write-only)"),
+        "{preview_text}"
+    );
+    assert_eq!(lifecycle.run(&["apply", "--yes"])?["applied"]["create"], 2);
+    let rows = store.list(&tenant).await?;
+    let token = rows
+        .iter()
+        .find(|row| row.address.name == "producer")
+        .and_then(|row| row.state["token"].as_str())
+        .ok_or("producer token missing")?
+        .to_owned();
+    let consumer = rows
+        .iter()
+        .find(|row| row.address.name == "only")
+        .ok_or("consumer missing")?;
+    assert_eq!(consumer.dependencies, ["fake_token_source.producer"]);
+    assert!(consumer.state["value_wo"].is_null());
+    let derived = hex::encode(Sha256::digest(token.as_bytes()));
+    let serialized = serde_json::to_string(consumer)?;
+    assert!(!serialized.contains(&token) && !serialized.contains(&derived));
+    let transcript = lifecycle.transcript()?;
+    assert!(!transcript.contains(&token) && !transcript.contains(&derived));
+    let journal = fs::read_to_string(lifecycle.directory.path().join("journal.log"))?;
+    assert!(!journal.contains(&token) && !journal.contains(&derived));
+    // The provider received the SHA-256 of the producer's token, hashed again
+    // here only so the journal never holds the value itself.
+    let received = hex::encode(Sha256::digest(derived.as_bytes()));
+    assert!(
+        journal.contains(&format!("write_only: Create sha256={received}")),
+        "{journal}"
+    );
+    assert_eq!(lifecycle.run(&["plan"])?["summary"]["unchanged"], 2);
+    lifecycle.run(&["destroy", "--yes"])?;
+    Ok(())
+}
+
 /// Generated data source packages type actual CUE inputs, and native selectors
 /// resolve fresh lookup results through the CLI.
 #[tokio::test(flavor = "multi_thread")]

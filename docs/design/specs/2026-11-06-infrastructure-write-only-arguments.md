@@ -128,3 +128,39 @@ and provider-boundary changes trigger the final
 
 Automatic versioning, companion-name inference, non-string secret conversion,
 ephemeral resources and set support remain deferred.
+
+## Output references at write-only arguments (#796)
+
+A write-only string argument also accepts a native output reference or a string
+expression over outputs (`#Format`, `#Sha256`, `#Base64`, `#Join`), as Terraform's
+write-only arguments accept any non-ephemeral value. No schema syntax is added:
+the generated field becomes `(#Value & #WriteOnly) | #String`, which only widens
+the accepted values, so the digest contract stays 2 and older runtimes fail
+closed with their existing "requires #WriteOnly and a secret descriptor" error.
+
+- Classification: `ReferenceDestination` marks a destination write-only from the
+  live schema flag. The leaf must be a string; a write-only attribute cannot be
+  traversed. `ResourceOutputReference::write_only` records it, and the secret
+  walker accepts the null placeholder there.
+- Dependencies: unchanged. The reference infers the edge, so the producer is
+  applied first.
+- Planning: a known output is filled into the configuration given to the
+  provider for validation and planning, exactly as a secret is; an unknown one
+  stays unknown. Retained step configurations and the confirmed plan hold null
+  at the slot (`without_write_only_values`). Text plans show `(write-only)`; the
+  digest covers the reference identity, never a value.
+- Apply: a consumer with a write-only reference always takes the final-plan path
+  (`needs_final_plan`), which reads the recorded outputs of its sources, evaluates
+  the expression, and sends the value to validation, the final plan and apply.
+  The value is registered with the provider's write-only redactor and the
+  destination attribute is marked sensitive.
+- Rotation is unchanged: only `*_wo_version` triggers an update.
+- Unsupported: data sources and provider configuration (refused with the existing
+  message), non-string arguments, sets.
+
+Terraform comparison: Terraform sends the write-only value to the provider in
+plan RPCs as well and re-sends it on every operation. cuenv sends it during
+planning when the output is known and in the apply path otherwise, and only for
+resources that actually run.
+
+Ephemeral resources are part 2 of #796 and are specified separately.

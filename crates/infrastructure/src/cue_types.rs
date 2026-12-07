@@ -731,11 +731,15 @@ impl Package {
                 return None;
             }
             self.uses.insert(Uses::Secret);
+            self.uses.insert(Uses::References);
             self.uses.insert(Uses::WriteOnly);
             return Some(Field {
                 comments: documentation_lines(
                     &attribute.documentation,
-                    &["Write-only: requires a secret; bump the companion version manually."],
+                    &[
+                        "Write-only: takes a secret, an output reference or a function of one;",
+                        "bump the companion version manually.",
+                    ],
                 ),
                 label: label(name),
                 marker: if attribute.presence == Presence::Required {
@@ -743,7 +747,7 @@ impl Package {
                 } else {
                     '?'
                 },
-                value: "#Value & #WriteOnly".to_string(),
+                value: "(#Value & #WriteOnly) | #String".to_string(),
             });
         }
         let mut notes = Vec::new();

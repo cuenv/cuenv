@@ -219,8 +219,9 @@ import "list"
 	}] & list.MinItems(1) & list.MaxItems(3)
 	// The provider chooses a value when this is not set.
 	separator?: string | #Secret | #String
-	// Write-only: requires a secret; bump the companion version manually.
-	token?: #Value & #WriteOnly
+	// Write-only: takes a secret, an output reference or a function of one;
+	// bump the companion version manually.
+	token?: (#Value & #WriteOnly) | #String
 }
 
 // #Outputs names the provider outputs a configuration can reference. The cuenv
@@ -383,7 +384,7 @@ fn data_source_packages_share_configuration_and_output_rules_with_resources() {
                 )
                 .replace("#Resource", "#DataSource")
                 .replace("a managed resource", "a read-only data source")
-                .replace("\t// Write-only: requires a secret; bump the companion version manually.\n\ttoken?: #Value & #WriteOnly\n", "")
+                .replace("\t// Write-only: takes a secret, an output reference or a function of one;\n\t// bump the companion version manually.\n\ttoken?: (#Value & #WriteOnly) | #String\n", "")
                 .replace("\n#Value: string | #Secret\n#WriteOnly: #Secret & {writeOnly: true}\n", "")
         );
     }
@@ -826,7 +827,7 @@ fn generated_arguments_take_output_references_of_their_own_type() -> TestResult 
     let resource_import = types.resource_import("example_shapes");
     let data_import = types.data_source_import("example_shapes");
     for consumer in ["resource.#Resource", "data.#DataSource"] {
-        for (configuration, accepted) in [
+        for (configuration, listed) in [
             (
                 r#"{
                 string_argument: resourceProducer.outputs.output_token
@@ -916,6 +917,10 @@ value: consumer.configuration
 "#
                 ),
             )?;
+            // A managed write-only string argument takes an output reference
+            // (#796); a data source has no write-only argument at all.
+            let accepted = listed
+                || (consumer == "resource.#Resource" && configuration.contains("write_only:"));
             let output = cue_export(directory.path())?;
             assert_eq!(
                 output.status.success(),
@@ -1084,7 +1089,7 @@ fn generated_write_only_arguments_keep_native_names_for_every_provider() -> Test
             "{content}"
         );
         assert!(
-            content.contains("\tvalue_wo?: #Value & #WriteOnly\n"),
+            content.contains("\tvalue_wo?: (#Value & #WriteOnly) | #String\n"),
             "{content}"
         );
         assert!(
@@ -1092,7 +1097,7 @@ fn generated_write_only_arguments_keep_native_names_for_every_provider() -> Test
             "{content}"
         );
         assert!(
-            content.contains("\ttoken!: #Value & #WriteOnly\n"),
+            content.contains("\ttoken!: (#Value & #WriteOnly) | #String\n"),
             "{content}"
         );
         let outputs = content

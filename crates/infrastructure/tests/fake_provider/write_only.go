@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -60,6 +61,7 @@ func (*writeOnly) Create(ctx context.Context, request resource.CreateRequest, re
 	var secret types.String
 	response.Diagnostics.Append(request.Config.GetAttribute(ctx, path.Root("value_wo"), &secret)...)
 	journal("write_only: Create received=%t", !secret.IsNull() && !secret.IsUnknown())
+	journalDigest("Create", secret)
 	state.ID = types.StringValue("write-only-object")
 	state.WriteOnly = types.StringNull()
 	response.Diagnostics.Append(response.State.Set(ctx, &state)...)
@@ -70,9 +72,20 @@ func (*writeOnly) Update(ctx context.Context, request resource.UpdateRequest, re
 	var secret types.String
 	response.Diagnostics.Append(request.Config.GetAttribute(ctx, path.Root("value_wo"), &secret)...)
 	journal("write_only: Update received=%t", !secret.IsNull() && !secret.IsUnknown())
+	journalDigest("Update", secret)
 	state.WriteOnly = types.StringNull()
 	response.Diagnostics.Append(response.State.Set(ctx, &state)...)
 }
+
+// journalDigest records the SHA-256 of a received value, so a test can prove which
+// value arrived without the journal holding it.
+func journalDigest(operation string, secret types.String) {
+	if secret.IsNull() || secret.IsUnknown() {
+		return
+	}
+	journal("write_only: %s sha256=%x", operation, sha256.Sum256([]byte(secret.ValueString())))
+}
+
 func (*writeOnly) Read(context.Context, resource.ReadRequest, *resource.ReadResponse) {}
 func (*writeOnly) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {
 	journal("write_only: Delete")
