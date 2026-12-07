@@ -991,6 +991,53 @@ Configurations using the logical aliases introduced in cuenv 0.69.0 must switch
 to native provider names, such as `value_wo` or `password_wo`, and refresh the
 affected pins with the same-version `provider add` command above.
 
+#### Use an ephemeral resource
+
+An ephemeral resource is a value a provider produces for the length of one
+apply: a short-lived token, a lease, a key read from a vault. Terraform providers
+expose these as `ephemeral` resources. Declare one under `infrastructure.ephemeral`
+with the generated `#Ephemeral` type, and feed its outputs to a write-only
+argument:
+
+```cue
+import (
+    vault_token "registry.terraform.io/hashicorp/vault/ephemeral/vault_kv_secret_v2"
+    infisical_secret "registry.terraform.io/infisical/infisical/resources/infisical_secret"
+)
+
+infrastructure: {
+    ephemeral: db: vault_token.#Ephemeral & {configuration: {mount: "kv", name: "db"}}
+    resources: db_password: infisical_secret.#Resource & {configuration: {
+        name: "DB_PASSWORD"
+        value_wo: infrastructure.ephemeral.db.outputs.data_json
+        value_wo_version: 1
+    }}
+}
+```
+
+Planning only validates an ephemeral resource's configuration. It never opens one,
+so a plan shows `open during apply` and every output stays unknown. Apply opens a
+resource the first time a consumer needs one of its outputs, after everything it
+reads has applied, and closes every resource it opened when the run ends, whether
+the run succeeded, failed or was interrupted. A resource that was opened is closed
+even if cuenv then refuses its result. If a close fails and the apply otherwise
+succeeded, the apply fails; the changes it recorded stay recorded.
+
+An ephemeral output can feed only:
+
+- a write-only argument of a managed resource, directly or through a string
+  expression such as `schema.#Sha256 & {of: ...}`, and
+- the configuration of another ephemeral resource, which cuenv opens first.
+
+Anywhere else it would be recorded, planned or shown, so cuenv refuses it while
+planning: ordinary arguments, data sources and provider configuration cannot read
+one. Results are never part of state, the plan or its digest, and are registered
+for redaction as soon as the provider returns them. cuenv refuses a result that is
+null or unknown, and a provider that defers an open. Providers whose results need a
+renewal (`renew_at`) are renewed when an output is read and before each operation,
+not on a timer, so one operation that outlasts a lease is not renewed while it
+runs. `count`, `for_each` and `locals` are not supported for ephemeral resources.
+
 ## Plan and apply
 
 `cuenv i plan` refreshes every recorded resource from the real world, then asks each provider to plan:

@@ -60,6 +60,12 @@ pub const DATA_SOURCES_DIRECTORY_NAME: &str = "data";
 /// File holding a data source package, inside its directory.
 pub const DATA_SOURCE_FILE_NAME: &str = "data_source.cue";
 
+/// Directory holding one package per ephemeral resource type.
+pub const EPHEMERAL_DIRECTORY_NAME: &str = "ephemeral";
+
+/// File holding an ephemeral resource package, inside its directory.
+pub const EPHEMERAL_FILE_NAME: &str = "ephemeral.cue";
+
 /// The contract generated output and argument types follow: 2 since outputs
 /// are concrete references (`{type: "string"}` filled in by the schema) and
 /// scalar arguments accept them.
@@ -117,6 +123,8 @@ pub struct GeneratedTypes {
     pub resource_types: Vec<String>,
     /// Data source types, sorted.
     pub data_source_types: Vec<String>,
+    /// Ephemeral resource types, sorted.
+    pub ephemeral_types: Vec<String>,
 }
 
 impl GeneratedTypes {
@@ -135,6 +143,18 @@ impl GeneratedTypes {
                 self.import_path
             ),
             resource_type,
+        )
+    }
+
+    /// The `import` line for one ephemeral resource type's package.
+    #[must_use]
+    pub fn ephemeral_import(&self, ephemeral_type: &str) -> String {
+        import_line(
+            &format!(
+                "{}/{EPHEMERAL_DIRECTORY_NAME}/{ephemeral_type}",
+                self.import_path
+            ),
+            ephemeral_type,
         )
     }
 
@@ -287,6 +307,16 @@ pub fn schema_digest(schema: &ProviderSchema) -> String {
             .map(|(name, data_source)| (name, block_document(&data_source.block)))
             .collect();
         document["data_sources"] = json!(data_sources);
+    }
+    // Present only when there are any, so a provider without ephemeral
+    // resources keeps the digest it had.
+    if !schema.ephemeral_resources.is_empty() {
+        let ephemeral: BTreeMap<&String, serde_json::Value> = schema
+            .ephemeral_resources
+            .iter()
+            .map(|(name, resource)| (name, block_document(&resource.block)))
+            .collect();
+        document["ephemeral_resources"] = json!(ephemeral);
     }
     let mut hasher = Sha256::new();
     hasher.update(document.to_string().as_bytes());
@@ -463,6 +493,45 @@ pub fn render(schema: &ProviderSchema, release: ProviderRelease<'_>) -> Result<G
         );
     }
 
+    let mut ephemeral_types: Vec<String> = schema.ephemeral_resources.keys().cloned().collect();
+    ephemeral_types.sort();
+    for ephemeral_type in &ephemeral_types {
+        let Some(ephemeral) = schema.ephemeral_resources.get(ephemeral_type) else {
+            continue;
+        };
+        let mut package = Package::with_secrets(
+            &description,
+            &format!("the {ephemeral_type} ephemeral resource"),
+            PackageKind::Ephemeral,
+        );
+        package.line(
+            0,
+            &format!(
+                "// #Ephemeral declares an ephemeral resource of type {ephemeral_type}: apply opens it\n// when a write-only argument needs it and closes it when the run ends."
+            ),
+        );
+        let documentation = documentation_lines(&ephemeral.block.documentation, &[]);
+        if !documentation.is_empty() {
+            package.line(0, "//");
+            package.comment_lines(0, &documentation);
+        }
+        package.line(0, "#Ephemeral: {");
+        package.field(1, "type", &cue_string(ephemeral_type));
+        package.field(1, "configuration", "#Configuration");
+        package.field(1, "outputs", "#Outputs");
+        package.line(1, "...");
+        package.line(0, "}");
+        package.blank();
+        package.configuration(&ephemeral.block);
+        package.outputs(&ephemeral.block);
+        files.insert(
+            Path::new(EPHEMERAL_DIRECTORY_NAME)
+                .join(ephemeral_type)
+                .join(EPHEMERAL_FILE_NAME),
+            package.finish(ephemeral_type),
+        );
+    }
+
     Ok(GeneratedTypes {
         import_path,
         package_name,
@@ -471,6 +540,7 @@ pub fn render(schema: &ProviderSchema, release: ProviderRelease<'_>) -> Result<G
         schema_digest,
         resource_types,
         data_source_types,
+        ephemeral_types,
     })
 }
 
@@ -503,6 +573,7 @@ enum PackageKind {
     Provider,
     Resource,
     DataSource,
+    Ephemeral,
 }
 
 /// Where a field is written: its indentation, and what its strings accept.

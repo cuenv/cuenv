@@ -43,7 +43,9 @@ use serde_json::json;
 
 #[path = "support/native_configuration.rs"]
 mod native_configuration;
-use native_configuration::{NativeConfiguration, native_data_source, native_resource};
+use native_configuration::{
+    NativeConfiguration, native_data_source, native_ephemeral, native_resource,
+};
 
 #[path = "support/sqld.rs"]
 mod sqld;
@@ -4936,6 +4938,271 @@ async fn fake_write_only_reference_to_an_unchanged_source_is_read_from_state() -
             .contains(&format!("write_only: Update sha256={}", sha256_hex(&token)))
     );
     assert!(!fake.journal().contains(&token));
+    Ok(())
+}
+
+fn ephemeral_configuration(version: u64) -> serde_json::Value {
+    json!({
+        "ephemeral": {"key": {"type": "fake_ephemeral_key", "configuration": {"name": "alpha"}}},
+        "resources": {"thing": {"type": "fake_write_only", "configuration": {
+            "value_wo": native_ephemeral("fake_ephemeral_key.key", "value"),
+            "value_wo_version": version,
+        }}},
+    })
+}
+
+/// What the fake provider's ephemeral key holds: it is derived from the
+/// provider's directory, so a test can name it without the provider echoing it.
+fn ephemeral_secret(fake: &Fake, name: &str) -> String {
+    let directory = fake
+        .directory
+        .path()
+        .file_name()
+        .map_or_default(|name| name.to_string_lossy().into_owned());
+    format!("ephemeral-secret-{directory}-{name}")
+}
+
+fn position(journal: &str, needle: &str) -> usize {
+    let found = journal.find(needle);
+    assert!(
+        found.is_some(),
+        "{needle:?} is not in the journal:\n{journal}"
+    );
+    found.unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_ephemeral_resource_opens_at_apply_feeds_a_write_only_argument_and_closes()
+-> TestResult {
+    let fake = Fake::new().await?;
+    let secret = ephemeral_secret(&fake, "alpha");
+    let configuration = ephemeral_configuration(1);
+
+    // Planning validates the configuration and never opens the resource.
+    let planned = fake.plan_configuration(&configuration).await?;
+    assert_eq!(planned.summary().create, 1);
+    let journal = fake.journal();
+    assert!(
+        journal.contains("ephemeral: Validate known=true"),
+        "{journal}"
+    );
+    assert!(!journal.contains("ephemeral: Open"), "{journal}");
+    assert!(!journal.contains("ephemeral: Close"), "{journal}");
+    assert!(!cuenv_infrastructure::render_plan(&planned).contains(&secret));
+
+    let run = fake
+        .converge_configuration(&configuration, PlanMode::Apply)
+        .await?;
+    run.applied?;
+    let journal = fake.journal();
+    let opened = position(&journal, "ephemeral: Open name=alpha");
+    let created = position(
+        &journal,
+        &format!("write_only: Create sha256={}", sha256_hex(&secret)),
+    );
+    let closed = position(&journal, "ephemeral: Close lease=\"lease-alpha\"");
+    assert!(opened < created && created < closed, "{journal}");
+    assert!(!journal.contains(&secret), "the journal exposed the value");
+    let consumer = fake.record("thing").await?;
+    assert!(!serde_json::to_string(&consumer)?.contains(&secret));
+    assert!(consumer.state["value_wo"].is_null());
+    assert!(!format!("{:?}", run.plan).contains(&secret));
+    assert!(!cuenv_infrastructure::render_plan(&run.plan).contains(&secret));
+
+    // An ephemeral value is not state: nothing changes until the version does,
+    // and planning again opens nothing.
+    assert!(!fake.plan_configuration(&configuration).await?.has_changes());
+    assert_eq!(fake.journal().matches("ephemeral: Open").count(), 1);
+    let bumped = ephemeral_configuration(2);
+    let updated = fake
+        .converge_configuration(&bumped, PlanMode::Apply)
+        .await?;
+    assert_eq!(updated.plan.summary().update, 1);
+    updated.applied?;
+    let journal = fake.journal();
+    assert_eq!(journal.matches("ephemeral: Open").count(), 2, "{journal}");
+    assert_eq!(journal.matches("ephemeral: Close").count(), 2, "{journal}");
+    assert!(
+        journal.contains(&format!(
+            "write_only: Update sha256={}",
+            sha256_hex(&secret)
+        )),
+        "{journal}"
+    );
+    fake.converge_configuration(&bumped, PlanMode::Destroy)
+        .await?
+        .applied?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_ephemeral_resource_is_closed_when_the_run_fails_and_never_echoed() -> TestResult {
+    let fake = Fake::new().await?;
+    let secret = ephemeral_secret(&fake, "alpha");
+    // The provider rejects the received value, echoing it.
+    fake.set_flag("write-only-fail-validation")?;
+    let run = fake
+        .converge_configuration(&ephemeral_configuration(1), PlanMode::Apply)
+        .await?;
+    let error = run.applied.expect_err("the consumer is rejected");
+    assert!(!format!("{error:?}").contains(&secret), "{error:?}");
+    assert!(!error.to_string().contains(&secret), "{error}");
+    let journal = fake.journal();
+    assert!(journal.contains("ephemeral: Open"), "{journal}");
+    assert!(journal.contains("ephemeral: Close"), "{journal}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_ephemeral_unknown_result_is_refused_and_still_closed() -> TestResult {
+    let fake = Fake::new().await?;
+    fake.set_flag("ephemeral-unknown-result")?;
+    let run = fake
+        .converge_configuration(&ephemeral_configuration(1), PlanMode::Apply)
+        .await?;
+    let error = run.applied.expect_err("an unknown result is refused");
+    assert!(error.to_string().contains("null or unknown"), "{error}");
+    assert!(fake.journal().contains("ephemeral: Close"));
+    assert_eq!(fake.store.list(&fake.tenant).await?.len(), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_ephemeral_open_failure_is_reported_and_nothing_is_closed() -> TestResult {
+    let fake = Fake::new().await?;
+    fake.set_flag("ephemeral-fail-open")?;
+    let run = fake
+        .converge_configuration(&ephemeral_configuration(1), PlanMode::Apply)
+        .await?;
+    let error = run.applied.expect_err("open fails");
+    assert!(
+        error.to_string().contains("ephemeral open rejected"),
+        "{error}"
+    );
+    assert!(!fake.journal().contains("ephemeral: Close"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_ephemeral_close_failure_fails_an_otherwise_successful_apply() -> TestResult {
+    let fake = Fake::new().await?;
+    fake.set_flag("ephemeral-fail-close")?;
+    let run = fake
+        .converge_configuration(&ephemeral_configuration(1), PlanMode::Apply)
+        .await?;
+    let error = run.applied.expect_err("close fails");
+    assert!(
+        error
+            .to_string()
+            .contains("closing ephemeral resources failed"),
+        "{error:#?}"
+    );
+    // The change itself was recorded.
+    fake.record("thing").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_ephemeral_output_reaches_only_write_only_arguments_and_ephemeral_resources()
+-> TestResult {
+    let fake = Fake::new().await?;
+    let ordinary = json!({
+        "ephemeral": {"key": {"type": "fake_ephemeral_key", "configuration": {"name": "alpha"}}},
+        "resources": {"thing": {"type": "fake_write_only", "configuration": {
+            "value": native_ephemeral("fake_ephemeral_key.key", "value"),
+        }}},
+    });
+    let error = fake
+        .plan_configuration(&ordinary)
+        .await
+        .expect_err("an ordinary argument cannot take an ephemeral output");
+    assert!(
+        error.to_string().contains("exists only while apply runs"),
+        "{error}"
+    );
+    let data = json!({
+        "ephemeral": {"key": {"type": "fake_ephemeral_key", "configuration": {"name": "alpha"}}},
+        "data": {"lookup": {"type": "fake_lookup", "configuration": {
+            "name": native_ephemeral("fake_ephemeral_key.key", "value"),
+        }}},
+    });
+    let error = fake
+        .plan_configuration(&data)
+        .await
+        .expect_err("a data source cannot take an ephemeral output");
+    assert!(
+        error.to_string().contains("exists only while apply runs"),
+        "{error}"
+    );
+    assert!(!fake.journal().contains("ephemeral: Open"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_ephemeral_resource_chains_into_another_and_renews_when_due() -> TestResult {
+    let fake = Fake::new().await?;
+    fake.set_flag("ephemeral-renew")?;
+    fake.set_flag("write-only-slow")?;
+    let root = ephemeral_secret(&fake, "root");
+    let derived = ephemeral_secret(&fake, &root);
+    let configuration = json!({
+        "ephemeral": {
+            "base": {"type": "fake_ephemeral_key", "configuration": {"name": "root"}},
+            "derived": {"type": "fake_ephemeral_key", "configuration": {
+                "name": native_ephemeral("fake_ephemeral_key.base", "value"),
+            }},
+        },
+        "resources": {
+            "first": {"type": "fake_write_only", "configuration": {
+                "value_wo": native_ephemeral("fake_ephemeral_key.derived", "value"),
+                "value_wo_version": 1,
+            }},
+            "second": {"type": "fake_write_only", "configuration": {
+                "value_wo": native_ephemeral("fake_ephemeral_key.derived", "value"),
+                "value_wo_version": 1,
+            }},
+        },
+    });
+    fake.converge_configuration(&configuration, PlanMode::Apply)
+        .await?
+        .applied?;
+    let journal = fake.journal();
+    // The derived resource's name is the base resource's output.
+    assert!(
+        position(&journal, "ephemeral: Open name=root")
+            < position(&journal, &format!("ephemeral: Open name={root}"))
+    );
+    assert_eq!(
+        journal
+            .matches(&format!(
+                "write_only: Create sha256={}",
+                sha256_hex(&derived)
+            ))
+            .count(),
+        2,
+        "{journal}"
+    );
+    // The first operation outlasted the one-second leases.
+    assert!(
+        journal.contains("ephemeral: Renew lease=\"lease-root\""),
+        "{journal}"
+    );
+    assert_eq!(journal.matches("ephemeral: Open").count(), 2, "{journal}");
+    assert_eq!(journal.matches("ephemeral: Close").count(), 2, "{journal}");
+    // Newest first: the derived resource closes before the one it came from.
+    let derived_close = position(
+        &journal,
+        &format!("ephemeral: Close lease=\"lease-{root}\""),
+    );
+    let base_close = position(&journal, "ephemeral: Close lease=\"lease-root\"");
+    assert!(derived_close < base_close, "{journal}");
     Ok(())
 }
 

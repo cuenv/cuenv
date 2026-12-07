@@ -19,6 +19,8 @@ pub struct ProviderSchema {
     pub resources: HashMap<String, Schema>,
     /// Data source schemas, keyed by data source type name.
     pub data_sources: HashMap<String, Schema>,
+    /// Ephemeral resource schemas, keyed by ephemeral resource type name.
+    pub ephemeral_resources: HashMap<String, Schema>,
     /// Optional protocol features the provider supports.
     pub capabilities: ProviderCapabilities,
 }
@@ -410,6 +412,11 @@ impl ProviderSchema {
                 .into_iter()
                 .map(|(name, schema)| Ok((name, version6_schema(schema)?)))
                 .collect::<Result<_>>()?,
+            ephemeral_resources: response
+                .ephemeral_resource_schemas
+                .into_iter()
+                .map(|(name, schema)| Ok((name, version6_schema(schema)?)))
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -433,6 +440,11 @@ impl ProviderSchema {
                 .collect::<Result<_>>()?,
             data_sources: response
                 .data_source_schemas
+                .into_iter()
+                .map(|(name, schema)| Ok((name, version5_schema(schema)?)))
+                .collect::<Result<_>>()?,
+            ephemeral_resources: response
+                .ephemeral_resource_schemas
                 .into_iter()
                 .map(|(name, schema)| Ok((name, version5_schema(schema)?)))
                 .collect::<Result<_>>()?,
@@ -625,6 +637,37 @@ mod tests {
             assert_eq!(attribute.presence, Presence::Computed);
             assert!(attribute.sensitive);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn ephemeral_resource_schemas_decode_in_both_protocols()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use prost::Message;
+
+        // ephemeral_resource_schemas (8): type t at version 3 with a computed,
+        // sensitive string attribute named id.
+        let bytes = b"\x42\x1d\x0a\x01t\x12\x18\x08\x03\x12\x14\x12\x12\x0a\x02id\x12\x08\"string\"\x30\x01\x38\x01";
+        let version5 = ProviderSchema::from_version5(
+            protocol::version5::GetProviderSchemaResponse::decode(bytes.as_slice())?,
+        )?;
+        let version6 = ProviderSchema::from_version6(
+            protocol::version6::GetProviderSchemaResponse::decode(bytes.as_slice())?,
+        )?;
+        for schema in [version5, version6] {
+            assert!(schema.resources.is_empty() && schema.data_sources.is_empty());
+            assert_eq!(schema.ephemeral_resources.len(), 1);
+            let ephemeral = &schema.ephemeral_resources["t"];
+            assert_eq!(ephemeral.version, 3);
+            let attribute = &ephemeral.block.attributes["id"];
+            assert_eq!(attribute.presence, Presence::Computed);
+            assert!(attribute.sensitive);
+        }
+        assert!(
+            ProviderSchema::from_version6(protocol::version6::GetProviderSchemaResponse::default())?
+                .ephemeral_resources
+                .is_empty()
+        );
         Ok(())
     }
 

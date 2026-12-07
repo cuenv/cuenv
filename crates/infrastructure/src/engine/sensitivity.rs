@@ -117,6 +117,9 @@ impl InfrastructureEngine {
                 SourceAddress::DataSource(address) => {
                     super::data_source_schema(provider, &address.resource_type)?
                 }
+                SourceAddress::Ephemeral(address) => {
+                    super::data_sources::ephemeral_schema(provider, &address.resource_type)?
+                }
             };
             let references = graph.references.get(source).cloned().unwrap_or_default();
             let mut sensitive = super::masked_attributes(

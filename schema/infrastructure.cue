@@ -113,8 +113,8 @@ import "strings"
 	}
 
 	// Named environments, selected with `--env NAME`. A selected environment
-	// supplies its complete provider, resource and data source set: nothing is
-	// inherited from top-level `providers`, `resources`, `data` or `providerEnvironment`.
+	// supplies its complete provider, resource, data source and ephemeral resource set: nothing is
+	// inherited from top-level `providers`, `resources`, `data`, `ephemeral` or `providerEnvironment`.
 	// The common state backend remains above the environment selection.
 	environments?: [#InfrastructureName]~(environment,_): #InfrastructureConfiguration & {
 		#environment: environment
@@ -211,6 +211,16 @@ import "strings"
 		#address: {namespace: "data", name: label, environment: #environment}
 	}
 
+	// Ephemeral resources: values that exist only while a run needs them, such
+	// as a generated key. cuenv opens one only when apply needs it, never while
+	// planning, and closes it when the run ends. Its outputs can feed only a
+	// managed resource's write-only argument or another ephemeral resource, so
+	// they never reach plans, plan digests or state.
+	ephemeral?: [#InfrastructureName]~(label,_): {
+		#EphemeralResource
+		#address: {namespace: "ephemeral", name: label, environment: #environment}
+	}
+
 	// What provider processes inherit from the cuenv process environment.
 	//
 	//   "inherit"  the ambient environment, minus the credentials of cuenv's
@@ -275,6 +285,19 @@ import "strings"
 				}
 				if resource.provider == _|_ if resource.type != _|_ if declaredProviders[strings.SplitN(resource.type, "_", 2)[0]] == _|_ {
 					"resources.\(name).type": error("no provider named \"\(strings.SplitN(resource.type, "_", 2)[0])\" (the prefix of type \"\(resource.type)\") in `providers` of this configuration; declare it or set `provider`")
+				}
+			}
+		}
+		if ephemeral != _|_ for name, source in ephemeral {
+			if source.dependsOn != _|_ for index, dependency in source.dependsOn if (dependency =~ "") if declaredResources[dependency] == _|_ {
+				"ephemeral.\(name).dependsOn[\(index)]": error("no resource named \"\(dependency)\" in `resources` of this configuration")
+			}
+			if providers != _|_ {
+				if source.provider != _|_ if (source.provider =~ "") if declaredProviders[source.provider] == _|_ {
+					"ephemeral.\(name).provider": error("no provider named \"\(source.provider)\" in `providers` of this configuration")
+				}
+				if source.provider == _|_ if source.type != _|_ if declaredProviders[strings.SplitN(source.type, "_", 2)[0]] == _|_ {
+					"ephemeral.\(name).type": error("no provider named \"\(strings.SplitN(source.type, "_", 2)[0])\" (the prefix of type \"\(source.type)\") in `providers` of this configuration; declare it or set `provider`")
 				}
 			}
 		}
@@ -535,9 +558,17 @@ _s3LoopbackEndpoint:  "^(?i:http)://((?i:localhost)|\(_tursoLoopback4)|\\[::1\\]
 	#ManagedResource
 }
 
-// Where a resource or data source is declared.
+// An ephemeral resource, opened through a provider's ephemeral resource schema
+// while apply needs it. `dependsOn` names managed resources; references infer
+// dependencies on either kind. Its outputs are #OutputReferences too, usable
+// only at write-only arguments and in other ephemeral resources.
+#EphemeralResource: {
+	#ManagedResource
+}
+
+// Where a resource, data source or ephemeral resource is declared.
 #OutputAddress: {
-	namespace:   "resources" | "data"
+	namespace:   "resources" | "data" | "ephemeral"
 	name:        string
 	environment: string
 }
@@ -550,7 +581,7 @@ _s3LoopbackEndpoint:  "^(?i:http)://((?i:localhost)|\(_tursoLoopback4)|\\[::1\\]
 // `outputs`, for example `infrastructure.resources.bucket.outputs.id`.
 #OutputReference: {
 	cuenvOutput: {
-		namespace:   "resources" | "data"
+		namespace:   "resources" | "data" | "ephemeral"
 		name:        string
 		environment: string
 		path:        [string, ...(string | int)]

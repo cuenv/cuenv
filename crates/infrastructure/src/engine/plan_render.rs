@@ -141,6 +141,20 @@ fn overview(page: &mut Page, plan: &Plan) {
             },
             info: String::new(),
         })
+        // Only when apply will run: nothing opens an ephemeral resource otherwise.
+        .chain(
+            plan.ephemeral
+                .iter()
+                .filter(|_| plan.has_work())
+                .map(|ephemeral| Entry {
+                    tone: Tone::Context,
+                    marker: "<=",
+                    kind: format!("ephemeral.{}", ephemeral.address.resource_type),
+                    name: ephemeral.address.name.clone(),
+                    plan: "open during apply",
+                    info: String::new(),
+                }),
+        )
         .chain(plan.changes.iter().filter_map(Entry::of))
         .collect();
     if entries.is_empty() {

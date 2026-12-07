@@ -41,6 +41,7 @@
 //! always destroy, then create.
 
 mod data_sources;
+mod ephemeral;
 mod evaluation;
 mod identity;
 mod infrastructure_engine;
@@ -53,6 +54,7 @@ use crate::references::SourceAddress;
 use crate::state::ResourceAddress;
 pub use data_sources::DataSourcePlan;
 use data_sources::{data_source_schema, register_attributes};
+pub use ephemeral::EphemeralPlan;
 pub(crate) use infrastructure_engine::check_diagnostics;
 pub use infrastructure_engine::{
     Action, ApplyContext, ApplyEvent, EngineOptions, EngineSetup, InfrastructureEngine, Plan,

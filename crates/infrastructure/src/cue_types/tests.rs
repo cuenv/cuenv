@@ -117,6 +117,7 @@ fn provider_schema() -> ProviderSchema {
             ),
         ]),
         data_sources: HashMap::new(),
+        ephemeral_resources: HashMap::new(),
         capabilities: ProviderCapabilities::default(),
     }
 }
@@ -522,6 +523,45 @@ fn data_source_schemas_are_sorted_and_bound_into_the_digest() {
 }
 
 #[test]
+fn ephemeral_packages_are_generated_and_bound_into_the_digest() {
+    let mut schema = provider_schema();
+    let legacy = super::schema_digest(&schema);
+    schema.ephemeral_resources = HashMap::from([(
+        "example_key".to_string(),
+        Schema {
+            version: 0,
+            block: pet_block(),
+        },
+    )]);
+    assert_ne!(legacy, super::schema_digest(&schema));
+    let source = source();
+    let types = super::render(
+        &schema,
+        ProviderRelease {
+            source: &source,
+            version: "1.2.3",
+        },
+    )
+    .unwrap();
+    assert_eq!(types.ephemeral_types, ["example_key"]);
+    assert_eq!(
+        types.ephemeral_import("example_key"),
+        "\"registry.terraform.io/acme/example-cloud/ephemeral/example_key\""
+    );
+    let package = &types.files[&Path::new("ephemeral")
+        .join("example_key")
+        .join("ephemeral.cue")];
+    assert!(package.contains("#Ephemeral: {"), "{package}");
+    assert!(package.contains("type: \"example_key\""), "{package}");
+    assert!(package.contains("outputs: #Outputs"), "{package}");
+    // An ephemeral resource is never written to state, so its arguments are
+    // never write-only.
+    assert!(!package.contains("#WriteOnly"), "{package}");
+    schema.ephemeral_resources.clear();
+    assert_eq!(legacy, super::schema_digest(&schema));
+}
+
+#[test]
 fn provider_text_cannot_escape_a_comment() {
     let documentation = Documentation {
         description: "\n\nFirst line\r\nSecond\u{1b}[31m line\n\n".into(),
@@ -701,6 +741,7 @@ fn generated_shape_types() -> TestResult<GeneratedTypes> {
         provider: shape.clone(),
         resources: HashMap::from([("example_shapes".to_string(), shape.clone())]),
         data_sources: HashMap::from([("example_shapes".to_string(), shape)]),
+        ephemeral_resources: HashMap::new(),
         capabilities: ProviderCapabilities::default(),
     };
     let source = source();

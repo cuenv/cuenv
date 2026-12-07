@@ -11,6 +11,10 @@ pub fn native_resource(address: &str, attribute: &str) -> Value {
     json!({"__test_native_selector": ["resources", address, attribute]})
 }
 
+pub fn native_ephemeral(address: &str, attribute: &str) -> Value {
+    json!({"__test_native_selector": ["ephemeral", address, attribute]})
+}
+
 pub fn native_data_source(address: &str, attribute: &str) -> Value {
     json!({"__test_native_selector": ["data", address, attribute]})
 }
@@ -30,7 +34,7 @@ impl NativeConfiguration {
             references: Vec::new(),
             configurations: BTreeMap::new(),
         };
-        for namespace in ["resources", "data"] {
+        for namespace in ["resources", "data", "ephemeral"] {
             let Some(declarations) = infrastructure
                 .get_mut(namespace)
                 .and_then(Value::as_object_mut)
@@ -42,10 +46,10 @@ impl NativeConfiguration {
                     InfrastructureError::configuration("test declaration has no type")
                 })?;
                 let address = ResourceAddress::new(resource_type, name);
-                let consumer = if namespace == "data" {
-                    SourceAddress::DataSource(address)
-                } else {
-                    SourceAddress::Resource(address)
+                let consumer = match namespace {
+                    "data" => SourceAddress::DataSource(address),
+                    "ephemeral" => SourceAddress::Ephemeral(address),
+                    _ => SourceAddress::Resource(address),
                 };
                 let Some(configuration) = declaration.get_mut("configuration") else {
                     continue;
@@ -83,10 +87,10 @@ impl NativeConfiguration {
             self.references.push(NativeReference {
                 consumer: consumer.clone(),
                 destination: path.clone(),
-                source: if marker[0] == "data" {
-                    SourceAddress::DataSource(source)
-                } else {
-                    SourceAddress::Resource(source)
+                source: match marker[0].as_str() {
+                    Some("data") => SourceAddress::DataSource(source),
+                    Some("ephemeral") => SourceAddress::Ephemeral(source),
+                    _ => SourceAddress::Resource(source),
                 },
                 attribute: marker[2]
                     .as_str()
@@ -191,9 +195,10 @@ fn native_fixture_preserves_ordinary_reference_shaped_objects() -> cuenv_infrast
         "ordinary": ordinary,
         "resource": native_resource("fake_plain.producer", "id"),
         "lookup": native_data_source("fake_lookup.source", "value"),
+        "secret": native_ephemeral("fake_ephemeral_key.key", "value"),
     }}}});
     let evaluator = NativeConfiguration::lower(&mut infrastructure)?;
-    assert_eq!(evaluator.references().len(), 2);
+    assert_eq!(evaluator.references().len(), 3);
     assert_eq!(
         infrastructure["resources"]["consumer"]["configuration"]["ordinary"],
         ordinary
