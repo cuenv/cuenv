@@ -114,6 +114,7 @@ impl std::fmt::Debug for CompilerOptions {
                 "module_projects",
                 &self.module_projects.as_ref().map(|projects| projects.len()),
             )
+            .field("infrastructure", &self.infrastructure)
             .finish()
     }
 }
