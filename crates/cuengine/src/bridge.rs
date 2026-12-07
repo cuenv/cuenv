@@ -739,7 +739,11 @@ impl ModuleEvalWorker {
         let json_str = call_ffi_eval_module(&self.c_module_root, &self.c_package, &self.c_options)?;
         let envelope =
             parse_bridge_envelope::<ModuleResult>(&json_str, "Failed to parse module result")?;
-        process_bridge_response(envelope, &json_str, &self.module_root, self.instance_text)
+        let response = ModuleResponse {
+            envelope,
+            text: &json_str,
+        };
+        process_bridge_response(response, &self.module_root, self.instance_text)
     }
 }
 
@@ -906,13 +910,22 @@ fn validate_bridge_protocol(version: &str) -> Result<()> {
     ))
 }
 
+/// An accepted module evaluation response and the text it was read from.
+struct ModuleResponse<'response> {
+    envelope: BridgeEnvelope<ModuleResult>,
+    text: &'response str,
+}
+
 /// Process the bridge response and return the module result.
 fn process_bridge_response(
-    envelope: BridgeEnvelope<ModuleResult>,
-    json_str: &str,
+    response: ModuleResponse<'_>,
     module_root: &Path,
     instance_text: InstanceText,
 ) -> Result<ModuleResult> {
+    let ModuleResponse {
+        envelope,
+        text: json_str,
+    } = response;
     if let Some(bridge_error) = envelope.error {
         return Err(handle_bridge_error(bridge_error, module_root));
     }
