@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-core"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "async-trait",
  "cuenv-events",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-events"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "aho-corasick",
  "chrono",
@@ -899,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-hooks"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "chrono",
  "cuenv-manifest",
@@ -921,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-infrastructure"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "async-trait",
  "aws-credential-types",
@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-manifest"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "cuenv-task-graph",
  "serde",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-release"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "chrono",
  "cuenv-core",
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-secrets"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-services"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-task-graph"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "petgraph",
  "tracing",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-vcs"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "async-trait",
  "gix",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-workspaces"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "cargo-lock",
  "cargo_toml",
