@@ -186,6 +186,32 @@ fn each_script_runs_as_a_task_from_the_project() {
 }
 
 #[test]
+fn a_script_a_pipeline_lists_is_named_like_a_task_reference() {
+    let entry = json!({
+        "file": "scripts/check.sh",
+        "description": "Check things",
+        "cuenvRef": {"kind": "task", "project": "web", "name": "check"},
+    });
+    let (value, problems) = converted(json!({
+        "name": "web",
+        "scripts": {"check": {"file": "scripts/check.sh", "interpreter": "bash"}},
+        "ci": {"pipelines": {"main": {"tasks": [
+            entry.clone(),
+            {"task": entry, "matrix": {"arch": ["x64"]}},
+            {"command": "make", "description": "inline"},
+        ]}}},
+    }));
+    assert!(problems.is_empty(), "{problems:?}");
+    let tasks = &value["ci"]["pipelines"]["main"]["tasks"];
+    assert_eq!(tasks[0]["_name"], "check");
+    assert_eq!(tasks[1]["task"]["_name"], "check");
+    assert!(
+        tasks[2].get("_name").is_none(),
+        "an inline task is left as it is"
+    );
+}
+
+#[test]
 fn a_project_without_scripts_is_untouched() {
     let project = json!({"name": "web", "tasks": {"build": {"command": "make"}}});
     let (value, problems) = converted(project.clone());

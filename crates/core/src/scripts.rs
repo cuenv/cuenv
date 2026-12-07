@@ -251,6 +251,42 @@ pub(crate) fn into_tasks(
     for node in tasks.values_mut() {
         inline_scripts(node, &generated);
     }
+    name_pipeline_scripts(root, &generated);
+}
+
+/// Give each script a pipeline lists the `_name` of its task, as the
+/// enrichment of task references gives every other reference. Without it the
+/// entry reads as an inline task named by its description, which the
+/// pipeline's triggers cannot resolve, so they widen to the whole project.
+fn name_pipeline_scripts(root: &mut Map<String, Value>, generated: &BTreeMap<String, Value>) {
+    let Some(Value::Object(pipelines)) = root.get_mut("ci").and_then(|ci| ci.get_mut("pipelines"))
+    else {
+        return;
+    };
+    for pipeline in pipelines.values_mut() {
+        let Some(Value::Array(entries)) = pipeline.get_mut("tasks") else {
+            continue;
+        };
+        for entry in entries {
+            // A matrix entry holds its reference under `task`.
+            let reference = match entry.get("task") {
+                Some(Value::Object(_)) if entry.get("matrix").is_some() => entry.get_mut("task"),
+                _ => Some(entry),
+            };
+            let Some(reference) = reference else {
+                continue;
+            };
+            let Some(name) = script_name(reference)
+                .filter(|name| generated.contains_key(*name))
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            if let Value::Object(object) = reference {
+                object.insert("_name".to_string(), Value::String(name));
+            }
+        }
+    }
 }
 
 /// Replace each script a sequence or group holds, which CUE leaves as the

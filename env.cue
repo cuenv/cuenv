@@ -105,6 +105,17 @@ schema.#Project & {
 
 	runtime: schema.#NixRuntime
 
+	// The CI shell scripts run as tasks named `ci-<file>` (`ci-cache-hit-check`);
+	// what a script adds beyond its file is declared under `scripts`.
+	scriptDirs: [{path: "scripts/ci", prefix: "ci-"}]
+
+	scripts: "ci-cache-hit-check": {
+		description: "Fails when a second identical run of a cached task is not a hit"
+		// Runs the cuenv on the host PATH against an empty cache directory.
+		hermetic: false
+		inputs: ["env.cue", "Cargo.toml", "scripts/ci/cache-hit-check.sh"]
+	}
+
 	// ============================================================================
 	// Hooks & Formatters
 	// ============================================================================
@@ -229,7 +240,7 @@ schema.#Project & {
 				tasks: [
 					_t.ci."sync-check",
 					_t.ci."release-rehearsal",
-					_t.ci."cache-hit-check",
+					scripts["ci-cache-hit-check"],
 					_t.ci."schema-docs-check",
 					_t.ci."schema-compat",
 					_t.ci."flake-source-check",
@@ -428,15 +439,6 @@ schema.#Project & {
 				command: "cargo"
 				args:    ["--version"]
 				inputs:  ["Cargo.toml"]
-			}
-
-			// Fails when a second identical run of a cached task is not a hit.
-			"cache-hit-check": schema.#Task & {
-				// Runs the cuenv on the host PATH against an empty cache directory.
-				hermetic: false
-				command:  "bash"
-				args:     ["scripts/ci/cache-hit-check.sh"]
-				inputs:   ["env.cue", "Cargo.toml", "scripts/ci/cache-hit-check.sh"]
 			}
 
 			"schema-docs-check": #host & {
