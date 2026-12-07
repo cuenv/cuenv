@@ -166,7 +166,7 @@ jobs:
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -204,7 +204,7 @@ jobs:
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -242,7 +242,7 @@ jobs:
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -280,7 +280,7 @@ jobs:
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -318,7 +318,7 @@ jobs:
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -356,7 +356,7 @@ jobs:
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -394,7 +394,7 @@ jobs:
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -432,7 +432,7 @@ jobs:
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -470,7 +470,7 @@ jobs:
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -508,7 +508,7 @@ jobs:
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -546,7 +546,7 @@ jobs:
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
