@@ -19,6 +19,10 @@ pub struct CommandExecutor {
     pub(super) local_modules: Mutex<HashMap<PathBuf, ModuleEvaluation>>,
     /// Workspace-wide module evaluations keyed by canonical module root.
     pub(super) workspace_modules: Mutex<HashMap<PathBuf, ModuleEvaluation>>,
+    /// Why the workspace evaluation of a module root failed, so that every
+    /// later request for it in this process fails at once instead of
+    /// evaluating the module again to fail the same way.
+    pub(super) workspace_failures: Mutex<HashMap<PathBuf, String>>,
     /// The CUE package name to evaluate (typically "cuenv").
     pub(super) package: String,
     /// Generated files synced on the first evaluation of each project.
@@ -32,6 +36,7 @@ impl CommandExecutor {
         Self {
             local_modules: Mutex::new(HashMap::new()),
             workspace_modules: Mutex::new(HashMap::new()),
+            workspace_failures: Mutex::new(HashMap::new()),
             package,
             autosync: super::autosync::AutoSync::default(),
         }
@@ -148,6 +153,7 @@ impl CommandExecutor {
                 cuenv_core::Error::configuration("Failed to acquire workspace module cache lock")
             })?
             .clear();
+        self.forget_workspace_failures();
         Ok(())
     }
 
@@ -170,7 +176,15 @@ impl CommandExecutor {
                 cuenv_core::Error::configuration("Failed to acquire workspace module cache lock")
             })?
             .clear();
+        self.forget_workspace_failures();
         Ok(())
+    }
+
+    /// Forget which workspace evaluations failed: a file CUE reads changed.
+    pub(super) fn forget_workspace_failures(&self) {
+        if let Ok(mut failures) = self.workspace_failures.lock() {
+            failures.clear();
+        }
     }
 
     /// Derive a path-local module evaluation from a cached workspace evaluation.
@@ -228,6 +242,7 @@ impl CommandExecutor {
                 if self.recover_scripts(super::autosync::RecoveryScope::Module(&module_root)) =>
             {
                 tracing::debug!(%error, "evaluating again after updating scripts.gen.cue");
+                self.forget_workspace_failures();
                 self.load_workspace_module(&module_root)?
             }
             Err(error) => return Err(error),
@@ -258,6 +273,27 @@ impl CommandExecutor {
         })
     }
 
+    fn workspace_failure(&self, module_root: &Path) -> Option<String> {
+        self.workspace_failures
+            .lock()
+            .ok()?
+            .get(module_root)
+            .cloned()
+    }
+
+    /// Record why evaluating `module_root` failed. A configuration error is
+    /// stored as its message, so that failing again reads the same.
+    fn remember_workspace_failure(&self, module_root: &Path, error: &cuenv_core::Error) {
+        let text = error.to_string();
+        let message = text
+            .strip_prefix("Configuration error: ")
+            .unwrap_or(&text)
+            .to_string();
+        if let Ok(mut failures) = self.workspace_failures.lock() {
+            failures.insert(module_root.to_path_buf(), message);
+        }
+    }
+
     /// Evaluate the whole module into the workspace cache unless it is
     /// there, returning each project's directory and evaluated value.
     fn load_workspace_module(
@@ -268,10 +304,22 @@ impl CommandExecutor {
             cuenv_core::Error::configuration("Failed to acquire workspace module cache lock")
         })?;
         if !guard.contains_key(module_root) {
+            if let Some(message) = self.workspace_failure(module_root) {
+                return Err(cuenv_core::Error::configuration(message));
+            }
             schema_compat::warn_for_module(module_root)?;
-            let module = self.evaluate_workspace_module(module_root)?;
-            module.require_unique_project_names()?;
-            guard.insert(module_root.to_path_buf(), module);
+            let evaluated = self
+                .evaluate_workspace_module(module_root)
+                .and_then(|module| module.require_unique_project_names().map(|()| module));
+            match evaluated {
+                Ok(module) => {
+                    guard.insert(module_root.to_path_buf(), module);
+                }
+                Err(error) => {
+                    self.remember_workspace_failure(module_root, &error);
+                    return Err(error);
+                }
+            }
         }
         Ok(guard.get(module_root).map_or_else(Vec::new, |module| {
             module
@@ -362,4 +410,55 @@ fn script_fields(project: &serde_json::Value) -> serde_json::Value {
         fields.insert("scriptDirs".to_string(), directories.clone());
     }
     serde_json::Value::Object(fields)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn module_importing(package: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("cue.mod")).unwrap();
+        fs::write(
+            dir.path().join("cue.mod/module.cue"),
+            "module: \"example.test/mod\"\nlanguage: version: \"v0.18.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("env.cue"),
+            format!("package cuenv\n\nimport \"{package}\"\n\nvalue: pkg.x\n"),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_failed_workspace_evaluation_is_not_repeated() {
+        let dir = module_importing("example.test/mod/missing");
+        let executor = CommandExecutor::new("cuenv".to_string());
+        executor.disable_autosync();
+
+        let first = executor
+            .discover_all_modules(dir.path())
+            .err()
+            .expect("an import that does not exist fails the evaluation")
+            .to_string();
+        // Fix the file: a second evaluation would now succeed, so getting
+        // the first error again shows the failure was remembered.
+        fs::write(dir.path().join("env.cue"), "package cuenv\n\nvalue: 1\n").unwrap();
+        let second = executor
+            .discover_all_modules(dir.path())
+            .err()
+            .expect("the failure is remembered")
+            .to_string();
+        assert_eq!(second, first);
+
+        executor.forget_evaluations().unwrap();
+        let third = executor.discover_all_modules(dir.path());
+        assert!(
+            third.as_ref().err().map(ToString::to_string).as_deref() != Some(first.as_str()),
+            "forgetting evaluations evaluates the module again"
+        );
+    }
 }

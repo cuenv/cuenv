@@ -119,7 +119,7 @@ const EXECUTABLE_MODE: u32 = 0o755;
 const REGULAR_FILE_MODE: u32 = 0o644;
 
 /// Fully-qualified provider source address.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProviderSource {
     /// Registry hostname.
     pub hostname: String,

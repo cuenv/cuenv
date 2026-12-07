@@ -131,6 +131,53 @@ pub fn infrastructure_error(error: &cuenv_infrastructure::InfrastructureError) -
     )
 }
 
+/// A provider a project imports that `cuenv.lock` does not pin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnpinnedProvider {
+    pub source: ProviderSource,
+    /// The first file importing it, relative to the module root.
+    pub imported_by: PathBuf,
+}
+
+/// The providers the module's CUE files import that `lockfile` does not pin,
+/// sorted by source. Reads import declarations only, so it works while the
+/// module cannot evaluate because those packages do not exist yet.
+pub fn unpinned_imports(module: &Module, lockfile: &Lockfile) -> Vec<UnpinnedProvider> {
+    let pinned: std::collections::BTreeSet<ProviderSource> = lockfile
+        .infrastructure_providers
+        .keys()
+        .filter_map(|source| ProviderSource::parse(source).ok())
+        .collect();
+    let mut missing: BTreeMap<ProviderSource, PathBuf> = BTreeMap::new();
+    let mut files: Vec<PathBuf> =
+        cuenv_core::cue::discovery::module_cue_files(&module.root).collect();
+    files.sort();
+    for file in files {
+        let Ok(source) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        if !source.contains("registry.") {
+            continue;
+        }
+        for provider in cuenv_infrastructure::cue_imports::imported_providers(&source) {
+            if !pinned.contains(&provider) {
+                let relative = file
+                    .strip_prefix(&module.root)
+                    .unwrap_or(&file)
+                    .to_path_buf();
+                missing.entry(provider).or_insert(relative);
+            }
+        }
+    }
+    missing
+        .into_iter()
+        .map(|(source, imported_by)| UnpinnedProvider {
+            source,
+            imported_by,
+        })
+        .collect()
+}
+
 /// How generated files on disk differ from freshly rendered ones.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Differences {
@@ -370,6 +417,58 @@ mod tests {
 
     fn generated(body: &str) -> String {
         format!("{GENERATED_HEADER}\n{body}")
+    }
+
+    #[test]
+    fn imported_providers_the_lock_does_not_pin_are_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let module = Module {
+            root: root.path().to_path_buf(),
+        };
+        std::fs::create_dir_all(root.path().join("cue.mod/gen/registry.terraform.io/x/y")).unwrap();
+        std::fs::create_dir_all(root.path().join("infra/rawkode-dev")).unwrap();
+        std::fs::create_dir_all(root.path().join("infra/dns")).unwrap();
+        std::fs::write(
+            root.path().join("infra/rawkode-dev/infrastructure.cue"),
+            "package cuenv\nimport \"registry.terraform.io/hashicorp/random/resources/random_id\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("infra/dns/infrastructure.cue"),
+            "package cuenv\nimport (\n\t\"registry.terraform.io/cloudflare/cloudflare\"\n\t\"registry.terraform.io/hashicorp/random\"\n)\n",
+        )
+        .unwrap();
+        // Generated packages under cue.mod are not the project's imports.
+        std::fs::write(
+            root.path()
+                .join("cue.mod/gen/registry.terraform.io/x/y/provider.cue"),
+            "package y\nimport \"registry.terraform.io/never/read\"\n",
+        )
+        .unwrap();
+        let mut lockfile = Lockfile::default();
+        lockfile
+            .upsert_infrastructure_provider(
+                "registry.terraform.io/cloudflare/cloudflare".to_string(),
+                LockedInfrastructureProvider {
+                    version: "5.28.1".to_string(),
+                    schema_digest: format!("sha256:{}", "0".repeat(64)),
+                    platforms: BTreeMap::from([(
+                        "linux_amd64".to_string(),
+                        format!("sha256:{}", "1".repeat(64)),
+                    )]),
+                },
+            )
+            .unwrap();
+
+        let unpinned = unpinned_imports(&module, &lockfile);
+
+        assert_eq!(
+            unpinned,
+            [UnpinnedProvider {
+                source: ProviderSource::parse("hashicorp/random").unwrap(),
+                imported_by: PathBuf::from("infra/dns/infrastructure.cue"),
+            }]
+        );
     }
 
     #[test]

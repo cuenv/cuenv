@@ -118,6 +118,10 @@ async fn sync_module(request: SyncRequest<'_>) -> std::result::Result<SyncResult
             }
         }
     }
+    let unpinned = types::unpinned_imports(&module, &lockfile);
+    if !unpinned.is_empty() {
+        return Err(unpinned_error(&unpinned));
+    }
     if !out_of_date.is_empty() {
         return Err(CliError::config_with_help(
             format!(
@@ -128,4 +132,39 @@ async fn sync_module(request: SyncRequest<'_>) -> std::result::Result<SyncResult
         ));
     }
     Ok(SyncResult::success(lines.join("\n")))
+}
+
+/// Imported providers `cuenv.lock` does not pin. Sync cannot choose their
+/// versions: a pin is an exact, reviewed release.
+fn unpinned_error(unpinned: &[types::UnpinnedProvider]) -> CliError {
+    let imports = unpinned
+        .iter()
+        .map(|provider| {
+            format!(
+                "  {} (imported by {})",
+                provider.source,
+                provider.imported_by.display()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let commands = unpinned
+        .iter()
+        .map(|provider| {
+            format!(
+                "  cuenv infrastructure provider add {}@<version>",
+                provider.source
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    CliError::config_with_help(
+        format!(
+            "CUE files import infrastructure providers that cuenv.lock does not pin:\n{imports}"
+        ),
+        format!(
+            "Pin an exact release of each, then commit cuenv.lock; the CUE module cannot \
+             evaluate until its generated types exist:\n{commands}"
+        ),
+    )
 }
