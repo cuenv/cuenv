@@ -119,3 +119,27 @@ fn generated_infrastructure_types_are_current_until_something_changes() {
         "a generated provider file is missing, as on a fresh clone"
     );
 }
+
+#[test]
+fn an_empty_generated_file_is_seeded_only_where_scriptdirs_is_declared() {
+    let module = tempfile::tempdir().unwrap();
+    let root = module.path();
+    for (dir, text) in [
+        ("ci", "package ci\nscriptDirs: [{path: \"s\"}]\n"),
+        ("other", "package ci\nname: \"x\"\n"),
+        ("foreign", "package app\nscriptDirs: [{path: \"s\"}]\n"),
+        ("done", "package ci\nscriptDirs: [{path: \"s\"}]\n"),
+    ] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("env.cue"), text).unwrap();
+    }
+    std::fs::write(root.join("done").join("scripts.gen.cue"), "package ci\n").unwrap();
+
+    let seeded = super::seed_generated(root, "ci");
+
+    assert_eq!(seeded, [root.join("ci").join("scripts.gen.cue")]);
+    let text = std::fs::read_to_string(&seeded[0]).unwrap();
+    assert!(text.contains("package ci") && text.contains("scripts: {}"));
+    assert!(!root.join("other").join("scripts.gen.cue").exists());
+    assert!(!root.join("foreign").join("scripts.gen.cue").exists());
+}

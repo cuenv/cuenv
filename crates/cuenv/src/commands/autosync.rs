@@ -440,7 +440,25 @@ pub fn declared_script_dirs(
         export_paths: vec!["scriptDirs".to_string()],
         ..Default::default()
     };
-    let Ok(raw) = cuengine::evaluate_module(&module_root, package, Some(&options)) else {
+    let evaluated =
+        cuengine::evaluate_module(&module_root, package, Some(&options)).or_else(|_| {
+            // A reference to `scripts` needs the generated file to exist, empty at
+            // first. Seed it where a project declares `scriptDirs` and has none,
+            // and take the seeds back if evaluation still fails.
+            let seeded = seed_generated(
+                &target.map_or_else(|| module_root.clone(), Path::to_path_buf),
+                package,
+            );
+            if seeded.is_empty() {
+                return Err(());
+            }
+            cuengine::evaluate_module(&module_root, package, Some(&options)).map_err(|_| {
+                for file in &seeded {
+                    let _ = std::fs::remove_file(file);
+                }
+            })
+        });
+    let Ok(raw) = evaluated else {
         return Vec::new();
     };
     raw.instances
@@ -454,6 +472,43 @@ pub fn declared_script_dirs(
             (project_dir, scripts::directories(&value))
         })
         .collect()
+}
+
+/// Write an empty generated file beside each `.cue` file of `package` under
+/// `root` that mentions `scriptDirs` where there is none, so that a reference
+/// to `scripts` resolves. Returns the files written.
+fn seed_generated(root: &Path, package: &str) -> Vec<PathBuf> {
+    let declaration = format!("package {package}");
+    let empty = scripts::render(package, &scripts::Scan::default());
+    let mut seeded = Vec::new();
+    let walker = walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            !matches!(
+                name.as_ref(),
+                "cue.mod" | ".git" | "target" | "node_modules"
+            )
+        });
+    for entry in walker.filter_map(std::result::Result::ok) {
+        let Some(dir) = entry.path().parent() else {
+            continue;
+        };
+        let is_source = entry.file_type().is_file()
+            && entry.path().extension().is_some_and(|ext| ext == "cue")
+            && entry.file_name() != scripts::GENERATED_FILE;
+        if !is_source || scripts::generated_path(dir).exists() {
+            continue;
+        }
+        let declares = std::fs::read_to_string(entry.path()).is_ok_and(|text| {
+            text.contains("scriptDirs") && text.lines().any(|line| line.trim() == declaration)
+        });
+        let target = scripts::generated_path(dir);
+        if declares && std::fs::write(&target, &empty).is_ok() {
+            seeded.push(target);
+        }
+    }
+    seeded
 }
 
 /// Whether generated infrastructure types last synced as `print` records
