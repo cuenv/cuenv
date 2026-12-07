@@ -32,11 +32,18 @@ writes `scripts.gen.cue` beside `env.cue`:
 package cuenv
 
 scripts: {
-	lint:    {file: "scripts/lint.py", interpreter: *"python3" | _}
-	release: {file: "scripts/release.sh", interpreter: *"bash" | _}
+	lint:    {file: "scripts/lint.py"}
+	release: {file: "scripts/release.sh"}
 	report:  {file: "scripts/report.ts"}
 }
 ```
+
+One short line per script: the file is named the way its directory is, so a
+directory with `from: "module"` gives `file: "//tools/ci/plan.sh"`, where the
+leading `//` means from the module root. The interpreter is not written: cuenv
+reads it from the file (shebang, then extension) when the project loads, so
+changing a shebang needs no rewrite of the file. Set `interpreter` on an
+entry only for a file that tells nothing.
 
 Commit the file. Each entry of `scripts` runs as a task of the same name:
 

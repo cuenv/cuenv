@@ -72,6 +72,9 @@ pub enum Detected {
 pub struct Found {
     /// Relative to the project directory, with `/` separators.
     pub file: String,
+    /// Relative to the module root, for a script found in a directory declared
+    /// `from: "module"`: the generated file names it that way.
+    pub module_file: Option<String>,
     /// What runs it.
     pub detected: Detected,
 }
@@ -144,6 +147,14 @@ fn shebang_program(line: &str) -> Option<String> {
 
 fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// What runs the file at `path`, from its first line and its extension.
+/// `None` when it cannot be read or carries no sign of being a script.
+#[must_use]
+pub fn interpreter_of(path: &Path) -> Option<Detected> {
+    let file_name = path.file_name()?.to_str()?;
+    detect(file_name, &first_line(path))
 }
 
 /// The shebang, then an extension only one supported interpreter uses.
@@ -241,6 +252,8 @@ fn scan_directory(project: &Path, directory: &ScriptDirectory) -> Vec<(String, F
                 name,
                 Found {
                     file: relative_path(&project, &file),
+                    module_file: (directory.from.as_deref() == Some("module"))
+                        .then(|| relative_path(&bound, &file)),
                     detected,
                 },
             ))
