@@ -410,3 +410,58 @@ SCRIPT
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod scratch_properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn scratch_dir() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9]{1,12}".prop_map(|suffix| format!("/tmp/nix-shell.{suffix}"))
+    }
+
+    proptest! {
+        /// Two activations that differ only in their scratch directory leave
+        /// the same environment, so they produce the same action key.
+        #[test]
+        fn activations_differing_only_in_scratch_dir_are_equal(
+            first in scratch_dir(),
+            second in scratch_dir(),
+            rest in proptest::collection::hash_map("[A-Z_]{1,10}", "[ -~]{0,12}", 0..8),
+        ) {
+            let build = |dir: &str| {
+                let mut environment = rest.clone();
+                for name in NIX_SCRATCH_VARS {
+                    environment.insert(name.to_string(), dir.to_string());
+                }
+                drop_activation_scratch(&mut environment);
+                environment
+            };
+            let (a, b) = (build(&first), build(&second));
+            prop_assert_eq!(&a, &b);
+            prop_assert!(NIX_SCRATCH_VARS.iter().all(|name| !a.contains_key(*name)
+                || rest.contains_key(*name)));
+        }
+
+        /// Dropping is idempotent and never touches a variable whose value is
+        /// not a nix-shell scratch directory.
+        #[test]
+        fn only_scratch_values_are_dropped(
+            environment in proptest::collection::hash_map("[A-Z_]{1,10}", "[ -~]{0,16}", 0..10),
+        ) {
+            let mut once = environment.clone();
+            drop_activation_scratch(&mut once);
+            let mut twice = once.clone();
+            drop_activation_scratch(&mut twice);
+            prop_assert_eq!(&once, &twice);
+            for (name, value) in &environment {
+                let scratch = NIX_SCRATCH_VARS.contains(&name.as_str())
+                    && Path::new(value)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("nix-shell"));
+                prop_assert_eq!(once.contains_key(name), !scratch);
+            }
+        }
+    }
+}
