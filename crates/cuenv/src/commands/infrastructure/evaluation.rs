@@ -478,6 +478,9 @@ fn project_target(
             let declaration = match source {
                 SourceAddress::Resource(address) => infrastructure.resources.get_mut(&address.name),
                 SourceAddress::DataSource(address) => infrastructure.data.get_mut(&address.name),
+                SourceAddress::Ephemeral(address) => {
+                    infrastructure.ephemeral.get_mut(&address.name)
+                }
             };
             if let Some(declaration) = declaration {
                 declaration.output_types.clone_from(types);
@@ -512,7 +515,7 @@ fn refuse_rounded_numbers(text: &str, environment: Option<&str>) -> Result<(), C
             environment.is_none()
                 || !matches!(
                     field.as_str(),
-                    "providers" | "resources" | "data" | "providerEnvironment"
+                    "providers" | "resources" | "data" | "ephemeral" | "providerEnvironment"
                 )
         }
         _ => false,
@@ -590,6 +593,7 @@ fn select_infrastructure(
                     "providers",
                     "resources",
                     "data",
+                    "ephemeral",
                     "providerEnvironment",
                     "environments",
                 ] {

@@ -163,4 +163,46 @@ plan RPCs as well and re-sends it on every operation. cuenv sends it during
 planning when the output is known and in the apply path otherwise, and only for
 resources that actually run.
 
-Ephemeral resources are part 2 of #796 and are specified separately.
+## Ephemeral resources (#796 part 2)
+
+`infrastructure.ephemeral.<name>: {provider, type, configuration}` declares a
+Terraform ephemeral resource. Terraform opens these whenever a value is needed,
+in plan or apply, and defers them to apply when an input is unknown. cuenv opens
+them at apply only: planning validates the configuration
+(`ValidateEphemeralResourceConfig`), keeps every output unknown, and never calls
+`OpenEphemeralResource`. This keeps plan free of side effects and credentials;
+the cost is that a provider cannot reject a value that only an open could reveal
+until apply.
+
+- Protocol: the hand-written prost messages in `protocol.rs` gain
+  `ephemeral_resource_schemas` (field 8 of `GetProviderSchema`) and the
+  Validate/Open/Renew/Close requests and responses for protocols 5 and 6
+  (`optional bytes private`, `Timestamp renew_at`, `Deferred`).
+- Graph: `SourceAddress::Ephemeral` joins resources and data sources. An
+  ephemeral node has no schedule node. Consumers collapse it to the managed
+  ancestors of its inputs, so they run after everything an open reads.
+- Destinations: an ephemeral output may feed a write-only string argument of a
+  managed resource or the configuration of another ephemeral resource, directly
+  or through `#Format`, `#Sha256`, `#Base64`, `#Join`. Ordinary arguments, data
+  sources and provider configuration are refused in `classified_graph`. A
+  write-only destination never counts as an unknown destination, so an unknown
+  ephemeral value forces no update: `*_wo_version` decides.
+- Apply: `reference_output_value` opens the resource on first use, once per run
+  (`OnceCell` per address; nested opens resolve the inputs first), after
+  `ValidateEphemeralResourceConfig` on the final configuration. Returned
+  sensitive attributes are registered for redaction before diagnostics are
+  rendered. Null or unknown results and `Deferred` are errors. Whatever the
+  provider opened is closed, newest first, when `converge` ends, whether the run
+  succeeded, failed or was interrupted. A close failure fails an otherwise
+  successful apply and is logged when the run already failed.
+- Renewal: due leases (`renew_at` not in the future) are renewed when an output
+  is read and before each operation, using the `private` bytes of the last
+  response. This is not a background timer: one operation that outlasts a lease
+  is not renewed during it.
+- Never recorded: results are not in state, the plan, its digest (which covers
+  only declarations and reference identities) or recovery files.
+- Generated types: `ephemeral/<type>` packages with `#Ephemeral`; the schema
+  digest includes ephemeral schemas only when there are any, so other providers
+  keep their digest.
+- Out of scope: provider-configuration destinations, `count`/`for_each`,
+  `locals`, provider-requested deferral.

@@ -56,6 +56,11 @@
 //	               refuse an existing key; failures by flag; deletes journal the private
 //	               data they were sent
 //	fake_obj2      the same under another type name (type changes of one resource)
+//
+// Ephemeral resource types:
+//
+//	fake_ephemeral_key  a computed sensitive value that exists only while open;
+//	               see ephemeral.go for the flag files
 package main
 
 import (
@@ -71,6 +76,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	providerschema "github.com/hashicorp/terraform-plugin-framework/provider/schema"
@@ -145,6 +151,12 @@ func (p *fakeProvider) Configure(ctx context.Context, request provider.Configure
 	var model providerModel
 	response.Diagnostics.Append(request.Config.Get(ctx, &model)...)
 	setDirectory(model.Directory.ValueString())
+}
+
+func (p *fakeProvider) EphemeralResources(context.Context) []func() ephemeral.EphemeralResource {
+	return []func() ephemeral.EphemeralResource{
+		func() ephemeral.EphemeralResource { return &ephemeralKey{} },
+	}
 }
 
 func (p *fakeProvider) DataSources(context.Context) []func() datasource.DataSource {

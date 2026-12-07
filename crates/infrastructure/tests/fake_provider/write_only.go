@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -62,6 +63,10 @@ func (*writeOnly) Create(ctx context.Context, request resource.CreateRequest, re
 	response.Diagnostics.Append(request.Config.GetAttribute(ctx, path.Root("value_wo"), &secret)...)
 	journal("write_only: Create received=%t", !secret.IsNull() && !secret.IsUnknown())
 	journalDigest("Create", secret)
+	if flag("write-only-slow") {
+		// Long enough for an ephemeral lease to fall due between operations.
+		time.Sleep(1500 * time.Millisecond)
+	}
 	state.ID = types.StringValue("write-only-object")
 	state.WriteOnly = types.StringNull()
 	response.Diagnostics.Append(response.State.Set(ctx, &state)...)

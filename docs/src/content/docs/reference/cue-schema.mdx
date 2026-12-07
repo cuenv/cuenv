@@ -1304,6 +1304,7 @@ environment does not declare) is an error, not a merge.
 | `providers`           | `{[#InfrastructureName]: #InfrastructureProvider}` | No       | Provider plugins keyed by local name. Always present in the evaluated project (an empty struct when none is declared) so the schema checks can tell "no providers" from "providers that failed to evaluate" |
 | `resources`           | `{[#InfrastructureName]: #ManagedResource}`        | No       | Managed resources keyed by name                                  |
 | `data`                | `{[#InfrastructureName]: #DataSource}`             | No       | Read-only provider lookups keyed by name; no managed state rows    |
+| `ephemeral`           | `{[#InfrastructureName]: #EphemeralResource}`      | No       | Ephemeral resources keyed by name; opened by apply, never planned or stored |
 | `providerEnvironment` | `"inherit" \| "isolated"`                          | No       | What provider processes inherit from the cuenv process. Default `"inherit"` |
 
 A top-level configuration may contain only data sources, without `resources`,
@@ -1548,13 +1549,31 @@ Copied top-level sensitivity is persisted on the managed record for later
 destroy/orphan plans, including after a process restart; see
 [`#InfrastructureState`](#infrastructurestate) for migration and historical limits.
 
+### #EphemeralResource
+
+A value a provider produces for one apply, declared under
+`infrastructure.ephemeral`. It has the fields of [`#DataSource`](#datasource);
+`type` names a provider ephemeral resource type and `configuration` is validated
+against that type's ephemeral schema. `dependsOn` names managed resources.
+
+Planning validates the configuration and never opens the resource: its outputs
+are unknown, and the plan lists it as `open during apply`. Apply opens it the
+first time a consumer needs an output, renews it when the provider asked for that,
+and closes every resource it opened when the run ends, even when the run fails or
+is interrupted. An output may feed only a write-only argument of a managed
+resource (directly or through `#Format`, `#Sha256`, `#Base64` or `#Join`) or the
+configuration of another ephemeral resource; any other consumer, data sources and
+provider configuration included, is refused while planning. Results are never
+recorded in state, the plan or its digest. Null or unknown results and provider
+deferral are refused. `count`, `for_each` and `locals` are unsupported.
+
 ### Infrastructure output references
 
 Every field of a resource's or data source's `outputs` is a concrete
 `#OutputReference`:
 
 ```cue
-{cuenvOutput: {namespace: "resources" | "data", name: string, environment: string, path: [string, ...(string | int)]}, type: #OutputType}
+{cuenvOutput: {namespace: "resources" | "data" | "ephemeral", name: string, environment: string, path: [string, ...(string | int)]}, type: #OutputType}
 ```
 
 `#OutputType` is `"string"`, `"number"`, `"bool"`, `"list"` or `"object"`.
@@ -1601,6 +1620,7 @@ Not part of cuenv's schema module: `cuenv infrastructure provider add
 | `<hostname>/<namespace>/<type>` | `<type>_provider` (`-` becomes `_`), imported as `"registry.terraform.io/hashicorp/random:random_provider"` | `#Provider: {source, version, schemaDigest, configuration: #Configuration}` (closed); `#Configuration` (the provider block, closed) |
 | `<hostname>/<namespace>/<type>/resources/<resource type>` | `<resource type>` | `#Resource`, `#Configuration` (closed), `#Outputs` (top-level attributes with their types) |
 | `<hostname>/<namespace>/<type>/data/<data source type>` | `<data source type>` | `#DataSource`, `#Configuration` (closed), `#Outputs` (top-level attributes with their types), written in `data_source.cue` |
+| `<hostname>/<namespace>/<type>/ephemeral/<ephemeral type>` | `<ephemeral type>` | `#Ephemeral`, `#Configuration` (closed), `#Outputs`, written in `ephemeral.cue`; present only for providers that have ephemeral resources |
 
 Resource and data source configurations accept output references and
 functions at supported scalar leaves, including nested objects, maps and

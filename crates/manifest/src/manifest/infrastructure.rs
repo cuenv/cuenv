@@ -50,6 +50,11 @@ pub struct Infrastructure {
     #[serde(default)]
     pub data: BTreeMap<String, DataSourceDeclaration>,
 
+    /// Ephemeral resources: values that exist only while a run needs them and
+    /// reach nothing but write-only arguments and other ephemeral resources.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ephemeral: BTreeMap<String, EphemeralResourceDeclaration>,
+
     /// What provider processes inherit from the cuenv process environment.
     #[serde(default, rename = "providerEnvironment")]
     pub provider_environment: ProviderEnvironment,
@@ -186,6 +191,10 @@ pub struct InfrastructureConfiguration {
     /// Read-only data sources belonging only to this configuration.
     #[serde(default)]
     pub data: BTreeMap<String, DataSourceDeclaration>,
+
+    /// Ephemeral resources belonging only to this configuration.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ephemeral: BTreeMap<String, EphemeralResourceDeclaration>,
 
     /// What this environment's provider processes inherit from the cuenv
     /// process environment.
@@ -350,6 +359,7 @@ impl Infrastructure {
             providers: configuration.providers.clone(),
             resources: configuration.resources.clone(),
             data: configuration.data.clone(),
+            ephemeral: configuration.ephemeral.clone(),
             provider_environment: configuration.provider_environment,
             environments: BTreeMap::new(),
             workflows: self.workflows.clone(),
@@ -420,6 +430,7 @@ impl Infrastructure {
             object.remove("providers");
             object.remove("resources");
             object.remove("data");
+            object.remove("ephemeral");
             object.remove("providerEnvironment");
         }
         if let Some(environments) = object
@@ -861,6 +872,11 @@ pub struct ManagedResourceDeclaration {
 /// Membership in `infrastructure.data` selects
 /// data source RPCs; it never participates in managed state persistence.
 pub type DataSourceDeclaration = ManagedResourceDeclaration;
+
+/// Membership in `infrastructure.ephemeral` selects the ephemeral resource RPCs
+/// (open, renew, close). The values exist only while a run needs them, and
+/// never participate in managed state persistence.
+pub type EphemeralResourceDeclaration = ManagedResourceDeclaration;
 
 /// Deserializes a `configuration` block.
 ///

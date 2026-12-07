@@ -598,6 +598,7 @@ fn tenant() -> TenantKey {
 fn plan_of(changes: Vec<ResourceChange>) -> Plan {
     Plan {
         data_sources: Vec::new(),
+        ephemeral: Vec::new(),
         tenant: tenant(),
         changes,
         warnings: Vec::new(),

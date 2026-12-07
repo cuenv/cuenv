@@ -584,6 +584,12 @@ version is manual: secret rotation alone does not plan a change. Invalid
 non-null write-only provider state fails without recording that response;
 resource argument secrets are never resolved by destroy, import or state commands.
 
+Ephemeral resources (`infrastructure.ephemeral`) are validated while planning and
+listed as `open during apply` when the plan has work. Only `apply` opens them,
+when a write-only argument or another ephemeral resource needs an output, and it
+closes everything it opened when the run ends, even after a failure or an
+interrupt. `destroy`, `import` and state commands never open one.
+
 - `plan`: refresh recorded resources and show the changes `apply` would make,
   including records it would refresh ("N to refresh"), in the order `apply`
   would run them. Dependency cycles and changes that no order can apply are

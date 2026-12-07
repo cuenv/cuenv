@@ -253,6 +253,7 @@ mod tests {
             schema_digest: format!("sha256:{}", "0".repeat(64)),
             resource_types: Vec::new(),
             data_source_types: vec!["example_lookup".into()],
+            ephemeral_types: Vec::new(),
         };
         let message = added_message(&types, "1.2.3");
         assert!(

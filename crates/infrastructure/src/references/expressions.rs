@@ -151,7 +151,7 @@ pub fn lower(configuration: &mut Json, selection: Selection<'_>) -> Result<Lower
     })
 }
 
-/// The declarations of both namespaces, with the namespace and name of each.
+/// The declarations of every namespace, with the namespace and name of each.
 fn declarations_mut(
     root: &mut Map<String, Json>,
 ) -> impl Iterator<Item = (&'static str, &str, &mut Map<String, Json>)> {
@@ -160,6 +160,7 @@ fn declarations_mut(
             let namespace = match field.as_str() {
                 "resources" => "resources",
                 "data" => "data",
+                "ephemeral" => "ephemeral",
                 _ => return None,
             };
             Some((namespace, value.as_object_mut()?))
@@ -173,17 +174,19 @@ fn declarations_mut(
         })
 }
 
-/// The address of every declared resource and data source.
+/// The address of every declared resource, data source and ephemeral resource.
 #[derive(Debug, Default)]
 struct Sources {
     resources: BTreeMap<String, SourceAddress>,
     data: BTreeMap<String, SourceAddress>,
+    ephemeral: BTreeMap<String, SourceAddress>,
 }
 
 impl Sources {
     fn address(&self, namespace: &str, name: &str) -> Result<&SourceAddress> {
         let declared = match namespace {
             "resources" => &self.resources,
+            "ephemeral" => &self.ephemeral,
             _ => &self.data,
         };
         declared.get(name).ok_or_else(|| {
@@ -199,6 +202,7 @@ fn declared_sources(root: &Map<String, Json>) -> Result<Sources> {
     for (namespace, target) in [
         ("resources", &mut sources.resources),
         ("data", &mut sources.data),
+        ("ephemeral", &mut sources.ephemeral),
     ] {
         let Some(declarations) = root.get(namespace).and_then(Json::as_object) else {
             continue;
@@ -212,10 +216,10 @@ fn declared_sources(root: &Map<String, Json>) -> Result<Sources> {
             let address = ResourceAddress::new(resource_type, name);
             target.insert(
                 name.clone(),
-                if namespace == "resources" {
-                    SourceAddress::Resource(address)
-                } else {
-                    SourceAddress::DataSource(address)
+                match namespace {
+                    "resources" => SourceAddress::Resource(address),
+                    "ephemeral" => SourceAddress::Ephemeral(address),
+                    _ => SourceAddress::DataSource(address),
                 },
             );
         }
@@ -377,7 +381,8 @@ impl<'descriptor> OutputDescriptor<'descriptor> {
                 .map(Vec::as_slice)
                 .ok_or_else(invalid)?,
         };
-        if !matches!(parsed.namespace, "resources" | "data") || parsed.path.is_empty() {
+        if !matches!(parsed.namespace, "resources" | "data" | "ephemeral") || parsed.path.is_empty()
+        {
             return Err(invalid());
         }
         Ok(parsed)

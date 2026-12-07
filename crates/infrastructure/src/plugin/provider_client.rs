@@ -85,6 +85,10 @@ enum RemoteProcedure {
     ApplyResourceChange,
     GetResourceIdentitySchemas,
     UpgradeResourceIdentity,
+    ValidateEphemeralResourceConfiguration,
+    OpenEphemeralResource,
+    RenewEphemeralResource,
+    CloseEphemeralResource,
     Stop,
 }
 
@@ -107,6 +111,10 @@ impl RemoteProcedure {
             | Self::ApplyResourceChange
             | Self::Stop => (0, 12),
             Self::GetResourceIdentitySchemas | Self::UpgradeResourceIdentity => (1, 12),
+            Self::ValidateEphemeralResourceConfiguration
+            | Self::OpenEphemeralResource
+            | Self::RenewEphemeralResource
+            | Self::CloseEphemeralResource => (1, 10),
         }
     }
 
@@ -143,6 +151,18 @@ impl RemoteProcedure {
             (Protocol::Version5, Self::UpgradeResourceIdentity) => {
                 "/tfplugin5.Provider/UpgradeResourceIdentity"
             }
+            (Protocol::Version5, Self::ValidateEphemeralResourceConfiguration) => {
+                "/tfplugin5.Provider/ValidateEphemeralResourceConfig"
+            }
+            (Protocol::Version5, Self::OpenEphemeralResource) => {
+                "/tfplugin5.Provider/OpenEphemeralResource"
+            }
+            (Protocol::Version5, Self::RenewEphemeralResource) => {
+                "/tfplugin5.Provider/RenewEphemeralResource"
+            }
+            (Protocol::Version5, Self::CloseEphemeralResource) => {
+                "/tfplugin5.Provider/CloseEphemeralResource"
+            }
             (Protocol::Version5, Self::Stop) => "/tfplugin5.Provider/Stop",
             (Protocol::Version6, Self::GetSchema) => "/tfplugin6.Provider/GetProviderSchema",
             (Protocol::Version6, Self::ValidateProviderConfiguration) => {
@@ -174,6 +194,18 @@ impl RemoteProcedure {
             }
             (Protocol::Version6, Self::UpgradeResourceIdentity) => {
                 "/tfplugin6.Provider/UpgradeResourceIdentity"
+            }
+            (Protocol::Version6, Self::ValidateEphemeralResourceConfiguration) => {
+                "/tfplugin6.Provider/ValidateEphemeralResourceConfig"
+            }
+            (Protocol::Version6, Self::OpenEphemeralResource) => {
+                "/tfplugin6.Provider/OpenEphemeralResource"
+            }
+            (Protocol::Version6, Self::RenewEphemeralResource) => {
+                "/tfplugin6.Provider/RenewEphemeralResource"
+            }
+            (Protocol::Version6, Self::CloseEphemeralResource) => {
+                "/tfplugin6.Provider/CloseEphemeralResource"
             }
             (Protocol::Version6, Self::Stop) => "/tfplugin6.Provider/StopProvider",
         }
@@ -985,6 +1017,97 @@ impl ProviderClient {
         .await
     }
 
+    /// Validate an ephemeral resource configuration.
+    ///
+    /// Register sensitive configuration strings for redaction before calling.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the RPC fails.
+    pub async fn validate_ephemeral_resource_configuration(
+        &self,
+        type_name: &str,
+        configuration: Vec<u8>,
+    ) -> Result<Vec<Diagnostic>> {
+        let response: protocol::DiagnosticsResponse = self
+            .call(
+                RemoteProcedure::ValidateEphemeralResourceConfiguration,
+                protocol::ValidateEphemeralResourceConfigurationRequest {
+                    type_name: type_name.to_string(),
+                    configuration: Some(message_pack_value(configuration)),
+                },
+            )
+            .await?;
+        Ok(response.diagnostics)
+    }
+
+    /// Open an ephemeral resource. The result holds values that must never be
+    /// stored; register its sensitive strings for redaction before rendering
+    /// diagnostics, reject unknown values and any deferral, and close the
+    /// resource with [`Self::close_ephemeral_resource`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the RPC fails.
+    pub async fn open_ephemeral_resource(
+        &self,
+        type_name: &str,
+        configuration: Vec<u8>,
+    ) -> Result<protocol::OpenEphemeralResourceResponse> {
+        self.call(
+            RemoteProcedure::OpenEphemeralResource,
+            protocol::OpenEphemeralResourceRequest {
+                type_name: type_name.to_string(),
+                configuration: Some(message_pack_value(configuration)),
+                client_capabilities: Some(client_capabilities()),
+            },
+        )
+        .await
+    }
+
+    /// Renew an open ephemeral resource with the private data its provider
+    /// returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the RPC fails.
+    pub async fn renew_ephemeral_resource(
+        &self,
+        type_name: &str,
+        private: Option<Vec<u8>>,
+    ) -> Result<protocol::RenewEphemeralResourceResponse> {
+        self.call(
+            RemoteProcedure::RenewEphemeralResource,
+            protocol::RenewEphemeralResourceRequest {
+                type_name: type_name.to_string(),
+                private,
+            },
+        )
+        .await
+    }
+
+    /// Close an open ephemeral resource.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the RPC fails.
+    pub async fn close_ephemeral_resource(
+        &self,
+        type_name: &str,
+        private: Option<Vec<u8>>,
+    ) -> Result<Vec<Diagnostic>> {
+        let response: protocol::DiagnosticsResponse = self
+            .call(
+                RemoteProcedure::CloseEphemeralResource,
+                protocol::CloseEphemeralResourceRequest {
+                    type_name: type_name.to_string(),
+                    private,
+                },
+            )
+            .await?;
+        Ok(response.diagnostics)
+    }
+
     /// Upgrade stored JSON state to the provider's current schema. The
     /// upgraded state comes back as the provider sent it, MessagePack or
     /// JSON.
@@ -1211,6 +1334,8 @@ provider_responses!(
     protocol::ValidateProviderConfigurationResponse,
     protocol::DiagnosticsResponse,
     protocol::ReadDataSourceResponse,
+    protocol::OpenEphemeralResourceResponse,
+    protocol::RenewEphemeralResourceResponse,
     protocol::UpgradeResourceStateResponse,
     protocol::ImportResourceStateResponse,
     protocol::ReadResourceResponse,

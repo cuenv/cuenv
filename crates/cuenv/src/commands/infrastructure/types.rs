@@ -412,6 +412,7 @@ mod tests {
             schema_digest: format!("sha256:{}", "0".repeat(64)),
             resource_types: Vec::new(),
             data_source_types: Vec::new(),
+            ephemeral_types: Vec::new(),
         }
     }
 

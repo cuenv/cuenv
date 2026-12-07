@@ -17,6 +17,8 @@ pub enum SourceAddress {
     Resource(ResourceAddress),
     /// An invocation-local data source.
     DataSource(ResourceAddress),
+    /// An ephemeral resource, opened while apply needs it and never stored.
+    Ephemeral(ResourceAddress),
 }
 
 impl SourceAddress {
@@ -24,7 +26,9 @@ impl SourceAddress {
     #[must_use]
     pub const fn address(&self) -> &ResourceAddress {
         match self {
-            Self::Resource(address) | Self::DataSource(address) => address,
+            Self::Resource(address) | Self::DataSource(address) | Self::Ephemeral(address) => {
+                address
+            }
         }
     }
 }
@@ -34,6 +38,7 @@ impl std::fmt::Display for SourceAddress {
         match self {
             Self::Resource(address) => address.fmt(formatter),
             Self::DataSource(address) => write!(formatter, "data.{address}"),
+            Self::Ephemeral(address) => write!(formatter, "ephemeral.{address}"),
         }
     }
 }
@@ -228,15 +233,20 @@ impl ConfigurationReferences {
             .chain(self.secrets.iter().map(|secret| &secret.destination))
     }
 
-    /// Whether any reference destination of `configuration` is unknown.
+    /// Whether any reference destination of `configuration` is unknown. A
+    /// write-only destination never counts: its value is never recorded, so an
+    /// unknown one forces no change; `*_wo_version` decides when it applies.
     #[must_use]
     pub fn has_unknown_destination(&self, configuration: &Value) -> bool {
-        self.references.iter().any(|reference| {
-            reference
-                .destination
-                .value(configuration)
-                .is_some_and(Value::is_unknown)
-        })
+        self.references
+            .iter()
+            .filter(|reference| !reference.write_only)
+            .any(|reference| {
+                reference
+                    .destination
+                    .value(configuration)
+                    .is_some_and(Value::is_unknown)
+            })
     }
 
     fn fill(
@@ -402,7 +412,7 @@ mod tests {
         let planned =
             references.resolve_planned(&prepared, |reference| match &reference.source {
                 SourceAddress::Resource(_) => Ok(Value::String(reference.source.to_string())),
-                SourceAddress::DataSource(_) => Ok(Value::Unknown),
+                SourceAddress::DataSource(_) | SourceAddress::Ephemeral(_) => Ok(Value::Unknown),
             })?;
         assert_eq!(
             planned.attribute("managed"),

@@ -17,8 +17,7 @@
 //! `sensitive` (`deprecated`, `write_only`) are decoded as `Option<bool>`:
 //! absent and `false` mean the same. `write_only`, descriptions, deprecation and
 //! nested block item bounds are decoded for the generated CUE types (see
-//! [`crate::cue_types`]); cuenv advertises no write-only support. Function
-//! and ephemeral resource schemas are not decoded. Of the provider's
+//! [`crate::cue_types`]). Function schemas are not decoded. Of the provider's
 //! `ServerCapabilities` only `plan_destroy` is decoded; it makes cuenv plan
 //! every destroy.
 
@@ -205,6 +204,80 @@ pub struct ReadDataSourceResponse {
     pub diagnostics: Vec<Diagnostic>,
     #[prost(message, optional, tag = "3")]
     pub deferred: Option<Deferred>,
+}
+
+/// `google.protobuf.Timestamp`.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Timestamp {
+    #[prost(int64, tag = "1")]
+    pub seconds: i64,
+    #[prost(int32, tag = "2")]
+    pub nanos: i32,
+}
+
+/// `ValidateEphemeralResourceConfig.Request`, shared by protocols 5 and 6.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ValidateEphemeralResourceConfigurationRequest {
+    #[prost(string, tag = "1")]
+    pub type_name: String,
+    #[prost(message, optional, tag = "2")]
+    pub configuration: Option<DynamicValue>,
+}
+
+/// `OpenEphemeralResource.Request`, shared by protocols 5 and 6.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct OpenEphemeralResourceRequest {
+    #[prost(string, tag = "1")]
+    pub type_name: String,
+    #[prost(message, optional, tag = "2")]
+    pub configuration: Option<DynamicValue>,
+    #[prost(message, optional, tag = "3")]
+    pub client_capabilities: Option<ClientCapabilities>,
+}
+
+/// `OpenEphemeralResource.Response`, shared by protocols 5 and 6.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct OpenEphemeralResourceResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub diagnostics: Vec<Diagnostic>,
+    #[prost(message, optional, tag = "2")]
+    pub renew_at: Option<Timestamp>,
+    #[prost(message, optional, tag = "3")]
+    pub result: Option<DynamicValue>,
+    #[prost(bytes = "vec", optional, tag = "4")]
+    pub private: Option<Vec<u8>>,
+    #[prost(message, optional, tag = "5")]
+    pub deferred: Option<Deferred>,
+}
+
+/// `RenewEphemeralResource.Request`, shared by protocols 5 and 6.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct RenewEphemeralResourceRequest {
+    #[prost(string, tag = "1")]
+    pub type_name: String,
+    #[prost(bytes = "vec", optional, tag = "2")]
+    pub private: Option<Vec<u8>>,
+}
+
+/// `RenewEphemeralResource.Response`, shared by protocols 5 and 6.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct RenewEphemeralResourceResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub diagnostics: Vec<Diagnostic>,
+    #[prost(message, optional, tag = "2")]
+    pub renew_at: Option<Timestamp>,
+    #[prost(bytes = "vec", optional, tag = "3")]
+    pub private: Option<Vec<u8>>,
+}
+
+/// `CloseEphemeralResource.Request`, shared by protocols 5 and 6. Its response
+/// carries only diagnostics, as [`DiagnosticsResponse`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct CloseEphemeralResourceRequest {
+    #[prost(string, tag = "1")]
+    pub type_name: String,
+    #[prost(bytes = "vec", optional, tag = "2")]
+    pub private: Option<Vec<u8>>,
 }
 
 /// `UpgradeResourceState.Request`.
@@ -446,6 +519,8 @@ pub mod version6 {
         pub resource_schemas: HashMap<String, Schema>,
         #[prost(map = "string, message", tag = "3")]
         pub data_source_schemas: HashMap<String, Schema>,
+        #[prost(map = "string, message", tag = "8")]
+        pub ephemeral_resource_schemas: HashMap<String, Schema>,
         #[prost(message, repeated, tag = "4")]
         pub diagnostics: Vec<Diagnostic>,
         #[prost(message, optional, tag = "6")]
@@ -540,6 +615,8 @@ pub mod version5 {
         pub resource_schemas: HashMap<String, Schema>,
         #[prost(map = "string, message", tag = "3")]
         pub data_source_schemas: HashMap<String, Schema>,
+        #[prost(map = "string, message", tag = "8")]
+        pub ephemeral_resource_schemas: HashMap<String, Schema>,
         #[prost(message, repeated, tag = "4")]
         pub diagnostics: Vec<Diagnostic>,
         #[prost(message, optional, tag = "6")]
@@ -613,6 +690,58 @@ pub mod version5 {
 mod tests {
     use super::*;
     use prost::Message;
+
+    #[test]
+    fn ephemeral_messages_match_the_wire_contract() -> std::result::Result<(), prost::DecodeError> {
+        // Independent upstream wire fixture, protocols 5 and 6 alike: Open.Response
+        // with a warning-free result (3), private bytes (4) and renew_at (2: 5s).
+        let response = OpenEphemeralResourceResponse::decode(
+            b"\x12\x02\x08\x05\x1a\x03\x0a\x01\x80\x22\x02ab".as_slice(),
+        )?;
+        assert_eq!(
+            response.renew_at,
+            Some(Timestamp {
+                seconds: 5,
+                nanos: 0
+            })
+        );
+        assert_eq!(response.private.as_deref(), Some(b"ab".as_slice()));
+        assert_eq!(
+            response.result.map(|value| value.message_pack),
+            Some(vec![0x80])
+        );
+        assert!(response.deferred.is_none());
+        // An absent `optional bytes` field is distinct from an empty one.
+        let empty = OpenEphemeralResourceResponse::decode(b"\x22\x00".as_slice())?;
+        assert_eq!(empty.private, Some(Vec::new()));
+        assert_eq!(
+            OpenEphemeralResourceResponse::decode(b"".as_slice())?.private,
+            None
+        );
+        let renew = RenewEphemeralResourceRequest {
+            type_name: "t".into(),
+            private: Some(b"ab".to_vec()),
+        };
+        assert_eq!(renew.encode_to_vec(), b"\x0a\x01t\x12\x02ab");
+        let close = CloseEphemeralResourceRequest {
+            type_name: "t".into(),
+            private: None,
+        };
+        assert_eq!(close.encode_to_vec(), b"\x0a\x01t");
+        let open = OpenEphemeralResourceRequest {
+            type_name: "t".into(),
+            configuration: Some(DynamicValue {
+                message_pack: vec![0x80],
+                json: Vec::new(),
+            }),
+            client_capabilities: Some(ClientCapabilities::default()),
+        };
+        assert_eq!(
+            open.encode_to_vec(),
+            b"\x0a\x01t\x12\x03\x0a\x01\x80\x1a\x00"
+        );
+        Ok(())
+    }
 
     #[test]
     fn data_source_requests_match_both_protocols_wire_contract() {

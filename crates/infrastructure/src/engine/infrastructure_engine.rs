@@ -41,6 +41,7 @@ use schedule::{Aftermath, ApplyOperation, OperationKind, Schedule, ScheduleRun};
 use sensitivity::SensitiveProviderValue;
 use validation::ConfigurationScope;
 
+use super::ephemeral::{EphemeralPlan, EphemeralPlanning, EphemeralRead};
 use data_sources::DataSourcePlan;
 
 /// MessagePack encoding of null, used for absent prior/planned states.
@@ -236,6 +237,9 @@ pub struct Plan {
     pub changes: Vec<ResourceChange>,
     /// Invocation-local data results, in dependency order. Never persisted.
     pub data_sources: Vec<DataSourcePlan>,
+    /// Ephemeral resources apply may open, in dependency order. Never opened
+    /// while planning, and never persisted.
+    pub ephemeral: Vec<EphemeralPlan>,
     /// Warnings collected while planning: the providers', and what ordering
     /// the changes had to overlook (stored dependencies that form a cycle).
     pub warnings: Vec<String>,
@@ -352,6 +356,7 @@ impl Plan {
                 .cloned()
                 .collect(),
             data_sources: Vec::new(),
+            ephemeral: Vec::new(),
             warnings: Vec::new(),
             ..self.clone()
         };
@@ -474,6 +479,15 @@ impl Plan {
         digest.count(self.data_sources.len());
         for read in &self.data_sources {
             read.digest(&mut digest);
+        }
+        // Absent from the digest when empty, so plans without ephemeral
+        // resources keep the digests they always had.
+        if !self.ephemeral.is_empty() {
+            digest.field(b"ephemeral");
+            digest.count(self.ephemeral.len());
+            for plan in &self.ephemeral {
+                plan.digest(&mut digest);
+            }
         }
         PlanDigest(hex::encode(digest.hasher.finalize()))
     }
@@ -770,6 +784,8 @@ pub struct InfrastructureEngine {
     /// Resolves secrets in resource and data-source configuration; without
     /// one, a configuration that holds a secret cannot reach a provider.
     secrets: Option<Arc<Secrets>>,
+    /// Ephemeral resources the current apply has open.
+    pub(super) ephemeral: super::ephemeral::EphemeralSession,
 }
 
 impl fmt::Debug for InfrastructureEngine {
@@ -922,6 +938,7 @@ impl InfrastructureEngine {
             output_sensitivity: BTreeMap::new(),
             configuration_evaluation: None,
             secrets: None,
+            ephemeral: super::ephemeral::EphemeralSession::default(),
         }
     }
 
@@ -955,6 +972,9 @@ impl InfrastructureEngine {
             )?,
             SourceAddress::DataSource(address) => {
                 data_sources::data_source_schema(provider, &address.resource_type)?
+            }
+            SourceAddress::Ephemeral(address) => {
+                data_sources::ephemeral_schema(provider, &address.resource_type)?
             }
         }
         .block)
@@ -992,6 +1012,7 @@ impl InfrastructureEngine {
             if matches!(source, SourceAddress::DataSource(_)) {
                 classified_references.reject_write_only()?;
             }
+            reject_ephemeral_sources(&source, &classified_references)?;
             classified.insert(source.clone(), classified_references);
         }
         DeclarationGraph::with_references(&self.infrastructure, &classified)
@@ -1007,6 +1028,17 @@ impl InfrastructureEngine {
             .chain(self.infrastructure.data.iter().map(|(name, declaration)| {
                 SourceAddress::DataSource(ResourceAddress::new(&declaration.resource_type, name))
             }))
+            .chain(
+                self.infrastructure
+                    .ephemeral
+                    .iter()
+                    .map(|(name, declaration)| {
+                        SourceAddress::Ephemeral(ResourceAddress::new(
+                            &declaration.resource_type,
+                            name,
+                        ))
+                    }),
+            )
             .collect()
     }
 
@@ -1568,6 +1600,7 @@ impl InfrastructureEngine {
         let mut warnings = Vec::new();
         let mut changes = Vec::new();
         let mut data_sources = Vec::new();
+        let mut ephemeral = Vec::new();
         let mut planned_outputs = BTreeMap::new();
         let mut pending_sources = BTreeSet::new();
 
@@ -1621,6 +1654,26 @@ impl InfrastructureEngine {
                     .insert(source.clone(), read.sensitive.clone());
                 planned_outputs.insert(source.clone(), read.after.clone());
                 data_sources.push(read);
+                continue;
+            }
+            if matches!(source, SourceAddress::Ephemeral(_)) {
+                let plan = self
+                    .plan_ephemeral(
+                        EphemeralPlanning {
+                            source,
+                            graph: &graph,
+                            outputs: &planned_outputs,
+                        },
+                        &mut warnings,
+                    )
+                    .await?;
+                // Planning never opens one: every output is unknown until apply.
+                let block = self.declaration_block(source)?;
+                planned_outputs.insert(
+                    source.clone(),
+                    data_sources::unknown_outputs(&block.implied_type()),
+                );
+                ephemeral.push(plan);
                 continue;
             }
             let address = source.address();
@@ -1712,6 +1765,7 @@ impl InfrastructureEngine {
             tenant: self.tenant.clone(),
             changes,
             data_sources,
+            ephemeral,
             warnings,
             environment_identity: environment_identity(
                 &self.options.provider_environment_variables,
@@ -1795,8 +1849,31 @@ impl InfrastructureEngine {
         .await
     }
 
-    /// Run a plan's schedule with `runner` and sum up how it went.
+    /// Run a plan's schedule with `runner` and sum up how it went, then close
+    /// every ephemeral resource the run opened, however the run ended.
     async fn converge(
+        &self,
+        runner: &(impl OperationRunner + Sync),
+        convergence: Convergence<'_>,
+    ) -> Result<PlanSummary> {
+        self.begin_ephemerals(&convergence.plan.ephemeral);
+        let outcome = self.converge_plan(runner, convergence).await;
+        let unclosed = self.close_ephemerals().await;
+        match (outcome, unclosed.is_empty()) {
+            (outcome, true) => outcome,
+            (Ok(_), false) => Err(InfrastructureError::Diagnostics {
+                context: "closing ephemeral resources failed".to_string(),
+                errors: unclosed,
+            }),
+            // The run's own failure is the one to report; the rest is advice.
+            (Err(error), false) => {
+                tracing::warn!(failures = ?unclosed, "ephemeral resources were not closed");
+                Err(error)
+            }
+        }
+    }
+
+    async fn converge_plan(
         &self,
         runner: &(impl OperationRunner + Sync),
         convergence: Convergence<'_>,
@@ -1885,6 +1962,7 @@ impl InfrastructureEngine {
             if self.cancellation().is_stop_requested() {
                 return Err(execution.progress.interrupted());
             }
+            self.renew_ephemerals().await?;
             let reads = self
                 .read_ready_data_sources(
                     runner,
@@ -2049,7 +2127,7 @@ impl InfrastructureEngine {
                     && binding.evaluator.declared_outputs().iter().any(|identity| {
                         match &identity.source {
                             SourceAddress::Resource(source) => source == address,
-                            SourceAddress::DataSource(_) => false,
+                            SourceAddress::DataSource(_) | SourceAddress::Ephemeral(_) => false,
                         }
                     })
             })
@@ -2133,6 +2211,8 @@ impl InfrastructureEngine {
                 .transpose()?
                 .flatten()
                 .cloned(),
+            // An ephemeral value exists only inside the operation that opened it.
+            SourceAddress::Ephemeral(_) => return Ok(None),
             SourceAddress::Resource(address) => {
                 let Some(row) = input.rows.get(address) else {
                     return Ok(None);
@@ -2875,6 +2955,19 @@ impl InfrastructureEngine {
             rows,
             data_sources,
         } = input;
+        if matches!(reference.source, SourceAddress::Ephemeral(_)) {
+            return self
+                .ephemeral_output(
+                    EphemeralRead {
+                        destination,
+                        reference,
+                        rows,
+                        data_sources,
+                    },
+                    warnings,
+                )
+                .await;
+        }
         if let SourceAddress::DataSource(address) = &reference.source {
             return data_sources
                 .get(address)
@@ -3321,6 +3414,9 @@ impl InfrastructureEngine {
                 )?,
                 SourceAddress::DataSource(address) => {
                     data_sources::data_source_schema(source_provider, &address.resource_type)?
+                }
+                SourceAddress::Ephemeral(address) => {
+                    data_sources::ephemeral_schema(source_provider, &address.resource_type)?
                 }
             };
             let joined = OutputReferenceCheck {
@@ -5115,3 +5211,30 @@ fn attribute_lines(change: &ResourceChange) -> Vec<String> {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+/// An ephemeral output reaches only a write-only argument or another ephemeral
+/// resource: anywhere else it would be recorded, planned or displayed.
+fn reject_ephemeral_sources(
+    consumer: &SourceAddress,
+    references: &ConfigurationReferences,
+) -> Result<()> {
+    for reference in references.references() {
+        if !matches!(reference.source, SourceAddress::Ephemeral(_)) {
+            continue;
+        }
+        let allowed = match consumer {
+            SourceAddress::Ephemeral(_) => true,
+            SourceAddress::Resource(_) => reference.write_only,
+            SourceAddress::DataSource(_) => false,
+        };
+        if !allowed {
+            return Err(InfrastructureError::configuration(format!(
+                "{consumer} configuration.{} uses {}, which exists only while apply runs: \
+                 an ephemeral output can feed a write-only argument or another ephemeral \
+                 resource, nothing else",
+                reference.destination_attribute, reference.source
+            )));
+        }
+    }
+    Ok(())
+}

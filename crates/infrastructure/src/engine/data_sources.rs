@@ -77,6 +77,7 @@ pub(super) fn declaration<'declaration>(
     let declarations = match source {
         SourceAddress::Resource(_) => &infrastructure.resources,
         SourceAddress::DataSource(_) => &infrastructure.data,
+        SourceAddress::Ephemeral(_) => &infrastructure.ephemeral,
     };
     super::declared_resource(declarations, source.address())
 }
@@ -107,6 +108,12 @@ impl DeclarationGraph {
             .chain(infrastructure.data.iter().map(|(name, declared)| {
                 (
                     SourceAddress::DataSource(ResourceAddress::new(&declared.resource_type, name)),
+                    declared,
+                )
+            }))
+            .chain(infrastructure.ephemeral.iter().map(|(name, declared)| {
+                (
+                    SourceAddress::Ephemeral(ResourceAddress::new(&declared.resource_type, name)),
                     declared,
                 )
             }));
@@ -160,6 +167,11 @@ impl DeclarationGraph {
         })
     }
 
+    /// The sources this one's configuration or `dependsOn` names directly.
+    pub(super) fn dependencies_of(&self, source: &SourceAddress) -> Vec<SourceAddress> {
+        self.dependencies.get(source).cloned().unwrap_or_default()
+    }
+
     /// Collapse data nodes for persisted dependencies and managed scheduling.
     pub(super) fn managed_dependencies(&self, source: &SourceAddress) -> Vec<String> {
         let mut managed = BTreeSet::new();
@@ -168,7 +180,7 @@ impl DeclarationGraph {
                 SourceAddress::Resource(address) => {
                     managed.insert(address.to_string());
                 }
-                SourceAddress::DataSource(_) => {
+                SourceAddress::DataSource(_) | SourceAddress::Ephemeral(_) => {
                     for ancestor in self.read_dependencies(prerequisite) {
                         if let SourceAddress::Resource(address) = ancestor {
                             managed.insert(address.to_string());
@@ -243,6 +255,8 @@ impl DataSourceExecution {
         match source {
             SourceAddress::Resource(address) => self.failed_resources.contains(address),
             SourceAddress::DataSource(address) => self.failures.contains_key(address),
+            // An ephemeral resource is opened on demand and has no node of its own.
+            SourceAddress::Ephemeral(_) => false,
         }
     }
 
@@ -250,6 +264,7 @@ impl DataSourceExecution {
         match source {
             SourceAddress::Resource(address) => self.completed_resources.contains(address),
             SourceAddress::DataSource(address) => self.values.contains_key(address),
+            SourceAddress::Ephemeral(_) => true,
         }
     }
 
@@ -558,6 +573,21 @@ pub(super) fn data_source_schema<'provider>(
     })
 }
 
+pub(super) fn ephemeral_schema<'provider>(
+    provider: &'provider LoadedProvider,
+    type_name: &str,
+) -> Result<&'provider Schema> {
+    provider
+        .schema
+        .ephemeral_resources
+        .get(type_name)
+        .ok_or_else(|| {
+            InfrastructureError::configuration(format!(
+                "provider has no ephemeral resource type '{type_name}'"
+            ))
+        })
+}
+
 pub(super) fn planned_output(
     outputs: &BTreeMap<SourceAddress, Value>,
     reference: &ResourceOutputReference,
@@ -584,7 +614,7 @@ pub(super) fn register_attributes(value: &Value, sensitive: &[String]) {
     }
 }
 
-fn unknown_outputs(value_type: &Type) -> Value {
+pub(super) fn unknown_outputs(value_type: &Type) -> Value {
     match value_type {
         Type::Object(attributes) => Value::Object(
             attributes

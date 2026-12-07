@@ -1648,6 +1648,112 @@ infrastructure: {{
     Ok(())
 }
 
+/// An ephemeral resource, declared with the generated `#Ephemeral` type, is
+/// validated while planning, opened only by apply, hashed by a CUE function on
+/// the way to a write-only argument, and closed when the run ends.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider and Turso/sqld; see module documentation"]
+async fn generated_ephemeral_resource_feeds_a_write_only_argument_through_cli() -> TestResult {
+    use cuenv_infrastructure::Cancellation;
+    use cuenv_infrastructure::cue_types::{self, ProviderRelease};
+    use cuenv_infrastructure::registry::ProviderSource;
+    use sha2::{Digest as _, Sha256};
+
+    let provider =
+        PathBuf::from(std::env::var("CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER")?).canonicalize()?;
+    let database = Database::start()?;
+    let backend = TursoConfiguration {
+        url: database.url().to_owned(),
+        authentication_token: std::env::var("TURSO_AUTH_TOKEN").ok(),
+    };
+    let directory = prepare_directory()?;
+    let (schema, _) = cue_types::load_schema(&provider, &Cancellation::default()).await?;
+    let source = ProviderSource::parse("example.com/independent/fake")?;
+    let types = cue_types::render(
+        &schema,
+        ProviderRelease {
+            source: &source,
+            version: "0.0.0",
+        },
+    )?;
+    for (relative, content) in &types.files {
+        let path = directory.path().join(&types.directory).join(relative);
+        fs::create_dir_all(path.parent().ok_or("generated file has no parent")?)?;
+        fs::write(path, content)?;
+    }
+    let project = format!("ephemeral-lifecycle-{}", uuid::Uuid::new_v4());
+    let tenant = TenantKey::try_new(MODULE, &project)?;
+    let store = TursoStateStore::try_new(backend.clone())?;
+    let configuration = format!(
+        r#"package examples
+import (
+ "github.com/cuenv/cuenv/schema"
+ "example.com/independent/fake:fake_provider"
+ "example.com/independent/fake/ephemeral/fake_ephemeral_key"
+ "example.com/independent/fake/resources/fake_write_only"
+)
+schema.#Project
+name: {project}
+infrastructure: {{
+ state: turso: {{url: {url}, token: {{cuenvPassthrough: true, name: "TURSO_AUTH_TOKEN"}}}}
+ providers: fake: {{
+  source: "example.com/independent/fake"
+  path: {provider}
+  schemaDigest: {digest}
+  configuration: fake_provider.#Configuration & {{directory: {directory}}}
+ }}
+ ephemeral: key: fake_ephemeral_key.#Ephemeral & {{configuration: name: "cli"}}
+ resources: only: fake_write_only.#Resource & {{configuration: {{
+  value_wo: schema.#Sha256 & {{of: infrastructure.ephemeral.key.outputs.value}}
+  value_wo_version: 1
+ }}}}
+}}
+"#,
+        project = serde_json::to_string(&project)?,
+        url = serde_json::to_string(&backend.url)?,
+        provider = serde_json::to_string(&provider)?,
+        digest = serde_json::to_string(&types.schema_digest)?,
+        directory = serde_json::to_string(directory.path())?,
+    );
+    let lifecycle = Lifecycle::from_configuration(directory, configuration, &backend)?;
+    let preview = lifecycle.execute_text(&["plan"])?;
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let journal = fs::read_to_string(lifecycle.directory.path().join("journal.log"))?;
+    assert!(journal.contains("ephemeral: Validate"), "{journal}");
+    assert!(!journal.contains("ephemeral: Open"), "{journal}");
+    assert_eq!(lifecycle.run(&["apply", "--yes"])?["applied"]["create"], 1);
+    let directory_name = lifecycle
+        .directory
+        .path()
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or("directory has no name")?;
+    let secret = format!("ephemeral-secret-{directory_name}-cli");
+    let derived = hex::encode(Sha256::digest(secret.as_bytes()));
+    let rows = store.list(&tenant).await?;
+    assert_eq!(rows.len(), 1);
+    let serialized = serde_json::to_string(&rows)?;
+    assert!(!serialized.contains(&secret) && !serialized.contains(&derived));
+    let transcript = lifecycle.transcript()?;
+    assert!(!transcript.contains(&secret) && !transcript.contains(&derived));
+    let journal = fs::read_to_string(lifecycle.directory.path().join("journal.log"))?;
+    assert!(!journal.contains(&secret) && !journal.contains(&derived));
+    let received = hex::encode(Sha256::digest(derived.as_bytes()));
+    assert!(
+        journal.contains(&format!("write_only: Create sha256={received}")),
+        "{journal}"
+    );
+    assert_eq!(journal.matches("ephemeral: Open").count(), 1, "{journal}");
+    assert!(journal.contains("ephemeral: Close"), "{journal}");
+    assert_eq!(lifecycle.run(&["plan"])?["summary"]["unchanged"], 1);
+    lifecycle.run(&["destroy", "--yes"])?;
+    Ok(())
+}
+
 /// Generated data source packages type actual CUE inputs, and native selectors
 /// resolve fresh lookup results through the CLI.
 #[tokio::test(flavor = "multi_thread")]
