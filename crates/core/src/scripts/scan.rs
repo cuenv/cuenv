@@ -21,7 +21,11 @@ const FIRST_LINE_LIMIT: u64 = 512;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptDirectory {
-    /// The directory, relative to the project.
+    /// What `path` is relative to: `"module"` for the module root, else the
+    /// project.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// The directory, relative to `from`.
     pub path: String,
     /// Prepended to each file stem to name its script.
     #[serde(default)]
@@ -44,6 +48,12 @@ pub struct ScriptDirectory {
     /// Cache policy of each script.
     #[serde(default)]
     pub cache: Option<Value>,
+    /// Where each script runs, as written in CUE (`schema.#TaskDir`).
+    #[serde(default)]
+    pub dir: Option<Value>,
+    /// Environment of each script.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 /// What a script's first line or extension says runs it.
@@ -169,12 +179,21 @@ fn is_script_name(name: &str) -> bool {
 }
 
 /// The scripts directly inside one directory, by name, sorted by file name.
-/// A directory that is missing or leaves the project yields nothing.
+/// A directory that is missing or leaves the module yields nothing.
 fn scan_directory(project: &Path, directory: &ScriptDirectory) -> Vec<(String, Found)> {
-    let Some((project, location)) = inside(project, &project.join(&directory.path)) else {
+    let Ok(project) = project.canonicalize() else {
+        return Vec::new();
+    };
+    let bound = boundary(&project);
+    let base = if directory.from.as_deref() == Some("module") {
+        &bound
+    } else {
+        &project
+    };
+    let Some(location) = inside(&bound, &base.join(&directory.path)) else {
         tracing::warn!(
             path = %directory.path,
-            "scriptDirs directory does not exist inside the project; no scripts were found in it"
+            "scriptDirs directory does not exist inside the module; no scripts were found in it"
         );
         return Vec::new();
     };
@@ -197,8 +216,8 @@ fn scan_directory(project: &Path, directory: &ScriptDirectory) -> Vec<(String, F
         .into_iter()
         .filter_map(|file_name| {
             let file = location.join(&file_name);
-            // A symbolic link is followed only to a file of the project.
-            let (_, target) = inside(&project, &file)?;
+            // A symbolic link is followed only to a file of the module.
+            let target = inside(&bound, &file)?;
             if !target.is_file() {
                 return None;
             }
@@ -218,11 +237,10 @@ fn scan_directory(project: &Path, directory: &ScriptDirectory) -> Vec<(String, F
                 );
                 return None;
             }
-            let relative = file.strip_prefix(&project).ok()?;
             Some((
                 name,
                 Found {
-                    file: slash_path(relative),
+                    file: relative_path(&project, &file),
                     detected,
                 },
             ))
@@ -230,12 +248,37 @@ fn scan_directory(project: &Path, directory: &ScriptDirectory) -> Vec<(String, F
         .collect()
 }
 
-/// `path`, canonical, when it exists inside `project`; also returns the
-/// canonical project directory.
-fn inside(project: &Path, path: &Path) -> Option<(PathBuf, PathBuf)> {
-    let project = project.canonicalize().ok()?;
+/// The directory scripts may come from: the CUE module the project is in,
+/// else the project itself.
+fn boundary(project: &Path) -> PathBuf {
+    project
+        .ancestors()
+        .find(|directory| directory.join("cue.mod").is_dir())
+        .unwrap_or(project)
+        .to_path_buf()
+}
+
+/// `path`, canonical, when it exists inside `bound`, which is canonical.
+fn inside(bound: &Path, path: &Path) -> Option<PathBuf> {
     let path = path.canonicalize().ok()?;
-    path.starts_with(&project).then_some((project, path))
+    path.starts_with(bound).then_some(path)
+}
+
+/// `file` relative to `project`, with `..` segments for what is outside it
+/// and `/` separators. Both are canonical.
+fn relative_path(project: &Path, file: &Path) -> String {
+    let project: Vec<_> = project.components().collect();
+    let file: Vec<_> = file.components().collect();
+    let shared = project
+        .iter()
+        .zip(&file)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let climb = std::iter::repeat_n("..".to_string(), project.len() - shared);
+    let descend = file[shared..]
+        .iter()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned());
+    climb.chain(descend).collect::<Vec<_>>().join("/")
 }
 
 fn exclusions(patterns: &[String]) -> GlobSet {
@@ -266,13 +309,6 @@ fn first_line(file: &Path) -> String {
         .next()
         .unwrap_or_default()
         .to_string()
-}
-
-pub(super) fn slash_path(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 #[cfg(test)]

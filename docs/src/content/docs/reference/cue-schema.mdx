@@ -730,13 +730,16 @@ cuenv writes what it finds to `scripts.gen.cue` beside the project.
 
 ```cue
 scriptDirs: [{
-    path:     "scripts"                   // relative to the project
+    from:     "project"                   // optional: "module" anchors path at the module root
+    path:     "scripts"                   // relative to from
     prefix:   "s-"                        // optional, prepended to each name
     exclude:  ["*.lib.sh"]                // file-name globs that are never scripts
     rename:   {"make.ts": "makeTs"}       // names by file name
     hermetic: false                       // default; true opts into the sandbox and cache
     inputs:   []                          // added to the script itself
     outputs:  []
+    dir:      {from: "module"}            // where each script runs; default the project
+    env:      {FORCE_COLOR: "0"}          // environment of each script
 }]
 ```
 
@@ -751,7 +754,8 @@ An entry of `scripts` on `#Project`: a file found in `scriptDirs`, written by
 cuenv (`file`, `interpreter`, or `unsupported` for a shebang program cuenv does
 not run), plus what the project adds by name. It runs as a task of the same
 name. Tasks and pipelines reference it as `scripts.<name>`, in `dependsOn` and
-in `ci.pipelines.<name>.tasks`.
+in `ci.pipelines.<name>.tasks`, and a script can be a step of a sequence or a
+child of a group.
 
 | Field          | Type                        | Description                                                  |
 | -------------- | --------------------------- | ------------------------------------------------------------ |
@@ -761,6 +765,7 @@ in `ci.pipelines.<name>.tasks`.
 | `params`       | `#TaskParams`               | Checked, then passed as positional arguments and `--name value`. |
 | `dependsOn`    | `[...(#TaskNode \| #ProjectScript)]` | Tasks and scripts that run first.                    |
 | `hermetic`, `inputs`, `outputs`, `cache` | as on `#Task` | Over the directory's.                              |
+| `dir`, `env`   | `#TaskDir`, `{[string]: string}` | Where it runs and its environment; `env` merges with the directory's. |
 | `labels`       | `[...string]`                | As on `#Task`.                                                |
 
 ```cue
