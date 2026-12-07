@@ -306,6 +306,16 @@ pub fn discover_all_env_cue_directories(module_root: &Path) -> Vec<PathBuf> {
     directories
 }
 
+/// Every `.cue` file of the module at `module_root` that CUE's `./...` pattern
+/// loads, respecting `.gitignore` (see [`module_walk`]).
+pub fn module_cue_files(module_root: &Path) -> impl Iterator<Item = PathBuf> {
+    module_walk(module_root)
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .map(ignore::DirEntry::into_path)
+        .filter(|path| path.extension().is_some_and(|extension| extension == "cue"))
+}
+
 /// Walk the files of the CUE module at `module_root` that CUE's `./...`
 /// pattern loads, respecting `.gitignore`.
 ///

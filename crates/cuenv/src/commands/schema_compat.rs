@@ -3,7 +3,9 @@
 use cuenv_core::Result;
 use cuenv_core::cue::discovery;
 use semver::Version;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 const CUENV_SCHEMA_MODULE: &str = "github.com/cuenv/cuenv";
 
@@ -61,6 +63,10 @@ pub fn warn_for_module(module_root: &Path) -> Result<()> {
         return Ok(());
     }
 
+    if !first_warning_for(module_root) {
+        return Ok(());
+    }
+
     let warning = mismatch_warning(&schema_version, cli_version());
     tracing::warn!(
         schema_version,
@@ -69,6 +75,17 @@ pub fn warn_for_module(module_root: &Path) -> Result<()> {
     );
     cuenv_events::eprintln_redacted(&warning);
     Ok(())
+}
+
+/// True the first time `module_root` is warned about in this process: a
+/// command that evaluates the module more than once, or fails and tries
+/// again, still tells the user once.
+fn first_warning_for(module_root: &Path) -> bool {
+    static WARNED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    match WARNED.get_or_init(Mutex::default).lock() {
+        Ok(mut warned) => warned.insert(module_root.to_path_buf()),
+        Err(_) => true,
+    }
 }
 
 fn mismatch_warning(schema_version: &str, cli_version: &str) -> String {
@@ -112,6 +129,14 @@ mod tests {
     fn versions_equal_compares_semver() {
         assert!(versions_equal("v1.2.3", "1.2.3").expect("versions"));
         assert!(!versions_equal("1.2.2", "1.2.3").expect("versions"));
+    }
+
+    #[test]
+    fn a_module_is_warned_about_once() {
+        let module = Path::new("/modules/warned-once");
+        assert!(first_warning_for(module));
+        assert!(!first_warning_for(module));
+        assert!(first_warning_for(Path::new("/modules/another")));
     }
 
     #[test]

@@ -49,6 +49,17 @@ $ cuenv infrastructure provider add hashicorp/random@3.9.1
 `cuenv sync infrastructure` regenerates every locked provider from
 `cuenv.lock`; `--check` fails when the generated files differ, for CI.
 
+It also reads the import declarations of the module's CUE files (a text scan
+of each file's head, with no evaluation, so it works while the module cannot
+evaluate) and finds the providers `cuenv.lock` does not pin. `cuenv sync` and
+`cuenv infrastructure init` pin each at the
+newest stable release its registry lists (a plain `major.minor.patch` version,
+never a prerelease), the same way `provider add` pins, and print the version
+chosen and the first importing file so the change can be reviewed. `--dry-run`
+reports what would be pinned and `--check` fails naming the provider. Automatic
+sync before ordinary commands never reaches the registry: it fails naming the
+provider and the `provider add <source>@<version>` command.
+
 `cuenv infrastructure provider remove <source>` deletes the generated package
 and the lock entry.
 

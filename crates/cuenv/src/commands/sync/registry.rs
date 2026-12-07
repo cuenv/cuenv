@@ -50,6 +50,7 @@ impl SyncRegistry {
         request: SyncRequest<'_>,
     ) -> Result<String> {
         let mut outputs = Vec::new();
+        let mut failures: Vec<(Vec<&str>, String)> = Vec::new();
         let mut had_error = false;
 
         for name in provider_names {
@@ -62,11 +63,22 @@ impl SyncRegistry {
                     had_error |= r.had_error;
                 }
                 Err(e) => {
-                    outputs.push(format!("[{name}] Error: {e}"));
+                    let message = e.to_string();
+                    // Providers that all fail on the same module report the
+                    // same error: say it once, naming each of them.
+                    match failures.iter_mut().find(|(_, seen)| *seen == message) {
+                        Some((names, _)) => names.push(name),
+                        None => failures.push((vec![name], message)),
+                    }
                     had_error = true;
                 }
             }
         }
+        outputs.extend(
+            failures
+                .iter()
+                .map(|(names, message)| format!("[{}] Error: {message}", names.join(", "))),
+        );
 
         let combined = outputs.join("\n\n");
 
@@ -155,6 +167,38 @@ mod tests {
             .expect("selected providers should succeed");
 
         assert_eq!(output, "[second]\ntwo\n\n[first]\none");
+    }
+
+    #[tokio::test]
+    async fn reports_an_error_shared_by_providers_once() {
+        let mut registry = SyncRegistry::new();
+        for name in ["first", "second", "third"] {
+            registry.register(TestProvider {
+                name,
+                result: Err(cuenv_core::Error::configuration("module fails")),
+            });
+        }
+        let executor = executor();
+        let options = SyncOptions::default();
+        let request = SyncRequest {
+            path: Path::new("."),
+            package: "cuenv",
+            options: &options,
+            scope: SyncScope::Workspace,
+            executor: &executor,
+        };
+
+        let error = registry
+            .sync_selected(&["first", "second", "third"], request)
+            .await
+            .expect_err("shared failure should fail the request");
+
+        assert_eq!(
+            error.to_string().matches("module fails").count(),
+            1,
+            "{error}"
+        );
+        assert!(error.to_string().contains("[first, second, third] Error:"));
     }
 
     #[tokio::test]

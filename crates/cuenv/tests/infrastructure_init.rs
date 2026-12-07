@@ -45,8 +45,44 @@ fn init_aliases_bypass_project_evaluation_and_do_not_rewrite_lockfile() -> TestR
     let nested = root.join("nested");
     fs::create_dir(&nested)?;
 
+    // The project imports a provider the lock does not pin. Init chooses its
+    // version from the registry instead of evaluating the project, whose own
+    // error would be "cannot find package". The provider does not exist, so
+    // no version can be chosen, and init says which import it stopped at.
     for alias in ["infrastructure", "infra", "i"] {
         let output = invoke(root, &[alias, "init", "--path", "nested"])?;
+        assert!(!output.status.success(), "{alias}");
+        let error = unwrapped(&output.stderr)?;
+        assert!(
+            error.contains(
+                "cannot choose a version for registry.terraform.io/example/missing, imported by env.cue"
+            ),
+            "{alias}: {error}"
+        );
+        // The renderer wraps long lines inside the path: compare without spaces.
+        assert!(
+            error.replace(' ', "").contains(
+                "cuenvinfrastructureprovideraddregistry.terraform.io/example/missing@<version>"
+            ),
+            "{alias}: {error}"
+        );
+        assert!(!error.contains("cannot find package"), "{alias}: {error}");
+        assert_eq!(fs::read_to_string(root.join("cuenv.lock"))?, lock);
+    }
+    Ok(())
+}
+
+#[test]
+fn init_without_pins_or_imports_has_nothing_to_do() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    module(root)?;
+    fs::write(root.join("env.cue"), "package cuenv\nname: \"plain\"\n")?;
+    let lock = "version = 4\n";
+    fs::write(root.join("cuenv.lock"), lock)?;
+
+    for alias in ["infrastructure", "infra", "i"] {
+        let output = invoke(root, &[alias, "init"])?;
         assert!(
             output.status.success(),
             "{alias}: {}",
