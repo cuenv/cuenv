@@ -243,17 +243,8 @@ fn resource(page: &mut Page, change: &ResourceChange) {
         ));
     }
     attributes(page, change);
-    for argument in change
-        .references
-        .secrets()
-        .iter()
-        .filter(|argument| argument.write_only.is_some())
-    {
-        page.line(
-            Tone::Context,
-            0,
-            format!("{} = (write-only)", argument.destination),
-        );
+    for destination in change.references.write_only_destinations() {
+        page.line(Tone::Context, 0, format!("{destination} = (write-only)"));
     }
     for path in sensitive_reference_paths(&change.references, &change.sensitive) {
         page.remark(format!("{path} = (sensitive)"));

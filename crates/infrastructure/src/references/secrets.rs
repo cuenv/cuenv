@@ -53,9 +53,14 @@ impl Restriction {
 pub(super) fn secret_arguments(
     configuration: &Map<String, Json>,
     block: &Block,
+    references: &[&DestinationPath],
 ) -> Result<Vec<SecretArgument>> {
     let mut found = Vec::new();
-    Walk { found: &mut found }.block(block, configuration, &Position::root())?;
+    Walk {
+        found: &mut found,
+        references,
+    }
+    .block(block, configuration, &Position::root())?;
     found.sort_by(|left, right| left.destination.cmp(&right.destination));
     Ok(found)
 }
@@ -99,6 +104,8 @@ impl Position {
 
 struct Walk<'found> {
     found: &'found mut Vec<SecretArgument>,
+    /// Destinations an output reference fills, as null placeholders.
+    references: &'found [&'found DestinationPath],
 }
 
 struct Collection<'schema> {
@@ -154,6 +161,10 @@ impl Walk<'_> {
         if attribute.write_only && attribute.presence == Presence::Optional && value.is_null() {
             return Ok(());
         }
+        // An output reference leaves null where it will put the value at apply.
+        if attribute.write_only && value.is_null() && self.references.contains(&&at.path()?) {
+            return Ok(());
+        }
         if attribute.write_only
             && !value
                 .as_object()
@@ -161,7 +172,7 @@ impl Walk<'_> {
         {
             return Err(at
                 .path()?
-                .problem("a write-only argument requires #WriteOnly and a secret descriptor"));
+                .problem("a write-only argument requires #WriteOnly and a secret descriptor, or an output reference"));
         }
         match &attribute.nested {
             Some(nested) => self.collection(
@@ -441,7 +452,7 @@ mod tests {
         let Json::Object(configuration) = configuration else {
             unreachable!("test configurations are objects")
         };
-        Ok(secret_arguments(configuration, &block())?
+        Ok(secret_arguments(configuration, &block(), &[])?
             .into_iter()
             .map(|argument| argument.destination.to_string())
             .collect())
@@ -527,7 +538,7 @@ mod tests {
         let Json::Object(configuration) = json!({"tags": {"team": secret()}}) else {
             unreachable!()
         };
-        let arguments = secret_arguments(&configuration, &block())?;
+        let arguments = secret_arguments(&configuration, &block(), &[])?;
         assert_eq!(arguments.len(), 1);
         assert_eq!(arguments[0].destination_attribute, "tags");
         assert_eq!(arguments[0].secret.resolver(), "onepassword");

@@ -576,8 +576,9 @@ cuenv infrastructure provider remove <SOURCE> [-p <PATH>]
   `cuenv.lock` pin, a configured version other than the pinned one, and an
   archive other than the pinned one for this platform.
 
-Managed resource arguments marked write-only by the live provider schema and
-refined with `schema.#WriteOnly` render as `(write-only)`. They keep their native
+Managed resource arguments marked write-only by the live provider schema, set
+with `schema.#WriteOnly` and a secret or with an output reference or string
+expression, render as `(write-only)`. They keep their native
 Terraform attribute names. Ordinary fields reject the refinement. The companion
 version is manual: secret rotation alone does not plan a change. Invalid
 non-null write-only provider state fails without recording that response;

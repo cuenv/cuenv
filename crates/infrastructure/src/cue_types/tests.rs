@@ -219,8 +219,9 @@ import "list"
 	}] & list.MinItems(1) & list.MaxItems(3)
 	// The provider chooses a value when this is not set.
 	separator?: string | #Secret | #String
-	// Write-only: requires a secret; bump the companion version manually.
-	token?: #Value & #WriteOnly
+	// Write-only: takes a secret, an output reference or a function of one;
+	// bump the companion version manually.
+	token?: (#Value & #WriteOnly) | #String
 }
 
 // #Outputs names the provider outputs a configuration can reference. The cuenv
@@ -383,7 +384,7 @@ fn data_source_packages_share_configuration_and_output_rules_with_resources() {
                 )
                 .replace("#Resource", "#DataSource")
                 .replace("a managed resource", "a read-only data source")
-                .replace("\t// Write-only: requires a secret; bump the companion version manually.\n\ttoken?: #Value & #WriteOnly\n", "")
+                .replace("\t// Write-only: takes a secret, an output reference or a function of one;\n\t// bump the companion version manually.\n\ttoken?: (#Value & #WriteOnly) | #String\n", "")
                 .replace("\n#Value: string | #Secret\n#WriteOnly: #Secret & {writeOnly: true}\n", "")
         );
     }
@@ -1084,7 +1085,7 @@ fn generated_write_only_arguments_keep_native_names_for_every_provider() -> Test
             "{content}"
         );
         assert!(
-            content.contains("\tvalue_wo?: #Value & #WriteOnly\n"),
+            content.contains("\tvalue_wo?: (#Value & #WriteOnly) | #String\n"),
             "{content}"
         );
         assert!(
@@ -1092,7 +1093,7 @@ fn generated_write_only_arguments_keep_native_names_for_every_provider() -> Test
             "{content}"
         );
         assert!(
-            content.contains("\ttoken!: #Value & #WriteOnly\n"),
+            content.contains("\ttoken!: (#Value & #WriteOnly) | #String\n"),
             "{content}"
         );
         let outputs = content
