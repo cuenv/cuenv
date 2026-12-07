@@ -222,6 +222,8 @@ package schema
 	timeoutMinutes?: int & >0
 	// Job-level `if` of a thin pipeline's job: when false, GitHub skips the
 	// whole pipeline (e.g. "github.event.pull_request.head.repo.full_name == github.repository").
+	// Setting it on a pipeline that emits a job per task (expanded mode, or
+	// matrix tasks) fails `cuenv sync ci`; use `#TaskCI.github.if` there.
 	if?: string
 	// Configurable checkout step (provider/pipeline/task merged in that order)
 	checkout?: #GitHubCheckoutConfig
