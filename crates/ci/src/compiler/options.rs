@@ -72,6 +72,12 @@ pub struct CompilerOptions {
     /// (`#project:task`) is followed into it to derive trigger paths; without
     /// them, such a dependency makes every file of the project a trigger.
     pub module_projects: Option<Arc<BTreeMap<PathBuf, Project>>>,
+
+    /// Whether this compiles an infrastructure plan or apply workflow. Only
+    /// then do secrets the project's `infrastructure` reads (its state
+    /// credentials, provider tokens) activate contributors such as a secret
+    /// provider's login: the project's own pipelines never resolve them.
+    pub infrastructure: bool,
 }
 
 /// Where a compilation reads the packages its project imports.
@@ -108,6 +114,7 @@ impl std::fmt::Debug for CompilerOptions {
                 "module_projects",
                 &self.module_projects.as_ref().map(|projects| projects.len()),
             )
+            .field("infrastructure", &self.infrastructure)
             .finish()
     }
 }

@@ -220,6 +220,9 @@ package schema
 	}
 	// Default job timeout in minutes for this pipeline (task timeoutMinutes wins)
 	timeoutMinutes?: int & >0
+	// Job-level `if` of a thin pipeline's job: when false, GitHub skips the
+	// whole pipeline (e.g. "github.event.pull_request.head.repo.full_name == github.repository").
+	if?: string
 	// Configurable checkout step (provider/pipeline/task merged in that order)
 	checkout?: #GitHubCheckoutConfig
 	// Action pin overrides keyed by "<owner>/<repo>" (emitted as `uses: <action>@<ref> # <tag>`)
