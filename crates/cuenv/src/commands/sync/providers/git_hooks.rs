@@ -264,9 +264,14 @@ fn sync_pre_push_hook(git_root: &Path, mode: &SyncMode, steps: &[PrePushStep]) -
             ));
         }
     } else if *mode == SyncMode::Check {
-        return Err(cuenv_core::Error::configuration(
-            "pre-push hook missing. Run 'cuenv sync git-hooks' to create.",
-        ));
+        // Git hooks live in `.git/hooks`, which no clone shares. A hook that
+        // was never installed is not drift: CI and fresh clones would fail
+        // every `cuenv sync --check` otherwise. An installed hook that differs
+        // is still reported above.
+        return Ok(
+            "pre-push: not installed (hooks are local to each clone; run 'cuenv sync git-hooks')"
+                .to_string(),
+        );
     }
 
     // Create hooks directory if needed
@@ -453,6 +458,16 @@ mod tests {
     fn shell_quote_survives_a_quote_in_the_value() {
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
         assert_eq!(shell_quote(""), "''");
+    }
+
+    #[test]
+    fn check_does_not_fail_when_the_hook_was_never_installed() -> TestResult {
+        let repo = TempDir::new()?;
+        fs::create_dir_all(repo.path().join(".git"))?;
+        let message = sync_pre_push_hook(repo.path(), &SyncMode::Check, &steps())?;
+        assert!(message.contains("not installed"), "{message}");
+        assert!(!repo.path().join(".git/hooks/pre-push").exists());
+        Ok(())
     }
 
     #[cfg(unix)]
