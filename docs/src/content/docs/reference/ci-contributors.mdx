@@ -718,6 +718,13 @@ project's services; script-only services have no primary program. Set
 `hasService` to `true` to require at least one service or `false` to require
 none. Setting `always` to `false` disables the contributor; `true` leaves
 any other conditions in effect.
+`secretsProvider` reads the pipeline environment's variables and those of the
+contexts that can be active for the run: a project pipeline runs tasks, so a
+context whose `#When` sets `infrastructure` to an action never counts, while an
+infrastructure plan or apply workflow counts only contexts that can serve an
+infrastructure action, plus the project's `infrastructure` configuration (its
+state credentials). A project whose `infrastructure.cue` reads Infisical
+therefore logs in to Infisical only in its plan and apply workflows.
 
 ## Writing a custom contributor
 

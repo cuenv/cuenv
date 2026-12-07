@@ -585,6 +585,35 @@ fn workflow_run_name_is_emitted_when_configured_and_omitted_by_default() {
 }
 
 #[test]
+fn thin_job_if_skips_the_pipeline_when_configured_and_is_omitted_by_default() {
+    let ir = super::make_ir(vec![super::make_task("deploy", &["deploy"])]);
+
+    let default_emitter = GitHubActionsEmitter::new()
+        .without_nix()
+        .without_cuenv_build();
+    let default_doc: serde_yaml::Value =
+        serde_yaml::from_str(&default_emitter.emit_thin(&ir).unwrap()).unwrap();
+    let default_jobs = default_doc["jobs"].as_mapping().unwrap();
+    assert!(default_jobs.values().all(|job| job.get("if").is_none()));
+
+    let condition = "github.event.pull_request.head.repo.full_name == github.repository";
+    let config = crate::config::GitHubConfig {
+        if_condition: Some(condition.to_string()),
+        ..Default::default()
+    };
+    let emitter = GitHubActionsEmitter::from_config(&config)
+        .without_nix()
+        .without_cuenv_build();
+    let doc: serde_yaml::Value = serde_yaml::from_str(&emitter.emit_thin(&ir).unwrap()).unwrap();
+    let jobs = doc["jobs"].as_mapping().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert!(
+        jobs.values()
+            .all(|job| job["if"].as_str() == Some(condition))
+    );
+}
+
+#[test]
 fn workflow_concurrency_supports_bool_expression_and_per_event_map() {
     use cuenv_core::ci::{CancelInProgressByEvent, CancelInProgressConfig, PipelineConcurrency};
 

@@ -609,6 +609,7 @@ fn generate_workflow(request: &WorkflowRequest<'_>) -> Result<(String, String)> 
         ci_mode: true,
         module_root: Some(project.module_root.clone()),
         project_path: project_path.map(str::to_string),
+        infrastructure: true,
         ..Default::default()
     };
     let mut ir = Compiler::with_options(config, options)
