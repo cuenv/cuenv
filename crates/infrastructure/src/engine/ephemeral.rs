@@ -140,6 +140,13 @@ fn timestamp(timestamp: &protocol::Timestamp) -> Option<SystemTime> {
 type BoxedOpen<'future> =
     Pin<Box<dyn Future<Output = Result<Arc<OpenEphemeral>>> + Send + 'future>>;
 
+/// What an open reads: the recorded rows and this run's data results.
+#[derive(Clone, Copy)]
+struct OpenInputs<'read> {
+    rows: &'read BTreeMap<ResourceAddress, ManagedResource>,
+    data_sources: &'read BTreeMap<ResourceAddress, Value>,
+}
+
 /// Inputs for resolving one apply-time reference to an ephemeral output.
 pub(super) struct EphemeralRead<'read> {
     pub(super) destination: &'read ResourceAddress,
@@ -231,8 +238,7 @@ impl InfrastructureEngine {
         let open = self
             .open_ephemeral(
                 reference.source.address().clone(),
-                rows,
-                data_sources,
+                OpenInputs { rows, data_sources },
                 warnings,
             )
             .await?;
@@ -253,13 +259,12 @@ impl InfrastructureEngine {
     fn open_ephemeral<'open>(
         &'open self,
         address: ResourceAddress,
-        rows: &'open BTreeMap<ResourceAddress, ManagedResource>,
-        values: &'open BTreeMap<ResourceAddress, Value>,
+        inputs: OpenInputs<'open>,
         warnings: &'open mut Vec<String>,
     ) -> BoxedOpen<'open> {
         Box::pin(async move {
             let cell = self.ephemeral.cell(&address);
-            cell.get_or_try_init(|| self.open_new_ephemeral(&address, rows, values, warnings))
+            cell.get_or_try_init(|| self.open_new_ephemeral(&address, inputs, warnings))
                 .await
                 .cloned()
         })
@@ -268,8 +273,7 @@ impl InfrastructureEngine {
     async fn open_new_ephemeral(
         &self,
         address: &ResourceAddress,
-        rows: &BTreeMap<ResourceAddress, ManagedResource>,
-        values: &BTreeMap<ResourceAddress, Value>,
+        inputs: OpenInputs<'_>,
         warnings: &mut Vec<String>,
     ) -> Result<Arc<OpenEphemeral>> {
         let plan = self.ephemeral.plan(address).ok_or_else(|| {
@@ -284,8 +288,8 @@ impl InfrastructureEngine {
                     ReferenceValueInput {
                         destination: address,
                         reference,
-                        rows,
-                        data_sources: values,
+                        rows: inputs.rows,
+                        data_sources: inputs.data_sources,
                     },
                     warnings,
                 )
