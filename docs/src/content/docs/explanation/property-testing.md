@@ -35,6 +35,7 @@ More properties live beside the code they cover:
 | --- | --- | --- |
 | `cuenv-ci` | `tests/ir_validation_properties.rs` | IR cycle detection agrees with an independent oracle on arbitrary graphs, backward-only graphs always validate, a missing dependency is always reported, and the IR survives a JSON round trip. |
 | `cuenv-infrastructure` | `tests/object_key_properties.rs` | A bucket key that parses is the canonical spelling of the tenant it names, keys built for a tenant parse back to it, and no input panics the key or S3 XML parsers. |
+| `cuenv-infrastructure` | `tests/user_json_properties.rs` | Resource state and identity JSON reads back unchanged through a state document whatever its keys, including objects keyed like `serde_json` internals; a decimal is read exactly or refused, never rounded; no text panics the reader. A unit test in `src/lossless_json.rs` checks the reader accepts what `serde_json` accepts. |
 | `cuenv-services` | `tests/duration_properties.rs` | Duration parsing never panics, whole units are exact and compound durations sum. |
 
 ## Fuzzing
@@ -49,6 +50,7 @@ builds. The targets are:
 | `lockfile_load` | Any bytes load or are refused without a panic; what loads saves and loads back equal. |
 | `redaction` | No registered secret survives redaction of any text. |
 | `object_store_parsers` | The object-store key grammar and S3 XML parsers never panic, and a parsed key is canonical. |
+| `user_json` | State and provider JSON, including objects keyed like `serde_json` internals, reads without a panic, never rounds a number, and reads back unchanged. |
 | `duration` | Duration parsing never panics. |
 
 Run one locally:

@@ -503,7 +503,7 @@ fn refuse_rounded_numbers(
     environment: Option<&str>,
 ) -> Result<(), CliError> {
     use cuenv_infrastructure::references::ConfigurationSelector::Field;
-    let tokens = cuenv_infrastructure::type_system::scan_json_numbers(text)
+    let tokens = cuenv_infrastructure::type_system::scan_json_numbers(text.get())
         .map_err(|_| CliError::config("the CUE configuration contains an invalid number"))?;
     let selected = |path: &[cuenv_infrastructure::references::ConfigurationSelector]| match path {
         [Field(root), Field(environments), Field(name), ..]
