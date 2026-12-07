@@ -76,6 +76,7 @@ func (*writeOnly) Update(ctx context.Context, request resource.UpdateRequest, re
 	state.WriteOnly = types.StringNull()
 	response.Diagnostics.Append(response.State.Set(ctx, &state)...)
 }
+
 // journalDigest records the SHA-256 of a received value, so a test can prove which
 // value arrived without the journal holding it.
 func journalDigest(operation string, secret types.String) {
