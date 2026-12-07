@@ -83,6 +83,32 @@ pub(super) fn execute_lockstep_prepare(
     Ok(output)
 }
 
+/// Refuses to list the changes since the last release from tags that are out of
+/// date. The workspace is at `current`, so that release has a tag; when the
+/// repository has version tags but not that one, the clone has not fetched
+/// them, and the boundary found would be an older release and the notes would
+/// repeat every release since.
+fn ensure_tags_are_current(
+    root: &Path,
+    current_tag: &str,
+    selection: TagSelection<'_>,
+) -> cuenv_core::Result<()> {
+    if selection.since_tag.is_some() {
+        return Ok(());
+    }
+    let presence = CommitParser::tag_presence(root, current_tag, selection)
+        .map_err(|e| cuenv_core::Error::configuration(format!("Failed to read tags: {e}")))?;
+    if presence.has_any_version_tag && !presence.has_tag {
+        return Err(cuenv_core::Error::configuration(format!(
+            "The workspace is at a version whose tag '{current_tag}' is not in this repository, \
+             so the last release cannot be found and the notes would list releases that are \
+             already out. Fetch the tags (`git fetch --tags origin`), or pass --since to name \
+             the boundary."
+        )));
+    }
+    Ok(())
+}
+
 /// Works out the next version and the files to change. The inner `Err` is the
 /// message for a release that has nothing to release.
 fn plan(
@@ -95,15 +121,18 @@ fn plan(
         .read_workspace_version()
         .map_err(|e| cuenv_core::Error::configuration(format!("Failed to read version: {e}")))?;
 
-    let commits = CommitParser::parse_since_tag(
+    let selection = TagSelection {
+        since_tag: opts.since.as_deref(),
+        tag_prefix: &release.git.tag_prefix,
+        tag_type: release.git.tag_type,
+    };
+    ensure_tags_are_current(
         root,
-        TagSelection {
-            since_tag: opts.since.as_deref(),
-            tag_prefix: &release.git.tag_prefix,
-            tag_type: release.git.tag_type,
-        },
-    )
-    .map_err(|e| cuenv_core::Error::configuration(format!("Failed to parse commits: {e}")))?;
+        &release.git.format_tag(&current.to_string()),
+        selection,
+    )?;
+    let commits = CommitParser::parse_since_tag(root, selection)
+        .map_err(|e| cuenv_core::Error::configuration(format!("Failed to parse commits: {e}")))?;
 
     let next = if let Some(requested) = &opts.version {
         requested.parse::<Version>().map_err(|e| {
@@ -283,6 +312,59 @@ mod tests {
 
     fn newer(current: &str, next: &str) -> bool {
         ensure_newer(&current.parse().unwrap(), &next.parse().unwrap()).is_ok()
+    }
+
+    fn tagged_repository(tags: &[&str]) -> TempDir {
+        let temp = TempDir::new().unwrap();
+        let repo = gix::init(temp.path()).unwrap();
+        let signature = gix::actor::SignatureRef {
+            name: "Test".into(),
+            email: "test@example.com".into(),
+            time: "1700000000 +0000",
+        };
+        let tree = repo.empty_tree().id;
+        let commit = repo
+            .commit_as(
+                signature,
+                signature,
+                "HEAD",
+                "feat: one",
+                tree,
+                None::<gix::ObjectId>,
+            )
+            .unwrap()
+            .detach();
+        for tag in tags {
+            repo.tag_reference(*tag, commit, gix::refs::transaction::PreviousValue::Any)
+                .unwrap();
+        }
+        temp
+    }
+
+    #[test]
+    fn stale_tags_are_refused_rather_than_listing_old_releases() {
+        let selection = TagSelection::default();
+
+        // The workspace is at 0.83.0 but this clone only has 0.79.0.
+        let stale = tagged_repository(&["0.79.0"]);
+        let error = ensure_tags_are_current(stale.path(), "0.83.0", selection)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("0.83.0"), "{error}");
+        assert!(error.contains("git fetch --tags"), "{error}");
+
+        // An explicit boundary is the caller's choice.
+        let explicit = TagSelection {
+            since_tag: Some("0.79.0"),
+            ..selection
+        };
+        assert!(ensure_tags_are_current(stale.path(), "0.83.0", explicit).is_ok());
+
+        // Current tags, and a repository that has never been released.
+        let current = tagged_repository(&["0.79.0", "0.83.0"]);
+        assert!(ensure_tags_are_current(current.path(), "0.83.0", selection).is_ok());
+        let untagged = tagged_repository(&[]);
+        assert!(ensure_tags_are_current(untagged.path(), "0.1.0", selection).is_ok());
     }
 
     #[test]
