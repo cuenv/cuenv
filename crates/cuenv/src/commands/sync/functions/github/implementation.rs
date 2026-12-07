@@ -377,6 +377,7 @@ fn generate_github_workflow_for_project(
         PipelineMode::Thin => {
             // Thin mode with matrix tasks still needs multi-job workflow
             if has_matrix_tasks(&ctx.pipeline_tasks) {
+                reject_job_if(pipeline_name, &ctx)?;
                 reject_external_dependencies(pipeline_name, &ctx)?;
                 matrix::emit_matrix_workflow(pipeline_name, &ctx)
             } else {
@@ -389,6 +390,7 @@ fn generate_github_workflow_for_project(
             if ctx.tasks.is_empty() && !has_matrix_tasks(&ctx.pipeline_tasks) && !ctx.is_release {
                 return Ok(Vec::new());
             }
+            reject_job_if(pipeline_name, &ctx)?;
             reject_external_dependencies(pipeline_name, &ctx)?;
             if has_matrix_tasks(&ctx.pipeline_tasks) {
                 matrix::emit_matrix_workflow(pipeline_name, &ctx)
@@ -399,6 +401,27 @@ fn generate_github_workflow_for_project(
             }
         }
     }
+}
+
+/// Refuse `provider.github.if` on a pipeline whose workflow has a job per task.
+///
+/// The condition is the job-level `if` of a thin pipeline's single job. A
+/// workflow with a job per task has no such job, so the condition would be
+/// dropped and the pipeline would run when its author meant it to be skipped.
+fn reject_job_if(pipeline_name: &str, ctx: &PipelineContext) -> Result<()> {
+    let Some(condition) = ctx.github_config.if_condition.as_deref() else {
+        return Ok(());
+    };
+    let layout = if has_matrix_tasks(&ctx.pipeline_tasks) {
+        "has matrix tasks, so each entry runs in a job of its own"
+    } else {
+        "is expanded, so each task runs in a job of its own"
+    };
+    Err(cuenv_core::Error::configuration(format!(
+        "pipeline '{pipeline_name}': `provider.github.if` ({condition:?}) is the `if` of a thin \
+         pipeline's job, but this pipeline {layout}. Set `mode: \"thin\"` and remove its matrix \
+         tasks to use it, or set `ci.github.if` on the tasks instead"
+    )))
 }
 
 /// Refuse a workflow that runs each task in a job of its own
@@ -1279,6 +1302,40 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_job_per_task_workflow_refuses_a_pipeline_job_condition() {
+        let mut ctx = make_pipeline_context(
+            cuenv_manifest::config::CuenvSource::Release,
+            vec![make_regular_task("build")],
+        );
+
+        // Without a condition, nothing is refused.
+        assert!(reject_job_if("default", &ctx).is_ok());
+
+        ctx.github_config.if_condition = Some("github.event_name == 'push'".to_string());
+        let error = reject_job_if("default", &ctx)
+            .expect_err("an expanded pipeline has no single job to skip")
+            .to_string();
+        assert!(error.contains("pipeline 'default'"), "{error}");
+        assert!(error.contains("github.event_name == 'push'"), "{error}");
+        assert!(error.contains("is expanded"), "{error}");
+
+        // A matrix runs each entry in a job of its own, whatever the mode.
+        ctx.pipeline_tasks = vec![cuenv_core::ci::PipelineTask::Matrix(
+            cuenv_core::ci::MatrixTask {
+                task_type: Some("matrix".to_string()),
+                task: cuenv_core::ci::TaskRef::from_name("build"),
+                matrix: BTreeMap::from([("arch".to_string(), vec!["x86".to_string()])]),
+                artifacts: None,
+                params: None,
+            },
+        )];
+        let error = reject_job_if("default", &ctx)
+            .expect_err("a matrix has no single job to skip")
+            .to_string();
+        assert!(error.contains("has matrix tasks"), "{error}");
     }
 
     #[test]
