@@ -146,6 +146,14 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// What runs the file at `path`, from its first line and its extension.
+/// `None` when it cannot be read or carries no sign of being a script.
+#[must_use]
+pub fn interpreter_of(path: &Path) -> Option<Detected> {
+    let file_name = path.file_name()?.to_str()?;
+    detect(file_name, &first_line(path))
+}
+
 /// The shebang, then an extension only one supported interpreter uses.
 /// `None` when the file carries no sign of being a script.
 fn detect(file_name: &str, first_line: &str) -> Option<Detected> {

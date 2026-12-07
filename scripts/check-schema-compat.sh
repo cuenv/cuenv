@@ -133,6 +133,17 @@ for dir in tests/schema-compat/testdata/accept/*/; do
 	[[ -d "$dir" ]] && fixtures+=("${dir%/}|${dir%/}|")
 done
 
+# A project with scriptDirs needs its scripts.gen.cue, which is not committed.
+# Plain CUE evaluates it, so cuenv writes it first.
+for entry in "${fixtures[@]}"; do
+	IFS='|' read -r _ src file <<<"$entry"
+	[[ -z "$file" ]] || continue
+	grep -qs 'scriptDirs' "$repo/$src"/*.cue || continue
+	package="$(awk '/^package /{print $2; exit}' "$repo/$src"/*.cue)"
+	(cd "$repo/$src" && "${CUENV_BIN:-cuenv}" sync scripts --package "$package") >/dev/null 2>&1 ||
+		record_failure "cuenv could not write $src/scripts.gen.cue (set CUENV_BIN to a cuenv binary)"
+done
+
 write_module() {
 	cat >"$1/cue.mod/module.cue" <<EOF
 module: "example.com/consumer"

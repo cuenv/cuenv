@@ -49,6 +49,12 @@ impl CommandExecutor {
         self.autosync.disable();
     }
 
+    /// Write only `scripts.gen.cue`, which is not committed, for callers that
+    /// read checked-in examples.
+    pub fn autosync_scripts_only(&self) {
+        self.autosync.scripts_only();
+    }
+
     /// Get the CUE package name used for evaluation.
     #[must_use]
     pub fn package(&self) -> &str {
