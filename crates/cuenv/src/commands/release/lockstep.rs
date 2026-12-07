@@ -146,8 +146,8 @@ fn plan(
     }))
 }
 
-/// Refuses a working tree with uncommitted changes: the release commit takes
-/// every change in the tree, so anything else in it would ship in the release.
+/// Refuses a working tree with uncommitted changes or untracked files: the
+/// release commit takes every change in the tree, so anything else in it would ship in the release.
 fn ensure_clean(root: &Path) -> cuenv_core::Result<()> {
     let repo = gix::discover(root).map_err(|e| {
         cuenv_core::Error::configuration(format!("Failed to open the git repository: {e}"))
@@ -161,7 +161,47 @@ fn ensure_clean(root: &Path) -> cuenv_core::Result<()> {
              Commit or stash them first.",
         ));
     }
+    let untracked = untracked_files(&repo)?;
+    if let Some(first) = untracked.first() {
+        return Err(cuenv_core::Error::configuration(format!(
+            "The working tree has {} untracked file(s) that are not ignored (first: {}), \
+             and the release commit would include them. Remove, commit or gitignore them first.",
+            untracked.len(),
+            first.display()
+        )));
+    }
     Ok(())
+}
+
+/// Files in the working tree that are neither tracked nor gitignored.
+fn untracked_files(repo: &gix::Repository) -> cuenv_core::Result<Vec<std::path::PathBuf>> {
+    let workdir = repo.workdir().ok_or_else(|| {
+        cuenv_core::Error::configuration("Cannot release from a bare repository")
+    })?;
+    let index = repo.open_index().map_err(|e| {
+        cuenv_core::Error::configuration(format!("Failed to open the git index: {e}"))
+    })?;
+    let tracked: std::collections::HashSet<std::path::PathBuf> = index
+        .entries()
+        .iter()
+        .map(|entry| gix::path::from_bstr(entry.path(&index)).into_owned())
+        .collect();
+    let mut found: Vec<std::path::PathBuf> = ignore::WalkBuilder::new(workdir)
+        .hidden(false)
+        .build()
+        .flatten()
+        .filter(|entry| entry.path().is_file() || entry.path().is_symlink())
+        .filter_map(|entry| {
+            entry
+                .path()
+                .strip_prefix(workdir)
+                .ok()
+                .map(std::path::Path::to_path_buf)
+        })
+        .filter(|rel| !rel.starts_with(".git") && !tracked.contains(rel))
+        .collect();
+    found.sort();
+    Ok(found)
 }
 
 fn ensure_newer(current: &Version, next: &Version) -> cuenv_core::Result<()> {
@@ -350,6 +390,21 @@ mod tests {
                     names.into_iter().map(|name| (name, text.clone())).collect();
                 committed(temp.path(), &files);
                 prop_assert!(ensure_clean(temp.path()).is_ok());
+            }
+
+            #[test]
+            fn an_untracked_file_is_refused(
+                names in proptest::collection::btree_set("[a-z]{1,8}\\.txt", 1..5),
+                text in "[ -~]{0,40}",
+            ) {
+                let temp = TempDir::new().unwrap();
+                let files: Vec<(String, String)> =
+                    names.into_iter().map(|name| (name, text.clone())).collect();
+                committed(temp.path(), &files);
+                fs::create_dir(temp.path().join("target-main")).unwrap();
+                fs::write(temp.path().join("target-main/artifact"), "x").unwrap();
+                let error = ensure_clean(temp.path()).unwrap_err().to_string();
+                prop_assert!(error.contains("untracked"), "{error}");
             }
 
             #[test]
