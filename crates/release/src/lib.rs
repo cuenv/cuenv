@@ -72,7 +72,7 @@ pub use config::{
     HomebrewAssets, HomebrewBackendConfig, ReleaseBackendsConfig, ReleaseConfig, ReleaseGitConfig,
     ReleasePackagesConfig, TagType, VersioningStrategy,
 };
-pub use conventional::{CommitParser, ConventionalCommit, TagSelection};
+pub use conventional::{CommitParser, ConventionalCommit, TagPresence, TagSelection};
 pub use cuenv_core::DryRun;
 pub use error::{Error, Result};
 pub use manifest::{CargoManifest, update_lockfile_versions};

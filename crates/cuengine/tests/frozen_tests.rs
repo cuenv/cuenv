@@ -6,7 +6,6 @@ use cuengine::frozen::{
     SpecializationOptions, ValuePath, ValueSelector, VerificationOptions,
 };
 use serde_json::Value;
-use serde_json::value::RawValue;
 use std::error::Error;
 use std::fs;
 
@@ -110,7 +109,7 @@ fn snapshot_survives_source_deletion_and_preserves_unknown_provenance() -> TestR
     });
     options.fills.push(ScalarFill {
         path: path(&["source", "enabled"]),
-        value: ScalarValue::from_json(&serde_json::from_str::<Box<RawValue>>("true")?)?,
+        value: ScalarValue::from_json("true")?,
     });
     let concrete = snapshot.specialize(&options)?;
     assert_eq!(
@@ -128,7 +127,7 @@ fn snapshot_survives_source_deletion_and_preserves_unknown_provenance() -> TestR
 fn failures_and_debug_never_contain_runtime_values_or_snapshot_source() -> TestResult {
     let (_directory, snapshot) = fixture()?;
     for value in [r#""x""#, r#""xy""#, "true", "13.25"] {
-        let scalar = ScalarValue::from_json(&serde_json::from_str::<Box<RawValue>>(value)?)?;
+        let scalar = ScalarValue::from_json(value)?;
         assert_eq!(format!("{scalar:?}"), "ScalarValue(<redacted>)");
         let options = SpecializationOptions {
             projection: path(&["config"]),

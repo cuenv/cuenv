@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-core"
-version = "0.82.0"
+version = "0.84.0"
 dependencies = [
  "async-trait",
  "cuenv-events",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-events"
-version = "0.82.0"
+version = "0.84.0"
 dependencies = [
  "aho-corasick",
  "chrono",
@@ -894,11 +894,12 @@ dependencies = [
  "cuenv-release",
  "cuenv-services",
  "libfuzzer-sys",
+ "serde_json",
 ]
 
 [[package]]
 name = "cuenv-hooks"
-version = "0.82.0"
+version = "0.84.0"
 dependencies = [
  "chrono",
  "cuenv-manifest",
@@ -920,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-infrastructure"
-version = "0.82.0"
+version = "0.84.0"
 dependencies = [
  "async-trait",
  "aws-credential-types",
@@ -956,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-manifest"
-version = "0.82.0"
+version = "0.84.0"
 dependencies = [
  "cuenv-task-graph",
  "serde",
@@ -967,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-release"
-version = "0.82.0"
+version = "0.84.0"
 dependencies = [
  "chrono",
  "cuenv-core",
@@ -994,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-secrets"
-version = "0.82.0"
+version = "0.84.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -1011,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-services"
-version = "0.82.0"
+version = "0.84.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1035,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-task-graph"
-version = "0.82.0"
+version = "0.84.0"
 dependencies = [
  "petgraph",
  "tracing",
@@ -1043,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-vcs"
-version = "0.82.0"
+version = "0.84.0"
 dependencies = [
  "async-trait",
  "gix",
@@ -1059,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "cuenv-workspaces"
-version = "0.82.0"
+version = "0.84.0"
 dependencies = [
  "cargo-lock",
  "cargo_toml",
@@ -4466,9 +4467,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

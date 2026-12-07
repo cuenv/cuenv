@@ -22,6 +22,7 @@ pub mod cue_types;
 pub mod engine;
 pub mod error;
 pub mod in_flight;
+mod lossless_json;
 pub mod object_change;
 pub mod plugin;
 mod protocol;

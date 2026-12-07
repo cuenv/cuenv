@@ -14,6 +14,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+serde_json = "1"
 cuenv-events = { path = "../../crates/events" }
 cuenv-infrastructure = { path = "../../crates/infrastructure" }
 cuenv-manifest = { path = "../../crates/manifest" }
@@ -37,6 +38,13 @@ bench = false
 [[bin]]
 name = "object_store_parsers"
 path = "fuzz_targets/object_store_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "user_json"
+path = "fuzz_targets/user_json.rs"
 test = false
 doc = false
 bench = false

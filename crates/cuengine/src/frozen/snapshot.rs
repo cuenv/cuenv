@@ -3,8 +3,8 @@
 use crate::bridge::BridgeEnvelope;
 use crate::error::FrozenWorkerFailure;
 use crate::{CueEngineError, Result};
+use serde::ser::SerializeMap as _;
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 use std::ffi::CString;
 use std::fmt;
 use std::os::raw::c_char;
@@ -81,15 +81,44 @@ pub struct FrozenReference {
     pub computed: bool,
 }
 
-/// Inspection result. Raw JSON preserves exact numeric values.
-#[derive(Clone, Deserialize)]
+/// JSON text exactly as CUE exported it, so a number keeps every digit.
+///
+/// It is the text of one value, never parsed into `serde_json` structures:
+/// read it with a lossless reader, or with `serde_json` when rounding does not
+/// matter. Its `Debug` output never shows the text, which can hold secrets.
+#[derive(Clone)]
+pub struct JsonText(Box<str>);
+
+impl JsonText {
+    /// The exact JSON text.
+    #[must_use]
+    pub fn get(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for JsonText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("JsonText(<redacted>)")
+    }
+}
+
+/// Inspection result. The JSON text preserves exact numeric values.
+#[derive(Clone)]
 pub struct FrozenEvaluation {
     /// Projected inspection data, with incomplete values represented as null.
-    pub value: Box<RawValue>,
+    pub value: JsonText,
     /// Reference provenance from the same frozen instance.
     pub references: Vec<FrozenReference>,
     /// What each requested source declares itself to be, referenced or not.
     pub declarations: Vec<FrozenDeclaration>,
+}
+
+/// An inspection result without its value text.
+#[derive(Deserialize)]
+struct EvaluationRest {
+    references: Vec<FrozenReference>,
+    declarations: Vec<FrozenDeclaration>,
 }
 
 /// What a source declares itself to be.
@@ -112,9 +141,60 @@ impl fmt::Debug for FrozenEvaluation {
 }
 
 /// A JSON string, boolean or exact number, never a CUE expression.
-#[derive(Clone, Serialize)]
-#[serde(transparent)]
-pub struct ScalarValue(Box<RawValue>);
+#[derive(Clone)]
+pub struct ScalarValue(Scalar);
+
+#[derive(Clone)]
+enum Scalar {
+    String(String),
+    Bool(bool),
+    /// A JSON number's exact text, already checked against the JSON grammar.
+    Number(Box<str>),
+}
+
+/// Key of the one-entry object that stands for an exact number while options
+/// are serialized. `serde_json` cannot write a number it has not rounded, so
+/// [`replace_exact_numbers`] swaps the object for the digits. The key starts
+/// with a control character, which user text can only produce inside a string
+/// literal, where every quote is escaped: the object cannot be forged.
+const EXACT_NUMBER_KEY: &str = "\u{1}exact";
+
+impl Serialize for ScalarValue {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match &self.0 {
+            Scalar::String(text) => serializer.serialize_str(text),
+            Scalar::Bool(value) => serializer.serialize_bool(*value),
+            Scalar::Number(text) => {
+                let mut marker = serializer.serialize_map(Some(1))?;
+                marker.serialize_entry(EXACT_NUMBER_KEY, &**text)?;
+                marker.end()
+            }
+        }
+    }
+}
+
+/// Replace each exact-number marker in serialized options by its digits.
+fn replace_exact_numbers(serialized: String) -> String {
+    const OPEN: &str = "{\"\\u0001exact\":\"";
+    const CLOSE: &str = "\"}";
+    if !serialized.contains(OPEN) {
+        return serialized;
+    }
+    let mut out = String::with_capacity(serialized.len());
+    let mut rest = serialized.as_str();
+    while let Some(start) = rest.find(OPEN) {
+        let after = &rest[start + OPEN.len()..];
+        let Some(end) = after.find(CLOSE) else { break };
+        out.push_str(&rest[..start]);
+        out.push_str(&after[..end]);
+        rest = &after[end + CLOSE.len()..];
+    }
+    out.push_str(rest);
+    out
+}
 
 impl ScalarValue {
     /// Encode a string as a literal, including its quotes and escapes.
@@ -122,26 +202,27 @@ impl ScalarValue {
     /// # Errors
     /// Returns an error if JSON encoding fails.
     pub fn string(value: &str) -> Result<Self> {
-        serde_json::value::to_raw_value(value)
-            .map(Self)
-            .map_err(|_| safe_error("scalar", "CUE scalar could not be encoded"))
+        Ok(Self(Scalar::String(value.to_owned())))
     }
 
     /// Accept a pre-encoded JSON scalar without a numeric round trip.
     ///
     /// # Errors
     /// Returns an error for null, arrays or objects.
-    pub fn from_json(value: &RawValue) -> Result<Self> {
-        if !matches!(
-            value.get().as_bytes().first(),
-            Some(b'"' | b't' | b'f' | b'-' | b'0'..=b'9')
-        ) {
-            return Err(safe_error(
+    pub fn from_json(value: &str) -> Result<Self> {
+        let value = value.trim_matches(is_json_whitespace);
+        match value.as_bytes().first() {
+            Some(b'"') => serde_json::from_str::<String>(value)
+                .map(|text| Self(Scalar::String(text)))
+                .map_err(|_| safe_error("scalar", "CUE source must be a primitive scalar")),
+            Some(b't') if value == "true" => Ok(Self(Scalar::Bool(true))),
+            Some(b'f') if value == "false" => Ok(Self(Scalar::Bool(false))),
+            Some(b'-' | b'0'..=b'9') => Self::number(value),
+            _ => Err(safe_error(
                 "scalar",
                 "CUE source must be a primitive scalar",
-            ));
+            )),
         }
-        Ok(Self(value.to_owned()))
     }
 
     /// Parse a JSON number without converting through a floating-point value.
@@ -149,13 +230,16 @@ impl ScalarValue {
     /// # Errors
     /// Returns a value-free error unless the entire input is one JSON number.
     pub fn number(value: &str) -> Result<Self> {
-        let raw: Box<RawValue> = serde_json::from_str(value)
-            .map_err(|_| safe_error("scalar", "Invalid CUE numeric scalar"))?;
-        if !matches!(raw.get().as_bytes().first(), Some(b'-' | b'0'..=b'9')) {
+        let value = value.trim_matches(is_json_whitespace);
+        if !crate::json_span::is_number(value) {
             return Err(safe_error("scalar", "Invalid CUE numeric scalar"));
         }
-        Ok(Self(raw))
+        Ok(Self(Scalar::Number(value.into())))
     }
+}
+
+fn is_json_whitespace(character: char) -> bool {
+    matches!(character, ' ' | '\n' | '\t' | '\r')
 }
 
 impl fmt::Debug for ScalarValue {
@@ -197,13 +281,19 @@ pub struct SpecializationOptions {
 }
 
 /// Strictly validated consumer data and unresolved native source provenance.
-#[derive(Clone, Deserialize)]
+#[derive(Clone)]
 pub struct SpecializationResult {
     /// Consumer JSON. Exact deferred leaves are null even if CUE narrowed them to
     /// a literal; all other leaves are concrete and preserve their numeric text.
-    pub value: Box<RawValue>,
+    pub value: JsonText,
     /// Sources still unknown in this specialization, even after literal narrowing.
     pub unresolved: Vec<DeferredValue>,
+}
+
+/// A specialization result without its value text.
+#[derive(Deserialize)]
+struct SpecializationRest {
+    unresolved: Vec<DeferredValue>,
 }
 
 impl fmt::Debug for SpecializationResult {
@@ -255,7 +345,7 @@ impl FrozenInstance {
         let pointer = unsafe { cue_freeze_instance(options.as_ptr()) };
         let snapshot = call_result(pointer, "cue_freeze_instance")?;
         Ok(Self {
-            snapshot: Arc::from(snapshot.get()),
+            snapshot: Arc::from(snapshot.as_str()),
         })
     }
 
@@ -284,7 +374,13 @@ impl FrozenInstance {
         // SAFETY: both inputs remain alive throughout the synchronous call, and
         // call_result takes ownership of and frees the returned C allocation.
         let pointer = unsafe { cue_evaluate_frozen(snapshot.as_ptr(), options.as_ptr()) };
-        decode_result(pointer, "cue_evaluate_frozen")
+        let (rest, value) =
+            decode_result_with_value::<EvaluationRest>(pointer, "cue_evaluate_frozen")?;
+        Ok(FrozenEvaluation {
+            value,
+            references: rest.references,
+            declarations: rest.declarations,
+        })
     }
 
     /// Strictly validate selected subtrees from the same immutable snapshot.
@@ -349,7 +445,7 @@ impl FrozenInstance {
         // SAFETY: both inputs remain alive throughout the synchronous call, and
         // call_result takes ownership of and frees the returned C allocation.
         let pointer = unsafe { cue_specialize_frozen(snapshot.as_ptr(), options.as_ptr()) };
-        decode_result(pointer, "cue_specialize_frozen")
+        decode_specialization(pointer, "cue_specialize_frozen")
     }
 }
 
@@ -358,20 +454,23 @@ fn safe_error(function: &'static str, message: &'static str) -> CueEngineError {
 }
 
 pub(super) fn encode_options(options: &impl Serialize) -> Result<CString> {
-    let encoded = serde_json::to_vec(options)
+    let encoded = serde_json::to_string(options)
         .map_err(|_| safe_error("frozen", "CUE options could not be encoded"))?;
-    CString::new(encoded).map_err(|_| safe_error("frozen", "Invalid CUE options encoding"))
+    CString::new(replace_exact_numbers(encoded))
+        .map_err(|_| safe_error("frozen", "Invalid CUE options encoding"))
 }
 
 pub(super) fn encode_snapshot(snapshot: &str) -> Result<CString> {
     CString::new(snapshot).map_err(|_| safe_error("frozen", "Invalid CUE snapshot encoding"))
 }
 
-fn call_result(pointer: *mut c_char, function: &'static str) -> Result<Box<RawValue>> {
+/// The text of the `ok` member of a bridge response, after the whole response
+/// has been read as JSON and its protocol version and error checked.
+fn call_result(pointer: *mut c_char, function: &'static str) -> Result<String> {
     let owned = crate::bridge::bridge_owned_c_string(pointer);
     let response = crate::bridge::extract_ffi_string(&owned, function)
         .map_err(|_| safe_error(function, "CUE bridge returned an invalid response"))?;
-    let envelope: BridgeEnvelope<'_> = serde_json::from_str(&response)
+    let envelope: BridgeEnvelope = serde_json::from_str(&response)
         .map_err(|_| safe_error(function, "CUE bridge returned an invalid response"))?;
     if envelope.version != crate::bridge::BRIDGE_PROTOCOL_VERSION {
         return Err(safe_error(function, "Unsupported CUE bridge protocol"));
@@ -379,10 +478,15 @@ fn call_result(pointer: *mut c_char, function: &'static str) -> Result<Box<RawVa
     if let Some(error) = envelope.error {
         return Err(bridge_failure(function, &error.code));
     }
-    envelope
-        .ok
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| safe_error(function, "CUE bridge returned an empty response"))
+    if envelope.ok.is_none() {
+        return Err(safe_error(
+            function,
+            "CUE bridge returned an empty response",
+        ));
+    }
+    crate::json_span::member(&response, "ok")
+        .map(str::to_owned)
+        .ok_or_else(|| safe_error(function, "CUE bridge returned an invalid response"))
 }
 
 /// Only a build or load failure is about the configuration. The bridge's message
@@ -403,8 +507,33 @@ pub(super) fn decode_result<T: for<'de> Deserialize<'de>>(
     function: &'static str,
 ) -> Result<T> {
     let payload = call_result(pointer, function)?;
-    serde_json::from_str(payload.get())
+    serde_json::from_str(&payload)
         .map_err(|_| safe_error(function, "CUE bridge returned an invalid payload"))
+}
+
+/// Decode a payload whose `value` member is kept as exact text and whose other
+/// members are `T`.
+fn decode_result_with_value<T: for<'de> Deserialize<'de>>(
+    pointer: *mut c_char,
+    function: &'static str,
+) -> Result<(T, JsonText)> {
+    let payload = call_result(pointer, function)?;
+    let invalid = || safe_error(function, "CUE bridge returned an invalid payload");
+    let rest = serde_json::from_str(&payload).map_err(|_| invalid())?;
+    let value = crate::json_span::member(&payload, "value").ok_or_else(invalid)?;
+    Ok((rest, JsonText(value.into())))
+}
+
+/// Decode a specialization result, keeping its consumer JSON as exact text.
+pub(super) fn decode_specialization(
+    pointer: *mut c_char,
+    function: &'static str,
+) -> Result<SpecializationResult> {
+    let (rest, value) = decode_result_with_value::<SpecializationRest>(pointer, function)?;
+    Ok(SpecializationResult {
+        value,
+        unresolved: rest.unresolved,
+    })
 }
 
 #[cfg(not(docsrs))]
@@ -443,6 +572,77 @@ unsafe fn cue_specialize_frozen(_: *const c_char, _: *const c_char) -> *mut c_ch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn options_with(fills: Vec<ScalarFill>) -> SpecializationOptions {
+        SpecializationOptions {
+            fills,
+            ..SpecializationOptions::default()
+        }
+    }
+
+    fn fill(name: &str, value: ScalarValue) -> ScalarFill {
+        ScalarFill {
+            path: vec![ValueSelector::Field(name.to_owned())],
+            value,
+        }
+    }
+
+    fn encoded(options: &SpecializationOptions) -> String {
+        encode_options(options)
+            .expect("options encode")
+            .into_string()
+            .expect("options are UTF-8")
+    }
+
+    #[test]
+    fn exact_numbers_are_written_with_every_digit() {
+        let text = "9007199254740993.1234567890123456789";
+        let options = options_with(vec![
+            fill("n", ScalarValue::number(text).expect("a number")),
+            fill("s", ScalarValue::string("x").expect("a string")),
+            fill("b", ScalarValue::from_json(" true ").expect("a bool")),
+        ]);
+        let written = encoded(&options);
+        assert!(written.contains(&format!(r#""value":{text}"#)), "{written}");
+        let read: serde_json::Value = serde_json::from_str(&written).expect("valid JSON");
+        assert_eq!(read["fills"][1]["value"], "x");
+        assert_eq!(read["fills"][2]["value"], true);
+    }
+
+    /// User text that looks like the stand-in for an exact number is data.
+    #[test]
+    fn text_shaped_like_the_number_marker_is_left_alone() {
+        let lookalikes = ["{\"\u{1}exact\":\"1\"}", "\u{1}exact", "{", "x{", "\"}"];
+        for lookalike in lookalikes {
+            let options = options_with(vec![
+                ScalarFill {
+                    path: vec![ValueSelector::Field(lookalike.to_owned())],
+                    value: ScalarValue::string(lookalike).expect("a string"),
+                },
+                fill("n", ScalarValue::number("12.5").expect("a number")),
+            ]);
+            let written = encoded(&options);
+            let read: serde_json::Value = serde_json::from_str(&written).expect("valid JSON");
+            assert_eq!(read["fills"][0]["value"], lookalike, "{lookalike:?}");
+            assert_eq!(
+                read["fills"][0]["path"][0]["field"], lookalike,
+                "{lookalike:?}"
+            );
+            assert_eq!(read["fills"][1]["value"], 12.5);
+        }
+    }
+
+    #[test]
+    fn scalars_must_be_primitive_json() {
+        for invalid in [
+            "null", "[]", "{}", "NaN", "1 + 2", "1 true", "", "tru", "\"open",
+        ] {
+            assert!(ScalarValue::from_json(invalid).is_err(), "{invalid:?}");
+        }
+        for valid in ["\"s\"", "true", "false", "0", "-1.5e3"] {
+            assert!(ScalarValue::from_json(valid).is_ok(), "{valid:?}");
+        }
+    }
 
     #[test]
     fn only_build_and_load_failures_are_about_the_configuration() {

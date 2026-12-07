@@ -256,7 +256,7 @@ pub(super) fn evaluate(request: TargetRequest<'_>) -> Result<Target, CliError> {
     if request.needs == Needs::Configuration
         && let Some(text) = exact.text.get(&relative_path)
     {
-        refuse_rounded_numbers(text, request.environment)?;
+        refuse_rounded_numbers(text.as_str(), request.environment)?;
     }
     if let Some(fields) = project_fields {
         let instance = module
@@ -498,10 +498,7 @@ fn project_target(
 /// survive JSON decoding exactly. The engine reads exact decimals, but the
 /// configuration is decoded with `f64` numbers, which would silently round it.
 /// Numbers of an environment the run does not select are never decoded.
-fn refuse_rounded_numbers(
-    text: &serde_json::value::RawValue,
-    environment: Option<&str>,
-) -> Result<(), CliError> {
+fn refuse_rounded_numbers(text: &str, environment: Option<&str>) -> Result<(), CliError> {
     use cuenv_infrastructure::references::ConfigurationSelector::Field;
     let tokens = cuenv_infrastructure::type_system::scan_json_numbers(text)
         .map_err(|_| CliError::config("the CUE configuration contains an invalid number"))?;

@@ -1683,21 +1683,18 @@ pub(in crate::state) fn row_to_resource(row: &[SqlValue]) -> Result<ManagedResou
     };
     // serde messages can quote the value they failed on: report the
     // column, the category and the position only.
-    let corrupt = |column: &str, error: &serde_json::Error| {
+    let corrupt = |column: &str, description: String| {
         undecodable(
             &address,
-            format!(
-                "{column} is not valid JSON ({})",
-                crate::error::describe_json_error(error)
-            ),
+            format!("{column} is not valid JSON ({description})"),
         )
     };
     let resource_state_json = text(5, "resource_state_json")?;
     let dependencies_json = text(7, "dependencies_json")?;
     let lossless_value = |source: &str, column: &str| {
-        let raw: &serde_json::value::RawValue =
-            serde_json::from_str(source).map_err(|error| corrupt(column, &error))?;
-        crate::type_system::parse_json_preserving_numbers(raw, &[]).map_err(|_| {
+        let node = crate::lossless_json::parse(source)
+            .map_err(|error| corrupt(column, error.describe()))?;
+        crate::type_system::exact_json(&node).map_err(|_| {
             undecodable(
                 &address,
                 format!("{column} contains JSON that cannot be represented losslessly"),
@@ -1737,10 +1734,18 @@ pub(in crate::state) fn row_to_resource(row: &[SqlValue]) -> Result<ManagedResou
             .as_blob()
             .map_err(|()| undecodable(&address, "the private column is not a blob".to_string()))?
             .unwrap_or_default(),
-        dependencies: serde_json::from_str(&dependencies_json)
-            .map_err(|error| corrupt("dependencies_json", &error))?,
-        sensitive_attributes: serde_json::from_str(&sensitive_attributes)
-            .map_err(|error| corrupt("sensitive_attributes", &error))?,
+        dependencies: serde_json::from_str(&dependencies_json).map_err(|error| {
+            corrupt(
+                "dependencies_json",
+                crate::error::describe_json_error(&error),
+            )
+        })?,
+        sensitive_attributes: serde_json::from_str(&sensitive_attributes).map_err(|error| {
+            corrupt(
+                "sensitive_attributes",
+                crate::error::describe_json_error(&error),
+            )
+        })?,
         tainted,
         identity,
         serial: integer(10, "serial")?,

@@ -60,6 +60,15 @@ pub struct TagSelection<'tags> {
     pub tag_type: TagType,
 }
 
+/// Which version tags a repository has; see [`CommitParser::tag_presence`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TagPresence {
+    /// The named tag exists.
+    pub has_tag: bool,
+    /// Some version tag of the configured kind exists.
+    pub has_any_version_tag: bool,
+}
+
 impl CommitParser {
     /// Parse all conventional commits since the given tag.
     ///
@@ -119,6 +128,30 @@ impl CommitParser {
         }
 
         Ok(commits)
+    }
+
+    /// Whether the repository has a tag by this name, and whether it has any
+    /// version tags of the configured kind at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the repository cannot be opened.
+    pub fn tag_presence(
+        root: &Path,
+        tag: &str,
+        selection: TagSelection<'_>,
+    ) -> Result<TagPresence> {
+        let repo =
+            gix::open(root).map_err(|e| Error::git(format!("Failed to open repository: {e}")))?;
+        Ok(TagPresence {
+            has_tag: find_tag_oid(&repo, tag).is_some(),
+            has_any_version_tag: !list_tags_for_config(
+                &repo,
+                selection.tag_prefix,
+                selection.tag_type,
+            )
+            .is_empty(),
+        })
     }
 
     /// Calculate the aggregate bump type from a list of commits.
@@ -592,6 +625,34 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn tag_presence_tells_a_missing_tag_from_a_repository_without_tags() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let (repo, ids) = repository_with(temp.path(), &["feat: one", "fix: two"]);
+        let presence = |tag: &str| {
+            CommitParser::tag_presence(temp.path(), tag, TagSelection::default()).unwrap()
+        };
+
+        assert_eq!(
+            presence("0.2.0"),
+            TagPresence {
+                has_tag: false,
+                has_any_version_tag: false
+            }
+        );
+
+        repo.tag_reference("0.1.0", ids[0], gix::refs::transaction::PreviousValue::Any)
+            .unwrap();
+        assert_eq!(
+            presence("0.2.0"),
+            TagPresence {
+                has_tag: false,
+                has_any_version_tag: true
+            }
+        );
+        assert!(presence("0.1.0").has_tag);
     }
 
     mod since_properties {

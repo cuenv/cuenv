@@ -45,11 +45,14 @@ impl Visit for Capture {
 fn raw_bridge_tracing_excludes_payloads_error_messages_and_hints() {
     let capture = Capture::default();
     tracing::subscriber::with_default(capture.clone(), || {
-        let _ = super::parse_bridge_envelope(
+        let _ = super::parse_bridge_envelope::<super::ModuleResult>(
             r#"{"version":"secret-in-envelope","extra":["x"],broken}"#,
+            "Failed to parse module result",
         );
-        let _ =
-            super::parse_module_result(r#"{"instances":"secret-in-payload","x":true,"n":13.25}"#);
+        let _ = super::parse_bridge_envelope::<super::ModuleResult>(
+            r#"{"version":"bridge/1","ok":{"instances":"secret-in-payload","x":true,"n":13.25}}"#,
+            "Failed to parse module result",
+        );
         let _ = super::handle_bridge_error(
             super::BridgeError {
                 code: super::ERROR_CODE_BUILD_VALUE.to_owned(),
