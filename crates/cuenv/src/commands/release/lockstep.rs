@@ -175,9 +175,9 @@ fn ensure_clean(root: &Path) -> cuenv_core::Result<()> {
 
 /// Files in the working tree that are neither tracked nor gitignored.
 fn untracked_files(repo: &gix::Repository) -> cuenv_core::Result<Vec<std::path::PathBuf>> {
-    let workdir = repo.workdir().ok_or_else(|| {
-        cuenv_core::Error::configuration("Cannot release from a bare repository")
-    })?;
+    let workdir = repo
+        .workdir()
+        .ok_or_else(|| cuenv_core::Error::configuration("Cannot release from a bare repository"))?;
     let index = repo.open_index().map_err(|e| {
         cuenv_core::Error::configuration(format!("Failed to open the git index: {e}"))
     })?;
