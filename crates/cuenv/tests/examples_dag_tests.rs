@@ -39,7 +39,7 @@ fn get_examples_dir() -> TestResult<PathBuf> {
 fn load_example_manifest(example_path: &Path) -> TestResult<Project> {
     let directory = example_path.canonicalize()?;
     let executor = CommandExecutor::new("examples".to_string());
-    executor.disable_autosync();
+    executor.autosync_scripts_only();
     let module = executor.module(&directory)?;
     let relative = directory.strip_prefix(&module.root)?;
     let instance = module.get(relative).ok_or_else(|| {

@@ -254,10 +254,10 @@ pub enum SyncCommands {
         /// Show what would change without writing files.
         #[arg(long, help = "Show what would change without writing files")]
         dry_run: bool,
-        /// Check that scripts.gen.cue lists the scripts without writing it.
+        /// Check the .gitignore section of scripts.gen.cue and script name clashes, writing nothing.
         #[arg(
             long,
-            help = "Check that scripts.gen.cue lists the scripts without writing it"
+            help = "Check the .gitignore section of scripts.gen.cue and script name clashes, writing nothing"
         )]
         check: bool,
         /// Sync scripts for all projects in the workspace.
