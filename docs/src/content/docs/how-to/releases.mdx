@@ -359,6 +359,12 @@ files that are not gitignored (a stray `target-*` directory, for example),
 because the release commit takes everything in the tree. Remove, commit or
 gitignore them first.
 
+`prepare` also refuses a clone whose tags are out of date. The workspace is at
+the last release, so that release has a tag; if the repository has version
+tags but not that one, the changelog would list every release since the newest
+tag it has. Run `git fetch --tags origin`, or pass `--since <tag>` to name the
+boundary yourself.
+
 Edit the draft notes, push the branch, merge it, then run
 `cuenv release check` on `main` before you tag.
 
