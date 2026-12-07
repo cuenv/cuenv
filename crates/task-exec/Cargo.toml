@@ -52,6 +52,7 @@ prost = { workspace = true }
 tempfile = { workspace = true }
 temp-env = { workspace = true }
 tokio-test = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true
