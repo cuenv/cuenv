@@ -8,6 +8,7 @@ mod bridge;
 pub mod error;
 pub mod frozen;
 mod frozen_worker;
+mod json_span;
 
 pub use bridge::{
     AncestorInstance, CStringPtr, DEFAULT_MODULE_EVAL_TIMEOUT, EVAL_TIMEOUT_ENV_VAR, FieldMeta,

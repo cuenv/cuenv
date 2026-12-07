@@ -52,6 +52,17 @@ before accepting payloads, so incompatible bridge responses fail at the FFI
 boundary instead of flowing into module deserialization. Keeping those phases
 separate makes the Go boundary, timeout behavior, and response decoding
 auditable without changing the public API.
+The envelope and its `ok` payload are read in one typed pass, with no copy of
+the response text. A response that does not read as the expected payload is
+then told apart from a broken envelope or an incompatible protocol version, so
+each reports its own cause. cuengine never uses `serde_json::value::RawValue`
+and the workspace does not enable serde_json's `raw_value` feature: exported
+data is user data, and a CUE field may be named like one of serde_json's
+private keys (`$serde_json::private::RawValue`). When a caller needs a value's
+exact spelling, for example a decimal that does not fit an `f64` (kept
+instance text, frozen results, exact scalar fills), a small scanner finds
+member boundaries in text that has already been read as valid JSON, so no key
+or value is ever special.
 Unsafe Rust in the production crate is scoped to the FFI boundary itself:
 extern declarations, raw Go bridge calls, bridge-owned C string wrapping, and
 checked string extraction each carry local lint expectations with concrete

@@ -41,7 +41,7 @@ pub(super) struct ExactModuleEvaluation {
     /// path relative to the module root like the instances. Numbers in it
     /// are exact, where the parsed instances round a decimal that does not
     /// fit an `f64`.
-    pub(super) text: HashMap<String, Box<serde_json::value::RawValue>>,
+    pub(super) text: HashMap<String, String>,
 }
 
 /// [`evaluate_path`], keeping the exported text of each instance.

@@ -19,6 +19,6 @@ pub use prepared::{
 };
 pub use snapshot::{
     DeferredValue, FreezeOptions, FrozenDeclaration, FrozenEvaluation, FrozenEvaluationOptions,
-    FrozenInstance, FrozenReference, FrozenValidationOptions, ScalarFill, ScalarValue,
+    FrozenInstance, FrozenReference, FrozenValidationOptions, JsonText, ScalarFill, ScalarValue,
     SpecializationOptions, SpecializationResult, ValuePath, ValueSelector,
 };

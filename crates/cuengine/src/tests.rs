@@ -227,7 +227,8 @@ fn test_bridge_error_constants_consistency() {
 fn test_bridge_envelope_parsing() {
     // Test parsing of valid success envelope
     let success_json = r#"{"version":"bridge/1","ok":{"test":"value"}}"#;
-    let envelope = super::parse_bridge_envelope(success_json).unwrap();
+    let envelope =
+        super::parse_bridge_envelope::<serde_json::Value>(success_json, "payload").unwrap();
 
     assert_eq!(envelope.version, "bridge/1");
     assert!(envelope.ok.is_some());
@@ -235,7 +236,8 @@ fn test_bridge_envelope_parsing() {
 
     // Test parsing of valid error envelope
     let error_json = r#"{"version":"bridge/1","error":{"code":"INVALID_INPUT","message":"test error","hint":"test hint"}}"#;
-    let envelope = super::parse_bridge_envelope(error_json).unwrap();
+    let envelope =
+        super::parse_bridge_envelope::<serde_json::Value>(error_json, "payload").unwrap();
 
     assert_eq!(envelope.version, "bridge/1");
     assert!(envelope.ok.is_none());
@@ -252,7 +254,8 @@ fn test_bridge_envelope_parsing_minimal_error() {
     // Test parsing of error envelope without hint
     let error_json =
         r#"{"version":"bridge/1","error":{"code":"LOAD_INSTANCE","message":"test error"}}"#;
-    let envelope = super::parse_bridge_envelope(error_json).unwrap();
+    let envelope =
+        super::parse_bridge_envelope::<serde_json::Value>(error_json, "payload").unwrap();
 
     let error = envelope.error.unwrap();
     assert_eq!(error.code, "LOAD_INSTANCE");
@@ -398,7 +401,9 @@ fn test_path_edge_cases() {
 #[test]
 fn test_json_envelope_version_mismatch() {
     let incompatible_version_json = r#"{"version":"bridge/2","ok":{"test":"value"}}"#;
-    let error = super::parse_bridge_envelope(incompatible_version_json).unwrap_err();
+    let error =
+        super::parse_bridge_envelope::<serde_json::Value>(incompatible_version_json, "payload")
+            .unwrap_err();
     let message = error.to_string();
 
     assert!(message.contains("Unsupported CUE bridge protocol version bridge/2"));

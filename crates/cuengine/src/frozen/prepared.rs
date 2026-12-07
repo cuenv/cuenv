@@ -124,7 +124,7 @@ impl PreparedInstance {
         let pointer = unsafe {
             cue_specialize_prepared(snapshot.as_ptr(), capability.as_ptr(), options.as_ptr())
         };
-        super::snapshot::decode_result(pointer, "cue_specialize_prepared")
+        super::snapshot::decode_specialization(pointer, "cue_specialize_prepared")
     }
 
     /// Check that real values change nothing outside the declared references.
