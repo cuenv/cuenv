@@ -4,11 +4,11 @@
 package cuenv
 
 scripts: {
-	"ci-advisories":         {file: "scripts/ci/advisories.sh"}
-	"ci-cache-hit-check":    {file: "scripts/ci/cache-hit-check.sh"}
-	"ci-docs-preview":       {file: "scripts/ci/docs-preview.sh"}
-	"ci-flake-source-check": {file: "scripts/ci/flake-source-check.sh"}
-	"ci-fuzz":               {file: "scripts/ci/fuzz.sh"}
-	"ci-publish-cue":        {file: "scripts/ci/publish-cue.sh"}
-	"ci-publish-github":     {file: "scripts/ci/publish-github.sh"}
+	"ci-advisories":         {file: "scripts/ci/advisories.sh", interpreter: *"bash" | _}
+	"ci-cache-hit-check":    {file: "scripts/ci/cache-hit-check.sh", interpreter: *"bash" | _}
+	"ci-docs-preview":       {file: "scripts/ci/docs-preview.sh", interpreter: *"bash" | _}
+	"ci-flake-source-check": {file: "scripts/ci/flake-source-check.sh", interpreter: *"bash" | _}
+	"ci-fuzz":               {file: "scripts/ci/fuzz.sh", interpreter: *"bash" | _}
+	"ci-publish-cue":        {file: "scripts/ci/publish-cue.sh", interpreter: *"bash" | _}
+	"ci-publish-github":     {file: "scripts/ci/publish-github.sh", interpreter: *"bash" | _}
 }

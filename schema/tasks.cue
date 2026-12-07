@@ -202,14 +202,12 @@ package schema
 	// What this script runs as. Reserved.
 	cuenvRef: {kind: "task", project: _cuenvProject, name: _cuenvSelf}
 
-	// The script, relative to the project, or from the module root when it
-	// starts with `//` (a directory declared `from: "module"`). The only field
-	// cuenv writes.
+	// The script, relative to the project. Written by cuenv.
 	file!: string
-	// Read by cuenv from the shebang or extension when the project loads; set
-	// it for a file without either.
+	// Written by cuenv from the shebang or extension; set it for a file
+	// without either.
 	interpreter?: #ScriptInterpreter
-	// Older generated files named a shebang program cuenv cannot run here.
+	// A shebang program cuenv cannot run, such as "node". Written by cuenv.
 	unsupported?: string
 
 	description?: string
