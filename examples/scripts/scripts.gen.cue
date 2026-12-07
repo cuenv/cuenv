@@ -4,9 +4,9 @@
 package examples
 
 scripts: {
-	count:  {file: "scripts/count.py", interpreter: *"python3" | _}
-	greet:  {file: "scripts/greet.sh", interpreter: *"bash" | _}
+	count:  {file: "scripts/count.py"}
+	greet:  {file: "scripts/greet.sh"}
 	report: {file: "scripts/report.ts"}
-	table:  {file: "scripts/table.nu", interpreter: *"nu" | _}
-	wave:   {file: "scripts/wave.fish", interpreter: *"fish" | _}
+	table:  {file: "scripts/table.nu"}
+	wave:   {file: "scripts/wave.fish"}
 }
