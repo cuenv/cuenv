@@ -48,10 +48,13 @@ cuenv task release -- 1.2.0 "notes with spaces"
 How a file becomes a script:
 
 - **Opt-in.** Nothing is scanned unless its directory is listed. Each entry is
-  a directory relative to the project.
+  a directory relative to the project. With `from: "module"` it is relative to
+  the module root instead (`{from: "module", path: "tools/ci"}`), the way a
+  task's `dir` is, which reaches a directory outside the project. It can never
+  leave the module.
 - **Which files.** Only files directly inside the directory, never in
   subdirectories. Dotfiles, names matching an `exclude` glob, and links or
-  directories that resolve outside the project are skipped. A missing
+  directories that resolve outside the module are skipped. A missing
   directory is skipped with a warning.
 - **The interpreter.** The file's shebang (`#!/usr/bin/env bash`,
   `#!/usr/bin/env -S bun run`), else an extension only one interpreter uses:
@@ -72,7 +75,8 @@ How a file becomes a script:
 - **How it runs.** The interpreter runs the script path from the project
   directory: `bash scripts/release.sh`. Arguments after the task name are
   passed through unchanged, after one leading `--`; there is no `${param}`
-  interpolation.
+  interpolation. `dir` and `env` change where it runs, what it
+  sees and when it may start (see below).
 - **Caching.** Scripts run in the workspace and are never cached. A directory
   can opt into hermetic execution with the inputs, outputs and cache policy
   that needs; the script itself is always an input:
@@ -90,11 +94,40 @@ The interpreter must be on `PATH` or provided by the project runtime. When it
 is missing, the task fails naming the program; this holds for every task, not
 only scripts.
 
+### Where a Script Runs and Its Environment
+
+`dir` and `env` go on a directory, for each of its scripts, or on one script,
+which wins (`env` merges by name). `dir` is a task `dir`:
+`{from: "module", path: "."}` runs from the module root.
+
+```cue
+scriptDirs: [{
+    from:   "module"
+    path:   "tools/workflows/release"
+    prefix: "release-"
+    dir:    {from: "module"}
+    env:    {FORCE_COLOR: "0"}
+}]
+```
+
+A script that must not run everywhere checks for itself, for example with
+`[[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "runs only in GitHub Actions" >&2; exit 1; }`
+at the top. The check then holds however the file is started.
+
+### Scripts in Sequences and Groups
+
+A script is a step of a sequence, or a child of a group, by reference. It runs
+as the task cuenv generates for it:
+
+```cue
+tasks: check: [tasks.fmt, scripts.lint]
+```
+
 ### Add to a Script
 
 The project adds fields to a script by name, in `env.cue`. A script takes the
 fields of a task that make sense for a file: `interpreter`, `description`,
-`params`, `dependsOn`, `hermetic`, `inputs`, `outputs`, `cache` and `labels`.
+`params`, `dependsOn`, `hermetic`, `inputs`, `outputs`, `cache`, `labels`, `dir` and `env`.
 
 ```cue
 scripts: {
@@ -144,6 +177,12 @@ When a reference to a new script fails evaluation, cuenv evaluates `scriptDirs`
 alone, which does not read the failing reference, rewrites the file and
 evaluates once more. Outside CI, `cuenv ci` does the same before it starts. The check costs a
 directory read per script directory.
+
+The first reference to a script, before `scripts.gen.cue` exists at all, needs
+no manual step either: where a `.cue` file of the package mentions
+`scriptDirs` and the project has no generated file, cuenv writes an empty one
+(`scripts: {}`) so the reference resolves, then fills it in. If evaluation
+still fails, the empty file is removed again.
 
 - `cuenv sync scripts` writes the file explicitly; `--check` fails when it is
   stale or files clash, `--dry-run` shows what would change, `-A` covers every

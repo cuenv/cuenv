@@ -95,10 +95,10 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
             has_env: false,
         },
         ExampleExpectations {
-            // hello and summary, plus greet, count, wave, table and report
-            // listed in scripts.gen.cue (common.lib.sh is excluded).
+            // hello, summary and verify, plus greet, count, wave, table and
+            // report listed in scripts.gen.cue (common.lib.sh is excluded).
             name: "scripts",
-            min_task_count: 7,
+            min_task_count: 8,
             has_hooks: false,
             has_env: false,
         },
@@ -547,7 +547,7 @@ fn test_scripts_example_runs_scripts_as_tasks_and_in_ci() -> TestResult {
     assert_eq!(
         names,
         [
-            "count", "greet", "hello", "report", "summary", "table", "wave"
+            "count", "greet", "hello", "report", "summary", "table", "verify", "wave"
         ],
         "common.lib.sh is excluded and README.md is no script"
     );
@@ -571,6 +571,29 @@ fn test_scripts_example_runs_scripts_as_tasks_and_in_ci() -> TestResult {
         dependencies("summary")?,
         ["count"],
         "a task depends on a script"
+    );
+
+    let verify = manifest
+        .tasks
+        .get("verify")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "verify should exist"))?;
+    let steps = match verify {
+        cuenv_core::tasks::TaskNode::Sequence(steps) => steps,
+        other => {
+            return Err(io::Error::other(format!("verify should be a sequence: {other:?}")).into());
+        }
+    };
+    let commands: Vec<&str> = steps
+        .iter()
+        .filter_map(|step| match step {
+            cuenv_core::tasks::TaskNode::Task(task) => Some(task.command.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        ["echo", "fish"],
+        "a script is a step of a sequence and runs as its task"
     );
 
     let pipeline: Vec<&str> = manifest

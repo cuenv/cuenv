@@ -1016,10 +1016,13 @@
             # Fixed paths: zig and cargo-zigbuild hand these to cargo (linker
             # and C compiler wrappers, build script environment), and a path
             # that changes per build makes every cached dependency stale.
+            # One directory per architecture: the x64 and arm64 builds run
+            # concurrently and would otherwise share (and race on) zig's
+            # cache files.
             releaseZigEnv = ''
-              export ZIG_GLOBAL_CACHE_DIR=/tmp/cuenv-zig/global ZIG_LOCAL_CACHE_DIR=/tmp/cuenv-zig/local
-              export CARGO_ZIGBUILD_CACHE_DIR=/tmp/cuenv-zig/zigbuild XDG_CACHE_HOME=/tmp/cuenv-zig/xdg
-              mkdir -p /tmp/cuenv-zig
+              export ZIG_GLOBAL_CACHE_DIR=/tmp/cuenv-zig/${arch}/global ZIG_LOCAL_CACHE_DIR=/tmp/cuenv-zig/${arch}/local
+              export CARGO_ZIGBUILD_CACHE_DIR=/tmp/cuenv-zig/${arch}/zigbuild XDG_CACHE_HOME=/tmp/cuenv-zig/${arch}/xdg
+              mkdir -p /tmp/cuenv-zig/${arch}
             '';
             # Dependencies only, built from the version-pinned stand-in
             # workspace the host build uses, so the derivation (and its Cachix
