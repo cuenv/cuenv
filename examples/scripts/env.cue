@@ -35,6 +35,8 @@ tasks: {
 		command: "echo"
 		args: ["declared in CUE"]
 	}
+	// A script is a step of a sequence by reference, and runs as its task.
+	verify: [_t.hello, _s.wave]
 	// A task depends on a script by reference.
 	summary: schema.#Task & {
 		command: "echo"

@@ -156,6 +156,10 @@ struct ScriptEntry {
     unsupported: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    dir: Option<Value>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
@@ -219,6 +223,7 @@ pub(crate) fn into_tasks(
     let Value::Object(tasks) = tasks else {
         return;
     };
+    let mut generated: BTreeMap<String, Value> = BTreeMap::new();
     for (name, task) in converted {
         let task = match task {
             Ok(task) => task,
@@ -240,8 +245,50 @@ pub(crate) fn into_tasks(
         if let Some(problem) = problem(&name, &task) {
             record(problems, &name, problem);
         }
+        generated.insert(name.clone(), Value::Object(task.clone()));
         tasks.insert(name, Value::Object(task));
     }
+    for node in tasks.values_mut() {
+        inline_scripts(node, &generated);
+    }
+}
+
+/// Replace each script a sequence or group holds, which CUE leaves as the
+/// script's entry, with the task cuenv generates for it. A `dependsOn` entry
+/// is a reference and stays one.
+fn inline_scripts(node: &mut Value, generated: &BTreeMap<String, Value>) {
+    match node {
+        Value::Array(steps) => {
+            for step in steps {
+                match script_name(step).and_then(|name| generated.get(name)) {
+                    Some(task) => *step = task.clone(),
+                    None => inline_scripts(step, generated),
+                }
+            }
+        }
+        Value::Object(group) if group.get("type").and_then(Value::as_str) == Some("group") => {
+            for (key, child) in group.iter_mut() {
+                if key != "dependsOn" {
+                    inline_scripts(child, generated);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The name of the script an entry of `scripts` is, when `node` is one: it
+/// carries a `file` and a reference to a task, but no command of its own.
+fn script_name(node: &Value) -> Option<&str> {
+    let entry = node.as_object()?;
+    if entry.contains_key("command") || !entry.get("file")?.is_string() {
+        return None;
+    }
+    let reference = entry.get("cuenvRef")?;
+    if reference.get("kind")?.as_str()? != "task" {
+        return None;
+    }
+    reference.get("name")?.as_str()
 }
 
 fn record(problems: &mut BTreeMap<String, Vec<String>>, name: &str, problem: String) {
@@ -283,21 +330,37 @@ fn task_value(name: &str, entry: &ScriptEntry, origin: &Origin<'_>) -> Map<Strin
     let directory = directories
         .iter()
         .find(|directory| {
-            let path = directory
-                .path
-                .trim_start_matches("./")
-                .trim_end_matches('/');
-            Path::new(&entry.file).parent() == Some(Path::new(path))
+            // Both from the module root, since the script may be outside the
+            // project and its directory may be anchored at the module.
+            let holds = if directory.from.as_deref() == Some("module") {
+                normalize(&directory.path)
+            } else {
+                normalize(&join(instance, &directory.path))
+            };
+            let parent = Path::new(&entry.file)
+                .parent()
+                .map_or_else(String::new, |parent| parent.to_string_lossy().into_owned());
+            normalize(&join(instance, &parent)) == holds
         })
         .cloned()
         .unwrap_or_default();
     let interpreter = entry.interpreter.clone().unwrap_or_default();
+    // Where the script runs, from the module root, and the script's path from
+    // there. The script is named relative to where it runs.
+    let script_in_module = normalize(&join(instance, &entry.file));
+    let run_dir = entry
+        .dir
+        .as_ref()
+        .or(directory.dir.as_ref())
+        .map(|dir| run_directory(dir, instance));
+    let run_in = run_dir.clone().unwrap_or_else(|| instance.to_string());
+    let script = relative_from(&run_in, &script_in_module);
     // A script that cannot run still needs a command to be read; its problem
     // is recorded and stops it before anything starts.
     let (command, args) = if interpreter.is_empty() {
-        (entry.file.clone(), Vec::new())
+        (script.clone(), Vec::new())
     } else {
-        (interpreter.clone(), vec![entry.file.clone()])
+        (interpreter.clone(), vec![script.clone()])
     };
     let unsupported = if entry.interpreter.is_some() {
         None
@@ -335,20 +398,31 @@ fn task_value(name: &str, entry: &ScriptEntry, origin: &Origin<'_>) -> Map<Strin
             task.insert(field.into(), value.clone());
         }
     }
-    // The script is always an input, ahead of its own or its directory's.
+    let env = merged(&directory.env, &entry.env);
+    if !env.is_empty() {
+        task.insert("env".into(), json!(env));
+    }
+    // The script is always an input, ahead of its own or its directory's. One
+    // outside the project is named from the module root, as an input must be.
     let extra = entry
         .rest
         .get("inputs")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_else(|| directory.inputs.clone());
-    let mut inputs = vec![json!(entry.file)];
+    let own = if entry.file.starts_with("../") {
+        json!({"cuenvFiles": "module", "paths": [script_in_module]})
+    } else {
+        json!(entry.file)
+    };
+    let mut inputs = vec![own];
     inputs.extend(extra);
     task.insert("inputs".into(), Value::Array(inputs));
-    // Scripts run from the project directory, like a task declared there.
+    // Scripts run from the project directory, like a task declared there,
+    // unless the project says where.
     task.insert(
         "dir".into(),
-        json!({"from": "module", "path": if instance.is_empty() { "." } else { instance }}),
+        json!({"from": "module", "path": if run_in.is_empty() { "." } else { run_in.as_str() }}),
     );
     task.insert(
         "_source".into(),
@@ -359,6 +433,68 @@ fn task_value(name: &str, entry: &ScriptEntry, origin: &Origin<'_>) -> Map<Strin
         json!({"name": name, "path": entry.file, "interpreter": interpreter, "unsupported": unsupported}),
     );
     task
+}
+
+/// A directory's values, then a script's over them.
+fn merged(
+    directory: &BTreeMap<String, String>,
+    script: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    directory
+        .iter()
+        .chain(script)
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+/// `schema.#TaskDir` as a directory from the module root. One based on the
+/// definition or the caller is the project's own directory plus its path.
+fn run_directory(dir: &Value, instance: &str) -> String {
+    let path = dir.get("path").and_then(Value::as_str).unwrap_or(".");
+    match dir.get("from").and_then(Value::as_str) {
+        Some("module") => normalize(path),
+        _ => normalize(&join(instance, path)),
+    }
+}
+
+fn join(base: &str, path: &str) -> String {
+    if base.is_empty() {
+        path.to_string()
+    } else {
+        format!("{base}/{path}")
+    }
+}
+
+/// A `/` path without `.` segments, `..` resolved against what precedes it.
+/// Empty for the module root.
+fn normalize(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|last| *last != "..") => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// `target` as a path from `base`, both from the module root and normalized.
+fn relative_from(base: &str, target: &str) -> String {
+    let base: Vec<&str> = base.split('/').filter(|part| !part.is_empty()).collect();
+    let target: Vec<&str> = target.split('/').filter(|part| !part.is_empty()).collect();
+    let shared = base
+        .iter()
+        .zip(&target)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let climb = std::iter::repeat_n("..", base.len() - shared);
+    climb
+        .chain(target[shared..].iter().copied())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(test)]

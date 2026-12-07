@@ -222,3 +222,94 @@ fn a_rewrite_keeps_the_package_of_the_file() {
     assert_eq!(package_of(&text), Some("examples"));
     assert_eq!(package_of("scripts: {}\n"), None);
 }
+
+#[test]
+fn a_directory_outside_the_project_is_read_inside_the_module_only() {
+    let module = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = module.path();
+    write(
+        &root.join("cue.mod/module.cue"),
+        "module: \"example.com/m\"\n",
+    );
+    write(&root.join("ci/env.cue"), "package ci\n");
+    write(&root.join("tools/ci/plan.sh"), "#!/bin/sh\n");
+    write(&outside.path().join("evil.sh"), "#!/bin/sh\n");
+    let mut tools = directory("tools/ci");
+    tools.from = Some("module".to_string());
+    let found = scan(
+        &root.join("ci"),
+        &[tools, directory(&outside.path().to_string_lossy())],
+    );
+    assert_eq!(found.scripts.len(), 1);
+    assert_eq!(found.scripts["plan"].file, "../tools/ci/plan.sh");
+}
+
+#[test]
+fn a_script_runs_where_it_says_with_its_env() {
+    let (value, problems) = converted(json!({
+        "name": "ci",
+        "scriptDirs": [{
+            "from": "module",
+            "path": "tools/ci",
+            "dir": {"from": "module", "path": "."},
+            "env": {"FORCE_COLOR": "0"},
+        }],
+        "scripts": {
+            "plan": {"file": "../../tools/ci/plan.sh", "interpreter": "bash"},
+            "deploy": {
+                "file": "../../tools/ci/deploy.sh",
+                "interpreter": "bash",
+                "env": {"STAGE": "production"},
+            },
+        },
+    }));
+    assert!(problems.is_empty(), "{problems:?}");
+    let plan = &value["tasks"]["plan"];
+    assert_eq!(plan["dir"], json!({"from": "module", "path": "."}));
+    assert_eq!(plan["command"], "bash");
+    assert_eq!(plan["args"], json!(["tools/ci/plan.sh"]));
+    assert_eq!(plan["env"], json!({"FORCE_COLOR": "0"}));
+    assert_eq!(
+        plan["inputs"][0],
+        json!({"cuenvFiles": "module", "paths": ["tools/ci/plan.sh"]})
+    );
+    let deploy = &value["tasks"]["deploy"];
+    assert_eq!(
+        deploy["env"],
+        json!({"FORCE_COLOR": "0", "STAGE": "production"})
+    );
+    assert_eq!(deploy["command"], "bash");
+    assert_eq!(deploy["args"], json!(["tools/ci/deploy.sh"]));
+}
+
+#[test]
+fn a_script_in_a_sequence_or_group_is_the_task_generated_for_it() {
+    let script = json!({"file": "scripts/lint.sh", "cuenvRef": {"kind": "task", "project": "web", "name": "lint"}});
+    let (value, problems) = converted(json!({
+        "name": "web",
+        "scriptDirs": [{"path": "scripts"}],
+        "scripts": {"lint": {"file": "scripts/lint.sh", "interpreter": "bash"}},
+        "tasks": {
+            "check": [{"command": "make"}, script.clone()],
+            "all": {"type": "group", "a": [script.clone()], "dependsOn": [script]},
+        },
+    }));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(value["tasks"]["check"][1]["command"], "bash");
+    assert_eq!(
+        value["tasks"]["check"][1]["args"],
+        json!(["scripts/lint.sh"])
+    );
+    assert_eq!(value["tasks"]["all"]["a"][0]["command"], "bash");
+    // A dependency stays a reference.
+    assert_eq!(
+        value["tasks"]["all"]["dependsOn"][0]["cuenvRef"]["name"],
+        "lint"
+    );
+    assert!(
+        value["tasks"]["all"]["dependsOn"][0]
+            .get("command")
+            .is_none()
+    );
+}

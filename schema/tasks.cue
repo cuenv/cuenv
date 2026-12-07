@@ -164,7 +164,11 @@ package schema
 // name without its extension, or its entry in `rename`. cuenv writes the
 // entries to `scripts.gen.cue` beside the project, on any command.
 #ScriptDirectory: {
-	// The directory, relative to the project.
+	// What `path` is relative to: the project (the default) or the module
+	// root, like `dir` of a task. `from: "module"` reaches a directory outside
+	// the project, such as the repository's `tools`.
+	from?: "project" | "module"
+	// The directory, relative to `from`.
 	path!: #AnchoredPath
 	// Prepended to each file name to name its script.
 	prefix?: string & =~"^[A-Za-z0-9_-]*$"
@@ -180,6 +184,10 @@ package schema
 	inputs?: [...#Input]
 	outputs?: [...string]
 	cache?: #TaskCachePolicy
+	// Where each script runs and its environment. A script's own entry
+	// overrides these (`env` merges by name).
+	dir?: #TaskDir
+	env?: [string]: string
 }
 
 // A script of the project: a file found in `scriptDirs`, written to
@@ -213,6 +221,9 @@ package schema
 	outputs?: [...string]
 	cache?: #TaskCachePolicy
 	labels?: [...string]
+	// Where the script runs, from the project directory by default.
+	dir?: #TaskDir
+	env?: [string]: string
 }
 
 // =============================================================================
@@ -401,7 +412,9 @@ package schema
 // =============================================================================
 
 // A sequence is simply an ordered list of task nodes - run in order
-#TaskSequence: [...#TaskNode]
+// A step may be a script of the project (`scripts.<name>`): it runs as the
+// task cuenv generates for it.
+#TaskSequence: [...(#TaskNode | #ProjectScript)]
 
 // =============================================================================
 // Task Parameters
