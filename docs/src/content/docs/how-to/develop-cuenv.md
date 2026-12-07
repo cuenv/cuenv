@@ -109,6 +109,9 @@ How `env.cue` is organised:
   whole repository) and `ci.flake-drv-paths` failed in their exec roots for
   want of declared inputs, so they stay uncached until those are complete. `ci.cache-hit-check` runs a cached task twice in the `sync-check`
   pipeline and fails unless the second run hits.
+- `hooks.prePush` runs `cuenv fmt` and `ci.schema-docs-check` before every push. Install
+  the git hook once with `cuenv sync git-hooks` (cuenv 0.83.0 or later; earlier
+  versions generated a hook that never ran the declared hooks). A failing hook aborts the push.
 - Scripts longer than a few lines live in `scripts/ci/` and are embedded with
   `@embed` (inline tasks) or run by path (`bash`-command tasks, which list the
   file in `inputs`). Do not paste long shell into CUE strings. A file that
