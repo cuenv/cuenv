@@ -44,12 +44,15 @@ pub struct BridgeError {
     pub hint: Option<String>,
 }
 
-/// Structured response envelope from the Go bridge
+/// Structured response envelope from the Go bridge. `Payload` is what the
+/// `ok` member holds; [`serde::de::IgnoredAny`] reads only the envelope.
+///
+/// The payload is read in the same pass as the envelope, so a response is
+/// scanned once and its text is never copied.
 #[derive(Debug, Deserialize)]
-pub struct BridgeEnvelope<'bridge_envelope> {
+pub struct BridgeEnvelope<Payload = serde::de::IgnoredAny> {
     pub version: String,
-    #[serde(borrow)]
-    pub ok: Option<&'bridge_envelope serde_json::value::RawValue>,
+    pub ok: Option<Payload>,
     pub error: Option<BridgeError>,
 }
 
@@ -492,13 +495,7 @@ pub struct ModuleResult {
     /// The exported JSON of each instance exactly as CUE wrote it, keyed
     /// like [`Self::instances`]. Filled only for [`InstanceText::Kept`].
     #[serde(skip)]
-    pub instance_text: std::collections::HashMap<String, Box<serde_json::value::RawValue>>,
-}
-
-/// The instances of a module result, as text.
-#[derive(Deserialize)]
-struct InstanceTexts {
-    instances: std::collections::HashMap<String, Box<serde_json::value::RawValue>>,
+    pub instance_text: std::collections::HashMap<String, String>,
 }
 
 /// CUE module dependency metadata extracted from `cue.mod/module.cue`.
@@ -740,8 +737,9 @@ impl ModuleEvalWorker {
     fn run(self) -> Result<ModuleResult> {
         let _entered = self.span.enter();
         let json_str = call_ffi_eval_module(&self.c_module_root, &self.c_package, &self.c_options)?;
-        let envelope = parse_bridge_envelope(&json_str)?;
-        process_bridge_response(envelope, &self.module_root, self.instance_text)
+        let envelope =
+            parse_bridge_envelope::<ModuleResult>(&json_str, "Failed to parse module result")?;
+        process_bridge_response(envelope, &json_str, &self.module_root, self.instance_text)
     }
 }
 
@@ -856,40 +854,62 @@ fn call_ffi_eval_module(
     )
 }
 
-/// Parse the JSON envelope from the Go bridge.
-fn parse_bridge_envelope(json_str: &str) -> Result<BridgeEnvelope<'_>> {
-    let envelope: BridgeEnvelope = serde_json::from_str(json_str).map_err(|e| {
-        tracing::error!(
-            response_bytes = json_str.len(),
-            "Failed to parse JSON envelope from Go bridge"
-        );
-        Error::ffi(
-            "cue_eval_module",
-            format!("Invalid JSON envelope from Go bridge: {e}"),
-        )
-    })?;
-
-    validate_bridge_protocol(&envelope)?;
-    Ok(envelope)
+/// Parse the JSON envelope from the Go bridge, reading the payload of its
+/// `ok` member as `Payload` in the same pass.
+///
+/// A response that does not read as `Payload` is told apart from one with a
+/// broken envelope or an incompatible protocol version, so each reports its
+/// own cause. `payload_failure` names the payload in the former.
+fn parse_bridge_envelope<Payload: DeserializeOwned>(
+    json_str: &str,
+    payload_failure: &str,
+) -> Result<BridgeEnvelope<Payload>> {
+    match serde_json::from_str::<BridgeEnvelope<Payload>>(json_str) {
+        Ok(envelope) => {
+            validate_bridge_protocol(&envelope.version)?;
+            Ok(envelope)
+        }
+        Err(payload_error) => {
+            let shape = serde_json::from_str::<BridgeEnvelope>(json_str).map_err(|e| {
+                tracing::error!(
+                    response_bytes = json_str.len(),
+                    "Failed to parse JSON envelope from Go bridge"
+                );
+                Error::ffi(
+                    "cue_eval_module",
+                    format!("Invalid JSON envelope from Go bridge: {e}"),
+                )
+            })?;
+            validate_bridge_protocol(&shape.version)?;
+            tracing::error!(
+                response_bytes = json_str.len(),
+                "Failed to parse bridge payload"
+            );
+            Err(Error::ffi(
+                "cue_eval_module",
+                format!("{payload_failure}: {payload_error}"),
+            ))
+        }
+    }
 }
 
-fn validate_bridge_protocol(envelope: &BridgeEnvelope<'_>) -> Result<()> {
-    if envelope.version == BRIDGE_PROTOCOL_VERSION {
+fn validate_bridge_protocol(version: &str) -> Result<()> {
+    if version == BRIDGE_PROTOCOL_VERSION {
         return Ok(());
     }
 
     Err(Error::ffi(
         "cue_eval_module",
         format!(
-            "Unsupported CUE bridge protocol version {}; expected {}",
-            envelope.version, BRIDGE_PROTOCOL_VERSION
+            "Unsupported CUE bridge protocol version {version}; expected {BRIDGE_PROTOCOL_VERSION}"
         ),
     ))
 }
 
 /// Process the bridge response and return the module result.
 fn process_bridge_response(
-    envelope: BridgeEnvelope,
+    envelope: BridgeEnvelope<ModuleResult>,
+    json_str: &str,
     module_root: &Path,
     instance_text: InstanceText,
 ) -> Result<ModuleResult> {
@@ -897,29 +917,36 @@ fn process_bridge_response(
         return Err(handle_bridge_error(bridge_error, module_root));
     }
 
-    let json_data = envelope
-        .ok
-        .map(|raw| raw.get().to_string())
-        .ok_or_else(|| {
-            tracing::error!("Bridge envelope has neither 'ok' nor 'error' field");
+    let mut result = envelope.ok.ok_or_else(|| {
+        tracing::error!("Bridge envelope has neither 'ok' nor 'error' field");
+        Error::ffi(
+            "cue_eval_module",
+            "Invalid bridge response: missing both 'ok' and 'error' fields".to_string(),
+        )
+    })?;
+
+    if instance_text == InstanceText::Kept {
+        result.instance_text = instance_texts(json_str).ok_or_else(|| {
             Error::ffi(
                 "cue_eval_module",
-                "Invalid bridge response: missing both 'ok' and 'error' fields".to_string(),
+                "Failed to read the exported text of the instances".to_string(),
             )
         })?;
-
-    let mut result = parse_module_result(&json_data)?;
-    if instance_text == InstanceText::Kept {
-        result.instance_text = serde_json::from_str::<InstanceTexts>(&json_data)
-            .map_err(|e| {
-                Error::ffi(
-                    "cue_eval_module",
-                    format!("Failed to parse module result: {e}"),
-                )
-            })?
-            .instances;
     }
     Ok(result)
+}
+
+/// The exported text of each instance of an accepted response, exactly as CUE
+/// wrote it.
+fn instance_texts(json_str: &str) -> Option<std::collections::HashMap<String, String>> {
+    let ok = crate::json_span::member(json_str, "ok")?;
+    let instances = crate::json_span::member(ok, "instances")?;
+    Some(
+        crate::json_span::members(instances)?
+            .into_iter()
+            .map(|(path, text)| (path, text.to_string()))
+            .collect(),
+    )
 }
 
 /// Handle a bridge error and convert it to our error type.
@@ -950,20 +977,6 @@ fn handle_bridge_error(bridge_error: BridgeError, module_root: &Path) -> Error {
         }
         _ => Error::ffi("cue_eval_module", with_hint(bridge_error)),
     }
-}
-
-/// Parse the module result from JSON.
-fn parse_module_result(json_data: &str) -> Result<ModuleResult> {
-    serde_json::from_str(json_data).map_err(|e| {
-        tracing::error!(
-            response_bytes = json_data.len(),
-            "Failed to parse module result"
-        );
-        Error::ffi(
-            "cue_eval_module",
-            format!("Failed to parse module result: {e}"),
-        )
-    })
 }
 
 /// Extract a string from an FFI result wrapper.
@@ -1050,10 +1063,11 @@ fn process_bridge_json<T: DeserializeOwned>(
     module_root: &Path,
     function_name: &'static str,
 ) -> Result<T> {
-    let envelope = parse_bridge_envelope(json_str).map_err(|err| match err {
-        Error::Ffi { message, .. } => Error::ffi(function_name, message),
-        err => err,
-    })?;
+    let envelope = parse_bridge_envelope::<T>(json_str, "Failed to parse bridge response payload")
+        .map_err(|err| match err {
+            Error::Ffi { message, .. } => Error::ffi(function_name, message),
+            err => err,
+        })?;
     if let Some(bridge_error) = envelope.error {
         return match handle_bridge_error(bridge_error, module_root) {
             Error::Ffi { message, .. } => Err(Error::ffi(function_name, message)),
@@ -1061,20 +1075,10 @@ fn process_bridge_json<T: DeserializeOwned>(
         };
     }
 
-    let json_data = envelope
-        .ok
-        .map(|raw| raw.get().to_string())
-        .ok_or_else(|| {
-            Error::ffi(
-                function_name,
-                "Invalid bridge response: missing both 'ok' and 'error' fields".to_string(),
-            )
-        })?;
-
-    serde_json::from_str(&json_data).map_err(|e| {
+    envelope.ok.ok_or_else(|| {
         Error::ffi(
             function_name,
-            format!("Failed to parse bridge response payload: {e}"),
+            "Invalid bridge response: missing both 'ok' and 'error' fields".to_string(),
         )
     })
 }

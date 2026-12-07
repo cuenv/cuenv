@@ -76,11 +76,47 @@ fn kept_instance_text_holds_numbers_exactly() -> TestResult {
     )?;
     let text = kept.instance_text.get(".").ok_or("missing instance text")?;
     assert!(
-        text.get().contains("9007199254740993.1234567890123456789"),
-        "{}",
-        text.get()
+        text.contains("9007199254740993.1234567890123456789"),
+        "{text}"
     );
     assert_eq!(kept.instances["."], parsed.instances["."]);
+    Ok(())
+}
+
+/// A CUE field may be named anything, including the keys `serde_json` uses
+/// internally. Such a config is valid and must reach the caller unchanged, not
+/// be refused and not be read as a number.
+#[test]
+fn fields_named_like_serde_json_internals_are_ordinary_data() -> TestResult {
+    let module = create_module(&[(
+        "app.cue",
+        r#"
+raw: {"$serde_json::private::RawValue": "42"}
+number: {"$serde_json::private::Number": "9007199254740993"}
+nested: items: [{"$serde_json::private::RawValue": 7, other: true}]
+"#,
+    )])?;
+    let root = module.path();
+    let expected = serde_json::json!({
+        "raw": {"$serde_json::private::RawValue": "42"},
+        "number": {"$serde_json::private::Number": "9007199254740993"},
+        "nested": {"items": [{"$serde_json::private::RawValue": 7, "other": true}]},
+    });
+    let parsed = cuengine::evaluate_module(root, PACKAGE, Some(&exact_options(root, &[])))?;
+    assert_eq!(parsed.instances["."], expected);
+    let kept = cuengine::evaluate_module(
+        root,
+        PACKAGE,
+        Some(&ModuleEvalOptions {
+            instance_text: InstanceText::Kept,
+            ..exact_options(root, &[])
+        }),
+    )?;
+    assert_eq!(kept.instances["."], expected);
+    let text = kept.instance_text.get(".").ok_or("missing instance text")?;
+    assert_eq!(serde_json::from_str::<serde_json::Value>(text)?, expected);
+    let typed: serde_json::Value = cuengine::evaluate_cue_package_typed(root, PACKAGE)?;
+    assert_eq!(typed, expected);
     Ok(())
 }
 

@@ -137,7 +137,11 @@ refuses a `RawValue` that holds an object with the first of them
 text, refuses repeated object keys and nesting beyond 128 levels, and treats
 every key as an ordinary key, so state written by older cuenv versions loads
 unchanged. `Value` fields of state records are built entry by entry rather than
-through `serde_json::Value`'s own deserialization.
+through `serde_json::Value`'s own deserialization. The workspace no longer enables
+serde_json's `raw_value` feature at all: cuengine reads the CUE export in one typed
+pass and finds exact value text with its own scanner, so a CUE field named like one of
+those keys is ordinary data (previously it was refused, or read as a number by
+`serde_json::Value`).
 
 The interoperability fixture exercises the protocol 5 and 6 codecs and typed
 JSON state with vendored dependencies in the Linux infrastructure E2E check.
