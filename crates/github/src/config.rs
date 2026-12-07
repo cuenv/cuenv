@@ -30,6 +30,9 @@ pub struct GitHubConfig {
     pub runners: Option<RunnerMapping>,
     /// Default job timeout in minutes (task-level timeoutMinutes wins)
     pub timeout_minutes: Option<u32>,
+    /// Job-level `if` of a thin pipeline's job, which skips the whole pipeline
+    #[serde(rename = "if")]
+    pub if_condition: Option<String>,
     /// Configurable checkout step (provider, pipeline, task merged in that order)
     pub checkout: Option<cuenv_core::ci::GitHubCheckoutConfig>,
     /// Action pin overrides keyed by `<owner>/<repo>`
@@ -167,6 +170,7 @@ impl GitHubConfigExt for CI {
                     run_name: pipeline.run_name.clone().or(global.run_name),
                     runner: pipeline.runner.clone().or(global.runner),
                     runners: pipeline.runners.clone().or(global.runners),
+                    if_condition: pipeline.if_condition.clone().or(global.if_condition),
                     timeout_minutes: pipeline.timeout_minutes.or(global.timeout_minutes),
                     checkout,
                     pins,

@@ -997,13 +997,23 @@ fn test_contributor_secrets_provider_counts_context_environments_only_for_the_pi
     assert!(!compiler.cue_contributor_is_active(&contributor, &staging));
 }
 
+fn infrastructure_compiler(project: Project) -> Compiler {
+    Compiler::with_options(
+        project,
+        CompilerOptions {
+            infrastructure: true,
+            ..Default::default()
+        },
+    )
+}
+
 #[test]
 fn test_contributor_secrets_provider_uses_infrastructure_secrets() {
     let mut project = Project::new("test");
     project.infrastructure = Some(serde_json::json!({
         "state": {"d1": {"token": {"resolver": "onepassword", "ref": "op://vault/item/field"}}},
     }));
-    let compiler = Compiler::new(project);
+    let compiler = infrastructure_compiler(project);
     let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
     assert!(compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
 
@@ -1011,8 +1021,61 @@ fn test_contributor_secrets_provider_uses_infrastructure_secrets() {
     project.infrastructure = Some(serde_json::json!({
         "state": {"turso": {"url": "http://127.0.0.1:8080", "token": "plain"}},
     }));
-    let compiler = Compiler::new(project);
+    let compiler = infrastructure_compiler(project);
     assert!(!compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
+}
+
+#[test]
+fn test_contributor_secrets_provider_ignores_infrastructure_secrets_in_project_pipelines() {
+    // An infrastructure.cue beside the project's env.cue: the project's own
+    // pipelines never resolve its state credentials, so need no login.
+    let mut project = Project::new("test");
+    project.infrastructure = Some(serde_json::json!({
+        "state": {"d1": {"token": {"resolver": "onepassword", "ref": "op://vault/item/field"}}},
+    }));
+    let compiler = Compiler::new(project);
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    assert!(!compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
+}
+
+#[test]
+fn test_contributor_secrets_provider_counts_infrastructure_contexts_only_for_infrastructure() {
+    let project = || {
+        let mut project = Project::new("test");
+        project.contexts.insert(
+            "plan".to_string(),
+            cuenv_core::context::ContextDefinition::When(cuenv_core::context::When(
+                serde_json::Map::from_iter([(
+                    "infrastructure".to_string(),
+                    serde_json::Value::String("plan".to_string()),
+                )]),
+            )),
+        );
+        project.env = Some(cuenv_core::environment::Env {
+            environment: None,
+            context: Some(std::collections::HashMap::from([(
+                "plan".to_string(),
+                cuenv_core::environment::ContextEnv {
+                    environment: None,
+                    base: std::collections::HashMap::from([(
+                        "TOKEN".to_string(),
+                        cuenv_core::environment::EnvValue::String(
+                            "op://vault/item/field".to_string(),
+                        ),
+                    )]),
+                },
+            )])),
+            base: std::collections::HashMap::new(),
+        });
+        project
+    };
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    // A project pipeline runs tasks, which the plan context never serves.
+    assert!(!Compiler::new(project()).cue_contributor_is_active(&contributor, &super::test_ir()));
+    assert!(
+        infrastructure_compiler(project())
+            .cue_contributor_is_active(&contributor, &super::test_ir())
+    );
 }
 
 #[test]
@@ -1028,7 +1091,7 @@ fn test_contributor_secrets_provider_uses_resource_argument_secrets() {
             },
         }},
     }));
-    let compiler = Compiler::new(project);
+    let compiler = infrastructure_compiler(project);
     let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
     assert!(compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
 }

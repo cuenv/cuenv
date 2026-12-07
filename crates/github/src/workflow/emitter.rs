@@ -166,6 +166,8 @@ pub struct GitHubActionsEmitter {
     pub runner_labels: Option<Vec<String>>,
     /// Default job timeout in minutes (`provider.github.timeoutMinutes`)
     pub timeout_minutes: Option<u32>,
+    /// Job-level `if` of a thin pipeline's job (`provider.github.if`)
+    pub job_if: Option<String>,
     /// Configurable checkout step (provider/pipeline level; task checkout merges on top)
     pub checkout: Option<cuenv_core::ci::GitHubCheckoutConfig>,
     /// Action pin overrides keyed by `<owner>/<repo>`
@@ -195,6 +197,7 @@ impl Default for GitHubActionsEmitter {
             job_permissions: JobPermissionsPolicy::Ceiling,
             runner_labels: None,
             timeout_minutes: None,
+            job_if: None,
             checkout: None,
             action_pins: std::collections::BTreeMap::new(),
             action_pin_policy: ActionPinPolicy::Flexible,
@@ -444,6 +447,7 @@ impl GitHubActionsEmitter {
 
         // Apply default job timeout
         emitter.timeout_minutes = config.timeout_minutes;
+        emitter.job_if.clone_from(&config.if_condition);
 
         // Apply checkout configuration
         emitter.checkout.clone_from(&config.checkout);
@@ -2190,7 +2194,7 @@ impl Emitter for GitHubActionsEmitter {
                 command: &command,
                 concurrency_group: None,
                 cancel_in_progress: true,
-                job_if: None,
+                job_if: self.job_if.as_deref(),
                 follow_up_steps: &[],
                 job_environment: None,
                 token_scope: TokenScope::Workflow,

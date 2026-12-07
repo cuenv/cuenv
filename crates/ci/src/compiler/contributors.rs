@@ -199,9 +199,21 @@ impl Compiler {
     }
 
     /// Check if the pipeline's variables (the selected environment, or the
-    /// base variables when the pipeline names none) or the project's
-    /// infrastructure configuration use any of the specified secrets providers.
+    /// base variables when the pipeline names none) use any of the specified
+    /// secrets providers, or, for an infrastructure workflow, the project's
+    /// infrastructure configuration does.
+    ///
+    /// A project pipeline runs tasks and an infrastructure workflow runs an
+    /// infrastructure action, so only contexts that can be active for that
+    /// consumer count: a project's pipelines never log in for the secrets its
+    /// infrastructure plans read.
     fn has_secrets_provider(&self, providers: &[String], ir: &IntermediateRepresentation) -> bool {
+        let consumer = if self.options.infrastructure {
+            "infrastructure"
+        } else {
+            "task"
+        };
+        let contexts = &self.project.contexts;
         let env_has_provider = self.project.env.as_ref().is_some_and(|env| {
             let pipeline_environment = ir.pipeline.environment.as_deref();
             let env_vars = pipeline_environment
@@ -210,25 +222,37 @@ impl Compiler {
             // active: the job has to be able to log in for any of them. Its
             // environment-specific variables count only for the pipeline's
             // environment, as they can be set for no other.
-            let context_values = env.context.iter().flatten().flat_map(move |(_, context)| {
-                context.base.values().chain(
-                    pipeline_environment
-                        .and_then(|name| context.environment.as_ref()?.get(name))
-                        .into_iter()
-                        .flat_map(HashMap::values),
-                )
-            });
+            let context_values = env
+                .context
+                .iter()
+                .flatten()
+                .filter(|(name, _)| {
+                    contexts.get(*name).is_none_or(|definition| {
+                        cuenv_core::context::can_be_active_for(definition, consumer)
+                    })
+                })
+                .flat_map(move |(_, context)| {
+                    context.base.values().chain(
+                        pipeline_environment
+                            .and_then(|name| context.environment.as_ref()?.get(name))
+                            .into_iter()
+                            .flat_map(HashMap::values),
+                    )
+                });
             env_vars
                 .values()
                 .chain(context_values)
                 .any(|value| Self::value_has_provider(value, providers))
         });
         env_has_provider
-            || self
-                .project
-                .infrastructure
-                .as_ref()
-                .is_some_and(|infrastructure| Self::json_has_provider(infrastructure, providers))
+            || self.options.infrastructure
+                && self
+                    .project
+                    .infrastructure
+                    .as_ref()
+                    .is_some_and(|infrastructure| {
+                        Self::json_has_provider(infrastructure, providers)
+                    })
     }
 
     /// Check if a raw configuration value holds a secret (`{resolver: ...}`)

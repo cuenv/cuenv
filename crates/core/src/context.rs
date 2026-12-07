@@ -549,6 +549,13 @@ fn check_definition(definition: &ContextDefinition) -> Checked<()> {
     }
 }
 
+/// Whether a context can be active for `consumer` ("task", "exec",
+/// "infrastructure" or "shell"). A definition cuenv can't read might be.
+#[must_use]
+pub fn can_be_active_for(definition: &ContextDefinition, consumer: &str) -> bool {
+    consumers(definition).map_or(true, |possible| possible.contains(&consumer))
+}
+
 /// The consumers a context can be active for.
 fn consumers(definition: &ContextDefinition) -> Checked<Vec<&'static str>> {
     let when = match definition {
