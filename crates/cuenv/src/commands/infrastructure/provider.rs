@@ -66,17 +66,30 @@ fn parse_release(release: &str) -> Result<(ProviderSource, String), CliError> {
 
 async fn add(module: &Module, release: &str) -> Result<(), CliError> {
     let (source, version) = parse_release(release)?;
+    let types = pin(module, &source, &version).await?;
+    emit_stdout!(added_message(&types, &version));
+    Ok(())
+}
+
+/// Install `source` at `version`, write its generated types and pin it in
+/// `cuenv.lock` and the `.gitignore` section. Shared by `provider add` and
+/// `cuenv sync`, which pins the providers a project imports.
+pub async fn pin(
+    module: &Module,
+    source: &ProviderSource,
+    version: &str,
+) -> Result<GeneratedTypes, CliError> {
     let mut lockfile = module.lockfile()?;
     let installer =
         ProviderInstaller::try_new(cuenv_infrastructure::registry::default_cache_directory())
             .map_err(|error| super::types::infrastructure_error(&error))?;
     let platforms = installer
-        .archive_checksums(&source, &version)
+        .archive_checksums(source, version)
         .await
         .map_err(|error| super::types::infrastructure_error(&error))?;
     let generated = Generation {
-        source: &source,
-        version: &version,
+        source,
+        version,
         platforms: &platforms,
     }
     .run()
@@ -90,7 +103,7 @@ async fn add(module: &Module, release: &str) -> Result<(), CliError> {
         .upsert_infrastructure_provider(
             source.to_string(),
             LockedInfrastructureProvider {
-                version: version.clone(),
+                version: version.to_string(),
                 schema_digest: types.schema_digest.clone(),
                 platforms: platforms
                     .iter()
@@ -107,8 +120,16 @@ async fn add(module: &Module, release: &str) -> Result<(), CliError> {
         &types::gitignore_patterns(&lockfile)?,
         &SyncMode::Write,
     )?;
-    emit_stdout!(added_message(&types, &version));
-    Ok(())
+    Ok(types)
+}
+
+/// The newest stable release `source`'s registry lists.
+pub async fn newest_stable_release(source: &ProviderSource) -> Result<String, CliError> {
+    ProviderInstaller::try_new(cuenv_infrastructure::registry::default_cache_directory())
+        .map_err(|error| super::types::infrastructure_error(&error))?
+        .latest_stable_version(source)
+        .await
+        .map_err(|error| super::types::infrastructure_error(&error))
 }
 
 fn remove(module: &Module, source: &str) -> Result<(), CliError> {

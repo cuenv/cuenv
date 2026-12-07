@@ -37,7 +37,6 @@ use serde_json::Value;
 
 use super::CommandExecutor;
 use super::sync::functions::{CodegenSyncOptions, CodegenSyncRequest, execute_sync_codegen};
-use super::sync::provider::SyncProvider;
 use store::{CodegenPrint, digest};
 pub use store::{FileStamp, InfrastructurePrint, RulesPrint, Store, stamps};
 
@@ -174,7 +173,7 @@ impl CommandExecutor {
         let package = self.package().to_string();
         let options = super::sync::SyncOptions::default();
         let output = block_on(
-            super::sync::providers::infrastructure::InfrastructureSyncProvider.sync(
+            super::sync::providers::infrastructure::InfrastructureSyncProvider::restore(
                 super::sync::provider::SyncRequest {
                     path: module_root,
                     package: &package,
@@ -182,6 +181,9 @@ impl CommandExecutor {
                     scope: super::sync::SyncScope::Path,
                     executor: self,
                 },
+                // Automatic sync runs before ordinary commands: it never
+                // reaches the registry to choose a version.
+                super::sync::providers::infrastructure::ImportPins::Report,
             ),
         )??;
         if output.had_error {

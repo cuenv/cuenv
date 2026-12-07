@@ -45,15 +45,18 @@ fn init_aliases_bypass_project_evaluation_and_do_not_rewrite_lockfile() -> TestR
     let nested = root.join("nested");
     fs::create_dir(&nested)?;
 
-    // The project imports a provider the lock does not pin. Init names it
-    // from the import declarations instead of evaluating the project, whose
-    // own error would be "cannot find package".
+    // The project imports a provider the lock does not pin. Init chooses its
+    // version from the registry instead of evaluating the project, whose own
+    // error would be "cannot find package". The provider does not exist, so
+    // no version can be chosen, and init says which import it stopped at.
     for alias in ["infrastructure", "infra", "i"] {
         let output = invoke(root, &[alias, "init", "--path", "nested"])?;
         assert!(!output.status.success(), "{alias}");
         let error = unwrapped(&output.stderr)?;
         assert!(
-            error.contains("registry.terraform.io/example/missing (imported by env.cue)"),
+            error.contains(
+                "cannot choose a version for registry.terraform.io/example/missing, imported by env.cue"
+            ),
             "{alias}: {error}"
         );
         // The renderer wraps long lines inside the path: compare without spaces.

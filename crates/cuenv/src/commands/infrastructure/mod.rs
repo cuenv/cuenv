@@ -29,7 +29,7 @@ mod lock;
 mod migrate;
 mod object_state;
 mod output;
-mod provider;
+pub(crate) mod provider;
 mod provider_environment;
 mod resolve;
 mod run;

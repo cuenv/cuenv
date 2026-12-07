@@ -305,6 +305,25 @@ impl fmt::Display for Platform {
     }
 }
 
+/// The highest of `versions` that is a plain `major.minor.patch` release with
+/// no prerelease or build suffix, as published.
+#[must_use]
+pub fn newest_stable<'version>(
+    versions: impl IntoIterator<Item = &'version str>,
+) -> Option<String> {
+    versions
+        .into_iter()
+        .filter(|version| validate_version(version).is_ok())
+        .filter_map(|version| {
+            semver::Version::parse(version)
+                .ok()
+                .filter(|parsed| parsed.pre.is_empty() && parsed.build.is_empty())
+                .map(|parsed| (parsed, version))
+        })
+        .max_by(|(left, _), (right, _)| left.cmp(right))
+        .map(|(_, version)| version.to_string())
+}
+
 /// Terraform platform of the running host, displayed as, for example, `linux_amd64`.
 ///
 /// # Errors
@@ -844,6 +863,30 @@ impl ProviderInstaller {
             )));
         }
         Ok(checksums)
+    }
+
+    /// The newest stable (not a prerelease) version of `source` its registry
+    /// lists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InfrastructureError::Configuration`] for an invalid source and
+    /// [`InfrastructureError::Install`] when the registry cannot be read or
+    /// lists no stable version.
+    pub async fn latest_stable_version(&self, source: &ProviderSource) -> Result<String> {
+        source.validate()?;
+        let base = self.providers_base_url(&source.hostname).await?;
+        let versions_url = format!("{base}{}/{}/versions", source.namespace, source.type_name);
+        let versions: ProviderVersions = self
+            .get_document(&versions_url, "provider version list")
+            .await?;
+        newest_stable(
+            versions
+                .versions
+                .iter()
+                .map(|published| published.version.as_str()),
+        )
+        .ok_or_else(|| InfrastructureError::install(format!("{source} lists no stable version")))
     }
 
     /// Return the cached install if `directory` holds a verified one.
@@ -2009,5 +2052,55 @@ mod tests {
         let staging_path = staging.path().to_path_buf();
         drop(staging);
         assert!(!staging_path.exists());
+    }
+}
+
+#[cfg(test)]
+mod newest_stable_tests {
+    use super::newest_stable;
+    use proptest::prelude::*;
+
+    #[test]
+    fn prereleases_builds_and_junk_are_never_newest() {
+        let versions = [
+            "3.8.0",
+            "3.10.0",
+            "3.9.1",
+            "4.0.0-beta.1",
+            "4.0.0+meta",
+            "x",
+            "",
+        ];
+        assert_eq!(newest_stable(versions), Some("3.10.0".to_string()));
+        assert_eq!(newest_stable(["1.0.0-rc.1"]), None);
+        assert_eq!(newest_stable([]), None);
+    }
+
+    proptest! {
+        /// The newest stable version is a member that no stable member beats.
+        #[test]
+        fn newest_is_a_maximal_stable_member(
+            releases in proptest::collection::vec((0_u64..20, 0_u64..20, 0_u64..20, any::<bool>()), 1..12),
+        ) {
+            let texts: Vec<String> = releases
+                .iter()
+                .map(|(major, minor, patch, pre)| {
+                    if *pre { format!("{major}.{minor}.{patch}-rc.1") } else { format!("{major}.{minor}.{patch}") }
+                })
+                .collect();
+            let stable: Vec<semver::Version> = texts
+                .iter()
+                .filter_map(|text| semver::Version::parse(text).ok())
+                .filter(|version| version.pre.is_empty())
+                .collect();
+            match newest_stable(texts.iter().map(String::as_str)) {
+                None => prop_assert!(stable.is_empty()),
+                Some(newest) => {
+                    let newest = semver::Version::parse(&newest).unwrap();
+                    prop_assert!(stable.contains(&newest));
+                    prop_assert!(stable.iter().all(|version| *version <= newest));
+                }
+            }
+        }
     }
 }
