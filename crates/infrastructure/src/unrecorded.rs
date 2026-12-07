@@ -860,6 +860,16 @@ fn read_unrecorded_file(file: &Path) -> Result<UnrecordedFile> {
             ));
         }
     }
+    // The record holds user data: read it with cuenv's own reader first, which
+    // refuses what would not read back exactly (a repeated key, excessive
+    // nesting, a number that would round).
+    crate::type_system::check_json_numbers(&bytes).map_err(|problem| {
+        kinded_file_problem(
+            file,
+            UnrecordedFileProblem::Format,
+            format!("it is not a valid unrecorded record ({problem})"),
+        )
+    })?;
     let document: UnrecordedFile = serde_json::from_slice(&bytes).map_err(|error| {
         // serde messages can quote the offending value; report the
         // position only.

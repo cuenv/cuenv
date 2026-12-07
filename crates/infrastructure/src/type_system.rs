@@ -16,11 +16,11 @@ use std::fmt::{self, Write as _};
 use std::str::FromStr;
 
 use serde::Deserialize;
-use serde::de::{MapAccess, Visitor};
+use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde_json::Number as JsonNumber;
-use serde_json::value::RawValue;
 
 use crate::error::{InfrastructureError, Result};
+use crate::lossless_json::{self, Node};
 use crate::references::ConfigurationSelector;
 
 /// MessagePack extension code cty uses for unknown values.
@@ -41,14 +41,12 @@ impl fmt::Debug for Number {
 impl FromStr for Number {
     type Err = InfrastructureError;
     fn from_str(text: &str) -> Result<Self> {
-        let raw: &RawValue = serde_json::from_str(text)
-            .map_err(|_| InfrastructureError::codec("invalid numeric literal"))?;
-        if !matches!(raw.get().as_bytes().first(), Some(b'-' | b'0'..=b'9')) {
-            return Err(InfrastructureError::codec("invalid numeric literal"));
+        match lossless_json::parse(text) {
+            Ok(Node::Number(literal)) => Ok(Self {
+                text: literal.to_string(),
+            }),
+            _ => Err(InfrastructureError::codec("invalid numeric literal")),
         }
-        checked_number(Self {
-            text: raw.get().to_string(),
-        })
     }
 }
 
@@ -96,9 +94,10 @@ pub struct JsonNumberToken {
 ///
 /// # Errors
 /// Returns a value-free error for malformed JSON or invalid numeric literals.
-pub fn scan_json_numbers(raw: &RawValue) -> Result<Vec<JsonNumberToken>> {
+pub fn scan_json_numbers(text: &str) -> Result<Vec<JsonNumberToken>> {
+    let node = parse_json_tree(text)?;
     let mut tokens = Vec::new();
-    walk_json_numbers(raw, &mut Vec::new(), &mut tokens)?;
+    walk_json_numbers(&node, &mut Vec::new(), &mut tokens)?;
     Ok(tokens)
 }
 
@@ -109,26 +108,43 @@ pub fn scan_json_numbers(raw: &RawValue) -> Result<Vec<JsonNumberToken>> {
 /// # Errors
 /// Returns a value-free error when an ordinary numeric token would round.
 pub fn parse_json_preserving_numbers(
-    raw: &RawValue,
+    text: &str,
     numeric_paths: &[Vec<ConfigurationSelector>],
 ) -> Result<serde_json::Value> {
-    parse_raw_json(
-        raw,
+    let node = parse_json_tree(text)?;
+    node_to_json(
+        &node,
         &mut Vec::new(),
         &numeric_paths.iter().cloned().collect(),
     )
 }
 
-/// Deserialize an open-ended JSON value without rounding numbers or treating
-/// serde_json's private map keys as scalar values.
+/// A parsed document as a default JSON value, refusing any number that would
+/// round.
+pub(crate) fn exact_json(node: &Node<'_>) -> Result<serde_json::Value> {
+    node_to_json(node, &mut Vec::new(), &BTreeSet::new())
+}
+
+/// Read JSON text without `serde_json` interpreting its structure, so user
+/// data cannot collide with that crate's private keys.
+fn parse_json_tree(text: &str) -> Result<Node<'_>> {
+    lossless_json::parse(text).map_err(|_| json_number_error())
+}
+
+/// Deserialize an open-ended JSON value without treating serde_json's
+/// private map keys as scalar values.
+///
+/// Numbers arrive as `serde_json` decoded them, so a decimal that does not fit
+/// a 64-bit integer or `f64` is already rounded. Text sources must therefore
+/// pass [`check_json_numbers`] (or be read with [`parse_json_preserving_numbers`])
+/// before they reach this function.
 pub(crate) fn deserialize_json_value<'de, D>(
     deserializer: D,
 ) -> std::result::Result<serde_json::Value, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let raw = Box::<RawValue>::deserialize(deserializer)?;
-    parse_json_preserving_numbers(&raw, &[]).map_err(serde::de::Error::custom)
+    ExactValue::deserialize(deserializer).map(|value| value.0)
 }
 
 /// Deserialize an optional open-ended JSON value with the same guarantees.
@@ -138,33 +154,153 @@ pub(crate) fn deserialize_optional_json_value<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    Option::<Box<RawValue>>::deserialize(deserializer)?
-        .map(|raw| parse_json_preserving_numbers(&raw, &[]).map_err(serde::de::Error::custom))
-        .transpose()
+    Option::<ExactValue>::deserialize(deserializer).map(|value| value.map(|value| value.0))
+}
+
+/// Refuse JSON text that is malformed, repeats an object key, nests too deep,
+/// or holds a number that `serde_json` would round. A document that passes
+/// reads back through `serde_json` without losing a digit.
+///
+/// # Errors
+/// Returns a value-free description of the first problem.
+pub(crate) fn check_json_numbers(bytes: &[u8]) -> std::result::Result<(), String> {
+    let node = lossless_json::parse_bytes(bytes).map_err(|error| error.describe())?;
+    if has_inexact_number(&node) {
+        return Err("a number cannot be represented exactly".to_string());
+    }
+    Ok(())
+}
+
+/// Whether any number in the document would round when read as a default
+/// JSON number.
+pub(crate) fn has_inexact_number(node: &Node<'_>) -> bool {
+    match node {
+        Node::Object(fields) => fields.values().any(has_inexact_number),
+        Node::Array(elements) => elements.iter().any(has_inexact_number),
+        Node::Number(literal) => literal
+            .parse::<Number>()
+            .map_or(true, |number| number.as_json_number().is_none()),
+        Node::Null | Node::Bool(_) | Node::String(_) => false,
+    }
+}
+
+/// A JSON value built entry by entry, so no object key is ever special.
+pub(crate) struct ExactValue(pub(crate) serde_json::Value);
+
+impl<'de> Deserialize<'de> for ExactValue {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ExactVisitor;
+
+        impl<'de> Visitor<'de> for ExactVisitor {
+            type Value = ExactValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                value: bool,
+            ) -> std::result::Result<ExactValue, E> {
+                Ok(ExactValue(serde_json::Value::Bool(value)))
+            }
+
+            fn visit_i64<E: serde::de::Error>(
+                self,
+                value: i64,
+            ) -> std::result::Result<ExactValue, E> {
+                Ok(ExactValue(value.into()))
+            }
+
+            fn visit_u64<E: serde::de::Error>(
+                self,
+                value: u64,
+            ) -> std::result::Result<ExactValue, E> {
+                Ok(ExactValue(value.into()))
+            }
+
+            fn visit_f64<E: serde::de::Error>(
+                self,
+                value: f64,
+            ) -> std::result::Result<ExactValue, E> {
+                JsonNumber::from_f64(value)
+                    .map(|number| ExactValue(serde_json::Value::Number(number)))
+                    .ok_or_else(|| E::custom("non-finite number"))
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                value: &str,
+            ) -> std::result::Result<ExactValue, E> {
+                Ok(ExactValue(serde_json::Value::String(value.to_string())))
+            }
+
+            fn visit_string<E: serde::de::Error>(
+                self,
+                value: String,
+            ) -> std::result::Result<ExactValue, E> {
+                Ok(ExactValue(serde_json::Value::String(value)))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<ExactValue, E> {
+                Ok(ExactValue(serde_json::Value::Null))
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<ExactValue, E> {
+                Ok(ExactValue(serde_json::Value::Null))
+            }
+
+            fn visit_some<D2>(self, deserializer: D2) -> std::result::Result<ExactValue, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                ExactValue::deserialize(deserializer)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> std::result::Result<ExactValue, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut elements = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+                while let Some(element) = seq.next_element::<ExactValue>()? {
+                    elements.push(element.0);
+                }
+                Ok(ExactValue(serde_json::Value::Array(elements)))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> std::result::Result<ExactValue, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut object = serde_json::Map::new();
+                while let Some((key, value)) = map.next_entry::<String, ExactValue>()? {
+                    object.insert(key, value.0);
+                }
+                Ok(ExactValue(serde_json::Value::Object(object)))
+            }
+        }
+
+        deserializer.deserialize_any(ExactVisitor)
+    }
 }
 
 fn walk_json_numbers(
-    raw: &RawValue,
+    node: &Node<'_>,
     path: &mut Vec<ConfigurationSelector>,
     tokens: &mut Vec<JsonNumberToken>,
 ) -> Result<()> {
-    if path.len() >= 128 {
-        return Err(InfrastructureError::codec(
-            "JSON nesting exceeds the supported depth",
-        ));
-    }
-    match raw.get().as_bytes().first() {
-        Some(b'{') => {
-            let fields = raw_object(raw)?;
+    match node {
+        Node::Object(fields) => {
             for (name, value) in fields {
-                path.push(ConfigurationSelector::Field(name));
-                walk_json_numbers(&value, path, tokens)?;
+                path.push(ConfigurationSelector::Field(name.clone()));
+                walk_json_numbers(value, path, tokens)?;
                 path.pop();
             }
         }
-        Some(b'[') => {
-            let elements: Vec<Box<RawValue>> =
-                serde_json::from_str(raw.get()).map_err(|_| json_number_error())?;
+        Node::Array(elements) => {
             for (index, value) in elements.iter().enumerate() {
                 path.push(ConfigurationSelector::Index(
                     i64::try_from(index).map_err(|_| json_number_error())?,
@@ -173,11 +309,11 @@ fn walk_json_numbers(
                 path.pop();
             }
         }
-        Some(b'-' | b'0'..=b'9') => tokens.push(JsonNumberToken {
+        Node::Number(literal) => tokens.push(JsonNumberToken {
             path: path.clone(),
-            number: raw.get().parse()?,
+            number: literal.parse()?,
         }),
-        _ => {}
+        Node::Null | Node::Bool(_) | Node::String(_) => {}
     }
     Ok(())
 }
@@ -186,85 +322,36 @@ fn json_number_error() -> InfrastructureError {
     InfrastructureError::codec("JSON numeric data could not be decoded losslessly")
 }
 
-/// Decode object members without losing duplicate keys before validation.
-fn raw_object(raw: &RawValue) -> Result<BTreeMap<String, Box<RawValue>>> {
-    struct Fields(BTreeMap<String, Box<RawValue>>);
-
-    impl<'de> Deserialize<'de> for Fields {
-        fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            struct FieldsVisitor;
-
-            impl<'de> Visitor<'de> for FieldsVisitor {
-                type Value = Fields;
-
-                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    formatter.write_str("a JSON object with unique keys")
-                }
-
-                fn visit_map<M>(self, mut map: M) -> std::result::Result<Fields, M::Error>
-                where
-                    M: MapAccess<'de>,
-                {
-                    let mut fields = BTreeMap::new();
-                    while let Some((key, value)) = map.next_entry::<String, Box<RawValue>>()? {
-                        if fields.insert(key, value).is_some() {
-                            return Err(serde::de::Error::custom("duplicate JSON object key"));
-                        }
-                    }
-                    Ok(Fields(fields))
-                }
-            }
-
-            deserializer.deserialize_map(FieldsVisitor)
-        }
-    }
-
-    serde_json::from_str::<Fields>(raw.get())
-        .map(|fields| fields.0)
-        .map_err(|_| json_number_error())
-}
-
-fn parse_raw_json(
-    raw: &RawValue,
+fn node_to_json(
+    node: &Node<'_>,
     path: &mut Vec<ConfigurationSelector>,
     preserved: &BTreeSet<Vec<ConfigurationSelector>>,
 ) -> Result<serde_json::Value> {
     use serde_json::Value as Json;
-    if path.len() >= 128 {
-        return Err(InfrastructureError::codec(
-            "JSON nesting exceeds the supported depth",
-        ));
-    }
-    match raw.get().as_bytes().first() {
-        Some(b'{') => {
-            let fields = raw_object(raw)?;
+    match node {
+        Node::Object(fields) => {
             let mut object = serde_json::Map::new();
-            for (name, raw) in fields {
+            for (name, child) in fields {
                 path.push(ConfigurationSelector::Field(name.clone()));
-                let value = parse_raw_json(&raw, path, preserved)?;
+                let value = node_to_json(child, path, preserved)?;
                 path.pop();
-                object.insert(name, value);
+                object.insert(name.clone(), value);
             }
             Ok(Json::Object(object))
         }
-        Some(b'[') => {
-            let elements: Vec<Box<RawValue>> =
-                serde_json::from_str(raw.get()).map_err(|_| json_number_error())?;
+        Node::Array(elements) => {
             let mut array = Vec::with_capacity(elements.len());
-            for (index, raw) in elements.iter().enumerate() {
+            for (index, child) in elements.iter().enumerate() {
                 path.push(ConfigurationSelector::Index(
                     i64::try_from(index).map_err(|_| json_number_error())?,
                 ));
-                array.push(parse_raw_json(raw, path, preserved)?);
+                array.push(node_to_json(child, path, preserved)?);
                 path.pop();
             }
             Ok(Json::Array(array))
         }
-        Some(b'-' | b'0'..=b'9') => {
-            let number: Number = raw.get().parse()?;
+        Node::Number(literal) => {
+            let number: Number = literal.parse()?;
             if preserved.contains(path) {
                 return Ok(Json::String(number.text));
             }
@@ -273,7 +360,9 @@ fn parse_raw_json(
                 .map(Json::Number)
                 .ok_or_else(json_number_error)
         }
-        _ => serde_json::from_str(raw.get()).map_err(|_| json_number_error()),
+        Node::String(text) => Ok(Json::String(text.clone())),
+        Node::Bool(value) => Ok(Json::Bool(*value)),
+        Node::Null => Ok(Json::Null),
     }
 }
 
@@ -1243,12 +1332,7 @@ fn numbers_equal(left: &Number, right: &Number) -> bool {
 }
 
 fn checked_number(number: Number) -> Result<Number> {
-    let raw: &RawValue = serde_json::from_str(number.as_str())
-        .map_err(|_| InfrastructureError::codec("invalid numeric literal"))?;
-    if !matches!(raw.get().as_bytes().first(), Some(b'-' | b'0'..=b'9')) {
-        return Err(InfrastructureError::codec("invalid numeric literal"));
-    }
-    Ok(number)
+    number.as_str().parse::<Number>().map(|_| number)
 }
 
 /// Recover the exact rational binary float as a finite decimal. A shortest
@@ -1499,19 +1583,13 @@ pub fn value_at_path<'value>(value: &'value Value, path: &[PathStep]) -> Option<
 ///
 /// Returns [`InfrastructureError::Codec`] when the JSON does not fit `value_type`.
 pub fn from_json_bytes(bytes: &[u8], value_type: &Type) -> Result<Value> {
-    let raw: &RawValue = serde_json::from_slice(bytes).map_err(|error| {
-        InfrastructureError::codec(format!(
-            "invalid JSON value ({} at line {}, column {})",
-            crate::error::json_error_category(&error),
-            error.line(),
-            error.column()
-        ))
+    let node = lossless_json::parse_bytes(bytes).map_err(|error| {
+        InfrastructureError::codec(format!("invalid JSON value ({})", error.describe()))
     })?;
-    let paths: Vec<_> = scan_json_numbers(raw)?
-        .into_iter()
-        .map(|token| token.path)
-        .collect();
-    let json = parse_json_preserving_numbers(raw, &paths)?;
+    let mut tokens = Vec::new();
+    walk_json_numbers(&node, &mut Vec::new(), &mut tokens)?;
+    let paths = tokens.into_iter().map(|token| token.path).collect();
+    let json = node_to_json(&node, &mut Vec::new(), &paths)?;
     from_state_json(&json, value_type)
 }
 
@@ -1634,8 +1712,7 @@ mod tests {
 
     #[test]
     fn raw_json_numbers_preserve_only_explicit_numeric_paths_and_reserved_objects() -> Result<()> {
-        let raw: &RawValue = serde_json::from_str(r#"{"items":[{"count":18446744073709551617,"text":"18446744073709551617"}],"ordinary":{"$serde_json::private::Number":"42"},"half":0.5}"#)
-            .map_err(|_| json_number_error())?;
+        let raw = r#"{"items":[{"count":18446744073709551617,"text":"18446744073709551617"}],"ordinary":{"$serde_json::private::Number":"42"},"half":0.5}"#;
         let tokens = scan_json_numbers(raw)?;
         assert_eq!(tokens.len(), 2);
         let path = vec![
@@ -1667,18 +1744,15 @@ mod tests {
     }
 
     #[test]
-    fn raw_json_traversals_refuse_excessive_depth_without_rendering_input() -> Result<()> {
+    fn raw_json_traversals_refuse_excessive_depth_without_rendering_input() {
         let text = format!("{}123{}", "[".repeat(256), "]".repeat(256));
-        let raw = RawValue::from_string(text).map_err(|_| json_number_error())?;
-        assert!(scan_json_numbers(&raw).is_err());
-        assert!(parse_json_preserving_numbers(&raw, &[]).is_err());
-        Ok(())
+        assert!(scan_json_numbers(&text).is_err());
+        assert!(parse_json_preserving_numbers(&text, &[]).is_err());
     }
 
     #[test]
-    fn raw_json_traversals_refuse_duplicate_keys_without_rendering_input() -> Result<()> {
-        let raw: &RawValue = serde_json::from_str(r#"{"secret":18446744073709551617,"secret":1}"#)
-            .map_err(|_| json_number_error())?;
+    fn raw_json_traversals_refuse_duplicate_keys_without_rendering_input() {
+        let raw = r#"{"secret":18446744073709551617,"secret":1}"#;
         let scan = scan_json_numbers(raw).unwrap_err();
         let parse = parse_json_preserving_numbers(raw, &[]).unwrap_err();
         for error in [scan, parse] {
@@ -1686,7 +1760,6 @@ mod tests {
             assert!(!rendered.contains("secret"));
             assert!(!rendered.contains("18446744073709551617"));
         }
-        Ok(())
     }
 
     #[tokio::test]

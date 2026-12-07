@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 
 use super::key::TenantPath;
 use crate::error::{InfrastructureError, Result};
+use crate::lossless_json::{self, Node};
 use crate::state::{LastWriter, LockIdentity, LockInformation, ManagedResource, ResourceAddress};
 use crate::tenant::ProjectInstance;
 
@@ -253,129 +254,66 @@ pub struct StateDocument {
     pub extra: Map<String, Value>,
 }
 
-struct UniqueRawObject(BTreeMap<String, Box<serde_json::value::RawValue>>);
+/// Keys `serde_json` gives a meaning of its own. A document never holds them
+/// outside the records, where user data can use any key.
+fn is_reserved_key(name: &str) -> bool {
+    matches!(
+        name,
+        "$serde_json::private::RawValue" | "$serde_json::private::Number"
+    )
+}
 
-impl<'de> Deserialize<'de> for UniqueRawObject {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct ObjectVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
-            type Value = UniqueRawObject;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("an object with unique field names")
+fn reject_reserved_keys(node: &Node<'_>) -> Result<()> {
+    match node {
+        Node::Object(fields) => fields.iter().try_for_each(|(name, child)| {
+            if is_reserved_key(name) {
+                Err(InfrastructureError::state(
+                    "object storage state contains unsupported extension metadata",
+                ))
+            } else {
+                reject_reserved_keys(child)
             }
-
-            fn visit_map<M>(self, mut access: M) -> std::result::Result<Self::Value, M::Error>
-            where
-                M: serde::de::MapAccess<'de>,
-            {
-                let mut fields = BTreeMap::new();
-                while let Some((name, value)) =
-                    access.next_entry::<String, Box<serde_json::value::RawValue>>()?
-                {
-                    if fields.insert(name, value).is_some() {
-                        return Err(serde::de::Error::custom("duplicate object field"));
-                    }
-                }
-                Ok(UniqueRawObject(fields))
-            }
-        }
-        deserializer.deserialize_map(ObjectVisitor)
+        }),
+        Node::Array(elements) => elements.iter().try_for_each(reject_reserved_keys),
+        Node::Null | Node::Bool(_) | Node::Number(_) | Node::String(_) => Ok(()),
     }
 }
 
-#[derive(Clone, Copy)]
-enum ReservedKeys {
-    Allow,
-    Reject,
-}
-
-fn validate_raw_value(
-    raw: &serde_json::value::RawValue,
-    policy: ReservedKeys,
-    depth: usize,
-) -> Result<()> {
-    if depth >= 128 {
+/// Refuse extension metadata anywhere but in the records.
+fn validate_document(node: &Node<'_>) -> Result<()> {
+    let Node::Object(fields) = node else {
         return Err(InfrastructureError::state(
-            "object storage state nesting is too deep",
+            "object storage state document does not decode",
         ));
-    }
-    match raw.get().as_bytes().first() {
-        Some(b'{') => {
-            let fields: UniqueRawObject = serde_json::from_str(raw.get()).map_err(|_| {
-                InfrastructureError::state("object storage state document does not decode")
-            })?;
-            for (name, child) in fields.0 {
-                if matches!(policy, ReservedKeys::Reject)
-                    && matches!(
-                        name.as_str(),
-                        "$serde_json::private::RawValue" | "$serde_json::private::Number"
-                    )
-                {
-                    return Err(InfrastructureError::state(
-                        "object storage state contains unsupported extension metadata",
-                    ));
-                }
-                validate_raw_value(&child, policy, depth + 1)?;
-            }
-        }
-        Some(b'[') => {
-            let elements: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(raw.get())
-                .map_err(|_| {
-                InfrastructureError::state("object storage state document does not decode")
-            })?;
-            for element in elements {
-                validate_raw_value(&element, policy, depth + 1)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn validate_raw_document(raw: &serde_json::value::RawValue) -> Result<()> {
-    let fields: UniqueRawObject = serde_json::from_str(raw.get())
-        .map_err(|_| InfrastructureError::state("object storage state document does not decode"))?;
-    for (name, child) in fields.0 {
-        if matches!(
-            name.as_str(),
-            "$serde_json::private::RawValue" | "$serde_json::private::Number"
-        ) {
+    };
+    fields.iter().try_for_each(|(name, child)| {
+        if is_reserved_key(name) {
             return Err(InfrastructureError::state(
                 "object storage state contains unsupported extension metadata",
             ));
         }
-        let policy = if name == "records" {
-            ReservedKeys::Allow
+        if name == "records" {
+            Ok(())
         } else {
-            ReservedKeys::Reject
-        };
-        validate_raw_value(&child, policy, 1)?;
-    }
-    Ok(())
+            reject_reserved_keys(child)
+        }
+    })
 }
 
+/// Records are user data, so they are read entry by entry and never through
+/// `serde_json::Value`'s own deserialization.
 fn deserialize_records<'de, D>(
     deserializer: D,
 ) -> std::result::Result<BTreeMap<String, Value>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let fields = UniqueRawObject::deserialize(deserializer)?;
-    fields
-        .0
-        .into_iter()
-        .map(|(name, raw)| {
-            validate_raw_value(&raw, ReservedKeys::Allow, 1).map_err(serde::de::Error::custom)?;
-            let value = crate::type_system::parse_json_preserving_numbers(&raw, &[])
-                .map_err(serde::de::Error::custom)?;
-            Ok((name, value))
-        })
-        .collect()
+    BTreeMap::<String, crate::type_system::ExactValue>::deserialize(deserializer).map(|records| {
+        records
+            .into_iter()
+            .map(|(address, record)| (address, record.0))
+            .collect()
+    })
 }
 
 impl std::fmt::Debug for StateDocument {
@@ -416,17 +354,14 @@ impl StateDocument {
     /// Returns [`InfrastructureError::State`] or
     /// [`InfrastructureError::StateSchemaNewer`].
     pub fn decode(bytes: &[u8], path: &TenantPath, _key: &str) -> Result<Self> {
-        let raw: &serde_json::value::RawValue = serde_json::from_slice(bytes).map_err(|_| {
+        // The text is read by cuenv's own lossless reader, which refuses a
+        // repeated key and excessive nesting. After it has accepted the text
+        // every number reads back exactly through `serde_json`.
+        let node = lossless_json::parse_bytes(bytes).map_err(|_| {
             InfrastructureError::state("object storage state document does not decode")
         })?;
-        validate_raw_document(raw)?;
-        let numbers = crate::type_system::scan_json_numbers(raw).map_err(|_| {
-            InfrastructureError::state("object storage state document does not decode")
-        })?;
-        if numbers
-            .iter()
-            .any(|token| token.number.as_json_number().is_none())
-        {
+        validate_document(&node)?;
+        if crate::type_system::has_inexact_number(&node) {
             return Err(InfrastructureError::state(
                 "object storage state has a number that cannot be represented exactly",
             ));
