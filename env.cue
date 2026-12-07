@@ -109,7 +109,24 @@ schema.#Project & {
 	// Hooks & Formatters
 	// ============================================================================
 
-	hooks: onEnter: nix: xNix.#NixFlake
+	hooks: {
+		onEnter: nix: xNix.#NixFlake
+
+		// Run by the git pre-push hook that `cuenv sync git-hooks` installs: the
+		// checks CLAUDE.md asks for before a commit that do not need a build.
+		prePush: {
+			fmt: {
+				command: "cuenv"
+				args: ["fmt"]
+				inputs: ["crates/**", "apps/**", "tools/**", "**/*.cue", "nix/rustfmt.json"]
+			}
+			"schema-docs": {
+				command: "cuenv"
+				args: ["task", "ci.schema-docs-check"]
+				inputs: _schemaDocsInputs
+			}
+		}
+	}
 
 	formatters: rust: {edition: _rustfmt.edition, config: _rustfmt.config}
 
@@ -129,7 +146,11 @@ schema.#Project & {
 		CLOUDFLARE_ACCOUNT_ID: "0aeb879de8e3cdde5fb3d413025222ce"
 
 		environment: production: {
-			CLOUDFLARE_API_TOKEN: schema.#OnePasswordRef & {ref: "op://cuenv-github/cloudflare/password"}
+			// Only the docs deploy and preview tasks use the Cloudflare token.
+			CLOUDFLARE_API_TOKEN: {
+				value: schema.#OnePasswordRef & {ref: "op://cuenv-github/cloudflare/password"}
+				policies: [{allowTasks: ["docs.deploy", "docs.preview"]}]
+			}
 			CODECOV_TOKEN:        schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
 			VSCE_PAT:             schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
 		}
