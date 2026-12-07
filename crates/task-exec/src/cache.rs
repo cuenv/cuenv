@@ -1826,3 +1826,7 @@ pub struct RecordInput<'record> {
 #[cfg(test)]
 #[path = "cache_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cache_properties.rs"]
+mod properties;

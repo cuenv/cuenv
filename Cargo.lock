@@ -2129,6 +2129,7 @@ dependencies = [
  "hex",
  "libc",
  "petgraph 0.8.3",
+ "proptest",
  "prost",
  "regex",
  "rustix",
