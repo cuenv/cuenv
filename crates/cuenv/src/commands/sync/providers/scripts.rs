@@ -149,11 +149,8 @@ fn sync_project(
             });
         }
         (Drift::None, _) => format!("{shown}: in sync"),
-        (_, SyncMode::Check) => {
-            return Err(cuenv_core::Error::configuration(format!(
-                "{shown} does not match the project's scriptDirs; run `cuenv sync scripts` and commit it{clashes}"
-            )));
-        }
+        // The file is not committed, so a stale copy is no failure.
+        (_, SyncMode::Check) => format!("{shown}: not committed, written by `cuenv sync`"),
         (Drift::Orphaned, SyncMode::DryRun) => format!("{shown}: Would remove"),
         (_, SyncMode::DryRun) => format!("{shown}: Would update"),
         (_, SyncMode::Write) => {
@@ -169,6 +166,13 @@ fn sync_project(
             }
         }
     };
+    let ignored =
+        directories.is_some() && autosync::ensure_gitignored(project_dir, &request.options.mode)?;
+    if ignored && request.options.mode == SyncMode::Check {
+        return Err(cuenv_core::Error::configuration(format!(
+            ".gitignore does not ignore {shown}; run `cuenv sync scripts`{clashes}"
+        )));
+    }
     Ok(Line {
         text: format!("{text}{clashes}"),
         changed: drift != Drift::None,

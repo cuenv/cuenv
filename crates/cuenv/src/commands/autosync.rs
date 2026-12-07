@@ -15,9 +15,9 @@
 //!   imports them never fails to evaluate because they are missing or were
 //!   rendered by an older cuenv.
 //!
-//! When `CI` is set nothing is written, and a stale `scripts.gen.cue` is an
-//! error: generated files are committed, not made on a runner.
-//! `CUENV_AUTOSYNC=0` turns all of it off, and `cuenv sync`, whose `--check`
+//! `scripts.gen.cue` is not committed: it is written, and kept out of git by a
+//! managed `.gitignore` section, in CI as well. Everything else is written
+//! outside CI only. `CUENV_AUTOSYNC=0` turns all of it off, and `cuenv sync`, whose `--check`
 //! must see the files as they are, never syncs on its own.
 
 mod store;
@@ -45,7 +45,7 @@ pub use store::{FileStamp, InfrastructurePrint, RulesPrint, Store, stamps};
 pub enum AutoSyncMode {
     /// Rewrite what drifted.
     Write,
-    /// Write nothing; a stale `scripts.gen.cue` fails the command.
+    /// Write only `scripts.gen.cue`.
     Check,
     /// Leave generated files alone.
     Off,
@@ -102,6 +102,13 @@ impl AutoSync {
     pub fn disable(&self) {
         if let Ok(mut mode) = self.mode.lock() {
             *mode = AutoSyncMode::Off;
+        }
+    }
+
+    /// Write only `scripts.gen.cue` for the rest of the process.
+    pub fn scripts_only(&self) {
+        if let Ok(mut mode) = self.mode.lock() {
+            *mode = AutoSyncMode::Check;
         }
     }
 
@@ -248,13 +255,6 @@ impl CommandExecutor {
         if drift == Drift::None {
             return Ok(Evaluated::Current);
         }
-        if self.autosync.mode() == AutoSyncMode::Check {
-            return Err(cuenv_core::Error::configuration(format!(
-                "{} does not list the scripts of {}; run `cuenv sync scripts` and commit it",
-                scripts::GENERATED_FILE,
-                project_dir.display()
-            )));
-        }
         write_generated(project_dir, &self.package, written(&drift, &scan))?;
         Ok(Evaluated::Stale)
     }
@@ -265,7 +265,7 @@ impl CommandExecutor {
     /// a reference to a script added since resolves. True when a file was
     /// rewritten.
     pub(super) fn recover_scripts(&self, scope: RecoveryScope<'_>) -> bool {
-        self.autosync.mode() == AutoSyncMode::Write && recover(scope, &self.package)
+        self.autosync.mode() != AutoSyncMode::Off && recover(scope, &self.package)
     }
 
     fn autosync_codegen(&self, module_root: &Path, project_dir: &Path) -> Result<()> {
@@ -366,7 +366,55 @@ pub fn write_generated(
         }
     }
     cuenv_events::emit_stderr!(format!("cuenv: updated {}", relative_or_full(&path)));
+    if scan.is_some() {
+        report(ensure_gitignored(project_dir, &super::sync::provider::SyncMode::Write).map(|_| ()));
+    }
     Ok(())
+}
+
+/// The `.gitignore` section holding the generated scripts files.
+const GITIGNORE_SECTION: &str = "cuenv scripts";
+
+/// Keep `scripts.gen.cue` out of git, in a managed section of the module
+/// root's `.gitignore`. True when the file is, or would be, changed.
+///
+/// A copy already committed stays tracked until `git rm --cached` removes it.
+///
+/// # Errors
+///
+/// Returns an error when the `.gitignore` cannot be read or written.
+pub fn ensure_gitignored(
+    project_dir: &Path,
+    mode: &super::sync::provider::SyncMode,
+) -> Result<bool> {
+    let Some(module_root) = super::env_file::find_cue_module_root(project_dir) else {
+        return Ok(false);
+    };
+    let write = if *mode == super::sync::provider::SyncMode::Write {
+        cuenv_ignore::WriteMode::Write
+    } else {
+        cuenv_ignore::WriteMode::DryRun
+    };
+    let result = cuenv_ignore::IgnoreFiles::builder()
+        .directory(&module_root)
+        .require_git_repo(cuenv_ignore::GitRequirement::Optional)
+        .dry_run(write)
+        .section(
+            cuenv_ignore::IgnoreSection::new(GITIGNORE_SECTION).pattern(scripts::GENERATED_FILE),
+        )
+        .generate()
+        .map_err(|error| {
+            cuenv_core::Error::configuration(format!("cannot update .gitignore: {error}"))
+        })?;
+    Ok(result.files.iter().any(|file| {
+        matches!(
+            file.status,
+            cuenv_ignore::FileStatus::Created
+                | cuenv_ignore::FileStatus::Updated
+                | cuenv_ignore::FileStatus::WouldCreate
+                | cuenv_ignore::FileStatus::WouldUpdate
+        )
+    }))
 }
 
 fn relative_or_full(path: &Path) -> String {
@@ -411,9 +459,10 @@ pub fn recover(scope: RecoveryScope<'_>, package: &str) -> bool {
         .fold(false, |any, rewritten| any | rewritten)
 }
 
-/// Outside CI, [`recover`] every project of the module around `start`.
-pub fn recover_outside_ci(start: &Path, package: &str) {
-    if AutoSyncMode::from_environment() != AutoSyncMode::Write {
+/// [`recover`] every project of the module around `start`, in CI too: the file
+/// is not committed, so a runner makes it.
+pub fn recover_module(start: &Path, package: &str) {
+    if AutoSyncMode::from_environment() == AutoSyncMode::Off {
         return;
     }
     if let Some(module_root) = super::env_file::find_cue_module_root(start) {

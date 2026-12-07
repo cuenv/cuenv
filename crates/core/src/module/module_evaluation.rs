@@ -181,7 +181,10 @@ impl ModuleEvaluation {
                 if matches!(kind, InstanceKind::Project) {
                     crate::scripts::into_tasks(
                         &mut value,
-                        &slash_path(&relative_instance_path(&path)),
+                        crate::scripts::Location {
+                            root: &root,
+                            instance: &slash_path(&relative_instance_path(&path)),
+                        },
                         &mut script_problems,
                     );
                 }

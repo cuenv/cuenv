@@ -1131,9 +1131,9 @@ a fingerprint check: the size and modification time of each generated file,
 kept in `.cuenv/autosync.json` at the module root. Two cuenv processes never
 sync at once.
 
-When the `CI` environment variable is set, nothing is written and a stale
-`scripts.gen.cue` fails the command; `cuenv ci` fails the same way, and outside
-CI brings the files up to date before it starts. Set
+When the `CI` environment variable is set, only `scripts.gen.cue`, which is
+not committed, is written; `cuenv ci` brings it up to date before it starts.
+Everything else is left alone. Set
 `CUENV_AUTOSYNC=0` to turn automatic sync off. `cuenv sync` itself never
 syncs automatically. CI workflows, `cuenv.lock`, Git dependencies and the
 pre-push hook are only synced by

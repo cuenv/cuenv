@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-pub use scan::{Detected, Found, Scan, ScriptDirectory, scan, supported};
+pub use scan::{Detected, Found, Scan, ScriptDirectory, interpreter_of, scan, supported};
 
 /// The file cuenv writes a project's scripts to.
 pub const GENERATED_FILE: &str = "scripts.gen.cue";
@@ -59,16 +59,9 @@ fn render_body(scan: &Scan) -> String {
     let width = labels.iter().map(String::len).max().unwrap_or(0);
     let mut body = String::from("scripts: {\n");
     for (label, found) in labels.iter().zip(scan.scripts.values()) {
-        let file = quote(&found.file);
-        let fields = match &found.detected {
-            Detected::Program(program) => {
-                format!("file: {file}, interpreter: *{} | _", quote(program))
-            }
-            Detected::Unsupported(program) => {
-                format!("file: {file}, unsupported: {}", quote(program))
-            }
-            Detected::Ambiguous => format!("file: {file}"),
-        };
+        // Nothing that the file itself says: its interpreter is read from it
+        // when the project loads.
+        let fields = format!("file: {}", quote(&found.file));
         let _ = writeln!(
             body,
             "\t{label}:{:pad$} {{{fields}}}",
@@ -145,6 +138,30 @@ fn body_after_package(text: &str) -> Option<&str> {
     Some(after[line_end + 1..].trim_start_matches('\n'))
 }
 
+/// Where a project is in its CUE module.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Location<'a> {
+    /// The module root on disk.
+    pub root: &'a Path,
+    /// The project's directory relative to the module root, with `/`
+    /// separators, empty for the root.
+    pub instance: &'a str,
+}
+
+/// An entry with its interpreter read from the file unless the project set
+/// one.
+fn resolved(mut entry: ScriptEntry, location: Location<'_>) -> ScriptEntry {
+    let in_module = normalize(&join(location.instance, &entry.file));
+    if entry.interpreter.is_none() && entry.unsupported.is_none() {
+        match interpreter_of(&location.root.join(in_module)) {
+            Some(Detected::Program(program)) => entry.interpreter = Some(program),
+            Some(Detected::Unsupported(program)) => entry.unsupported = Some(program),
+            Some(Detected::Ambiguous) | None => {}
+        }
+    }
+    entry
+}
+
 /// One entry of an evaluated `scripts` field.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -182,11 +199,11 @@ type Converted = Result<Map<String, Value>, String>;
 /// Turn each entry of the project's `scripts` into a task of the same name,
 /// and record each problem against the task it concerns.
 ///
-/// `instance` is the project's directory relative to the module root, with
-/// `/` separators, empty for the root.
+/// `location` says where the project is in its module; the files of its
+/// scripts are read for the interpreters the generated file leaves out.
 pub(crate) fn into_tasks(
     value: &mut Value,
-    instance: &str,
+    location: Location<'_>,
     problems: &mut BTreeMap<String, Vec<String>>,
 ) {
     let Some(root) = value.as_object_mut() else {
@@ -205,12 +222,13 @@ pub(crate) fn into_tasks(
             let task = serde_json::from_value::<ScriptEntry>(entry.clone())
                 .map_err(|error| format!("script `{name}` could not be read: {error}"))
                 .map(|entry| {
+                    let entry = resolved(entry, location);
                     task_value(
                         name,
                         &entry,
                         &Origin {
                             directories: &directories,
-                            instance,
+                            instance: location.instance,
                         },
                     )
                 });
