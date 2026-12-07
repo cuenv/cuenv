@@ -751,16 +751,16 @@ would share a name are both left out until one is renamed or excluded. See
 ### #ProjectScript
 
 An entry of `scripts` on `#Project`: a file found in `scriptDirs`, written by
-cuenv (`file` only; the interpreter is read from the file when the project
-loads), plus what the project adds by name. It runs as a task of the same
+cuenv (`file`, `interpreter`, or `unsupported` for a shebang program cuenv does
+not run), plus what the project adds by name. It runs as a task of the same
 name. Tasks and pipelines reference it as `scripts.<name>`, in `dependsOn` and
 in `ci.pipelines.<name>.tasks`, and a script can be a step of a sequence or a
 child of a group.
 
 | Field          | Type                        | Description                                                  |
 | -------------- | --------------------------- | ------------------------------------------------------------ |
-| `file`         | `string`                    | The script, relative to the project, or from the module root with a leading `//`. Written by cuenv. |
-| `interpreter`  | `#ScriptInterpreter`        | Read from the shebang or extension when the project loads; set it when neither tells. |
+| `file`         | `string`                    | The script, relative to the project. Written by cuenv.        |
+| `interpreter`  | `#ScriptInterpreter`        | Written from the shebang or extension; set it when neither tells. |
 | `description`  | `string`                    | Shown by `cuenv task`.                                        |
 | `params`       | `#TaskParams`               | Checked, then passed as positional arguments and `--name value`. |
 | `dependsOn`    | `[...(#TaskNode \| #ProjectScript)]` | Tasks and scripts that run first.                    |

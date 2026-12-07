@@ -4,9 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{
-    Detected, Drift, Location, Scan, ScriptDirectory, drift, into_tasks, package_of, render, scan,
-};
+use super::{Detected, Drift, Scan, ScriptDirectory, drift, into_tasks, package_of, render, scan};
 
 fn write(path: &Path, contents: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -117,10 +115,10 @@ fn the_generated_file_lists_each_script_and_drifts_when_one_changes() {
     // Values aligned as `cue fmt` aligns them.
     assert!(text.ends_with(
         "scripts: {\n\
-         \tbuild:       {file: \"scripts/build.sh\"}\n\
+         \tbuild:       {file: \"scripts/build.sh\", interpreter: *\"bash\" | _}\n\
          \tlint:        {file: \"scripts/lint.sh\"}\n\
-         \t\"make-docs\": {file: \"scripts/make-docs.py\"}\n\
-         \tserve:       {file: \"scripts/serve.js\"}\n\
+         \t\"make-docs\": {file: \"scripts/make-docs.py\", interpreter: *\"python3\" | _}\n\
+         \tserve:       {file: \"scripts/serve.js\", unsupported: \"node\"}\n\
          }\n"
     ));
     fs::write(root.join(super::GENERATED_FILE), &text).unwrap();
@@ -138,12 +136,7 @@ fn the_generated_file_lists_each_script_and_drifts_when_one_changes() {
 fn converted(project: Value) -> (Value, BTreeMap<String, Vec<String>>) {
     let mut value = project;
     let mut problems = BTreeMap::new();
-    let root = tempfile::tempdir().unwrap();
-    let location = Location {
-        root: root.path(),
-        instance: "apps/web",
-    };
-    into_tasks(&mut value, location, &mut problems);
+    into_tasks(&mut value, "apps/web", &mut problems);
     (value, problems)
 }
 
@@ -401,55 +394,4 @@ mod pipeline_properties {
             prop_assert_eq!(tasks.last(), Some(&inline));
         }
     }
-}
-
-#[test]
-fn a_module_directory_is_written_from_the_module_and_its_interpreter_left_to_the_file() {
-    let module = tempfile::tempdir().unwrap();
-    let root = module.path();
-    write(&root.join("cue.mod/module.cue"), "module: \"x.dev/m\"\n");
-    write(&root.join("tools/ci/plan.sh"), "#!/usr/bin/env bash\n");
-    write(&root.join("tools/ci/serve.js"), "#!/usr/bin/env node\n");
-    write(&root.join("tools/ci/loose.sh"), "echo loose\n");
-    let project = root.join("ci");
-    fs::create_dir_all(&project).unwrap();
-    let directories = [ScriptDirectory {
-        from: Some("module".to_string()),
-        prefix: "ci-".to_string(),
-        ..directory("tools/ci")
-    }];
-    let found = scan(&project, &directories);
-    let text = render("ci", &found);
-    assert!(text.ends_with(
-        "scripts: {\n\
-         \t\"ci-loose\": {file: \"//tools/ci/loose.sh\"}\n\
-         \t\"ci-plan\":  {file: \"//tools/ci/plan.sh\"}\n\
-         \t\"ci-serve\": {file: \"//tools/ci/serve.js\"}\n\
-         }\n"
-    ));
-
-    // Loaded, the file is read for what runs it, and named from the project.
-    let mut value = json!({
-        "name": "ci",
-        "scriptDirs": [{"from": "module", "path": "tools/ci", "prefix": "ci-"}],
-        "scripts": {
-            "ci-plan": {"file": "//tools/ci/plan.sh"},
-            "ci-serve": {"file": "//tools/ci/serve.js"},
-            "ci-loose": {"file": "//tools/ci/loose.sh"},
-        },
-    });
-    let mut problems = BTreeMap::new();
-    let location = Location {
-        root,
-        instance: "ci",
-    };
-    into_tasks(&mut value, location, &mut problems);
-    let plan = &value["tasks"]["ci-plan"];
-    assert_eq!(plan["command"], "bash");
-    assert_eq!(plan["_cuenvScript"]["path"], "../tools/ci/plan.sh");
-    assert!(problems["ci-serve"][0].contains("node"), "{problems:?}");
-    assert!(
-        problems["ci-loose"][0].contains("ambiguous"),
-        "{problems:?}"
-    );
 }
