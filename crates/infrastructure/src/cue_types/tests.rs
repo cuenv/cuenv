@@ -827,7 +827,7 @@ fn generated_arguments_take_output_references_of_their_own_type() -> TestResult 
     let resource_import = types.resource_import("example_shapes");
     let data_import = types.data_source_import("example_shapes");
     for consumer in ["resource.#Resource", "data.#DataSource"] {
-        for (configuration, accepted) in [
+        for (configuration, listed) in [
             (
                 r#"{
                 string_argument: resourceProducer.outputs.output_token
@@ -917,6 +917,10 @@ value: consumer.configuration
 "#
                 ),
             )?;
+            // A managed write-only string argument takes an output reference
+            // (#796); a data source has no write-only argument at all.
+            let accepted = listed
+                || (consumer == "resource.#Resource" && configuration.contains("write_only:"));
             let output = cue_export(directory.path())?;
             assert_eq!(
                 output.status.success(),
