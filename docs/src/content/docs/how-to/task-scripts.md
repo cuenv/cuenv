@@ -178,6 +178,12 @@ alone, which does not read the failing reference, rewrites the file and
 evaluates once more. Outside CI, `cuenv ci` does the same before it starts. The check costs a
 directory read per script directory.
 
+The first reference to a script, before `scripts.gen.cue` exists at all, needs
+no manual step either: where a `.cue` file of the package mentions
+`scriptDirs` and the project has no generated file, cuenv writes an empty one
+(`scripts: {}`) so the reference resolves, then fills it in. If evaluation
+still fails, the empty file is removed again.
+
 - `cuenv sync scripts` writes the file explicitly; `--check` fails when it is
   stale or files clash, `--dry-run` shows what would change, `-A` covers every
   project of the module.
