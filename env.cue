@@ -461,7 +461,7 @@ schema.#Project & {
 				// Reads the checkout's git history and the CUE registry.
 				hermetic: false
 				command:  "cuenv"
-				args: ["release", "cue", "--version", "99.99.99", "--dry-run"]
+				args: ["release", "cue", "--version", "0.99.99", "--dry-run"]
 				inputs: ["env.cue", "cue.mod/**"]
 			}
 
