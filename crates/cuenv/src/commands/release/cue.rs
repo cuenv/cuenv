@@ -4,8 +4,9 @@
 //! and published with `cue mod publish`. With `--dry-run` the same steps run
 //! and `cue mod publish --dry-run` stops before anything is written.
 
-use cuenv_release::ReleaseBackend;
-use cuenv_release::{BackendContext, CargoManifest, CueRegistryBackend, CueRegistryConfig};
+use cuenv_release::{
+    BackendContext, CargoManifest, CueRegistryBackend, CueRegistryConfig, ReleaseBackend,
+};
 use std::path::Path;
 
 /// Options for the `release cue` command.
