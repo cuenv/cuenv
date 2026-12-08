@@ -182,6 +182,7 @@ schema.#Project & {
 		packages: strategy: "fixed"
 		backends: {
 			github: repo: "cuenv/cuenv"
+			cue: module: "github.com/cuenv/cuenv"
 			homebrew: {
 				tap:      "cuenv/homebrew-tap"
 				formula:  "cuenv"
@@ -260,6 +261,7 @@ schema.#Project & {
 				tasks: [
 					_t.ci."sync-check",
 					_t.ci."release-rehearsal",
+					_t.ci."cue-publish-rehearsal",
 					scripts["ci-cache-hit-check"],
 					_t.ci."schema-docs-check",
 					_t.ci."schema-compat",
@@ -451,6 +453,16 @@ schema.#Project & {
 				command:  "cuenv"
 				args: ["release", "prepare", "--since", "HEAD~1", "--version", "99.99.99", "--dry-run"]
 				inputs: ["env.cue", "Cargo.toml"]
+			}
+
+			// Rehearses the CUE module publish on every pull request: recreates
+			// the checked-out commit and runs `cue mod publish --dry-run` on it.
+			"cue-publish-rehearsal": schema.#Task & {
+				// Reads the checkout's git history and the CUE registry.
+				hermetic: false
+				command:  "cuenv"
+				args: ["release", "cue", "--version", "99.99.99", "--dry-run"]
+				inputs: ["env.cue", "cue.mod/**"]
 			}
 
 			// The result of this task is its exit status and the `cargo --version`

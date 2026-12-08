@@ -227,6 +227,7 @@ async fn execute_output_command(
         | Command::ReleaseBinaries { .. }
         | Command::ReleaseVerify { .. }
         | Command::ReleaseCheck { .. }
+        | Command::ReleaseCue { .. }
         | Command::ReleaseHomebrew { .. }) => {
             Some(execute_release_command(command, json_format).await)
         }
@@ -376,6 +377,22 @@ async fn execute_release_command(
                 Err(e) => Err(CliError::eval_with_help(
                     format!("Release check failed: {e}"),
                     "Run from the repository root of the project being released",
+                )),
+            }
+        }
+        Command::ReleaseCue {
+            path,
+            dry_run,
+            version,
+        } => {
+            let opts = commands::release::ReleaseCueOptions::new(path.clone())
+                .with_dry_run(*dry_run)
+                .with_version(version.clone());
+            match commands::release::execute_release_cue(opts).await {
+                Ok(output) => print_enveloped_output(&output, json_format, EnvelopeField::Result),
+                Err(e) => Err(CliError::eval_with_help(
+                    format!("Release cue failed: {e}"),
+                    "Check release.backends.cue in env.cue and that `cue` is installed and logged in",
                 )),
             }
         }

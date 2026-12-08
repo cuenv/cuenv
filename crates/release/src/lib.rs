@@ -63,7 +63,9 @@ pub mod version;
 
 // Re-export main types
 pub use artifact::{Artifact, ArtifactBuilder, ChecksumsManifest, PackagedArtifact, Target};
-pub use backends::{BackendContext, PublishResult, ReleaseBackend};
+pub use backends::{
+    BackendContext, CueRegistryBackend, CueRegistryConfig, PublishResult, ReleaseBackend,
+};
 pub use changelog::{ChangelogEntry, ChangelogGenerator};
 pub use changeset::{BumpType, Changeset, ChangesetManager, PackageChange};
 pub use commit_analyzer::{CommitAnalyzer, PackageAffect};

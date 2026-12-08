@@ -15,8 +15,8 @@ and published artifacts.
 The whole release family is **Partial**. It is genuinely useful — changesets,
 version aggregation, changelog generation, the unified `prepare` flow, and
 topological crates.io publishing all work — but it is **not** a turnkey
-end-to-end pipeline yet. CUE registry publishing fails fast as unimplemented on
-a real run, binary backend coverage is limited, and some commands carry explicit
+end-to-end pipeline yet. `cuenv release publish` does not publish CUE modules (use
+`cuenv release cue`), binary backend coverage is limited, and some commands carry explicit
 "not fully implemented" notes. Read the caveats in [Know the
 limits](#know-the-limits) and the authoritative
 [schema status](/reference/schema/status/) before relying on any step.
@@ -498,6 +498,24 @@ cuenv release homebrew --dry-run   # downloads the assets, prints the formula
 cuenv release homebrew             # pushes it to the tap
 ```
 
+### Publish the CUE module
+
+`release.backends.cue` configures `cuenv release cue`. It recreates the
+checked-out commit (files, executable bits, tracked symlinks) in a scratch
+repository with one commit and runs `cue mod publish v<version>` there, so
+build output and caches in the workspace never reach the registry. Credentials
+are whatever `cue` finds, such as `cue login` or `CUE_REGISTRY`. `module`, when
+set, must match the `module:` of `cue.mod/module.cue`.
+
+```cue
+release: backends: cue: module: "github.com/acme/app"
+```
+
+```bash
+cuenv release cue --dry-run   # runs `cue mod publish --dry-run`
+cuenv release cue             # publishes v<version>
+```
+
 Backends activate from configuration *and* environment: the GitHub backend
 needs `GITHUB_TOKEN`, and the Homebrew backend needs the token named by its
 `tokenEnv` (default `HOMEBREW_TAP_TOKEN`). Backends are also feature-gated at
@@ -509,9 +527,9 @@ will not offer them.
 The release family is **Partial**. Mirror these limits in your expectations —
 do not present it as a finished pipeline.
 
-- **CUE registry publishing is not implemented.** If you configure a `cue`
-  backend, `cuenv release publish` accepts it in `--dry-run` but **fails fast**
-  with "CUE registry release publishing is not implemented yet" on a real run.
+- **`cuenv release publish` does not publish CUE modules.** If you configure a
+  `cue` backend, `release publish` accepts it in `--dry-run` but **fails fast**
+  on a real run. Publish the module with `cuenv release cue` instead.
 - **Binary backend coverage is limited.** `release binaries` loads configured
   targets and backends from `env.cue`, but build-backend coverage is partial —
   validate artifacts before trusting a `--publish-only` run.

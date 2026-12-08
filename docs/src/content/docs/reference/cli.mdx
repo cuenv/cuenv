@@ -1578,6 +1578,29 @@ cuenv release check [OPTIONS]
 cuenv release check --version 0.83.0
 ```
 
+#### `cuenv release cue`
+
+Publish the project's CUE module to the CUE registry. It recreates the
+checked-out commit in a scratch repository and runs `cue mod publish
+v<version>` there, with the credentials `cue` finds (`cue login` or
+`CUE_REGISTRY`). Configured by `release.backends.cue`.
+
+```bash
+cuenv release cue [OPTIONS]
+```
+
+**Options:**
+
+- `-p, --path <PATH>`: Path to project root. Default: `.`
+- `--dry-run`: Run `cue mod publish --dry-run`; nothing is published.
+- `--version <VER>`: Version to release. Default: read from `Cargo.toml`.
+
+**Example:**
+
+```bash
+cuenv release cue --dry-run --version 0.86.0
+```
+
 #### `cuenv release homebrew`
 
 Publish the Homebrew formula for a release whose binaries are already
