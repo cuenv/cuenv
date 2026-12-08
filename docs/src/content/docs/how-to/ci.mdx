@@ -897,7 +897,7 @@ ci: pipelines: default: {
 
 ### Capture-backed annotations
 
-A `#TaskCaptureRef` names a task and one of its named captures; the executor
+An annotation can reference one of a task's named captures; the executor
 resolves the value after the task runs. This is how deploy preview URLs, build
 versions, or bundle sizes surface in CI summaries without piping between jobs.
 
@@ -924,14 +924,8 @@ let _t = tasks // inside the pipeline, `tasks` is the pipeline's own list
 ci: pipelines: default: {
     tasks: [_t.build]
     annotations: {
-        "Build version": schema.#TaskCaptureRef & {
-            cuenvTask:    "build"
-            cuenvCapture: "version"
-        }
-        "Bundle size": schema.#TaskCaptureRef & {
-            cuenvTask:    "build"
-            cuenvCapture: "size"
-        }
+        "Build version": _t.build.captures.version
+        "Bundle size":   _t.build.captures.size
     }
 }
 ```

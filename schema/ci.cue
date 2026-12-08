@@ -506,8 +506,9 @@ package schema
 	tasks?: [...#PipelineTask]
 
 	// Key-value annotations surfaced in CI reports and job summaries.
-	// Values can be literal strings or #TaskCaptureRef (resolved after execution).
-	annotations?: [string]: string | #TaskCaptureRef
+	// Values can be literal strings or a task's capture, resolved after
+	// execution: `tasks.deploy.captures.previewUrl`.
+	annotations?: [string]: string | #TaskCapture
 
 	// When true, a failing task does not abort the rest of the pipeline.
 	// Subsequent tasks whose dependencies failed are reported as Skipped

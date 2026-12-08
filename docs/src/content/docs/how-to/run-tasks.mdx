@@ -841,7 +841,7 @@ tasks: {
 }
 ```
 
-Captured values are not available as cross-task input refs (use `tasks.build.stdout` for whole-stream dependencies). Their primary surface is **CI pipeline annotations**: a `#TaskCaptureRef` names the producing task and capture key, and the resolved value appears in the GitHub job summary table.
+Captured values are not available as cross-task input refs (use `tasks.build.stdout` for whole-stream dependencies). Their primary surface is **CI pipeline annotations**: an annotation references the capture itself, and the resolved value appears in the GitHub job summary table.
 
 ```cue
 // Inside a pipeline, `tasks` names the pipeline's own list; reach the
@@ -853,12 +853,7 @@ ci: {
     pipelines: {
         default: {
             tasks: [_t.build]
-            annotations: {
-                "Preview URL": schema.#TaskCaptureRef & {
-                    cuenvTask:    "build"
-                    cuenvCapture: "previewUrl"
-                }
-            }
+            annotations: "Preview URL": _t.build.captures.previewUrl
         }
     }
 }

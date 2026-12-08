@@ -47,14 +47,8 @@ ci: {
 			// Captures from tasks can be surfaced as CI step annotations.
 			// The resolved values appear in the GitHub job summary table.
 			annotations: {
-				"Build version": schema.#TaskCaptureRef & {
-					cuenvTask:    "build"
-					cuenvCapture: "version"
-				}
-				"Bundle size": schema.#TaskCaptureRef & {
-					cuenvTask:    "build"
-					cuenvCapture: "size"
-				}
+				"Build version": ProjectTasks.build.captures.version
+				"Bundle size":   ProjectTasks.build.captures.size
 			}
 		}
 	}

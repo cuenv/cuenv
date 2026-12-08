@@ -809,52 +809,22 @@ tasks: {
 | `pattern` | `string`                    | Yes      | -          | Regex; the first capture group is stored |
 | `source`  | `"stdout" \| "stderr"`      | No       | `"stdout"` | Which output stream to match against     |
 
-See the [task captures how-to](/how-to/run-tasks/#captured-values) for a complete example including CI annotations.
-
-### #TaskCaptureRef
-
-A reference to a value captured by another task, resolved at runtime by the
-executor. Typically used inside CI annotations to surface a captured value (such
-as a preview URL).
+The task schema also stamps each capture with `cuenvCaptureRef`, `cuenvTask` and
+`cuenvCapture` (reserved), so a capture is its own reference. A pipeline
+annotation takes it directly:
 
 ```cue
-// Captures are defined on the task; refs go on the CI pipeline.
 // Inside a pipeline, `tasks` names the pipeline's own list, so the pipeline
 // reaches the project's tasks through a file-level alias.
 let _t = tasks
 
-tasks: {
-    deploy: schema.#Task & {
-        command: "deploy"
-        captures: {
-            previewUrl: { pattern: "Preview ready: (https://\\S+)" }
-        }
-    }
-}
-
-ci: {
-    providers: ["github"]
-    pipelines: {
-        default: {
-            tasks: [_t.deploy]
-            annotations: {
-                "Preview URL": schema.#TaskCaptureRef & {
-                    cuenvTask:    "deploy"
-                    cuenvCapture: "previewUrl"
-                }
-            }
-        }
-    }
+ci: pipelines: default: {
+    tasks: [_t.deploy.preview]
+    annotations: "Preview URL": _t.deploy.preview.captures.previewUrl
 }
 ```
 
-**Fields:**
-
-| Field             | Type     | Required | Description                              |
-| ----------------- | -------- | -------- | ---------------------------------------- |
-| `cuenvCaptureRef` | `true`   | Auto     | Discriminator (always true)              |
-| `cuenvTask`       | `string` | Yes      | Name of the task that produced the capture |
-| `cuenvCapture`    | `string` | Yes      | Name of the captured value               |
+See the [task captures how-to](/how-to/run-tasks/#captured-values) for a complete example including CI annotations.
 
 :::note
 `annotations` is a field on `#Pipeline` (inside `ci.pipelines.<name>`), not on `#Task`. Captures are defined on the task; their resolved values are surfaced through the pipeline's annotation map.

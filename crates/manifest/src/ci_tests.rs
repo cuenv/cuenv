@@ -433,6 +433,28 @@ fn test_pipeline_with_annotations() {
 }
 
 #[test]
+fn annotation_reads_a_task_capture_as_its_reference() {
+    // An annotation written as `tasks.deploy.preview.captures.previewUrl`
+    // exports the whole capture: its pattern and source as well as its ref.
+    let json = r#"{
+            "pattern": "Preview ready: (https://\\S+)",
+            "source": "stdout",
+            "cuenvCaptureRef": true,
+            "cuenvTask": "deploy.preview",
+            "cuenvCapture": "previewUrl"
+        }"#;
+    let annotation: AnnotationValue = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        annotation,
+        AnnotationValue::CaptureRef {
+            cuenv_capture_ref: true,
+            cuenv_task: "deploy.preview".to_string(),
+            cuenv_capture: "previewUrl".to_string(),
+        }
+    );
+}
+
+#[test]
 fn test_pipeline_concurrency_variants() {
     use super::{CancelInProgressConfig, TaskGitHubConfig};
 

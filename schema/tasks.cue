@@ -349,7 +349,7 @@ package schema
 	continueOnError?: bool | *false
 
 	// Named regex captures extracted from task stdout/stderr after execution
-	captures?: [string]: #TaskCapture
+	captures?: [string]~(capture,_): #TaskCapture & {cuenvTask: _name, cuenvCapture: capture}
 }
 
 // =============================================================================
@@ -505,19 +505,15 @@ _cuenvLeavesProject: "an input cannot leave the project directory: import the pr
 // =============================================================================
 
 // Regex capture from task output streams.
-// The first capture group's match becomes the named value.
+// The first capture group's match becomes the named value. A task's captures
+// are also references to their values, so a pipeline annotation takes one
+// directly: `annotations: "Preview URL": tasks.deploy.captures.previewUrl`.
 #TaskCapture: {
 	pattern!: string
 	source?:  "stdout" | "stderr" | *"stdout"
-}
 
-// Reference to a captured value, resolved at runtime by the executor.
-// Usage in annotations:
-//   annotations: "Preview URL": schema.#TaskCaptureRef & {
-//       cuenvTask: "deploy.preview", cuenvCapture: "previewUrl"
-//   }
-#TaskCaptureRef: {
+	// Which task and capture this is. The task schema fills these in. Reserved.
 	cuenvCaptureRef: true
-	cuenvTask!:      string
-	cuenvCapture!:   string
+	cuenvTask:       string
+	cuenvCapture:    string
 }

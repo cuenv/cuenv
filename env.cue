@@ -373,10 +373,7 @@ schema.#Project & {
 					"pull-requests": "write"
 				}
 				tasks: [_t.docs.preview]
-				annotations: "Docs preview": schema.#TaskCaptureRef & {
-					cuenvTask:    "docs.preview"
-					cuenvCapture: "url"
-				}
+				annotations: "Docs preview": _t.docs.preview.captures.url
 			}
 
 			release: {
