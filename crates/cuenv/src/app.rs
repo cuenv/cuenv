@@ -188,6 +188,7 @@ const fn requires_async_runtime(cli: &cli::Cli) -> bool {
                 cli::ReleaseCommands::Binaries { .. }
                 | cli::ReleaseCommands::Check { .. }
                 | cli::ReleaseCommands::Verify { .. }
+                | cli::ReleaseCommands::Cue { .. }
                 | cli::ReleaseCommands::Homebrew { .. } => true,
             },
             cli::Commands::Env { subcommand } => match subcommand {
@@ -365,6 +366,7 @@ fn cue_module_command_path(command: &Command) -> Option<&str> {
         | Command::ReleaseBinaries { .. }
         | Command::ReleaseVerify { .. }
         | Command::ReleaseCheck { .. }
+        | Command::ReleaseCue { .. }
         | Command::ReleaseHomebrew { .. }
         | Command::SecretsSetup { .. }
         | Command::RuntimeOciActivate

@@ -115,6 +115,7 @@ impl CommandExecutor {
             | Command::ReleaseBinaries { .. }
             | Command::ReleaseVerify { .. }
             | Command::ReleaseCheck { .. }
+            | Command::ReleaseCue { .. }
             | Command::ReleaseHomebrew { .. }
             | Command::SecretsSetup { .. }
             | Command::RuntimeOciActivate

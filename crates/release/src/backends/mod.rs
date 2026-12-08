@@ -47,6 +47,10 @@
 //! # Ok::<(), cuenv_release::error::Error>(())
 //! ```
 
+pub mod cue;
+
+pub use cue::{CueRegistryBackend, CueRegistryConfig};
+
 use crate::artifact::PackagedArtifact;
 use crate::error::Result;
 use cuenv_core::DryRun;

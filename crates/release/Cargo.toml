@@ -33,6 +33,7 @@ git-conventional = { workspace = true }
 gix = { workspace = true }
 semver = { workspace = true }
 goblin = { workspace = true }
+tempfile = { workspace = true }
 
 # Binary distribution
 flate2 = { workspace = true }
@@ -42,5 +43,4 @@ hex = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-tempfile = { workspace = true }
 tokio-test = { workspace = true }

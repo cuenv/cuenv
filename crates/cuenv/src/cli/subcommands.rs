@@ -1172,6 +1172,24 @@ pub enum ReleaseCommands {
         #[arg(long, help = "Skip the GitHub workflow check (works offline)")]
         offline: bool,
     },
+    /// Publish the project's CUE module to the CUE registry.
+    #[command(
+        about = "Publish the project's CUE module to the CUE registry",
+        long_about = "Recreates the checked-out commit in a scratch repository and runs \
+                      `cue mod publish v<version>` there, with the credentials `cue` finds \
+                      (`cue login` or CUE_REGISTRY). Configured by release.backends.cue."
+    )]
+    Cue {
+        /// Path to project root.
+        #[arg(long, short = 'p', help = "Path to project root", default_value = ".")]
+        path: String,
+        /// Run `cue mod publish --dry-run`: nothing is published.
+        #[arg(long, help = "Run `cue mod publish --dry-run`: nothing is published")]
+        dry_run: bool,
+        /// Version to release (default: from Cargo.toml).
+        #[arg(long, help = "Version to release (default: from Cargo.toml)")]
+        version: Option<String>,
+    },
     /// Publish the Homebrew formula for a release whose binaries are uploaded.
     #[command(
         about = "Publish the Homebrew formula for a release whose binaries are uploaded",

@@ -500,6 +500,19 @@ fn release_command(subcommand: ReleaseCommands) -> Command {
                 crate::commands::release::CiCheck::Run
             },
         },
+        ReleaseCommands::Cue {
+            path,
+            dry_run,
+            version,
+        } => Command::ReleaseCue {
+            path,
+            dry_run: if dry_run {
+                cuenv_core::DryRun::Yes
+            } else {
+                cuenv_core::DryRun::No
+            },
+            version,
+        },
         ReleaseCommands::Homebrew {
             path,
             dry_run,
