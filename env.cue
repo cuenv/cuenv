@@ -163,7 +163,6 @@ schema.#Project & {
 				policies: [{allowTasks: ["docs.deploy", "docs.preview"]}]
 			}
 			CODECOV_TOKEN:        schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
-			VSCE_PAT:             schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
 		}
 	}
 
@@ -868,6 +867,29 @@ schema.#Project & {
 					inputs:  _inputs
 				}
 			}
+		}
+	}
+
+	// ============================================================================
+	// Services
+	// ============================================================================
+
+	services: {
+		// `cuenv up docs` starts the documentation site's dev server and returns
+		// once it answers on http://127.0.0.1:4321/; `cuenv down` stops it.
+		docs: schema.#Service & {
+			description: "Documentation site dev server (Astro)"
+			entrypoint: schema.#Command & {
+				command: "bash"
+				args: ["-c", "set -euo pipefail; bun install --frozen-lockfile; cd docs; exec bun run dev --host 127.0.0.1 --port 4321"]
+			}
+			ports: [{port: 4321}]
+			readiness: {
+				kind:    "http"
+				url:     "http://127.0.0.1:4321/"
+				timeout: "180s"
+			}
+			shutdown: {timeout: "5s"}
 		}
 	}
 }
