@@ -153,7 +153,7 @@ fn macho_violations(macho: &MachO<'_>) -> Vec<Violation> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const ELF_HEADER_LEN: u16 = 64;
@@ -206,7 +206,7 @@ mod tests {
     /// interpreter, needed libraries and run path. Just enough for the headers
     /// to parse: one load segment over the file, an interpreter segment and a
     /// dynamic segment.
-    fn elf(interpreter: Option<&str>, needed: &[&str], runpath: Option<&str>) -> Vec<u8> {
+    pub fn elf(interpreter: Option<&str>, needed: &[&str], runpath: Option<&str>) -> Vec<u8> {
         let phnum: u16 = if interpreter.is_some() { 3 } else { 2 };
         let interp_offset =
             usize::from(ELF_HEADER_LEN) + usize::from(ELF_PHDR_LEN) * usize::from(phnum);

@@ -31,6 +31,11 @@ pub struct OrchestratorConfig {
     pub dry_run: DryRun,
     /// Base URL for downloading release assets.
     pub download_base_url: Option<String>,
+    /// Directory of prebuilt binaries laid out as `<dir>/<target>/<name>`.
+    ///
+    /// Set, a publish uploads each bare binary as `<name>-<target>` instead of
+    /// an archive from the package phase.
+    pub prebuilt_dir: Option<PathBuf>,
 }
 
 impl OrchestratorConfig {
@@ -44,6 +49,7 @@ impl OrchestratorConfig {
             output_dir: PathBuf::from("target/release-artifacts"),
             dry_run: DryRun::No,
             download_base_url: None,
+            prebuilt_dir: None,
         }
     }
 
@@ -65,6 +71,14 @@ impl OrchestratorConfig {
     #[must_use]
     pub const fn with_dry_run(mut self, dry_run: DryRun) -> Self {
         self.dry_run = dry_run;
+        self
+    }
+
+    /// Publishes the bare binaries under `dir` (`<dir>/<target>/<name>`)
+    /// instead of packaged archives.
+    #[must_use]
+    pub fn with_prebuilt_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.prebuilt_dir = Some(dir.into());
         self
     }
 

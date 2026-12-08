@@ -36,6 +36,10 @@ pub struct ReleaseBinariesOptions {
     pub targets: Option<Vec<String>>,
     /// Version to release (auto-detected from Cargo.toml if not provided).
     pub version: Option<String>,
+    /// Directory of prebuilt binaries (`<dir>/<target>/<binary>`) to publish
+    /// as they are. Defaults to `dist` when the GitHub backend's `assets` is
+    /// `"binary"`.
+    pub dist: Option<String>,
 }
 
 impl ReleaseBinariesOptions {
@@ -82,6 +86,13 @@ impl ReleaseBinariesOptions {
         self.version = version;
         self
     }
+
+    /// Sets the directory of prebuilt binaries.
+    #[must_use]
+    pub fn with_dist(mut self, dist: Option<String>) -> Self {
+        self.dist = dist;
+        self
+    }
 }
 
 /// Execute the `release binaries` command.
@@ -99,6 +110,7 @@ pub async fn execute_release_binaries(opts: ReleaseBinariesOptions) -> cuenv_cor
         phase,
         targets,
         version,
+        dist,
     } = opts;
 
     let root = Path::new(&path);
@@ -116,6 +128,9 @@ pub async fn execute_release_binaries(opts: ReleaseBinariesOptions) -> cuenv_cor
             "https://github.com/{owner}/{repo}/releases/download"
         ));
     }
+    if let Some(dir) = prebuilt_dir(dist, &release_config) {
+        config = config.with_prebuilt_dir(dir);
+    }
     let phase = release_binary_phase(phase);
     let backends = release_binary_backends(BinaryBackendsInput {
         root,
@@ -131,6 +146,17 @@ pub async fn execute_release_binaries(opts: ReleaseBinariesOptions) -> cuenv_cor
         release_version: &release_version,
         report: &report,
     }))
+}
+
+/// Where the bare binaries to publish are: `--dist`, else `dist` when the
+/// GitHub backend uploads bare binaries, else nowhere (archives are packaged).
+fn prebuilt_dir(dist: Option<String>, release: &ReleaseConfig) -> Option<String> {
+    let binary_assets = release
+        .backends
+        .as_ref()
+        .and_then(|backends| backends.github.as_ref())
+        .is_some_and(|github| github.assets == cuenv_release::GitHubAssets::Binary);
+    dist.or_else(|| binary_assets.then(|| "dist".to_string()))
 }
 
 pub(super) fn release_binary_version(
@@ -242,7 +268,7 @@ fn add_github_release_backend(
     if release.backends.is_some() && config.is_none() {
         return;
     }
-    if config.is_some_and(|cfg| !cfg.assets) {
+    if config.is_some_and(|cfg| cfg.assets == cuenv_release::GitHubAssets::None) {
         return;
     }
 

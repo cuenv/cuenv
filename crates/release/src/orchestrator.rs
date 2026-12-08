@@ -5,6 +5,8 @@
 
 mod model;
 mod package;
+#[cfg(test)]
+mod prebuilt_tests;
 mod publish;
 mod release_orchestrator;
 

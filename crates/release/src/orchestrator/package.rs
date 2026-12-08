@@ -1,8 +1,9 @@
 use super::{ReleaseOrchestrator, ReleasePhase, ReleaseReport};
 use crate::artifact::{Artifact, ArtifactBuilder, ChecksumsManifest, PackagedArtifact, Target};
 use crate::error::{Error, Result};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tracing::{debug, info};
 
 impl ReleaseOrchestrator {
@@ -101,7 +102,40 @@ impl ReleaseOrchestrator {
         ))
     }
 
+    /// The bare binaries under `dir`, one `<dir>/<target>/<name>` per target,
+    /// as artifacts named `<name>-<target>`. Each is refused unless it is
+    /// portable, so a binary that only runs where it was built is never
+    /// published.
+    pub(super) fn load_prebuilt_artifacts(&self, dir: &Path) -> Result<Vec<PackagedArtifact>> {
+        let mut artifacts = Vec::new();
+        for target in &self.config.targets {
+            let path = dir.join(target.short_id()).join(&self.config.name);
+            if !path.is_file() {
+                continue;
+            }
+            let bytes = std::fs::read(&path).map_err(|e| {
+                Error::artifact(
+                    format!("Failed to read the binary: {e}"),
+                    Some(path.clone()),
+                )
+            })?;
+            crate::portable::ensure_portable(&bytes, &path.display().to_string())?;
+            let archive_name = format!("{}-{}", self.config.name, target.short_id());
+            artifacts.push(PackagedArtifact {
+                target: *target,
+                checksum_path: path.with_file_name(format!("{archive_name}.sha256")),
+                archive_path: path,
+                archive_name,
+                sha256: hex::encode(Sha256::digest(&bytes)),
+            });
+        }
+        Ok(artifacts)
+    }
+
     pub(super) fn load_existing_artifacts(&self) -> Result<Vec<PackagedArtifact>> {
+        if let Some(dir) = &self.config.prebuilt_dir {
+            return self.load_prebuilt_artifacts(dir);
+        }
         let mut artifacts = Vec::new();
         let checksums = self.load_checksums_manifest()?;
 

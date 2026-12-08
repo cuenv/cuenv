@@ -470,6 +470,7 @@ fn release_command(subcommand: ReleaseCommands) -> Command {
             publish_only,
             target,
             version,
+            dist,
         } => Command::ReleaseBinaries {
             path,
             dry_run: if dry_run {
@@ -483,6 +484,7 @@ fn release_command(subcommand: ReleaseCommands) -> Command {
             publish_only,
             targets: target,
             version,
+            dist,
         },
         ReleaseCommands::Verify { files } => Command::ReleaseVerify { files },
         ReleaseCommands::Check {
