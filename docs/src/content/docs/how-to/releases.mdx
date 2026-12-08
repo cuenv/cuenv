@@ -504,7 +504,10 @@ cuenv release homebrew             # pushes it to the tap
 checked-out commit (files, executable bits, tracked symlinks) in a scratch
 repository with one commit and runs `cue mod publish v<version>` there, so
 build output and caches in the workspace never reach the registry. Credentials
-are whatever `cue` finds, such as `cue login` or `CUE_REGISTRY`. `module`, when
+are whatever `cue` finds, such as `cue login` or `CUE_REGISTRY`. A directory whose CUE imports the provider packages cuenv generates for
+infrastructure (`registry.terraform.io/...`, kept in the uncommitted
+`cue.mod/gen`) is left out of the published module: no registry holds those
+packages, so the module would not be tidy. `module`, when
 set, must match the `module:` of `cue.mod/module.cue`.
 
 ```cue

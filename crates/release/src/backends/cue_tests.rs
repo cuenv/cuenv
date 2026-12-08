@@ -89,6 +89,43 @@ fn recreated_checkout_has_the_same_tree_and_a_clean_status() {
 }
 
 #[test]
+fn a_directory_importing_generated_provider_types_stays_out_of_the_module() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    let dest = temp.path().join("dest");
+    fs::create_dir_all(&source).unwrap();
+    let mut files = sample();
+    files.insert(
+        "infra/a/infrastructure.cue".to_string(),
+        (
+            b"package a\nimport x \"registry.terraform.io/cloudflare/cloudflare/resources/r\"\n"
+                .to_vec(),
+            false,
+        ),
+    );
+    files.insert(
+        "infra/a/env.cue".to_string(),
+        (b"package a\n".to_vec(), false),
+    );
+    files.insert(
+        "infra/a/sub/keep.cue".to_string(),
+        (b"package sub\n".to_vec(), false),
+    );
+    files.insert(
+        "infra/b/env.cue".to_string(),
+        (b"package b\n".to_vec(), false),
+    );
+    commit_source(&source, &files);
+
+    recreate_head(&source, &dest).unwrap();
+    assert!(!dest.join("infra/a/infrastructure.cue").exists());
+    assert!(!dest.join("infra/a/env.cue").exists());
+    assert!(dest.join("infra/a/sub/keep.cue").exists());
+    assert!(dest.join("infra/b/env.cue").exists());
+    assert!(dest.join("schema/a.cue").exists());
+}
+
+#[test]
 fn declared_module_reads_the_module_field() {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("module.cue");

@@ -15,6 +15,7 @@ use crate::artifact::PackagedArtifact;
 use crate::error::{Error, Result};
 use gix::bstr::ByteSlice;
 use gix::object::tree::EntryKind;
+use std::collections::BTreeSet;
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -198,10 +199,7 @@ pub(crate) fn recreate_head(root: &Path, dest: &Path) -> Result<usize> {
     let tree = head
         .tree()
         .map_err(|e| git_error("Cannot read the HEAD tree", &e))?;
-    let mut recorder = gix::traverse::tree::Recorder::default();
-    tree.traverse()
-        .breadthfirst(&mut recorder)
-        .map_err(|e| git_error("Cannot walk the HEAD tree", &e))?;
+    let files = head_files(&source, &tree)?;
 
     fs::create_dir_all(dest).map_err(|e| git_error("Cannot create the module directory", &e))?;
     let mut target = gix::init(dest).map_err(|e| git_error("Cannot create a repository", &e))?;
@@ -217,30 +215,73 @@ pub(crate) fn recreate_head(root: &Path, dest: &Path) -> Result<usize> {
         .edit_tree(target.empty_tree().id)
         .map_err(|e| git_error("Cannot start a tree", &e))?;
 
-    let mut files = 0;
+    for (path, kind, data) in &files {
+        write_entry(
+            &dest.join(gix::path::from_bstr(path.as_bstr())),
+            *kind,
+            data,
+        )?;
+        let blob = target
+            .write_blob(data)
+            .map_err(|e| git_error("Cannot store a file", &e))?;
+        editor
+            .upsert(path.clone(), *kind, blob)
+            .map_err(|e| git_error("Cannot add a file to the tree", &e))?;
+    }
+    commit_tree(&target, editor)?;
+    Ok(files.len())
+}
+
+/// What the registry cannot hold: CUE written against the provider packages
+/// cuenv generates for infrastructure (`cue.mod/gen`, never committed). A
+/// module that imports one is not tidy, and no consumer could load it.
+const GENERATED_IMPORT: &[u8] = b"\"registry.terraform.io/";
+
+/// A file of the `HEAD` tree: its path, kind and content.
+type HeadFile = (gix::bstr::BString, EntryKind, Vec<u8>);
+
+/// The files of the `HEAD` tree: regular files and symlinks, minus every
+/// file in a directory that holds CUE importing a generated provider package.
+fn head_files(source: &gix::Repository, tree: &gix::Tree<'_>) -> Result<Vec<HeadFile>> {
+    let git_error = |what: &str, e: &dyn std::fmt::Display| Error::git(format!("{what}: {e}"));
+    let mut recorder = gix::traverse::tree::Recorder::default();
+    tree.traverse()
+        .breadthfirst(&mut recorder)
+        .map_err(|e| git_error("Cannot walk the HEAD tree", &e))?;
+
+    let mut files = Vec::new();
     for entry in recorder.records {
-        let relative = gix::path::from_bstr(entry.filepath.as_bstr()).into_owned();
         let kind = entry.mode.kind();
-        match kind {
-            EntryKind::Tree | EntryKind::Commit => continue,
-            EntryKind::Blob | EntryKind::BlobExecutable | EntryKind::Link => {}
+        if matches!(kind, EntryKind::Tree | EntryKind::Commit) {
+            continue;
         }
         let data = source
             .find_blob(entry.oid)
             .map_err(|e| git_error("Cannot read a file of HEAD", &e))?
             .data
             .clone();
-        write_entry(&dest.join(&relative), kind, &data)?;
-        let blob = target
-            .write_blob(&data)
-            .map_err(|e| git_error("Cannot store a file", &e))?;
-        editor
-            .upsert(entry.filepath.clone(), kind, blob)
-            .map_err(|e| git_error("Cannot add a file to the tree", &e))?;
-        files += 1;
+        files.push((entry.filepath, kind, data));
     }
-    commit_tree(&target, editor)?;
+
+    let excluded: BTreeSet<PathBuf> = files
+        .iter()
+        .filter(|(path, kind, data)| {
+            *kind != EntryKind::Link
+                && path.ends_with(b".cue")
+                && data
+                    .windows(GENERATED_IMPORT.len())
+                    .any(|window| window == GENERATED_IMPORT)
+        })
+        .map(|(path, ..)| directory_of(path))
+        .collect();
+    files.retain(|(path, ..)| !excluded.contains(&directory_of(path)));
     Ok(files)
+}
+
+fn directory_of(path: &gix::bstr::BString) -> PathBuf {
+    gix::path::from_bstr(path.as_bstr())
+        .parent()
+        .map_or_else(PathBuf::new, Path::to_path_buf)
 }
 
 /// Commits the tree of `editor` as the only commit of `target`, and writes an
