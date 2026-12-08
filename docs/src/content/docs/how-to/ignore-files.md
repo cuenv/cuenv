@@ -103,6 +103,39 @@ ignore: {
 }
 ```
 
+## What cuenv adds to .gitignore
+
+Some files cuenv generates must stay out of git: `scripts.gen.cue`, the
+directories of VCS dependencies (`cuenv sync vcs`), and the generated types of
+infrastructure providers. cuenv does not keep a block of its own for each. It
+adds them to the `.gitignore` it already writes:
+
+- **With `.rules.cue`.** When the directory's `.rules.cue` defines `ignore.git`,
+  cuenv merges these entries into that list in memory when it generates the
+  file. Your CUE is never edited, the file has one writer, and no `# BEGIN`
+  block appears. `scripts.gen.cue` is always listed at the module root.
+  Blocks that earlier releases wrote (`cuenv scripts`, `cuenv vcs`,
+  `cuenv infrastructure`) are removed the next time the file is generated.
+- **Without it.** cuenv writes one `# BEGIN cuenv` block and leaves the rest of
+  your `.gitignore` alone. A `.gitignore` with nothing to add is not touched.
+
+Comments and blank lines are ordinary entries of the list, and are written as
+they are:
+
+```cue
+ignore: git: [
+    "# build output",
+    "target/",
+    "",
+    "# wrangler local state",
+    ".wrangler/",
+]
+```
+
+`cuenv sync --check` fails when the generated `.gitignore` differs, including
+these entries. The block `cuenv codegen` keeps for `gitignore: true` files is
+separate and unchanged.
+
 ## Output Status
 
 When running `cuenv sync`, you'll see the status of each file:

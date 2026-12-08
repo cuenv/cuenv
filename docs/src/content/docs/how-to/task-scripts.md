@@ -43,9 +43,9 @@ interpreter is not written: cuenv reads it from the file (shebang, then
 extension) when the project loads, so changing a shebang needs no rewrite.
 Set `interpreter` on an entry only for a file that tells nothing.
 
-Do not commit the file. cuenv keeps `scripts.gen.cue` out of git with a
-`cuenv scripts` section of the module root's `.gitignore`, the way it does for
-`cue.mod/gen`, and writes it on every command, in CI too. (A copy committed
+Do not commit the file. cuenv keeps `scripts.gen.cue` out of git through the
+module root's `.gitignore` (see [Ignore Files](/how-to/ignore-files/#what-cuenv-adds-to-gitignore)),
+and writes it on every command, in CI too. (A copy committed
 earlier stays tracked until `git rm --cached scripts.gen.cue`.) A tool that
 evaluates the CUE without cuenv, such as plain `cue export`, needs it first:
 run `cuenv sync scripts` before it. Each entry of `scripts` runs as a task of the same name:
@@ -194,8 +194,8 @@ no manual step either: where a `.cue` file of the package mentions
 (`scripts: {}`) so the reference resolves, then fills it in. If evaluation
 still fails, the empty file is removed again.
 
-- `cuenv sync scripts` writes the file and the `.gitignore` section
-  explicitly; `--check` fails when the section is missing or files clash,
+- `cuenv sync scripts` writes the file and updates the `.gitignore`
+  explicitly; `--check` fails when the entry is missing or files clash,
   `--dry-run` shows what would change, `-A` covers every project of the module.
 - The file is written in CI as well, so a runner never needs it committed,
   and any `cuenv sync` provider writes it before it evaluates (without it,

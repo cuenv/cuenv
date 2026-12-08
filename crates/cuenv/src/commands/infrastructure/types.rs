@@ -21,14 +21,9 @@ use cuenv_infrastructure::cue_types::{
 };
 use cuenv_infrastructure::registry::{ProviderInstaller, ProviderSource};
 
-use cuenv_ignore::{FileStatus, IgnoreFiles, IgnoreSection};
-
 use crate::cli::CliError;
 
 use crate::commands::sync::SyncMode;
-
-/// Name of the `.gitignore` section listing generated provider directories.
-const GITIGNORE_SECTION_NAME: &str = "cuenv infrastructure";
 
 /// The CUE module the types and the lock entry belong to.
 #[derive(Debug, Clone)]
@@ -263,49 +258,17 @@ pub fn gitignore_patterns(lockfile: &Lockfile) -> Result<Vec<String>, CliError> 
         .collect()
 }
 
-/// Bring the module root's `cuenv infrastructure` `.gitignore` section in
-/// line with `patterns`. Writes only in [`SyncMode::Write`]; returns whether
-/// the section differed. A `.gitignore` without the section is left alone
-/// when there is nothing to list.
+/// Bring the module root's `.gitignore` in line with `patterns`, together with
+/// everything else cuenv needs there (see `commands::gitignore`). Writes only in
+/// [`SyncMode::Write`]; returns whether the file differed.
 pub fn sync_gitignore(
     module: &Module,
     patterns: &[String],
     mode: &SyncMode,
 ) -> Result<bool, CliError> {
-    if patterns.is_empty() && !gitignore_has_section(module)? {
-        return Ok(false);
-    }
-    let result = IgnoreFiles::builder()
-        .directory(&module.root)
-        .require_git_repo(cuenv_ignore::GitRequirement::Optional)
-        .dry_run(if mode == &SyncMode::Write {
-            cuenv_ignore::WriteMode::Write
-        } else {
-            cuenv_ignore::WriteMode::DryRun
-        })
-        .section(IgnoreSection::new(GITIGNORE_SECTION_NAME).patterns(patterns.iter().cloned()))
-        .generate()
-        .map_err(|error| CliError::config(format!("cannot update .gitignore: {error}")))?;
-    Ok(result.files.iter().any(|file| {
-        matches!(
-            file.status,
-            FileStatus::Created
-                | FileStatus::Updated
-                | FileStatus::WouldCreate
-                | FileStatus::WouldUpdate
-        )
-    }))
-}
-
-fn gitignore_has_section(module: &Module) -> Result<bool, CliError> {
-    let path = module.root.join(".gitignore");
-    match std::fs::read_to_string(&path) {
-        Ok(content) => Ok(content
-            .lines()
-            .any(|line| line == format!("# BEGIN {GITIGNORE_SECTION_NAME}"))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(io_error("read", &path, &error)),
-    }
+    crate::commands::gitignore::note(&module.root, "infrastructure", patterns.iter().cloned());
+    crate::commands::gitignore::sync(&module.root, mode)
+        .map_err(|error| CliError::config(error.to_string()))
 }
 
 fn remove_empty_parents(module: &Module, directory: &Path) {
@@ -593,10 +556,7 @@ mod tests {
         assert!(!sync_gitignore(&module, &patterns, &SyncMode::Check).unwrap());
         let gitignore = std::fs::read_to_string(root.path().join(".gitignore")).unwrap();
         assert!(gitignore.starts_with("target/\n"), "{gitignore}");
-        assert!(
-            gitignore.contains("# BEGIN cuenv infrastructure"),
-            "{gitignore}"
-        );
+        assert!(gitignore.contains("# BEGIN cuenv\n"), "{gitignore}");
         assert!(
             gitignore.contains("/cue.mod/gen/registry.terraform.io/hashicorp/random/"),
             "{gitignore}"
@@ -605,7 +565,7 @@ mod tests {
         // The last pin gone, the section goes too; other entries stay.
         assert!(sync_gitignore(&module, &[], &SyncMode::Write).unwrap());
         let gitignore = std::fs::read_to_string(root.path().join(".gitignore")).unwrap();
-        assert!(!gitignore.contains("cuenv infrastructure"), "{gitignore}");
+        assert!(!gitignore.contains("BEGIN cuenv"), "{gitignore}");
         assert!(gitignore.contains("target/"), "{gitignore}");
     }
 

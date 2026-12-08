@@ -375,11 +375,9 @@ pub fn write_generated(
     Ok(())
 }
 
-/// The `.gitignore` section holding the generated scripts files.
-const GITIGNORE_SECTION: &str = "cuenv scripts";
-
-/// Keep `scripts.gen.cue` out of git, in a managed section of the module
-/// root's `.gitignore`. True when the file is, or would be, changed.
+/// Keep `scripts.gen.cue` out of git. The pattern is one of the lines cuenv
+/// needs in the module root's `.gitignore` (see `commands::gitignore`). True
+/// when the file is, or would be, changed.
 ///
 /// A copy already committed stays tracked until `git rm --cached` removes it.
 ///
@@ -393,31 +391,12 @@ pub fn ensure_gitignored(
     let Some(module_root) = super::env_file::find_cue_module_root(project_dir) else {
         return Ok(false);
     };
-    let write = if *mode == super::sync::provider::SyncMode::Write {
-        cuenv_ignore::WriteMode::Write
-    } else {
-        cuenv_ignore::WriteMode::DryRun
-    };
-    let result = cuenv_ignore::IgnoreFiles::builder()
-        .directory(&module_root)
-        .require_git_repo(cuenv_ignore::GitRequirement::Optional)
-        .dry_run(write)
-        .section(
-            cuenv_ignore::IgnoreSection::new(GITIGNORE_SECTION).pattern(scripts::GENERATED_FILE),
-        )
-        .generate()
-        .map_err(|error| {
-            cuenv_core::Error::configuration(format!("cannot update .gitignore: {error}"))
-        })?;
-    Ok(result.files.iter().any(|file| {
-        matches!(
-            file.status,
-            cuenv_ignore::FileStatus::Created
-                | cuenv_ignore::FileStatus::Updated
-                | cuenv_ignore::FileStatus::WouldCreate
-                | cuenv_ignore::FileStatus::WouldUpdate
-        )
-    }))
+    super::gitignore::note(
+        &module_root,
+        "scripts",
+        [scripts::GENERATED_FILE.to_string()],
+    );
+    super::gitignore::sync(&module_root, mode)
 }
 
 fn relative_or_full(path: &Path) -> String {

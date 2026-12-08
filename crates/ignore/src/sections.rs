@@ -145,21 +145,27 @@ fn read_optional_ignore_file(filepath: &Path) -> Result<(String, bool)> {
     }
 }
 
-pub fn preserve_existing_sections(filepath: &Path, generated: &str) -> Result<String> {
+pub fn preserve_existing_sections(
+    filepath: &Path,
+    generated: &str,
+    retired: &[String],
+) -> Result<String> {
     let Ok(existing) = std::fs::read_to_string(filepath) else {
         return Ok(generated.to_string());
     };
-    let sections = extract_managed_sections(&existing)?;
-    if sections.is_empty() {
+    let kept: Vec<ManagedSectionBlock> = extract_managed_sections(&existing)?
+        .into_iter()
+        .filter(|section| {
+            let begin_marker = format!("{SECTION_BEGIN_PREFIX}{}", section.name);
+            !generated.lines().any(|line| line == begin_marker) && !retired.contains(&section.name)
+        })
+        .collect();
+    if kept.is_empty() {
         return Ok(generated.to_string());
     }
 
     let mut next = generated.trim_end().to_string();
-    for section in sections {
-        let begin_marker = format!("{SECTION_BEGIN_PREFIX}{}", section.name);
-        if generated.lines().any(|line| line == begin_marker) {
-            continue;
-        }
+    for section in kept {
         if !next.is_empty() {
             next.push_str("\n\n");
         }

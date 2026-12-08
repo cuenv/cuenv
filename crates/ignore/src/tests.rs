@@ -445,3 +445,27 @@ fn test_removing_a_managed_section_removes_its_separator() {
         "target/\n\n# BEGIN cuenv infrastructure\n/cue.mod/gen/\n# END cuenv infrastructure\n"
     );
 }
+
+#[test]
+fn retired_sections_are_dropped_and_others_kept_when_a_file_is_regenerated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join(".gitignore"),
+        "old\n\n# BEGIN old tool\na/\n# END old tool\n\n# BEGIN other\nb/\n# END other\n",
+    )
+    .expect("write");
+
+    IgnoreFiles::builder()
+        .directory(dir.path())
+        .file(
+            IgnoreFile::new("git")
+                .pattern("new")
+                .pattern("a/")
+                .retire_section("old tool"),
+        )
+        .generate()
+        .expect("generate");
+
+    let content = std::fs::read_to_string(dir.path().join(".gitignore")).expect("read");
+    assert_eq!(content, "new\na/\n\n# BEGIN other\nb/\n# END other\n");
+}

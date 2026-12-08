@@ -462,29 +462,58 @@ fn build_project_owners(
 
 /// Sync ignore files from Ignore configuration.
 fn sync_ignore_files(directory: &Path, ignore: &Ignore, dry_run: DryRun) -> Result<String> {
-    let files: Vec<IgnoreFile> = ignore
+    let result = generate_ignore_files(directory, ignore, dry_run)?;
+    Ok(result
+        .files
         .iter()
-        .map(|(tool, value)| {
-            let patterns = match value {
-                IgnoreValue::Patterns(patterns) => patterns.clone(),
-                IgnoreValue::Extended(entry) => entry.patterns.clone(),
-            };
-            let filename = match value {
-                IgnoreValue::Patterns(_) => None,
-                IgnoreValue::Extended(entry) => entry.filename.clone(),
-            };
-            IgnoreFile::new(tool)
-                .patterns(patterns)
-                .filename_opt(filename)
-                .header(CUENV_HEADER)
-        })
-        .collect();
+        .map(|file| format!("{}: {}", file.filename, file.status))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
 
-    if files.is_empty() {
-        return Ok(String::new());
+/// Generate the ignore files `ignore` describes.
+///
+/// For `git`, what cuenv itself needs ignored (see `commands::gitignore`) is
+/// merged into the patterns in memory, and the blocks earlier releases kept for
+/// those needs are dropped.
+pub fn generate_ignore_files(
+    directory: &Path,
+    ignore: &Ignore,
+    dry_run: DryRun,
+) -> Result<cuenv_ignore::SyncResult> {
+    let mut files = Vec::with_capacity(ignore.len());
+    for (tool, value) in ignore {
+        let mut patterns = match value {
+            IgnoreValue::Patterns(patterns) => patterns.clone(),
+            IgnoreValue::Extended(entry) => entry.patterns.clone(),
+        };
+        let filename = match value {
+            IgnoreValue::Patterns(_) => None,
+            IgnoreValue::Extended(entry) => entry.filename.clone(),
+        };
+        let mut file = IgnoreFile::new(tool);
+        if tool == "git" && filename.is_none() {
+            for need in crate::commands::gitignore::rules_needs(directory)? {
+                if !patterns.contains(&need) {
+                    patterns.push(need);
+                }
+            }
+            for retired in crate::commands::gitignore::RETIRED_SECTIONS {
+                file = file.retire_section(retired);
+            }
+        }
+        files.push(
+            file.patterns(patterns)
+                .filename_opt(filename)
+                .header(CUENV_HEADER),
+        );
     }
 
-    let result = IgnoreFiles::builder()
+    if files.is_empty() {
+        return Ok(cuenv_ignore::SyncResult { files: Vec::new() });
+    }
+
+    IgnoreFiles::builder()
         .directory(directory)
         .require_git_repo(cuenv_ignore::GitRequirement::Optional) // Don't require git for .rules.cue files
         .dry_run(if dry_run.is_dry_run() {
@@ -496,14 +525,7 @@ fn sync_ignore_files(directory: &Path, ignore: &Ignore, dry_run: DryRun) -> Resu
         .generate()
         .map_err(|e| {
             cuenv_core::Error::configuration(format!("Failed to generate ignore files: {e}"))
-        })?;
-
-    let mut outputs = Vec::new();
-    for file in &result.files {
-        outputs.push(format!("{}: {}", file.filename, file.status));
-    }
-
-    Ok(outputs.join("\n"))
+        })
 }
 
 /// Sync editorconfig from EditorConfig configuration.
@@ -744,29 +766,41 @@ mod tests {
     }
 
     #[test]
-    fn sync_ignore_files_preserves_vcs_gitignore_section() {
+    fn sync_ignore_files_keeps_other_blocks_and_drops_retired_ones() {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut ignore = HashMap::new();
         ignore.insert(
             "git".to_string(),
             IgnoreValue::Patterns(vec!["target/".to_string()]),
         );
-        let vcs_block = "# BEGIN cuenv vcs\nvendor/lib/\n.cuenv/vcs/cache/\n# END cuenv vcs\n";
+        let codegen_block = "# BEGIN cuenv codegen\ngen/out.txt\n# END cuenv codegen\n";
+        let vcs_block = "# BEGIN cuenv vcs\nvendor/lib/\n# END cuenv vcs\n";
         let generated = IgnoreFile::new("git")
             .patterns(vec!["target/".to_string()])
             .header(CUENV_HEADER)
             .generate();
         std::fs::write(
             temp.path().join(".gitignore"),
-            format!("{}\n\n{}", generated.trim_end(), vcs_block),
+            format!("{}\n\n{codegen_block}\n{vcs_block}", generated.trim_end()),
         )
         .expect("write gitignore");
+
+        sync_ignore_files(temp.path(), &ignore, DryRun::No).expect("write sync");
+        let content = std::fs::read_to_string(temp.path().join(".gitignore")).expect("gitignore");
+        assert!(
+            content.contains(codegen_block.trim_end()),
+            "a block cuenv still manages elsewhere is kept, got: {content}"
+        );
+        assert!(
+            !content.contains("cuenv vcs"),
+            "the retired vcs block is dropped, got: {content}"
+        );
 
         let dry_run_output =
             sync_ignore_files(temp.path(), &ignore, DryRun::Yes).expect("dry-run sync");
         assert!(
             dry_run_output.contains(".gitignore: Unchanged"),
-            "expected VCS block preservation to avoid .gitignore drift, got: {dry_run_output}"
+            "expected no drift after the write, got: {dry_run_output}"
         );
 
         ignore.insert(
@@ -775,13 +809,7 @@ mod tests {
         );
         sync_ignore_files(temp.path(), &ignore, DryRun::No).expect("write sync");
         let content = std::fs::read_to_string(temp.path().join(".gitignore")).expect("gitignore");
-        assert!(
-            content.contains(vcs_block.trim_end()),
-            "expected VCS block to be preserved, got: {content}"
-        );
-        assert!(
-            content.contains("dist/"),
-            "expected rules provider update to be applied, got: {content}"
-        );
+        assert!(content.contains(codegen_block.trim_end()), "{content}");
+        assert!(content.contains("dist/"), "{content}");
     }
 }
