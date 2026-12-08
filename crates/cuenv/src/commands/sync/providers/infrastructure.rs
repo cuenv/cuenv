@@ -114,12 +114,13 @@ async fn sync_module(
         let generated = generated.types;
         if generated.schema_digest != pin.schema_digest {
             if pins == ImportPins::Report {
-                return Err(digest_error(
-                    &source,
-                    &pin.version,
-                    &generated.schema_digest,
-                    &pin.schema_digest,
-                ));
+                return Err(DigestDrift {
+                    source: &source,
+                    version: &pin.version,
+                    reported: &generated.schema_digest,
+                    pinned: &pin.schema_digest,
+                }
+                .error());
             }
             // The pinned archive produced this schema, so only cuenv's own
             // digest of it changed. Re-pin it, visibly.
@@ -240,14 +241,27 @@ fn unpinned_error(unpinned: &[types::UnpinnedProvider]) -> CliError {
     )
 }
 
-/// The error for a digest that differs from the pin when sync may not re-pin it.
-fn digest_error(source: &ProviderSource, version: &str, actual: &str, pinned: &str) -> CliError {
-    CliError::config_with_help(
-        format!("{source} {version} reports schema {actual}, but cuenv.lock pins {pinned}"),
-        "The pinned archive is unchanged, so cuenv now digests this schema differently (for \
-         example after a cuenv upgrade that adds ephemeral resources to the digest). Run `cuenv \
-         sync` to re-pin the digest, then review and commit cuenv.lock.",
-    )
+/// A schema digest that differs from the one `cuenv.lock` pins.
+struct DigestDrift<'drift> {
+    source: &'drift ProviderSource,
+    version: &'drift str,
+    reported: &'drift str,
+    pinned: &'drift str,
+}
+
+impl DigestDrift<'_> {
+    /// The error for a drift that sync may not re-pin.
+    fn error(&self) -> CliError {
+        CliError::config_with_help(
+            format!(
+                "{} {} reports schema {}, but cuenv.lock pins {}",
+                self.source, self.version, self.reported, self.pinned
+            ),
+            "The pinned archive is unchanged, so cuenv now digests this schema differently (for \
+             example after a cuenv upgrade that adds ephemeral resources to the digest). Run \
+             `cuenv sync` to re-pin the digest, then review and commit cuenv.lock.",
+        )
+    }
 }
 
 /// Record the new schema digests in `cuenv.lock`, leaving versions and archives as pinned.
@@ -430,7 +444,13 @@ mod tests {
     #[test]
     fn automatic_sync_names_the_command_that_re_pins() {
         let source = ProviderSource::parse("registry.terraform.io/hashicorp/random").unwrap();
-        let error = digest_error(&source, "3.9.1", "sha256:new", "sha256:old");
+        let error = DigestDrift {
+            source: &source,
+            version: "3.9.1",
+            reported: "sha256:new",
+            pinned: "sha256:old",
+        }
+        .error();
 
         assert!(error.message().contains("reports schema sha256:new"));
         assert!(
