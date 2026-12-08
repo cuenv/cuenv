@@ -17,9 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use cuenv_core::Result;
 use cuenv_core::lockfile::{LOCKFILE_NAME, Lockfile};
-use cuenv_core::scripts;
+use cuenv_core::manifest::Ignore;
+use cuenv_core::{Result, scripts};
 use cuenv_ignore::{FileStatus, IgnoreFiles, IgnoreSection};
 
 use super::env_file::find_cue_module_root;
@@ -122,12 +122,13 @@ pub fn sync(dir: &Path, mode: &SyncMode) -> Result<bool> {
     let rules = dir.join(".rules.cue");
     if rules.is_file() {
         let config = crate::providers::evaluate_rules_file(&rules)?;
-        if let Some(ignore) = config.ignore.as_ref()
-            && ignore.contains_key("git")
-        {
+        if let Some(git) = config.ignore.as_ref().and_then(|ignore| ignore.get("git")) {
+            // Only the `.gitignore`: the other ignore files are the rules
+            // provider's to write and to report.
+            let ignore = Ignore::from([("git".to_string(), git.clone())]);
             let result = super::sync::providers::rules::generate_ignore_files(
                 dir,
-                ignore,
+                &ignore,
                 if *mode == SyncMode::Write {
                     cuenv_core::DryRun::No
                 } else {
