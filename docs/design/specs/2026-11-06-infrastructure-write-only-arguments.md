@@ -41,7 +41,7 @@ or state migration is needed. Managed write-only schemas use contract marker 2
 in the schema digest to fence generated configurations from older runtimes,
 including the contract-1 runtime in 0.69.0.
 Affected existing pins require `cuenv infrastructure provider add <source>@<same-version>`;
-sync/init verify pins and cannot update this digest. Providers without write-only
+`cuenv sync` and `infra init` re-pin this digest when the pinned archive is unchanged (the schema is then digested differently by cuenv, not changed by the provider). Providers without write-only
 attributes retain their existing digest rules. Declarations with neither an applicable lock pin nor `schemaDigest` have
 no downgrade fence: use a compatible cuenv build for every plan/apply.
 

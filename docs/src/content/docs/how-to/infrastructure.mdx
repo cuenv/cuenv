@@ -482,7 +482,7 @@ cue.mod/gen/registry.terraform.io/hashicorp/random/
 
 Nothing is published or fetched from a CUE registry, and `cue.mod/module.cue` is untouched: CUE resolves imports from `cue.mod/gen` on its own. Your CUE files are not changed either; the command prints the imports to add.
 
-Commit `cuenv.lock`, not the generated types. Like managed [codegen](/how-to/codegen/) files, the provider directories are listed in a `cuenv infrastructure` section of the module's `.gitignore`. cuenv restores them automatically before the first evaluation when they are missing or when `cuenv.lock`, a generated provider file or the cuenv version changed, so a clone or an upgrade needs no manual step outside CI. Run `cuenv infra init` to do it by hand, and in CI or with `CUENV_AUTOSYNC=0`, where automatic sync is off. It reads the lockfile without evaluating project CUE and neither changes the pins nor accesses state. Where nothing has regenerated them — CI, `CUENV_AUTOSYNC=0`, the shell hook, plain `cue` and the CUE language server — a project importing the missing types fails with `cannot find package "registry.terraform.io/..."`. Init downloads each pinned provider (or takes it from the plugin cache) to read its schema.
+Commit `cuenv.lock`, not the generated types. Like managed [codegen](/how-to/codegen/) files, the provider directories are listed in a `cuenv infrastructure` section of the module's `.gitignore`. cuenv restores them automatically before the first evaluation when they are missing or when `cuenv.lock`, a generated provider file or the cuenv version changed, so a clone or an upgrade needs no manual step outside CI. Run `cuenv infra init` to do it by hand, and in CI or with `CUENV_AUTOSYNC=0`, where automatic sync is off. It reads the lockfile without evaluating project CUE and does not access state. It changes a pin only to re-pin a schema digest that cuenv itself now computes differently (see below). Where nothing has regenerated them — CI, `CUENV_AUTOSYNC=0`, the shell hook, plain `cue` and the CUE language server — a project importing the missing types fails with `cannot find package "registry.terraform.io/..."`. Init downloads each pinned provider (or takes it from the plugin cache) to read its schema.
 
 `<source>` is `namespace/type` or `hostname/namespace/type` (a hostname with a port cannot be an import path and is refused); `<version>` is an exact version. `--path` selects a directory inside the CUE module when you are not in it.
 
@@ -546,7 +546,7 @@ cuenv only replaces or removes a `cue.mod/gen` directory whose `provider.cue` st
 
 Generated resource and data source configuration accepts scalar arguments, including supported nested arguments, as either their normal value or an output reference. Data source packages are generated under `data/<type>/data_source.cue`. Provider functions and ephemeral resources are not generated. Managed write-only string arguments use the [write-only refinement](#keep-a-value-out-of-state-with-writeonly); data source and provider arguments do not support it. Local `path` providers cannot be added yet, so they stay untyped. A module holds one version of each provider source. Very large providers generate one package per resource or data source type, so evaluation only pays for the packages you import, but the generated directory is large and `cuenv sync` writes all of it.
 
-Data source schemas now participate in the schema digest. For a provider with data sources pinned before this support, rerun `cuenv infrastructure provider add <source>@<same-version>` to regenerate its types and update its digest pin. Ordinary sync refuses the old digest rather than silently changing a pin. Providers with neither data sources nor managed write-only attributes retain their previous digest.
+The schema digest is cuenv's own digest of the schema its pinned archive produces, and it changes when cuenv starts to include more in it. Data source schemas, managed write-only attributes and ephemeral resources each did so for the providers that have them (a provider without them keeps its previous digest). The archive is pinned and verified, so a different digest after a cuenv upgrade means cuenv digests the schema differently, never that the provider changed. `cuenv sync` and `cuenv infrastructure init` therefore re-pin the `schema_digest` in `cuenv.lock`, leaving versions and archive hashes alone, and print each change (`schema digest <old> -> <new> (re-pinned in cuenv.lock; review and commit it)`); `--dry-run` reports it as `Would re-pin` and `--check` fails naming it. Commit the updated `cuenv.lock`. Automatic sync before other commands never rewrites the lock: it stops and names `cuenv sync`.
 
 
 ## A minimal example without typed configuration
@@ -981,8 +981,8 @@ bytes and unrelated state fields are provider-owned, not a security sandbox.
 Providers exposing managed write-only fields use a new digest contract, which
 makes older cuenv binaries reject newly generated typed configurations before
 resolving secrets. Refresh an existing affected pin with
-`cuenv infrastructure provider add <source>@<same-version>`; sync/init verify the
-pin and cannot change that digest. Declarations with neither an applicable lock pin nor `schemaDigest` have no
+`cuenv infrastructure provider add <source>@<same-version>`, or run `cuenv sync`, which re-pins
+the digest of a pinned, unchanged archive. Declarations with neither an applicable lock pin nor `schemaDigest` have no
 runtime downgrade fence: run them only with a cuenv build supporting write-only
 arguments. Switching a formerly persisted secret to write-only does not erase
 old backend history or saved recovery files.

@@ -5,7 +5,11 @@
 //! files, never an evaluation, so it can restore generated packages the
 //! project imports but that are missing. Each pinned release is installed
 //! (requiring the pinned archive), its schema must still have the pinned
-//! digest, and its types are rendered into `cue.mod/gen`. A provider the CUE
+//! digest, and its types are rendered into `cue.mod/gen`. The archive is
+//! pinned, so a different digest means cuenv now digests the schema
+//! differently (an upgrade, for example one that adds ephemeral resources to
+//! the digest), never that the provider changed; an explicit `cuenv sync`
+//! then re-pins the digest and says so. A provider the CUE
 //! imports but the lockfile does not pin is pinned at its newest stable
 //! release when [`ImportPins::Pin`] is asked for, and reported otherwise.
 
@@ -75,6 +79,7 @@ async fn sync_module(
     let lockfile = module.lockfile()?;
     let mut lines = Vec::new();
     let mut out_of_date = Vec::new();
+    let mut repins: Vec<(String, String)> = Vec::new();
     let mut unpinned = types::unpinned_imports(&module, &lockfile);
     let patterns = types::gitignore_patterns(&lockfile)?;
     if types::sync_gitignore(&module, &patterns, &request.options.mode)? {
@@ -108,18 +113,30 @@ async fn sync_module(
         );
         let generated = generated.types;
         if generated.schema_digest != pin.schema_digest {
-            return Err(CliError::config_with_help(
-                format!(
-                    "{source} {} reports schema {}, but cuenv.lock pins {}",
-                    pin.version, generated.schema_digest, pin.schema_digest
-                ),
-                format!(
-                    "The schema digest differs from the pin. This can follow a provider schema \
-                     change or a cuenv digest update, including data source support. Run `cuenv \
-                     infrastructure provider add {source}@{}` to regenerate and pin the types again.",
-                    pin.version
-                ),
-            ));
+            if pins == ImportPins::Report {
+                return Err(digest_error(
+                    &source,
+                    &pin.version,
+                    &generated.schema_digest,
+                    &pin.schema_digest,
+                ));
+            }
+            // The pinned archive produced this schema, so only cuenv's own
+            // digest of it changed. Re-pin it, visibly.
+            let summary = format!(
+                "{source} {}: schema digest {} -> {}",
+                pin.version, pin.schema_digest, generated.schema_digest
+            );
+            match request.options.mode {
+                SyncMode::Write => {
+                    lines.push(format!(
+                        "{summary} (re-pinned in cuenv.lock; review and commit it)"
+                    ));
+                    repins.push((source_text.clone(), generated.schema_digest.clone()));
+                }
+                SyncMode::DryRun => lines.push(format!("Would re-pin {summary}")),
+                SyncMode::Check => out_of_date.push(format!("cuenv.lock: {summary}")),
+            }
         }
         let differences = types::differences(&module, &generated)?;
         if differences.is_empty() {
@@ -149,6 +166,9 @@ async fn sync_module(
                 }
             }
         }
+    }
+    if !repins.is_empty() {
+        repin_digests(&module, repins)?;
     }
     if pins == ImportPins::Pin && !unpinned.is_empty() {
         match request.options.mode {
@@ -218,6 +238,40 @@ fn unpinned_error(unpinned: &[types::UnpinnedProvider]) -> CliError {
              evaluate until its generated types exist:\n{commands}"
         ),
     )
+}
+
+/// The error for a digest that differs from the pin when sync may not re-pin it.
+fn digest_error(source: &ProviderSource, version: &str, actual: &str, pinned: &str) -> CliError {
+    CliError::config_with_help(
+        format!("{source} {version} reports schema {actual}, but cuenv.lock pins {pinned}"),
+        "The pinned archive is unchanged, so cuenv now digests this schema differently (for \
+         example after a cuenv upgrade that adds ephemeral resources to the digest). Run `cuenv \
+         sync` to re-pin the digest, then review and commit cuenv.lock.",
+    )
+}
+
+/// Record the new schema digests in `cuenv.lock`, leaving versions and archives as pinned.
+fn repin_digests(
+    module: &Module,
+    repins: Vec<(String, String)>,
+) -> std::result::Result<(), CliError> {
+    let mut lockfile = module.lockfile()?;
+    for (source, digest) in repins {
+        let mut pin = lockfile
+            .infrastructure_providers
+            .get(&source)
+            .cloned()
+            .ok_or_else(|| {
+                CliError::config(format!("{source} is no longer pinned in cuenv.lock"))
+            })?;
+        pin.schema_digest = digest;
+        lockfile
+            .upsert_infrastructure_provider(source, pin)
+            .map_err(|error| CliError::config(error.to_string()))?;
+    }
+    lockfile
+        .save(&module.lockfile_path())
+        .map_err(|error| CliError::config(error.to_string()))
 }
 
 /// Pin an imported provider at the newest stable release its registry lists,
@@ -341,5 +395,50 @@ mod tests {
         assert!(error.contains("does not pin"), "{error}");
         assert!(!error.contains("newest stable"), "{error}");
         assert!(!root.path().join("cuenv.lock").exists());
+    }
+
+    const PINNED_RANDOM: &str = "version = 5\n[infrastructure_providers.\"registry.terraform.io/hashicorp/random\"]\nversion = \"3.9.1\"\nschema_digest = \"sha256:%DIGEST%\"\n[infrastructure_providers.\"registry.terraform.io/hashicorp/random\".platforms]\nlinux_amd64 = \"sha256:%ARCHIVE%\"\n";
+
+    #[test]
+    fn a_re_pin_changes_only_the_schema_digest() {
+        let root = module_importing_unpinned();
+        let old = "a".repeat(64);
+        let new = "c".repeat(64);
+        let archive = "d".repeat(64);
+        let lock = PINNED_RANDOM
+            .replace("%DIGEST%", &old)
+            .replace("%ARCHIVE%", &archive);
+        std::fs::write(root.path().join("cuenv.lock"), lock).unwrap();
+        let module = Module::containing(root.path()).unwrap();
+
+        repin_digests(
+            &module,
+            vec![(
+                "registry.terraform.io/hashicorp/random".to_string(),
+                format!("sha256:{new}"),
+            )],
+        )
+        .unwrap();
+
+        let pins = module.lockfile().unwrap().infrastructure_providers;
+        let pin = &pins["registry.terraform.io/hashicorp/random"];
+        assert_eq!(pin.schema_digest, format!("sha256:{new}"));
+        assert_eq!(pin.version, "3.9.1");
+        assert_eq!(pin.platforms["linux_amd64"], format!("sha256:{archive}"));
+    }
+
+    #[test]
+    fn automatic_sync_names_the_command_that_re_pins() {
+        let source = ProviderSource::parse("registry.terraform.io/hashicorp/random").unwrap();
+        let error = digest_error(&source, "3.9.1", "sha256:new", "sha256:old");
+
+        assert!(error.message().contains("reports schema sha256:new"));
+        assert!(
+            error
+                .help()
+                .is_some_and(|help| help.contains("`cuenv sync`")),
+            "{:?}",
+            error.help()
+        );
     }
 }
