@@ -851,8 +851,9 @@ infrastructure: {{
     Ok(())
 }
 
-/// Init restores locked types from a verified local provider cache and refuses
-/// schema digest drift without evaluating the project or modifying the lock.
+/// Init restores locked types from a verified local provider cache without
+/// evaluating the project, and re-pins a schema digest that only cuenv's own
+/// digesting changed.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the fake provider; see module documentation"]
 async fn infrastructure_init_restores_locked_types_from_cached_provider() -> TestResult {
@@ -958,16 +959,52 @@ async fn infrastructure_init_restores_locked_types_from_cached_provider() -> Tes
         lock
     );
 
-    // Digest drift must be refused without rewriting generated types or the pin.
+    // The pinned archive is unchanged, so a different digest means cuenv now
+    // digests the schema differently. A check refuses it and a dry run reports
+    // it, both leaving the pin alone; init re-pins it and says so.
     let stale_lock = lockfile(&format!("sha256:{}", "b".repeat(64)));
     fs::write(directory.path().join("cuenv.lock"), &stale_lock)?;
-    let stale = init()?;
-    assert!(!stale.status.success());
-    assert!(String::from_utf8_lossy(&stale.stderr).contains("schema digest differs"));
+    let sync = |flag: &str| -> Result<Output, std::io::Error> {
+        Command::new(env!("CARGO_BIN_EXE_cuenv"))
+            .current_dir(directory.path())
+            .env("TF_PLUGIN_CACHE_DIR", &cache)
+            .args(["sync", "infrastructure", flag])
+            .output()
+    };
+    let checked = sync("--check")?;
+    assert!(!checked.status.success());
+    assert!(String::from_utf8_lossy(&checked.stderr).contains("schema digest"));
+    let dry_run = sync("--dry-run")?;
+    assert!(
+        dry_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry_run.stderr)
+    );
+    assert!(String::from_utf8_lossy(&dry_run.stdout).contains("Would re-pin"));
     assert_eq!(
         fs::read_to_string(directory.path().join("cuenv.lock"))?,
         stale_lock
     );
+    let repinned = init()?;
+    assert!(
+        repinned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repinned.stderr)
+    );
+    assert!(String::from_utf8_lossy(&repinned.stdout).contains("re-pinned in cuenv.lock"));
+    // The lockfile is rewritten in its canonical layout; only the digest changed.
+    let rewritten = fs::read_to_string(directory.path().join("cuenv.lock"))?;
+    for line in [
+        format!("schema_digest = \"{}\"", expected.schema_digest),
+        format!("version = \"{version}\""),
+        format!("{platform} = \"sha256:{archive_digest}\""),
+    ] {
+        assert!(
+            rewritten.contains(&line),
+            "{line} is missing from:\n{rewritten}"
+        );
+    }
+    assert!(!rewritten.contains(&"b".repeat(64)), "{rewritten}");
     for (relative, content) in &expected.files {
         assert_eq!(
             fs::read_to_string(directory.path().join(&expected.directory).join(relative))?,
