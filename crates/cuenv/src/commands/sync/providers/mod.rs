@@ -8,6 +8,7 @@ mod lock;
 pub mod rules;
 mod scripts;
 mod vcs;
+pub use vcs::gitignore_paths_from_lockfile as vcs_gitignore_paths;
 
 use ci::CiSyncProvider;
 use codegen::CodegenSyncProvider;

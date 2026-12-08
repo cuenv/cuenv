@@ -27,6 +27,8 @@ pub struct IgnoreFile {
     patterns: Vec<String>,
     filename: Option<String>,
     header: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    retired_sections: Vec<String>,
 }
 
 impl IgnoreFile {
@@ -52,7 +54,19 @@ impl IgnoreFile {
             patterns: Vec::new(),
             filename: None,
             header: None,
+            retired_sections: Vec::new(),
         }
+    }
+
+    /// Drop the managed section `name` from the file when it is regenerated.
+    ///
+    /// Regenerating a file keeps every managed `# BEGIN`/`# END` section it
+    /// holds. Name a section here once its patterns are part of this file's
+    /// own patterns, so it is not kept as a second copy.
+    #[must_use]
+    pub fn retire_section(mut self, name: impl Into<String>) -> Self {
+        self.retired_sections.push(name.into());
+        self
     }
 
     /// Add a single pattern to the ignore file.
@@ -343,7 +357,8 @@ fn process_ignore_file(
     validate_filename(&filename)?;
 
     let filepath = dir.join(&filename);
-    let content = sections::preserve_existing_sections(&filepath, &file.generate())?;
+    let content =
+        sections::preserve_existing_sections(&filepath, &file.generate(), &file.retired_sections)?;
     let pattern_count = file.patterns.len();
 
     let status = determine_file_status(&filepath, &content, mode)?;

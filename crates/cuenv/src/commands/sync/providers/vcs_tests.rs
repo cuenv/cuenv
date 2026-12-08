@@ -19,7 +19,7 @@ macro_rules! sync_vcs {
 }
 
 #[test]
-fn gitignore_section_is_replaced() {
+fn legacy_gitignore_section_becomes_the_cuenv_block() {
     let workspace = create_workspace();
     fs::write(
         workspace.path().join(".gitignore"),
@@ -31,8 +31,8 @@ fn gitignore_section_is_replaced() {
         .expect("sync gitignore");
     let content = fs::read_to_string(workspace.path().join(".gitignore")).expect("gitignore");
     assert!(content.contains("target/"));
-    assert!(content.contains("# BEGIN cuenv vcs"));
-    assert!(content.contains(".cuenv/vcs/lib/"));
+    assert!(content.contains("# BEGIN cuenv\n.cuenv/vcs/lib/\n# END cuenv"));
+    assert!(!content.contains("# BEGIN cuenv vcs"));
     assert!(!content.contains("old/"));
 
     fs::write(
@@ -302,7 +302,7 @@ fn non_vendored_dependency_updates_gitignore() {
     .expect("sync should succeed");
 
     let gitignore = fs::read_to_string(workspace.path().join(".gitignore")).expect("gitignore");
-    assert!(gitignore.contains("# BEGIN cuenv vcs"));
+    assert!(gitignore.contains("# BEGIN cuenv\n"));
     assert!(gitignore.contains(".cuenv/vcs/lib/"));
     assert!(gitignore.contains(".cuenv/vcs/cache/"));
     assert!(gitignore.contains(".cuenv/vcs/tmp/"));
@@ -447,7 +447,7 @@ fn workspace_sync_prunes_removed_vcs_entries() {
         .expect("lockfile remains");
     assert!(lockfile.vcs.is_empty());
     let gitignore = fs::read_to_string(workspace.path().join(".gitignore")).expect("gitignore");
-    assert!(!gitignore.contains("# BEGIN cuenv vcs"));
+    assert!(!gitignore.contains("# BEGIN cuenv"));
     assert!(!workspace.path().join(".cuenv/vcs/lib").exists());
 }
 

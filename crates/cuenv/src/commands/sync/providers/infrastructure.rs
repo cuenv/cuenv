@@ -87,7 +87,7 @@ async fn sync_module(
             SyncMode::Write => lines.push(".gitignore: updated".to_string()),
             SyncMode::DryRun => lines.push("Would update .gitignore".to_string()),
             SyncMode::Check => {
-                out_of_date.push(".gitignore section `cuenv infrastructure`".to_string());
+                out_of_date.push(".gitignore".to_string());
             }
         }
     }

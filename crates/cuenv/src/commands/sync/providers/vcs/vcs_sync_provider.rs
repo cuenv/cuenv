@@ -6,7 +6,6 @@ use async_trait::async_trait;
 use cuenv_core::lockfile::{LOCKFILE_NAME, LockedVcsDependency, Lockfile};
 use cuenv_core::manifest::{Base, Project, VcsDependency};
 use cuenv_core::{Error, Result};
-use cuenv_ignore::{FileStatus, IgnoreFiles, IgnoreSection};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -18,7 +17,6 @@ use crate::commands::{CommandExecutor, git_hooks};
 #[cfg(test)]
 use super::paths::validate_subdir;
 
-const GITIGNORE_SECTION_NAME: &str = "cuenv vcs";
 pub(super) const MARKER_FILE: &str = ".cuenv-vcs";
 
 /// Sync provider for cuenv-managed Git dependencies.
@@ -257,13 +255,8 @@ fn sync_vcs_dependencies(request: VcsSyncRequest<'_>) -> Result<String> {
         if lockfile_is_changed(existing_lockfile.as_ref(), &next_lockfile) {
             outputs.push("Would update cuenv.lock".to_string());
         }
-        let result = sync_gitignore_section(&git_root, &gitignore_paths, &SyncMode::DryRun)?;
-        if result.files.iter().any(|file| {
-            matches!(
-                file.status,
-                FileStatus::WouldCreate | FileStatus::WouldUpdate
-            )
-        }) {
+        crate::commands::gitignore::note(&git_root, "vcs", gitignore_paths.iter().cloned());
+        if crate::commands::gitignore::sync(&git_root, &SyncMode::DryRun)? {
             outputs.push("Would update VCS .gitignore entries".to_string());
         }
     }
@@ -443,7 +436,7 @@ fn plan_vcs_dependencies(request: VcsPlanRequest<'_>) -> Result<VcsPlanOutput> {
     Ok(VcsPlanOutput { next_vcs, plans })
 }
 
-fn gitignore_paths_from_lockfile(
+pub fn gitignore_paths_from_lockfile(
     git_root: &Path,
     module_root: &Path,
     lockfile: &Lockfile,
@@ -575,15 +568,10 @@ fn removed_vcs_dependencies(input: VcsPruneInput<'_>) -> Vec<LockedVcsDependency
 fn check_gitignore(git_root: &Path, paths: &[String]) -> Result<()> {
     let gitignore_path = git_root.join(".gitignore");
     super::paths::ensure_managed_internal_path(git_root, &gitignore_path)?;
-    let result = sync_gitignore_section(git_root, paths, &SyncMode::Check)?;
-    if result.files.iter().any(|file| {
-        matches!(
-            file.status,
-            FileStatus::WouldCreate | FileStatus::WouldUpdate
-        )
-    }) {
+    crate::commands::gitignore::note(git_root, "vcs", paths.iter().cloned());
+    if crate::commands::gitignore::sync(git_root, &SyncMode::Check)? {
         return Err(Error::configuration(
-            "VCS .gitignore entries are out of sync. Run 'cuenv sync vcs' to update.",
+            "VCS .gitignore entries are out of sync. Run 'cuenv sync' to update.",
         ));
     }
     Ok(())
@@ -592,27 +580,9 @@ fn check_gitignore(git_root: &Path, paths: &[String]) -> Result<()> {
 fn sync_gitignore(git_root: &Path, paths: &[String]) -> Result<()> {
     let gitignore_path = git_root.join(".gitignore");
     super::paths::ensure_managed_internal_path(git_root, &gitignore_path)?;
-    sync_gitignore_section(git_root, paths, &SyncMode::Write)?;
+    crate::commands::gitignore::note(git_root, "vcs", paths.iter().cloned());
+    crate::commands::gitignore::sync(git_root, &SyncMode::Write)?;
     Ok(())
-}
-
-fn sync_gitignore_section(
-    git_root: &Path,
-    paths: &[String],
-    mode: &SyncMode,
-) -> Result<cuenv_ignore::SyncResult> {
-    let section = IgnoreSection::new(GITIGNORE_SECTION_NAME).patterns(paths.iter().cloned());
-    IgnoreFiles::builder()
-        .directory(git_root)
-        .require_git_repo(cuenv_ignore::GitRequirement::Optional)
-        .dry_run(if mode == &SyncMode::Write {
-            cuenv_ignore::WriteMode::Write
-        } else {
-            cuenv_ignore::WriteMode::DryRun
-        })
-        .section(section)
-        .generate()
-        .map_err(|e| Error::configuration(format!("Failed to sync VCS .gitignore entries: {e}")))
 }
 
 fn lockfile_is_changed(existing: Option<&Lockfile>, next: &Lockfile) -> bool {
