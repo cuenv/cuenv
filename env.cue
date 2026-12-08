@@ -436,9 +436,15 @@ schema.#Project & {
 			"sync-check": schema.#Task & {
 				// Runs the cuenv on the host PATH.
 				hermetic: false
-				command:  "cuenv"
-				args:     ["sync", "--check"]
-				inputs:   ["env.cue", "schema/**", "contrib/**", "cuenv.lock"]
+				// The provider types of infrastructure/cuenv-dev are generated and
+				// gitignored, so a fresh checkout restores them from cuenv.lock first.
+				script: """
+					#!/usr/bin/env bash
+					set -euo pipefail
+					cuenv sync infrastructure
+					cuenv sync --check
+					"""
+				inputs: ["env.cue", "schema/**", "contrib/**", "cuenv.lock"]
 			}
 
 			// Rehearses a release on every pull request: reads the commits of this

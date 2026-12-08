@@ -1,7 +1,21 @@
-version = 4
+version = 5
 
 [runtimes."."]
 type = "nix"
 flake = "."
 digest = "sha256:2cdc776fcb651c7fe53768c9d5b89da83b8814f4aaac1fd8b457cf94ed2fccce"
 lockfile = "flake.lock"
+
+[infrastructure_providers."registry.terraform.io/cloudflare/cloudflare"]
+version = "5.28.1"
+schema_digest = "sha256:88697e5940532eec372176b15f00c1e510e68c377c543df7a24bcaaed0b2e0c0"
+
+[infrastructure_providers."registry.terraform.io/cloudflare/cloudflare".platforms]
+darwin_amd64 = "sha256:bef2ffbdb68569549fe432b550592e07456759a7288f84f7c37c9d933a493f54"
+darwin_arm64 = "sha256:219d464dd727c0e5c90a97b44aa5d7988acc4eec47f3684f7ecd006b17c46d9c"
+freebsd_amd64 = "sha256:2511f2380209c81121e6eb943d7e68d03602a4fcf4f0311dfc67e198179b9303"
+freebsd_arm64 = "sha256:a182f4aec86c74e9db4affa22323c5a21f5d92c1fcf91b934570753d04f4daf8"
+linux_amd64 = "sha256:2ae200482bf592cd703981c4d4fe87a52c0dfae81a70261295f59b1bb0d01a6c"
+linux_arm64 = "sha256:a39bb8624fb6c714e38bc0e632aae117a9fede5a18a248ab15dd1b60013c0324"
+windows_amd64 = "sha256:9fb5a295588351ce565515dc2a770047e8bab786a4a9665511ab9a9ca2db5f1b"
+windows_arm64 = "sha256:7df6fe6573379c2faf2e801fdbca58ac909266dbee604feaa993439b8616c9b3"
