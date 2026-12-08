@@ -1509,6 +1509,7 @@ cuenv release binaries [OPTIONS]
 - `--publish-only`: Publish only (requires existing artifacts).
 - `--target <LIST>`: Target platform(s) to build (comma-separated).
 - `--version <VER>`: Version to release. Default: read from `Cargo.toml`.
+- `--dist <DIR>`: Directory of prebuilt binaries, laid out as `<DIR>/<target>/<binary>`, to publish as they are. Default: `dist` when `release.backends.github.assets` is `"binary"`.
 
 **Example:**
 

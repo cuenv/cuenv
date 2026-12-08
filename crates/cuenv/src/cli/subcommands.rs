@@ -1132,6 +1132,12 @@ pub enum ReleaseCommands {
         /// Version to release (default: from Cargo.toml).
         #[arg(long, help = "Version to release (default: from Cargo.toml)")]
         version: Option<String>,
+        /// Directory of prebuilt binaries to publish as they are.
+        #[arg(
+            long,
+            help = "Directory of prebuilt binaries (<dir>/<target>/<binary>); default dist when release.backends.github.assets is \"binary\""
+        )]
+        dist: Option<String>,
     },
     /// Check that release binaries link only to system libraries.
     #[command(

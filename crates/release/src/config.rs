@@ -193,8 +193,8 @@ pub struct ReleaseBackendsConfig {
 pub struct GitHubBackendConfig {
     /// Repository in owner/repo format.
     pub repo: Option<String>,
-    /// Whether to upload release assets.
-    pub assets: bool,
+    /// What the backend uploads as release assets.
+    pub assets: GitHubAssets,
     /// Whether to create the release as a draft.
     pub draft: bool,
 }
@@ -203,8 +203,55 @@ impl Default for GitHubBackendConfig {
     fn default() -> Self {
         Self {
             repo: None,
-            assets: true,
+            assets: GitHubAssets::Archive,
             draft: false,
+        }
+    }
+}
+
+/// What the GitHub backend uploads to a release.
+///
+/// In the configuration `true` means [`GitHubAssets::Archive`] and `false`
+/// [`GitHubAssets::None`]; the strings `"archive"` and `"binary"` pick one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GitHubAssets {
+    /// Nothing: the backend is not used.
+    None,
+    /// A `.tar.gz` archive that holds the binary, with `CHECKSUMS.txt`.
+    #[default]
+    Archive,
+    /// The bare binary of each platform, named `<binary>-<target>`.
+    Binary,
+}
+
+impl Serialize for GitHubAssets {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::None => serializer.serialize_bool(false),
+            Self::Archive => serializer.serialize_str("archive"),
+            Self::Binary => serializer.serialize_str("binary"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for GitHubAssets {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Flag(bool),
+            Kind(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Flag(true) => Ok(Self::Archive),
+            Raw::Flag(false) => Ok(Self::None),
+            Raw::Kind(kind) => match kind.as_str() {
+                "archive" => Ok(Self::Archive),
+                "binary" => Ok(Self::Binary),
+                other => Err(serde::de::Error::custom(format!(
+                    "unknown GitHub assets kind `{other}`: expected true, false, \"archive\" or \"binary\""
+                ))),
+            },
         }
     }
 }
@@ -417,5 +464,38 @@ mod tests {
         let json = serde_json::to_string(&config).unwrap();
         let parsed: ReleaseConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.git.default_branch, config.git.default_branch);
+    }
+}
+
+#[cfg(test)]
+mod github_assets_tests {
+    use super::{GitHubAssets, GitHubBackendConfig};
+
+    fn assets(json: &str) -> Result<GitHubAssets, serde_json::Error> {
+        serde_json::from_str::<GitHubBackendConfig>(json).map(|config| config.assets)
+    }
+
+    #[test]
+    fn a_flag_or_a_kind_picks_what_is_uploaded() {
+        assert_eq!(assets("{}").unwrap(), GitHubAssets::Archive);
+        assert_eq!(
+            assets(r#"{"assets": true}"#).unwrap(),
+            GitHubAssets::Archive
+        );
+        assert_eq!(assets(r#"{"assets": false}"#).unwrap(), GitHubAssets::None);
+        assert_eq!(
+            assets(r#"{"assets": "archive"}"#).unwrap(),
+            GitHubAssets::Archive
+        );
+        assert_eq!(
+            assets(r#"{"assets": "binary"}"#).unwrap(),
+            GitHubAssets::Binary
+        );
+    }
+
+    #[test]
+    fn an_unknown_kind_names_the_choices() {
+        let error = assets(r#"{"assets": "zip"}"#).unwrap_err().to_string();
+        assert!(error.contains("zip") && error.contains("binary"), "{error}");
     }
 }

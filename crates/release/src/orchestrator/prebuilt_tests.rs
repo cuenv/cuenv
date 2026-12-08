@@ -1,0 +1,99 @@
+//! Publishing bare binaries from a directory of prebuilt ones.
+
+use super::{OrchestratorConfig, ReleaseOrchestrator};
+use crate::artifact::Target;
+use crate::portable::tests::elf;
+use proptest::prelude::*;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::Path;
+use tempfile::TempDir;
+
+const ALL: [Target; 3] = [Target::LinuxX64, Target::LinuxArm64, Target::DarwinArm64];
+
+fn orchestrator(dir: &Path) -> ReleaseOrchestrator {
+    ReleaseOrchestrator::new(
+        OrchestratorConfig::new("cuenv", "1.2.3")
+            .with_targets(ALL.to_vec())
+            .with_prebuilt_dir(dir),
+    )
+}
+
+fn place(dir: &Path, target: Target, bytes: &[u8]) {
+    let folder = dir.join(target.short_id());
+    fs::create_dir_all(&folder).expect("create target directory");
+    fs::write(folder.join("cuenv"), bytes).expect("write binary");
+}
+
+#[test]
+fn each_prebuilt_binary_is_published_as_binary_dash_target() {
+    let dist = TempDir::new().expect("tempdir");
+    let binary = elf(None, &[], None);
+    place(dist.path(), Target::LinuxX64, &binary);
+    place(dist.path(), Target::DarwinArm64, &binary);
+
+    let artifacts = orchestrator(dist.path())
+        .load_existing_artifacts()
+        .expect("load");
+
+    let names: Vec<&str> = artifacts.iter().map(|a| a.archive_name.as_str()).collect();
+    assert_eq!(names, ["cuenv-linux-x64", "cuenv-darwin-arm64"]);
+    assert_eq!(artifacts[0].sha256, hex::encode(Sha256::digest(&binary)));
+    assert_eq!(
+        artifacts[0].archive_path,
+        dist.path().join("linux-x64").join("cuenv")
+    );
+}
+
+#[test]
+fn a_binary_that_only_runs_where_it_was_built_is_never_published() {
+    let dist = TempDir::new().expect("tempdir");
+    let tied = elf(
+        Some("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-glibc-2.40/lib/ld-linux-x86-64.so.2"),
+        &[],
+        None,
+    );
+    place(dist.path(), Target::LinuxX64, &tied);
+
+    let error = orchestrator(dist.path())
+        .load_existing_artifacts()
+        .expect_err("a store-linked binary must be refused");
+
+    assert!(error.to_string().contains("not portable"), "{error}");
+}
+
+proptest! {
+    /// Whichever targets have a binary, exactly those are published, in the
+    /// configured order, each named for its target and checksummed from its
+    /// own bytes.
+    #[test]
+    fn exactly_the_present_targets_are_published(
+        present in proptest::collection::vec(any::<bool>(), 3),
+        salt in proptest::collection::vec(any::<u8>(), 0..8),
+    ) {
+        let dist = TempDir::new().expect("tempdir");
+        let mut expected = Vec::new();
+        for (target, here) in ALL.iter().zip(&present) {
+            if *here {
+                let mut binary = elf(None, &[], None);
+                binary.extend_from_slice(&salt);
+                binary.extend_from_slice(target.short_id().as_bytes());
+                place(dist.path(), *target, &binary);
+                expected.push((
+                    format!("cuenv-{}", target.short_id()),
+                    hex::encode(Sha256::digest(&binary)),
+                ));
+            }
+        }
+
+        let artifacts = orchestrator(dist.path())
+            .load_existing_artifacts()
+            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+
+        let got: Vec<(String, String)> = artifacts
+            .into_iter()
+            .map(|a| (a.archive_name, a.sha256))
+            .collect();
+        prop_assert_eq!(got, expected);
+    }
+}

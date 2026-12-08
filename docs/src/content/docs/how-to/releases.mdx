@@ -451,6 +451,26 @@ release: {
 cuenv release check --version 0.83.0
 ```
 
+### Publish prebuilt binaries as they are
+
+If your CI builds the binaries itself and you want users to download them bare
+(`<binary>-<target>`, no archive), set the GitHub backend's `assets` to
+`"binary"`. `cuenv release binaries --publish-only` then reads
+`dist/<target>/<binary>` (or `--dist <dir>`) for each target, refuses any
+binary that is not portable (the same check as `cuenv release verify`), and
+uploads each one as `<binary>-<target>`:
+
+```cue
+release: backends: github: {repo: "acme/mytool", assets: "binary"}
+```
+
+```bash
+cuenv release binaries --publish-only --backend github --dry-run
+```
+
+`assets` is `"archive"` (or `true`, the default), `"binary"`, or `false` for no
+upload. No `CHECKSUMS.txt` is uploaded for bare binaries.
+
 ### Publish the Homebrew formula for uploaded binaries
 
 If your release workflow uploads bare binaries named `<binary>-<target>`

@@ -324,6 +324,7 @@ async fn execute_release_command(
             publish_only,
             targets,
             version,
+            dist,
         } => {
             let phase = if *build_only {
                 commands::release::ReleaseBinariesPhase::Build
@@ -340,7 +341,8 @@ async fn execute_release_command(
                 .with_backends(backends.clone())
                 .with_phase(phase)
                 .with_targets(targets.clone())
-                .with_version(version.clone());
+                .with_version(version.clone())
+                .with_dist(dist.clone());
 
             execute_release_binaries(opts, json_format).await
         }

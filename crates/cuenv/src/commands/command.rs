@@ -268,6 +268,8 @@ pub enum Command {
         targets: Option<Vec<String>>,
         /// Version string override.
         version: Option<String>,
+        /// Directory of prebuilt binaries to publish as they are.
+        dist: Option<String>,
     },
     /// Check that release binaries link only to system libraries.
     ReleaseVerify {

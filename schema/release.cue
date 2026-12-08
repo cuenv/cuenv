@@ -7,8 +7,12 @@ package schema
 #GitHubBackend: {
 	// Repository in "owner/repo" format (auto-detected from git remote if omitted)
 	repo?: string
-	// Upload binary tarballs as release assets (default: true)
-	assets?: bool | *true
+	// What to upload as release assets: "archive" (or true, the default) for a
+	// .tar.gz per platform with CHECKSUMS.txt, "binary" for the bare binary of
+	// each platform named <binary>-<target>, read from dist/<target>/<binary>
+	// (or --dist) by `cuenv release binaries --publish-only` after the
+	// portability check, false for none.
+	assets?: bool | "archive" | "binary" | *true
 	// Create release as draft (default: false)
 	draft?: bool | *false
 }
