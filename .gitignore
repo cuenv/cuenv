@@ -20,4 +20,5 @@ sbom.json
 specs/quint/_apalache-out
 specs/quint/tmp
 target
+/cue.mod/gen/registry.terraform.io/cloudflare/cloudflare/
 scripts.gen.cue

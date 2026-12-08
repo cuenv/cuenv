@@ -111,6 +111,13 @@ How `env.cue` is organised:
   pipeline and fails unless the second run hits.
 - `cuenv up docs` starts the documentation site's dev server (`services.docs`) and
   returns once it answers on `http://127.0.0.1:4321/`; `cuenv down` stops it.
+- `infrastructure/cuenv-dev` manages cuenv.dev's Workers custom domain with cuenv's own
+  infrastructure engine (`cuenv i plan -p infrastructure/cuenv-dev --package cuenvdev`).
+  State lives in the shared `cuenv-state` R2 bucket, the same one Rawkode Academy uses,
+  under `github.com/cuenv/cuenv/`. The site's code is still deployed by `docs.deploy`;
+  the apex's proxied AAAA record belongs to the custom domain, so it is not declared.
+  Adopt the existing domain once with `cuenv i import domain <id>` (the id is in the
+  comment of `infrastructure.cue`).
 - `hooks.prePush` runs `cuenv fmt` and `ci.schema-docs-check` before every push. Install
   the git hook once with `cuenv sync git-hooks` (cuenv 0.83.0 or later; earlier
   versions generated a hook that never ran the declared hooks). A failing hook aborts the push.
