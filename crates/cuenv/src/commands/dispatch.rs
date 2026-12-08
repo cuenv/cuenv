@@ -284,8 +284,15 @@ impl CommandExecutor {
                 update_tools,
             } => {
                 // `cuenv sync` writes or checks generated files itself; a
-                // `--check` must see them as they are.
-                self.autosync.disable();
+                // `--check` must see them as they are. `scripts.gen.cue` is
+                // the exception: it is not committed, so every other
+                // provider evaluates with it written (`sync scripts` manages
+                // it itself).
+                if subcommand.as_deref() == Some("scripts") {
+                    self.autosync.disable();
+                } else {
+                    self.autosync.scripts_only();
+                }
                 self.run_command(handler::SyncHandler {
                     subcommand,
                     path,

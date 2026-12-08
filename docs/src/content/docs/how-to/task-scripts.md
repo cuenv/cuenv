@@ -197,7 +197,10 @@ still fails, the empty file is removed again.
 - `cuenv sync scripts` writes the file and the `.gitignore` section
   explicitly; `--check` fails when the section is missing or files clash,
   `--dry-run` shows what would change, `-A` covers every project of the module.
-- The file is written in CI as well, so a runner never needs it committed.
+- The file is written in CI as well, so a runner never needs it committed,
+  and any `cuenv sync` provider writes it before it evaluates (without it,
+  `sync ci` would not see the scripts a pipeline lists and would widen its
+  trigger paths).
 - `CUENV_AUTOSYNC=0` turns the rewrite off.
 
 The same per-command sync keeps [codegen](/how-to/codegen/) files and the

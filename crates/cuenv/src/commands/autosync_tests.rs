@@ -72,6 +72,22 @@ fn a_disabled_process_claims_nothing() {
 }
 
 #[test]
+fn scripts_only_keeps_the_scripts_file_and_respects_a_disabled_process() {
+    let autosync = AutoSync::default();
+    *autosync.mode.lock().unwrap() = AutoSyncMode::Write;
+    autosync.scripts_only();
+    assert_eq!(autosync.mode(), AutoSyncMode::Check);
+    assert!(
+        !autosync.claim_rules(),
+        "rules and codegen outputs are not written"
+    );
+
+    autosync.disable();
+    autosync.scripts_only();
+    assert_eq!(autosync.mode(), AutoSyncMode::Off, "CUENV_AUTOSYNC=0 wins");
+}
+
+#[test]
 fn a_digest_does_not_depend_on_map_order() {
     let mut first = std::collections::HashMap::new();
     let mut second = std::collections::HashMap::new();
