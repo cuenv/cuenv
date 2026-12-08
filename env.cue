@@ -163,6 +163,7 @@ schema.#Project & {
 				policies: [{allowTasks: ["docs.deploy", "docs.preview"]}]
 			}
 			CODECOV_TOKEN:        schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
+			VSCE_PAT:             schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
 		}
 	}
 
