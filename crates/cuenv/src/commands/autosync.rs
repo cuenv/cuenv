@@ -105,9 +105,12 @@ impl AutoSync {
         }
     }
 
-    /// Write only `scripts.gen.cue` for the rest of the process.
+    /// Write only `scripts.gen.cue` for the rest of the process, unless
+    /// automatic sync is off.
     pub fn scripts_only(&self) {
-        if let Ok(mut mode) = self.mode.lock() {
+        if let Ok(mut mode) = self.mode.lock()
+            && *mode != AutoSyncMode::Off
+        {
             *mode = AutoSyncMode::Check;
         }
     }

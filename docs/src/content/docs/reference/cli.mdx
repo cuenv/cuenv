@@ -1142,7 +1142,10 @@ When the `CI` environment variable is set, only `scripts.gen.cue`, which is
 not committed, is written; `cuenv ci` brings it up to date before it starts.
 Everything else is left alone. Set
 `CUENV_AUTOSYNC=0` to turn automatic sync off. `cuenv sync` itself never
-syncs automatically. CI workflows, `cuenv.lock`, Git dependencies and the
+syncs automatically, with one exception: `scripts.gen.cue`, which is not
+committed, is written first so that every provider (`sync ci` included, even
+with `--check` or `--dry-run`) evaluates the scripts of `scriptDirs`;
+`cuenv sync scripts` manages the file itself. CI workflows, `cuenv.lock`, Git dependencies and the
 pre-push hook are only synced by
 `cuenv sync`: they need the network, or change what runs.
 
