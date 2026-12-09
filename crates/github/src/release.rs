@@ -119,6 +119,9 @@ impl GitHubReleaseBackend {
 
     /// Creates an authenticated Octocrab client.
     fn client(&self) -> Result<Octocrab> {
+        // Several rustls providers are compiled into the workspace; name one.
+        cuenv_core::http::ensure_rustls_crypto_provider()
+            .map_err(|e| cuenv_release::error::Error::backend("github", e.to_string(), None))?;
         Octocrab::builder()
             .personal_token(self.config.token.clone())
             .build()

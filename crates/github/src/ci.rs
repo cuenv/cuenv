@@ -236,6 +236,8 @@ impl GitHubCIProvider {
                 "GITHUB_TOKEN is not set or empty",
             ));
         }
+        // Several rustls providers are compiled into the workspace; name one.
+        cuenv_core::http::ensure_rustls_crypto_provider()?;
         Octocrab::builder()
             .personal_token(self.token.clone())
             .build()
