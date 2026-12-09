@@ -1084,10 +1084,15 @@ impl TaskExecutor {
         // A child's stdout is piped, so it would drop colour even when cuenv
         // is showing it on a terminal. Ask for colour only then: a child that
         // prints data (`gh api`) must not get colour codes in a pipe or a log.
+        // A script is left alone: the variables would reach every command it
+        // pipes, so the script decides, through its own `env`.
+        let color_output = if task.runs_script() {
+            crate::env::ColorOutput::Plain
+        } else {
+            crate::env::ColorOutput::detect()
+        };
         for (name, value) in
-            crate::env::forced_color_vars(crate::env::ColorOutput::detect(), |name| {
-                env_vars.contains_key(name)
-            })
+            crate::env::forced_color_vars(color_output, |name| env_vars.contains_key(name))
         {
             cmd.env(name, value);
         }

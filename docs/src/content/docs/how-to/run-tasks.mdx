@@ -334,8 +334,10 @@ cuenv captures a task's output, so a program would normally drop its colour.
 When cuenv's own output is a terminal it sets `FORCE_COLOR=1` and
 `CLICOLOR_FORCE=1` for the task, unless the task or your environment sets them.
 When cuenv's output is redirected, or `NO_COLOR` is set, it sets neither, so a
-task that prints data such as JSON never receives colour codes. Set
-`FORCE_COLOR` in the task's `env` to colour it anyway.
+task that prints data such as JSON never receives colour codes. It also sets
+neither for a script (an inline `script` or a file from `scriptDirs`): the
+variables would reach every command the script pipes, such as `gh api | jq`.
+Set `FORCE_COLOR` in the task's `env` to colour it anyway.
 
 ## Caching
 
