@@ -300,10 +300,19 @@ pub enum SecretsCommands {
         /// Override the default WASM URL (for providers that use a WASM setup step).
         #[arg(
             long,
-            help = "Override the default WASM URL (for providers that use a WASM setup step)",
-            value_name = "URL"
+            help = "Override the default WASM URL (for providers that use a WASM setup step); requires --wasm-sha256",
+            value_name = "URL",
+            requires = "wasm_sha256"
         )]
         wasm_url: Option<String>,
+        /// SHA-256 (hex) the module at `--wasm-url` must have.
+        #[arg(
+            long,
+            help = "SHA-256 (hex) the module at --wasm-url must have; setup fails if it does not match",
+            value_name = "HEX",
+            requires = "wasm_url"
+        )]
+        wasm_sha256: Option<String>,
     },
 }
 

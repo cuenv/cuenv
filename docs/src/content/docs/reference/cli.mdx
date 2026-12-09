@@ -1340,7 +1340,8 @@ cuenv secrets setup <PROVIDER> [OPTIONS]
 
 **Options:**
 
-- `--wasm-url <URL>`: Override the default WASM URL (for providers that use a WASM setup step, such as 1Password).
+- `--wasm-url <URL>`: Override the default WASM URL (for providers that use a WASM setup step, such as 1Password). Requires `--wasm-sha256`.
+- `--wasm-sha256 <HEX>`: The SHA-256 (64 hexadecimal digits) the module at `--wasm-url` must have. Required with `--wasm-url`, and not accepted without it.
 
 **Example:**
 
@@ -1349,7 +1350,7 @@ cuenv secrets setup <PROVIDER> [OPTIONS]
 cuenv secrets setup onepassword
 ```
 
-This downloads the 1Password WASM SDK to enable HTTP-based secret resolution. When `OP_SERVICE_ACCOUNT_TOKEN` is set, cuenv uses this for faster, batched secret resolution instead of the `op` CLI. For Infisical, setup validates the authentication environment with the resolver's rules and reports the method cuenv will use: Universal Auth (`INFISICAL_CLIENT_ID` and `INFISICAL_CLIENT_SECRET`), OIDC Auth (`INFISICAL_MACHINE_IDENTITY_ID` and `INFISICAL_AUTH_JWT`), or `INFISICAL_TOKEN`. A half-configured login, or both logins at once, is an error. It does not contact the API.
+This downloads the 1Password WASM SDK to enable HTTP-based secret resolution. The default module is pinned to a SHA-256 digest (the same one `flake.nix` pins), and setup fails without writing anything if the download does not match. A module already in the cache is checked against the digest too; a cached file that does not match is an error, so delete it and run setup again. When `OP_SERVICE_ACCOUNT_TOKEN` is set, cuenv uses this for faster, batched secret resolution instead of the `op` CLI. For Infisical, setup validates the authentication environment with the resolver's rules and reports the method cuenv will use: Universal Auth (`INFISICAL_CLIENT_ID` and `INFISICAL_CLIENT_SECRET`), OIDC Auth (`INFISICAL_MACHINE_IDENTITY_ID` and `INFISICAL_AUTH_JWT`), or `INFISICAL_TOKEN`. A half-configured login, or both logins at once, is an error. It does not contact the API.
 
 See the [Secrets Guide](/how-to/secrets/) for more details on secret management.
 

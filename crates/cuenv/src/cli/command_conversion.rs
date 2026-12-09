@@ -1041,9 +1041,15 @@ fn infrastructure_command(
 
 fn secrets_command(subcommand: SecretsCommands) -> Command {
     match subcommand {
-        SecretsCommands::Setup { provider, wasm_url } => {
-            Command::SecretsSetup { provider, wasm_url }
-        }
+        SecretsCommands::Setup {
+            provider,
+            wasm_url,
+            wasm_sha256,
+        } => Command::SecretsSetup {
+            provider,
+            wasm_url,
+            wasm_sha256,
+        },
     }
 }
 
