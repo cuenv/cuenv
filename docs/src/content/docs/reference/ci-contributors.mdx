@@ -405,7 +405,7 @@ Example: [`examples/ci-namespace-cache`](https://github.com/cuenv/cuenv/tree/mai
 - **Stage:** Setup (priority **20**)
 - **Activates when:** the pipeline environment contains 1Password references (`secretsProvider: ["onepassword"]`)
 - **Dependencies:** `cuenv.setup` (the 1Password setup runs `cuenv secrets setup onepassword`, so cuenv must already be installed)
-- **Command:** `cuenv secrets setup onepassword`, with `OP_SERVICE_ACCOUNT_TOKEN` injected. It checks that the 1Password CLI (`op`) is on `PATH` and fails the job early when it is not; cuenv reads 1Password secrets through `op`, so the runner must have it installed (GitHub-hosted runners do not).
+- **Command:** `cuenv secrets setup onepassword`, with `OP_SERVICE_ACCOUNT_TOKEN` injected.
 
 ```cue
 package examples

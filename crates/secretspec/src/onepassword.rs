@@ -1,13 +1,15 @@
-//! 1Password, read through SecretSpec's `onepassword` provider (the `op` CLI).
+//! 1Password, read through SecretSpec's `onepassword` provider (the `op` CLI),
+//! or through cuenv's native SDK resolver where there is no `op`.
 
 use crate::backend::{Backend, ProviderRequest};
 use crate::onepassword_cli::CliResolver;
 use crate::withheld::conflicts;
 use async_trait::async_trait;
-use cuenv_secrets::{ResolveSecret, SecretError, SecretResolver, SecretSpec};
+use cuenv_secrets::{ResolveSecret, SecretError, SecretResolver, SecretSpec, SecureSecret};
 use secretspec::NativeAddress;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, OnceLock};
 
 /// Provider URI. The vault comes from each reference, so none is named here.
 const PROVIDER_URI: &str = "onepassword://";
@@ -85,6 +87,10 @@ pub struct OnePasswordResolver {
     backend: Backend,
     /// Direct `op read`, for what the SecretSpec provider cannot express.
     cli: CliResolver,
+    /// cuenv's native resolver, built on first use: it reads through the
+    /// 1Password WASM SDK when a service account token is set and the SDK is
+    /// installed (`cuenv secrets setup onepassword`).
+    sdk: OnceLock<Result<Arc<cuenv_1password::secrets::OnePasswordResolver>, String>>,
 }
 
 impl std::fmt::Debug for OnePasswordResolver {
@@ -95,6 +101,20 @@ impl std::fmt::Debug for OnePasswordResolver {
 }
 
 impl OnePasswordResolver {
+    fn native_sdk(
+        &self,
+        name: &str,
+    ) -> Result<Arc<cuenv_1password::secrets::OnePasswordResolver>, SecretError> {
+        self.sdk
+            .get_or_init(|| {
+                cuenv_1password::secrets::OnePasswordResolver::try_new()
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            })
+            .clone()
+            .map_err(|message| SecretError::resolution_failed(name, message))
+    }
+
     async fn resolve_with_cli(
         &self,
         request: ResolveSecret<'_>,
@@ -115,6 +135,25 @@ impl OnePasswordResolver {
     pub fn try_new() -> Result<Self, SecretError> {
         Ok(Self::default())
     }
+}
+
+/// Whether `OP_SERVICE_ACCOUNT_TOKEN` is set and no `op` executable is on `PATH`.
+///
+/// That is the setup the 1Password SDK mode serves: a CI runner with a service
+/// account and no CLI.
+fn service_account_without_op() -> bool {
+    std::env::var_os("OP_SERVICE_ACCOUNT_TOKEN").is_some_and(|token| !token.is_empty())
+        && !op_on_path()
+}
+
+fn op_on_path() -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|directory| {
+        let candidate = directory.join("op");
+        candidate.is_file() || candidate.with_extension("exe").is_file()
+    })
 }
 
 /// The `op://` reference of a spec: a JSON [`OnePasswordConfig`] or the bare reference.
@@ -142,6 +181,14 @@ impl SecretResolver for OnePasswordResolver {
         &self,
         request: ResolveSecret<'_>,
     ) -> Result<String, SecretError> {
+        // A service account without `op` on the runner: the native resolver
+        // reads through the 1Password SDK, as it always has.
+        if service_account_without_op() {
+            return self
+                .native_sdk(request.name)?
+                .resolve_with_options(request)
+                .await;
+        }
         let reference = config_reference(request.spec);
         // SecretSpec reads `OP_*` from this process and rejects `?attribute=`
         // references; `op read` handles both, with reserved names removed.
@@ -153,6 +200,29 @@ impl SecretResolver for OnePasswordResolver {
             .request()
             .map_err(|message| SecretError::resolution_failed(request.name, message))?;
         self.backend.read(request.name, provider_request).await
+    }
+
+    /// The SDK resolves a whole batch in one call; the CLI path reads each
+    /// secret on its own.
+    async fn resolve_batch(
+        &self,
+        secrets: &HashMap<String, SecretSpec>,
+    ) -> Result<HashMap<String, SecureSecret>, SecretError> {
+        if service_account_without_op() {
+            return self.native_sdk("onepassword")?.resolve_batch(secrets).await;
+        }
+        let reads = secrets.iter().map(|(name, spec)| async move {
+            let value = self.resolve_secure(name, spec).await?;
+            Ok::<_, SecretError>((name.clone(), value))
+        });
+        Ok(futures::future::try_join_all(reads)
+            .await?
+            .into_iter()
+            .collect())
+    }
+
+    fn supports_native_batch(&self) -> bool {
+        service_account_without_op()
     }
 }
 

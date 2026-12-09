@@ -123,6 +123,12 @@
         platformBuildInputs = with pkgs;
           [ libiconv ];
 
+        # 1Password WASM SDK (fetched for tests)
+        onepassword-wasm = pkgs.fetchurl {
+          url = "https://github.com/1Password/onepassword-sdk-go/raw/refs/tags/v0.3.1/internal/wasm/core.wasm";
+          hash = "sha256-hY3SBC679vUNDkpREjfUWAaQxC5mrPQhdYSuUKx+j2o=";
+        };
+
         rustsec-advisory-db = pkgs.runCommand "rustsec-advisory-db-sanitized"
           {
             src = advisory-db;
@@ -449,6 +455,7 @@
             ${setupBridge}
           '';
           CUE_BRIDGE_PATH = cue-bridge;
+          ONEPASSWORD_WASM_PATH = onepassword-wasm;
         };
 
         lockedCargoExtraArgs = "--locked";
@@ -487,6 +494,7 @@
         };
         depsOnlyCommonArgs = builtins.removeAttrs commonArgs [
           "CUE_BRIDGE_PATH"
+          "ONEPASSWORD_WASM_PATH"
         ];
         buildDepsOnly = depsCraneLib.buildDepsOnly;
 
@@ -1063,7 +1071,8 @@
             doCheck = false;
             doNotPostBuildInstallCargoBinaries = true;
             CUE_BRIDGE_PATH = bridge;
-              buildPhaseCargoCommand = ''
+            ONEPASSWORD_WASM_PATH = onepassword-wasm;
+            buildPhaseCargoCommand = ''
               ${releaseZigEnv}
               ${releaseCargoCommand}
             '';

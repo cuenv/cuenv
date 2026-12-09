@@ -394,3 +394,38 @@ fn a_onepassword_attribute_reference_is_read_by_op_directly() -> TestResult {
     assert!(calls.contains("?attribute=otp"), "{calls}");
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_service_account_without_op_is_read_by_the_native_sdk_resolver() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let empty_path = directory
+        .path()
+        .to_str()
+        .ok_or("the temporary directory is not UTF-8")?;
+    let home = directory.path().join("home");
+    let result = temp_env::with_vars(
+        [
+            ("PATH", Some(empty_path)),
+            ("OP_SERVICE_ACCOUNT_TOKEN", Some("ops_token")),
+            ("XDG_CACHE_HOME", home.to_str()),
+            ("HOME", home.to_str()),
+        ],
+        || {
+            let resolver = OnePasswordResolver::try_new()?;
+            let spec = SecretSpec::new("op://Vault/Item/field");
+            Ok::<_, Box<dyn std::error::Error>>(block_on(resolver.resolve("TOKEN", &spec))?)
+        },
+    )?;
+    // The SecretSpec provider would have asked for `op` first; the native
+    // resolver, with no SDK installed in the empty cache, falls to its own
+    // `op` message.
+    let error = result
+        .err()
+        .ok_or("the read cannot succeed without op or the SDK")?;
+    assert!(
+        error.to_string().contains("1Password CLI not found"),
+        "{error}"
+    );
+    Ok(())
+}

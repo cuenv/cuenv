@@ -59,11 +59,12 @@ schema.#Project & {
 }
 ```
 
-cuenv reads 1Password secrets through the 1Password CLI (`op`), which must be
-installed and on `PATH`. A reference is `op://vault/item/field` or
-`op://vault/item/section/field`; `?attribute=` query parameters are not
-supported, so reference a field of the item instead. `cuenv secrets setup
-onepassword` checks that `op` is installed.
+cuenv reads 1Password secrets through the 1Password CLI (`op`) when it is on
+`PATH`. When `OP_SERVICE_ACCOUNT_TOKEN` is set and there is no `op`, it reads
+them through the 1Password WASM SDK instead, which `cuenv secrets setup
+onepassword` downloads (batched, no CLI needed). A reference is
+`op://vault/item/field` or `op://vault/item/section/field`; `?attribute=`
+references are read with `op read` directly.
 
 For local development, sign in with the 1Password CLI before loading the
 environment:
@@ -73,9 +74,8 @@ op signin
 cuenv env print
 ```
 
-For CI, install the 1Password CLI on the runner, provide the
-`OP_SERVICE_ACCOUNT_TOKEN` environment variable from the CI secret store and
-resolve the cuenv environment with the production environment
+For CI, provide the `OP_SERVICE_ACCOUNT_TOKEN` environment variable from the CI
+secret store and resolve the cuenv environment with the production environment
 selected:
 
 ```bash
@@ -433,8 +433,9 @@ practice:
   `type: "personal"`, `expandSecretReferences: false`, `includeImports: false`,
   `INFISICAL_ORGANIZATION_SLUG` and `INFISICAL_AUTH_JWT`, and 1Password
   `?attribute=` references (through `op read`).
-- 1Password reads go through the `op` CLI. The WASM SDK mode and the
-  `cuenv secrets setup` download are gone.
+- 1Password reads go through the `op` CLI when it is installed. A service
+  account with no `op` is read through cuenv's native WASM SDK resolver. This
+  fallback goes away once SecretSpec reads 1Password through the SDK itself.
 - An error from a store can carry the store's own message; the secret value is
   never part of one.
 

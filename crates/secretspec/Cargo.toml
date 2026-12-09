@@ -17,17 +17,19 @@ workspace = true
 
 [features]
 default = ["onepassword", "infisical", "aws", "gcp"]
-onepassword = []
+onepassword = ["dep:cuenv-1password"]
 infisical = ["secretspec/infisical", "dep:cuenv-infisical"]
 aws = ["secretspec/awssm", "dep:cuenv-aws"]
 gcp = ["secretspec/gcsm", "dep:cuenv-gcp"]
 
 [dependencies]
 cuenv-secrets = { workspace = true }
+cuenv-1password = { workspace = true, optional = true }
 cuenv-aws = { workspace = true, optional = true }
 cuenv-gcp = { workspace = true, optional = true }
 cuenv-infisical = { workspace = true, optional = true }
 async-trait = { workspace = true }
+futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

@@ -74,9 +74,17 @@ async fn execute_direct_command(command: &Command) -> Option<Result<(), CliError
             cli::generate_completions(*shell);
             Some(Ok(()))
         }
-        Command::SecretsSetup { provider } => {
-            Some(commands::secrets::execute_secrets_setup(*provider))
-        }
+        Command::SecretsSetup {
+            provider,
+            wasm_url,
+            wasm_sha256,
+        } => Some(commands::secrets::execute_secrets_setup(
+            commands::secrets::SecretsSetupOptions {
+                provider: *provider,
+                wasm_url: wasm_url.as_deref(),
+                wasm_sha256: wasm_sha256.as_deref(),
+            },
+        )),
         Command::RuntimeOciActivate => Some(oci_activate::run_oci_activate().await),
         Command::ToolsDownload => Some(commands::tools::execute_tools_download().await),
         Command::ToolsActivate => Some(commands::tools::execute_tools_activate()),

@@ -180,7 +180,9 @@ mod tests {
         const NOT_CREDENTIALS: &[&str] = &["INFISICAL_API_URL", "INFISICAL_ORGANIZATION_SLUG"];
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut found = Vec::new();
-        found.extend(variable_names_in(&crates.join("secretspec").join("src")));
+        for directory in ["1password", "secretspec"] {
+            found.extend(variable_names_in(&crates.join(directory).join("src")));
+        }
         found.extend(variable_names_in(
             &crates.join("cuenv").join("src").join("commands"),
         ));

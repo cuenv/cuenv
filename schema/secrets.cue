@@ -5,7 +5,8 @@ package schema
 // SecretSpec:
 // - AWS: AWS SDK standard credential and region chain
 // - GCP: Application Default Credentials (no GOOGLE_OAUTH_ACCESS_TOKEN)
-// - 1Password: the `op` CLI (OP_SERVICE_ACCOUNT_TOKEN, Connect or the desktop app)
+// - 1Password: OP_SERVICE_ACCOUNT_TOKEN without an `op` CLI → the WASM SDK
+//   (`cuenv secrets setup onepassword`), otherwise the `op` CLI
 // - Vault: schema only; no resolver is registered yet
 // - Infisical: Universal Auth, OIDC Auth (INFISICAL_MACHINE_IDENTITY_ID + INFISICAL_JWT) or INFISICAL_TOKEN
 //

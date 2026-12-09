@@ -467,8 +467,21 @@ The exec resolver's JSON command shape stays private inside
 `schema.#ExecSecret` rather than a public Rust constructor.
 `cuenv secrets setup` orchestration lives in
 `crates/cuenv/src/commands/secrets.rs`; setup output stays on the redacted
-print path. Setup downloads nothing: it checks that the `op` CLI is on `PATH`
-and that the Infisical authentication environment selects one login.
+print path. Setup downloads the 1Password WASM SDK for `onepassword` and checks
+that the Infisical authentication environment selects one login.
+
+### cuenv-1password
+
+1Password secret resolution auto-selects between HTTP mode via the WASM SDK and
+CLI mode via the `op` command. Resolver mode selection, WASM client lifecycle,
+and HTTP batch resolution live in `crates/1password/src/secrets/resolver.rs`;
+WASM host-function imports, memory-offset conversion, and Unix-time conversion
+live in `crates/1password/src/secrets/core.rs` with checked/saturating integer
+boundaries. WASM initialization integration tests scope cache and SDK path
+environment fixtures through `temp_env` and return `Result` from fallible setup
+steps instead of using broad panic/expect lint allowances.
+CLI authentication preflight, signed-out bootstrap reads, and `op read`
+execution live in `crates/1password/src/secrets/cli.rs`.
 
 ### cuenv-secretspec
 
@@ -490,7 +503,8 @@ an Infisical personal secret, a 1Password `?attribute=` reference), the resolver
 hands the read to the native resolver in `crates/aws`, `crates/gcp` or
 `crates/infisical`, or to `op read` for 1Password
 (`crates/secretspec/src/onepassword_cli.rs`). 1Password reads go through the
-`op` CLI; there is no WASM runtime.
+`op` CLI when it is installed; a service account with no `op` is read by the
+native 1Password resolver in `crates/1password` (WASM SDK mode).
 
 ### cuenv-events
 
