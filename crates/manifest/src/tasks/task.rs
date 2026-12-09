@@ -349,6 +349,15 @@ impl Task {
         self.cache.clone().unwrap_or_default()
     }
 
+    /// Whether this task runs a script, inline or discovered from `scriptDirs`.
+    ///
+    /// A script pipes its own commands (`gh api | jq`), so cuenv must not
+    /// change how its children print.
+    #[must_use]
+    pub fn runs_script(&self) -> bool {
+        self.script.is_some() || self.script_file.is_some()
+    }
+
     /// Whether this task opts into hermetic execution.
     #[must_use]
     pub fn is_hermetic(&self) -> bool {
@@ -426,5 +435,35 @@ impl cuenv_task_graph::MutableTaskNodeData for Task {
         if !cuenv_task_graph::TaskNodeData::has_dependency(self, &dep) {
             self.depends_on.push(TaskDependency::from_name(dep));
         }
+    }
+}
+
+#[cfg(test)]
+mod runs_script_tests {
+    use super::Task;
+    use serde_json::json;
+
+    fn task(value: serde_json::Value) -> Result<Task, serde_json::Error> {
+        serde_json::from_value(value)
+    }
+
+    #[test]
+    fn a_command_is_not_a_script() -> Result<(), serde_json::Error> {
+        assert!(!task(json!({"command": "cargo"}))?.runs_script());
+        Ok(())
+    }
+
+    #[test]
+    fn an_inline_script_and_a_discovered_file_are_scripts() -> Result<(), serde_json::Error> {
+        assert!(task(json!({"script": "echo hi"}))?.runs_script());
+        assert!(
+            task(json!({
+                "command": "bash",
+                "args": ["tools/x.sh"],
+                "_cuenvScript": {"path": "tools/x.sh", "interpreter": "bash"},
+            }))?
+            .runs_script()
+        );
+        Ok(())
     }
 }

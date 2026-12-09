@@ -116,7 +116,7 @@ scriptDirs: [{
     path:   "tools/workflows/release"
     prefix: "release-"
     dir:    {from: "module"}
-    env:    {FORCE_COLOR: "0"}
+    env:    {RELEASE_CHANNEL: "stable"}
 }]
 ```
 
