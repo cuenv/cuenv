@@ -336,6 +336,8 @@ pub enum Command {
         provider: crate::cli::SecretsProvider,
         /// Custom WASM plugin URL for the provider.
         wasm_url: Option<String>,
+        /// SHA-256 (hex) the module at `wasm_url` must have.
+        wasm_sha256: Option<String>,
     },
     /// Activate OCI runtime binaries.
     RuntimeOciActivate,
