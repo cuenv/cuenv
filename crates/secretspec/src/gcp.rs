@@ -1,9 +1,9 @@
 //! Google Cloud Secret Manager, read through SecretSpec's `gcsm` provider.
 
 use crate::backend::{Backend, ProviderRequest};
-use crate::withheld::reject_withheld;
+use crate::withheld::conflicts;
 use async_trait::async_trait;
-use cuenv_secrets::{ResolveSecret, SecretError, SecretResolver, SecretSpec};
+use cuenv_secrets::{ResolveSecret, SecretError, SecretResolver, SecretSpec, is_withheld_env};
 use secretspec::NativeAddress;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -22,7 +22,8 @@ pub struct GcpSecretConfig {
     #[serde(default = "default_version")]
     pub version: String,
 
-    /// Secret Manager API base URL. Not supported by SecretSpec.
+    /// Secret Manager API base URL. SecretSpec cannot change the endpoint, so a
+    /// secret that sets this is read by the native resolver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_url: Option<String>,
 }
@@ -39,23 +40,20 @@ impl GcpSecretConfig {
         }
     }
 
+    /// Whether SecretSpec cannot read this secret as configured: a custom
+    /// endpoint, or a project number where SecretSpec wants the project ID.
+    fn needs_native(&self) -> bool {
+        self.api_url.is_some() || !is_project_id(self.project.trim())
+    }
+
     fn request(&self) -> Result<ProviderRequest, String> {
         let project = self.project.trim();
         if project.is_empty() {
             return Err("GCP project cannot be empty".to_string());
         }
-        let starts_with_letter = project
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase());
-        if !starts_with_letter
-            || !project
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
+        if !is_project_id(project) {
             return Err(format!(
-                "GCP project '{project}' is not a project ID: use the project ID (lowercase \
-                 letters, digits and hyphens, starting with a letter), not the project number"
+                "GCP project '{project}' is not a project ID; the native resolver reads it"
             ));
         }
         if self.secret.trim().is_empty() {
@@ -65,11 +63,7 @@ impl GcpSecretConfig {
             return Err("GCP secret version cannot be empty".to_string());
         }
         if self.api_url.is_some() {
-            return Err(
-                "GCP apiUrl is not supported by the SecretSpec gcsm provider; remove it to \
-                 use the public Secret Manager endpoint"
-                    .to_string(),
-            );
+            return Err("GCP apiUrl needs the native resolver".to_string());
         }
         let version = self.version.trim();
         Ok(ProviderRequest {
@@ -89,9 +83,14 @@ impl GcpSecretConfig {
 /// in `GOOGLE_APPLICATION_CREDENTIALS`, the metadata server, or
 /// `gcloud auth application-default login`. `GOOGLE_OAUTH_ACCESS_TOKEN` is not
 /// read, and the `gcloud` CLI is not required.
-#[derive(Default)]
+///
+/// A secret with an `apiUrl` or a project number, a host that sets
+/// `GOOGLE_OAUTH_ACCESS_TOKEN`, and a caller that withholds a `GOOGLE_*` or
+/// `CLOUDSDK_*` variable the host sets are read by the native resolver, which
+/// supports all of those.
 pub struct GcpSecretManagerResolver {
     backend: Backend,
+    native: cuenv_gcp::GcpSecretManagerResolver,
 }
 
 impl std::fmt::Debug for GcpSecretManagerResolver {
@@ -106,10 +105,12 @@ impl GcpSecretManagerResolver {
     ///
     /// # Errors
     ///
-    /// Never fails today; the signature matches the other resolvers, whose
-    /// construction can.
+    /// Returns an error if the native resolver's HTTP client cannot be built.
     pub fn try_new() -> Result<Self, SecretError> {
-        Ok(Self::default())
+        Ok(Self {
+            backend: Backend::default(),
+            native: cuenv_gcp::GcpSecretManagerResolver::try_new()?,
+        })
     }
 
     fn parse_config(name: &str, spec: &SecretSpec) -> Result<GcpSecretConfig, SecretError> {
@@ -141,13 +142,31 @@ impl SecretResolver for GcpSecretManagerResolver {
         &self,
         request: ResolveSecret<'_>,
     ) -> Result<String, SecretError> {
-        reject_withheld(request, "GCP", &["GOOGLE_", "CLOUDSDK_"])?;
         let config = Self::parse_config(request.name, request.spec)?;
+        // A direct access token in the host environment is what the native
+        // resolver uses first; SecretSpec's provider would ignore it.
+        let direct_token = !is_withheld_env(request.withheld_env, "GOOGLE_OAUTH_ACCESS_TOKEN")
+            && std::env::var_os("GOOGLE_OAUTH_ACCESS_TOKEN").is_some_and(|v| !v.is_empty());
+        if config.needs_native() || direct_token || conflicts(request, &["GOOGLE_", "CLOUDSDK_"]) {
+            return self.native.resolve_with_options(request).await;
+        }
         let provider_request = config
             .request()
             .map_err(|message| SecretError::resolution_failed(request.name, message))?;
         self.backend.read(request.name, provider_request).await
     }
+}
+
+/// Whether `project` looks like a project ID (lowercase letters, digits and
+/// hyphens, starting with a letter) rather than a project number.
+fn is_project_id(project: &str) -> bool {
+    project
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase())
+        && project
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn default_version() -> String {

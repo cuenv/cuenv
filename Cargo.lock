@@ -1977,6 +1977,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cuenv-aws"
+version = "0.87.0"
+dependencies = [
+ "async-trait",
+ "cuenv-secrets",
+ "serde",
+ "serde_json",
+ "temp-env",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "cuenv-bitbucket"
 version = "0.87.0"
 dependencies = [
@@ -2165,6 +2179,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cuenv-gcp"
+version = "0.87.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "cuenv-secrets",
+ "reqwest 0.13.4",
+ "serde",
+ "serde_json",
+ "temp-env",
+ "tokio",
+]
+
+[[package]]
 name = "cuenv-github"
 version = "0.87.0"
 dependencies = [
@@ -2240,6 +2268,20 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tracing",
+]
+
+[[package]]
+name = "cuenv-infisical"
+version = "0.87.0"
+dependencies = [
+ "async-trait",
+ "cuenv-events",
+ "cuenv-secrets",
+ "reqwest 0.13.4",
+ "serde",
+ "serde_json",
+ "temp-env",
+ "tokio",
 ]
 
 [[package]]
@@ -2351,6 +2393,9 @@ name = "cuenv-secretspec"
 version = "0.87.0"
 dependencies = [
  "async-trait",
+ "cuenv-aws",
+ "cuenv-gcp",
+ "cuenv-infisical",
  "cuenv-secrets",
  "secretspec",
  "serde",

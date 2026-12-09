@@ -1,7 +1,8 @@
 //! 1Password, read through SecretSpec's `onepassword` provider (the `op` CLI).
 
 use crate::backend::{Backend, ProviderRequest};
-use crate::withheld::reject_withheld;
+use crate::onepassword_cli::CliResolver;
+use crate::withheld::conflicts;
 use async_trait::async_trait;
 use cuenv_secrets::{ResolveSecret, SecretError, SecretResolver, SecretSpec};
 use secretspec::NativeAddress;
@@ -82,6 +83,8 @@ fn parse_reference(reference: &str) -> Result<NativeAddress, String> {
 #[derive(Default)]
 pub struct OnePasswordResolver {
     backend: Backend,
+    /// Direct `op read`, for what the SecretSpec provider cannot express.
+    cli: CliResolver,
 }
 
 impl std::fmt::Debug for OnePasswordResolver {
@@ -92,6 +95,17 @@ impl std::fmt::Debug for OnePasswordResolver {
 }
 
 impl OnePasswordResolver {
+    async fn resolve_with_cli(
+        &self,
+        request: ResolveSecret<'_>,
+        reference: &str,
+    ) -> Result<String, SecretError> {
+        if let Some(secret) = self.cli.ensure_authenticated(request, reference).await? {
+            return Ok(secret);
+        }
+        self.cli.resolve(request, reference).await
+    }
+
     /// Create a new 1Password resolver.
     ///
     /// # Errors
@@ -101,6 +115,12 @@ impl OnePasswordResolver {
     pub fn try_new() -> Result<Self, SecretError> {
         Ok(Self::default())
     }
+}
+
+/// The `op://` reference of a spec: a JSON [`OnePasswordConfig`] or the bare reference.
+fn config_reference(spec: &SecretSpec) -> String {
+    serde_json::from_str::<OnePasswordConfig>(&spec.source)
+        .map_or_else(|_| spec.source.clone(), |config| config.reference)
 }
 
 #[async_trait]
@@ -122,9 +142,13 @@ impl SecretResolver for OnePasswordResolver {
         &self,
         request: ResolveSecret<'_>,
     ) -> Result<String, SecretError> {
-        reject_withheld(request, "1Password", &["OP_"])?;
-        let config = serde_json::from_str(&request.spec.source)
-            .unwrap_or_else(|_| OnePasswordConfig::new(request.spec.source.clone()));
+        let reference = config_reference(request.spec);
+        // SecretSpec reads `OP_*` from this process and rejects `?attribute=`
+        // references; `op read` handles both, with reserved names removed.
+        if conflicts(request, &["OP_"]) || reference.contains('?') {
+            return self.resolve_with_cli(request, &reference).await;
+        }
+        let config = OnePasswordConfig::new(reference);
         let provider_request = config
             .request()
             .map_err(|message| SecretError::resolution_failed(request.name, message))?;

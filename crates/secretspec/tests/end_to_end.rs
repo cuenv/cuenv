@@ -268,17 +268,129 @@ fn infisical_logs_in_once_for_many_secrets() -> TestResult {
 }
 
 #[test]
-fn infisical_refuses_the_old_jwt_variable() -> TestResult {
+fn the_earlier_jwt_variable_still_logs_in() -> TestResult {
+    let (port, requests) = infisical_server("/api/v1/auth/oidc-auth/login")?;
+    let source = oidc_source("proj", port);
     let vars = infisical_env(&[
         ("INFISICAL_MACHINE_IDENTITY_ID", "identity-1"),
-        ("INFISICAL_AUTH_JWT", "jwt"),
+        ("INFISICAL_AUTH_JWT", "old.name.jwt"),
     ]);
-    let result = temp_env::with_vars(vars, || {
+    let value = temp_env::with_vars(vars, || {
         let resolver = InfisicalResolver::try_new()?;
-        let spec = SecretSpec::new(r#"{"projectId":"p","environment":"prod","secretName":"K"}"#);
-        Ok::<_, Box<dyn std::error::Error>>(block_on(resolver.resolve("K", &spec))?)
+        Ok::<_, Box<dyn std::error::Error>>(block_on(
+            resolver.resolve("DATABASE_HOST", &SecretSpec::new(source.clone())),
+        )??)
     })?;
-    let error = result.err().ok_or("the old variable was accepted")?;
-    assert!(error.to_string().contains("INFISICAL_JWT"), "{error}");
+    assert_eq!(value, "db.internal");
+    let requests = requests
+        .lock()
+        .map_err(|_| "the request log was poisoned")?;
+    assert!(
+        requests
+            .iter()
+            .any(|recorded| recorded.body.contains("old.name.jwt")),
+        "the login carries the JWT from INFISICAL_AUTH_JWT"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_infisical_personal_secret_is_read_by_the_native_resolver() -> TestResult {
+    let (port, requests) = infisical_server("/api/v1/auth/oidc-auth/login")?;
+    let source = format!(
+        r#"{{"projectId":"proj","environment":"prod","secretName":"DATABASE_HOST","type":"personal","apiUrl":"http://127.0.0.1:{port}"}}"#
+    );
+    let vars = infisical_env(&[
+        ("INFISICAL_MACHINE_IDENTITY_ID", "identity-1"),
+        ("INFISICAL_JWT", "new.name.jwt"),
+    ]);
+    let value = temp_env::with_vars(vars, || {
+        let resolver = InfisicalResolver::try_new()?;
+        Ok::<_, Box<dyn std::error::Error>>(block_on(
+            resolver.resolve("DATABASE_HOST", &SecretSpec::new(source.clone())),
+        )??)
+    })?;
+    assert_eq!(value, "db.internal");
+    let requests = requests
+        .lock()
+        .map_err(|_| "the request log was poisoned")?;
+    assert!(
+        requests
+            .iter()
+            .any(|recorded| recorded.request_line.contains("type=personal")),
+        "the read asks for the personal secret"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_withheld_onepassword_credential_the_host_sets_never_reaches_op() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir()?;
+    let script = directory.path().join("op");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\ncase \"$1\" in\n  read) if [ -z \"$OP_SERVICE_ACCOUNT_TOKEN\" ]; then printf absent; else printf present; fi ;;\n  *) echo ok ;;\nesac\n",
+    )?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    let path = format!(
+        "{}:{}",
+        directory.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let withheld: std::collections::BTreeSet<String> =
+        std::iter::once("OP_SERVICE_ACCOUNT_TOKEN".to_string()).collect();
+    let value = temp_env::with_vars(
+        [
+            ("PATH", Some(path.as_str())),
+            ("OP_SERVICE_ACCOUNT_TOKEN", Some("host-token")),
+        ],
+        || {
+            let resolver = OnePasswordResolver::try_new()?;
+            let spec = SecretSpec::new("op://Vault/Item/field");
+            Ok::<_, Box<dyn std::error::Error>>(block_on(resolver.resolve_with_options(
+                cuenv_secrets::ResolveSecret {
+                    name: "TOKEN",
+                    spec: &spec,
+                    withheld_env: &withheld,
+                },
+            ))??)
+        },
+    )?;
+    assert_eq!(value, "absent", "op ran without the reserved variable");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_onepassword_attribute_reference_is_read_by_op_directly() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir()?;
+    let log = directory.path().join("op.log");
+    let script = directory.path().join("op");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\ncase \"$1\" in\n  read) printf '123456' ;;\n  *) echo ok ;;\nesac\n",
+            log.display()
+        ),
+    )?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    let path = format!(
+        "{}:{}",
+        directory.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let value = temp_env::with_vars([("PATH", Some(path.as_str()))], || {
+        let resolver = OnePasswordResolver::try_new()?;
+        let spec = SecretSpec::new("op://Vault/Login/one-time password?attribute=otp");
+        Ok::<_, Box<dyn std::error::Error>>(block_on(resolver.resolve("OTP", &spec))??)
+    })?;
+    assert_eq!(value, "123456");
+    let calls = std::fs::read_to_string(&log)?;
+    assert!(calls.contains("?attribute=otp"), "{calls}");
     Ok(())
 }

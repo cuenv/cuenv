@@ -1,7 +1,7 @@
 //! Infisical, read through SecretSpec's `infisical` provider.
 
 use crate::backend::{Backend, ProviderRequest};
-use crate::withheld::reject_withheld;
+use crate::withheld::conflicts;
 use async_trait::async_trait;
 use cuenv_secrets::{ResolveSecret, SecretError, SecretResolver, SecretSpec};
 use secretspec::NativeAddress;
@@ -25,7 +25,8 @@ pub struct InfisicalConfig {
     #[serde(default = "default_secret_path")]
     pub secret_path: String,
 
-    /// Infisical secret type. Only `shared` is supported by SecretSpec.
+    /// Infisical secret type. SecretSpec reads only `shared`; a `personal`
+    /// secret is read by the native resolver.
     #[serde(rename = "type", default = "default_secret_type")]
     pub secret_type: String,
 
@@ -66,6 +67,12 @@ impl InfisicalConfig {
             include_imports: true,
             api_url: None,
         }
+    }
+
+    /// Whether SecretSpec's provider cannot read this secret as configured:
+    /// a personal secret, or reference expansion or imports turned off.
+    fn needs_native(&self) -> bool {
+        self.secret_type != "shared" || !self.expand_secret_references || !self.include_imports
     }
 
     /// Build the provider URI and address for this secret.
@@ -199,15 +206,16 @@ fn require_slug(field: &str, value: &str) -> Result<(), String> {
 ///
 /// - Universal Auth: `INFISICAL_CLIENT_ID` and `INFISICAL_CLIENT_SECRET`.
 /// - OIDC Auth: `INFISICAL_MACHINE_IDENTITY_ID` and `INFISICAL_JWT` (or
-///   `INFISICAL_JWT_FILE`). `INFISICAL_AUTH_JWT` is no longer read.
+///   `INFISICAL_JWT_FILE`). The older `INFISICAL_AUTH_JWT` still works: a
+///   read that finds it goes to the native resolver.
 /// - Access token: `INFISICAL_TOKEN`.
 ///
 /// Precedence, applied by [`InfisicalAuthMethod::detect`]:
 ///
 /// 1. A partial login configuration is an error.
 /// 2. Complete Universal Auth and complete OIDC Auth together is an error.
-/// 3. `INFISICAL_TOKEN` together with a complete Universal Auth is an error:
-///    SecretSpec would prefer the token, where cuenv used to log in.
+/// 3. `INFISICAL_TOKEN` together with a complete Universal Auth is read by the
+///    native resolver: SecretSpec would prefer the token, where cuenv logs in.
 /// 4. Complete OIDC Auth logs in; `INFISICAL_TOKEN` is then ignored.
 /// 5. Otherwise `INFISICAL_TOKEN` is the access token.
 /// 6. With none of these set, resolution fails.
@@ -233,11 +241,13 @@ pub enum InfisicalAuthConfigError {
     },
     /// Both Universal Auth and OIDC Auth are fully configured.
     Ambiguous,
-    /// Universal Auth is configured and so is `INFISICAL_TOKEN`.
+    /// Universal Auth is configured and so is `INFISICAL_TOKEN`; the native
+    /// resolver logs in and ignores the token.
     TokenWithUniversal,
-    /// The pre-SecretSpec JWT variable is set.
+    /// The earlier `INFISICAL_AUTH_JWT` variable is set; the native resolver reads it.
     LegacyJwt,
-    /// `INFISICAL_ORGANIZATION_SLUG` is set; SecretSpec cannot log in to a sub-organization.
+    /// `INFISICAL_ORGANIZATION_SLUG` is set; SecretSpec cannot log in to a
+    /// sub-organization, so the native resolver does.
     OrganizationSlug,
     /// No credentials at all.
     Missing,
@@ -269,16 +279,15 @@ impl std::fmt::Display for InfisicalAuthConfigError {
             ),
             Self::TokenWithUniversal => f.write_str(
                 "INFISICAL_TOKEN and Universal Auth (INFISICAL_CLIENT_ID, \
-                 INFISICAL_CLIENT_SECRET) are both set; unset one of them",
+                 INFISICAL_CLIENT_SECRET) are both set; Universal Auth logs in and the \
+                 token is ignored",
             ),
             Self::LegacyJwt => f.write_str(
-                "INFISICAL_AUTH_JWT is no longer read; rename it to INFISICAL_JWT \
-                 (regenerate CI workflows with `cuenv sync ci` if the #InfisicalOidc \
-                 contributor exports it)",
+                "INFISICAL_AUTH_JWT is set; it is read by the native Infisical resolver \
+                 (INFISICAL_JWT is the name the SecretSpec provider reads)",
             ),
             Self::OrganizationSlug => f.write_str(
-                "INFISICAL_ORGANIZATION_SLUG is not supported by the SecretSpec infisical \
-                 provider; unset it",
+                "INFISICAL_ORGANIZATION_SLUG is set; it is read by the native Infisical resolver",
             ),
             Self::Missing => f.write_str(
                 "Set INFISICAL_CLIENT_ID and INFISICAL_CLIENT_SECRET (Universal Auth), \
@@ -290,6 +299,17 @@ impl std::fmt::Display for InfisicalAuthConfigError {
 }
 
 impl std::error::Error for InfisicalAuthConfigError {}
+
+impl InfisicalAuthConfigError {
+    /// Whether the native resolver, not SecretSpec, serves this environment.
+    #[must_use]
+    pub const fn needs_native(self) -> bool {
+        matches!(
+            self,
+            Self::TokenWithUniversal | Self::LegacyJwt | Self::OrganizationSlug
+        )
+    }
+}
 
 impl InfisicalAuthMethod {
     /// Choose the auth method from environment variables read through
@@ -388,9 +408,14 @@ fn env_var(name: &str) -> Option<String> {
 ///
 /// SecretSpec's provider logs in once per provider URI and keeps the access
 /// token for the life of the process, so one resolver serves a whole run.
-#[derive(Default)]
+///
+/// Personal secrets, `expandSecretReferences: false`, `includeImports: false`,
+/// `INFISICAL_ORGANIZATION_SLUG`, `INFISICAL_AUTH_JWT`, `INFISICAL_TOKEN`
+/// beside Universal Auth, and a withheld `INFISICAL_*` variable the host sets
+/// are read by the native resolver, which supports all of them.
 pub struct InfisicalResolver {
     backend: Backend,
+    native: cuenv_infisical::InfisicalResolver,
 }
 
 impl std::fmt::Debug for InfisicalResolver {
@@ -404,10 +429,12 @@ impl InfisicalResolver {
     ///
     /// # Errors
     ///
-    /// Never fails today; the signature matches the other resolvers, whose
-    /// construction can.
+    /// Returns an error if the native resolver's HTTP client cannot be built.
     pub fn try_new() -> Result<Self, SecretError> {
-        Ok(Self::default())
+        Ok(Self {
+            backend: Backend::default(),
+            native: cuenv_infisical::InfisicalResolver::try_new()?,
+        })
     }
 
     fn parse_config(name: &str, spec: &SecretSpec) -> Result<InfisicalConfig, SecretError> {
@@ -439,14 +466,77 @@ impl SecretResolver for InfisicalResolver {
         &self,
         request: ResolveSecret<'_>,
     ) -> Result<String, SecretError> {
-        reject_withheld(request, "Infisical", &["INFISICAL_"])?;
         let config = Self::parse_config(request.name, request.spec)?;
-        let auth = AuthEnv::from_process_env()
-            .map_err(|e| SecretError::resolution_failed(request.name, format!("{e}.")))?;
+        let auth = AuthEnv::from_process_env();
+        if config.needs_native()
+            || conflicts(request, &["INFISICAL_"])
+            || auth.as_ref().is_err_and(|e| e.needs_native())
+        {
+            return self.native.resolve_with_options(request).await;
+        }
+        let auth =
+            auth.map_err(|e| SecretError::resolution_failed(request.name, format!("{e}.")))?;
         let provider_request = config
             .request(&auth)
             .map_err(|message| SecretError::resolution_failed(request.name, message))?;
         self.backend.read(request.name, provider_request).await
+    }
+
+    /// With OIDC Auth, log in now, once per login, instead of when the first
+    /// secret is read.
+    ///
+    /// The JWT is short-lived (a GitHub Actions ID token lasts about five
+    /// minutes), while a run can resolve its first secret much later. The
+    /// provider logs in on its first read and keeps the access token, so one
+    /// read per login at the start of the run caches it for the rest.
+    async fn prepare(&self, specs: &[SecretSpec]) -> Result<(), SecretError> {
+        let auth = AuthEnv::from_process_env();
+        if auth.as_ref().is_err_and(|e| e.needs_native()) {
+            return self.native.prepare(specs).await;
+        }
+        let Ok(auth) = auth else {
+            // Other configuration errors are reported when a secret is read.
+            return Ok(());
+        };
+        if auth.method != InfisicalAuthMethod::Oidc {
+            return Ok(());
+        }
+        let mut native_specs = Vec::new();
+        let mut logins = BTreeSet::new();
+        for spec in specs {
+            let config = Self::parse_config("infisical", spec)?;
+            if config.needs_native() {
+                native_specs.push(spec.clone());
+                continue;
+            }
+            let name = config.secret_name.clone();
+            let Ok(request) = config.request(&auth) else {
+                continue;
+            };
+            if !logins.insert(request.uri.clone()) {
+                continue;
+            }
+            match self.backend.read(&name, request).await {
+                Ok(_) | Err(SecretError::NotFound { .. }) => {}
+                Err(e) => {
+                    let reason = match e {
+                        SecretError::ResolutionFailed { message, .. } => message,
+                        other => other.to_string(),
+                    };
+                    return Err(SecretError::resolution_failed(
+                        &name,
+                        format!(
+                            "Infisical OIDC Auth login at the start of the run failed: {reason}"
+                        ),
+                    ));
+                }
+            }
+        }
+        if native_specs.is_empty() {
+            Ok(())
+        } else {
+            self.native.prepare(&native_specs).await
+        }
     }
 }
 

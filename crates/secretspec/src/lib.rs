@@ -10,13 +10,18 @@
 //! `Provider` trait.
 //!
 //! SecretSpec providers run inside the cuenv process and read the host
-//! environment themselves. A resolver therefore refuses to run when the
-//! caller withholds a variable that provider would read (see
-//! [`withheld`]), instead of silently using the host's value.
+//! environment themselves, and they do not express every setting cuenv
+//! supports (a pinned AWS version, a GCP `apiUrl`, a 1Password attribute
+//! reference, an Infisical personal secret). Whenever a read needs one of
+//! those, or the caller withholds a variable the provider would read (see
+//! [`withheld`]), the resolver hands that read to cuenv's native resolver, so
+//! no setting stops working and no withheld credential is used.
 //!
 //! [`SecretResolver`]: cuenv_secrets::SecretResolver
 
 mod backend;
+#[cfg(feature = "onepassword")]
+mod onepassword_cli;
 mod withheld;
 
 #[cfg(feature = "aws")]

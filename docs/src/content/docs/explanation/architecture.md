@@ -483,10 +483,14 @@ and `crates/secretspec/src/backend.rs` reads it through SecretSpec's
 synchronous `Provider` trait on the blocking pool, caching one provider per URI
 so an access token or a client is reused. The `exec` and `env` resolvers stay
 in `crates/secrets`. SecretSpec providers run in the cuenv process and read the
-host environment themselves, so `crates/secretspec/src/withheld.rs` stops a
-resolution when the caller reserves a variable of that provider that the host
-sets, instead of using the host's value. 1Password is read through the `op`
-CLI; there is no WASM runtime.
+host environment themselves, so when the caller reserves a variable of that
+provider that the host sets (`crates/secretspec/src/withheld.rs`), or a secret
+uses a setting SecretSpec cannot express (a pinned AWS version, a GCP `apiUrl`,
+an Infisical personal secret, a 1Password `?attribute=` reference), the resolver
+hands the read to the native resolver in `crates/aws`, `crates/gcp` or
+`crates/infisical`, or to `op read` for 1Password
+(`crates/secretspec/src/onepassword_cli.rs`). 1Password reads go through the
+`op` CLI; there is no WASM runtime.
 
 ### cuenv-events
 

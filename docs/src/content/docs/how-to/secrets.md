@@ -139,8 +139,8 @@ resolver uses; it does not download files or contact the API.
 
 A secret reads the `shared` secret named `secretName` in the folder
 `secretPath`, at `version` when one is set. `type: "personal"`,
-`expandSecretReferences: false` and `includeImports: false` are not supported
-and fail the resolution rather than being ignored.
+`expandSecretReferences: false` and `includeImports: false` are read with the
+native Infisical resolver, which supports them.
 
 ### Infisical authentication
 
@@ -156,8 +156,8 @@ cuenv reads three kinds of Infisical credentials from its environment:
 `INFISICAL_JWT`, for a workload that has a projected token file. cuenv never
 fetches the JWT itself: something outside cuenv (the `#InfisicalOidc`
 contributor on GitHub Actions, or your own script on another CI system) puts it
-in the environment. `INFISICAL_ORGANIZATION_SLUG` is not supported; setting it
-is an error.
+in the environment. `INFISICAL_ORGANIZATION_SLUG` is read by the native Infisical
+resolver, which logs in to that sub-organization.
 
 cuenv chooses the method like this:
 
@@ -167,16 +167,18 @@ cuenv chooses the method like this:
    method is complete.
 2. Complete Universal Auth and complete OIDC Auth together is an error; cuenv
    does not guess which machine identity you meant.
-3. Complete Universal Auth together with `INFISICAL_TOKEN` is an error.
+3. Complete Universal Auth together with `INFISICAL_TOKEN` logs in with
+   Universal Auth and ignores the token, as before. The native Infisical
+   resolver serves this case.
 4. Complete OIDC Auth logs in, and `INFISICAL_TOKEN` is ignored.
 5. Otherwise `INFISICAL_TOKEN` is used.
 6. With none of them, resolution fails and names all three options.
 
-Upgrading from a release that read `INFISICAL_AUTH_JWT`: the JWT variable is
-now `INFISICAL_JWT`, the name SecretSpec's Infisical provider reads. cuenv
-refuses to resolve while only `INFISICAL_AUTH_JWT` is set and says to rename it.
-Workflows generated with the `#InfisicalOidc` contributor export the new name
-after `cuenv sync ci`; rename it in any script of your own.
+`INFISICAL_JWT` is the JWT variable SecretSpec's Infisical provider reads, and
+the one the `#InfisicalOidc` contributor exports after `cuenv sync ci`. The
+earlier `INFISICAL_AUTH_JWT` keeps working: while it is set, cuenv reads the
+secret with its native Infisical resolver, which accepts either name. Rename it
+when convenient to move those reads onto SecretSpec.
 
 Upgrading from a release without OIDC Auth: `INFISICAL_MACHINE_IDENTITY_ID`
 now selects OIDC Auth. If it is set in cuenv's environment while you log in
@@ -356,10 +358,10 @@ schema.#Project & {
 
 The AWS resolver uses the AWS SDK, so authentication and region selection follow
 the standard AWS provider chain: `AWS_*` environment variables, shared config and
-credential files, profiles, and instance/task roles. The AWS CLI is not needed.
-`jsonKey` extracts a field from JSON `SecretString` values. `versionId` and
-`versionStage` are not supported: a secret that sets either fails the
-resolution rather than reading a different version than the one named.
+credential files, profiles, and instance/task roles. The AWS CLI is needed only for `versionId`/`versionStage`.
+`jsonKey` extracts a field from JSON `SecretString` values. A secret that sets
+`versionId` or `versionStage` is read with the native resolver, which runs
+`aws secretsmanager get-secret-value` and so needs the AWS CLI.
 
 **See also:** the runnable [`examples/ci-aws-secrets`](https://github.com/cuenv/cuenv/tree/main/examples/ci-aws-secrets)
 fixture shows these references resolved inside a production CI pipeline.
@@ -405,8 +407,9 @@ cuenv env print
 For CI or service accounts, set `GOOGLE_APPLICATION_CREDENTIALS` to the service
 account JSON file path, or run on a platform with a metadata server. The
 resolver uses Application Default Credentials and reads Secret Manager over
-HTTPS; the `gcloud` CLI is not needed. `project` must be the project ID, not the
-project number. `GOOGLE_OAUTH_ACCESS_TOKEN` and `apiUrl` are not supported.
+HTTPS; the `gcloud` CLI is not needed. A project number, `apiUrl`, or
+`GOOGLE_OAUTH_ACCESS_TOKEN` in the host environment makes cuenv read that secret
+with its native resolver, which supports all three.
 
 **See also:** the runnable [`examples/ci-gcp-secret`](https://github.com/cuenv/cuenv/tree/main/examples/ci-gcp-secret)
 fixture shows these references resolved inside a production CI pipeline.
@@ -420,14 +423,18 @@ practice:
 - cuenv keeps redaction, batching, `cache_key` fingerprints, resolver policies
   and the reference types above; only the code that talks to the store moved.
 - SecretSpec providers read the host environment themselves. If a task reserves
-  a variable of that provider (for example it defines its own `INFISICAL_TOKEN`)
-  and the host also sets it, cuenv stops with an error instead of resolving with
-  the host's value.
-- A setting SecretSpec cannot honour fails the resolution and names the setting
-  (AWS `versionId`/`versionStage`, GCP `apiUrl`, Infisical `type: "personal"`);
-  none is silently ignored.
-- 1Password needs the `op` CLI. There is no WASM SDK and no
-  `cuenv secrets setup` download.
+  a variable of that provider (for example `AWS_PROFILE` or `OP_*`) and the
+  host also sets it, cuenv reads that secret with its native resolver, which
+  removes the reserved names from what it spawns, instead of using the host's
+  value.
+- A setting SecretSpec cannot express is read by the native resolver, so it
+  keeps working: AWS `versionId`/`versionStage` (needs the `aws` CLI), GCP
+  `apiUrl`, a project number and `GOOGLE_OAUTH_ACCESS_TOKEN`, Infisical
+  `type: "personal"`, `expandSecretReferences: false`, `includeImports: false`,
+  `INFISICAL_ORGANIZATION_SLUG` and `INFISICAL_AUTH_JWT`, and 1Password
+  `?attribute=` references (through `op read`).
+- 1Password reads go through the `op` CLI. The WASM SDK mode and the
+  `cuenv secrets setup` download are gone.
 - An error from a store can carry the store's own message; the secret value is
   never part of one.
 

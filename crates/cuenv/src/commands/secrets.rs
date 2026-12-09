@@ -89,6 +89,11 @@ fn setup_infisical() -> Result<(), CliError> {
             cuenv_events::println_redacted("cuenv will use INFISICAL_TOKEN.");
             Ok(())
         }
+        Err(error) if error.needs_native() => {
+            cuenv_events::println_redacted("Infisical authentication environment detected.");
+            cuenv_events::println_redacted(&format!("{error}."));
+            Ok(())
+        }
         Err(error) => Err(CliError::config(format!("{error}."))),
     }
 }

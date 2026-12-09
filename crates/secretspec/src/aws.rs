@@ -1,7 +1,7 @@
 //! AWS Secrets Manager, read through SecretSpec's `awssm` provider.
 
 use crate::backend::{Backend, ProviderRequest};
-use crate::withheld::reject_withheld;
+use crate::withheld::conflicts;
 use async_trait::async_trait;
 use cuenv_secrets::{ResolveSecret, SecretError, SecretResolver, SecretSpec};
 use secretspec::NativeAddress;
@@ -18,11 +18,13 @@ pub struct AwsSecretConfig {
     /// Secret ARN or friendly name.
     pub secret_id: String,
 
-    /// Optional version ID to retrieve. Not supported by SecretSpec.
+    /// Optional version ID to retrieve. SecretSpec cannot pin a version, so a
+    /// secret that sets this is read by the native resolver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_id: Option<String>,
 
-    /// Optional version stage to retrieve. Not supported by SecretSpec.
+    /// Optional version stage to retrieve. Read by the native resolver, like
+    /// `version_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_stage: Option<String>,
 
@@ -43,18 +45,20 @@ impl AwsSecretConfig {
         }
     }
 
+    /// Whether SecretSpec cannot read this secret as configured.
+    fn needs_native(&self) -> bool {
+        self.version_id.is_some() || self.version_stage.is_some()
+    }
+
     fn request(&self) -> Result<ProviderRequest, String> {
         if self.secret_id.trim().is_empty() {
             return Err("AWS secretId cannot be empty".to_string());
         }
-        // Fail closed: reading the current version when a pinned one was
-        // asked for would return a different secret than the one configured.
-        if self.version_id.is_some() || self.version_stage.is_some() {
-            return Err(
-                "AWS versionId and versionStage are not supported by the SecretSpec \
-                 awssm provider; remove them to read the AWSCURRENT version"
-                    .to_string(),
-            );
+        // Guard: reading the current version when a pinned one was asked for
+        // would return a different secret. The resolver routes those reads to
+        // the native resolver before it gets here.
+        if self.needs_native() {
+            return Err("AWS versionId and versionStage need the native resolver".to_string());
         }
         Ok(ProviderRequest {
             uri: PROVIDER_URI.to_string(),
@@ -71,10 +75,14 @@ impl AwsSecretConfig {
 ///
 /// Uses the AWS SDK's standard credential and region chain (`AWS_*`
 /// environment variables, shared config files, profiles, and instance or task
-/// roles). The AWS CLI is not required.
+/// roles). The AWS CLI is not required, except for a secret that pins
+/// `versionId` or `versionStage` or when the caller withholds an `AWS_*`
+/// variable the host sets: those reads go through the native resolver, which
+/// runs `aws secretsmanager get-secret-value`.
 #[derive(Default)]
 pub struct AwsSecretsManagerResolver {
     backend: Backend,
+    native: cuenv_aws::AwsSecretsManagerResolver,
 }
 
 impl std::fmt::Debug for AwsSecretsManagerResolver {
@@ -120,8 +128,10 @@ impl SecretResolver for AwsSecretsManagerResolver {
         &self,
         request: ResolveSecret<'_>,
     ) -> Result<String, SecretError> {
-        reject_withheld(request, "AWS", &["AWS_"])?;
         let config = Self::parse_config(request.name, request.spec)?;
+        if config.needs_native() || conflicts(request, &["AWS_"]) {
+            return self.native.resolve_with_options(request).await;
+        }
         let provider_request = config
             .request()
             .map_err(|message| SecretError::resolution_failed(request.name, message))?;
@@ -158,14 +168,17 @@ mod tests {
     }
 
     #[test]
-    fn pinned_versions_are_rejected_not_ignored() {
+    fn pinned_versions_need_the_native_resolver() {
         let mut config = AwsSecretConfig::new("prod/db");
         config.version_id = Some("abc".to_string());
+        assert!(config.needs_native());
         assert!(config.request().unwrap_err().contains("versionId"));
 
         let mut config = AwsSecretConfig::new("prod/db");
         config.version_stage = Some("AWSPREVIOUS".to_string());
+        assert!(config.needs_native());
         assert!(config.request().is_err());
+        assert!(!AwsSecretConfig::new("prod/db").needs_native());
     }
 
     #[test]
