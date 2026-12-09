@@ -24,6 +24,12 @@ The current user-facing secret types are:
 - `schema.#GcpSecret` for Google Cloud Secret Manager references.
 - `schema.#ExecSecret` for custom command-backed providers.
 
+1Password, Infisical, AWS and GCP references are read through
+[SecretSpec](https://secretspec.dev), inside the cuenv process: cuenv keeps its
+own redaction, batching, cache-key fingerprints and resolver policies, and
+SecretSpec talks to the store. See [How these providers are read](#how-these-providers-are-read)
+for what that changes.
+
 `schema.#VaultSecret` is present in the schema but has no runtime resolver
 registered. It is **schema-only** today — see
 [HashiCorp Vault (schema-only)](#hashicorp-vault-schema-only) below and the
@@ -53,6 +59,12 @@ schema.#Project & {
 }
 ```
 
+cuenv reads 1Password secrets through the 1Password CLI (`op`), which must be
+installed and on `PATH`. A reference is `op://vault/item/field` or
+`op://vault/item/section/field`; `?attribute=` query parameters are not
+supported, so reference a field of the item instead. `cuenv secrets setup
+onepassword` checks that `op` is installed.
+
 For local development, sign in with the 1Password CLI before loading the
 environment:
 
@@ -61,8 +73,9 @@ op signin
 cuenv env print
 ```
 
-For CI, provide the `OP_SERVICE_ACCOUNT_TOKEN` environment variable from the CI
-secret store and resolve the cuenv environment with the production environment
+For CI, install the 1Password CLI on the runner, provide the
+`OP_SERVICE_ACCOUNT_TOKEN` environment variable from the CI secret store and
+resolve the cuenv environment with the production environment
 selected:
 
 ```bash
@@ -118,10 +131,16 @@ export INFISICAL_TOKEN=...
 cuenv env print
 ```
 
-`INFISICAL_API_URL` can point at another Infisical region or a self-hosted
-instance. A secret can also set `apiUrl` directly. `cuenv secrets setup
-infisical` performs an authentication-environment preflight with the same rules
-the resolver uses; it does not download files or contact the API.
+`INFISICAL_API_URL` (or `INFISICAL_DOMAIN`) can point at another Infisical
+region or a self-hosted instance. A secret can also set `apiUrl` directly, as a
+bare origin such as `https://eu.infisical.com`. `cuenv secrets setup infisical`
+performs an authentication-environment preflight with the same rules the
+resolver uses; it does not download files or contact the API.
+
+A secret reads the `shared` secret named `secretName` in the folder
+`secretPath`, at `version` when one is set. `type: "personal"`,
+`expandSecretReferences: false` and `includeImports: false` are not supported
+and fail the resolution rather than being ignored.
 
 ### Infisical authentication
 
@@ -130,37 +149,44 @@ cuenv reads three kinds of Infisical credentials from its environment:
 | Method | Variables | What cuenv does |
 | --- | --- | --- |
 | Universal Auth | `INFISICAL_CLIENT_ID`, `INFISICAL_CLIENT_SECRET` | Calls `/api/v1/auth/universal-auth/login` |
-| OIDC Auth | `INFISICAL_MACHINE_IDENTITY_ID`, `INFISICAL_AUTH_JWT` | Calls `/api/v1/auth/oidc-auth/login` with the identity ID and the JWT |
+| OIDC Auth | `INFISICAL_MACHINE_IDENTITY_ID`, `INFISICAL_JWT` | Calls `/api/v1/auth/oidc-auth/login` with the identity ID and the JWT |
 | Access token | `INFISICAL_TOKEN` | Uses the token as is |
 
-`INFISICAL_ORGANIZATION_SLUG` is optional and is sent with either login.
-`INFISICAL_AUTH_JWT` is the variable the Infisical Terraform provider reads by
-default too. cuenv never fetches the JWT itself: something outside cuenv (the
-`#InfisicalOidc` contributor on GitHub Actions, or your own script on another
-CI system) puts it in the environment.
+`INFISICAL_JWT_FILE` can name a file holding the JWT instead of
+`INFISICAL_JWT`, for a workload that has a projected token file. cuenv never
+fetches the JWT itself: something outside cuenv (the `#InfisicalOidc`
+contributor on GitHub Actions, or your own script on another CI system) puts it
+in the environment. `INFISICAL_ORGANIZATION_SLUG` is not supported; setting it
+is an error.
 
 cuenv chooses the method like this:
 
 1. A half-configured login is an error: `INFISICAL_CLIENT_ID` without
    `INFISICAL_CLIENT_SECRET` (or the reverse), or `INFISICAL_MACHINE_IDENTITY_ID`
-   without `INFISICAL_AUTH_JWT` (or the reverse). This holds even when another
+   without `INFISICAL_JWT` (or the reverse). This holds even when another
    method is complete.
 2. Complete Universal Auth and complete OIDC Auth together is an error; cuenv
    does not guess which machine identity you meant.
-3. Complete Universal Auth or complete OIDC Auth logs in, and `INFISICAL_TOKEN`
-   is ignored.
-4. Otherwise `INFISICAL_TOKEN` is used.
-5. With none of them, resolution fails and names all three options.
+3. Complete Universal Auth together with `INFISICAL_TOKEN` is an error.
+4. Complete OIDC Auth logs in, and `INFISICAL_TOKEN` is ignored.
+5. Otherwise `INFISICAL_TOKEN` is used.
+6. With none of them, resolution fails and names all three options.
+
+Upgrading from a release that read `INFISICAL_AUTH_JWT`: the JWT variable is
+now `INFISICAL_JWT`, the name SecretSpec's Infisical provider reads. cuenv
+refuses to resolve while only `INFISICAL_AUTH_JWT` is set and says to rename it.
+Workflows generated with the `#InfisicalOidc` contributor export the new name
+after `cuenv sync ci`; rename it in any script of your own.
 
 Upgrading from a release without OIDC Auth: `INFISICAL_MACHINE_IDENTITY_ID`
 now selects OIDC Auth. If it is set in cuenv's environment while you log in
 with Universal Auth or `INFISICAL_TOKEN`, Infisical references now fail with
-"INFISICAL_MACHINE_IDENTITY_ID is set but INFISICAL_AUTH_JWT is not" (rule 1).
+"INFISICAL_MACHINE_IDENTITY_ID is set but INFISICAL_JWT is not" (rule 1).
 Remove the variable from that environment, or switch to OIDC Auth.
 
-The access token a login returns is cached for its lifetime (minus a minute)
-and registered for redaction. `INFISICAL_CLIENT_ID`, `INFISICAL_CLIENT_SECRET`,
-`INFISICAL_MACHINE_IDENTITY_ID`, `INFISICAL_AUTH_JWT` and `INFISICAL_TOKEN` are
+The access token a login returns is kept for the life of the process, per
+Infisical project and endpoint, and registered for redaction. `INFISICAL_CLIENT_ID`, `INFISICAL_CLIENT_SECRET`,
+`INFISICAL_MACHINE_IDENTITY_ID`, `INFISICAL_JWT` and `INFISICAL_TOKEN` are
 redacted from cuenv output and withheld from infrastructure provider processes
 unless the project passes them explicitly.
 
@@ -225,7 +251,7 @@ schema.#Project & {
 
 The generated job gets `id-token: write` and a step, after cuenv is installed
 and before `cuenv secrets setup infisical` and `cuenv ci`, that requests the
-job's ID token, masks it with `::add-mask::` and writes `INFISICAL_AUTH_JWT`
+job's ID token, masks it with `::add-mask::` and writes `INFISICAL_JWT`
 and `INFISICAL_MACHINE_IDENTITY_ID` to `$GITHUB_ENV` (with a random heredoc
 delimiter; the step fails, without printing the value, if either contains a
 line break). Like anything in `$GITHUB_ENV`, the JWT is readable by every later
@@ -328,10 +354,12 @@ schema.#Project & {
 }
 ```
 
-The AWS resolver uses the AWS CLI, so authentication and region selection follow
+The AWS resolver uses the AWS SDK, so authentication and region selection follow
 the standard AWS provider chain: `AWS_*` environment variables, shared config and
-credential files, profiles, and instance/task roles. `jsonKey` extracts a field
-from JSON `SecretString` values.
+credential files, profiles, and instance/task roles. The AWS CLI is not needed.
+`jsonKey` extracts a field from JSON `SecretString` values. `versionId` and
+`versionStage` are not supported: a secret that sets either fails the
+resolution rather than reading a different version than the one named.
 
 **See also:** the runnable [`examples/ci-aws-secrets`](https://github.com/cuenv/cuenv/tree/main/examples/ci-aws-secrets)
 fixture shows these references resolved inside a production CI pipeline.
@@ -375,13 +403,33 @@ cuenv env print
 ```
 
 For CI or service accounts, set `GOOGLE_APPLICATION_CREDENTIALS` to the service
-account JSON file path and ensure `gcloud` is available. The resolver asks
-`gcloud auth application-default print-access-token` for an access token and
-then reads Secret Manager over HTTPS. Tests or advanced setups can provide an
-already-minted `GOOGLE_OAUTH_ACCESS_TOKEN` instead.
+account JSON file path, or run on a platform with a metadata server. The
+resolver uses Application Default Credentials and reads Secret Manager over
+HTTPS; the `gcloud` CLI is not needed. `project` must be the project ID, not the
+project number. `GOOGLE_OAUTH_ACCESS_TOKEN` and `apiUrl` are not supported.
 
 **See also:** the runnable [`examples/ci-gcp-secret`](https://github.com/cuenv/cuenv/tree/main/examples/ci-gcp-secret)
 fixture shows these references resolved inside a production CI pipeline.
+
+## How these providers are read
+
+The 1Password, Infisical, AWS and GCP resolvers translate a cuenv reference into
+a SecretSpec provider and read it in the cuenv process. What that means in
+practice:
+
+- cuenv keeps redaction, batching, `cache_key` fingerprints, resolver policies
+  and the reference types above; only the code that talks to the store moved.
+- SecretSpec providers read the host environment themselves. If a task reserves
+  a variable of that provider (for example it defines its own `INFISICAL_TOKEN`)
+  and the host also sets it, cuenv stops with an error instead of resolving with
+  the host's value.
+- A setting SecretSpec cannot honour fails the resolution and names the setting
+  (AWS `versionId`/`versionStage`, GCP `apiUrl`, Infisical `type: "personal"`);
+  none is silently ignored.
+- 1Password needs the `op` CLI. There is no WASM SDK and no
+  `cuenv secrets setup` download.
+- An error from a store can carry the store's own message; the secret value is
+  never part of one.
 
 ## HashiCorp Vault (schema-only)
 

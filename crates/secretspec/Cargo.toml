@@ -1,0 +1,40 @@
+[package]
+name = "cuenv-secretspec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "SecretSpec-backed secret resolvers (1Password, Infisical, AWS, GCP) for the cuenv ecosystem"
+
+[lints]
+workspace = true
+
+[features]
+default = ["onepassword", "infisical", "aws", "gcp"]
+onepassword = []
+infisical = ["secretspec/infisical"]
+aws = ["secretspec/awssm"]
+gcp = ["secretspec/gcsm"]
+
+[dependencies]
+cuenv-secrets = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+# Pinned to the upstream pull request that adds Infisical JWT/OIDC machine
+# identity auth (cachix/secretspec#571). Replace the git pin with a release
+# once that lands. Default features are off: only the providers cuenv exposes
+# are compiled (1Password is always present; it shells out to the `op` CLI).
+secretspec = { git = "https://github.com/cachix/secretspec", rev = "cab72115fc11653905a8eaa634c48a245b79f292", default-features = false }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+temp-env = { workspace = true }

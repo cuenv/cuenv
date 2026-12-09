@@ -5,7 +5,8 @@ package schema
 	resolver: "aws"
 	secretId: string // ARN or secret name
 
-	// Optional version specifiers
+	// Optional version specifiers. The SecretSpec awssm provider cannot read a
+	// pinned version: a secret that sets either fails to resolve.
 	versionId?:    string
 	versionStage?: string
 

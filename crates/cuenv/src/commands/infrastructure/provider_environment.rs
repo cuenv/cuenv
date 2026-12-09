@@ -181,6 +181,7 @@ mod tests {
             "INFISICAL_CLIENT_ID",
             "INFISICAL_CLIENT_SECRET",
             "INFISICAL_MACHINE_IDENTITY_ID",
+            "INFISICAL_JWT",
             "INFISICAL_AUTH_JWT",
             "VAULT_TOKEN",
             "TURSO_AUTH_TOKEN",

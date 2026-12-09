@@ -43,10 +43,10 @@ bitbucket = ["dep:cuenv-bitbucket"]
 buildkite = ["dep:cuenv-buildkite"]
 homebrew = ["dep:cuenv-homebrew"]
 # Secret providers, registered at the composition root (RFC-0006 phase 3b)
-1password = ["dep:cuenv-1password"]
-infisical = ["dep:cuenv-infisical"]
-aws = ["dep:cuenv-aws"]
-gcp = ["dep:cuenv-gcp"]
+1password = ["dep:cuenv-secretspec", "cuenv-secretspec/onepassword"]
+infisical = ["dep:cuenv-secretspec", "cuenv-secretspec/infisical"]
+aws = ["dep:cuenv-secretspec", "cuenv-secretspec/aws"]
+gcp = ["dep:cuenv-secretspec", "cuenv-secretspec/gcp"]
 # Enable all platforms
 all-platforms = ["github", "gitlab", "bitbucket", "buildkite", "homebrew"]
 
@@ -63,10 +63,8 @@ cuenv-manifest = { workspace = true }
 cuenv-tool-runtime = { workspace = true }
 cuenv-task-exec = { workspace = true }
 cuenv-secrets = { workspace = true }
-cuenv-1password = { workspace = true, optional = true }
-cuenv-infisical = { workspace = true, optional = true }
-cuenv-aws = { workspace = true, optional = true }
-cuenv-gcp = { workspace = true, optional = true }
+# SecretSpec-backed secret resolvers; each secret provider is a feature of this crate.
+cuenv-secretspec = { workspace = true, optional = true, default-features = false }
 cuenv-hooks = { workspace = true }
 cuenv-ci = { workspace = true }
 cuenv-editorconfig = { workspace = true }

@@ -209,7 +209,7 @@ fn write_fake_op(directory: &Path) -> TestResult {
     let script = directory.join("op");
     fs::write(
         &script,
-        "#!/bin/sh\ncase \"$1\" in\n  whoami) echo test-user@example.com ;;\n  read) echo fake-onepassword-secret ;;\n  *) exit 2 ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  whoami) echo test-user@example.com ;;\n  vault) echo '[]' ;;\n  read) echo fake-onepassword-secret ;;\n  *) exit 2 ;;\nesac\n",
     )?;
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
     Ok(())

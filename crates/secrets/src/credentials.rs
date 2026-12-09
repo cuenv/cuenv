@@ -86,6 +86,10 @@ pub const RESOLVER_ENVIRONMENT_VARIABLES: &[ResolverVariable] = &[
     // OIDC Auth: the identity is as sensitive as a client ID (the Infisical
     // Terraform provider marks it sensitive), the JWT is a bearer credential.
     credential(NamePattern::Exact("INFISICAL_MACHINE_IDENTITY_ID")),
+    credential(NamePattern::Exact("INFISICAL_JWT")),
+    credential(NamePattern::Exact("INFISICAL_JWT_FILE")),
+    // No longer read (the JWT is `INFISICAL_JWT`), still a bearer credential
+    // for as long as a stale workflow exports it.
     credential(NamePattern::Exact("INFISICAL_AUTH_JWT")),
     credential(NamePattern::Exact("VAULT_TOKEN")),
     credential(NamePattern::Exact("CUENV_SECRET_SALT")),
@@ -176,9 +180,7 @@ mod tests {
         const NOT_CREDENTIALS: &[&str] = &["INFISICAL_API_URL", "INFISICAL_ORGANIZATION_SLUG"];
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut found = Vec::new();
-        for directory in ["1password", "infisical", "aws", "gcp"] {
-            found.extend(variable_names_in(&crates.join(directory).join("src")));
-        }
+        found.extend(variable_names_in(&crates.join("secretspec").join("src")));
         found.extend(variable_names_in(
             &crates.join("cuenv").join("src").join("commands"),
         ));
@@ -269,6 +271,7 @@ mod tests {
             "INFISICAL_TOKEN",
             "INFISICAL_CLIENT_SECRET",
             "INFISICAL_MACHINE_IDENTITY_ID",
+            "INFISICAL_JWT",
             "INFISICAL_AUTH_JWT",
             "VAULT_TOKEN",
             "CUENV_SECRET_SALT",

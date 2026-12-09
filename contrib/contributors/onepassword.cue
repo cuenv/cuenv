@@ -2,14 +2,16 @@ package contributors
 
 import "github.com/cuenv/cuenv/schema"
 
-// #OnePassword sets up 1Password WASM SDK for secret resolution.
+// #OnePassword checks that the 1Password CLI (`op`) is available for secret
+// resolution; cuenv reads 1Password secrets through `op`, so the runner must
+// have it installed.
 //
 // Active when:
 // - Pipeline environment contains 1Password secret references
 //   (resolver="onepassword" or "op://" URIs)
 //
 // Injects tasks:
-// - cuenv:contributor:1password.setup: Sets up 1Password SDK for secret resolution
+// - cuenv:contributor:1password.setup: Fails early when `op` is not installed
 //
 // Usage:
 //

@@ -97,15 +97,7 @@ pub fn execute_sync_command(command: Command, json_format: OutputFormat) -> Resu
             cli::generate_completions(shell);
             Ok(())
         }
-        Command::SecretsSetup {
-            provider,
-            wasm_url,
-            wasm_sha256,
-        } => commands::secrets::execute_secrets_setup(commands::secrets::SecretsSetupOptions {
-            provider,
-            wasm_url: wasm_url.as_deref(),
-            wasm_sha256: wasm_sha256.as_deref(),
-        }),
+        Command::SecretsSetup { provider } => commands::secrets::execute_secrets_setup(provider),
         Command::ToolsList => commands::tools::execute_tools_list(),
         Command::Fmt {
             path,
