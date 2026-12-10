@@ -3,6 +3,17 @@
 use super::provider::{SyncProvider, SyncRequest, SyncResult};
 use cuenv_core::Result;
 
+/// The provider whose generated files every other provider evaluates.
+const INFRASTRUCTURE_PROVIDER: &str = "infrastructure";
+
+/// Whether an evaluation error is CUE failing to find the generated package of
+/// an infrastructure provider. Only used to fold such errors under the
+/// infrastructure failure that explains them: the error is still shown in full
+/// whenever infrastructure did not fail, and anything else always is.
+fn is_missing_generated_import(message: &str) -> bool {
+    message.contains("cannot find package \"registry.")
+}
+
 /// Registry of sync providers.
 ///
 /// Providers are registered at startup and can be queried by name or
@@ -51,6 +62,11 @@ impl SyncRegistry {
     ) -> Result<String> {
         let mut outputs = Vec::new();
         let mut failures: Vec<(Vec<&str>, String)> = Vec::new();
+        // Providers that could not evaluate the module because the generated
+        // infrastructure provider types, whose failure is reported, are
+        // missing: their errors repeat that cause.
+        let mut cascaded: Vec<&str> = Vec::new();
+        let mut infrastructure_failed = false;
         let mut had_error = false;
 
         for name in provider_names {
@@ -64,6 +80,12 @@ impl SyncRegistry {
                 }
                 Err(e) => {
                     let message = e.to_string();
+                    if infrastructure_failed && is_missing_generated_import(&message) {
+                        cascaded.push(name);
+                        had_error = true;
+                        continue;
+                    }
+                    infrastructure_failed |= *name == INFRASTRUCTURE_PROVIDER;
                     // Providers that all fail on the same module report the
                     // same error: say it once, naming each of them.
                     match failures.iter_mut().find(|(_, seen)| *seen == message) {
@@ -79,6 +101,14 @@ impl SyncRegistry {
                 .iter()
                 .map(|(names, message)| format!("[{}] Error: {message}", names.join(", "))),
         );
+        if !cascaded.is_empty() {
+            outputs.push(format!(
+                "[{}] Error: the module could not be evaluated because the generated \
+                 infrastructure provider types are missing; see the [{INFRASTRUCTURE_PROVIDER}] \
+                 error above",
+                cascaded.join(", ")
+            ));
+        }
 
         let combined = outputs.join("\n\n");
 
@@ -199,6 +229,85 @@ mod tests {
             "{error}"
         );
         assert!(error.to_string().contains("[first, second, third] Error:"));
+    }
+
+    /// One infrastructure provider that cannot be generated leaves its imports
+    /// missing, and every provider that evaluates the module then fails on
+    /// them. The root cause is said once; unrelated failures still show.
+    #[tokio::test]
+    async fn folds_missing_import_failures_under_the_infrastructure_failure() {
+        let missing =
+            "import failed: cannot find package \"registry.terraform.io/acme/cloud/resources/vm\"";
+        let mut registry = SyncRegistry::new();
+        for (name, error) in [
+            (
+                "infrastructure",
+                "registry.terraform.io/acme/cloud 1.0.0 is not published for plan9_amd64",
+            ),
+            ("vcs", missing),
+            ("lock", missing),
+            ("codegen", "codegen exploded"),
+        ] {
+            registry.register(TestProvider {
+                name,
+                result: Err(cuenv_core::Error::configuration(error)),
+            });
+        }
+        let executor = executor();
+        let options = SyncOptions::default();
+        let request = SyncRequest {
+            path: Path::new("."),
+            package: "cuenv",
+            options: &options,
+            scope: SyncScope::Workspace,
+            executor: &executor,
+        };
+
+        let error = registry
+            .sync_selected(&["infrastructure", "vcs", "lock", "codegen"], request)
+            .await
+            .expect_err("failures fail the request")
+            .to_string();
+
+        assert_eq!(error.matches("is not published for").count(), 1, "{error}");
+        assert_eq!(error.matches("cannot find package").count(), 0, "{error}");
+        assert!(
+            error.contains("[vcs, lock] Error: the module could not be evaluated"),
+            "{error}"
+        );
+        assert!(
+            error.contains("[codegen] Error:") && error.contains("codegen exploded"),
+            "{error}"
+        );
+    }
+
+    /// Without an infrastructure failure the same error is the user's to see.
+    #[tokio::test]
+    async fn shows_missing_import_failures_when_infrastructure_did_not_fail() {
+        let mut registry = SyncRegistry::new();
+        registry.register(TestProvider {
+            name: "vcs",
+            result: Err(cuenv_core::Error::configuration(
+                "import failed: cannot find package \"registry.terraform.io/acme/cloud/resources/vm\"",
+            )),
+        });
+        let executor = executor();
+        let options = SyncOptions::default();
+        let request = SyncRequest {
+            path: Path::new("."),
+            package: "cuenv",
+            options: &options,
+            scope: SyncScope::Workspace,
+            executor: &executor,
+        };
+
+        let error = registry
+            .sync_selected(&["vcs"], request)
+            .await
+            .expect_err("the failure is reported")
+            .to_string();
+
+        assert!(error.contains("cannot find package"), "{error}");
     }
 
     #[tokio::test]

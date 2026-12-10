@@ -42,6 +42,13 @@ pub(super) async fn run(
             invocation: &invocation,
         },
     )?;
+    super::restore::Restore {
+        path: std::path::Path::new(&options.path),
+        package: &options.package,
+        mode: crate::commands::autosync::AutoSyncMode::from_environment(),
+    }
+    .run()
+    .await?;
     let target = evaluate_target(options, interrupts).await?;
     preflight(&options.action, &target, &invocation)?;
     let resolved = super::resolve::resolve(&options.action, &target).await?;

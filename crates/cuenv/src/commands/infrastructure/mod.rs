@@ -32,6 +32,7 @@ mod output;
 pub(crate) mod provider;
 mod provider_environment;
 mod resolve;
+mod restore;
 mod run;
 mod state_actions;
 pub(crate) mod types;

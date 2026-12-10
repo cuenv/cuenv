@@ -1042,6 +1042,174 @@ async fn infrastructure_init_restores_locked_types_from_cached_provider() -> Tes
     Ok(())
 }
 
+/// One pinned provider that cannot be installed must not stop the others'
+/// types from being written, or every later sync step fails on imports the
+/// first never wrote; the failure is reported once, naming the provider.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider; see module documentation"]
+async fn sync_infrastructure_generates_the_other_providers_after_one_fails() -> TestResult {
+    use cuenv_infrastructure::Cancellation;
+    use cuenv_infrastructure::cue_types::{self, ProviderRelease};
+    use cuenv_infrastructure::registry::ProviderSource;
+
+    let provider =
+        PathBuf::from(std::env::var("CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER")?).canonicalize()?;
+    let directory = prepare_directory()?;
+    fs::write(
+        directory.path().join("env.cue"),
+        "package cuenv\nname: \"x\"\n",
+    )?;
+    let broken = ProviderSource::parse("example.invalid/test/aaa-broken")?;
+    let working = ProviderSource::parse("example.invalid/test/fake")?;
+    let version = "1.2.3";
+    let (schema, _) = cue_types::load_schema(&provider, &Cancellation::default()).await?;
+    let expected = cue_types::render(
+        &schema,
+        ProviderRelease {
+            source: &working,
+            version,
+        },
+    )?;
+    let cache = directory.path().join("provider-cache");
+    let archive_digest = CachedRelease {
+        cache: &cache,
+        provider: &provider,
+        source: &working,
+        version,
+    }
+    .install()?;
+    let platform = cuenv_infrastructure::registry::current_platform()?.to_string();
+    // Sorts first, and is not published for this platform.
+    fs::write(
+        directory.path().join("cuenv.lock"),
+        format!(
+            "version = 6\n[infrastructure_providers.\"{broken}\"]\nversion = \"{version}\"\nschema_digest = \"{digest}\"\n[infrastructure_providers.\"{broken}\".platforms]\nplan9_amd64 = \"sha256:{archive_digest}\"\n[infrastructure_providers.\"{working}\"]\nversion = \"{version}\"\nschema_digest = \"{schema}\"\n[infrastructure_providers.\"{working}\".platforms]\n{platform} = \"sha256:{archive_digest}\"\n",
+            digest = "sha256:".to_string() + &"a".repeat(64),
+            schema = expected.schema_digest,
+        ),
+    )?;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_cuenv"))
+        .current_dir(directory.path())
+        .env("TF_PLUGIN_CACHE_DIR", &cache)
+        .args(["sync", "infrastructure"])
+        .output()?;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("aaa-broken"), "{stderr}");
+    assert_eq!(stderr.matches("aaa-broken").count(), 1, "{stderr}");
+    for (relative, content) in &expected.files {
+        assert_eq!(
+            fs::read_to_string(directory.path().join(&expected.directory).join(relative))?,
+            *content,
+            "{stderr}"
+        );
+    }
+    Ok(())
+}
+
+/// `cue.mod/gen` is gitignored and follows `cuenv.lock`, so a fresh clone has
+/// none. An infrastructure command regenerates it before evaluating, without
+/// touching the lock, instead of failing on the first import. The state server
+/// is unreachable on purpose: the run gets past evaluation, which is all that
+/// needs the types.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider; see module documentation"]
+async fn plan_regenerates_missing_provider_types_before_evaluating() -> TestResult {
+    use cuenv_infrastructure::Cancellation;
+    use cuenv_infrastructure::cue_types::{self, ProviderRelease};
+    use cuenv_infrastructure::registry::ProviderSource;
+
+    let provider =
+        PathBuf::from(std::env::var("CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER")?).canonicalize()?;
+    let directory = prepare_directory()?;
+    let source = ProviderSource::parse("registry.terraform.io/test/fake")?;
+    let version = "1.2.3";
+    let (schema, _) = cue_types::load_schema(&provider, &Cancellation::default()).await?;
+    let expected = cue_types::render(
+        &schema,
+        ProviderRelease {
+            source: &source,
+            version,
+        },
+    )?;
+    let cache = directory.path().join("provider-cache");
+    let archive_digest = CachedRelease {
+        cache: &cache,
+        provider: &provider,
+        source: &source,
+        version,
+    }
+    .install()?;
+    let platform = cuenv_infrastructure::registry::current_platform()?.to_string();
+    let lock = format!(
+        "version = 6\n[infrastructure_providers.\"{source}\"]\nversion = \"{version}\"\nschema_digest = \"{digest}\"\n[infrastructure_providers.\"{source}\".platforms]\n{platform} = \"sha256:{archive_digest}\"\n",
+        digest = expected.schema_digest
+    );
+    fs::write(directory.path().join("cuenv.lock"), &lock)?;
+    fs::write(
+        directory.path().join("env.cue"),
+        format!(
+            r#"package cuenv
+import (
+ "github.com/cuenv/cuenv/schema"
+ "registry.terraform.io/test/fake:fake_provider"
+ "registry.terraform.io/test/fake/resources/fake_token_source"
+)
+schema.#Project
+name: "regenerated-types"
+infrastructure: {{
+ state: turso: {{url: "http://127.0.0.1:1", token: "unused"}}
+ providers: fake: {{
+  source: "registry.terraform.io/test/fake"
+  version: "{version}"
+  configuration: fake_provider.#Configuration & {{directory: "/tmp/unused"}}
+ }}
+ resources: producer: fake_token_source.#Resource & {{configuration: name: "first"}}
+}}
+"#
+        ),
+    )?;
+    assert!(!directory.path().join(&expected.directory).exists());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_cuenv"))
+        .current_dir(directory.path())
+        .env("TF_PLUGIN_CACHE_DIR", &cache)
+        .env_remove("CI")
+        .env_remove("CUENV_AUTOSYNC")
+        .args(["infrastructure", "plan"])
+        .output()?;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for (relative, content) in &expected.files {
+        assert_eq!(
+            fs::read_to_string(directory.path().join(&expected.directory).join(relative))?,
+            *content,
+            "{stderr}"
+        );
+    }
+    assert!(!stderr.contains("cannot find package"), "{stderr}");
+    assert!(!stderr.contains("could not be evaluated"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(directory.path().join("cuenv.lock"))?,
+        lock
+    );
+
+    // Where automatic sync is off the command says how to generate them.
+    fs::remove_dir_all(directory.path().join("cue.mod/gen"))?;
+    let refused = Command::new(env!("CARGO_BIN_EXE_cuenv"))
+        .current_dir(directory.path())
+        .env("TF_PLUGIN_CACHE_DIR", &cache)
+        .env("CUENV_AUTOSYNC", "0")
+        .args(["infrastructure", "plan"])
+        .output()?;
+    let refused = String::from_utf8_lossy(&refused.stderr);
+    assert!(refused.contains("cuenv sync infrastructure"), "{refused}");
+    assert!(!directory.path().join(&expected.directory).exists());
+    Ok(())
+}
+
 /// A lockfile whose pins already follow the current digest contract is raised
 /// to format version 6 by `cuenv sync`, which older releases then refuse
 /// instead of re-pinning; `--check` fails naming it and `--dry-run` leaves it.

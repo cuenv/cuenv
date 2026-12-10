@@ -130,7 +130,7 @@ has its `schema_digest` re-pinned by the same commands (printed; `--check` fails
 and `plan`/`apply` name `cuenv sync infrastructure`, never `provider add`). A lockfile whose pins follow
 the current digest contract is format version 6 (`cuenv sync` raises version 5 once its pins are current);
 every released cuenv refuses a newer version before reading a pin, so an older cuenv cannot re-pin
-a digest it does not know. A CLI older than the module's schema dependency warns specifically,
+a digest it does not know. `cuenv sync` generates every other pinned provider after one fails, reports each failure once and folds the later sync steps' missing-import errors under it; `cuenv infrastructure` commands restore missing types through automatic sync before evaluating, or name `cuenv sync infrastructure` where it is off. A CLI older than the module's schema dependency warns specifically,
 including on `provider add` and `sync infrastructure` (see
 `docs/design/specs/2026-10-03-infrastructure-provider-types.md`).
 
