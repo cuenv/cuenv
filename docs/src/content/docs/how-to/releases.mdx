@@ -498,6 +498,11 @@ cuenv release homebrew --dry-run   # downloads the assets, prints the formula
 cuenv release homebrew             # pushes it to the tap
 ```
 
+The push retries transient failures (timeouts, dropped connections, 5xx and
+rate-limit answers) with a short backoff. Only a 404 on the formula lookup means
+the formula does not exist yet; any other lookup failure, such as a 403 from a
+token that cannot read the tap, fails the release with the HTTP status.
+
 ### Publish the CUE module
 
 `release.backends.cue` configures `cuenv release cue`. It recreates the
@@ -554,11 +559,14 @@ do not present it as a finished pipeline.
   passthrough, so its value is part of the action key. `cargo.build` declares
   `target/release/cuenv` as an output, and the workflow downloads those outputs
   into `dist/<platform>/cuenv`; `publish.github` lists those files as inputs
-  and passes its token and tag explicitly. The CUE module uses
-  `source.kind: "git"`; the hermetic `publish.cue` task declares the checked-out
-  commit's Git objects and creates a clean local source snapshot for CUE. The
-  full tracked tree is preserved, including public `contrib/` packages,
-  symlinks and tests. `cue mod publish` refuses a module that imports a package
+  and passes its token and tag explicitly. The CUE module is published by
+  `cuenv release cue`, the command `ci.cue-publish-rehearsal` dry-runs on every
+  pull request, so the real publish and its rehearsal share one code path.
+  `publish.cue` recreates the checked-out commit in a clean scratch repository
+  for CUE. The tracked tree is preserved, including public `contrib/` packages,
+  symlinks and tests, except directories whose CUE imports the generated
+  `registry.terraform.io/` provider packages (such as `infrastructure/cuenv-dev`):
+  those are not tidy and no consumer could load them. `cue mod publish` refuses a module that imports a package
   no dependency provides, so a test fixture that imports another module (the
   `example.com/consumer` modules of `tests/schema-compat/testdata/modules`)
   needs a `cue.mod/module.cue` of its own; `ci.schema-compat` runs

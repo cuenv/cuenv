@@ -8,9 +8,11 @@ use cuenv_release::backends::{BackendContext, PublishResult, ReleaseBackend};
 use cuenv_release::error::Result;
 use octocrab::Octocrab;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::Pin;
-use tracing::{debug, info};
+use std::time::Duration;
+use tracing::{debug, info, warn};
 
 /// Configuration for the Homebrew backend.
 #[derive(Debug, Clone)]
@@ -249,35 +251,13 @@ impl HomebrewBackend {
             "Pushing formula to tap"
         );
 
-        // Try to get existing file to get its SHA (needed for updates)
-        let repos = client.repos(&owner, &repo);
-        let existing_sha = match repos.get_content().path(&path).send().await {
-            Ok(content) => content.items.first().map(|item| item.sha.clone()),
-            Err(_) => None,
+        let target = FormulaTarget {
+            owner: &owner,
+            repo: &repo,
+            path: &path,
+            message: &commit_message,
         };
-
-        // octocrab base64-encodes the content itself; pass the formula as text.
-        let content = formula_content;
-
-        // Create or update the file
-        let result = if let Some(sha) = existing_sha {
-            debug!(sha = %sha, "Updating existing formula");
-            repos
-                .update_file(&path, &commit_message, content, &sha)
-                .branch("main")
-                .send()
-                .await
-        } else {
-            debug!("Creating new formula");
-            repos
-                .create_file(&path, &commit_message, content)
-                .branch("main")
-                .send()
-                .await
-        };
-
-        result
-            .map_err(|e| cuenv_release::error::Error::backend("Homebrew", e.to_string(), None))?;
+        put_with_retry(client, &target, formula_content).await?;
 
         let formula_url = format!("https://github.com/{owner}/{repo}/blob/main/{path}");
 
@@ -285,6 +265,122 @@ impl HomebrewBackend {
 
         Ok(formula_url)
     }
+}
+
+/// Attempts made to push the formula before giving up.
+const PUSH_ATTEMPTS: u32 = 4;
+
+/// Pause before the first retry; each further retry waits one more step.
+const PUSH_BACKOFF: Duration = if cfg!(test) {
+    Duration::from_millis(1)
+} else {
+    Duration::from_secs(2)
+};
+
+/// Where in the tap a formula goes.
+struct FormulaTarget<'a> {
+    owner: &'a str,
+    repo: &'a str,
+    path: &'a str,
+    message: &'a str,
+}
+
+/// [`put_formula`], retried on transient failures.
+async fn put_with_retry(
+    client: &Octocrab,
+    target: &FormulaTarget<'_>,
+    content: &str,
+) -> Result<()> {
+    let mut attempt = 1;
+    loop {
+        match put_formula(client, target, content).await {
+            Ok(()) => return Ok(()),
+            Err(e) if is_transient(&e) && attempt < PUSH_ATTEMPTS => {
+                warn!(attempt, error = %describe_error(&e), "Tap request failed; retrying");
+                tokio::time::sleep(PUSH_BACKOFF * attempt).await;
+                attempt += 1;
+            }
+            Err(e) => {
+                return Err(cuenv_release::error::Error::backend(
+                    "Homebrew",
+                    format!(
+                        "Cannot push {} to {}/{} after {attempt} attempt(s): {}",
+                        target.path,
+                        target.owner,
+                        target.repo,
+                        describe_error(&e)
+                    ),
+                    Some("Check that the tap token can write to the tap repository".to_string()),
+                ));
+            }
+        }
+    }
+}
+
+/// Creates or updates the formula file. Only a 404 on the lookup means the
+/// file does not exist yet; any other failure is returned, never mistaken for
+/// a missing file.
+async fn put_formula(
+    client: &Octocrab,
+    target: &FormulaTarget<'_>,
+    content: &str,
+) -> std::result::Result<(), octocrab::Error> {
+    let repos = client.repos(target.owner, target.repo);
+    let existing_sha = match repos.get_content().path(target.path).send().await {
+        Ok(found) => found.items.first().map(|item| item.sha.clone()),
+        Err(e) if status_of(&e) == Some(404) => None,
+        Err(e) => return Err(e),
+    };
+    // octocrab base64-encodes the content itself; pass the formula as text.
+    if let Some(sha) = existing_sha {
+        debug!(sha = %sha, "Updating existing formula");
+        repos
+            .update_file(target.path, target.message, content, &sha)
+            .branch("main")
+            .send()
+            .await
+            .map(|_| ())
+    } else {
+        debug!("Creating new formula");
+        repos
+            .create_file(target.path, target.message, content)
+            .branch("main")
+            .send()
+            .await
+            .map(|_| ())
+    }
+}
+
+/// The HTTP status GitHub answered with, when it answered.
+fn status_of(error: &octocrab::Error) -> Option<u16> {
+    match error {
+        octocrab::Error::GitHub { source, .. } => Some(source.status_code.as_u16()),
+        _ => None,
+    }
+}
+
+/// A failure worth retrying: no usable answer (timeout, dropped connection,
+/// an empty or unparsable body) or a 5xx / rate-limit answer.
+fn is_transient(error: &octocrab::Error) -> bool {
+    match status_of(error) {
+        Some(status) => status >= 500 || status == 429,
+        None => true,
+    }
+}
+
+/// The error with its status and underlying cause; octocrab's own `Display`
+/// shows only a bare "Serde Error: EOF" for an empty response.
+fn describe_error(error: &octocrab::Error) -> String {
+    let mut text = match status_of(error) {
+        Some(status) => format!("GitHub answered {status}: {error}"),
+        None => error.to_string(),
+    };
+    let mut cause = std::error::Error::source(error);
+    while let Some(inner) = cause {
+        let _ = write!(text, " (caused by: {inner})");
+        cause = inner.source();
+    }
+    text
 }
 
 impl ReleaseBackend for HomebrewBackend {
@@ -631,6 +727,134 @@ mod tests {
             }
         });
         (base, handle)
+    }
+
+    /// Answers each request with the next scripted `(status, body)`, repeating
+    /// the last one, and records the request lines it saw.
+    async fn serve_script(
+        script: Vec<(&'static str, &'static str)>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&seen);
+        let handle = tokio::spawn(async move {
+            let mut served = 0_usize;
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                let body_start = loop {
+                    let read = socket.read(&mut chunk).await.unwrap();
+                    request.extend_from_slice(&chunk[..read]);
+                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break end + 4;
+                    }
+                    assert!(read > 0, "connection closed before the headers ended");
+                };
+                let head = String::from_utf8_lossy(&request[..body_start]).to_lowercase();
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .map_or(0, |value| value.trim().parse().unwrap());
+                while request.len() < body_start + length {
+                    let read = socket.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "connection closed before the body ended");
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                let method = head.split_whitespace().next().unwrap_or("").to_string();
+                log.lock().unwrap().push(method);
+                let (status, body) = script[served.min(script.len() - 1)];
+                served += 1;
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (base, seen, handle)
+    }
+
+    fn backend_for(base: String) -> HomebrewBackend {
+        HomebrewBackend::new(
+            HomebrewConfig::new("owner/tap", "cuenv")
+                .with_assets(AssetKind::Binary)
+                .with_token("test-token")
+                .with_api_base(base),
+        )
+    }
+
+    fn push_args() -> (BackendContext, Vec<PackagedArtifact>) {
+        let ctx = BackendContext::new("cuenv", "1.0.0")
+            .with_download_url("https://github.com/cuenv/cuenv/releases/download");
+        let artifacts = vec![PackagedArtifact {
+            target: Target::LinuxX64,
+            archive_name: "cuenv-linux-x64".to_string(),
+            sha256: "abc".to_string(),
+            archive_path: std::path::PathBuf::new(),
+            checksum_path: std::path::PathBuf::new(),
+        }];
+        (ctx, artifacts)
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_an_error_not_a_missing_formula() {
+        let (base, seen, server) =
+            serve_script(vec![("500 Internal Server Error", r#"{"message":"boom"}"#)]).await;
+        let (ctx, artifacts) = push_args();
+        let error = backend_for(base)
+            .publish(&ctx, &artifacts)
+            .await
+            .expect_err("a 500 must fail the publish");
+        server.abort();
+
+        assert!(error.to_string().contains("500"), "{error}");
+        let seen = seen.lock().unwrap();
+        // octocrab retries 5xx answers itself, so there are at least as many
+        // requests as attempts.
+        assert!(
+            seen.len() >= usize::try_from(PUSH_ATTEMPTS).unwrap(),
+            "{seen:?}"
+        );
+        assert!(seen.iter().all(|method| method == "get"), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_forbidden_lookup_is_not_retried() {
+        let (base, seen, server) =
+            serve_script(vec![("403 Forbidden", r#"{"message":"no access"}"#)]).await;
+        let (ctx, artifacts) = push_args();
+        let error = backend_for(base)
+            .publish(&ctx, &artifacts)
+            .await
+            .expect_err("a 403 must fail the publish");
+        server.abort();
+
+        assert!(error.to_string().contains("403"), "{error}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_transient_lookup_failure_is_retried_before_the_formula_is_written() {
+        let (base, seen, server) = serve_script(vec![
+            ("502 Bad Gateway", ""),
+            ("404 Not Found", r#"{"message":"Not Found"}"#),
+            ("201 Created", "{}"),
+        ])
+        .await;
+        let (ctx, artifacts) = push_args();
+        let _ = backend_for(base).publish(&ctx, &artifacts).await;
+        server.abort();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[..3], ["get", "get", "put"], "{seen:?}");
     }
 
     /// Publishes a formula for `version` to the stub and returns what the
