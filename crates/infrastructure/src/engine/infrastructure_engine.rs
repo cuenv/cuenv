@@ -3719,12 +3719,16 @@ impl InfrastructureEngine {
             && let Some(locked) = self.options.locked_providers.get(&source.to_string())
             && locked.schema_digest != live
         {
+            let drift = crate::cue_types::SchemaDigestDrift {
+                source: &source.to_string(),
+                version,
+                reported: &live,
+                pinned: &locked.schema_digest,
+            };
             return Err(InfrastructureError::configuration(format!(
-                "{declared_at}: cuenv.lock pins {source} {version} with schema {}, but the \
-                 installed provider reports {live}; the schema or cuenv generation contract has \
-                 changed. Run `cuenv infrastructure provider add {source}@{version}` to pin it \
-                 again",
-                locked.schema_digest
+                "{declared_at}: {}. {}",
+                drift.message(),
+                drift.help()
             )));
         }
         if let Some(declared) = &declaration.schema_digest

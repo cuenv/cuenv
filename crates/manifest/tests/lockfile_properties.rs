@@ -6,8 +6,8 @@
 //! spelled, and what it accepts must survive a save and a load unchanged.
 
 use cuenv_manifest::lockfile::{
-    INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION, LockedInfrastructureProvider, LockedVcsDependency,
-    Lockfile, LockfileError,
+    INFRASTRUCTURE_DIGEST_CONTRACT_LOCKFILE_VERSION, LockedInfrastructureProvider,
+    LockedVcsDependency, Lockfile, LockfileError,
 };
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -85,7 +85,7 @@ proptest! {
         cut in 0usize..2048,
     ) {
         let lockfile = Lockfile {
-            version: INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION,
+            version: INFRASTRUCTURE_DIGEST_CONTRACT_LOCKFILE_VERSION,
             infrastructure_providers: providers,
             ..Lockfile::default()
         };
@@ -102,7 +102,7 @@ proptest! {
         vcs in prop::collection::btree_map("[a-z]{1,8}", vcs_dependency(), 0..3),
     ) {
         let lockfile = Lockfile {
-            version: if providers.is_empty() { 4 } else { INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION },
+            version: if providers.is_empty() { 4 } else { INFRASTRUCTURE_DIGEST_CONTRACT_LOCKFILE_VERSION },
             infrastructure_providers: providers,
             vcs,
             ..Lockfile::default()

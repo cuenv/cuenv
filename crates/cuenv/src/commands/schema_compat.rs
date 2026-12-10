@@ -3,6 +3,7 @@
 use cuenv_core::Result;
 use cuenv_core::cue::discovery;
 use semver::Version;
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -59,7 +60,8 @@ pub fn warn_for_module(module_root: &Path) -> Result<()> {
         return Ok(());
     };
 
-    if versions_equal(&schema_version, cli_version())? {
+    let ordering = compare_versions(&schema_version, cli_version())?;
+    if ordering == Ordering::Equal {
         return Ok(());
     }
 
@@ -67,7 +69,7 @@ pub fn warn_for_module(module_root: &Path) -> Result<()> {
         return Ok(());
     }
 
-    let warning = mismatch_warning(&schema_version, cli_version());
+    let warning = mismatch_warning(&schema_version, cli_version(), ordering);
     tracing::warn!(
         schema_version,
         cli_version = cli_version(),
@@ -81,17 +83,53 @@ pub fn warn_for_module(module_root: &Path) -> Result<()> {
 /// command that evaluates the module more than once, or fails and tries
 /// again, still tells the user once.
 fn first_warning_for(module_root: &Path) -> bool {
-    static WARNED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-    match WARNED.get_or_init(Mutex::default).lock() {
+    match warned_modules().lock() {
         Ok(mut warned) => warned.insert(module_root.to_path_buf()),
         Err(_) => true,
     }
 }
 
-fn mismatch_warning(schema_version: &str, cli_version: &str) -> String {
+fn warned_modules() -> &'static Mutex<HashSet<PathBuf>> {
+    static WARNED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    WARNED.get_or_init(Mutex::default)
+}
+
+/// True when this process has already warned about `module_root`.
+#[cfg(test)]
+pub(crate) fn has_warned_about(module_root: &Path) -> bool {
+    warned_modules()
+        .lock()
+        .is_ok_and(|warned| warned.contains(module_root))
+}
+
+/// The warning for a schema dependency (`ordering` of schema against CLI)
+/// that differs from the running CLI.
+///
+/// A CLI older than the schema is the likely root cause of whatever fails next
+/// (generated provider types, lockfile digests and defaults the CLI predates),
+/// so it says which version is needed and that later errors probably follow
+/// from this. It stays a warning: consumers bump the schema with `cue mod get`
+/// before their CLI pin moves, and the release workflow publishes the CUE
+/// module before Homebrew.
+fn mismatch_warning(schema_version: &str, cli_version: &str, ordering: Ordering) -> String {
+    if ordering == Ordering::Greater {
+        let needed = schema_version.trim().trim_start_matches('v');
+        return format!(
+            "Warning: this module's cuenv schema dependency is {schema_version}, but this cuenv is {cli_version}, which is older. Upgrade cuenv to {needed} or newer; errors that follow, such as a schema digest or lockfile mismatch, most likely come from the older cuenv."
+        );
+    }
     format!(
         "Warning: cuenv schema dependency is {schema_version}, but the CLI is {cli_version}. Use matching cuenv schema and CLI versions to avoid incompatible behavior."
     )
+}
+
+/// Warn about a schema dependency that differs from the CLI, for commands that
+/// read the module's lock and imports without evaluating it. Whatever cannot
+/// be read is left for the command itself to report.
+pub fn warn_if_cli_is_older(module_root: &Path) {
+    if let Err(error) = warn_for_module(module_root) {
+        tracing::debug!(%error, "cuenv schema dependency check skipped");
+    }
 }
 
 fn read_schema_dependency_version(module_root: &Path) -> Result<Option<String>> {
@@ -100,8 +138,8 @@ fn read_schema_dependency_version(module_root: &Path) -> Result<Option<String>> 
         .map_err(super::module_utils::convert_engine_error)
 }
 
-fn versions_equal(left: &str, right: &str) -> Result<bool> {
-    Ok(parse_version(left)? == parse_version(right)?)
+fn compare_versions(left: &str, right: &str) -> Result<Ordering> {
+    Ok(parse_version(left)?.cmp(&parse_version(right)?))
 }
 
 fn parse_version(version: &str) -> Result<Version> {
@@ -111,6 +149,21 @@ fn parse_version(version: &str) -> Result<Version> {
             "Invalid cuenv schema dependency version '{version}' in cue.mod/module.cue: {e}"
         ))
     })
+}
+
+#[cfg(test)]
+/// A module whose schema dependency is `version`.
+pub(crate) fn module_with_schema(version: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    std::fs::create_dir_all(root.path().join("cue.mod")).expect("cue.mod");
+    std::fs::write(
+            root.path().join("cue.mod/module.cue"),
+            format!(
+                "module: \"example.test/mod\"\nlanguage: version: \"v0.18.0\"\ndeps: \"{CUENV_SCHEMA_MODULE}@v0\": v: \"{version}\"\n"
+            ),
+        )
+        .expect("module.cue");
+    root
 }
 
 #[cfg(test)]
@@ -126,9 +179,19 @@ mod tests {
     }
 
     #[test]
-    fn versions_equal_compares_semver() {
-        assert!(versions_equal("v1.2.3", "1.2.3").expect("versions"));
-        assert!(!versions_equal("1.2.2", "1.2.3").expect("versions"));
+    fn compare_versions_orders_semver() {
+        assert_eq!(
+            compare_versions("v1.2.3", "1.2.3").expect("versions"),
+            Ordering::Equal
+        );
+        assert_eq!(
+            compare_versions("1.2.2", "1.2.3").expect("versions"),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_versions("v1.3.0", "1.2.3").expect("versions"),
+            Ordering::Greater
+        );
     }
 
     #[test]
@@ -141,8 +204,38 @@ mod tests {
 
     #[test]
     fn mismatch_warning_names_schema_and_cli_versions() {
-        let warning = mismatch_warning("v1.2.2", "1.2.3");
+        let warning = mismatch_warning("v1.2.2", "1.2.3", Ordering::Less);
         assert!(warning.contains("schema dependency is v1.2.2"));
         assert!(warning.contains("CLI is 1.2.3"));
+    }
+
+    #[test]
+    fn an_older_cli_is_told_which_version_it_needs() {
+        let warning = mismatch_warning("v0.87.0", "0.83.0", Ordering::Greater);
+        assert!(
+            warning.contains("this cuenv is 0.83.0, which is older"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("Upgrade cuenv to 0.87.0 or newer"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("most likely come from the older cuenv"),
+            "{warning}"
+        );
+    }
+
+    #[test]
+    fn a_module_that_needs_a_newer_cuenv_is_read_as_older_cli() {
+        let root = module_with_schema("v0.99.0");
+
+        let version = read_schema_dependency_version(root.path()).expect("metadata");
+
+        assert_eq!(version.as_deref(), Some("v0.99.0"));
+        assert_eq!(
+            compare_versions("v0.99.0", cli_version()).expect("versions"),
+            Ordering::Greater
+        );
     }
 }

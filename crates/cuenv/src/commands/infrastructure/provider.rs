@@ -41,6 +41,7 @@ pub enum ProviderAction {
 /// be installed or its schema read, or files cannot be written.
 pub async fn execute_provider(path: &str, action: &ProviderAction) -> Result<(), CliError> {
     let module = Module::containing(Path::new(path))?;
+    module.warn_on_schema_mismatch();
     match action {
         ProviderAction::Add { release } => add(&module, release).await,
         ProviderAction::Remove { source } => remove(&module, source),
@@ -242,6 +243,26 @@ fn added_message(types: &GeneratedTypes, version: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn provider_add_warns_when_the_cli_is_older_than_the_schema() {
+        let root = crate::commands::schema_compat::module_with_schema("v0.99.2");
+
+        // Names no version, so nothing is fetched; the warning comes first.
+        let error = execute_provider(
+            root.path().to_str().unwrap(),
+            &ProviderAction::Add {
+                release: "hashicorp/random".to_string(),
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.message().contains("names no version"));
+        assert!(crate::commands::schema_compat::has_warned_about(
+            root.path()
+        ));
+    }
 
     #[test]
     fn added_message_supports_data_only_providers_and_duplicate_type_names() {

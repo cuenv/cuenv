@@ -115,6 +115,69 @@ fn topological_order_rejects_cycles_and_unknown_dependencies() {
     assert!(super::topological_order(&graph(&[("first", &["missing"])])).is_err());
 }
 
+/// A digest mismatch against `cuenv.lock` is a cuenv digest-contract change
+/// (the pinned archive is verified before its schema is read), never a
+/// reason to `provider add`: that command pins whatever the running cuenv
+/// computes, and an older cuenv once overwrote a newer pin that way.
+#[test]
+fn a_digest_mismatch_names_sync_and_never_provider_add() {
+    let directory = tempfile::tempdir().unwrap();
+    let store: Arc<dyn StateStore> = Arc::new(MemoryStateStore::new());
+    let mut engine = engine(store, directory.path());
+    let schema = crate::schema::ProviderSchema {
+        provider: Schema {
+            version: 0,
+            block: Block::default(),
+        },
+        resources: std::collections::HashMap::new(),
+        data_sources: std::collections::HashMap::new(),
+        ephemeral_resources: std::collections::HashMap::new(),
+        capabilities: crate::schema::ProviderCapabilities::default(),
+    };
+    let live = crate::cue_types::schema_digest(&schema);
+    let pinned = format!("sha256:{}", "0".repeat(64));
+    engine.options.locked_providers.insert(
+        "registry.terraform.io/hashicorp/random".to_string(),
+        cuenv_manifest::lockfile::LockedInfrastructureProvider {
+            version: "3.9.1".into(),
+            schema_digest: pinned.clone(),
+            platforms: BTreeMap::new(),
+        },
+    );
+    let source = ProviderSource::parse("hashicorp/random").unwrap();
+    let declaration = InfrastructureProvider {
+        source: "hashicorp/random".into(),
+        version: Some("3.9.1".into()),
+        path: None,
+        schema_digest: None,
+        signing_keys: Vec::new(),
+        configuration: serde_json::Map::new(),
+    };
+
+    let error = engine
+        .check_schema_digest(
+            &super::DeclaredProvider {
+                name: "random",
+                declaration: &declaration,
+                source: &source,
+            },
+            &schema,
+        )
+        .unwrap_err()
+        .to_string();
+
+    let drift = crate::cue_types::SchemaDigestDrift {
+        source: "registry.terraform.io/hashicorp/random",
+        version: "3.9.1",
+        reported: &live,
+        pinned: &pinned,
+    };
+    assert!(error.contains(&drift.message()), "{error}");
+    assert!(error.contains(drift.help()), "{error}");
+    assert!(error.contains("`cuenv sync infrastructure`"), "{error}");
+    assert!(!error.contains("provider add"), "{error}");
+}
+
 #[tokio::test]
 async fn provider_install_source_is_validated_before_provider_launch() {
     let directory = tempfile::tempdir().unwrap();

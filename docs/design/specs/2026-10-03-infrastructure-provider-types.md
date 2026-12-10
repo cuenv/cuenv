@@ -272,10 +272,20 @@ linux_amd64 = "sha256:..."
 - `platforms` maps Terraform platform names to the archive SHA-256 the
   registry reports for that build. `provider add` records every platform the
   release is published for, so a lock made on Linux works on macOS.
-- A lockfile with this section is format version 5. Lockfiles without it stay
-  at version 4, so upgrading cuenv does not rewrite existing lockfiles. cuenv
-  versions that only know version 4 refuse a version 5 lockfile instead of
-  silently dropping the section in `cuenv sync lock`.
+- A lockfile with this section is format version 6 when its pins follow the
+  current schema digest contract (version 5 when written by cuenv 0.83.0
+  through 0.87.0, which still loads). Lockfiles without it stay at version 4,
+  so upgrading cuenv does not rewrite existing lockfiles. cuenv versions that
+  do not know a format version refuse the lockfile ("Please upgrade cuenv.")
+  before reading any pin, instead of silently dropping the section in
+  `cuenv sync lock` or re-pinning a digest they compute differently. A per-entry
+  contract field cannot do this: `LockedInfrastructureProvider` denies unknown
+  fields, so every released binary would fail the whole lock with a raw TOML
+  error. A change to the digest contract raises the version again.
+- `provider add`, a digest re-pin and `Lockfile::save` write the version;
+  `cuenv sync` raises a version 5 lockfile whose pins already follow the
+  contract. Digest drift is reported once, by one text shared by sync and the
+  engine, naming `cuenv sync infrastructure` and never `provider add`.
 - `cuenv sync lock` preserves the section.
 - One version per provider source per CUE module: the generated import path
   has no version, and the lock has one entry per source.

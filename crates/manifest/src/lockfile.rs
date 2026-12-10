@@ -44,8 +44,8 @@
 //! separator = ":"
 //! from = { type = "allBinDirs" }
 //!
-//! # Infrastructure providers (v5+), written by
-//! # `cuenv infrastructure provider add`
+//! # Infrastructure providers (v5+; v6 when the digests follow the current
+//! # digest contract), written by `cuenv infrastructure provider add`
 //! [infrastructure_providers."registry.terraform.io/hashicorp/random"]
 //! version = "3.9.1"
 //! schema_digest = "sha256:..."
@@ -102,11 +102,39 @@ pub const LOCKFILE_VERSION: u32 = 4;
 /// [`LOCKFILE_VERSION`].
 pub const INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION: u32 = 5;
 
+/// Lockfile format version whose infrastructure provider pins carry the
+/// current `schema_digest` contract.
+///
+/// `schema_digest` is computed differently by different cuenv releases, and a
+/// pin cannot say which contract made it: `LockedInfrastructureProvider`
+/// refuses unknown fields, so a new field would make every released binary
+/// fail the whole lockfile with a raw TOML error. The format version is the
+/// only lever that reaches binaries already in the field, because each of them
+/// refuses a version it does not know ("Please upgrade cuenv.") before it
+/// reads a pin, and so can never re-pin a digest it does not understand.
+///
+/// A change to the digest contract must raise this again (and
+/// [`MAXIMUM_LOCKFILE_VERSION`] with it), so an older cuenv never writes over a
+/// newer pin.
+pub const INFRASTRUCTURE_DIGEST_CONTRACT_LOCKFILE_VERSION: u32 = 6;
+
 /// Newest lockfile format version this cuenv reads.
-pub const MAXIMUM_LOCKFILE_VERSION: u32 = INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION;
+pub const MAXIMUM_LOCKFILE_VERSION: u32 = INFRASTRUCTURE_DIGEST_CONTRACT_LOCKFILE_VERSION;
 
 /// Filename for the lockfile.
 pub const LOCKFILE_NAME: &str = "cuenv.lock";
+
+/// Just the format version, which every lockfile has.
+#[derive(Deserialize)]
+struct VersionOnly {
+    version: u32,
+}
+
+fn newer_lockfile_error(version: u32, maximum: u32) -> LockfileError {
+    LockfileError::new(format!(
+        "Lockfile version {version} is newer than supported version {maximum}. Please upgrade cuenv."
+    ))
+}
 
 /// The root lockfile structure.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -164,6 +192,17 @@ impl Lockfile {
     /// Returns an error if the file exists but cannot be read, is a
     /// symlink, fails to parse, or fails validation.
     pub fn load(path: &Path) -> Result<Option<Self>, LockfileError> {
+        Self::load_up_to(path, MAXIMUM_LOCKFILE_VERSION)
+    }
+
+    /// Load the lockfile as a cuenv that reads format versions up to
+    /// `maximum` would.
+    ///
+    /// # Errors
+    ///
+    /// As [`Lockfile::load`]; a lockfile newer than `maximum` is refused
+    /// before any of its entries are read.
+    pub fn load_up_to(path: &Path, maximum: u32) -> Result<Option<Self>, LockfileError> {
         match std::fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(LockfileError::new(format!(
@@ -185,6 +224,13 @@ impl Lockfile {
         let content = std::fs::read_to_string(path)
             .map_err(|e| LockfileError::new(format!("Failed to read lockfile: {}", e)))?;
 
+        // The version is read on its own first, so a newer lockfile is
+        // refused with the upgrade message even when its entries use fields
+        // this cuenv does not know.
+        let version = toml::from_str::<VersionOnly>(&content).map_or(0, |header| header.version);
+        if version > maximum {
+            return Err(newer_lockfile_error(version, maximum));
+        }
         let lockfile: Self = toml::from_str(&content).map_err(|e| {
             LockfileError::new(format!(
                 "Failed to parse lockfile at {}: {}",
@@ -192,14 +238,6 @@ impl Lockfile {
                 e
             ))
         })?;
-
-        // Version check for future migrations
-        if lockfile.version > MAXIMUM_LOCKFILE_VERSION {
-            return Err(LockfileError::new(format!(
-                "Lockfile version {} is newer than supported version {}. Please upgrade cuenv.",
-                lockfile.version, MAXIMUM_LOCKFILE_VERSION
-            )));
-        }
         lockfile.validate().map_err(|msg| {
             LockfileError::new(format!("Invalid lockfile at {}: {}", path.display(), msg))
         })?;
@@ -218,8 +256,16 @@ impl Lockfile {
             LockfileError::new(format!("Refusing to write invalid lockfile: {msg}"))
         })?;
 
-        let content = toml::to_string_pretty(self)
-            .map_err(|e| LockfileError::new(format!("Failed to serialize lockfile: {}", e)))?;
+        // Whatever else changed, never write infrastructure pins at a format
+        // version that an older cuenv would accept and then re-pin.
+        let content = if self.version < self.required_version() {
+            let mut raised = self.clone();
+            raised.version = raised.required_version();
+            toml::to_string_pretty(&raised)
+        } else {
+            toml::to_string_pretty(self)
+        }
+        .map_err(|e| LockfileError::new(format!("Failed to serialize lockfile: {}", e)))?;
 
         if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
             return Err(LockfileError::new(format!(
@@ -299,14 +345,16 @@ impl Lockfile {
     }
 
     /// The format version this lockfile's content needs: at least
-    /// [`LOCKFILE_VERSION`], and [`INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION`]
-    /// when it pins infrastructure providers.
+    /// [`LOCKFILE_VERSION`], and
+    /// [`INFRASTRUCTURE_DIGEST_CONTRACT_LOCKFILE_VERSION`] when it pins
+    /// infrastructure providers, because every pin this cuenv writes carries
+    /// the current digest contract.
     #[must_use]
     pub fn required_version(&self) -> u32 {
         if self.infrastructure_providers.is_empty() {
             LOCKFILE_VERSION
         } else {
-            INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION
+            INFRASTRUCTURE_DIGEST_CONTRACT_LOCKFILE_VERSION
         }
     }
 
@@ -340,7 +388,7 @@ impl Lockfile {
         source: &str,
     ) -> Option<LockedInfrastructureProvider> {
         let removed = self.infrastructure_providers.remove(source);
-        if removed.is_some() && self.version == INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION {
+        if removed.is_some() && self.version >= INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION {
             self.version = self.required_version();
         }
         removed

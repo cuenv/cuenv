@@ -46,6 +46,15 @@ impl Module {
             })
     }
 
+    /// Warn when the module's cuenv schema dependency differs from this CLI.
+    ///
+    /// `provider add` and `sync infrastructure` read the lock and the imports
+    /// and never evaluate the module, yet they are the commands that write
+    /// `cuenv.lock`, so an older cuenv has to say so before it does.
+    pub fn warn_on_schema_mismatch(&self) {
+        crate::commands::schema_compat::warn_if_cli_is_older(&self.root);
+    }
+
     pub fn lockfile_path(&self) -> PathBuf {
         self.root.join(LOCKFILE_NAME)
     }

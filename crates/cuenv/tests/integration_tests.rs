@@ -497,8 +497,9 @@ fn test_cue_command_warns_when_schema_dependency_differs_from_cli() -> TestResul
 
     assert_success(&output, "command should warn but continue");
     let combined = output.combined();
-    assert!(combined.contains("Warning: cuenv schema dependency is v0.999.0"));
-    assert!(combined.contains("CLI is"));
+    assert!(combined.contains("this module's cuenv schema dependency is v0.999.0"));
+    assert!(combined.contains("which is older"));
+    assert!(combined.contains("Upgrade cuenv to 0.999.0 or newer"));
     Ok(())
 }
 
