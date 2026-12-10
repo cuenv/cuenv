@@ -851,48 +851,55 @@ infrastructure: {{
     Ok(())
 }
 
-/// Put the fake provider into the plugin cache as the pinned release
-/// `source` `version`, anchored to an archive, and return the archive's
-/// SHA-256 (hex) for the lockfile.
-fn cache_provider(
-    cache: &Path,
-    provider: &Path,
-    source: &cuenv_infrastructure::registry::ProviderSource,
-    version: &str,
-) -> TestResult<String> {
-    use cuenv_infrastructure::registry::ProviderInstaller;
-    use sha2::{Digest, Sha256};
+/// A provider release to put into the plugin cache.
+struct CachedRelease<'release> {
+    /// The plugin cache directory.
+    cache: &'release Path,
+    /// The executable to cache.
+    provider: &'release Path,
+    source: &'release cuenv_infrastructure::registry::ProviderSource,
+    version: &'release str,
+}
 
-    let installation =
-        ProviderInstaller::try_new(cache.to_path_buf())?.install_directory(source, version)?;
-    fs::create_dir_all(&installation)?;
-    let binary = installation.join("terraform-provider-fake");
-    fs::copy(provider, &binary)?;
-    let binary_digest = hex::encode(Sha256::digest(fs::read(&binary)?));
-    // A pinned install is anchored to the archive it came from, kept beside
-    // it: the archive must hash to the pin and hold the same executable.
-    let archive = installation.join(".cuenv-provider-archive.zip");
-    {
-        let mut writer = zip::ZipWriter::new(fs::File::create(&archive)?);
-        writer.start_file(
-            "terraform-provider-fake",
-            zip::write::SimpleFileOptions::default().unix_permissions(0o755),
+impl CachedRelease<'_> {
+    /// Anchor the executable to an archive and return the archive's SHA-256
+    /// (hex) for the lockfile.
+    fn install(&self) -> TestResult<String> {
+        use cuenv_infrastructure::registry::ProviderInstaller;
+        use sha2::{Digest, Sha256};
+
+        let installation = ProviderInstaller::try_new(self.cache.to_path_buf())?
+            .install_directory(self.source, self.version)?;
+        fs::create_dir_all(&installation)?;
+        let binary = installation.join("terraform-provider-fake");
+        fs::copy(self.provider, &binary)?;
+        let binary_digest = hex::encode(Sha256::digest(fs::read(&binary)?));
+        // A pinned install is anchored to the archive it came from, kept
+        // beside it: the archive must hash to the pin and hold the same
+        // executable.
+        let archive = installation.join(".cuenv-provider-archive.zip");
+        {
+            let mut writer = zip::ZipWriter::new(fs::File::create(&archive)?);
+            writer.start_file(
+                "terraform-provider-fake",
+                zip::write::SimpleFileOptions::default().unix_permissions(0o755),
+            )?;
+            std::io::Write::write_all(&mut writer, &fs::read(&binary)?)?;
+            writer.finish()?;
+        }
+        let archive_digest = hex::encode(Sha256::digest(fs::read(&archive)?));
+        fs::write(
+            installation.join(".cuenv-provider.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "filename": "terraform-provider-fake",
+                "sha256": binary_digest,
+                "archive_sha256": archive_digest,
+                "source": self.source.to_string(),
+                "version": self.version,
+            }))?,
         )?;
-        std::io::Write::write_all(&mut writer, &fs::read(&binary)?)?;
-        writer.finish()?;
+        Ok(archive_digest)
     }
-    let archive_digest = hex::encode(Sha256::digest(fs::read(&archive)?));
-    fs::write(
-        installation.join(".cuenv-provider.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "filename": "terraform-provider-fake",
-            "sha256": binary_digest,
-            "archive_sha256": archive_digest,
-            "source": source.to_string(),
-            "version": version,
-        }))?,
-    )?;
-    Ok(archive_digest)
 }
 
 /// Init restores locked types from a verified local provider cache without
@@ -924,7 +931,13 @@ async fn infrastructure_init_restores_locked_types_from_cached_provider() -> Tes
         },
     )?;
     let cache = directory.path().join("provider-cache");
-    let archive_digest = cache_provider(&cache, &provider, &source, version)?;
+    let archive_digest = CachedRelease {
+        cache: &cache,
+        provider: &provider,
+        source: &source,
+        version,
+    }
+    .install()?;
     let platform = cuenv_infrastructure::registry::current_platform()?.to_string();
     let lockfile = |schema_digest: &str| {
         format!(
@@ -1057,7 +1070,13 @@ async fn sync_infrastructure_raises_a_current_version_five_lock() -> TestResult 
         },
     )?;
     let cache = directory.path().join("provider-cache");
-    let archive_digest = cache_provider(&cache, &provider, &source, version)?;
+    let archive_digest = CachedRelease {
+        cache: &cache,
+        provider: &provider,
+        source: &source,
+        version,
+    }
+    .install()?;
     let platform = cuenv_infrastructure::registry::current_platform()?.to_string();
     let lockfile = |format: u32| {
         format!(
