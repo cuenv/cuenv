@@ -15,7 +15,12 @@ deps: "github.com/cuenv/cuenv@v0": v: "v0.51.3"
 ```
 
 If that schema dependency version differs from the running CLI version, cuenv
-prints a warning and continues. Missing dependencies are accepted for modules
+prints a warning and continues. When the CLI is older than the schema dependency
+the warning names the version to upgrade to and says that errors that follow,
+such as a schema digest or lockfile mismatch, most likely come from the older
+cuenv. `cuenv infrastructure provider add` and `cuenv sync infrastructure` print
+it as well, although they read `cuenv.lock` and the imports without evaluating
+the module. Missing dependencies are accepted for modules
 that vendor schema locally or for the cuenv repository itself. `cuenv sync`
 never writes `cue.mod/module.cue`.
 
@@ -560,6 +565,7 @@ cuenv infrastructure provider remove <SOURCE> [-p <PATH>]
 - `init`: install each provider pinned in the containing CUE module's `cuenv.lock`
   and regenerate its CUE types. It verifies the archive and schema digests,
   does not change the lockfile, and does not evaluate CUE or access state.
+  A lockfile newer than this cuenv reads is refused with "Please upgrade cuenv."
 - `provider add`: install the provider release, generate CUE types from its
   schema into the CUE module's `cue.mod/gen/<hostname>/<namespace>/<type>`
   (one package for the provider, one per resource type, listed in `.gitignore`), and pin version,
@@ -574,7 +580,9 @@ cuenv infrastructure provider remove <SOURCE> [-p <PATH>]
 - `plan`, `apply` and `destroy` refuse a provider whose schema digest differs
   from the `schemaDigest` its generated `#Provider` sets or from its
   `cuenv.lock` pin, a configured version other than the pinned one, and an
-  archive other than the pinned one for this platform.
+  archive other than the pinned one for this platform. A pin whose digest
+  differs is reported with `cuenv sync infrastructure` (the same text sync uses),
+  never `provider add`: the archive is verified, so only cuenv's digesting changed.
 
 Managed resource arguments marked write-only by the live provider schema, set
 with `schema.#WriteOnly` and a secret or with an output reference or string
@@ -1107,7 +1115,7 @@ recorded in `cue.mod/module.cue`. The warning that the schema dependency and the
 - `vcs`: Sync cuenv-managed Git dependencies. Supports `-u/--update [NAMES...]` to refresh locked refs.
 - `rules`: Sync ignore files, `.editorconfig` and `CODEOWNERS` from `.rules.cue` files. Supports `--dry-run`, `--check` and `-A/--all`.
 - `git-hooks`: Sync the pre-push hook from project configuration. The generated hook runs every `hooks.prePush` entry directly, in `order` then name, each in its `dir` (relative to the project), and aborts the push at the first failure. Hooks receive the pushed files in `CUENV_CHANGED_FILES` (newline separated); `inputs` is not used to skip them. `--check` reports an installed hook that differs from the configuration, but not a hook that was never installed: hooks live in `.git/hooks` and are local to each clone. Supports `--dry-run`, `--check` and `-A/--all`. On Unix, `--check` uses Git's execute-access test for a matching hook. If access fails, syncing adds the owner execute bit without changing the contents or other permissions and checks access again; it reports an error if access remains unavailable.
-- `infrastructure`: Regenerate the CUE types of every infrastructure provider `cuenv.lock` pins (see `cuenv infrastructure provider add`), and their `.gitignore` entries; like managed codegen files they are not committed, so run it after a clone. Reads `cuenv.lock` and the import declarations of your CUE files (never an evaluation), installs each pinned release (requiring the pinned archive), and re-pins the `schema_digest` of one whose archive is unchanged but whose schema cuenv now digests differently (printed; `--dry-run` reports it, `--check` fails naming it, and automatic sync stops and names `cuenv sync`). A provider your CUE imports that `cuenv.lock` does not pin is pinned at its newest stable release (never a prerelease) by `cuenv sync` and `cuenv infrastructure init`, which print the version chosen and the importing file; `--dry-run` reports it and `--check` fails naming it. Automatic sync before other commands never reaches the registry and fails naming the provider. Supports `--dry-run` and `--check`.
+- `infrastructure`: Regenerate the CUE types of every infrastructure provider `cuenv.lock` pins (see `cuenv infrastructure provider add`), and their `.gitignore` entries; like managed codegen files they are not committed, so run it after a clone. Reads `cuenv.lock` and the import declarations of your CUE files (never an evaluation), installs each pinned release (requiring the pinned archive), and re-pins the `schema_digest` of one whose archive is unchanged but whose schema cuenv now digests differently (printed; `--dry-run` reports it, `--check` fails naming it, and automatic sync stops and names `cuenv sync infrastructure`; once every pin follows the current digest contract it raises `cuenv.lock` to format version 6, which cuenv releases that do not know it refuse instead of re-pinning, and `--check` fails naming `format version 5 -> 6` until then). A provider your CUE imports that `cuenv.lock` does not pin is pinned at its newest stable release (never a prerelease) by `cuenv sync` and `cuenv infrastructure init`, which print the version chosen and the importing file; `--dry-run` reports it and `--check` fails naming it. Automatic sync before other commands never reaches the registry and fails naming the provider. Supports `--dry-run` and `--check`.
 
 #### Automatic sync
 

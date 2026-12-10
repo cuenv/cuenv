@@ -15,7 +15,9 @@
 
 use async_trait::async_trait;
 use cuenv_core::Result;
+use cuenv_infrastructure::cue_types::SchemaDigestDrift;
 use cuenv_infrastructure::registry::ProviderSource;
+use cuenv_manifest::lockfile::Lockfile;
 
 use crate::cli::CliError;
 use crate::commands::infrastructure::provider;
@@ -76,10 +78,16 @@ async fn sync_module(
     pins: ImportPins,
 ) -> std::result::Result<SyncResult, CliError> {
     let module = Module::containing(request.path)?;
+    if pins == ImportPins::Pin {
+        // Automatic sync before an ordinary command is on the hot path, and
+        // that command warns when it evaluates the module.
+        module.warn_on_schema_mismatch();
+    }
     let lockfile = module.lockfile()?;
     let mut lines = Vec::new();
     let mut out_of_date = Vec::new();
     let mut repins: Vec<(String, String)> = Vec::new();
+    let mut pins_current_digest = false;
     let mut unpinned = types::unpinned_imports(&module, &lockfile);
     let patterns = types::gitignore_patterns(&lockfile)?;
     if types::sync_gitignore(&module, &patterns, &request.options.mode)? {
@@ -112,15 +120,15 @@ async fn sync_module(
                 .map(|warning| format!("warning: {source}: {warning}")),
         );
         let generated = generated.types;
+        pins_current_digest |= generated.schema_digest == pin.schema_digest;
         if generated.schema_digest != pin.schema_digest {
             if pins == ImportPins::Report {
-                return Err(DigestDrift {
-                    source: &source,
+                return Err(digest_drift_error(&SchemaDigestDrift {
+                    source: &source.to_string(),
                     version: &pin.version,
                     reported: &generated.schema_digest,
                     pinned: &pin.schema_digest,
-                }
-                .error());
+                }));
             }
             // The pinned archive produced this schema, so only cuenv's own
             // digest of it changed. Re-pin it, visibly.
@@ -170,6 +178,27 @@ async fn sync_module(
     }
     if !repins.is_empty() {
         repin_digests(&module, repins)?;
+    } else if let Some(raised) = raised(&lockfile)
+        && pins == ImportPins::Pin
+        && pins_current_digest
+    {
+        let summary = format!(
+            "cuenv.lock: format version {} -> {}",
+            lockfile.version, raised.version
+        );
+        match request.options.mode {
+            SyncMode::Write => {
+                raised
+                    .save(&module.lockfile_path())
+                    .map_err(|error| CliError::config(error.to_string()))?;
+                lines.push(format!(
+                    "{summary} (its pins follow the current schema digest contract, so older \
+                     cuenv releases refuse it instead of re-pinning; review and commit it)"
+                ));
+            }
+            SyncMode::DryRun => lines.push(format!("Would raise {summary}")),
+            SyncMode::Check => out_of_date.push(summary),
+        }
     }
     if pins == ImportPins::Pin && !unpinned.is_empty() {
         match request.options.mode {
@@ -241,27 +270,24 @@ fn unpinned_error(unpinned: &[types::UnpinnedProvider]) -> CliError {
     )
 }
 
-/// A schema digest that differs from the one `cuenv.lock` pins.
-struct DigestDrift<'drift> {
-    source: &'drift ProviderSource,
-    version: &'drift str,
-    reported: &'drift str,
-    pinned: &'drift str,
+/// The error for a drift that automatic sync may not re-pin.
+fn digest_drift_error(drift: &SchemaDigestDrift<'_>) -> CliError {
+    CliError::config_with_help(drift.message(), drift.help())
 }
 
-impl DigestDrift<'_> {
-    /// The error for a drift that sync may not re-pin.
-    fn error(&self) -> CliError {
-        CliError::config_with_help(
-            format!(
-                "{} {} reports schema {}, but cuenv.lock pins {}",
-                self.source, self.version, self.reported, self.pinned
-            ),
-            "The pinned archive is unchanged, so cuenv now digests this schema differently (for \
-             example after a cuenv upgrade that adds ephemeral resources to the digest). Run \
-             `cuenv sync` to re-pin the digest, then review and commit cuenv.lock.",
-        )
-    }
+/// The lockfile at the format version that holds the current digest contract,
+/// when it is not there yet.
+///
+/// A lockfile written by an older cuenv at version 5 reads fine in every
+/// release, and an older cuenv re-pins a digest it does not know; only a
+/// newer format version keeps it from doing that.
+fn raised(lockfile: &Lockfile) -> Option<Lockfile> {
+    let required = lockfile.required_version();
+    (lockfile.version < required).then(|| {
+        let mut raised = lockfile.clone();
+        raised.version = required;
+        raised
+    })
 }
 
 /// Record the new schema digests in `cuenv.lock`, leaving versions and archives as pinned.
@@ -441,24 +467,109 @@ mod tests {
         assert_eq!(pin.platforms["linux_amd64"], format!("sha256:{archive}"));
     }
 
+    #[tokio::test]
+    async fn sync_infrastructure_warns_when_the_cli_is_older_than_the_schema() {
+        let root = crate::commands::schema_compat::module_with_schema("v0.99.0");
+        let module_root = root.path().to_path_buf();
+        assert!(!crate::commands::schema_compat::has_warned_about(
+            &module_root
+        ));
+
+        run(root.path(), SyncMode::Write, ImportPins::Pin)
+            .await
+            .unwrap();
+
+        assert!(crate::commands::schema_compat::has_warned_about(
+            &module_root
+        ));
+    }
+
+    #[tokio::test]
+    async fn automatic_sync_leaves_the_warning_to_the_command_that_evaluates() {
+        let root = crate::commands::schema_compat::module_with_schema("v0.99.1");
+
+        run(root.path(), SyncMode::Write, ImportPins::Report)
+            .await
+            .unwrap();
+
+        assert!(!crate::commands::schema_compat::has_warned_about(
+            root.path()
+        ));
+    }
+
+    /// A lock pinned under a newer digest contract has a newer format version.
+    /// Sync refuses it before reading a pin, so an older cuenv can never
+    /// re-pin the digest it does not know (#828).
+    #[tokio::test]
+    async fn a_lock_pinned_by_a_newer_cuenv_is_never_rewritten() {
+        let root = module_importing_unpinned();
+        let digest = "a".repeat(64);
+        let archive = "d".repeat(64);
+        let newer = cuenv_manifest::lockfile::MAXIMUM_LOCKFILE_VERSION + 1;
+        let lock = PINNED_RANDOM
+            .replace("%DIGEST%", &digest)
+            .replace("%ARCHIVE%", &archive)
+            .replace("version = 5\n", &format!("version = {newer}\n"));
+        std::fs::write(root.path().join("cuenv.lock"), &lock).unwrap();
+
+        for mode in [SyncMode::Write, SyncMode::DryRun, SyncMode::Check] {
+            let error = run(root.path(), mode, ImportPins::Pin)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("Please upgrade cuenv"), "{error}");
+        }
+        let error = run(root.path(), SyncMode::Write, ImportPins::Report)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Please upgrade cuenv"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("cuenv.lock")).unwrap(),
+            lock
+        );
+    }
+
     #[test]
-    fn automatic_sync_names_the_command_that_re_pins() {
-        let source = ProviderSource::parse("registry.terraform.io/hashicorp/random").unwrap();
-        let error = DigestDrift {
-            source: &source,
+    fn a_lock_whose_pins_follow_the_current_contract_is_raised_once() {
+        let digest = "a".repeat(64);
+        let mut lockfile = Lockfile::new();
+        lockfile.infrastructure_providers.insert(
+            "registry.terraform.io/hashicorp/random".to_string(),
+            cuenv_manifest::lockfile::LockedInfrastructureProvider {
+                version: "3.9.1".into(),
+                schema_digest: format!("sha256:{digest}"),
+                platforms: std::collections::BTreeMap::from([(
+                    "linux_amd64".to_string(),
+                    format!("sha256:{digest}"),
+                )]),
+            },
+        );
+        lockfile.version = cuenv_manifest::lockfile::INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION;
+
+        let raised = raised(&lockfile).unwrap();
+
+        assert_eq!(
+            raised.version,
+            cuenv_manifest::lockfile::INFRASTRUCTURE_DIGEST_CONTRACT_LOCKFILE_VERSION
+        );
+        assert!(super::raised(&raised).is_none());
+    }
+
+    #[test]
+    fn a_digest_drift_names_sync_infrastructure_and_never_provider_add() {
+        let error = digest_drift_error(&SchemaDigestDrift {
+            source: "registry.terraform.io/hashicorp/random",
             version: "3.9.1",
             reported: "sha256:new",
             pinned: "sha256:old",
-        }
-        .error();
+        });
 
         assert!(error.message().contains("reports schema sha256:new"));
-        assert!(
-            error
-                .help()
-                .is_some_and(|help| help.contains("`cuenv sync`")),
-            "{:?}",
-            error.help()
-        );
+        let help = error.help().unwrap_or_default();
+        assert!(help.contains("`cuenv sync infrastructure`"), "{help}");
+        assert!(help.contains("upgrade cuenv"), "{help}");
+        assert!(!help.contains("provider add"), "{help}");
+        assert!(!error.message().contains("provider add"));
     }
 }

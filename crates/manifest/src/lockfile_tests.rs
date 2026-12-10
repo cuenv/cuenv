@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::{
-    ArtifactKind, INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION, LOCKFILE_NAME, LOCKFILE_VERSION,
-    LockedArtifact, LockedInfrastructureProvider, LockedNixRuntime, LockedOciExtract,
-    LockedRuntime, LockedTool, LockedToolPlatform, LockedVcsDependency, Lockfile, PlatformData,
-    ToolIdentity,
+    ArtifactKind, INFRASTRUCTURE_DIGEST_CONTRACT_LOCKFILE_VERSION,
+    INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION, LOCKFILE_NAME, LOCKFILE_VERSION, LockedArtifact,
+    LockedInfrastructureProvider, LockedNixRuntime, LockedOciExtract, LockedRuntime, LockedTool,
+    LockedToolPlatform, LockedVcsDependency, Lockfile, PlatformData, ToolIdentity,
 };
 
 #[test]
@@ -941,13 +941,16 @@ fn infrastructure_providers_raise_the_version_only_while_present() {
             locked_random(),
         )
         .unwrap();
-    assert_eq!(lockfile.version, INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION);
+    assert_eq!(
+        lockfile.version,
+        INFRASTRUCTURE_DIGEST_CONTRACT_LOCKFILE_VERSION
+    );
 
     let directory = ScratchLockfile::new("raise-version");
     let path = directory.path();
     lockfile.save(&path).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("version = 5"), "{text}");
+    assert!(text.contains("version = 6"), "{text}");
     assert!(
         text.contains("[infrastructure_providers.\"registry.terraform.io/hashicorp/random\"]"),
         "{text}"
@@ -1000,9 +1003,96 @@ fn older_lockfiles_without_infrastructure_providers_still_load() {
 fn a_newer_lockfile_version_is_refused() {
     let directory = ScratchLockfile::new("newer-version");
     let path = directory.path();
-    std::fs::write(&path, "version = 6\n").unwrap();
+    std::fs::write(&path, "version = 7\n").unwrap();
     let error = Lockfile::load(&path).unwrap_err().to_string();
     assert!(error.contains("newer than supported"), "{error}");
+}
+
+/// An older cuenv re-pins a schema digest it does not understand, and
+/// `LockedInfrastructureProvider` refuses unknown fields, so the format
+/// version is what keeps it out. A cuenv whose newest version is 5 (0.83.0
+/// through 0.87.0) refuses the file with the upgrade message and writes nothing.
+#[test]
+fn a_current_digest_contract_lockfile_is_refused_by_a_cuenv_that_reads_version_five() {
+    let directory = ScratchLockfile::new("older-cuenv");
+    let path = directory.path();
+    let mut lockfile = Lockfile::new();
+    lockfile
+        .upsert_infrastructure_provider(
+            "registry.terraform.io/hashicorp/random".to_string(),
+            locked_random(),
+        )
+        .unwrap();
+    lockfile.save(&path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let error = Lockfile::load_up_to(&path, INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION)
+        .unwrap_err()
+        .to_string();
+
+    assert!(
+        error.contains("Lockfile version 6 is newer than supported version 5"),
+        "{error}"
+    );
+    assert!(error.contains("Please upgrade cuenv."), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// The version is read before the entries, so a future lockfile whose
+/// entries this cuenv cannot parse still gets the upgrade message instead of
+/// a raw TOML error.
+#[test]
+fn a_newer_lockfile_with_unknown_entry_fields_gets_the_upgrade_message() {
+    let directory = ScratchLockfile::new("unknown-fields");
+    let path = directory.path();
+    std::fs::write(
+        &path,
+        "version = 7\n\n[infrastructure_providers.\"registry.terraform.io/hashicorp/random\"]\nversion = \"3.9.1\"\nschema_digest_contract = 3\n",
+    )
+    .unwrap();
+
+    let error = Lockfile::load(&path).unwrap_err().to_string();
+
+    assert!(error.contains("Please upgrade cuenv."), "{error}");
+    assert!(!error.contains("unknown field"), "{error}");
+}
+
+#[test]
+fn saving_pins_never_writes_them_below_the_digest_contract_version() {
+    let directory = ScratchLockfile::new("save-raises");
+    let path = directory.path();
+    let mut lockfile = Lockfile::new();
+    lockfile
+        .infrastructure_providers
+        .insert("hashicorp/random".to_string(), locked_random());
+    lockfile.version = INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION;
+
+    lockfile.save(&path).unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("version = 6"), "{text}");
+    assert_eq!(
+        Lockfile::load(&path).unwrap().unwrap().version,
+        INFRASTRUCTURE_DIGEST_CONTRACT_LOCKFILE_VERSION
+    );
+}
+
+#[test]
+fn a_version_five_lockfile_with_pins_still_loads() {
+    let directory = ScratchLockfile::new("version-five");
+    let path = directory.path();
+    let digest = format!("sha256:{}", "a".repeat(64));
+    std::fs::write(
+        &path,
+        format!(
+            "version = 5\n\n[infrastructure_providers.\"registry.terraform.io/hashicorp/random\"]\nversion = \"3.9.1\"\nschema_digest = \"{digest}\"\n\n[infrastructure_providers.\"registry.terraform.io/hashicorp/random\".platforms]\nlinux_amd64 = \"{digest}\"\n"
+        ),
+    )
+    .unwrap();
+
+    let lockfile = Lockfile::load(&path).unwrap().unwrap();
+
+    assert_eq!(lockfile.version, INFRASTRUCTURE_PROVIDERS_LOCKFILE_VERSION);
 }
 
 #[test]

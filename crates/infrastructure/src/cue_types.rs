@@ -323,6 +323,51 @@ pub fn schema_digest(schema: &ProviderSchema) -> String {
     format!("{SCHEMA_DIGEST_PREFIX}{}", hex::encode(hasher.finalize()))
 }
 
+/// A provider whose schema digest differs from the one `cuenv.lock` pins.
+///
+/// The pinned archive is checked before its schema is read, so the provider
+/// itself has not changed: cuenv digests its schema differently now. A lock
+/// pinned by a cuenv with a digest contract this one does not know is refused
+/// when the lockfile is read (its format version is newer), so by the time a
+/// drift is reported the pin is older, and re-pinning it is safe.
+///
+/// `cuenv sync` and `cuenv plan` or `apply` report it through this one text,
+/// which never sends the user to `cuenv infrastructure provider add`: that
+/// command pins whatever the running cuenv computes, which is how an older
+/// cuenv once overwrote a newer pin.
+#[derive(Debug, Clone, Copy)]
+pub struct SchemaDigestDrift<'drift> {
+    /// Fully qualified provider source.
+    pub source: &'drift str,
+    /// Pinned provider version.
+    pub version: &'drift str,
+    /// The digest the installed provider produces.
+    pub reported: &'drift str,
+    /// The digest `cuenv.lock` pins.
+    pub pinned: &'drift str,
+}
+
+impl SchemaDigestDrift<'_> {
+    /// What differs.
+    #[must_use]
+    pub fn message(&self) -> String {
+        format!(
+            "{} {} reports schema {}, but cuenv.lock pins {}",
+            self.source, self.version, self.reported, self.pinned
+        )
+    }
+
+    /// What to do about it.
+    #[must_use]
+    pub const fn help(&self) -> &'static str {
+        "The pinned archive is unchanged, so cuenv now digests this schema differently (for \
+         example after a cuenv upgrade that adds ephemeral resources to the digest). Run \
+         `cuenv sync infrastructure` with the cuenv release that wrote the lock or a newer one, \
+         then review and commit cuenv.lock. If cuenv says the lockfile is newer than it \
+         supports, upgrade cuenv instead."
+    }
+}
+
 fn block_document(block: &Block) -> serde_json::Value {
     let attributes: BTreeMap<&String, serde_json::Value> = block
         .attributes
