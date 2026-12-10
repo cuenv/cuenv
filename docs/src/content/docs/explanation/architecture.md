@@ -455,8 +455,8 @@ Core tool activation schema and environment mutation rules live in
 `crates/tools/runtime/src/activation.rs`; provider/cache/profile path discovery
 for lockfile activation lives in `crates/tools/runtime/src/activation/path_index.rs`.
 The default secret registry keeps a stable fallible `Result` API while
-registering env, exec, and optional 1Password/Infisical resolvers without a
-local `unnecessary_wraps` suppression.
+registering env, exec, and optional 1Password/Infisical/AWS/GCP resolvers
+without a local `unnecessary_wraps` suppression.
 Secret batch convenience APIs accept caller-owned maps generically over their
 `BuildHasher`, while the object-safe resolver trait keeps its internal concrete
 map boundary for provider implementations.
@@ -467,7 +467,8 @@ The exec resolver's JSON command shape stays private inside
 `schema.#ExecSecret` rather than a public Rust constructor.
 `cuenv secrets setup` orchestration lives in
 `crates/cuenv/src/commands/secrets.rs`; setup output stays on the redacted
-print path and formats download sizes with deterministic integer math.
+print path. Setup downloads the 1Password WASM SDK for `onepassword` and checks
+that the Infisical authentication environment selects one login.
 
 ### cuenv-1password
 
@@ -481,6 +482,29 @@ environment fixtures through `temp_env` and return `Result` from fallible setup
 steps instead of using broad panic/expect lint allowances.
 CLI authentication preflight, signed-out bootstrap reads, and `op read`
 execution live in `crates/1password/src/secrets/cli.rs`.
+
+### cuenv-secretspec
+
+The 1Password, Infisical, AWS, and GCP resolvers read their stores through
+[SecretSpec](https://secretspec.dev). cuenv keeps its own secret machinery
+(the `SecretResolver` contract, batch resolution, redaction, cache-key
+fingerprints, resolver policies, and withheld environment); a resolver in
+`crates/secretspec` only translates a cuenv reference (`#OnePasswordRef`,
+`#InfisicalSecret`, `#AwsSecret`, `#GcpSecret`) into a SecretSpec provider URI
+and the provider's native coordinates (`crates/secretspec/src/<provider>.rs`),
+and `crates/secretspec/src/backend.rs` reads it through SecretSpec's
+synchronous `Provider` trait on the blocking pool, caching one provider per URI
+so an access token or a client is reused. The `exec` and `env` resolvers stay
+in `crates/secrets`. SecretSpec providers run in the cuenv process and read the
+host environment themselves, so when the caller reserves a variable of that
+provider that the host sets (`crates/secretspec/src/withheld.rs`), or a secret
+uses a setting SecretSpec cannot express (a pinned AWS version, a GCP `apiUrl`,
+an Infisical personal secret, a 1Password `?attribute=` reference), the resolver
+hands the read to the native resolver in `crates/aws`, `crates/gcp` or
+`crates/infisical`, or to `op read` for 1Password
+(`crates/secretspec/src/onepassword_cli.rs`). 1Password reads go through the
+`op` CLI when it is installed; a service account with no `op` is read by the
+native 1Password resolver in `crates/1password` (WASM SDK mode).
 
 ### cuenv-events
 

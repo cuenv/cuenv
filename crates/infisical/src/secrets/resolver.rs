@@ -452,7 +452,9 @@ impl AuthMode {
             }),
             InfisicalAuthMethod::Oidc => login(LoginMethod::Oidc {
                 identity_id: required_env("INFISICAL_MACHINE_IDENTITY_ID"),
-                jwt: required_env("INFISICAL_AUTH_JWT"),
+                jwt: cuenv_secrets::http::env_var("INFISICAL_AUTH_JWT")
+                    .or_else(|| cuenv_secrets::http::env_var("INFISICAL_JWT"))
+                    .unwrap_or_default(),
             }),
             InfisicalAuthMethod::Token => Self::Token(required_env("INFISICAL_TOKEN")),
         })
@@ -467,6 +469,9 @@ fn required_env(name: &str) -> String {
 /// How cuenv authenticates to Infisical, chosen from the environment.
 ///
 /// Precedence, applied by [`InfisicalAuthMethod::detect`]:
+///
+/// The OIDC JWT is read from `INFISICAL_AUTH_JWT`, or from `INFISICAL_JWT`, the
+/// name SecretSpec uses, so a project can set either.
 ///
 /// 1. A partial login configuration is an error: `INFISICAL_CLIENT_ID`
 ///    without `INFISICAL_CLIENT_SECRET` (or the reverse), or
@@ -561,7 +566,7 @@ impl InfisicalAuthMethod {
         };
         let oidc = match (
             has("INFISICAL_MACHINE_IDENTITY_ID"),
-            has("INFISICAL_AUTH_JWT"),
+            has("INFISICAL_AUTH_JWT") || has("INFISICAL_JWT"),
         ) {
             (true, true) => true,
             (false, false) => false,

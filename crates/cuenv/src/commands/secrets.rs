@@ -192,10 +192,10 @@ fn setup_onepassword(source: &WasmSource<'_>) -> Result<(), CliError> {
 
 /// Set up Infisical by validating the authentication environment, with the
 /// same precedence the resolver applies (see
-/// `cuenv_infisical::InfisicalAuthMethod`).
+/// `cuenv_secretspec::InfisicalAuthMethod`).
 #[cfg(feature = "infisical")]
 fn setup_infisical() -> Result<(), CliError> {
-    use cuenv_infisical::InfisicalAuthMethod;
+    use cuenv_secretspec::InfisicalAuthMethod;
 
     match InfisicalAuthMethod::from_process_env() {
         Ok(InfisicalAuthMethod::Universal) => {
@@ -208,13 +208,18 @@ fn setup_infisical() -> Result<(), CliError> {
         Ok(InfisicalAuthMethod::Oidc) => {
             cuenv_events::println_redacted("Infisical OIDC Auth environment detected.");
             cuenv_events::println_redacted(
-                "cuenv will use INFISICAL_MACHINE_IDENTITY_ID and INFISICAL_AUTH_JWT.",
+                "cuenv will use INFISICAL_MACHINE_IDENTITY_ID and INFISICAL_JWT.",
             );
             Ok(())
         }
         Ok(InfisicalAuthMethod::Token) => {
             cuenv_events::println_redacted("Infisical token environment detected.");
             cuenv_events::println_redacted("cuenv will use INFISICAL_TOKEN.");
+            Ok(())
+        }
+        Err(error) if error.needs_native() => {
+            cuenv_events::println_redacted("Infisical authentication environment detected.");
+            cuenv_events::println_redacted(&format!("{error}."));
             Ok(())
         }
         Err(error) => Err(CliError::config(format!("{error}."))),

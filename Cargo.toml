@@ -28,7 +28,9 @@ members = [
     "crates/bitbucket",
     "crates/buildkite",
     "crates/homebrew",
-    # Secret provider crates
+    # Secret provider crate (SecretSpec-backed)
+    "crates/secretspec",
+    # Native resolvers kept for what SecretSpec cannot express
     "crates/1password",
     "crates/gcp",
     "crates/infisical",
@@ -83,6 +85,7 @@ cuenv-bitbucket = { path = "crates/bitbucket", version = "0.87.0" }
 cuenv-buildkite = { path = "crates/buildkite", version = "0.87.0" }
 cuenv-homebrew = { path = "crates/homebrew", version = "0.87.0" }
 # Secret provider crates
+cuenv-secretspec = { path = "crates/secretspec", version = "0.87.0", default-features = false }
 cuenv-1password = { path = "crates/1password", version = "0.87.0" }
 cuenv-gcp = { path = "crates/gcp", version = "0.87.0" }
 cuenv-infisical = { path = "crates/infisical", version = "0.87.0" }

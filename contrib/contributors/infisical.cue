@@ -43,7 +43,7 @@ import "github.com/cuenv/cuenv/schema"
 // #Infisical); the order does not matter. On GitHub Actions it:
 // - grants the job `id-token: write`;
 // - before cuenv resolves secrets, requests the job's OIDC ID token, masks it
-//   and writes it to $GITHUB_ENV as INFISICAL_AUTH_JWT, together with
+//   and writes it to $GITHUB_ENV as INFISICAL_JWT, together with
 //   INFISICAL_MACHINE_IDENTITY_ID (heredoc form, random delimiter; a value
 //   with a line break fails the step). Later steps of the job can read the
 //   JWT until it expires.
@@ -138,7 +138,7 @@ import "github.com/cuenv/cuenv/schema"
 			echo "::add-mask::${INFISICAL_MACHINE_IDENTITY_ID}"
 			delimiter="ghadelimiter_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n')"
 			{
-			  printf 'INFISICAL_AUTH_JWT<<%s\\n%s\\n%s\\n' "$delimiter" "$jwt" "$delimiter"
+			  printf 'INFISICAL_JWT<<%s\\n%s\\n%s\\n' "$delimiter" "$jwt" "$delimiter"
 			  printf 'INFISICAL_MACHINE_IDENTITY_ID<<%s\\n%s\\n%s\\n' "$delimiter" "$INFISICAL_MACHINE_IDENTITY_ID" "$delimiter"
 			} >> "$GITHUB_ENV"
 			"""

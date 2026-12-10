@@ -2,7 +2,7 @@
 //!
 //! The provider-backed resolvers (1Password, AWS, GCP, Infisical) are wired
 //! here — not in `cuenv-core` — so library consumers of core don't pull in
-//! the provider dependencies (including the 1Password extism WASM runtime).
+//! the provider dependencies (SecretSpec and the cloud SDKs behind it).
 //! `install` registers a factory with `cuenv_secrets`; the registry (and any
 //! expensive provider initialization) is realized lazily on the first secret
 //! resolution (RFC-0006 phase 3b).
@@ -24,26 +24,24 @@ fn build_registry() -> SecretRegistry {
 
     #[cfg(feature = "1password")]
     register_or_stub(&mut registry, "onepassword", || {
-        cuenv_1password::secrets::OnePasswordResolver::try_new()
+        cuenv_secretspec::OnePasswordResolver::try_new()
             .map(|r| Arc::new(r) as Arc<dyn SecretResolver>)
             .map_err(|e| format!("Failed to initialize 1Password resolver: {e}"))
     });
 
     #[cfg(feature = "infisical")]
     register_or_stub(&mut registry, "infisical", || {
-        cuenv_infisical::secrets::InfisicalResolver::try_new()
+        cuenv_secretspec::InfisicalResolver::try_new()
             .map(|r| Arc::new(r) as Arc<dyn SecretResolver>)
             .map_err(|e| format!("Failed to initialize Infisical resolver: {e}"))
     });
 
     #[cfg(feature = "aws")]
-    registry.register(Arc::new(
-        cuenv_aws::secrets::AwsSecretsManagerResolver::new(),
-    ));
+    registry.register(Arc::new(cuenv_secretspec::AwsSecretsManagerResolver::new()));
 
     #[cfg(feature = "gcp")]
     register_or_stub(&mut registry, "gcp", || {
-        cuenv_gcp::secrets::GcpSecretManagerResolver::try_new()
+        cuenv_secretspec::GcpSecretManagerResolver::try_new()
             .map(|r| Arc::new(r) as Arc<dyn SecretResolver>)
             .map_err(|e| format!("Failed to initialize GCP resolver: {e}"))
     });

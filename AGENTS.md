@@ -125,7 +125,7 @@ If a change does not match one of the required full-flake triggers, keep the che
 | **cuenv-github/gitlab/bitbucket**           | `crates/{github,gitlab,...}` | VCS provider integrations                                      |
 | **cuenv-buildkite**                         | `crates/buildkite`           | Buildkite CI emitter and provider                              |
 | **cuenv-homebrew**                          | `crates/homebrew`            | Homebrew tap release backend                                   |
-| **cuenv-1password/aws/gcp/infisical**       | `crates/{1password,...}`     | Secret provider integrations                                   |
+| **cuenv-secretspec**                        | `crates/secretspec`          | 1Password, Infisical, AWS, GCP secret resolvers over SecretSpec |
 | **cuenv-tool-archive**                      | `crates/tools/archive`       | Shared archive extraction for tool providers                   |
 | **cuenv-tool-runtime**                      | `crates/tools/runtime`       | Tool provider trait, registry, and activation resolution       |
 | **cuenv-tools-oci/github/nix/rustup/url**   | `crates/tools/*`             | Tool provider implementations                                  |

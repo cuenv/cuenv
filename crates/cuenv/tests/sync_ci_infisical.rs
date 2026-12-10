@@ -135,7 +135,7 @@ fn infisical_oidc_exports_a_github_id_token_before_cuenv_resolves_secrets() -> T
         // Shell escapes, not raw line breaks, in the generated script.
         "tr -d '\\r\\n'",
         "delimiter=\"ghadelimiter_$(od -An -N16 -tx1 /dev/urandom",
-        "printf 'INFISICAL_AUTH_JWT<<%s\\n%s\\n%s\\n' \"$delimiter\" \"$jwt\" \"$delimiter\"",
+        "printf 'INFISICAL_JWT<<%s\\n%s\\n%s\\n' \"$delimiter\" \"$jwt\" \"$delimiter\"",
         "printf 'INFISICAL_MACHINE_IDENTITY_ID<<%s\\n%s\\n%s\\n' \"$delimiter\" \"$INFISICAL_MACHINE_IDENTITY_ID\" \"$delimiter\"",
         ">> \"$GITHUB_ENV\"",
         "INFISICAL_MACHINE_IDENTITY_ID: ${{ secrets.INFISICAL_MACHINE_IDENTITY_ID }}",
@@ -145,7 +145,7 @@ fn infisical_oidc_exports_a_github_id_token_before_cuenv_resolves_secrets() -> T
     // The token step runs as plain shell, before cuenv can resolve anything.
     assert!(!token_step.contains("cuenv exec"), "{token_step}");
     // Values only reach $GITHUB_ENV through the heredoc form.
-    assert!(!token_step.contains("INFISICAL_AUTH_JWT="), "{token_step}");
+    assert!(!token_step.contains("INFISICAL_JWT="), "{token_step}");
     assert!(
         !token_step.contains("INFISICAL_MACHINE_IDENTITY_ID="),
         "{token_step}"
@@ -159,10 +159,7 @@ fn infisical_oidc_exports_a_github_id_token_before_cuenv_resolves_secrets() -> T
         "{run_step}"
     );
     // The JWT reaches cuenv through $GITHUB_ENV, never as a secret reference.
-    assert!(
-        !workflow.contains("secrets.INFISICAL_AUTH_JWT"),
-        "{workflow}"
-    );
+    assert!(!workflow.contains("secrets.INFISICAL_JWT"), "{workflow}");
     Ok(())
 }
 
@@ -298,7 +295,7 @@ fn infisical_oidc_token_step_writes_heredoc_entries_with_a_random_delimiter() ->
         parse_github_env(&first.github_env)?,
         vec![
             (
-                "INFISICAL_AUTH_JWT".to_string(),
+                "INFISICAL_JWT".to_string(),
                 "header.payload.signature".to_string()
             ),
             (
