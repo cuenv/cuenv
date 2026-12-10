@@ -281,6 +281,7 @@ fn run_sync(cli: cli::Cli) -> i32 {
     };
 
     // Ensure a subcommand was provided
+    let cue_diagnostics = cli.cue_diagnostics();
     let Some(cli_command) = cli.command else {
         cuenv::cli::render_error(
             &CliError::config_with_help(
@@ -299,7 +300,9 @@ fn run_sync(cli: cli::Cli) -> i32 {
     }
 
     // Convert CLI command to internal command
-    let command: Command = cli_command.into_command(cli.environment.clone());
+    let command: Command = cli_command
+        .into_command(cli.environment.clone())
+        .with_cue_diagnostics(cue_diagnostics);
 
     // Execute synchronously
     match sync_dispatch::execute_sync_command(command, json_format) {
@@ -499,6 +502,7 @@ async fn real_main() -> Result<(), CliError> {
     }
 
     // Ensure a subcommand was provided
+    let cue_diagnostics = init_result.cli.cue_diagnostics();
     let Some(cli_command) = init_result.cli.command else {
         return Err(CliError::config_with_help(
             "No subcommand provided",
@@ -518,7 +522,9 @@ async fn real_main() -> Result<(), CliError> {
     let executor = create_executor(cli_command.package());
 
     // Convert CLI command to internal command, passing global environment
-    let command: Command = cli_command.into_command(init_result.cli.environment.clone());
+    let command: Command = cli_command
+        .into_command(init_result.cli.environment.clone())
+        .with_cue_diagnostics(cue_diagnostics);
 
     // Execute the command with the shared executor for module caching
     let json_format = if init_result.cli.json {

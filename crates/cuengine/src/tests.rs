@@ -373,6 +373,7 @@ fn test_error_code_mapping() {
             code: code.to_string(),
             message: message.to_string(),
             hint,
+            failures: Vec::new(),
         };
 
         // The error should serialize and deserialize properly

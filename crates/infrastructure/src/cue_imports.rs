@@ -28,7 +28,8 @@ pub fn imported_providers(source: &str) -> BTreeSet<ProviderSource> {
 }
 
 /// The provider whose generated package `import_path` names, if any.
-fn provider_of(import_path: &str) -> Option<ProviderSource> {
+#[must_use]
+pub fn provider_of(import_path: &str) -> Option<ProviderSource> {
     let mut parts = import_path.split('/');
     let (hostname, namespace, type_name) = (parts.next()?, parts.next()?, parts.next()?);
     if !GENERATED_REGISTRIES.contains(&hostname) {

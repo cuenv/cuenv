@@ -18,6 +18,7 @@ use cuenv_manifest::environment::EnvValue;
 use cuenv_manifest::manifest::{Infrastructure, InfrastructurePolicyAction, InfrastructureState};
 use tokio::sync::mpsc;
 
+use super::action::CueDiagnostics;
 use super::confirm::{AnswerFuture, Answers};
 use super::dispatch::{CommandContext, EngineInputs, StoreScope};
 use super::evaluation::{self, EnvironmentSelection, NameCheck, Needs, TargetRequest, TopLevel};
@@ -307,6 +308,7 @@ fn evaluate_at_environment(
         name_check,
         needs: Needs::Configuration,
         environment,
+        diagnostics: CueDiagnostics::default(),
     })
 }
 
@@ -450,6 +452,7 @@ infrastructure: {
         environment: None,
         action: InfrastructureAction::Plan,
         output: OutputFormat::Text,
+        diagnostics: CueDiagnostics::default(),
     };
     let error = super::run::run(&options, &harness.output, &harness.interrupts)
         .await
@@ -766,10 +769,11 @@ fn an_instance_that_fails_to_evaluate_fails_closed() {
     assert_eq!(crate::cli::exit_code_for(&error), EXIT_EVAL);
     let message = error.to_string();
     assert!(
-        message.contains("one or more CUE instances could not be evaluated"),
+        message.contains("these CUE instances could not be evaluated: broken (package cuenv)"),
         "{message}"
     );
     assert!(!message.contains("broken:cuenv"), "{message}");
+    assert!(!message.contains("missingReference"), "{message}");
     assert!(!message.contains("CUE parsing failed"), "{message}");
     assert!(!message.contains("instanceFailures"), "{message}");
 }
@@ -2164,6 +2168,7 @@ fn options_for(module: &Path, action: InfrastructureAction) -> InfrastructureOpt
         environment: None,
         action,
         output: OutputFormat::Text,
+        diagnostics: CueDiagnostics::default(),
     }
 }
 
@@ -3182,6 +3187,7 @@ fn evaluate_state_only(project: &Path, environment: Option<&str>) -> evaluation:
         name_check: NameCheck::TargetOnly,
         needs: Needs::StateOnly,
         environment,
+        diagnostics: CueDiagnostics::default(),
     })
     .unwrap()
 }
@@ -3324,6 +3330,7 @@ fn every_repair_hint_carries_the_selected_environment_and_project() {
         environment: Some("dev".to_string()),
         action: InfrastructureAction::Plan,
         output: OutputFormat::Text,
+        diagnostics: CueDiagnostics::default(),
     });
     let flags = "--env dev -p ./services/api --package ops";
     let help = super::failure(&state_changed(), &invocation)

@@ -421,6 +421,8 @@ pub enum Command {
         action: infrastructure::InfrastructureAction,
         /// Complete named infrastructure configuration to select.
         environment: Option<String>,
+        /// Whether a failed evaluation prints its CUE errors in full.
+        diagnostics: infrastructure::CueDiagnostics,
     },
     /// Generate provider CUE types and pin providers in cuenv.lock.
     InfrastructureProvider {
@@ -498,4 +500,28 @@ pub enum Command {
         /// Output format (`text` or `json`).
         format: String,
     },
+}
+
+impl Command {
+    /// Print the CUE errors an infrastructure command withholds, when the
+    /// command evaluates a project. Other commands are returned unchanged.
+    #[must_use]
+    pub fn with_cue_diagnostics(self, shown: infrastructure::CueDiagnostics) -> Self {
+        match self {
+            Self::Infrastructure {
+                path,
+                package,
+                action,
+                environment,
+                ..
+            } => Self::Infrastructure {
+                path,
+                package,
+                action,
+                environment,
+                diagnostics: shown,
+            },
+            other => other,
+        }
+    }
 }

@@ -11,7 +11,9 @@ use cuenv_infrastructure::{
     UnrecordedStore,
 };
 
-use super::action::{ConfirmationPolicy, Identity, RenameSource, SourceEnvironment};
+use super::action::{
+    ConfirmationPolicy, CueDiagnostics, Identity, RenameSource, SourceEnvironment,
+};
 
 use super::dispatch::CommandContext;
 use super::evaluation::{self, NameCheck, Needs, TargetRequest, TopLevel};
@@ -461,6 +463,7 @@ fn evaluate_package(
         name_check: NameCheck::TargetOnly,
         needs: Needs::StateOnly,
         environment: None,
+        diagnostics: CueDiagnostics::default(),
     }) {
         Ok(target) => Ok(Some(target)),
         Err(error) if error.message().contains("has no `infrastructure` block") => Ok(None),

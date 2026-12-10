@@ -71,6 +71,7 @@ fn test_build_command_uses_async_dispatch() {
         level: cuenv::tracing::LogLevel::Warn,
         json: false,
         environment: None,
+        show_diagnostics: false,
         llms: false,
     };
 

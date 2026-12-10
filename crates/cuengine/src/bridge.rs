@@ -42,6 +42,10 @@ pub struct BridgeError {
     pub code: String,
     pub message: String,
     pub hint: Option<String>,
+    /// The instances that could not be evaluated, with the diagnostics of
+    /// their errors that are safe to show without the CUE message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<crate::error::FailedInstance>,
 }
 
 /// Structured response envelope from the Go bridge. `Payload` is what the
@@ -983,7 +987,7 @@ fn handle_bridge_error(bridge_error: BridgeError, module_root: &Path) -> Error {
             Error::configuration(with_hint(bridge_error))
         }
         ERROR_CODE_LOAD_INSTANCE | ERROR_CODE_BUILD_VALUE | ERROR_CODE_DEPENDENCY_RES => {
-            Error::cue_parse(module_root, bridge_error.message)
+            Error::cue_parse_failed(module_root, bridge_error.message, bridge_error.failures)
         }
         ERROR_CODE_ORDERED_JSON | ERROR_CODE_PANIC_RECOVER | ERROR_CODE_JSON_MARSHAL => {
             Error::ffi("cue_eval_module", with_hint(bridge_error))

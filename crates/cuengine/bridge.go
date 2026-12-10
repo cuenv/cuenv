@@ -59,6 +59,10 @@ type BridgeError struct {
 	Code    string  `json:"code"`
 	Message string  `json:"message"`
 	Hint    *string `json:"hint,omitempty"`
+	// Failures names the instances that could not be evaluated, with the
+	// diagnostics of their errors that are safe to show without the message
+	// (see [Diagnostic]). Only evaluation failures carry it.
+	Failures []FailedInstance `json:"failures,omitempty"`
 }
 
 // BridgeResponse represents the structured response envelope
@@ -147,11 +151,24 @@ func invalidInstanceDeclaresPackage(inst *build.Instance, packageName string) bo
 }
 
 func createErrorResponse(code, message string, hint *string) string {
-	error := &BridgeError{
+	return marshalError(&BridgeError{
 		Code:    code,
 		Message: message,
 		Hint:    hint,
-	}
+	})
+}
+
+// createFailureResponse is an error response that also names the failed
+// instances, so a caller can say which failed without the CUE message.
+func createFailureResponse(code, message string, failures []FailedInstance) string {
+	return marshalError(&BridgeError{
+		Code:     code,
+		Message:  message,
+		Failures: failures,
+	})
+}
+
+func marshalError(error *BridgeError) string {
 	response := &BridgeResponse{
 		Version: BridgeVersion,
 		Error:   error,
@@ -614,6 +631,7 @@ func evaluateModuleResponse(goModuleRoot string, goPackageName string, goOptions
 	// Pre-filter valid instances (cheap filtering before parallelization)
 	var validInstances []*build.Instance
 	var loadErrors []string
+	var recorder failureRecorder
 	var packageMismatches []string
 	for _, inst := range loadedInstances {
 		if inst.Err != nil {
@@ -636,7 +654,7 @@ func evaluateModuleResponse(goModuleRoot string, goPackageName string, goOptions
 			if inst.Dir != "" {
 				failedInstance = instanceKey(goModuleRoot, inst, allPackages)
 			}
-			loadErrors = append(loadErrors, instanceFailure(failedInstance, inst.Err, goModuleRoot))
+			loadErrors = append(loadErrors, recorder.record(stageLoad, failedInstance, inst.Err, goModuleRoot))
 			continue
 		}
 		if effectivePackageName != "" && inst.PkgName != effectivePackageName {
@@ -680,7 +698,7 @@ func evaluateModuleResponse(goModuleRoot string, goPackageName string, goOptions
 			jsonBytes, exportErr = buildJSONClean(built.value)
 		}
 		if exportErr != nil {
-			buildErrors = append(buildErrors, instanceFailure(built.relPath, exportErr, goModuleRoot))
+			buildErrors = append(buildErrors, recorder.record(stageBuild, built.relPath, exportErr, goModuleRoot))
 			return // Skip failed instances
 		}
 		instances[built.relPath] = json.RawMessage(jsonBytes)
@@ -753,22 +771,22 @@ func evaluateModuleResponse(goModuleRoot string, goPackageName string, goOptions
 		v := ctx.BuildInstance(inst)
 		if v.Err() != nil {
 			// Collect build errors so they can be reported if no instances succeed
-			buildErrors = append(buildErrors, instanceFailure(relPath, allErrors(v), goModuleRoot))
+			buildErrors = append(buildErrors, recorder.record(stageBuild, relPath, allErrors(v), goModuleRoot))
 			continue
 		}
 		if err := validateImportedSelectors(ctx, inst); err != nil {
-			buildErrors = append(buildErrors, instanceFailure(relPath, err, goModuleRoot))
+			buildErrors = append(buildErrors, recorder.record(stageBuild, relPath, err, goModuleRoot))
 			continue
 		}
 		v, err = unifyInto(ctx, v, unifyInstances)
 		if err != nil {
-			buildErrors = append(buildErrors, instanceFailure(relPath, err, goModuleRoot))
+			buildErrors = append(buildErrors, recorder.record(stageBuild, relPath, err, goModuleRoot))
 			continue
 		}
 
 		// Caller-named fields must be concrete; see validateConcretePaths.
 		if err := validateConcretePaths(v, concretePaths, goModuleRoot); err != nil {
-			buildErrors = append(buildErrors, instanceFailure(relPath, err, goModuleRoot))
+			buildErrors = append(buildErrors, recorder.record(stageBuild, relPath, err, goModuleRoot))
 			continue
 		}
 
@@ -798,7 +816,7 @@ func evaluateModuleResponse(goModuleRoot string, goPackageName string, goOptions
 		failures := append(append([]string{}, loadErrors...), buildErrors...)
 		sort.Strings(failures)
 		message := fmt.Sprintf("%d instance(s) could not be evaluated:\n%s", len(failures), strings.Join(failures, "\n"))
-		result = createErrorResponse(ErrorCodeBuildValue, message, nil)
+		result = createFailureResponse(ErrorCodeBuildValue, message, recorder.failures())
 		return result
 	}
 
@@ -818,7 +836,7 @@ func evaluateModuleResponse(goModuleRoot string, goPackageName string, goOptions
 		} else if len(packageMismatches) > 0 {
 			message = fmt.Sprintf("No instances could be evaluated: %s", strings.Join(packageMismatches, "; "))
 		}
-		result = createErrorResponse(ErrorCodeBuildValue, message, nil)
+		result = createFailureResponse(ErrorCodeBuildValue, message, recorder.failures())
 		return result
 	}
 

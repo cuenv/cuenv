@@ -46,8 +46,8 @@ use self::output::{Finish, Output};
 use crate::cli::CliError;
 
 pub use self::action::{
-    ConfirmationPolicy, FenceRelease, Identity, InfrastructureAction, InfrastructureOptions,
-    LockListing, MigrateRequest, MigrationDirection, MigrationMaintenance,
+    ConfirmationPolicy, CueDiagnostics, FenceRelease, Identity, InfrastructureAction,
+    InfrastructureOptions, LockListing, MigrateRequest, MigrationDirection, MigrationMaintenance,
     MigrationPhysicalIdentities, MigrationScope, RenameSource, SeparateState, SourceEnvironment,
     SourceUpgrade, StateAction, UnlockScope,
 };

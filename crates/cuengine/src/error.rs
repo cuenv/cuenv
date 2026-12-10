@@ -32,6 +32,46 @@ pub enum FrozenWorkerFailure {
     Bridge,
 }
 
+/// What kind of error a [`Diagnostic`] reports. Only kinds whose message holds
+/// no configuration value have one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiagnosticKind {
+    /// A package that could not be resolved.
+    Import,
+    /// A file that could not be parsed.
+    Syntax,
+}
+
+/// One error of a failed instance, reduced to a kind and a position (and the
+/// import path an import failure names), without the CUE message.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostic {
+    /// What went wrong.
+    pub kind: DiagnosticKind,
+    /// File, relative to the module root.
+    pub file: String,
+    /// Line, from 1.
+    pub line: usize,
+    /// Column, from 1.
+    pub column: usize,
+    /// The import path of an unresolved import.
+    #[serde(default)]
+    pub import_path: Option<String>,
+}
+
+/// An instance that could not be evaluated.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct FailedInstance {
+    /// The instance key: its directory relative to the module root and its
+    /// package, as `directory:package`.
+    pub instance: String,
+    /// Diagnostics of its errors that are safe to show.
+    #[serde(default)]
+    pub diagnostics: Vec<Diagnostic>,
+}
+
 /// Errors that can occur during CUE evaluation
 #[derive(Error, Debug)]
 #[non_exhaustive]
@@ -66,6 +106,10 @@ pub enum CueEngineError {
         path: Box<Path>,
         /// Error message from the CUE parser
         message: String,
+        /// The instances that failed, with the diagnostics of their errors
+        /// that are safe to show without `message`. Empty for an error the
+        /// bridge did not break down.
+        failures: Vec<FailedInstance>,
     },
 }
 
@@ -90,9 +134,20 @@ impl CueEngineError {
     /// Create a CUE parse error
     #[must_use]
     pub fn cue_parse(path: &Path, message: impl Into<String>) -> Self {
+        Self::cue_parse_failed(path, message, Vec::new())
+    }
+
+    /// Create a CUE parse error that names the failed instances.
+    #[must_use]
+    pub fn cue_parse_failed(
+        path: &Path,
+        message: impl Into<String>,
+        failures: Vec<FailedInstance>,
+    ) -> Self {
         Self::CueParse {
             path: path.into(),
             message: message.into(),
+            failures,
         }
     }
 }

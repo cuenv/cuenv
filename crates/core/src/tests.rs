@@ -117,6 +117,7 @@ fn test_error_cue_parse_with_source() {
         span: s,
         message,
         suggestions: sugg,
+        ..
     }) = err
     {
         assert_eq!(p.as_ref(), Path::new("/test/file.cue"));
