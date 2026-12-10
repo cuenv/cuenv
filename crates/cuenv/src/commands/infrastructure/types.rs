@@ -143,16 +143,12 @@ pub struct UnpinnedProvider {
     pub imported_by: PathBuf,
 }
 
-/// The providers the module's CUE files import that `lockfile` does not pin,
-/// sorted by source. Reads import declarations only, so it works while the
-/// module cannot evaluate because those packages do not exist yet.
-pub fn unpinned_imports(module: &Module, lockfile: &Lockfile) -> Vec<UnpinnedProvider> {
-    let pinned: std::collections::BTreeSet<ProviderSource> = lockfile
-        .infrastructure_providers
-        .keys()
-        .filter_map(|source| ProviderSource::parse(source).ok())
-        .collect();
-    let mut missing: BTreeMap<ProviderSource, PathBuf> = BTreeMap::new();
+/// Every provider the module's CUE files import, with the first file importing
+/// it (relative to the module root), sorted by source. Reads import
+/// declarations only, so it works while the module cannot evaluate because
+/// those packages do not exist yet.
+fn imported_providers(module: &Module) -> BTreeMap<ProviderSource, PathBuf> {
+    let mut imported: BTreeMap<ProviderSource, PathBuf> = BTreeMap::new();
     let mut files: Vec<PathBuf> =
         cuenv_core::cue::discovery::module_cue_files(&module.root).collect();
     files.sort();
@@ -164,17 +160,59 @@ pub fn unpinned_imports(module: &Module, lockfile: &Lockfile) -> Vec<UnpinnedPro
             continue;
         }
         for provider in cuenv_infrastructure::cue_imports::imported_providers(&source) {
-            if !pinned.contains(&provider) {
-                let relative = file
-                    .strip_prefix(&module.root)
-                    .unwrap_or(&file)
-                    .to_path_buf();
-                missing.entry(provider).or_insert(relative);
-            }
+            let relative = file
+                .strip_prefix(&module.root)
+                .unwrap_or(&file)
+                .to_path_buf();
+            imported.entry(provider).or_insert(relative);
         }
     }
-    missing
+    imported
+}
+
+/// The providers the module's CUE files import that `lockfile` does not pin,
+/// sorted by source.
+pub fn unpinned_imports(module: &Module, lockfile: &Lockfile) -> Vec<UnpinnedProvider> {
+    let pinned: std::collections::BTreeSet<ProviderSource> = lockfile
+        .infrastructure_providers
+        .keys()
+        .filter_map(|source| ProviderSource::parse(source).ok())
+        .collect();
+    imported_providers(module)
         .into_iter()
+        .filter(|(source, _)| !pinned.contains(source))
+        .map(|(source, imported_by)| UnpinnedProvider {
+            source,
+            imported_by,
+        })
+        .collect()
+}
+
+/// The pinned providers the module's CUE files import whose generated types
+/// are not on disk, sorted by source. Looks at the files only when a pinned
+/// provider's types are missing, so a module with all of them costs a few
+/// `stat` calls.
+pub fn missing_provider_types(module: &Module, lockfile: &Lockfile) -> Vec<UnpinnedProvider> {
+    let missing: std::collections::BTreeSet<ProviderSource> = lockfile
+        .infrastructure_providers
+        .keys()
+        .filter_map(|source| ProviderSource::parse(source).ok())
+        .filter(|source| {
+            cuenv_infrastructure::cue_types::directory(source).is_ok_and(|directory| {
+                !module
+                    .root
+                    .join(directory)
+                    .join(cuenv_infrastructure::cue_types::PROVIDER_FILE_NAME)
+                    .is_file()
+            })
+        })
+        .collect();
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    imported_providers(module)
+        .into_iter()
+        .filter(|(source, _)| missing.contains(source))
         .map(|(source, imported_by)| UnpinnedProvider {
             source,
             imported_by,

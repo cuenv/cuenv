@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use cuenv_core::Result;
 use cuenv_infrastructure::cue_types::SchemaDigestDrift;
 use cuenv_infrastructure::registry::ProviderSource;
-use cuenv_manifest::lockfile::Lockfile;
+use cuenv_manifest::lockfile::{LockedInfrastructureProvider, Lockfile};
 
 use crate::cli::CliError;
 use crate::commands::infrastructure::provider;
@@ -86,8 +86,8 @@ async fn sync_module(
     let lockfile = module.lockfile()?;
     let mut lines = Vec::new();
     let mut out_of_date = Vec::new();
-    let mut repins: Vec<(String, String)> = Vec::new();
-    let mut pins_current_digest = false;
+    let repins: Vec<(String, String)> = Vec::new();
+    let pins_current_digest = false;
     let mut unpinned = types::unpinned_imports(&module, &lockfile);
     let patterns = types::gitignore_patterns(&lockfile)?;
     if types::sync_gitignore(&module, &patterns, &request.options.mode)? {
@@ -102,80 +102,32 @@ async fn sync_module(
     if lockfile.infrastructure_providers.is_empty() {
         lines.push("No infrastructure providers are pinned in cuenv.lock.".to_string());
     }
+    let sync = PinSync {
+        module: &module,
+        mode: &request.options.mode,
+        pins,
+    };
+    let mut outcome = PinOutcome {
+        lines,
+        out_of_date,
+        repins,
+        pins_current_digest,
+    };
+    // One provider failing must not stop the rest: its types are what the
+    // module's other imports need, and every later sync step that evaluates
+    // the module would fail on whichever types were never written.
+    let mut failures: Vec<(String, CliError)> = Vec::new();
     for (source_text, pin) in &lockfile.infrastructure_providers {
-        let source = ProviderSource::parse(source_text)
-            .map_err(|error| types::infrastructure_error(&error))?;
-        let platforms = crate::commands::infrastructure::types::pinned_archives(pin);
-        let generated = Generation {
-            source: &source,
-            version: &pin.version,
-            platforms: &platforms,
-        }
-        .run()
-        .await?;
-        lines.extend(
-            generated
-                .warnings
-                .iter()
-                .map(|warning| format!("warning: {source}: {warning}")),
-        );
-        let generated = generated.types;
-        pins_current_digest |= generated.schema_digest == pin.schema_digest;
-        if generated.schema_digest != pin.schema_digest {
-            if pins == ImportPins::Report {
-                return Err(digest_drift_error(&SchemaDigestDrift {
-                    source: &source.to_string(),
-                    version: &pin.version,
-                    reported: &generated.schema_digest,
-                    pinned: &pin.schema_digest,
-                }));
-            }
-            // The pinned archive produced this schema, so only cuenv's own
-            // digest of it changed. Re-pin it, visibly.
-            let summary = format!(
-                "{source} {}: schema digest {} -> {}",
-                pin.version, pin.schema_digest, generated.schema_digest
-            );
-            match request.options.mode {
-                SyncMode::Write => {
-                    lines.push(format!(
-                        "{summary} (re-pinned in cuenv.lock; review and commit it)"
-                    ));
-                    repins.push((source_text.clone(), generated.schema_digest.clone()));
-                }
-                SyncMode::DryRun => lines.push(format!("Would re-pin {summary}")),
-                SyncMode::Check => out_of_date.push(format!("cuenv.lock: {summary}")),
-            }
-        }
-        let differences = types::differences(&module, &generated)?;
-        if differences.is_empty() {
-            lines.push(format!("{source} {}: up to date", pin.version));
-            continue;
-        }
-        let summary = format!(
-            "{source} {}: {} file(s) to write, {} to remove",
-            pin.version,
-            differences.changed.len(),
-            differences.removed.len()
-        );
-        match request.options.mode {
-            SyncMode::Write => {
-                types::write(&module, &generated)?;
-                lines.push(format!(
-                    "{source} {}: wrote {}",
-                    pin.version,
-                    generated.directory.display()
-                ));
-            }
-            SyncMode::DryRun => lines.push(format!("Would update {summary}")),
-            SyncMode::Check => {
-                out_of_date.push(summary);
-                for path in differences.changed.iter().chain(&differences.removed) {
-                    out_of_date.push(format!("  {}", path.display()));
-                }
-            }
+        if let Err(error) = sync.pin(source_text, pin, &mut outcome).await {
+            failures.push((source_text.clone(), error));
         }
     }
+    let PinOutcome {
+        mut lines,
+        mut out_of_date,
+        repins,
+        pins_current_digest,
+    } = outcome;
     if !repins.is_empty() {
         repin_digests(&module, repins)?;
     } else if let Some(raised) = raised(&lockfile)
@@ -203,8 +155,13 @@ async fn sync_module(
     if pins == ImportPins::Pin && !unpinned.is_empty() {
         match request.options.mode {
             SyncMode::Write => {
+                // A provider that cannot be pinned does not stop the others,
+                // and does not hide a lockfile pin that failed before it.
                 for provider in &unpinned {
-                    lines.push(pin_import(&module, provider).await?);
+                    match pin_import(&module, provider).await {
+                        Ok(line) => lines.push(line),
+                        Err(error) => failures.push((provider.source.to_string(), error)),
+                    }
                 }
                 unpinned.clear();
             }
@@ -220,6 +177,9 @@ async fn sync_module(
             SyncMode::Check => {}
         }
     }
+    if let Some(error) = failures_error(failures) {
+        return Err(error);
+    }
     if !unpinned.is_empty() {
         return Err(unpinned_error(&unpinned));
     }
@@ -233,6 +193,138 @@ async fn sync_module(
         ));
     }
     Ok(SyncResult::success(lines.join("\n")))
+}
+
+/// What syncing one pin changes, collected across the pins.
+struct PinOutcome {
+    lines: Vec<String>,
+    out_of_date: Vec<String>,
+    repins: Vec<(String, String)>,
+    pins_current_digest: bool,
+}
+
+/// What syncing a pin needs besides the pin.
+struct PinSync<'sync> {
+    module: &'sync Module,
+    mode: &'sync SyncMode,
+    pins: ImportPins,
+}
+
+impl PinSync<'_> {
+    /// Install one pinned release, check its digest and write its types.
+    async fn pin(
+        &self,
+        source_text: &str,
+        pin: &LockedInfrastructureProvider,
+        outcome: &mut PinOutcome,
+    ) -> std::result::Result<(), CliError> {
+        let source = ProviderSource::parse(source_text)
+            .map_err(|error| types::infrastructure_error(&error))?;
+        let platforms = crate::commands::infrastructure::types::pinned_archives(pin);
+        let generated = Generation {
+            source: &source,
+            version: &pin.version,
+            platforms: &platforms,
+        }
+        .run()
+        .await?;
+        outcome.lines.extend(
+            generated
+                .warnings
+                .iter()
+                .map(|warning| format!("warning: {source}: {warning}")),
+        );
+        let generated = generated.types;
+        outcome.pins_current_digest |= generated.schema_digest == pin.schema_digest;
+        if generated.schema_digest != pin.schema_digest {
+            if self.pins == ImportPins::Report {
+                return Err(digest_drift_error(&SchemaDigestDrift {
+                    source: &source.to_string(),
+                    version: &pin.version,
+                    reported: &generated.schema_digest,
+                    pinned: &pin.schema_digest,
+                }));
+            }
+            // The pinned archive produced this schema, so only cuenv's own
+            // digest of it changed. Re-pin it, visibly.
+            let summary = format!(
+                "{source} {}: schema digest {} -> {}",
+                pin.version, pin.schema_digest, generated.schema_digest
+            );
+            match self.mode {
+                SyncMode::Write => {
+                    outcome.lines.push(format!(
+                        "{summary} (re-pinned in cuenv.lock; review and commit it)"
+                    ));
+                    outcome
+                        .repins
+                        .push((source_text.to_string(), generated.schema_digest.clone()));
+                }
+                SyncMode::DryRun => outcome.lines.push(format!("Would re-pin {summary}")),
+                SyncMode::Check => outcome.out_of_date.push(format!("cuenv.lock: {summary}")),
+            }
+        }
+        let differences = types::differences(self.module, &generated)?;
+        if differences.is_empty() {
+            outcome
+                .lines
+                .push(format!("{source} {}: up to date", pin.version));
+            return Ok(());
+        }
+        let summary = format!(
+            "{source} {}: {} file(s) to write, {} to remove",
+            pin.version,
+            differences.changed.len(),
+            differences.removed.len()
+        );
+        match self.mode {
+            SyncMode::Write => {
+                types::write(self.module, &generated)?;
+                outcome.lines.push(format!(
+                    "{source} {}: wrote {}",
+                    pin.version,
+                    generated.directory.display()
+                ));
+            }
+            SyncMode::DryRun => outcome.lines.push(format!("Would update {summary}")),
+            SyncMode::Check => {
+                outcome.out_of_date.push(summary);
+                for path in differences.changed.iter().chain(&differences.removed) {
+                    outcome.out_of_date.push(format!("  {}", path.display()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The error for providers that failed while the rest were generated: the one
+/// failure as it is, several as one list, each named, so the root cause is
+/// said once instead of buried under what follows from it.
+fn failures_error(mut failures: Vec<(String, CliError)>) -> Option<CliError> {
+    if failures.len() <= 1 {
+        return failures.pop().map(|(_, error)| error);
+    }
+    let message = failures
+        .iter()
+        .map(|(source, error)| format!("{source}: {}", error.message()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut helps: Vec<&str> = Vec::new();
+    for help in failures.iter().filter_map(|(_, error)| error.help()) {
+        if !helps.contains(&help) {
+            helps.push(help);
+        }
+    }
+    let message = format!(
+        "{} infrastructure providers failed; the others were still generated:\n{message}",
+        failures.len()
+    );
+    Some(if helps.is_empty() {
+        CliError::config(message)
+    } else {
+        CliError::config_with_help(message, helps.join("\n"))
+    })
 }
 
 /// Imported providers `cuenv.lock` does not pin. Sync cannot choose their
