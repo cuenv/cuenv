@@ -64,7 +64,10 @@ pub use affected::{
 
 // Re-export the per-domain error types and the top-level composition
 // (see `error` module; RFC-0006 phase 2e)
-pub use error::{ConfigError, Error, EvalError, IoError, Result};
+pub use error::{
+    ConfigError, CueDiagnostic, CueDiagnosticKind, CueFailure, CueFailures, Error, EvalError,
+    IoError, Result,
+};
 pub use secrets::SecretResolutionError;
 pub use tasks::TaskError;
 pub use tools::ToolError;

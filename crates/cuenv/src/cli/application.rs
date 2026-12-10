@@ -43,9 +43,29 @@ pub struct Cli {
     )]
     pub environment: Option<String>,
 
+    /// Print CUE errors that infrastructure commands withhold.
+    #[arg(
+        long,
+        global = true,
+        help = "Print the CUE errors infrastructure commands withhold because they can hold private configuration values"
+    )]
+    pub show_diagnostics: bool,
+
     /// Print LLM context information (llms.txt).
     #[arg(long, global = true, help = "Print LLM context information (llms.txt)")]
     pub llms: bool,
+}
+
+impl Cli {
+    /// Whether infrastructure commands print the CUE errors they withhold.
+    #[must_use]
+    pub const fn cue_diagnostics(&self) -> crate::commands::infrastructure::CueDiagnostics {
+        if self.show_diagnostics {
+            crate::commands::infrastructure::CueDiagnostics::Shown
+        } else {
+            crate::commands::infrastructure::CueDiagnostics::Withheld
+        }
+    }
 }
 
 /// Generate shell completions using `clap_complete`'s dynamic completion system

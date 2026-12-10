@@ -58,6 +58,7 @@ fn raw_bridge_tracing_excludes_payloads_error_messages_and_hints() {
                 code: super::ERROR_CODE_BUILD_VALUE.to_owned(),
                 message: "secret-in-error: conflicting x, true and 13.25".to_owned(),
                 hint: Some("secret-in-hint".to_owned()),
+                failures: Vec::new(),
             },
             Path::new("."),
         );

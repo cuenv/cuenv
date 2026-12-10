@@ -21,6 +21,74 @@ use miette::{Diagnostic, SourceSpan};
 use std::path::Path;
 use thiserror::Error as ThisError;
 
+/// What kind of error a [`CueDiagnostic`] reports. Only kinds whose message
+/// holds no configuration value have one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CueDiagnosticKind {
+    /// A package that could not be resolved.
+    Import,
+    /// A file that could not be parsed.
+    Syntax,
+}
+
+/// One error of a failed CUE instance, reduced to a kind and a position (and
+/// the import path an import failure names), without the CUE message, which
+/// can hold configuration keys and values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CueDiagnostic {
+    /// What went wrong.
+    pub kind: CueDiagnosticKind,
+    /// File, relative to the module root.
+    pub file: String,
+    /// Line, from 1.
+    pub line: usize,
+    /// Column, from 1.
+    pub column: usize,
+    /// The import path of an unresolved import.
+    pub import_path: Option<String>,
+}
+
+/// A CUE instance that could not be evaluated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CueFailure {
+    /// The instance: its directory relative to the module root and its
+    /// package, as `directory:package`.
+    pub instance: String,
+    /// Diagnostics of its errors that are safe to show.
+    pub diagnostics: Vec<CueDiagnostic>,
+}
+
+/// The instances a failed evaluation names, boxed in the error to keep it
+/// small.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CueFailures {
+    /// The failed instances.
+    pub instances: Vec<CueFailure>,
+}
+
+impl CueFailures {
+    /// The list for `instances`; `None` when none failed.
+    #[must_use]
+    pub fn boxed(instances: Vec<CueFailure>) -> Option<Box<Self>> {
+        (!instances.is_empty()).then(|| Box::new(Self { instances }))
+    }
+}
+
+impl EvalError {
+    /// The instances a CUE evaluation failure names; empty for any other
+    /// error and when the evaluator did not break the failure down.
+    #[must_use]
+    pub fn failed_instances(&self) -> &[CueFailure] {
+        match self {
+            Self::CueParse {
+                failures: Some(failures),
+                ..
+            } => &failures.instances,
+            _ => &[],
+        }
+    }
+}
+
 /// Source context for a CUE parse diagnostic.
 #[derive(Debug, Clone)]
 pub struct CueParseSource {
@@ -116,6 +184,10 @@ pub enum EvalError {
         message: String,
         /// Suggested remedies for the failure, if any.
         suggestions: Option<Vec<String>>,
+        /// The instances that failed and what is safe to say about them
+        /// without `message`; empty when the evaluator did not break the
+        /// failure down.
+        failures: Option<Box<CueFailures>>,
     },
 
     /// Evaluated configuration did not satisfy a schema or semantic check.
@@ -274,6 +346,26 @@ impl Error {
             span: None,
             message: message.into(),
             suggestions: None,
+            failures: None,
+        }
+        .into()
+    }
+
+    /// Creates an [`EvalError::CueParse`] for a failed evaluation of `path`
+    /// that names the instances that failed.
+    #[must_use]
+    pub fn cue_parse_failed(
+        path: &Path,
+        message: impl Into<String>,
+        failures: Vec<CueFailure>,
+    ) -> Self {
+        EvalError::CueParse {
+            path: path.into(),
+            src: None,
+            span: None,
+            message: message.into(),
+            suggestions: None,
+            failures: CueFailures::boxed(failures),
         }
         .into()
     }
@@ -292,6 +384,7 @@ impl Error {
             span: source.span,
             message: message.into(),
             suggestions: source.suggestions,
+            failures: None,
         }
         .into()
     }

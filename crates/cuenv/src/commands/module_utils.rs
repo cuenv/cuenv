@@ -31,10 +31,74 @@ pub fn convert_engine_error(err: cuengine::CueEngineError) -> cuenv_core::Error 
         cuengine::CueEngineError::Ffi { function, message } => {
             cuenv_core::Error::ffi(function, message)
         }
-        cuengine::CueEngineError::CueParse { path, message } => {
-            annotate_cue_parse_error(&path, with_input_hints(message))
-        }
+        cuengine::CueEngineError::CueParse {
+            path,
+            message,
+            failures,
+        } => with_failures(
+            annotate_cue_parse_error(&path, with_input_hints(message)),
+            failures,
+        ),
         other => cuenv_core::Error::configuration(with_input_hints(other.to_string())),
+    }
+}
+
+/// The instances the bridge reported as failed, as `cuenv_core` reports them.
+#[must_use]
+pub fn convert_failures(
+    failures: Vec<cuengine::FailedInstance>,
+) -> Vec<cuenv_core::error::CueFailure> {
+    use cuenv_core::error::{CueDiagnostic, CueDiagnosticKind, CueFailure};
+
+    failures
+        .into_iter()
+        .map(|failure| CueFailure {
+            instance: failure.instance,
+            diagnostics: failure
+                .diagnostics
+                .into_iter()
+                .map(|diagnostic| CueDiagnostic {
+                    kind: match diagnostic.kind {
+                        cuengine::DiagnosticKind::Import => CueDiagnosticKind::Import,
+                        cuengine::DiagnosticKind::Syntax => CueDiagnosticKind::Syntax,
+                    },
+                    file: diagnostic.file,
+                    line: diagnostic.line,
+                    column: diagnostic.column,
+                    import_path: diagnostic.import_path,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// Attach the instances the bridge reported as failed to a CUE parse error.
+fn with_failures(
+    error: cuenv_core::Error,
+    failures: Vec<cuengine::FailedInstance>,
+) -> cuenv_core::Error {
+    if failures.is_empty() {
+        return error;
+    }
+    let converted = convert_failures(failures);
+    match error {
+        cuenv_core::Error::Eval(cuenv_core::error::EvalError::CueParse {
+            path,
+            src,
+            span,
+            message,
+            suggestions,
+            ..
+        }) => cuenv_core::error::EvalError::CueParse {
+            path,
+            src,
+            span,
+            message,
+            suggestions,
+            failures: cuenv_core::error::CueFailures::boxed(converted),
+        }
+        .into(),
+        other => other,
     }
 }
 

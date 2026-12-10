@@ -3,13 +3,154 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 
 	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/ast"
 	"cuelang.org/go/cue/build"
 	cueerrors "cuelang.org/go/cue/errors"
 	"cuelang.org/go/cue/load"
+	"cuelang.org/go/cue/parser"
+	"cuelang.org/go/cue/token"
 )
+
+// Diagnostic kinds a failed instance reports without its message.
+const (
+	// DiagnosticImport is a package that could not be resolved.
+	DiagnosticImport = "import"
+	// DiagnosticSyntax is a file that could not be parsed.
+	DiagnosticSyntax = "syntax"
+)
+
+// Diagnostic is one error of a failed instance reduced to what is safe to show
+// without the CUE message: a kind and a position, plus the import path an
+// import failure names. The message of any other error can carry the keys and
+// values of the configuration, and never leaves the bridge this way.
+type Diagnostic struct {
+	Kind       string `json:"kind"`
+	File       string `json:"file"`
+	Line       int    `json:"line"`
+	Column     int    `json:"column"`
+	ImportPath string `json:"importPath,omitempty"`
+}
+
+// FailedInstance names an instance that could not be evaluated, with the
+// diagnostics of its errors that are safe to show. Diagnostics is empty when
+// none of its errors is.
+type FailedInstance struct {
+	Instance    string       `json:"instance"`
+	Diagnostics []Diagnostic `json:"diagnostics,omitempty"`
+}
+
+// failureStage says where an instance failed: the loader reports syntax and
+// import errors, the build everything else.
+type failureStage int
+
+const (
+	stageLoad failureStage = iota
+	stageBuild
+)
+
+// failureRecorder renders instance failures and keeps their structured form.
+type failureRecorder struct {
+	failed []FailedInstance
+}
+
+// record renders the failure of the instance key as [instanceFailure] does and
+// remembers it with its safe diagnostics.
+func (r *failureRecorder) record(stage failureStage, key string, err error, moduleRoot string) string {
+	r.failed = append(r.failed, FailedInstance{
+		Instance:    key,
+		Diagnostics: safeDiagnostics(stage, err, moduleRoot),
+	})
+	return instanceFailure(key, err, moduleRoot)
+}
+
+// failures returns the recorded failures sorted by instance.
+func (r *failureRecorder) failures() []FailedInstance {
+	sorted := append([]FailedInstance{}, r.failed...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Instance < sorted[j].Instance })
+	return sorted
+}
+
+// safeDiagnostics reduces err to the diagnostics that carry no configuration
+// values: unresolved imports (by the typed loader error, not by its text) and
+// files that do not parse (found by parsing the file again).
+func safeDiagnostics(stage failureStage, err error, moduleRoot string) []Diagnostic {
+	var diagnostics []Diagnostic
+	for _, e := range cueerrors.Errors(err) {
+		position := e.Position()
+		if !position.IsValid() {
+			if inputs := e.InputPositions(); len(inputs) > 0 {
+				position = inputs[0]
+			}
+		}
+		if !position.IsValid() {
+			continue
+		}
+		var packageError *load.PackageError
+		if errors.As(e, &packageError) {
+			if path, ok := importAt(position); ok {
+				diagnostics = append(diagnostics, diagnosticAt(DiagnosticImport, position, moduleRoot, path))
+			}
+			continue
+		}
+		if stage == stageLoad && failsToParse(position) {
+			diagnostics = append(diagnostics, diagnosticAt(DiagnosticSyntax, position, moduleRoot, ""))
+		}
+	}
+	return diagnostics
+}
+
+func diagnosticAt(kind string, position token.Pos, moduleRoot, importPath string) Diagnostic {
+	file := position.Filename()
+	if relative, err := filepath.Rel(moduleRoot, file); err == nil && !strings.HasPrefix(relative, "..") {
+		file = filepath.ToSlash(relative)
+	}
+	return Diagnostic{
+		Kind:       kind,
+		File:       file,
+		Line:       position.Line(),
+		Column:     position.Column(),
+		ImportPath: importPath,
+	}
+}
+
+// importAt is the import path written at position: the loader's error names
+// the import's position, and the path is read from the user's file rather than
+// from the error's text.
+func importAt(position token.Pos) (string, bool) {
+	file, err := parser.ParseFile(position.Filename(), nil, parser.ImportsOnly)
+	if file == nil || err != nil {
+		return "", false
+	}
+	for _, declaration := range file.Decls {
+		imports, ok := declaration.(*ast.ImportDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range imports.Specs {
+			if spec.Path != nil && spec.Path.Pos().Line() == position.Line() {
+				if path, err := strconv.Unquote(spec.Path.Value); err == nil {
+					return path, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// failsToParse reports whether the file at position does not parse.
+func failsToParse(position token.Pos) bool {
+	if position.Filename() == "" {
+		return false
+	}
+	_, err := parser.ParseFile(position.Filename(), nil)
+	return err != nil
+}
 
 // errorDetails renders every error in err with its source positions, as the
 // cue command line tool prints them. Positions are relative to moduleRoot.

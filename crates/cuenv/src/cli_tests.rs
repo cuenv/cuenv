@@ -289,6 +289,35 @@ fn infrastructure_command_receives_global_environment_selector() {
 }
 
 #[test]
+fn infrastructure_command_withholds_cue_errors_unless_asked() {
+    use crate::commands::infrastructure::CueDiagnostics;
+
+    for (arguments, expected) in [
+        (["cuenv", "i", "plan"].as_slice(), CueDiagnostics::Withheld),
+        (
+            ["cuenv", "--show-diagnostics", "i", "plan"].as_slice(),
+            CueDiagnostics::Shown,
+        ),
+        (
+            ["cuenv", "i", "plan", "--show-diagnostics"].as_slice(),
+            CueDiagnostics::Shown,
+        ),
+    ] {
+        let cli = Cli::try_parse_from(arguments).unwrap();
+        let diagnostics = cli.cue_diagnostics();
+        let command = cli
+            .command
+            .unwrap()
+            .into_command(None)
+            .with_cue_diagnostics(diagnostics);
+        let Command::Infrastructure { diagnostics, .. } = command else {
+            panic!("Expected Command::Infrastructure");
+        };
+        assert_eq!(diagnostics, expected, "{arguments:?}");
+    }
+}
+
+#[test]
 fn test_invalid_log_level() {
     let result = Cli::try_parse_from(["cuenv", "--level", "invalid", "version"]);
     assert!(result.is_err());

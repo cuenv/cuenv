@@ -19,6 +19,7 @@ use cuengine::{
     SkippedReason,
 };
 use cuenv_core::ModuleEvaluation;
+use cuenv_core::error::{CueDiagnosticKind, CueFailure};
 
 use cuenv_core::manifest::Project;
 use cuenv_core::module::NamedProject;
@@ -32,6 +33,7 @@ use cuenv_manifest::manifest::{
     Infrastructure, InfrastructureSelectionError, InfrastructureState, ProviderEnvironment,
 };
 
+use super::action::CueDiagnostics;
 use super::invocation::Invocation;
 use crate::cli::CliError;
 use crate::commands::module_evaluation::PathEvaluation;
@@ -82,6 +84,8 @@ pub(super) struct TargetRequest<'request> {
     pub(super) needs: Needs,
     /// Selected named infrastructure environment, if any.
     pub(super) environment: Option<&'request str>,
+    /// Whether a failed evaluation prints its CUE errors in full.
+    pub(super) diagnostics: CueDiagnostics,
 }
 
 /// How much the project declares at the top level of `infrastructure`, which
@@ -184,7 +188,11 @@ pub(super) fn evaluate(request: TargetRequest<'_>) -> Result<Target, CliError> {
             ],
         })
         .map_err(|error| {
-            safe_evaluation_failure(error, "the owning CUE project could not be evaluated")
+            safe_evaluation_failure(
+                error,
+                "the owning CUE project could not be evaluated",
+                request.diagnostics,
+            )
         })?;
         let relative =
             cuenv_core::cue::discovery::compute_relative_path(&project_path, &project.root);
@@ -248,6 +256,7 @@ pub(super) fn evaluate(request: TargetRequest<'_>) -> Result<Target, CliError> {
             environment: request.environment,
             export_paths,
             error,
+            diagnostics: request.diagnostics,
         })
     })?;
     let mut module = exact.module;
@@ -302,6 +311,7 @@ pub(super) fn evaluate(request: TargetRequest<'_>) -> Result<Target, CliError> {
 
     match request.name_check {
         NameCheck::WholeModule => check_unique_name(&UniquenessCheck {
+            diagnostics: request.diagnostics,
             module_root: &module.root,
             project_name: &project.name,
             target: &instance,
@@ -732,15 +742,49 @@ fn missing_infrastructure(project_name: &str) -> CliError {
     ))
 }
 
-const PRIVATE_CUE_DIAGNOSTIC_HELP: &str = "Inspect the local CUE source and configuration types. Detailed diagnostics are withheld because they can contain private configuration values or keys.";
+const PRIVATE_CUE_DIAGNOSTIC_HELP: &str = "Inspect the local CUE source and configuration types. Detailed diagnostics are withheld because they can contain private configuration values or keys; `--show-diagnostics` prints them.";
+
+/// What an evaluation failure says about itself without the CUE error text:
+/// an import that did not resolve (the path and where it is written) and a
+/// file that does not parse (where), and for a provider package that is
+/// missing, what generates it.
+fn evaluation_failure_help(failures: &[CueFailure]) -> String {
+    let mut help = String::new();
+    if failures.iter().any(missing_provider_import) {
+        help.push_str(
+            "A generated provider package is missing: run `cuenv sync infrastructure` to \
+             generate it. ",
+        );
+    }
+    let lines = diagnostic_lines(failures);
+    if !lines.is_empty() {
+        help.push_str(&lines.join("; "));
+        help.push_str(". ");
+    }
+    help
+}
 
 /// CUE and FFI errors can contain arbitrary field names, values and source
 /// snippets before provider sensitivity information is available. Preserve
-/// only errors produced by cuenv itself whose origin is known to be safe.
-fn safe_evaluation_failure(error: cuenv_core::Error, subject: &'static str) -> CliError {
+/// only errors produced by cuenv itself whose origin is known to be safe,
+/// and the diagnostics of a CUE error that hold no value (see
+/// [`evaluation_failure_help`]); `--show-diagnostics` shows the whole error.
+fn safe_evaluation_failure(
+    error: cuenv_core::Error,
+    subject: &'static str,
+    diagnostics: CueDiagnostics,
+) -> CliError {
     match error {
-        cuenv_core::Error::Eval(_) => {
-            CliError::eval_with_help(subject, PRIVATE_CUE_DIAGNOSTIC_HELP)
+        cuenv_core::Error::Eval(eval) => {
+            let mut help = evaluation_failure_help(eval.failed_instances());
+            match diagnostics {
+                CueDiagnostics::Withheld => help.push_str(PRIVATE_CUE_DIAGNOSTIC_HELP),
+                CueDiagnostics::Shown => {
+                    help.push_str("CUE reported: ");
+                    help.push_str(&eval.to_string());
+                }
+            }
+            CliError::eval_with_help(subject, help)
         }
         cuenv_core::Error::Configuration(ref detail)
             if detail
@@ -783,6 +827,7 @@ struct ConcreteFailure<'failure> {
     environment: Option<&'failure str>,
     export_paths: Vec<String>,
     error: cuenv_core::Error,
+    diagnostics: CueDiagnostics,
 }
 
 /// A failed evaluation with the concrete path may only mean the project has
@@ -796,6 +841,7 @@ fn explain_concrete_failure(failure: ConcreteFailure<'_>) -> CliError {
         environment,
         export_paths,
         error,
+        diagnostics,
     } = failure;
     let lenient = crate::commands::module_evaluation::evaluate_path(PathEvaluation {
         target_path,
@@ -826,6 +872,7 @@ fn explain_concrete_failure(failure: ConcreteFailure<'_>) -> CliError {
     safe_evaluation_failure(
         error,
         "the CUE infrastructure configuration could not be evaluated",
+        diagnostics,
     )
 }
 
@@ -873,16 +920,35 @@ fn normalized_key(key: &str) -> String {
         .map_or_else(|| key.to_string(), |instance| instance.as_str().to_string())
 }
 
-/// Evaluate every instance of every package, recursively, exporting only
+/// Which packages the uniqueness scan evaluates.
+#[derive(Debug, Clone, Copy)]
+enum ScanScope<'package> {
+    /// Every package: needed where state is keyed without the package, so a
+    /// project name must be unique across packages.
+    AllPackages,
+    /// Only this package: state keyed by package cannot collide across
+    /// packages, so an instance of another package, however broken, cannot
+    /// matter.
+    Package(&'package str),
+}
+
+/// Evaluate every instance of the packages in `scope`, recursively, exporting only
 /// `name` and whether `infrastructure` exists. Any instance that fails to
 /// load, build or export fails the whole call, so nothing that could
 /// declare the same project is silently left out; the directories the
 /// loader does not visit are reported. No concrete paths: other instances
 /// only need to evaluate, not to be complete infrastructure.
-fn module_instances(module_root: &Path) -> Result<ModuleInstances, cuengine::CueEngineError> {
+fn module_instances(
+    module_root: &Path,
+    scope: ScanScope<'_>,
+) -> Result<ModuleInstances, cuengine::CueEngineError> {
+    let (package_scope, package_name) = match scope {
+        ScanScope::AllPackages => (PackageScope::All, ""),
+        ScanScope::Package(package) => (PackageScope::Named, package),
+    };
     let options = ModuleEvalOptions {
         recursive: true,
-        package_scope: PackageScope::All,
+        package_scope,
         instance_failures: InstanceFailures::Fail,
         export_paths: vec![NAME_PATH.to_string()],
         presence_paths: vec![INFRASTRUCTURE_PATH.to_string()],
@@ -892,12 +958,16 @@ fn module_instances(module_root: &Path) -> Result<ModuleInstances, cuengine::Cue
         ),
         ..Default::default()
     };
-    let evaluation = cuengine::evaluate_module(module_root, "", Some(&options))?;
+    let evaluation = cuengine::evaluate_module(module_root, package_name, Some(&options))?;
     let instances = evaluation
         .instances
         .iter()
         .map(|(key, value)| {
-            let normalized = normalized_key(key);
+            let normalized = match scope {
+                ScanScope::AllPackages => normalized_key(key),
+                ScanScope::Package(package) => ProjectInstance::try_new(key, package)
+                    .map_or_else(|_| key.clone(), |instance| instance.as_str().to_string()),
+            };
             let (directory, package) = normalized.rsplit_once(':').unwrap_or((".", ""));
             let locator = super::locator::load(&module_root.join(directory))
                 .map_err(|error| cuengine::CueEngineError::configuration(error.to_string()))?;
@@ -924,6 +994,7 @@ fn module_instances(module_root: &Path) -> Result<ModuleInstances, cuengine::Cue
 
 /// Inputs for [`check_unique_name`].
 struct UniquenessCheck<'check> {
+    diagnostics: CueDiagnostics,
     module_root: &'check Path,
     project_name: &'check str,
     target: &'check ProjectInstance,
@@ -1022,25 +1093,123 @@ fn skipped_by_name(target: &ProjectInstance) -> Option<SkippedDirectory> {
     None
 }
 
-fn check_unique_name(check: &UniquenessCheck<'_>) -> Result<(), CliError> {
-    let module = module_instances(check.module_root).map_err(|_| {
-        CliError::eval_with_help(
-            format!(
-                "cannot confirm that project name '{}' is unique in this CUE module: one or more CUE instances could not be evaluated",
-                check.project_name
-            ),
-            skipped_by_name(check.target).map_or_else(
-                || {
-                    "Infrastructure state is keyed by module path and project name, and an \
-                     instance that does not evaluate could declare a project with the same \
-                     name. Inspect and fix the module's CUE instances; `state list` and \
-                     `unlock` still work meanwhile."
-                        .to_string()
-                },
-                |skipped| skipped_help(&skipped),
-            ),
+/// The error for a uniqueness scan whose evaluation failed: it names the
+/// directory and package of every instance that failed, never the CUE error
+/// text, which can hold configuration keys and values. An import of a
+/// generated provider package that is missing says to run `cuenv sync
+/// infrastructure`.
+fn unevaluable_instances(
+    check: &UniquenessCheck<'_>,
+    error: &cuengine::CueEngineError,
+) -> CliError {
+    let failures = match error {
+        cuengine::CueEngineError::CueParse { failures, .. } => {
+            crate::commands::convert_failures(failures.clone())
+        }
+        _ => Vec::new(),
+    };
+    let mut message = format!(
+        "cannot confirm that project name '{}' is unique in this CUE module: ",
+        check.project_name
+    );
+    if failures.is_empty() {
+        message.push_str("one or more CUE instances could not be evaluated");
+    } else {
+        message.push_str("these CUE instances could not be evaluated: ");
+        message.push_str(&failed_instance_list(&failures));
+    }
+    let mut help = evaluation_failure_help(&failures);
+    help.push_str(&skipped_by_name(check.target).map_or_else(
+        || {
+            "Infrastructure state is keyed by module path and project name, and an \
+             instance that does not evaluate could declare a project with the same \
+             name. Inspect and fix the module's CUE instances; `state list` and \
+             `unlock` still work meanwhile."
+                .to_string()
+        },
+        |skipped| skipped_help(&skipped),
+    ));
+    if check.diagnostics == CueDiagnostics::Shown
+        && let cuengine::CueEngineError::CueParse {
+            message: cue_message,
+            ..
+        } = error
+    {
+        help.push_str(" CUE reported: ");
+        help.push_str(cue_message);
+    }
+    CliError::eval_with_help(message, help)
+}
+
+/// How many failed instances an error names before it counts the rest.
+const NAMED_FAILED_INSTANCES: usize = 10;
+
+/// `directory (package name)` of every failed instance, the first few of
+/// them.
+fn failed_instance_list(failures: &[CueFailure]) -> String {
+    let named: Vec<String> = failures
+        .iter()
+        .take(NAMED_FAILED_INSTANCES)
+        .map(|failure| match failure.instance.rsplit_once(':') {
+            Some((directory, package)) => format!("{directory} (package {package})"),
+            None => failure.instance.clone(),
+        })
+        .collect();
+    let rest = failures.len().saturating_sub(NAMED_FAILED_INSTANCES);
+    if rest == 0 {
+        named.join(", ")
+    } else {
+        format!("{}, and {rest} more", named.join(", "))
+    }
+}
+
+/// Whether an instance failed on an import of a generated provider package.
+fn missing_provider_import(failure: &CueFailure) -> bool {
+    failure.diagnostics.iter().any(|diagnostic| {
+        diagnostic.kind == CueDiagnosticKind::Import
+            && diagnostic
+                .import_path
+                .as_deref()
+                .is_some_and(|path| cuenv_infrastructure::cue_imports::provider_of(path).is_some())
+    })
+}
+
+/// What the bridge reports of the errors that hold no configuration value:
+/// the import that did not resolve, and where a file does not parse.
+fn diagnostic_lines(failures: &[CueFailure]) -> Vec<String> {
+    failures
+        .iter()
+        .flat_map(|failure| &failure.diagnostics)
+        .map(
+            |diagnostic| match (&diagnostic.kind, &diagnostic.import_path) {
+                (CueDiagnosticKind::Import, Some(path)) => format!(
+                    "import \"{path}\" cannot be resolved at {}:{}:{}",
+                    diagnostic.file, diagnostic.line, diagnostic.column
+                ),
+                (CueDiagnosticKind::Import, None) => format!(
+                    "an import cannot be resolved at {}:{}:{}",
+                    diagnostic.file, diagnostic.line, diagnostic.column
+                ),
+                (CueDiagnosticKind::Syntax, _) => format!(
+                    "syntax error at {}:{}:{}",
+                    diagnostic.file, diagnostic.line, diagnostic.column
+                ),
+            },
         )
-    })?;
+        .collect()
+}
+
+fn check_unique_name(check: &UniquenessCheck<'_>) -> Result<(), CliError> {
+    // Object-store state is keyed by package too, so only the target's
+    // package can hold a project that would share its state; the SQL
+    // backends key without the package and need every package.
+    let scope = if matches!(check.state, InfrastructureState::S3(_)) {
+        ScanScope::Package(check.target.package())
+    } else {
+        ScanScope::AllPackages
+    };
+    let module = module_instances(check.module_root, scope)
+        .map_err(|error| unevaluable_instances(check, &error))?;
 
     // Fail closed when the evaluation did not include the target itself:
     // the loader skipped its directory, so it would skip a duplicate there
@@ -1174,6 +1343,7 @@ infrastructure: schema.#Infrastructure & {{
             name_check: NameCheck::TargetOnly,
             needs: Needs::Configuration,
             environment,
+            diagnostics: CueDiagnostics::default(),
         })
     }
 
@@ -1231,6 +1401,7 @@ infrastructure: schema.#Infrastructure & {
             name_check: NameCheck::WholeModule,
             needs: Needs::Configuration,
             environment: None,
+            diagnostics: CueDiagnostics::default(),
         })?;
         assert_eq!(whole_module.instance.as_str(), ".:cuenv");
         Ok(())
@@ -1281,6 +1452,7 @@ infrastructure: {
             name_check: NameCheck::WholeModule,
             needs: Needs::Configuration,
             environment: None,
+            diagnostics: CueDiagnostics::default(),
         })?;
         assert_eq!(target.tenant.project(), "operations");
         assert_eq!(target.instance.as_str(), ".:operations");
@@ -1602,17 +1774,80 @@ resources: record: {{type: "fake_plain", configuration: labels: {{"\(secretKey)"
         Ok(())
     }
 
+    /// The message and help of an error, as printed.
+    fn rendered(error: &CliError) -> String {
+        format!("{} {}", error.message(), error.help().unwrap_or_default())
+    }
+
+    fn evaluate_with(directory: &Path, diagnostics: CueDiagnostics) -> Result<Target, CliError> {
+        evaluate(TargetRequest {
+            path: &directory.to_string_lossy(),
+            package: "cuenv",
+            name_check: NameCheck::TargetOnly,
+            needs: Needs::Configuration,
+            environment: None,
+            diagnostics,
+        })
+    }
+
     #[test]
-    fn syntax_errors_remain_evaluation_failures_without_source_details() -> TestResult {
+    fn syntax_errors_show_where_the_file_does_not_parse_and_nothing_else() -> TestResult {
         let directory = native_fixture("")?;
         let file = directory.path().join("env.cue");
         let original = std::fs::read_to_string(&file)?;
         std::fs::write(&file, format!("{original}\nbroken: {{\n"))?;
         let error =
             evaluate_native_fixture(directory.path(), None).expect_err("invalid syntax must fail");
+        let printed = rendered(&error);
         assert_eq!(crate::cli::exit_code_for(&error), 3);
-        assert!(error.to_string().contains("could not be evaluated"));
-        assert!(!error.to_string().contains("broken"));
+        assert!(printed.contains("could not be evaluated"), "{printed}");
+        assert!(printed.contains("syntax error at env.cue:"), "{printed}");
+        assert!(!printed.contains("broken"), "{printed}");
+        assert!(printed.contains("--show-diagnostics"), "{printed}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_import_shows_the_package_and_where_it_is_written() -> TestResult {
+        let directory = native_fixture("")?;
+        let file = directory.path().join("env.cue");
+        let original = std::fs::read_to_string(&file)?;
+        std::fs::write(
+            &file,
+            original.replacen(
+                "package cuenv\n",
+                "package cuenv\nimport missing \"registry.terraform.io/hashicorp/missing\"\n",
+                1,
+            ),
+        )?;
+        let error = evaluate_native_fixture(directory.path(), None)
+            .expect_err("a missing provider package must fail");
+        let printed = rendered(&error);
+        assert!(
+            printed.contains(
+                "import \"registry.terraform.io/hashicorp/missing\" cannot be resolved at env.cue:2:"
+            ),
+            "{printed}"
+        );
+        assert!(printed.contains("cuenv sync infrastructure"), "{printed}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_value_conflict_stays_withheld_until_diagnostics_are_requested() -> TestResult {
+        let value = "synthetic-conflicting-value";
+        let directory = native_fixture(&format!(
+            r#"resources: record: {{type: "fake_plain", configuration: name: "{value}" & "different"}}"#
+        ))?;
+        let withheld = evaluate_with(directory.path(), CueDiagnostics::Withheld)
+            .expect_err("a conflict must fail");
+        let printed = rendered(&withheld);
+        assert!(!printed.contains(value), "{printed}");
+        assert!(!printed.contains("syntax error"), "{printed}");
+        assert!(printed.contains("--show-diagnostics"), "{printed}");
+        let shown = evaluate_with(directory.path(), CueDiagnostics::Shown)
+            .expect_err("a conflict must fail");
+        assert!(rendered(&shown).contains(value), "{}", rendered(&shown));
         Ok(())
     }
 
@@ -1709,6 +1944,7 @@ infrastructure: schema.#Infrastructure & {
             name_check: NameCheck::WholeModule,
             needs: Needs::Configuration,
             environment: None,
+            diagnostics: CueDiagnostics::default(),
         })
         .expect_err("invalid sibling must prevent a uniqueness check");
         let printed = error.to_string();
@@ -1716,6 +1952,88 @@ infrastructure: schema.#Infrastructure & {
         assert!(printed.contains("unique"), "{printed}");
         assert!(!printed.contains("sibling-sensitive-key"), "{printed}");
         assert!(!printed.contains("sibling-sensitive-value"), "{printed}");
+        let printed = rendered(&error);
+        assert!(printed.contains("sibling (package other)"), "{printed}");
+        assert!(!printed.contains("sibling-sensitive-key"), "{printed}");
+        assert!(!printed.contains("sibling-sensitive-value"), "{printed}");
+        Ok(())
+    }
+
+    /// A sibling instance of another package that does not evaluate.
+    fn add_broken_sibling(directory: &Path) -> TestResult {
+        let sibling = directory.join("sibling");
+        std::fs::create_dir(&sibling)?;
+        std::fs::write(
+            sibling.join("env.cue"),
+            "package other\nname: \"sibling\"\nvalue: \"one\" & \"two\"\n",
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_unresolved_provider_import_in_another_instance_says_to_sync() -> TestResult {
+        let directory = native_fixture("")?;
+        let sibling = directory.path().join("sibling");
+        std::fs::create_dir(&sibling)?;
+        std::fs::write(
+            sibling.join("env.cue"),
+            "package other\nimport \"registry.terraform.io/hashicorp/random\"\nname: \"sibling\"\nx: random.y\n",
+        )?;
+        let error = evaluate(TargetRequest {
+            path: &directory.path().to_string_lossy(),
+            package: "cuenv",
+            name_check: NameCheck::WholeModule,
+            needs: Needs::Configuration,
+            environment: None,
+            diagnostics: CueDiagnostics::default(),
+        })
+        .expect_err("an unresolved import must prevent a uniqueness check");
+        let printed = rendered(&error);
+        assert!(printed.contains("sibling (package other)"), "{printed}");
+        assert!(printed.contains("cuenv sync infrastructure"), "{printed}");
+        assert!(
+            printed.contains("sibling/env.cue:2:"),
+            "the import's position is shown: {printed}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn object_store_state_is_not_blocked_by_a_broken_instance_of_another_package() -> TestResult {
+        let directory = native_fixture("")?;
+        let file = directory.path().join("env.cue");
+        let original = std::fs::read_to_string(&file)?;
+        std::fs::write(
+            &file,
+            original.replace(
+                r#"state: turso: url: "http://127.0.0.1:8080""#,
+                r#"state: s3: {
+  bucket: "state"
+  region: "auto"
+  endpoint: "https://example.r2.cloudflarestorage.com"
+  accessKeyId: "id"
+  secretAccessKey: "secret"
+ }"#,
+            ),
+        )?;
+        add_broken_sibling(directory.path())?;
+        let request = TargetRequest {
+            path: &directory.path().to_string_lossy(),
+            package: "cuenv",
+            name_check: NameCheck::WholeModule,
+            needs: Needs::Configuration,
+            environment: None,
+            diagnostics: CueDiagnostics::default(),
+        };
+        evaluate(request)?;
+        // The turso state of the same project does need every package.
+        std::fs::write(&file, original)?;
+        let error = evaluate(request).expect_err("shared state needs every package");
+        assert!(
+            rendered(&error).contains("sibling (package other)"),
+            "{}",
+            rendered(&error)
+        );
         Ok(())
     }
 
@@ -2007,6 +2325,7 @@ environments: {
             name_check: NameCheck::TargetOnly,
             needs: Needs::StateOnly,
             environment: None,
+            diagnostics: CueDiagnostics::default(),
         })?;
         assert!(matches!(
             state.infrastructure.migrate_state_to,
@@ -2033,6 +2352,7 @@ environments: dev: {
             name_check: NameCheck::TargetOnly,
             needs: Needs::StateOnly,
             environment: None,
+            diagnostics: CueDiagnostics::default(),
         })?;
         assert!(state.infrastructure.data.is_empty());
         assert_eq!(state.top_level.data_sources, 1);

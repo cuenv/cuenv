@@ -269,12 +269,15 @@ pub(super) async fn evaluate_target(
     options: &InfrastructureOptions,
     interrupts: &Interrupts,
 ) -> Result<Target, CliError> {
-    let (path, package, name_check, needs, environment) = (
+    let (path, package, environment) = (
         options.path.clone(),
         options.package.clone(),
+        options.environment.clone(),
+    );
+    let (name_check, needs, diagnostics) = (
         options.action.name_check(),
         options.action.needs(),
-        options.environment.clone(),
+        options.diagnostics,
     );
     let (sender, receiver) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
@@ -286,6 +289,7 @@ pub(super) async fn evaluate_target(
                 name_check,
                 needs,
                 environment: environment.as_deref(),
+                diagnostics,
             });
             // Nobody waits any more after an interrupt; the result is
             // meant to be dropped then.

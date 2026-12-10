@@ -18,4 +18,6 @@ pub use bridge::{
     evaluate_cue_package_typed, evaluate_module, evaluation_timeout, get_bridge_version,
     instance_sources, instance_sources_with, module_dependency_version,
 };
-pub use error::{CueEngineError, FrozenWorkerFailure, Result};
+pub use error::{
+    CueEngineError, Diagnostic, DiagnosticKind, FailedInstance, FrozenWorkerFailure, Result,
+};

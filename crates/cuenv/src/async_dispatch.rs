@@ -42,6 +42,7 @@ pub async fn execute_command_safe(
         package,
         action,
         environment,
+        diagnostics,
     } = &command
     {
         let options = commands::infrastructure::InfrastructureOptions {
@@ -50,6 +51,7 @@ pub async fn execute_command_safe(
             action: action.clone(),
             environment: environment.clone(),
             output: json_format,
+            diagnostics: *diagnostics,
         };
         return commands::infrastructure::execute_infrastructure(&options).await;
     }

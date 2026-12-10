@@ -1036,6 +1036,7 @@ fn infrastructure_command(
         package,
         action,
         environment,
+        diagnostics: crate::commands::infrastructure::CueDiagnostics::default(),
     }
 }
 

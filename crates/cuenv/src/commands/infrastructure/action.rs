@@ -341,6 +341,20 @@ impl InfrastructureAction {
     }
 }
 
+/// Whether an infrastructure command prints the CUE errors it withholds.
+///
+/// A CUE error can hold configuration keys and values, so an evaluation
+/// failure shows only what cannot: the instance, an unresolved import and
+/// where a file does not parse. `--show-diagnostics` prints the rest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CueDiagnostics {
+    /// Show only the errors that hold no configuration value.
+    #[default]
+    Withheld,
+    /// Show every CUE error, values included.
+    Shown,
+}
+
 /// Options for `cuenv infrastructure`.
 #[derive(Debug, Clone)]
 pub struct InfrastructureOptions {
@@ -354,4 +368,6 @@ pub struct InfrastructureOptions {
     pub action: InfrastructureAction,
     /// Text or JSON output.
     pub output: OutputFormat,
+    /// Whether CUE errors are printed in full (`--show-diagnostics`).
+    pub diagnostics: CueDiagnostics,
 }
