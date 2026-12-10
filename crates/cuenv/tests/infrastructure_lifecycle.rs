@@ -851,41 +851,23 @@ infrastructure: {{
     Ok(())
 }
 
-/// Init restores locked types from a verified local provider cache without
-/// evaluating the project, and re-pins a schema digest that only cuenv's own
-/// digesting changed.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires the fake provider; see module documentation"]
-async fn infrastructure_init_restores_locked_types_from_cached_provider() -> TestResult {
-    use cuenv_infrastructure::Cancellation;
-    use cuenv_infrastructure::cue_types::{self, ProviderRelease};
-    use cuenv_infrastructure::registry::{ProviderInstaller, ProviderSource};
+/// Put the fake provider into the plugin cache as the pinned release
+/// `source` `version`, anchored to an archive, and return the archive's
+/// SHA-256 (hex) for the lockfile.
+fn cache_provider(
+    cache: &Path,
+    provider: &Path,
+    source: &cuenv_infrastructure::registry::ProviderSource,
+    version: &str,
+) -> TestResult<String> {
+    use cuenv_infrastructure::registry::ProviderInstaller;
     use sha2::{Digest, Sha256};
 
-    let provider =
-        PathBuf::from(std::env::var("CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER")?).canonicalize()?;
-    let directory = prepare_directory()?;
-    // An unresolvable project ensures init never attempts project evaluation.
-    fs::write(
-        directory.path().join("env.cue"),
-        "package cuenv\nimport missing \"example.invalid/test/fake/resources/fake_plain\"\nname: missing.name\n",
-    )?;
-    let source = ProviderSource::parse("example.invalid/test/fake")?;
-    let version = "1.2.3";
-    let (schema, _) = cue_types::load_schema(&provider, &Cancellation::default()).await?;
-    let expected = cue_types::render(
-        &schema,
-        ProviderRelease {
-            source: &source,
-            version,
-        },
-    )?;
-    let cache = directory.path().join("provider-cache");
     let installation =
-        ProviderInstaller::try_new(cache.clone())?.install_directory(&source, version)?;
+        ProviderInstaller::try_new(cache.to_path_buf())?.install_directory(source, version)?;
     fs::create_dir_all(&installation)?;
     let binary = installation.join("terraform-provider-fake");
-    fs::copy(&provider, &binary)?;
+    fs::copy(provider, &binary)?;
     let binary_digest = hex::encode(Sha256::digest(fs::read(&binary)?));
     // A pinned install is anchored to the archive it came from, kept beside
     // it: the archive must hash to the pin and hold the same executable.
@@ -910,10 +892,43 @@ async fn infrastructure_init_restores_locked_types_from_cached_provider() -> Tes
             "version": version,
         }))?,
     )?;
+    Ok(archive_digest)
+}
+
+/// Init restores locked types from a verified local provider cache without
+/// evaluating the project, and re-pins a schema digest that only cuenv's own
+/// digesting changed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider; see module documentation"]
+async fn infrastructure_init_restores_locked_types_from_cached_provider() -> TestResult {
+    use cuenv_infrastructure::Cancellation;
+    use cuenv_infrastructure::cue_types::{self, ProviderRelease};
+    use cuenv_infrastructure::registry::ProviderSource;
+
+    let provider =
+        PathBuf::from(std::env::var("CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER")?).canonicalize()?;
+    let directory = prepare_directory()?;
+    // An unresolvable project ensures init never attempts project evaluation.
+    fs::write(
+        directory.path().join("env.cue"),
+        "package cuenv\nimport missing \"example.invalid/test/fake/resources/fake_plain\"\nname: missing.name\n",
+    )?;
+    let source = ProviderSource::parse("example.invalid/test/fake")?;
+    let version = "1.2.3";
+    let (schema, _) = cue_types::load_schema(&provider, &Cancellation::default()).await?;
+    let expected = cue_types::render(
+        &schema,
+        ProviderRelease {
+            source: &source,
+            version,
+        },
+    )?;
+    let cache = directory.path().join("provider-cache");
+    let archive_digest = cache_provider(&cache, &provider, &source, version)?;
     let platform = cuenv_infrastructure::registry::current_platform()?.to_string();
     let lockfile = |schema_digest: &str| {
         format!(
-            "version = 5\n[infrastructure_providers.\"{source}\"]\nversion = \"{version}\"\nschema_digest = \"{schema_digest}\"\n[infrastructure_providers.\"{source}\".platforms]\n{platform} = \"sha256:{archive_digest}\"\n"
+            "version = 6\n[infrastructure_providers.\"{source}\"]\nversion = \"{version}\"\nschema_digest = \"{schema_digest}\"\n[infrastructure_providers.\"{source}\".platforms]\n{platform} = \"sha256:{archive_digest}\"\n"
         )
     };
     let lock = lockfile(&expected.schema_digest);
@@ -1011,6 +1026,77 @@ async fn infrastructure_init_restores_locked_types_from_cached_provider() -> Tes
             *content
         );
     }
+    Ok(())
+}
+
+/// A lockfile whose pins already follow the current digest contract is raised
+/// to format version 6 by `cuenv sync`, which older releases then refuse
+/// instead of re-pinning; `--check` fails naming it and `--dry-run` leaves it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider; see module documentation"]
+async fn sync_infrastructure_raises_a_current_version_five_lock() -> TestResult {
+    use cuenv_infrastructure::Cancellation;
+    use cuenv_infrastructure::cue_types::{self, ProviderRelease};
+    use cuenv_infrastructure::registry::ProviderSource;
+
+    let provider =
+        PathBuf::from(std::env::var("CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER")?).canonicalize()?;
+    let directory = prepare_directory()?;
+    fs::write(
+        directory.path().join("env.cue"),
+        "package cuenv\nname: \"x\"\n",
+    )?;
+    let source = ProviderSource::parse("example.invalid/test/fake")?;
+    let version = "1.2.3";
+    let (schema, _) = cue_types::load_schema(&provider, &Cancellation::default()).await?;
+    let expected = cue_types::render(
+        &schema,
+        ProviderRelease {
+            source: &source,
+            version,
+        },
+    )?;
+    let cache = directory.path().join("provider-cache");
+    let archive_digest = cache_provider(&cache, &provider, &source, version)?;
+    let platform = cuenv_infrastructure::registry::current_platform()?.to_string();
+    let lockfile = |format: u32| {
+        format!(
+            "version = {format}\n[infrastructure_providers.\"{source}\"]\nversion = \"{version}\"\nschema_digest = \"{digest}\"\n[infrastructure_providers.\"{source}\".platforms]\n{platform} = \"sha256:{archive_digest}\"\n",
+            digest = expected.schema_digest
+        )
+    };
+    let older = lockfile(5);
+    fs::write(directory.path().join("cuenv.lock"), &older)?;
+    let sync = |flag: &str| -> Result<Output, std::io::Error> {
+        Command::new(env!("CARGO_BIN_EXE_cuenv"))
+            .current_dir(directory.path())
+            .env("TF_PLUGIN_CACHE_DIR", &cache)
+            .args(["sync", "infrastructure", flag])
+            .output()
+    };
+
+    let dry_run = sync("--dry-run")?;
+    assert!(String::from_utf8_lossy(&dry_run.stdout).contains("Would raise cuenv.lock"));
+    assert_eq!(
+        fs::read_to_string(directory.path().join("cuenv.lock"))?,
+        older
+    );
+    let checked = sync("--check")?;
+    assert!(!checked.status.success());
+    assert!(String::from_utf8_lossy(&checked.stderr).contains("format version 5 -> 6"));
+    assert_eq!(
+        fs::read_to_string(directory.path().join("cuenv.lock"))?,
+        older
+    );
+
+    Command::new(env!("CARGO_BIN_EXE_cuenv"))
+        .current_dir(directory.path())
+        .env("TF_PLUGIN_CACHE_DIR", &cache)
+        .args(["sync", "infrastructure"])
+        .output()?;
+    let raised = fs::read_to_string(directory.path().join("cuenv.lock"))?;
+    assert!(raised.starts_with("version = 6"), "{raised}");
+    assert!(raised.contains(&expected.schema_digest), "{raised}");
     Ok(())
 }
 
