@@ -116,10 +116,10 @@ async fn sync_module(
     // One provider failing must not stop the rest: its types are what the
     // module's other imports need, and every later sync step that evaluates
     // the module would fail on whichever types were never written.
-    let mut failures: Vec<(&str, CliError)> = Vec::new();
+    let mut failures: Vec<(String, CliError)> = Vec::new();
     for (source_text, pin) in &lockfile.infrastructure_providers {
         if let Err(error) = sync.pin(source_text, pin, &mut outcome).await {
-            failures.push((source_text, error));
+            failures.push((source_text.clone(), error));
         }
     }
     let PinOutcome {
@@ -155,8 +155,13 @@ async fn sync_module(
     if pins == ImportPins::Pin && !unpinned.is_empty() {
         match request.options.mode {
             SyncMode::Write => {
+                // A provider that cannot be pinned does not stop the others,
+                // and does not hide a lockfile pin that failed before it.
                 for provider in &unpinned {
-                    lines.push(pin_import(&module, provider).await?);
+                    match pin_import(&module, provider).await {
+                        Ok(line) => lines.push(line),
+                        Err(error) => failures.push((provider.source.to_string(), error)),
+                    }
                 }
                 unpinned.clear();
             }
@@ -296,7 +301,7 @@ impl PinSync<'_> {
 /// The error for providers that failed while the rest were generated: the one
 /// failure as it is, several as one list, each named, so the root cause is
 /// said once instead of buried under what follows from it.
-fn failures_error(mut failures: Vec<(&str, CliError)>) -> Option<CliError> {
+fn failures_error(mut failures: Vec<(String, CliError)>) -> Option<CliError> {
     if failures.len() <= 1 {
         return failures.pop().map(|(_, error)| error);
     }
