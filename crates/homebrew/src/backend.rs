@@ -257,29 +257,7 @@ impl HomebrewBackend {
             path: &path,
             message: &commit_message,
         };
-        let mut attempt = 1;
-        loop {
-            match put_formula(client, &target, formula_content).await {
-                Ok(()) => break,
-                Err(e) if is_transient(&e) && attempt < PUSH_ATTEMPTS => {
-                    warn!(attempt, error = %describe_error(&e), "Tap request failed; retrying");
-                    tokio::time::sleep(PUSH_BACKOFF * attempt).await;
-                    attempt += 1;
-                }
-                Err(e) => {
-                    return Err(cuenv_release::error::Error::backend(
-                        "Homebrew",
-                        format!(
-                            "Cannot push {path} to {owner}/{repo} after {attempt} attempt(s): {}",
-                            describe_error(&e)
-                        ),
-                        Some(
-                            "Check that the tap token can write to the tap repository".to_string(),
-                        ),
-                    ));
-                }
-            }
-        }
+        put_with_retry(client, &target, formula_content).await?;
 
         let formula_url = format!("https://github.com/{owner}/{repo}/blob/main/{path}");
 
@@ -305,6 +283,38 @@ struct FormulaTarget<'a> {
     repo: &'a str,
     path: &'a str,
     message: &'a str,
+}
+
+/// [`put_formula`], retried on transient failures.
+async fn put_with_retry(
+    client: &Octocrab,
+    target: &FormulaTarget<'_>,
+    content: &str,
+) -> Result<()> {
+    let mut attempt = 1;
+    loop {
+        match put_formula(client, target, content).await {
+            Ok(()) => return Ok(()),
+            Err(e) if is_transient(&e) && attempt < PUSH_ATTEMPTS => {
+                warn!(attempt, error = %describe_error(&e), "Tap request failed; retrying");
+                tokio::time::sleep(PUSH_BACKOFF * attempt).await;
+                attempt += 1;
+            }
+            Err(e) => {
+                return Err(cuenv_release::error::Error::backend(
+                    "Homebrew",
+                    format!(
+                        "Cannot push {} to {}/{} after {attempt} attempt(s): {}",
+                        target.path,
+                        target.owner,
+                        target.repo,
+                        describe_error(&e)
+                    ),
+                    Some("Check that the tap token can write to the tap repository".to_string()),
+                ));
+            }
+        }
+    }
 }
 
 /// Creates or updates the formula file. Only a 404 on the lookup means the
