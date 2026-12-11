@@ -1,7 +1,7 @@
 //! Local CUE module cache discovery, Go-compatible case escaping, and zip extraction.
 
-use std::fs::{File, OpenOptions};
-use std::io::{Cursor, Read};
+use std::fs::{File, OpenOptions, Permissions};
+use std::io::{Cursor, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use rscue_core::{FileSystem, MemoryFileSystem};
@@ -111,15 +111,17 @@ impl CueCacheLayout {
     }
 
     /// Ensures `base_module@version` is extracted on disk, calling `download` only when neither
-    /// the extracted directory nor a cached `.zip` / `.mod` pair exists. Mirrors Go `cue`'s
+    /// the extracted directory nor a valid cached `.zip` exists. Mirrors Go `cue`'s
     /// `modcache.Fetch`:
     ///
     /// - `download/<module>/@v/<version>.lock` is held (an OS advisory lock, the same kind Go
     ///   `cue` takes) while downloading and extracting, so concurrent `rscue` and `cue`
-    ///   processes never race; the cache is re-checked after acquiring it.
+    ///   processes never race; the cache is re-checked after acquiring it, and temporary files
+    ///   left by crashed writers are swept.
     /// - A `.partial` marker exists while extracting; a directory left with one by a crashed
     ///   writer is removed and extracted again.
-    /// - Extracted directories are made read-only; use [`remove_cache_dir`] to delete them.
+    /// - Extracted files and directories are made read-only (Unix permissions; on Windows only
+    ///   files are protected); use [`remove_cache_dir`] to delete them.
     pub fn ensure_extracted<D>(
         &self,
         base_module: &str,
@@ -131,30 +133,36 @@ impl CueCacheLayout {
     {
         let dir = self.extract_dir(base_module, version)?;
         let partial_path = self.download_file(base_module, version, "partial")?;
-        let is_extracted = || dir.is_dir() && !partial_path.exists();
-        if is_extracted() {
+        if is_extracted(&dir, &partial_path)? {
             return Ok(dir);
         }
         let _lock = self.lock_version(base_module, version)?;
-        if is_extracted() {
+        if is_extracted(&dir, &partial_path)? {
             return Ok(dir);
         }
 
         let zip_path = self.download_file(base_module, version, "zip")?;
         let mod_path = self.download_file(base_module, version, "mod")?;
-        let entries = if zip_path.is_file() && mod_path.is_file() {
-            let zip_bytes = std::fs::read(&zip_path).map_err(|e| cache_error(&zip_path, e))?;
-            read_validated_zip_entries(&zip_bytes)?
-        } else {
-            let archive = download()?;
-            // Validate before caching so a corrupt archive is never reused.
-            let entries = read_validated_zip_entries(&archive.zip_bytes)?;
-            write_atomic(&mod_path, &archive.module_file_bytes)?;
-            write_atomic(&zip_path, &archive.zip_bytes)?;
-            entries
+        // Safe under the lock: their writers are no longer active.
+        sweep_temp_files(&[&zip_path, &mod_path], &dir);
+
+        // Like Go, a cached `.zip` alone is enough; an unreadable one is downloaded again.
+        let cached = std::fs::read(&zip_path)
+            .ok()
+            .and_then(|bytes| read_validated_zip_entries(&bytes).ok());
+        let entries = match cached {
+            Some(entries) => entries,
+            None => {
+                let archive = download()?;
+                // Validate before caching so a corrupt archive is never reused.
+                let entries = read_validated_zip_entries(&archive.zip_bytes)?;
+                write_atomic(&mod_path, &archive.module_file_bytes)?;
+                write_atomic(&zip_path, &archive.zip_bytes)?;
+                entries
+            }
         };
 
-        // Safe under the lock: any existing directory was left by a writer that is gone.
+        // Safe under the lock: anything at `dir` was left by a writer that is gone.
         remove_cache_dir(&dir).map_err(|e| cache_error(&dir, e))?;
         std::fs::write(&partial_path, b"").map_err(|e| cache_error(&partial_path, e))?;
         if let Err(err) = write_entries_to_disk(&dir, entries) {
@@ -168,7 +176,8 @@ impl CueCacheLayout {
         Ok(dir)
     }
 
-    /// Extracts an already downloaded module archive into the disk cache (see [`Self::ensure_extracted`]).
+    /// Extracts an already downloaded module archive into the disk cache (see
+    /// [`Self::ensure_extracted`]); the given bytes are unused if the version is already cached.
     pub fn write_extracted_to_disk(
         &self,
         base_module: &str,
@@ -233,6 +242,46 @@ fn cache_error(path: &Path, err: std::io::Error) -> LoaderError {
     }
 }
 
+/// Whether `dir` is a completely extracted module (a directory with no `.partial` marker).
+/// Errors other than "not found" are reported rather than treated as a cache miss.
+fn is_extracted(dir: &Path, partial: &Path) -> Result<bool, LoaderError> {
+    match std::fs::metadata(dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(cache_error(dir, e)),
+    }
+    match std::fs::symlink_metadata(partial) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(cache_error(partial, e)),
+    }
+}
+
+/// Best-effort removal of temporary files left by crashed writers: `<file>*.tmp` next to each
+/// of `files` (rscue's and Go `cue`'s naming), and `<dir>.tmp-*` next to `extract_dir`.
+fn sweep_temp_files(files: &[&Path], extract_dir: &Path) {
+    let mut patterns: Vec<(&Path, String, &str)> = files
+        .iter()
+        .filter_map(|f| Some((f.parent()?, f.file_name()?.to_str()?.to_owned(), ".tmp")))
+        .collect();
+    if let (Some(parent), Some(leaf)) = (extract_dir.parent(), extract_dir.file_name()) {
+        patterns.push((parent, format!("{}.tmp-", leaf.to_string_lossy()), ""));
+    }
+    for (parent, prefix, suffix) in patterns {
+        let Ok(entries) = std::fs::read_dir(parent) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.len() > prefix.len() && name.starts_with(&prefix) && name.ends_with(suffix) {
+                let _ = remove_cache_dir(&entry.path());
+            }
+        }
+    }
+}
+
 /// Writes via a process-unique temporary file and a rename, so readers never see partial data.
 fn write_atomic(path: &Path, data: &[u8]) -> Result<(), LoaderError> {
     if let Some(parent) = path.parent() {
@@ -248,6 +297,7 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<(), LoaderError> {
     })
 }
 
+/// Writes extracted entries as new, read-only files (Go `modzip.Unzip` creates them `0444`).
 fn write_entries_to_disk(dir: &Path, entries: Vec<(PathBuf, Vec<u8>)>) -> Result<(), LoaderError> {
     std::fs::create_dir_all(dir).map_err(|e| cache_error(dir, e))?;
     for (rel_path, contents) in entries {
@@ -255,61 +305,87 @@ fn write_entries_to_disk(dir: &Path, entries: Vec<(PathBuf, Vec<u8>)>) -> Result
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| cache_error(parent, e))?;
         }
-        std::fs::write(&dest, contents).map_err(|e| cache_error(&dest, e))?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .map_err(|e| cache_error(&dest, e))?;
+        file.write_all(&contents).map_err(|e| cache_error(&dest, e))?;
+        update_permissions(&dest, |mut perms| {
+            perms.set_readonly(true);
+            perms
+        });
     }
     Ok(())
 }
 
-/// Directories under `dir` (including `dir`), parents before children; symlinks are not followed.
-fn collect_dirs(dir: &Path, out: &mut Vec<PathBuf>) {
-    out.push(dir.to_path_buf());
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            collect_dirs(&entry.path(), out);
+/// `root` and every entry under it as `(path, is_dir)`, parents before children; symlinks are
+/// not followed.
+fn walk_tree(root: &Path) -> Vec<(PathBuf, bool)> {
+    let mut out = vec![(root.to_path_buf(), true)];
+    let mut next = 0;
+    while next < out.len() {
+        let (dir, is_dir) = out[next].clone();
+        next += 1;
+        if !is_dir {
+            continue;
         }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            out.push((entry.path(), is_dir));
+        }
+    }
+    out
+}
+
+fn update_permissions(path: &Path, f: impl FnOnce(Permissions) -> Permissions) {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        let _ = std::fs::set_permissions(path, f(meta.permissions()));
     }
 }
 
 /// Best-effort removal of write permission from `dir` and its subdirectories, like Go `cue`.
 fn make_dirs_read_only(dir: &Path) {
-    let mut dirs = Vec::new();
-    collect_dirs(dir, &mut dirs);
-    for dir in dirs.iter().rev() {
-        if let Ok(meta) = std::fs::metadata(dir) {
-            let mut perms = meta.permissions();
+    for (path, _) in walk_tree(dir).iter().rev().filter(|(_, is_dir)| *is_dir) {
+        update_permissions(path, |mut perms| {
             perms.set_readonly(true);
-            let _ = std::fs::set_permissions(dir, perms);
-        }
+            perms
+        });
     }
 }
 
-/// Removes a directory written by the module cache (whose directories are read-only), like
-/// Go `cue`'s `modcache.RemoveAll`. A missing directory is not an error.
-pub fn remove_cache_dir(dir: &Path) -> std::io::Result<()> {
-    if !dir.exists() {
-        return Ok(());
+/// Removes a file or directory written by the module cache (whose entries are read-only),
+/// like Go `cue`'s `modcache.RemoveAll`. A missing path is not an error.
+pub fn remove_cache_dir(path: &Path) -> std::io::Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_dir() {
+        update_permissions(path, owner_writable);
+        return std::fs::remove_file(path);
     }
-    let mut dirs = Vec::new();
-    collect_dirs(dir, &mut dirs);
-    for dir in &dirs {
-        if let Ok(meta) = std::fs::metadata(dir) {
-            let _ = std::fs::set_permissions(dir, owner_writable(meta.permissions()));
+    // Unix needs writable directories to delete their entries; Windows needs writable files.
+    for (entry, is_dir) in walk_tree(path) {
+        if is_dir || cfg!(not(unix)) {
+            update_permissions(&entry, owner_writable);
         }
     }
-    std::fs::remove_dir_all(dir)
+    std::fs::remove_dir_all(path)
 }
 
 #[cfg(unix)]
-fn owner_writable(perms: std::fs::Permissions) -> std::fs::Permissions {
+fn owner_writable(perms: Permissions) -> Permissions {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::Permissions::from_mode(perms.mode() | 0o700)
+    Permissions::from_mode(perms.mode() | 0o700)
 }
 
 #[cfg(not(unix))]
-fn owner_writable(mut perms: std::fs::Permissions) -> std::fs::Permissions {
+fn owner_writable(mut perms: Permissions) -> Permissions {
     #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(false);
     perms

@@ -136,7 +136,22 @@ fn extracted_directories_are_read_only() {
         .unwrap();
 
     assert!(std::fs::metadata(&dir).unwrap().permissions().readonly());
-    assert!(std::fs::write(dir.join("new.cue"), "x: 1\n").is_err());
+    // Directory mode bits only block file creation on Unix, and not for root.
+    #[cfg(unix)]
+    if !running_as_root(&cache.root) {
+        assert!(std::fs::write(dir.join("new.cue"), "x: 1\n").is_err());
+    }
+}
+
+/// Whether files we create are owned by uid 0 (no libc needed).
+#[cfg(unix)]
+fn running_as_root(scratch: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let probe = scratch.join("uid-probe");
+    std::fs::write(&probe, b"").unwrap();
+    let uid = std::fs::metadata(&probe).unwrap().uid();
+    std::fs::remove_file(&probe).unwrap();
+    uid == 0
 }
 
 #[test]
@@ -156,6 +171,98 @@ fn corrupt_archive_is_not_cached() {
     assert!(!cache.download_file("zip").exists());
 
     let dir = cache
+        .layout
+        .ensure_extracted(MODULE, VERSION, || Ok(archive()))
+        .unwrap();
+    assert!(dir.join("demo.cue").is_file());
+}
+
+#[test]
+fn cached_zip_without_mod_is_reused_like_go_cue() {
+    let cache = TempCache::new("zip-only");
+    let dir = cache
+        .layout
+        .ensure_extracted(MODULE, VERSION, || Ok(archive()))
+        .unwrap();
+    remove_cache_dir(&dir).unwrap();
+    std::fs::remove_file(cache.download_file("mod")).unwrap();
+
+    let again = cache
+        .layout
+        .ensure_extracted(MODULE, VERSION, || panic!("must not download"))
+        .unwrap();
+    assert!(again.join("demo.cue").is_file());
+}
+
+#[test]
+fn corrupt_cached_zip_is_downloaded_again() {
+    let cache = TempCache::new("corrupt-cached");
+    std::fs::create_dir_all(cache.download_file("zip").parent().unwrap()).unwrap();
+    std::fs::write(cache.download_file("zip"), b"damaged").unwrap();
+
+    let dir = cache
+        .layout
+        .ensure_extracted(MODULE, VERSION, || Ok(archive()))
+        .unwrap();
+    assert!(dir.join("demo.cue").is_file());
+    assert_eq!(
+        std::fs::read(cache.download_file("zip")).unwrap(),
+        archive().zip_bytes
+    );
+}
+
+#[test]
+fn leftover_temp_files_are_swept_under_the_lock() {
+    let cache = TempCache::new("sweep");
+    let at_v = cache.download_file("zip").parent().unwrap().to_path_buf();
+    let extract_dir = cache.layout.extract_dir(MODULE, VERSION).unwrap();
+    std::fs::create_dir_all(&at_v).unwrap();
+    std::fs::create_dir_all(extract_dir.parent().unwrap()).unwrap();
+    let leftovers = [
+        at_v.join(format!("{VERSION}.zip123456.tmp")),
+        at_v.join(format!("{VERSION}.mod.99.tmp")),
+        extract_dir.with_file_name(format!("demo@{VERSION}.tmp-42")),
+    ];
+    for path in &leftovers {
+        std::fs::write(path, b"junk").unwrap();
+    }
+    let unrelated = at_v.join("v9.9.9.zip1.tmp");
+    std::fs::write(&unrelated, b"other version").unwrap();
+
+    cache
+        .layout
+        .ensure_extracted(MODULE, VERSION, || Ok(archive()))
+        .unwrap();
+
+    for path in &leftovers {
+        assert!(!path.exists(), "{} not swept", path.display());
+    }
+    assert!(unrelated.exists());
+}
+
+#[test]
+fn extracted_files_are_read_only() {
+    let cache = TempCache::new("readonly-files");
+    let dir = cache
+        .layout
+        .ensure_extracted(MODULE, VERSION, || Ok(archive()))
+        .unwrap();
+    assert!(
+        std::fs::metadata(dir.join("demo.cue"))
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+}
+
+#[test]
+fn regular_file_at_extract_path_is_replaced() {
+    let cache = TempCache::new("file-at-dir");
+    let dir = cache.layout.extract_dir(MODULE, VERSION).unwrap();
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, b"not a directory").unwrap();
+
+    cache
         .layout
         .ensure_extracted(MODULE, VERSION, || Ok(archive()))
         .unwrap();

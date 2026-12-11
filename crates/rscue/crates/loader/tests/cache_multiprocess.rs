@@ -65,9 +65,8 @@ fn concurrent_processes_share_one_download() {
     if std::env::var(CHILD_ENV).is_ok() {
         return;
     }
-    let root = std::env::temp_dir().join(format!("rscue-cache-mp-{}", std::process::id()));
-    let _ = remove_cache_dir(&root);
-    let (work_dir, cache_dir) = (root.join("work"), root.join("cache"));
+    let root = TempRoot::new();
+    let (work_dir, cache_dir) = (root.0.join("work"), root.0.join("cache"));
     write_consumer(&work_dir);
 
     let registry = MockRegistry::start();
@@ -124,7 +123,6 @@ fn concurrent_processes_share_one_download() {
     let extracted = cache.extract_dir(MODULE, VERSION).unwrap();
     let partial = cache.download_file(MODULE, VERSION, "partial").unwrap();
     let shared = std::fs::read_to_string(extracted.join("shared.cue"));
-    let _ = remove_cache_dir(&root);
 
     assert_eq!(manifest_fetches, 1);
     assert!(!partial.exists());
@@ -145,4 +143,21 @@ fn write_consumer(work_dir: &Path) {
         format!("package consumer\nimport \"{MODULE}\"\nx: shared.val\n"),
     )
     .unwrap();
+}
+
+/// Temporary test root, removed (read-only cache directories included) even if an assertion fails.
+struct TempRoot(std::path::PathBuf);
+
+impl TempRoot {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("rscue-cache-mp-{}", std::process::id()));
+        let _ = remove_cache_dir(&root);
+        Self(root)
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = remove_cache_dir(&self.0);
+    }
 }
