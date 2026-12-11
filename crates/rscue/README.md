@@ -155,9 +155,9 @@ Measured via `cue_issues_perf` (`--release`, `vet -c=false` 3-run median in-proc
 - **Triggers**:
   - Publishing a GitHub Release (`vX.Y.Z` must match the workspace `version` in `Cargo.toml`).
   - Manual `workflow_dispatch` with `dry_run: true` (default) to run `cargo clippy`, `cargo test --workspace`, and `cargo publish --workspace --dry-run --locked` without uploading.
-- **Authentication (`crates-io` GitHub environment)**:
-  - **Initial `0.1.0` publish**: crates.io requires each new crate to exist before OIDC Trusted Publishing can be enabled, so set `CARGO_REGISTRY_TOKEN` in the `crates-io` GitHub environment for the first release.
-  - **Subsequent releases**: after configuring Trusted Publishing (`publish.yml` + environment `crates-io`) on each crate's crates.io settings page, remove `CARGO_REGISTRY_TOKEN` and the workflow automatically authenticates via `rust-lang/crates-io-auth-action@v1` (`id-token: write`).
+- **Authentication (`crates-io` GitHub environment + OIDC Trusted Publishing)**:
+  - **Initial `0.1.0` bootstrap (local)**: publish the first release locally with `cargo publish --workspace --locked` so all 8 crate entries exist on crates.io.
+  - **Trusted Publishing setup**: in each crate's settings on crates.io, add a Trusted Publisher for repository `rawkode/rescue`, workflow `publish.yml`, and environment `crates-io`. No long-lived `CARGO_REGISTRY_TOKEN` secret is needed in GitHub Actions; [`publish.yml`](.github/workflows/publish.yml) exchanges a short-lived OIDC token via `rust-lang/crates-io-auth-action@v1` (`id-token: write`).
 
 ## License
 
