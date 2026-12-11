@@ -7,8 +7,8 @@ use std::sync::Arc;
 use bigdecimal::RoundingMode;
 use regex::Regex;
 use rscue_core::{
-    BottomKind, BoundOp, CueFloat, CueInt, CueNumber, CueNumericOps, LabelId, NumericOps, Span,
-    ValidatorConstraint,
+    BottomKind, BoundOp, CueFloat, CueInt, CueNumber, CueNumericOps, FxInterner, Interner,
+    LabelId, NumericOps, Span, ValidatorConstraint,
 };
 use rscue_hir::HirStructId;
 use rscue_parser::FieldConstraint;
@@ -17,7 +17,7 @@ use smallvec::SmallVec;
 
 use crate::error::BottomPayload;
 use crate::graph::{
-    BoundConstraint, BoundData, BoundRhs, ClosedSet, DisjunctBranch, DisjunctionData,
+    BoundConstraint, BoundData, BoundRhs, ClosedSet, DisjunctBranch, DisjunctionData, EnvId,
     EvalArena, FieldSlot, ListData, StructData, VertexId, VertexValue, merge_field_constraint,
 };
 use crate::traits::{
@@ -1061,6 +1061,7 @@ impl ClosednessPolicy for CueClosednessPolicy {
                     def_env: None,
                     conjunct_env: None,
                     closed_group: None,
+                    parent_groups: SmallVec::new(),
                     span,
                 });
             }
@@ -1268,35 +1269,24 @@ impl CycleDetector for CueCycleDetector {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct CueDefaultResolver;
 
-impl DefaultResolver for CueDefaultResolver {
-    fn default_vertex(&self, disj: &DisjunctionData) -> Option<VertexId> {
-        disj.default_vertex
-    }
-
-    fn normalize_disjunction(
+impl CueDefaultResolver {
+    fn normalize_disjunction_inner(
         &self,
         branches: Vec<(bool, VertexId)>,
         is_marked_disjunction: bool,
         arena: &mut EvalArena,
+        interner: Option<&FxInterner>,
         span: Span,
     ) -> VertexValue {
         let ops = CueNumericOps::default();
         let mut flat_vals: SmallVec<[VertexId; 4]> = SmallVec::new();
         let mut default_candidates: SmallVec<[VertexId; 4]> = SmallVec::new();
-        let mut first_bottom: Option<BottomPayload> = None;
+        let mut failed_branches: SmallVec<[VertexId; 4]> = SmallVec::new();
 
         for (is_marked, bid) in branches {
             let bval = arena.vertex(bid).value.clone();
-            if let VertexValue::Bottom(b) = &bval {
-                if first_bottom.is_none() {
-                    first_bottom = Some(b.clone());
-                }
-                continue;
-            }
-            if has_hard_bottom_recursive(&bval, arena) {
-                if first_bottom.is_none() {
-                    first_bottom = extract_first_hard_bottom(&bval, arena);
-                }
+            if matches!(&bval, VertexValue::Bottom(_)) || has_hard_bottom_recursive(&bval, arena) {
+                failed_branches.push(bid);
                 continue;
             }
 
@@ -1347,7 +1337,32 @@ impl DefaultResolver for CueDefaultResolver {
         }
 
         if flat_vals.is_empty() {
-            return VertexValue::Bottom(first_bottom.unwrap_or_else(|| {
+            let mut best_bottom: Option<(usize, BottomPayload)> = None;
+            let mut consider_bottom = |depth: usize, cand: BottomPayload| {
+                let replace = match &best_bottom {
+                    None => true,
+                    Some((best_depth, best_bot)) => {
+                        depth > *best_depth
+                            || (depth == *best_depth
+                                && cand.is_hard_error()
+                                && !best_bot.is_hard_error())
+                    }
+                };
+                if replace {
+                    best_bottom = Some((depth, cand));
+                }
+            };
+            for bid in failed_branches {
+                let bval = &arena.vertex(bid).value;
+                if let VertexValue::Bottom(b) = bval {
+                    consider_bottom(0, b.clone());
+                } else if let Some((depth, bot)) =
+                    extract_deepest_hard_bottom(bval, arena, interner)
+                {
+                    consider_bottom(depth, bot);
+                }
+            }
+            return VertexValue::Bottom(best_bottom.map(|(_, b)| b).unwrap_or_else(|| {
                 BottomPayload::new(
                     BottomKind::Conflict,
                     "empty disjunction (all branches failed)",
@@ -1397,6 +1412,39 @@ impl DefaultResolver for CueDefaultResolver {
             default_vertex,
             has_marked_default,
         })
+    }
+}
+
+impl DefaultResolver for CueDefaultResolver {
+    fn default_vertex(&self, disj: &DisjunctionData) -> Option<VertexId> {
+        disj.default_vertex
+    }
+
+    fn normalize_disjunction(
+        &self,
+        branches: Vec<(bool, VertexId)>,
+        is_marked_disjunction: bool,
+        arena: &mut EvalArena,
+        span: Span,
+    ) -> VertexValue {
+        self.normalize_disjunction_inner(branches, is_marked_disjunction, arena, None, span)
+    }
+
+    fn normalize_disjunction_with_interner(
+        &self,
+        branches: Vec<(bool, VertexId)>,
+        is_marked_disjunction: bool,
+        arena: &mut EvalArena,
+        interner: &FxInterner,
+        span: Span,
+    ) -> VertexValue {
+        self.normalize_disjunction_inner(
+            branches,
+            is_marked_disjunction,
+            arena,
+            Some(interner),
+            span,
+        )
     }
 }
 
@@ -2050,8 +2098,25 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             }
         }
         if unified_branches.is_empty() && !lhs_variants.is_empty() && !rhs_variants.is_empty() {
-            let uid = ctx.unify_vertices(lhs_variants[0].vertex, rhs_variants[0].vertex, span);
+            let same_kind = lhs_variants.iter().find_map(|lv| {
+                let lval = &ctx.arena().vertex(lv.vertex).value;
+                rhs_variants.iter().find_map(|rv| {
+                    let rval = &ctx.arena().vertex(rv.vertex).value;
+                    matches!(
+                        (lval, rval),
+                        (VertexValue::Struct(_), VertexValue::Struct(_))
+                            | (VertexValue::List(_), VertexValue::List(_))
+                    )
+                    .then_some((lv.vertex, rv.vertex))
+                })
+            });
+            let (lv_fallback, rv_fallback) =
+                same_kind.unwrap_or((lhs_variants[0].vertex, rhs_variants[0].vertex));
+            let uid = ctx.unify_vertices(lv_fallback, rv_fallback, span);
             let eval_uid = ctx.eval_vertex_id(uid);
+            if !ctx.arena().vertex(eval_uid).value.is_hard_bottom() {
+                ctx.materialize_for_disjunction_check(eval_uid);
+            }
             unified_branches.push((false, eval_uid));
         }
 
@@ -2090,9 +2155,16 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             (None, None) => None,
         };
 
-        let mut norm =
-            self.defaults
-                .normalize_disjunction(unified_branches, false, ctx.arena_mut(), span);
+        let mut norm = {
+            let (arena, interner) = ctx.arena_and_interner_mut();
+            self.defaults.normalize_disjunction_with_interner(
+                unified_branches,
+                false,
+                arena,
+                interner,
+                span,
+            )
+        };
 
         if let VertexValue::Disjunction(ref mut dd_arc) = norm {
             let dd = Arc::make_mut(dd_arc);
@@ -2743,9 +2815,11 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         {
             let snap = out.closed_sets.clone();
             for cs in &mut out.closed_sets {
-                if cs.from_enclosing_def && cs.closed_group.is_some() {
+                if cs.from_enclosing_def
+                    && let Some(cg) = cs.closed_group
+                {
                     for sib in &snap {
-                        if sib.closed_group == cs.closed_group {
+                        if sib.closed_group == Some(cg) || sib.parent_groups.contains(&cg) {
                             for &lbl in &sib.allowed_fields {
                                 if !cs.allowed_fields.contains(&lbl) {
                                     cs.allowed_fields.push(lbl);
@@ -2757,6 +2831,8 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 }
             }
         }
+        let sa_groups = collect_struct_parent_groups(sa);
+        let sb_groups = collect_struct_parent_groups(sb);
         out.patterns.extend(sa.patterns.iter().cloned());
         out.patterns.extend(sb.patterns.iter().cloned());
 
@@ -2768,7 +2844,17 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
 
         for fa in &sa.fields {
             if let Some(fb) = sb.get_field(fa.label) {
-                let unified_val = ctx.unify_vertices(fa.value, fb.value, span);
+                let fa_v = if sa_groups.is_empty() {
+                    fa.value
+                } else {
+                    ctx.propagate_parent_groups(fa.value, &sa_groups, span)
+                };
+                let fb_v = if sb_groups.is_empty() {
+                    fb.value
+                } else {
+                    ctx.propagate_parent_groups(fb.value, &sb_groups, span)
+                };
+                let unified_val = ctx.unify_vertices(fa_v, fb_v, span);
                 let constraint = merge_field_constraint(fa.constraint, fb.constraint);
                 let slot_idx = out.ensure_field(fa.label, constraint, || unified_val);
                 for a in &fa.attrs {
@@ -2778,7 +2864,9 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     out.push_field_attr(slot_idx, a.clone());
                 }
             } else {
-                let fv = if need_iso_sa {
+                let fv = if !sa_groups.is_empty() {
+                    ctx.propagate_parent_groups(fa.value, &sa_groups, span)
+                } else if need_iso_sa {
                     ctx.clone_vertex(fa.value)
                 } else {
                     fa.value
@@ -2792,7 +2880,9 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         }
         for fb in &sb.fields {
             if sa.get_field(fb.label).is_none() {
-                let fv = if need_iso_sb {
+                let fv = if !sb_groups.is_empty() {
+                    ctx.propagate_parent_groups(fb.value, &sb_groups, span)
+                } else if need_iso_sb {
                     ctx.clone_vertex(fb.value)
                 } else {
                     fb.value
@@ -3320,6 +3410,162 @@ pub fn extract_first_hard_bottom(val: &VertexValue, arena: &EvalArena) -> Option
     extract_first_hard_bottom_inner(val, arena, &mut visited, 0)
 }
 
+#[derive(Clone)]
+enum HardBottomSegment {
+    Field(LabelId),
+    Index(usize),
+}
+
+fn format_hard_bottom_path(segments: &[HardBottomSegment], interner: &FxInterner) -> String {
+    let mut out = String::new();
+    for seg in segments {
+        match seg {
+            HardBottomSegment::Field(lbl) => {
+                let name = interner.resolve(*lbl);
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                out.push_str(name);
+            }
+            HardBottomSegment::Index(idx) => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "[{idx}]");
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn extract_deepest_hard_bottom(
+    val: &VertexValue,
+    arena: &EvalArena,
+    interner: Option<&FxInterner>,
+) -> Option<(usize, BottomPayload)> {
+    let mut visited: Option<FxHashSet<usize>> = None;
+    let mut path: SmallVec<[HardBottomSegment; 8]> = SmallVec::new();
+    let mut best: Option<(usize, SmallVec<[HardBottomSegment; 8]>, BottomPayload)> = None;
+    extract_deepest_hard_bottom_inner(val, arena, &mut visited, 0, &mut path, &mut best);
+    best.map(|(depth, segs, mut bot)| {
+        if depth > 0
+            && !segs.is_empty()
+            && let Some(interner) = interner
+        {
+            let prefix = format_hard_bottom_path(&segs, interner);
+            let with_colon = format!("{prefix}: ");
+            if !bot.message.starts_with(&with_colon) {
+                bot.message = format!("{prefix}: {}", bot.message);
+            }
+        }
+        (depth, bot)
+    })
+}
+
+fn extract_deepest_hard_bottom_inner(
+    val: &VertexValue,
+    arena: &EvalArena,
+    visited: &mut Option<FxHashSet<usize>>,
+    depth: usize,
+    path: &mut SmallVec<[HardBottomSegment; 8]>,
+    best: &mut Option<(usize, SmallVec<[HardBottomSegment; 8]>, BottomPayload)>,
+) {
+    match val {
+        VertexValue::Bottom(b) if b.is_hard_error() => {
+            if best.as_ref().is_none_or(|(bd, _, _)| depth > *bd) {
+                *best = Some((depth, path.clone(), b.clone()));
+            }
+        }
+        VertexValue::Struct(st) => {
+            if depth >= 1 {
+                let set = visited.get_or_insert_with(FxHashSet::default);
+                if !set.insert(Arc::as_ptr(st) as usize) {
+                    return;
+                }
+            }
+            if let Some(sc) = &st.embedded_scalar {
+                extract_deepest_hard_bottom_inner(
+                    sc,
+                    arena,
+                    visited,
+                    depth.saturating_add(1),
+                    path,
+                    best,
+                );
+            }
+            for f in &st.fields {
+                if f.constraint == FieldConstraint::Optional {
+                    continue;
+                }
+                let fv = arena.vertex(f.value);
+                if (fv.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
+                    continue;
+                }
+                path.push(HardBottomSegment::Field(f.label));
+                extract_deepest_hard_bottom_inner(
+                    &fv.value,
+                    arena,
+                    visited,
+                    depth.saturating_add(1),
+                    path,
+                    best,
+                );
+                path.pop();
+            }
+        }
+        VertexValue::List(list) => {
+            if depth >= 1 {
+                let set = visited.get_or_insert_with(FxHashSet::default);
+                if !set.insert(Arc::as_ptr(list) as usize) {
+                    return;
+                }
+            }
+            for (idx, &eid) in list.elems.iter().enumerate() {
+                let ev = arena.vertex(eid);
+                if (ev.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
+                    continue;
+                }
+                path.push(HardBottomSegment::Index(idx));
+                extract_deepest_hard_bottom_inner(
+                    &ev.value,
+                    arena,
+                    visited,
+                    depth.saturating_add(1),
+                    path,
+                    best,
+                );
+                path.pop();
+            }
+        }
+        VertexValue::Disjunction(disj) => {
+            if let Some(dv) = disj.default_vertex {
+                let dvv = arena.vertex(dv);
+                if (dvv.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) == 0 {
+                    extract_deepest_hard_bottom_inner(
+                        &dvv.value,
+                        arena,
+                        visited,
+                        depth.saturating_add(1),
+                        path,
+                        best,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_struct_parent_groups(st: &StructData) -> SmallVec<[EnvId; 2]> {
+    let mut groups: SmallVec<[EnvId; 2]> = SmallVec::new();
+    for cs in &st.closed_sets {
+        for &g in &cs.parent_groups {
+            if !groups.contains(&g) {
+                groups.push(g);
+            }
+        }
+    }
+    groups
+}
+
 fn extract_first_hard_bottom_inner(
     val: &VertexValue,
     arena: &EvalArena,
@@ -3459,7 +3705,9 @@ fn closed_struct_rejects_field(
                 || !sa.closed_sets.iter().any(|sa_cs| {
                     (cs.def_env.is_some() && sa_cs.conjunct_env == cs.def_env)
                         || (cs.conjunct_env.is_some() && sa_cs.conjunct_env == cs.conjunct_env)
-                        || (cs.closed_group.is_some() && sa_cs.closed_group == cs.closed_group)
+                        || cs.closed_group.is_some_and(|cg| {
+                            sa_cs.closed_group == Some(cg) || sa_cs.parent_groups.contains(&cg)
+                        })
                 }))
     })
 }

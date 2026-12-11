@@ -1106,3 +1106,165 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
     assert!(export_json(&mutual_disj_out.value).is_err());
 }
 
+#[test]
+fn cuenv_compat_regressions_bugs_1_to_4() {
+    // Bug #1: Nested disjunction inside a list element referencing a sibling element
+    // must not leave stale `current_eval_vertex` corrupting `speculative_redirects`.
+    let bug1 = eval_json(
+        r#"
+        #Task: { command!: string }
+        #TaskGroup: { type: "group", tasks: [...(#Task | #TaskGroup | #TaskSequence)] }
+        #TaskSequence: [...(#Task | #TaskGroup | #TaskSequence)]
+        tasks: [string]: (#Task | #TaskGroup) | #TaskSequence
+        tasks: {
+            pipeline: [
+                { command: "echo first" },
+                { command: "echo \(pipeline[0].command)" },
+            ]
+        }
+        "#,
+    );
+    assert_eq!(
+        bug1["tasks"]["pipeline"][1]["command"],
+        serde_json::json!("echo echo first")
+    );
+
+    // Bug #2: Closed definition refining a referenced/imported definition through a nested
+    // list/struct keeps outer closedness as OR while preserving inner `#Task2` closedness.
+    let bug2_ok = eval_json(
+        r#"
+        #Task2: { with?: { [string]: string } }
+        #A2: { tasks: [...#Task2] }
+        #B2: #A2 & { tasks: [{ with: { name: "x" } }] }
+        out2: #B2 & { tasks: [{ with: { other: "y" } }] }
+        "#,
+    );
+    assert_eq!(
+        bug2_ok["out2"]["tasks"][0]["with"],
+        serde_json::json!({"name": "x", "other": "y"})
+    );
+
+    // Tight nested schema without pattern constraint still rejects disallowed fields.
+    let bug2_bad_nested = eval_src(
+        r#"
+        #Task2: { with?: { name?: string, other?: string } }
+        #A2: { tasks: [...#Task2] }
+        #B2: #A2 & { tasks: [{ with: { name: "x" } }] }
+        out3: #B2 & { tasks: [{ with: { nope: "z" } }] }
+        "#,
+    );
+    assert!(
+        bug2_bad_nested
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::NotAllowedField),
+        "expected NotAllowedField for out3: {:?}",
+        bug2_bad_nested.value.collect_errors()
+    );
+
+    // Direct `#Cfg` refinement without `...` still rejects extra sibling fields on closed sub-structs.
+    let bug2_bad_cfg = eval_src(
+        r#"
+        #Cfg: { _u: { a: 1 } }
+        #Infra: #Cfg & { _u: { b: 2 } }
+        out: #Infra
+        "#,
+    );
+    assert!(
+        bug2_bad_cfg
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::NotAllowedField),
+        "expected NotAllowedField for #Infra: {:?}",
+        bug2_bad_cfg.value.collect_errors()
+    );
+
+    // Bug #3A: Comprehension inside a closed definition shares `closed_group` with a `PostfixOpened` embedding.
+    let bug3a_ok = eval_json(
+        r#"
+        #Cfg: { _u: { if false { a: 1 } } }
+        #Infra: {
+            #Cfg...
+            if true {
+                _u: b: 2
+            }
+        }
+        out: #Infra
+        "#,
+    );
+    assert_eq!(bug3a_ok["out"], serde_json::json!({}));
+
+    let bug3a_bad = eval_src(
+        r#"
+        #Cfg: { _u: { if false { a: 1 } } }
+        #Infra: {
+            #Cfg...
+            if true {
+                _u: b: 2
+            }
+        }
+        out: #Infra & { _u: bogus: 3 }
+        "#,
+    );
+    assert!(
+        bug3a_bad
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::NotAllowedField),
+        "expected NotAllowedField on external _u field: {:?}",
+        bug3a_bad.value.collect_errors()
+    );
+
+    // Bug #3B (part 1): Failing `if` guard on struct with an existing field error preserves the field error path.
+    let bug3b_guard = eval_src(
+        r#"
+        #S3State: {
+            addressing: "path-style" | "virtual-hosted"
+            if addressing == "virtual-hosted" {
+                bucket!: string
+            }
+        }
+        s: #S3State & { addressing: "dns" }
+        "#,
+    );
+    assert!(
+        export_json(&bug3b_guard.value)
+            .unwrap_err()
+            .to_string()
+            .contains("s.addressing"),
+        "expected s.addressing field error, got {:?} / errors {:?}",
+        export_json(&bug3b_guard.value),
+        bug3b_guard.value.collect_errors()
+    );
+
+    // Bug #3B (part 2): Empty disjunction reports deepest failing branch path rather than shallowest branch conflict.
+    let bug3b_disj = eval_src(
+        r#"
+        #Policy: {
+            allowInfrastructure?: [..."plan" | "apply"]
+        }
+        #WithPolicies: {
+            value!: string
+            policies?: [...#Policy]
+        }
+        #EnvVar: string | #WithPolicies
+        env: {
+            TOKEN: #EnvVar & { value: "x", policies: [{ allowInfrastucture: ["plan"] }] }
+        }
+        "#,
+    );
+    let disj_errs = bug3b_disj.value.collect_errors();
+    let msg_text: String = disj_errs
+        .iter()
+        .map(|e| e.message.as_ref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        msg_text.contains("policies[0].allowInfrastucture"),
+        "expected deepest branch error path policies[0].allowInfrastucture, got: {msg_text}"
+    );
+}
+

@@ -293,6 +293,7 @@ where
                     && state.speculative_redirects.is_empty()
                     && state.transient_cycles.is_empty()
                     && state.pending_cycle_checks.is_empty()
+                    && state.active_parent_groups.is_empty()
                     && !cycle_detector.is_visiting_struct(res)
                     && !cycle_detector.is_evaluating(res)
                     && !state.active_expand.contains(&res);
@@ -303,7 +304,13 @@ where
                     && !cycle_detector.is_visiting_struct(cached)
                     && !cycle_detector.is_evaluating(cached)
                 {
-                    return cached;
+                    let pgroups = crate::engine::collect_parent_groups(env, state);
+                    return crate::engine::attach_parent_groups_to_vertex(
+                        cached,
+                        &pgroups,
+                        state,
+                        span,
+                    );
                 }
                 let mut recipes = Vec::new();
                 let mut extra = Vec::new();
@@ -353,7 +360,13 @@ where
                         state.closed_def_cache.insert((res, allow_sib), closed_v);
                         state.closed_def_epochs.insert((res, allow_sib), res_epoch);
                     }
-                    return closed_v;
+                    let pgroups = crate::engine::collect_parent_groups(env, state);
+                    return crate::engine::attach_parent_groups_to_vertex(
+                        closed_v,
+                        &pgroups,
+                        state,
+                        span,
+                    );
                 }
             }
             if !label.is_definition()
@@ -494,10 +507,11 @@ where
                 );
                 branches.push((arm.is_default, vid));
             }
-            let norm = default_resolver.normalize_disjunction(
+            let norm = default_resolver.normalize_disjunction_with_interner(
                 branches,
                 has_defaults,
                 &mut state.arena,
+                state.hir.interner(),
                 span,
             );
             state.arena.alloc_val(norm, span)
@@ -674,7 +688,9 @@ where
                     && !cycle_detector.is_visiting_struct(res)
                     && !cycle_detector.is_evaluating(res)
                     && !state.active_expand.contains(&res);
-                let can_cache_def = can_read_def && state.eval_delegations.is_empty();
+                let can_cache_def = can_read_def
+                    && state.eval_delegations.is_empty()
+                    && state.active_parent_groups.is_empty();
                 let res_epoch = state.arena.vertex(res).epoch;
                 if can_read_def
                     && let Some(&cached) = state.closed_def_cache.get(&(res, allow_sib))
@@ -682,7 +698,13 @@ where
                     && !cycle_detector.is_visiting_struct(cached)
                     && !cycle_detector.is_evaluating(cached)
                 {
-                    return cached;
+                    let pgroups = crate::engine::collect_parent_groups(env, state);
+                    return crate::engine::attach_parent_groups_to_vertex(
+                        cached,
+                        &pgroups,
+                        state,
+                        span,
+                    );
                 }
                 if !cycle_detector.is_visiting_struct(res) && !state.active_expand.contains(&res) {
                     materialize_vertex_with_policies(
@@ -762,7 +784,13 @@ where
                         state.closed_def_cache.insert((res, allow_sib), closed_v);
                         state.closed_def_epochs.insert((res, allow_sib), res_epoch);
                     }
-                    return closed_v;
+                    let pgroups = crate::engine::collect_parent_groups(env, state);
+                    return crate::engine::attach_parent_groups_to_vertex(
+                        closed_v,
+                        &pgroups,
+                        state,
+                        span,
+                    );
                 }
             } else if label.is_definition()
                 && state.arena.vertex(res).state == EvalState::Evaluated
@@ -777,7 +805,9 @@ where
                     && !cycle_detector.is_visiting_struct(res)
                     && !cycle_detector.is_evaluating(res)
                     && !state.active_expand.contains(&res);
-                let can_cache_def = can_read_def && state.eval_delegations.is_empty();
+                let can_cache_def = can_read_def
+                    && state.eval_delegations.is_empty()
+                    && state.active_parent_groups.is_empty();
                 let res_epoch = state.arena.vertex(res).epoch;
                 if can_read_def
                     && let Some(&cached) = state.closed_def_cache.get(&(res, allow_sib))
@@ -785,7 +815,13 @@ where
                     && !cycle_detector.is_visiting_struct(cached)
                     && !cycle_detector.is_evaluating(cached)
                 {
-                    return cached;
+                    let pgroups = crate::engine::collect_parent_groups(env, state);
+                    return crate::engine::attach_parent_groups_to_vertex(
+                        cached,
+                        &pgroups,
+                        state,
+                        span,
+                    );
                 }
                 let cm = CloseMode::RecursiveClosed {
                     allow_embedding_siblings: allow_sib,
@@ -866,10 +902,11 @@ where
                     closed_branches.push((b.is_default, b.vertex));
                 }
                 if changed {
-                    let norm = default_resolver.normalize_disjunction(
+                    let norm = default_resolver.normalize_disjunction_with_interner(
                         closed_branches,
                         d.has_marked_default,
                         &mut state.arena,
+                        state.hir.interner(),
                         span,
                     );
                     let out_vid = state.arena.alloc_val(norm, span);
@@ -883,7 +920,13 @@ where
                         state.closed_def_cache.insert((res, allow_sib), out_vid);
                         state.closed_def_epochs.insert((res, allow_sib), res_epoch);
                     }
-                    return out_vid;
+                    let pgroups = crate::engine::collect_parent_groups(env, state);
+                    return crate::engine::attach_parent_groups_to_vertex(
+                        out_vid,
+                        &pgroups,
+                        state,
+                        span,
+                    );
                 }
             }
             let _ = close_mode;
@@ -2242,8 +2285,13 @@ where
             }
             let branches: Vec<(bool, VertexId)> =
                 list.elems.iter().copied().map(|v| (false, v)).collect();
-            let norm =
-                default_resolver.normalize_disjunction(branches, false, &mut state.arena, span);
+            let norm = default_resolver.normalize_disjunction_with_interner(
+                branches,
+                false,
+                &mut state.arena,
+                state.hir.interner(),
+                span,
+            );
             state.arena.alloc_val(norm, span)
         }
         UniverseSymbol::Error => {
@@ -4058,6 +4106,37 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
     CD: CycleDetector,
     DR: DefaultResolver,
 {
+    let prev_cur = state.current_eval_vertex.take();
+    materialize_regular_for_disjunction_inner(
+        id,
+        depth,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+    state.current_eval_vertex = prev_cur;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
+    id: VertexId,
+    depth: usize,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
     if depth > 1024 {
         return;
     }
@@ -4141,7 +4220,7 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
                 if !slot.label.is_regular() || slot.constraint == FieldConstraint::Optional {
                     continue;
                 }
-                materialize_regular_for_disjunction(
+                materialize_regular_for_disjunction_inner(
                     slot.value,
                     depth + 1,
                     state,
@@ -4164,7 +4243,7 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
         }
         MatRegItem::List(list) => {
             for &elem in &list.elems {
-                materialize_regular_for_disjunction(
+                materialize_regular_for_disjunction_inner(
                     elem,
                     depth + 1,
                     state,
@@ -4798,6 +4877,7 @@ pub(crate) fn apply_inherited_closed_to_value(
                     def_env: Some(env),
                     conjunct_env: Some(env),
                     closed_group: arena.env(env).closed_group,
+                    parent_groups: SmallVec::new(),
                     span,
                 });
             }

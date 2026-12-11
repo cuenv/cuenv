@@ -430,6 +430,8 @@ pub struct ClosedSet {
     pub conjunct_env: Option<EnvId>,
     /// Shared enclosing conjunction `EnvId` propagated down child fields.
     pub closed_group: Option<EnvId>,
+    /// Enclosing conjunction `EnvId`s of parent definitions refining this instantiated definition.
+    pub parent_groups: SmallVec<[EnvId; 2]>,
     pub span: Span,
 }
 

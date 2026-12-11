@@ -92,6 +92,9 @@ pub struct EngineState<'hir, R> {
     pub(crate) active_def_lookups: SmallVec<[VertexId; 8]>,
     pub(crate) unify_memo: FxHashMap<(VertexId, u32, VertexId, u32), VertexId>,
     pub(crate) applied_def_memo: FxHashMap<(VertexId, u32, VertexId, u32), bool>,
+    pub(crate) active_parent_groups: SmallVec<[EnvId; 4]>,
+    pub(crate) vertex_parent_groups: FxHashMap<VertexId, SmallVec<[EnvId; 2]>>,
+    pub(crate) parent_group_tag_cache: FxHashMap<(VertexId, u32, SmallVec<[EnvId; 2]>), VertexId>,
 }
 
 impl<'hir, R> EngineState<'hir, R> {
@@ -183,6 +186,9 @@ impl<'hir, R: StdlibRegistry>
                 active_def_lookups: SmallVec::new(),
                 unify_memo: FxHashMap::default(),
                 applied_def_memo: FxHashMap::default(),
+                active_parent_groups: SmallVec::new(),
+                vertex_parent_groups: FxHashMap::default(),
+                parent_group_tag_cache: FxHashMap::default(),
             },
             unifier,
             bound_checker,
@@ -297,6 +303,11 @@ where
     #[inline]
     fn interner(&self) -> &FxInterner {
         self.state.hir.interner()
+    }
+
+    #[inline]
+    fn arena_and_interner_mut(&mut self) -> (&mut EvalArena, &FxInterner) {
+        (&mut self.state.arena, self.state.hir.interner())
     }
 
     fn eval_vertex_id(&mut self, id: VertexId) -> VertexId {
@@ -426,6 +437,288 @@ where
             self.default_resolver,
         );
     }
+
+    fn propagate_parent_groups(
+        &mut self,
+        vid: VertexId,
+        groups: &[EnvId],
+        span: Span,
+    ) -> VertexId {
+        attach_parent_groups_to_vertex(vid, groups, self.state, span)
+    }
+}
+
+pub(crate) fn collect_parent_groups<R: StdlibRegistry>(
+    env: EnvId,
+    state: &EngineState<'_, R>,
+) -> SmallVec<[EnvId; 2]> {
+    let mut out: SmallVec<[EnvId; 2]> = SmallVec::new();
+    if let Some(cg) = state.arena.env(env).closed_group {
+        out.push(cg);
+    }
+    for &g in &state.active_parent_groups {
+        if !out.contains(&g) {
+            out.push(g);
+        }
+    }
+    out
+}
+
+pub(crate) fn attach_parent_groups_to_vertex<R: StdlibRegistry>(
+    vid: VertexId,
+    groups: &[EnvId],
+    state: &mut EngineState<'_, R>,
+    span: Span,
+) -> VertexId {
+    if groups.is_empty() {
+        return vid;
+    }
+    let can_cache = state.arena.vertex(vid).state == EvalState::Evaluated
+        && state.speculative_redirects.is_empty()
+        && state.transient_cycles.is_empty()
+        && state.pending_cycle_checks.is_empty();
+    let v_epoch = state.arena.vertex(vid).epoch;
+    let key = if can_cache {
+        let mut kg: SmallVec<[EnvId; 2]> = SmallVec::from_slice(groups);
+        kg.sort_by_key(|e| e.raw());
+        kg.dedup();
+        let k = (vid, v_epoch, kg);
+        if let Some(&cached) = state.parent_group_tag_cache.get(&k) {
+            return cached;
+        }
+        Some(k)
+    } else {
+        None
+    };
+    let mut memo: FxHashMap<VertexId, VertexId> = FxHashMap::default();
+    let out = attach_parent_groups_inner(vid, groups, state, span, &mut memo, 0);
+    if let Some(k) = key {
+        state.parent_group_tag_cache.insert(k, out);
+    }
+    out
+}
+
+fn attach_parent_groups_inner<R: StdlibRegistry>(
+    vid: VertexId,
+    groups: &[EnvId],
+    state: &mut EngineState<'_, R>,
+    span: Span,
+    memo: &mut FxHashMap<VertexId, VertexId>,
+    depth: u8,
+) -> VertexId {
+    if depth > 64 {
+        return vid;
+    }
+    if let Some(&mapped) = memo.get(&vid) {
+        return mapped;
+    }
+    memo.insert(vid, vid);
+
+    let (v_state, v_val) = {
+        let v = state.arena.vertex(vid);
+        (v.state, v.value.clone())
+    };
+    if v_state != EvalState::Evaluated {
+        let mut merged: SmallVec<[EnvId; 2]> = state
+            .vertex_parent_groups
+            .get(&vid)
+            .cloned()
+            .unwrap_or_default();
+        let conjs = &state.arena.vertex(vid).conjuncts;
+        let mut added = false;
+        for &g in groups {
+            let already_own_group = !conjs.is_empty()
+                && conjs
+                    .iter()
+                    .all(|c| c.env == g || state.arena.env(c.env).closed_group == Some(g));
+            if !already_own_group && !merged.contains(&g) {
+                merged.push(g);
+                added = true;
+            }
+        }
+        if !added {
+            return vid;
+        }
+        let copy_v = state.arena.vertex(vid).clone();
+        let copy_vid = state.arena.alloc_vertex(copy_v);
+        state.vertex_parent_groups.insert(copy_vid, merged);
+        memo.insert(vid, copy_vid);
+        return copy_vid;
+    }
+
+    let out = match v_val {
+        VertexValue::Struct(st_arc) => {
+            let cs_needs = st_arc.closed_sets.iter().any(|cs| {
+                groups
+                    .iter()
+                    .any(|&g| cs.closed_group != Some(g) && !cs.parent_groups.contains(&g))
+            });
+            let mut new_fields: Option<Vec<FieldSlot>> = None;
+            for (idx, f) in st_arc.fields.iter().enumerate() {
+                if !f.label.is_regular() {
+                    continue;
+                }
+                let child_state = state.arena.vertex(f.value).state;
+                let maybe_container = child_state != EvalState::Evaluated
+                    || matches!(
+                        &state.arena.vertex(f.value).value,
+                        VertexValue::Struct(_)
+                            | VertexValue::List(_)
+                            | VertexValue::Disjunction(_)
+                    );
+                if !maybe_container {
+                    continue;
+                }
+                let mapped_child = attach_parent_groups_inner(
+                    f.value,
+                    groups,
+                    state,
+                    span,
+                    memo,
+                    depth.saturating_add(1),
+                );
+                if mapped_child != f.value {
+                    let fields_vec =
+                        new_fields.get_or_insert_with(|| st_arc.fields.clone());
+                    fields_vec[idx].value = mapped_child;
+                }
+            }
+            if !cs_needs && new_fields.is_none() {
+                return vid;
+            }
+            let mut st = (*st_arc).clone();
+            if cs_needs {
+                for cs in &mut st.closed_sets {
+                    for &g in groups {
+                        if cs.closed_group != Some(g) && !cs.parent_groups.contains(&g) {
+                            cs.parent_groups.push(g);
+                        }
+                    }
+                }
+            }
+            if let Some(fields) = new_fields {
+                st.fields = fields;
+                st.field_index = None;
+            }
+            let orig_v = state.arena.vertex(vid);
+            let mut new_v = Vertex::new(span);
+            new_v.value = VertexValue::struct_val(st);
+            new_v.state = EvalState::Evaluated;
+            new_v.conjuncts = orig_v.conjuncts.clone();
+            new_v.origin_structs = orig_v.origin_structs.clone();
+            state.arena.alloc_vertex(new_v)
+        }
+        VertexValue::List(list_arc) => {
+            let mut changed = false;
+            let mut new_elems = list_arc.elems.clone();
+            for elem_slot in &mut new_elems {
+                let mapped = attach_parent_groups_inner(
+                    *elem_slot,
+                    groups,
+                    state,
+                    span,
+                    memo,
+                    depth.saturating_add(1),
+                );
+                if mapped != *elem_slot {
+                    *elem_slot = mapped;
+                    changed = true;
+                }
+            }
+            let new_open_elem = match list_arc.open_elem {
+                Some(oe) => {
+                    let mapped = attach_parent_groups_inner(
+                        oe,
+                        groups,
+                        state,
+                        span,
+                        memo,
+                        depth.saturating_add(1),
+                    );
+                    if mapped != oe {
+                        changed = true;
+                    }
+                    Some(mapped)
+                }
+                None => None,
+            };
+            if !changed {
+                return vid;
+            }
+            let new_val = VertexValue::list_val(crate::graph::ListData {
+                elems: new_elems,
+                is_open: list_arc.is_open,
+                open_elem: new_open_elem,
+                validators: list_arc.validators.clone(),
+            });
+            let orig_v = state.arena.vertex(vid);
+            let mut new_v = Vertex::new(span);
+            new_v.value = new_val;
+            new_v.state = EvalState::Evaluated;
+            new_v.conjuncts = orig_v.conjuncts.clone();
+            new_v.origin_structs = orig_v.origin_structs.clone();
+            state.arena.alloc_vertex(new_v)
+        }
+        VertexValue::Disjunction(d_arc) => {
+            let mut changed = false;
+            let mut new_variants = SmallVec::with_capacity(d_arc.variants.len());
+            let mut new_default = d_arc.default_vertex;
+            for b in &d_arc.variants {
+                let tagged = attach_parent_groups_inner(
+                    b.vertex,
+                    groups,
+                    state,
+                    span,
+                    memo,
+                    depth.saturating_add(1),
+                );
+                if tagged != b.vertex {
+                    changed = true;
+                    if new_default == Some(b.vertex) {
+                        new_default = Some(tagged);
+                    }
+                }
+                new_variants.push(crate::graph::DisjunctBranch {
+                    is_default: b.is_default,
+                    vertex: tagged,
+                });
+            }
+            if !changed {
+                return vid;
+            }
+            let new_val = VertexValue::disj_val(crate::graph::DisjunctionData {
+                variants: new_variants,
+                default_vertex: new_default,
+                has_marked_default: d_arc.has_marked_default,
+            });
+            let orig_v = state.arena.vertex(vid);
+            let mut new_v = Vertex::new(span);
+            new_v.value = new_val;
+            new_v.state = EvalState::Evaluated;
+            new_v.conjuncts = orig_v.conjuncts.clone();
+            new_v.origin_structs = orig_v.origin_structs.clone();
+            state.arena.alloc_vertex(new_v)
+        }
+        _ => vid,
+    };
+    if out != vid {
+        memo.insert(vid, out);
+    }
+    out
+}
+
+fn struct_has_evaluated_field_hard_bottom(target_vid: VertexId, arena: &EvalArena) -> bool {
+    let VertexValue::Struct(st) = &arena.vertex(target_vid).value else {
+        return false;
+    };
+    st.fields.iter().any(|f| {
+        if !f.label.is_regular() || f.constraint == FieldConstraint::Optional {
+            return false;
+        }
+        let fv = arena.vertex(f.value);
+        fv.state == EvalState::Evaluated
+            && crate::lattice::has_hard_bottom_recursive(&fv.value, arena)
+    })
 }
 
 impl<'hir, R, U, B, C, CD, DR> CueEvalEngine<'hir, R, U, B, C, CD, DR>
@@ -1678,9 +1971,33 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
+    if !state.active_parent_groups.is_empty() {
+        return None;
+    }
     let lv = state.arena.vertex(lhs);
     let rv = state.arena.vertex(rhs);
     if lv.state != EvalState::Evaluated || rv.state != EvalState::Evaluated {
+        return None;
+    }
+    let (struct_val, other_val) = match (&lv.value, &rv.value) {
+        (VertexValue::Struct(dst_st), VertexValue::Disjunction(d)) => (dst_st, d),
+        (VertexValue::Disjunction(d), VertexValue::Struct(dst_st)) => (dst_st, d),
+        _ => return None,
+    };
+    let other_pg_mismatch = other_val.variants.iter().any(|b| {
+        let VertexValue::Struct(src_st) = &state.arena.vertex(b.vertex).value else {
+            return false;
+        };
+        src_st.closed_sets.iter().any(|scs| {
+            scs.parent_groups.iter().any(|&g| {
+                struct_val
+                    .closed_sets
+                    .iter()
+                    .any(|dcs| dcs.from_enclosing_def && dcs.closed_group == Some(g))
+            })
+        })
+    });
+    if other_pg_mismatch {
         return None;
     }
     match (&lv.value, &rv.value) {
@@ -1789,6 +2106,9 @@ where
         && state.transient_cycles.is_empty()
         && state.pending_cycle_checks.is_empty()
         && state.eval_delegations.is_empty()
+        && state.active_parent_groups.is_empty()
+        && !state.vertex_parent_groups.contains_key(&lhs)
+        && !state.vertex_parent_groups.contains_key(&rhs)
         && !cycle_detector.is_visiting_struct(lhs)
         && !cycle_detector.is_evaluating(lhs)
         && !cycle_detector.is_visiting_struct(rhs)
@@ -1914,7 +2234,30 @@ where
                     }
             )
     };
-    if lhs_was_eval
+    let struct_has_matching_pg = |target: VertexId, src: VertexId| -> bool {
+        let VertexValue::Struct(dst_st) = &state.arena.vertex(target).value else {
+            return false;
+        };
+        let VertexValue::Struct(src_st) = &state.arena.vertex(src).value else {
+            return false;
+        };
+        src_st.closed_sets.iter().any(|scs| {
+            scs.parent_groups.iter().any(|&g| {
+                dst_st
+                    .closed_sets
+                    .iter()
+                    .any(|dcs| dcs.from_enclosing_def && dcs.closed_group == Some(g))
+            })
+        })
+    };
+    let skip_return_lhs = !state.active_parent_groups.is_empty()
+        || state.vertex_parent_groups.contains_key(&rhs)
+        || struct_has_matching_pg(lhs, rhs);
+    let skip_return_rhs = !state.active_parent_groups.is_empty()
+        || state.vertex_parent_groups.contains_key(&lhs)
+        || struct_has_matching_pg(rhs, lhs);
+    if !skip_return_lhs
+        && lhs_was_eval
         && matches!(&state.arena.vertex(lhs).value, VertexValue::Struct(_))
         && !rhs_conjs.is_empty()
         && (rhs_conjs.iter().all(|c| {
@@ -1927,7 +2270,8 @@ where
     {
         return lhs;
     }
-    if rhs_was_eval
+    if !skip_return_rhs
+        && rhs_was_eval
         && matches!(&state.arena.vertex(rhs).value, VertexValue::Struct(_))
         && !lhs_conjs.is_empty()
         && (lhs_conjs.iter().all(|c| {
@@ -1971,10 +2315,20 @@ where
                 || matches!(c.source, ConjunctSource::Expr(_))
         });
     if has_struct_hint {
-        if lhs_conjs.is_empty() {
-            let rhs_env = rhs_conjs[0].env;
+        let lhs_has_pg =
+            !state.vertex_parent_groups.is_empty() && state.vertex_parent_groups.contains_key(&lhs);
+        let rhs_has_pg =
+            !state.vertex_parent_groups.is_empty() && state.vertex_parent_groups.contains_key(&rhs);
+        if lhs_conjs.is_empty() || lhs_has_pg {
+            let lhs_env = state
+                .arena
+                .vertex(lhs)
+                .conjuncts
+                .first()
+                .map(|c| c.env)
+                .unwrap_or_else(|| rhs_conjs[0].env);
             state.arena.vertex_mut(combined).conjuncts.push(Conjunct {
-                env: rhs_env,
+                env: lhs_env,
                 source: ConjunctSource::Vertex(lhs),
                 close_mode: CloseMode::Open,
                 span,
@@ -1983,7 +2337,7 @@ where
         } else {
             state.arena.vertex_mut(combined).conjuncts.extend(lhs_conjs);
         }
-        if rhs_conjs.is_empty() {
+        if rhs_conjs.is_empty() || rhs_has_pg {
             let fallback_env = state.arena.vertex(combined).conjuncts[0].env;
             state.arena.vertex_mut(combined).conjuncts.push(Conjunct {
                 env: fallback_env,
@@ -2062,6 +2416,9 @@ where
         && state.transient_cycles.is_empty()
         && state.pending_cycle_checks.is_empty()
         && state.eval_delegations.is_empty()
+        && state.active_parent_groups.is_empty()
+        && !state.vertex_parent_groups.contains_key(&lhs)
+        && !state.vertex_parent_groups.contains_key(&rhs)
     {
         let cv = state.arena.vertex(combined);
         if cv.state == EvalState::Evaluated
@@ -2115,6 +2472,16 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
     }
 
     let pcc_before = state.pending_cycle_checks.len();
+    let apg_mark = state.active_parent_groups.len();
+    if !state.vertex_parent_groups.is_empty()
+        && let Some(pgs) = state.vertex_parent_groups.get(&id).cloned()
+    {
+        for g in pgs {
+            if !state.active_parent_groups.contains(&g) {
+                state.active_parent_groups.push(g);
+            }
+        }
+    }
     state.eval_depth += 1;
     eval_vertex_with_policies_body(
         id,
@@ -2127,6 +2494,7 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
         default_resolver,
     );
     state.eval_depth -= 1;
+    state.active_parent_groups.truncate(apg_mark);
     cycle_detector.exit_vertex(id);
     if state.eval_depth > 0
         && matches!(
@@ -2624,9 +2992,12 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                                 HirExpr::Ref { .. } | HirExpr::Selector { .. }
                             )
                     );
+                let target_has_pg = !state.vertex_parent_groups.is_empty()
+                    && state.vertex_parent_groups.contains_key(&target);
                 let before_r = recipes.len();
                 let before_e = extra_vals.len();
                 let unwrapped = !target_is_field_ref
+                    && !target_has_pg
                     && try_unwrap_vertex_recipes(
                         target,
                         c.close_mode,
@@ -2757,7 +3128,9 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                             caller_env: None,
                         });
                     }
-                    let pushed_del = if let Some(cur) = state.current_eval_vertex {
+                    let pushed_del = if let Some(cur) = state.current_eval_vertex
+                        && cur != id
+                    {
                         state.eval_delegations.push((cand, cur));
                         true
                     } else {
@@ -2813,10 +3186,11 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                     branches.push((b.is_default, cand));
                 }
             }
-            let norm = default_resolver.normalize_disjunction(
+            let norm = default_resolver.normalize_disjunction_with_interner(
                 branches,
                 d.has_marked_default,
                 &mut state.arena,
+                state.hir.interner(),
                 span,
             );
             if let VertexValue::Struct(ref st) = norm {
@@ -3885,7 +4259,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                             added_fields.push(lbl);
                         }
                     }
-                    let (eff_s_cm, emb_cg) = match (emb.close_mode.is_inherited_closed(), s_cm) {
+                    let (eff_s_cm, emb_cg) = match (emb.close_mode.is_closed(), s_cm) {
                         (true, CloseMode::PostfixOpened { allow_embedding_siblings }) => (
                             CloseMode::InheritedChildren {
                                 allow_embedding_siblings,
@@ -4238,9 +4612,13 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     }
                 }
                 Err(b) if b.is_hard_error() => {
-                    state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
-                    state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
-                    return;
+                    if struct_has_evaluated_field_hard_bottom(target_vid, &state.arena) {
+                        comp_done[idx] = true;
+                    } else {
+                        state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
+                        state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                        return;
+                    }
                 }
                 Err(_) => {
                     comp_done[idx] = true;
@@ -4305,7 +4683,9 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                             &state.arena.vertex(target_vid).value,
                             VertexValue::Struct(s) if !s.fields.is_empty()
                         );
-                        if b.kind == BottomKind::Cycle && state.eval_depth > 1 && has_fields {
+                        if (b.kind == BottomKind::Cycle && state.eval_depth > 1 && has_fields)
+                            || struct_has_evaluated_field_hard_bottom(target_vid, &state.arena)
+                        {
                             comp_done[idx] = true;
                         } else {
                             state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
@@ -4392,12 +4772,13 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         let any_marked_default = disjunction_splits.iter().any(|s| s.1);
         let mut current_branches: Vec<(StructData, bool, SmallVec<[VertexId; 2]>)> =
             vec![(base_st, any_marked_default, SmallVec::new())];
-        let mut last_bot: Option<BottomPayload> = None;
+        let mut failed_u_vids: SmallVec<[VertexId; 4]> = SmallVec::new();
 
         for (split_idx, (split, split_has_marked, split_owner_cs, split_siblings)) in
             disjunction_splits.iter().enumerate()
         {
             let mut next_branches: Vec<(StructData, bool, SmallVec<[VertexId; 2]>)> = Vec::new();
+            let mut split_failed: SmallVec<[VertexId; 4]> = SmallVec::new();
             for (cur_base, cur_def, cur_chosen) in &current_branches {
                 for &(b_def, b_vid) in split {
                     let mut branch_base = cur_base.clone();
@@ -4494,11 +4875,8 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         default_resolver,
                     );
                     let u_val = state.arena.vertex(u_vid).value.clone();
-                    if let Some(err) = crate::lattice::extract_first_hard_bottom(&u_val, &state.arena)
-                    {
-                        if last_bot.is_none() {
-                            last_bot = Some(err);
-                        }
+                    if crate::lattice::has_hard_bottom_recursive(&u_val, &state.arena) {
+                        split_failed.push(u_vid);
                     } else if let VertexValue::Struct(ust) = u_val {
                         let mut chosen = cur_chosen.clone();
                         chosen.push(eff_b_vid);
@@ -4508,9 +4886,22 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 }
             }
             if next_branches.is_empty() {
+                failed_u_vids = split_failed;
+                let mut best_bot: Option<(usize, BottomPayload)> = None;
+                for &fvid in &failed_u_vids {
+                    let fval = &state.arena.vertex(fvid).value;
+                    if let Some((depth, err)) = crate::lattice::extract_deepest_hard_bottom(
+                        fval,
+                        &state.arena,
+                        Some(state.hir.interner()),
+                    ) && best_bot.as_ref().is_none_or(|(bd, _)| depth > *bd)
+                    {
+                        best_bot = Some((depth, err));
+                    }
+                }
                 let vm = state.arena.vertex_mut(target_vid);
                 vm.value = VertexValue::Bottom(
-                    last_bot.unwrap_or_else(|| {
+                    best_bot.map(|(_, b)| b).unwrap_or_else(|| {
                         BottomPayload::new(
                             BottomKind::Conflict,
                             "empty disjunction (all branches failed)",
@@ -4522,6 +4913,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 vm.mat_flags = 0;
                 return;
             }
+            let _ = &failed_u_vids;
             current_branches = next_branches;
         }
 
@@ -4569,10 +4961,11 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 (is_def, vid)
             })
             .collect();
-        let norm = default_resolver.normalize_disjunction(
+        let norm = default_resolver.normalize_disjunction_with_interner(
             branch_vertices,
             any_marked_default,
             &mut state.arena,
+            state.hir.interner(),
             span,
         );
         let synced = match &norm {
@@ -4882,7 +5275,17 @@ fn install_hir_struct<R, B, C, CD, DR>(
             };
             frame.aliases.push((ha.binding.slot, src));
         }
-        state.arena.alloc_env(frame)
+        let new_env = state.arena.alloc_env(frame);
+        let has_postfix_open_emb = !st_hir.embeddings.is_empty()
+            && state
+                .hir
+                .expr_list(st_hir.embeddings)
+                .iter()
+                .any(|&e| matches!(state.hir.expr(e), HirExpr::PostfixOpen { .. }));
+        if eff_cg.is_none() && (st_hir.closed_hash || cm.is_closed()) && has_postfix_open_emb {
+            state.arena.env_mut(new_env).closed_group = Some(new_env);
+        }
+        new_env
     };
 
     let mut st_data = match std::mem::replace(
@@ -5103,6 +5506,12 @@ fn install_hir_struct<R, B, C, CD, DR>(
     let is_inh = cm.is_inherited_closed() && !st_hir.closed_hash;
     let my_owner_cs = if (st_hir.closed_hash || cm.is_closed()) && !st_hir.has_ellipsis {
         let idx = st_data.closed_sets.len();
+        let mut pgs: SmallVec<[EnvId; 2]> = SmallVec::new();
+        for &g in &state.active_parent_groups {
+            if Some(g) != eff_cg && !pgs.contains(&g) {
+                pgs.push(g);
+            }
+        }
         st_data.closed_sets.push(ClosedSet {
             allowed_fields: local_regular_labels,
             patterns: local_pat_vids,
@@ -5115,6 +5524,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
                 None
             },
             closed_group: eff_cg,
+            parent_groups: pgs,
             span: st_hir.span,
         });
         Some(idx)
@@ -5624,6 +6034,22 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
         }
     }
 
+    let mut st_groups: SmallVec<[EnvId; 2]> = SmallVec::new();
+    for cs in &st.closed_sets {
+        for &g in &cs.parent_groups {
+            if !st_groups.contains(&g) {
+                st_groups.push(g);
+            }
+        }
+    }
+    let mut other_groups: SmallVec<[EnvId; 2]> = SmallVec::new();
+    for cs in &other.closed_sets {
+        for &g in &cs.parent_groups {
+            if !other_groups.contains(&g) {
+                other_groups.push(g);
+            }
+        }
+    }
     for f in &other.fields {
         if let Some(existing) = st.get_field_mut(f.label) {
             existing.constraint = merge_field_constraint(existing.constraint, f.constraint);
@@ -5632,19 +6058,28 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
                     existing.attrs.push(Arc::clone(a));
                 }
             }
-            let old_val = existing.value;
-            let combined_vid = if old_val == f.value {
+            let old_val = if st_groups.is_empty() {
+                existing.value
+            } else {
+                attach_parent_groups_to_vertex(existing.value, &st_groups, state, span)
+            };
+            let other_val = if other_groups.is_empty() {
+                f.value
+            } else {
+                attach_parent_groups_to_vertex(f.value, &other_groups, state, span)
+            };
+            let combined_vid = if old_val == other_val {
                 old_val
             } else {
                 let cv = state.arena.alloc_vertex(Vertex::new(span));
                 let lhs_conjs = state.arena.vertex(old_val).conjuncts.clone();
-                let rhs_conjs = state.arena.vertex(f.value).conjuncts.clone();
+                let rhs_conjs = state.arena.vertex(other_val).conjuncts.clone();
                 let fallback_env = lhs_conjs
                     .first()
                     .or_else(|| rhs_conjs.first())
                     .map(|c| c.env)
                     .unwrap_or_else(|| EnvId::from_raw(0));
-                if lhs_conjs.is_empty() {
+                if lhs_conjs.is_empty() || !st_groups.is_empty() {
                     state.arena.vertex_mut(cv).conjuncts.push(Conjunct {
                         env: fallback_env,
                         source: ConjunctSource::Vertex(old_val),
@@ -5655,10 +6090,10 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
                 } else {
                     state.arena.vertex_mut(cv).conjuncts.extend(lhs_conjs);
                 }
-                if rhs_conjs.is_empty() {
+                if rhs_conjs.is_empty() || !other_groups.is_empty() {
                     state.arena.vertex_mut(cv).conjuncts.push(Conjunct {
                         env: fallback_env,
-                        source: ConjunctSource::Vertex(f.value),
+                        source: ConjunctSource::Vertex(other_val),
                         close_mode: CloseMode::Open,
                         span,
                         caller_env: None,
@@ -5674,8 +6109,12 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
             state.arena.vertex_mut(combined_vid).is_required_field =
                 existing.constraint == FieldConstraint::Required;
         } else {
-            let isolated_v = state.arena.vertex(f.value).clone();
-            let isolated_vid = state.arena.alloc_vertex(isolated_v);
+            let isolated_vid = if other_groups.is_empty() {
+                let isolated_v = state.arena.vertex(f.value).clone();
+                state.arena.alloc_vertex(isolated_v)
+            } else {
+                attach_parent_groups_to_vertex(f.value, &other_groups, state, span)
+            };
             let idx = st.ensure_field(f.label, f.constraint, || isolated_vid);
             for a in &f.attrs {
                 st.push_field_attr(idx, Arc::clone(a));
@@ -5849,7 +6288,9 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
             for sib in &snapshot {
                 if sib.conjunct_env == Some(de)
                     || (cs.conjunct_env.is_some() && sib.conjunct_env == cs.conjunct_env)
-                    || (cs.closed_group.is_some() && sib.closed_group == cs.closed_group)
+                    || cs.closed_group.is_some_and(|cg| {
+                        sib.closed_group == Some(cg) || sib.parent_groups.contains(&cg)
+                    })
                 {
                     for &lbl in &sib.allowed_fields {
                         if !cs.allowed_fields.contains(&lbl) {

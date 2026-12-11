@@ -68,6 +68,7 @@ pub trait UnifyHelper {
     fn arena(&self) -> &EvalArena;
     fn arena_mut(&mut self) -> &mut EvalArena;
     fn interner(&self) -> &FxInterner;
+    fn arena_and_interner_mut(&mut self) -> (&mut EvalArena, &FxInterner);
     fn eval_vertex_id(&mut self, id: VertexId) -> VertexId;
     fn clone_vertex(&mut self, id: VertexId) -> VertexId;
     fn materialize_for_disjunction_check(&mut self, id: VertexId);
@@ -90,6 +91,18 @@ pub trait UnifyHelper {
         fields: &mut [crate::graph::FieldSlot],
         span: Span,
     );
+
+    /// Propagates enclosing refining `parent_groups` onto child field/element vertices
+    /// so nested closed definitions inside them remain mutually compatible.
+    fn propagate_parent_groups(
+        &mut self,
+        vid: VertexId,
+        groups: &[EnvId],
+        span: Span,
+    ) -> VertexId {
+        let _ = (groups, span);
+        vid
+    }
 }
 
 /// Lattice subsumption (`a ⊑ b`) checking whether every instance of `sub` is an instance of `sup`.
@@ -208,6 +221,20 @@ pub trait DefaultResolver {
         arena: &mut EvalArena,
         span: Span,
     ) -> VertexValue;
+
+    /// Normalizes a disjunction with access to the label interner so deepest nested field paths
+    /// can be preserved when every branch fails.
+    fn normalize_disjunction_with_interner(
+        &self,
+        branches: Vec<(bool, VertexId)>,
+        is_marked_disjunction: bool,
+        arena: &mut EvalArena,
+        interner: &FxInterner,
+        span: Span,
+    ) -> VertexValue {
+        let _ = interner;
+        self.normalize_disjunction(branches, is_marked_disjunction, arena, span)
+    }
 }
 
 /// Engine expanding chained `for`/`if`/`let`/`try` comprehensions in structs and lists.
