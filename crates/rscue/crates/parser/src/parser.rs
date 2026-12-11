@@ -937,13 +937,13 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                 }
                 TokenKind::Ident if self.config.allow_try_clauses && tok.slice == "try" => {
                     let pk = self.peek().kind;
-                    if pk == TokenKind::LBrace || pk.is_ident_like() {
-                        if let Ok(comp) = self.try_parse_comprehension_in_struct() {
-                            return LabelOutcome::Decl(Decl::Embedding(EmbeddingDecl {
-                                span: comp.span,
-                                kind: EmbeddingKind::Comprehension(comp),
-                            }));
-                        }
+                    if (pk == TokenKind::LBrace || pk.is_ident_like())
+                        && let Ok(comp) = self.try_parse_comprehension_in_struct()
+                    {
+                        return LabelOutcome::Decl(Decl::Embedding(EmbeddingDecl {
+                            span: comp.span,
+                            kind: EmbeddingKind::Comprehension(comp),
+                        }));
                     }
                 }
                 _ => {}

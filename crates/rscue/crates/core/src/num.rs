@@ -990,10 +990,10 @@ where
     F: Fn(char) -> bool,
 {
     let clean = validate_and_strip_underscores(digits, is_digit, orig)?;
-    if clean.len() <= 30 {
-        if let Ok(val) = i128::from_str_radix(&clean, radix) {
-            return Ok(CueInt::Small(val));
-        }
+    if clean.len() <= 30
+        && let Ok(val) = i128::from_str_radix(&clean, radix)
+    {
+        return Ok(CueInt::Small(val));
     }
     let big = BigInt::parse_bytes(clean.as_bytes(), radix)
         .ok_or_else(|| NumericError::InvalidLiteral(orig.to_string()))?;
