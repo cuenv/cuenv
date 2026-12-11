@@ -222,6 +222,35 @@ inc: int
     let err_s = String::from_utf8_lossy(&out_bad.stderr);
     assert!(err_s.contains("bad.cue:"), "stderr: {err_s}");
     assert!(err_s.contains("conflicting"), "stderr: {err_s}");
+
+    // 8. `-e` emits empty stderr with no spurious `__` diagnostics, while real user `__` errors surface
+    let out_clean_e = run_rescue(&dir.path, &["eval", "-t", "env=dev", "-T", "-e", "a"]);
+    assert!(out_clean_e.status.success());
+    assert!(
+        out_clean_e.stderr.is_empty(),
+        "unexpected stderr on -e: {}",
+        String::from_utf8_lossy(&out_clean_e.stderr)
+    );
+
+    dir.write("reserved.cue", "__user_bad: 1\n");
+    let out_reserved_file = run_rescue(&dir.path, &["eval", "reserved.cue"]);
+    assert!(!out_reserved_file.status.success());
+    let res_err = String::from_utf8_lossy(&out_reserved_file.stderr);
+    assert!(
+        res_err.contains("identifiers starting with '__' are reserved"),
+        "expected __ reserved error for file, got: {res_err}"
+    );
+
+    let out_reserved_expr = run_rescue(
+        &dir.path,
+        &["eval", "-t", "env=dev", "-T", "-e", "{ __user_bad: 1 }"],
+    );
+    assert!(!out_reserved_expr.status.success());
+    let expr_err = String::from_utf8_lossy(&out_reserved_expr.stderr);
+    assert!(
+        expr_err.contains("identifiers starting with '__' are reserved"),
+        "expected __ reserved error for -e, got: {expr_err}"
+    );
 }
 
 #[test]

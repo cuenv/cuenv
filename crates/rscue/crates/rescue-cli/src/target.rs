@@ -652,27 +652,8 @@ fn inject_data_doc(
     });
 }
 
-fn is_synthetic_eval_expr_diag(d: &Diagnostic, sm: &InMemorySourceMap) -> bool {
-    use rescue_core::SourceFile as _;
-    d.message == "identifiers starting with '__' are reserved"
-        && sm.get_file(d.span.file).is_some_and(|f| {
-            let lc = f.line_col(d.span.start);
-            f.path() == "<eval-expr>"
-                && lc.col == 1
-                && f.line_slice(lc.line)
-                    .is_some_and(|line| line.starts_with("___rescue_eval_expr__:"))
-        })
-}
-
-fn merge_non_synthetic_diags(
-    dst: &mut Vec<Diagnostic>,
-    src: Vec<Diagnostic>,
-    sm: &InMemorySourceMap,
-) {
+fn merge_diags(dst: &mut Vec<Diagnostic>, src: Vec<Diagnostic>) {
     for d in src {
-        if is_synthetic_eval_expr_diag(&d, sm) {
-            continue;
-        }
         if !dst.iter().any(|x| x.message == d.message && x.span == d.span) {
             dst.push(d);
         }
@@ -690,7 +671,7 @@ fn eval_loaded_cue_only(
 ) -> Result<EvalBatch, CliError> {
     if expressions.is_empty() {
         let out = run_eval_loaded(ctx, evaluator, loaded, source_map, eval_options)?;
-        merge_non_synthetic_diags(&mut base_diags, out.diagnostics, &out.source_map);
+        merge_diags(&mut base_diags, out.diagnostics);
         return Ok(EvalBatch {
             items: out.roots,
             diagnostics: base_diags,
@@ -708,7 +689,7 @@ fn eval_loaded_cue_only(
         for expr in expressions {
             let opts = eval_options.clone().with_expr(expr.clone());
             let out = run_eval_loaded(ctx, evaluator, &single_loaded, source_map.clone(), &opts)?;
-            merge_non_synthetic_diags(&mut all_diags, out.diagnostics, &out.source_map);
+            merge_diags(&mut all_diags, out.diagnostics);
             final_sm = out.source_map;
             items.push((expr.clone(), out.value));
         }
@@ -751,7 +732,7 @@ fn eval_data_against_schemas(
         let combined = format!("({schema_expr}) & ({doc_expr})");
         let doc_opts = eval_options.clone().with_expr(combined);
         let doc_out = run_eval_loaded(ctx, evaluator, base_loaded, source_map.clone(), &doc_opts)?;
-        merge_non_synthetic_diags(&mut all_diags, doc_out.diagnostics, &doc_out.source_map);
+        merge_diags(&mut all_diags, doc_out.diagnostics);
         final_sm = doc_out.source_map.clone();
 
         if expressions.is_empty() {
@@ -776,7 +757,7 @@ fn eval_data_against_schemas(
                         return Err(CliError::Reported { count: 1 });
                     }
                 };
-                merge_non_synthetic_diags(&mut all_diags, expr_out.diagnostics, &expr_out.source_map);
+                merge_diags(&mut all_diags, expr_out.diagnostics);
                 items.push((expr.clone(), expr_out.value));
             }
         }
