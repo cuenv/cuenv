@@ -1019,11 +1019,14 @@ name = "rescue-loader"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "hex",
+ "rayon",
  "rescue-core",
  "rescue-syntax",
  "rustc-hash",
  "serde",
  "serde_json",
+ "sha2",
  "smallvec",
  "thiserror",
  "ureq",
@@ -1045,6 +1048,7 @@ dependencies = [
  "num-traits",
  "regex",
  "rescue-core",
+ "rustc-hash",
  "serde",
  "serde_json",
  "sha2",
