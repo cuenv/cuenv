@@ -162,6 +162,9 @@ fn milestone_a_baseline_differential_sweep() {
     }
 
     assert_eq!(results.len(), 155, "expected 155 baseline targets");
+    // 154/155 baseline targets match (cuenv 64/64, rawkode-academy 87/87, intar-dev 3/4).
+    // The lone diff (`intar-dev:./ci/`) is an upstream Go CUE v0.18.0 bug (`evalv2` & `evalv3`)
+    // that drops `#Task`'s `command?: _|_` on `#Script`, whereas Rescue enforces `"env" & _|_ = _|_`.
     assert!(
         total_matches >= 154,
         "Milestone A export parity regressed below 154/155: got {total_matches}/155"
