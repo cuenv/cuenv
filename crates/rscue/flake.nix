@@ -93,7 +93,9 @@
       overlays = {
         default = self.overlays.rscue;
         rscue = final: _prev: {
-          rscue = final.callPackage mkRscue { };
+          rscue = final.callPackage mkRscue {
+            inherit (final.rustPackages_1_100) rustPlatform;
+          };
         };
       };
 
@@ -101,7 +103,9 @@
         { pkgs, system }:
         {
           default = self.packages.${system}.rscue;
-          rscue = pkgs.callPackage mkRscue { };
+          rscue = pkgs.callPackage mkRscue {
+            inherit (pkgs.rustPackages_1_100) rustPlatform;
+          };
         }
       );
 
@@ -131,21 +135,21 @@
             buildInputs = [ pkgs.aws-lc ];
 
             packages = with pkgs; [
-              cargo
-              clippy
+              rustPackages_1_100.cargo
+              rustPackages_1_100.clippy
               cmake
               cue
               jq
               nixfmt
               pkg-config
               rust-analyzer
-              rustc
-              rustfmt
+              rustPackages_1_100.rustc
+              rustPackages_1_100.rustfmt
             ];
 
             env = {
               AWS_LC_SYS_USE_SYSTEM = "1";
-              RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+              RUST_SRC_PATH = "${pkgs.rustPackages_1_100.rustPlatform.rustLibSrc}";
             };
           };
         }

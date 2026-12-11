@@ -19,7 +19,7 @@ This document holds the architectural rules, trait map, conformance baselines, b
 
 ## 2. Workspace Architecture & Trait Map
 
-Nine crates under `crates/` (MSRV `1.89`, Rust `2024` edition):
+Nine crates under `crates/` (MSRV `1.100`, Rust `2024` edition):
 
 | Crate | Directory | Role | Key Traits & Types |
 | --- | --- | --- | --- |
