@@ -6,7 +6,7 @@ A fast, standalone Rust implementation of the [CUE](https://cuelang.org/) config
 
 ## Highlights
 
-- **Fast evaluation & linear graph scaling**: Evaluates real-world monorepos **2.5x–4.8x faster** than the Go `cue` CLI and avoids exponential blowups on deep typed dependency graphs.
+- **Fast evaluation & linear graph scaling**: Evaluates real-world monorepo packages **2.2x–5.0x faster** (and multi-package `./...` trees up to **35.4x faster**) than the Go `cue` CLI while avoiding exponential blowups on deep typed dependency graphs.
 - **Native module & registry support**: Understands `cue.mod/module.cue`, ancestor-directory package inheritance, `@if(...)` build tags, local CUE module caches, and OCI registry fetching.
 - **Multiple export formats**: Outputs JSON, YAML, canonical CUE, or raw text, and supports validating external `.json`, `.jsonl`, and `.yaml` data files against CUE schemas.
 - **Broad standard library**: Includes universe builtins (`len`, `close`, `and`, `or`, `div`, `mod`, `quo`, `rem`, `error`) and 21 standard library packages (`strings`, `list`, `struct`, `encoding/{json,yaml,base64,hex,csv}`, `regexp`, `strconv`, `math`, `math/bits`, `path`, `net`, `time`, `crypto/{sha256,sha512,md5}`, `uuid`, `html`, `text/template`).
@@ -91,17 +91,19 @@ Use `evaluator.eval_dir(work_dir, &["."], &EvalOptions::default())` to load full
 
 ## Performance
 
-CLI wall-clock medians (`rscue export` vs Go `cue export --out json` `v0.18.0` on Linux `x86_64`):
+CLI wall-clock medians (`rscue export` vs Go `cue export --out json` `v0.18.0` on Linux `x86_64`, measured on commit `9b37b07` with mimalloc, parallel `./...` loading/evaluation, and nested closed-definition caching):
 
 | Benchmark | `rscue` | Go `cue` | Speedup |
 | --- | ---: | ---: | --- |
-| `rawkode-academy` root | **19.43 ms** | 56.95 ms | **2.9x faster** |
-| `rawkode-academy` website | **46.92 ms** | 142.52 ms | **3.0x faster** |
-| `rawkode-academy` tartan | **34.33 ms** | 165.30 ms | **4.8x faster** |
-| `cuenv` schema | **18.70 ms** | 64.90 ms | **3.5x faster** |
-| `intar-dev` | **166.68 ms** | 422.80 ms | **2.5x faster** |
-| Deep union chain (`#4512`, depth 30) | **17.86 ms** | 661.84 ms | **37x faster** |
-| Inline union chain (`#4540`, depth 100) | **9.46 ms** | >2,000 ms (timeout) | **>211x faster** |
+| `rawkode-academy` root (`.:cuenv`) | **15.50 ms** | 36.84 ms | **2.4x faster** |
+| `rawkode-academy` website | **23.66 ms** | 96.74 ms | **4.1x faster** |
+| `rawkode-academy` courses | **25.05 ms** | 83.58 ms | **3.3x faster** |
+| `rawkode-academy` tartan | **20.65 ms** | 104.08 ms | **5.0x faster** |
+| `rawkode-academy` `./projects/rawkode.academy/...` | **136.68 ms** | 4,841.49 ms | **35.4x faster** |
+| `cuenv` schema | **17.13 ms** | 43.90 ms | **2.6x faster** |
+| `cuenv` `examples/ci-aws-secrets` | **15.38 ms** | 33.52 ms | **2.2x faster** |
+| Deep union chain (`#4512`, depth 30) | **12.25 ms** | 390.54 ms | **31.9x faster** |
+| Inline union chain (`#4540`, depth 100) | **7.02 ms** | >1,500 ms (timeout) | **>213x faster** |
 
 ## Compatibility & Status
 
