@@ -1,0 +1,1106 @@
+//! Arena-backed graph nodes, environments, conjuncts, bounds, and regex cache.
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use regex::Regex;
+use rescue_core::{
+    Arena, Attr, BottomKind, BoundOp, CueFloat, CueInt, LabelId, PkgId, Span, StrId,
+    ValidatorConstraint, VecArena, define_idx,
+};
+use rescue_hir::{HirExprId, HirPackageId, HirStructId, ScopeKind, UniverseSymbol};
+use rescue_stdlib::BuiltinFn;
+use rescue_syntax::FieldConstraint;
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
+
+use crate::error::BottomPayload;
+
+define_idx! {
+    /// Typed index into [`EvalArena`] for a CUE lattice vertex.
+    pub struct VertexId;
+}
+
+define_idx! {
+    /// Typed index into [`EvalArena`] for a lexical/package evaluation frame.
+    pub struct EnvId;
+}
+
+/// Evaluation progress state for demand-driven memoization & cycle detection.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EvalState {
+    Unstarted,
+    Evaluating,
+    StructExpanding,
+    Evaluated,
+}
+
+/// Closedness mode propagated through conjuncts and struct literals.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CloseMode {
+    /// Open context (regular fields and top-level packages).
+    Open,
+    /// Directly a `#Definition` or `#{...}`: creates intrinsic closedness (`from_enclosing_def = false`).
+    RecursiveClosed {
+        /// Pre-v0.18 embedding rule: sibling fields in the same literal bypass closed embeddings.
+        allow_embedding_siblings: bool,
+    },
+    /// Nested inside an enclosing `#Definition`: closed when reached through the enclosing `#Def`,
+    /// but opened if extracted out via a regular field selector (`x.sub`).
+    InheritedClosed {
+        allow_embedding_siblings: bool,
+    },
+    /// Explicit `close(expr)` closes only the outermost struct (`from_enclosing_def = false`).
+    ShallowClosed,
+    /// Explicit `expr...` (`PostfixOpen`): shallowly opens the outermost struct while preserving
+    /// closedness of nested sub-structs from the opened definition.
+    PostfixOpened {
+        allow_embedding_siblings: bool,
+    },
+}
+
+impl CloseMode {
+    #[inline]
+    pub const fn is_closed(self) -> bool {
+        matches!(
+            self,
+            Self::RecursiveClosed { .. } | Self::InheritedClosed { .. } | Self::ShallowClosed
+        )
+    }
+
+    #[inline]
+    pub const fn is_inherited_closed(self) -> bool {
+        matches!(self, Self::InheritedClosed { .. })
+    }
+
+    /// Mode propagated into child fields of a struct evaluated with `self`.
+    #[inline]
+    pub const fn child_mode(self) -> Self {
+        match self {
+            Self::RecursiveClosed {
+                allow_embedding_siblings,
+            }
+            | Self::InheritedClosed {
+                allow_embedding_siblings,
+            }
+            | Self::PostfixOpened {
+                allow_embedding_siblings,
+            } => Self::InheritedClosed {
+                allow_embedding_siblings,
+            },
+            Self::Open | Self::ShallowClosed => Self::Open,
+        }
+    }
+}
+
+/// What a conjunct inside a [`Vertex`] originated from.
+#[derive(Clone, Debug)]
+pub enum ConjunctSource {
+    /// Unevaluated HIR expression.
+    Expr(HirExprId),
+    /// Direct HIR struct literal.
+    Struct(HirStructId),
+    /// Pre-evaluated or pre-constructed vertex handle.
+    Vertex(VertexId),
+    /// Materialized scalar/validator/list/struct value.
+    Value(Box<VertexValue>),
+}
+
+/// A single conjunct attached to a [`Vertex`].
+#[derive(Clone, Debug)]
+pub struct Conjunct {
+    pub env: EnvId,
+    pub source: ConjunctSource,
+    pub close_mode: CloseMode,
+    pub span: Span,
+    pub caller_env: Option<EnvId>,
+}
+
+/// Cached regex compiler translating Go RE2 escapes (`\v`, `\f`, `\a`, `\pX`) into Rust `regex` syntax.
+#[derive(Debug, Default)]
+pub struct RegexCache {
+    entries: FxHashMap<String, Result<Regex, String>>,
+}
+
+impl RegexCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn compile(&mut self, pattern: &str) -> Result<Regex, String> {
+        if let Some(res) = self.entries.get(pattern) {
+            return res.clone();
+        }
+        let translated = translate_re2_pattern(pattern);
+        let compiled = Regex::new(translated.as_ref()).map_err(|e| format!("invalid regex '{pattern}': {e}"));
+        self.entries.insert(pattern.to_string(), compiled.clone());
+        compiled
+    }
+}
+
+/// Translates Go RE2 escape sequences (`\v`, `\f`, `\a`, unbraced `\pX`/`\PX`) into Rust `regex` equivalents.
+pub fn translate_re2_pattern(pattern: &str) -> Cow<'_, str> {
+    let bytes = pattern.as_bytes();
+    let mut needs_rewrite = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if matches!(next, b'v' | b'f' | b'a') {
+                needs_rewrite = true;
+                break;
+            }
+            if (next == b'p' || next == b'P') && i + 2 < bytes.len() && bytes[i + 2] != b'{' {
+                needs_rewrite = true;
+                break;
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    if !needs_rewrite {
+        return Cow::Borrowed(pattern);
+    }
+
+    let mut out = String::with_capacity(pattern.len() + 8);
+    let mut pos = 0;
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut idx = 0;
+    while idx < chars.len() {
+        let ch = chars[idx];
+        if ch == '\\' && idx + 1 < chars.len() {
+            let next = chars[idx + 1];
+            match next {
+                'v' => {
+                    out.push_str("\\x0B");
+                    idx += 2;
+                    pos += 2;
+                }
+                'f' => {
+                    out.push_str("\\x0C");
+                    idx += 2;
+                    pos += 2;
+                }
+                'a' => {
+                    out.push_str("\\x07");
+                    idx += 2;
+                    pos += 2;
+                }
+                'p' | 'P' if idx + 2 < chars.len() && chars[idx + 2] != '{' => {
+                    out.push('\\');
+                    out.push(next);
+                    out.push('{');
+                    out.push(chars[idx + 2]);
+                    out.push('}');
+                    idx += 3;
+                    pos += 3;
+                }
+                _ => {
+                    out.push('\\');
+                    out.push(next);
+                    idx += 2;
+                    pos += 2;
+                }
+            }
+        } else {
+            out.push(ch);
+            idx += 1;
+            pos += ch.len_utf8();
+        }
+    }
+    let _ = pos;
+    Cow::Owned(out)
+}
+
+/// Source value bound to a `let` or `alias` slot inside an [`EnvFrame`].
+#[derive(Clone, Debug)]
+pub enum SlotSource {
+    /// Unevaluated `let` expression evaluated lazily on demand.
+    LetExpr {
+        expr: HirExprId,
+        cached: Option<VertexId>,
+        evaluating: bool,
+    },
+    /// Directly bound vertex (comprehension `for` value, pattern value alias, etc.).
+    Vertex(VertexId),
+    /// Directly bound interned string (comprehension `for` key, pattern key alias, etc.).
+    String(String),
+    /// Directly bound integer (comprehension `for` list index).
+    Int(CueInt),
+    /// Alias targeting a concrete field's unified value in `struct_vertex`.
+    FieldValue {
+        struct_vertex: VertexId,
+        label: LabelId,
+    },
+    /// Alias targeting a concrete field's label string.
+    FieldLabel(String),
+    /// Alias targeting a dynamic field's computed key or value.
+    DynamicAlias {
+        struct_vertex: VertexId,
+        dyn_idx: usize,
+        is_label: bool,
+    },
+}
+
+/// Lexical or package evaluation environment frame matching `rescue-hir` `ScopeFrame` depths.
+#[derive(Clone, Debug)]
+pub struct EnvFrame {
+    pub kind: ScopeKind,
+    pub parent: Option<EnvId>,
+    pub vertex: Option<VertexId>,
+    pub pkg_id: PkgId,
+    pub eval_pkg: Option<usize>,
+    pub hir_struct: Option<HirStructId>,
+    pub lets: SmallVec<[(u32, SlotSource); 4]>,
+    pub aliases: SmallVec<[(u32, SlotSource); 4]>,
+    pub close_mode: CloseMode,
+    pub closed_group: Option<EnvId>,
+}
+
+impl EnvFrame {
+    #[inline]
+    pub fn find_let_mut(&mut self, slot: u32) -> Option<&mut SlotSource> {
+        self.lets
+            .iter_mut()
+            .find_map(|(s, src)| (*s == slot).then_some(src))
+    }
+
+    #[inline]
+    pub fn find_alias_mut(&mut self, slot: u32) -> Option<&mut SlotSource> {
+        self.aliases
+            .iter_mut()
+            .find_map(|(s, src)| (*s == slot).then_some(src))
+    }
+}
+
+/// Single unary bound constraint (`!=`, `<`, `<=`, `>`, `>=`, `=~`, `!~`) with an evaluated RHS.
+#[derive(Clone, Debug)]
+pub struct BoundConstraint {
+    pub op: BoundOp,
+    pub rhs: BoundRhs,
+    pub span: Span,
+}
+
+/// RHS value stored inside a [`BoundConstraint`].
+#[derive(Clone, Debug)]
+pub enum BoundRhs {
+    Null,
+    Bool(bool),
+    Int(CueInt),
+    Float(CueFloat),
+    String(String),
+    Bytes(Vec<u8>),
+    /// Arbitrary fallback vertex for `!= struct` / `!= list` / symbolic comparisons.
+    Vertex(VertexId),
+}
+
+impl BoundRhs {
+    pub fn from_value(v: &VertexValue, vid: Option<VertexId>) -> Option<Self> {
+        match v {
+            VertexValue::Null => Some(Self::Null),
+            VertexValue::Bool(Some(b)) => Some(Self::Bool(*b)),
+            VertexValue::Int {
+                concrete: Some(i), ..
+            } => Some(Self::Int(i.clone())),
+            VertexValue::Float {
+                concrete: Some(f), ..
+            } => Some(Self::Float(f.clone())),
+            VertexValue::String {
+                concrete: Some(s), ..
+            } => Some(Self::String(s.clone())),
+            VertexValue::Bytes {
+                concrete: Some(b), ..
+            } => Some(Self::Bytes(b.clone())),
+            VertexValue::Struct(_) | VertexValue::List(_) => vid.map(Self::Vertex),
+            _ => None,
+        }
+    }
+}
+
+/// Unconstrained-base bound list (e.g. `!= null`).
+#[derive(Clone, Debug)]
+pub struct BoundData {
+    pub constraints: SmallVec<[BoundConstraint; 2]>,
+    pub validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+}
+
+/// Single branch inside a [`DisjunctionData`].
+#[derive(Copy, Clone, Debug)]
+pub struct DisjunctBranch {
+    pub is_default: bool,
+    pub vertex: VertexId,
+}
+
+/// Disjunction value paired with optional resolved default per CUE rules `U0`–`U2`, `D0`–`D2`, `M0`–`M3`.
+#[derive(Clone, Debug)]
+pub struct DisjunctionData {
+    pub variants: SmallVec<[DisjunctBranch; 4]>,
+    /// Resolved default branch/value when at least one valid default exists (Rule `U1`/`U2`/`D1`/`D2`).
+    /// `None` if unmarked or if defaults conflicted to `_|_` (`(*1|2) & (1|*2)`), or if multiple
+    /// incompatible defaults remained (`*1 | *2`).
+    pub default_vertex: Option<VertexId>,
+    /// `true` if `default_vertex` was explicitly derived from `*`-marked terms.
+    pub has_marked_default: bool,
+}
+
+/// Field slot inside [`StructData`].
+#[derive(Clone, Debug)]
+pub struct FieldSlot {
+    pub label: LabelId,
+    pub constraint: FieldConstraint,
+    pub attrs: SmallVec<[Attr; 2]>,
+    pub value: VertexId,
+    /// Origin conjunct spans/metadata for closedness & diagnostics.
+    pub from_embedding: bool,
+}
+
+/// Pattern constraint entry `[pattern]: value` attached to a [`StructData`].
+#[derive(Clone, Debug)]
+pub struct PatternEntry {
+    pub pattern: VertexId,
+    pub template_expr: HirExprId,
+    pub env: EnvId,
+    pub key_alias: Option<(u32, LabelId, Span)>,
+    pub value_alias: Option<(u32, LabelId, Span)>,
+    pub close_mode: CloseMode,
+    pub span: Span,
+}
+
+/// Dynamic field entry `(expr): value` or `"\(k)": value` pending or resolved on a struct.
+#[derive(Clone, Debug)]
+pub struct DynamicFieldEntry {
+    pub key_expr: HirExprId,
+    pub value_expr: HirExprId,
+    pub constraint: FieldConstraint,
+    pub env: EnvId,
+    pub attrs: SmallVec<[Attr; 2]>,
+    pub key_alias: Option<(u32, LabelId, Span)>,
+    pub value_alias: Option<(u32, LabelId, Span)>,
+    pub close_mode: CloseMode,
+    pub span: Span,
+    pub comp_root_span: Option<Span>,
+    pub resolved_key: Option<String>,
+    pub resolved_vertex: Option<VertexId>,
+}
+
+/// Closedness set contributed by one closed schema literal or `close(...)` call.
+#[derive(Clone, Debug)]
+pub struct ClosedSet {
+    pub allowed_fields: SmallVec<[LabelId; 8]>,
+    pub patterns: SmallVec<[VertexId; 2]>,
+    pub is_open: bool,
+    /// True when closedness was inherited from an enclosing `#Definition` rather than
+    /// originating from a `#Definition` or `close(...)` directly on this field.
+    pub from_enclosing_def: bool,
+    /// Enclosing `EnvId` that originated this inherited closed set (conjuncts sharing the same
+    /// `def_env` union their allowed fields instead of rejecting each other).
+    pub def_env: Option<EnvId>,
+    /// Immediate parent `EnvId` where this top-level conjunct was instantiated.
+    pub conjunct_env: Option<EnvId>,
+    /// Shared enclosing conjunction `EnvId` propagated down child fields.
+    pub closed_group: Option<EnvId>,
+    pub span: Span,
+}
+
+/// Ordered regular field chain from a single struct literal or comprehension yield,
+/// used by CUE's topological field merge sort (`toposort_fields`).
+#[derive(Clone, Debug)]
+pub struct FieldChain {
+    pub file: rescue_core::FileId,
+    pub pos: u32,
+    pub is_explicit: bool,
+    pub is_comp: bool,
+    pub labels: SmallVec<[LabelId; 8]>,
+}
+
+/// Evaluated struct representation.
+#[derive(Clone, Debug, Default)]
+pub struct StructData {
+    pub fields: Vec<FieldSlot>,
+    pub field_index: FxHashMap<LabelId, usize>,
+    /// Ordered regular field chains per conjunct/comprehension for CUE's topological field merge sort.
+    pub field_chains: SmallVec<[FieldChain; 2]>,
+    /// Optional export permutation of `fields` indices produced by `toposort_fields`
+    /// (Go CUE uses insertion order for comprehension iteration and toposort order for export).
+    pub export_order: Vec<usize>,
+    pub origin_structs: SmallVec<[HirStructId; 4]>,
+    pub patterns: SmallVec<[PatternEntry; 2]>,
+    pub dynamic_fields: SmallVec<[DynamicFieldEntry; 2]>,
+    pub attrs: Vec<Attr>,
+    pub attr_keys: SmallVec<[String; 4]>,
+    pub closed_sets: SmallVec<[ClosedSet; 2]>,
+    pub has_ellipsis: bool,
+    pub is_closed: bool,
+    /// Scalar/list/bound value when struct contains a non-struct embedding alongside definitions/hidden fields.
+    pub embedded_scalar: Option<Box<VertexValue>>,
+    pub validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+}
+
+impl StructData {
+    /// Computes Go CUE's topological merge order (`internal/core/toposort`) into `export_order`
+    /// while leaving `fields` in Arc insertion order (used by comprehension iteration).
+    pub fn toposort_fields(&mut self, interner: &rescue_core::FxInterner) {
+        use rescue_core::{FileId, Interner};
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        if self.field_chains.len() <= 1 {
+            self.export_order.clear();
+            return;
+        }
+        let mut reg_orig_indices: Vec<usize> = Vec::new();
+        let mut non_reg_orig_indices: Vec<usize> = Vec::new();
+        for (orig_idx, f) in self.fields.iter().enumerate() {
+            if f.label.is_regular() {
+                reg_orig_indices.push(orig_idx);
+            } else {
+                non_reg_orig_indices.push(orig_idx);
+            }
+        }
+        let n = reg_orig_indices.len();
+        if n <= 1 {
+            self.export_order.clear();
+            return;
+        }
+
+        let mut lbl_to_idx: FxHashMap<LabelId, usize> = FxHashMap::default();
+        for (i, &orig_idx) in reg_orig_indices.iter().enumerate() {
+            lbl_to_idx.insert(self.fields[orig_idx].label, i);
+        }
+
+        let mut chains: Vec<&FieldChain> = self.field_chains.iter().collect();
+        chains.sort_by_key(|c| (c.is_comp, c.file.raw(), c.pos));
+
+        let mut adj: Vec<SmallVec<[usize; 2]>> = vec![SmallVec::new(); n];
+        let mut add_edge = |u: usize, v: usize| {
+            if u != v && !adj[u].contains(&v) {
+                adj[u].push(v);
+            }
+        };
+
+        let mut node_file: Vec<Option<FileId>> = vec![None; n];
+        let mut previous: SmallVec<[usize; 4]> = SmallVec::new();
+        let mut prev_file: Option<FileId> = None;
+
+        let mut idx = 0usize;
+        while idx < chains.len() {
+            let head = chains[idx];
+            let mut end = idx + 1;
+            if !head.is_comp {
+                let mut cur_explicit = head.is_explicit;
+                while end < chains.len()
+                    && !chains[end].is_comp
+                    && chains[end].file == head.file
+                    && (chains[end].pos == head.pos || (cur_explicit && chains[end].is_explicit))
+                {
+                    cur_explicit = cur_explicit || chains[end].is_explicit;
+                    end += 1;
+                }
+            }
+            let batch = &chains[idx..end];
+            idx = end;
+
+            let batch_explicit =
+                head.is_comp || batch.len() > 1 || batch[0].is_explicit;
+            if prev_file.is_some_and(|pf| pf != head.file) || head.is_comp {
+                previous.clear();
+            }
+
+            let mut next_prev: SmallVec<[usize; 4]> = SmallVec::new();
+            for chain in batch {
+                let mut seen_in_chain: SmallVec<[usize; 8]> = SmallVec::new();
+                let mut last: Option<usize> = None;
+                for &lbl in &chain.labels {
+                    let Some(&cur) = lbl_to_idx.get(&lbl) else {
+                        continue;
+                    };
+                    if seen_in_chain.contains(&cur) {
+                        continue;
+                    }
+                    if !batch_explicit && node_file[cur] == Some(chain.file) {
+                        continue;
+                    }
+                    seen_in_chain.push(cur);
+                    node_file[cur] = Some(chain.file);
+                    if let Some(p) = last {
+                        add_edge(p, cur);
+                    } else {
+                        for &p in &previous {
+                            add_edge(p, cur);
+                        }
+                    }
+                    last = Some(cur);
+                }
+                if let Some(l) = last {
+                    if !next_prev.contains(&l) {
+                        next_prev.push(l);
+                    }
+                } else {
+                    for &p in &previous {
+                        if !next_prev.contains(&p) {
+                            next_prev.push(p);
+                        }
+                    }
+                }
+            }
+            previous = next_prev;
+            prev_file = if head.is_comp { None } else { Some(head.file) };
+        }
+
+        // Tarjan's Strongly Connected Components (matches Go CUE `toposort/scc.go` + `graph.go`)
+        struct TarjanState {
+            index: usize,
+            indices: Vec<Option<usize>>,
+            lowlink: Vec<usize>,
+            on_stack: Vec<bool>,
+            stack: Vec<usize>,
+            sccs: Vec<Vec<usize>>,
+        }
+        fn strongconnect(v: usize, adj: &[SmallVec<[usize; 2]>], st: &mut TarjanState) {
+            let v_idx = st.index;
+            st.indices[v] = Some(v_idx);
+            st.lowlink[v] = v_idx;
+            st.index += 1;
+            st.stack.push(v);
+            st.on_stack[v] = true;
+
+            for &w in &adj[v] {
+                if st.indices[w].is_none() {
+                    strongconnect(w, adj, st);
+                    st.lowlink[v] = st.lowlink[v].min(st.lowlink[w]);
+                } else if st.on_stack[w] {
+                    st.lowlink[v] = st.lowlink[v].min(st.indices[w].unwrap());
+                }
+            }
+
+            if st.lowlink[v] == v_idx {
+                let mut comp = Vec::new();
+                while let Some(w) = st.stack.pop() {
+                    st.on_stack[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                st.sccs.push(comp);
+            }
+        }
+
+        let mut tj = TarjanState {
+            index: 0,
+            indices: vec![None; n],
+            lowlink: vec![0; n],
+            on_stack: vec![false; n],
+            stack: Vec::new(),
+            sccs: Vec::new(),
+        };
+        for i in 0..n {
+            if tj.indices[i].is_none() {
+                strongconnect(i, &adj, &mut tj);
+            }
+        }
+
+        let num_sccs = tj.sccs.len();
+        let mut node_to_scc = vec![0usize; n];
+        for (sid, comp) in tj.sccs.iter_mut().enumerate() {
+            comp.sort_by(|&a, &b| {
+                interner
+                    .resolve(self.fields[reg_orig_indices[a]].label)
+                    .cmp(interner.resolve(self.fields[reg_orig_indices[b]].label))
+            });
+            for &u in comp.iter() {
+                node_to_scc[u] = sid;
+            }
+        }
+
+        let mut scc_adj: Vec<SmallVec<[usize; 2]>> = vec![SmallVec::new(); num_sccs];
+        let mut scc_in_deg: Vec<usize> = vec![0; num_sccs];
+        for (u, outs) in adj.iter().enumerate() {
+            let su = node_to_scc[u];
+            for &v in outs {
+                let sv = node_to_scc[v];
+                if su != sv && !scc_adj[su].contains(&sv) {
+                    scc_adj[su].push(sv);
+                    scc_in_deg[sv] += 1;
+                }
+            }
+        }
+
+        let scc_key = |sid: usize| -> Vec<&str> {
+            tj.sccs[sid]
+                .iter()
+                .map(|&u| interner.resolve(self.fields[reg_orig_indices[u]].label))
+                .collect()
+        };
+
+        let mut heap: BinaryHeap<Reverse<(Vec<&str>, usize)>> = BinaryHeap::new();
+        for (sid, &deg) in scc_in_deg.iter().enumerate() {
+            if deg == 0 {
+                heap.push(Reverse((scc_key(sid), sid)));
+            }
+        }
+
+        let mut ordered: Vec<usize> = Vec::with_capacity(n);
+        let mut scc_visited = vec![false; num_sccs];
+        while let Some(Reverse((_, sid))) = heap.pop() {
+            if scc_visited[sid] {
+                continue;
+            }
+            scc_visited[sid] = true;
+            ordered.extend_from_slice(&tj.sccs[sid]);
+            for &next_sid in &scc_adj[sid] {
+                if !scc_visited[next_sid] {
+                    scc_in_deg[next_sid] = scc_in_deg[next_sid].saturating_sub(1);
+                    if scc_in_deg[next_sid] == 0 {
+                        heap.push(Reverse((scc_key(next_sid), next_sid)));
+                    }
+                }
+            }
+        }
+
+        let mut seen = vec![false; n];
+        self.export_order.clear();
+        self.export_order.reserve(self.fields.len());
+        for u in ordered {
+            if !seen[u] {
+                seen[u] = true;
+                self.export_order.push(reg_orig_indices[u]);
+            }
+        }
+        for (i, &orig_idx) in reg_orig_indices.iter().enumerate() {
+            if !seen[i] {
+                self.export_order.push(orig_idx);
+            }
+        }
+        self.export_order.extend(non_reg_orig_indices);
+    }
+
+    pub fn iter_export_fields(&self) -> impl Iterator<Item = &FieldSlot> {
+        let use_perm = self.export_order.len() == self.fields.len();
+        (0..self.fields.len()).map(move |i| {
+            if use_perm {
+                &self.fields[self.export_order[i]]
+            } else {
+                &self.fields[i]
+            }
+        })
+    }
+
+    pub fn rebuild_field_index(&mut self) {
+        self.field_index.clear();
+        for (i, f) in self.fields.iter().enumerate() {
+            self.field_index.insert(f.label, i);
+        }
+    }
+
+    pub fn ensure_field(
+        &mut self,
+        label: LabelId,
+        constraint: FieldConstraint,
+        default_vertex: impl FnOnce() -> VertexId,
+    ) -> usize {
+        if let Some(&idx) = self.field_index.get(&label) {
+            let slot = &mut self.fields[idx];
+            slot.constraint = merge_field_constraint(slot.constraint, constraint);
+            idx
+        } else {
+            let idx = self.fields.len();
+            self.field_index.insert(label, idx);
+            self.fields.push(FieldSlot {
+                label,
+                constraint,
+                attrs: SmallVec::new(),
+                value: default_vertex(),
+                from_embedding: false,
+            });
+            idx
+        }
+    }
+
+    pub fn push_attr(&mut self, attr: Attr) {
+        if !self.attr_keys.iter().any(|k| k == &attr.raw) {
+            self.attr_keys.push(attr.raw.clone());
+            self.attrs.push(attr);
+        }
+    }
+
+    pub fn push_field_attr(&mut self, slot_idx: usize, attr: Attr) {
+        let slot = &mut self.fields[slot_idx];
+        if !slot.attrs.iter().any(|a| a.raw == attr.raw) {
+            slot.attrs.push(attr);
+        }
+    }
+
+    #[inline]
+    pub fn get_field(&self, label: LabelId) -> Option<&FieldSlot> {
+        self.field_index.get(&label).map(|&i| &self.fields[i])
+    }
+
+    #[inline]
+    pub fn get_field_mut(&mut self, label: LabelId) -> Option<&mut FieldSlot> {
+        self.field_index
+            .get(&label)
+            .copied()
+            .map(|i| &mut self.fields[i])
+    }
+}
+
+/// Combines field constraints per CUE semantics:
+/// `None` (regular) overrides `Required` (`!`) and `Optional` (`?`),
+/// `Required` (`!`) overrides `Optional` (`?`).
+#[inline]
+pub const fn merge_field_constraint(a: FieldConstraint, b: FieldConstraint) -> FieldConstraint {
+    match (a, b) {
+        (FieldConstraint::None, _) | (_, FieldConstraint::None) => FieldConstraint::None,
+        (FieldConstraint::Required, _) | (_, FieldConstraint::Required) => FieldConstraint::Required,
+        (FieldConstraint::Optional, FieldConstraint::Optional) => FieldConstraint::Optional,
+    }
+}
+
+/// Evaluated list representation.
+#[derive(Clone, Debug, Default)]
+pub struct ListData {
+    pub elems: Vec<VertexId>,
+    pub is_open: bool,
+    pub open_elem: Option<VertexId>,
+    pub validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+}
+
+/// Target of a package/builtin symbol reference prior to invocation.
+#[derive(Clone, Debug)]
+pub enum BuiltinTarget {
+    /// Imported standard library package namespace (e.g. `strings`).
+    StdlibPkg { import_path: String },
+    /// Imported external CUE package root vertex.
+    CuePackage { pkg_idx: usize, root_vertex: VertexId },
+    /// Specific callable/validator builtin from stdlib.
+    StdlibFn(Arc<dyn BuiltinFn>),
+    /// Universe builtin (`len`, `close`, `and`, `or`, `div`, `mod`, `quo`, `rem`, `error`).
+    UniverseFn(UniverseSymbol),
+}
+
+/// Evaluated lattice value held inside a [`Vertex`].
+#[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
+pub enum VertexValue {
+    Top,
+    Bottom(BottomPayload),
+    Null,
+    Bool(Option<bool>),
+    Int {
+        concrete: Option<CueInt>,
+        bounds: SmallVec<[BoundConstraint; 2]>,
+        validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+    },
+    Float {
+        concrete: Option<CueFloat>,
+        bounds: SmallVec<[BoundConstraint; 2]>,
+        validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+    },
+    Number {
+        bounds: SmallVec<[BoundConstraint; 2]>,
+        validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+    },
+    String {
+        concrete: Option<String>,
+        bounds: SmallVec<[BoundConstraint; 2]>,
+        validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+    },
+    Bytes {
+        concrete: Option<Vec<u8>>,
+        bounds: SmallVec<[BoundConstraint; 2]>,
+        validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+    },
+    Struct(StructData),
+    List(ListData),
+    Bound(BoundData),
+    Disjunction(DisjunctionData),
+    Validator(SmallVec<[Arc<dyn ValidatorConstraint>; 2]>),
+    Builtin(BuiltinTarget),
+}
+
+impl VertexValue {
+    #[inline]
+    pub fn bottom(kind: BottomKind, message: impl Into<String>, span: Span) -> Self {
+        Self::Bottom(BottomPayload::new(kind, message, span))
+    }
+
+    #[inline]
+    pub fn int_type() -> Self {
+        Self::Int {
+            concrete: None,
+            bounds: SmallVec::new(),
+            validators: SmallVec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn int(v: CueInt) -> Self {
+        Self::Int {
+            concrete: Some(v),
+            bounds: SmallVec::new(),
+            validators: SmallVec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn float_type() -> Self {
+        Self::Float {
+            concrete: None,
+            bounds: SmallVec::new(),
+            validators: SmallVec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn float(v: CueFloat) -> Self {
+        Self::Float {
+            concrete: Some(v),
+            bounds: SmallVec::new(),
+            validators: SmallVec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn number_type() -> Self {
+        Self::Number {
+            bounds: SmallVec::new(),
+            validators: SmallVec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn string_type() -> Self {
+        Self::String {
+            concrete: None,
+            bounds: SmallVec::new(),
+            validators: SmallVec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn string(v: impl Into<String>) -> Self {
+        Self::String {
+            concrete: Some(v.into()),
+            bounds: SmallVec::new(),
+            validators: SmallVec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn bytes_type() -> Self {
+        Self::Bytes {
+            concrete: None,
+            bounds: SmallVec::new(),
+            validators: SmallVec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn bytes(v: impl Into<Vec<u8>>) -> Self {
+        Self::Bytes {
+            concrete: Some(v.into()),
+            bounds: SmallVec::new(),
+            validators: SmallVec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn is_bottom(&self) -> bool {
+        matches!(self, Self::Bottom(_))
+    }
+
+    #[inline]
+    pub fn is_hard_bottom(&self) -> bool {
+        matches!(self, Self::Bottom(b) if b.is_hard_error())
+    }
+
+    #[inline]
+    pub fn is_top(&self) -> bool {
+        matches!(self, Self::Top)
+    }
+
+    /// Returns `true` if `self` is a concrete scalar (not incomplete/type/bound).
+    #[inline]
+    pub fn is_concrete_scalar(&self) -> bool {
+        matches!(
+            self,
+            Self::Null
+                | Self::Bool(Some(_))
+                | Self::Int {
+                    concrete: Some(_),
+                    ..
+                }
+                | Self::Float {
+                    concrete: Some(_),
+                    ..
+                }
+                | Self::String {
+                    concrete: Some(_),
+                    ..
+                }
+                | Self::Bytes {
+                    concrete: Some(_),
+                    ..
+                }
+        )
+    }
+}
+
+/// A demand-driven, memoized CUE evaluation node in [`EvalArena`].
+#[derive(Clone, Debug)]
+pub struct Vertex {
+    pub conjuncts: SmallVec<[Conjunct; 4]>,
+    pub state: EvalState,
+    pub value: VertexValue,
+    pub span: Span,
+    /// Optional HIR struct identity for structural cycle detection across ancestors.
+    pub origin_structs: SmallVec<[HirStructId; 4]>,
+    /// `true` if this vertex represents an explicitly optional field (`?`).
+    pub is_optional_field: bool,
+    /// `true` if a `PostfixOpen` (`expr...`) opened this vertex's top-level struct.
+    pub postfix_opened: bool,
+    /// Outermost reference-site span propagated from a cross-file struct reference (for CUE toposort).
+    pub ref_span: Option<Span>,
+    /// `true` when this vertex directly evaluates an explicit `&` conjunction (`A & B`).
+    pub is_explicit_unify: bool,
+}
+
+impl Vertex {
+    pub fn new(span: Span) -> Self {
+        Self {
+            conjuncts: SmallVec::new(),
+            state: EvalState::Unstarted,
+            value: VertexValue::Top,
+            span,
+            origin_structs: SmallVec::new(),
+            is_optional_field: false,
+            postfix_opened: false,
+            ref_span: None,
+            is_explicit_unify: false,
+        }
+    }
+
+    pub fn with_value(value: VertexValue, span: Span) -> Self {
+        Self {
+            conjuncts: SmallVec::new(),
+            state: EvalState::Evaluated,
+            value,
+            span,
+            origin_structs: SmallVec::new(),
+            is_optional_field: false,
+            postfix_opened: false,
+            ref_span: None,
+            is_explicit_unify: false,
+        }
+    }
+
+    /// Appends a conjunct and invalidates memoized evaluation, preserving any standalone
+    /// materialized value (from `alloc_val`) as an explicit `ConjunctSource::Value` conjunct.
+    pub fn push_conjunct(&mut self, c: Conjunct) {
+        if self.state == EvalState::Evaluated {
+            if self.conjuncts.is_empty() && !matches!(self.value, VertexValue::Top) {
+                let prev = std::mem::replace(&mut self.value, VertexValue::Top);
+                self.conjuncts.push(Conjunct {
+                    env: c.env,
+                    source: ConjunctSource::Value(Box::new(prev)),
+                    close_mode: CloseMode::Open,
+                    span: self.span,
+                    caller_env: None,
+                });
+            }
+            self.state = EvalState::Unstarted;
+            self.value = VertexValue::Top;
+        }
+        self.conjuncts.push(c);
+    }
+
+    /// Invalidates memoized evaluation when a comprehension or pattern appends a new conjunct.
+    pub fn reset_for_conjunct(&mut self) {
+        if self.state == EvalState::Evaluated {
+            self.state = EvalState::Unstarted;
+            self.value = VertexValue::Top;
+        }
+    }
+}
+
+/// Metadata for a compiled package registered inside the evaluation session.
+#[derive(Clone, Debug)]
+pub struct EvalPackageEntry {
+    pub canonical_key: String,
+    pub pkg_id: PkgId,
+    pub hir_pkg: HirPackageId,
+    pub root_vertex: VertexId,
+    pub root_env: EnvId,
+    pub allow_embedding_siblings: bool,
+    /// Mapping from raw import string in `ImportRef` to either stdlib import path or target `eval_pkg` idx.
+    pub import_targets: FxHashMap<StrId, ResolvedImportEntry>,
+}
+
+/// Resolved import target for an [`rescue_hir::ImportRef`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolvedImportEntry {
+    Stdlib(String),
+    Package(usize),
+}
+
+/// Central contiguous arena storing all vertices, environment frames, and regex cache.
+#[derive(Debug, Default)]
+pub struct EvalArena {
+    pub vertices: VecArena<VertexId, Vertex>,
+    pub envs: VecArena<EnvId, EnvFrame>,
+    pub regex_cache: RegexCache,
+}
+
+impl EvalArena {
+    pub fn new() -> Self {
+        Self {
+            vertices: VecArena::with_capacity(256),
+            envs: VecArena::with_capacity(128),
+            regex_cache: RegexCache::new(),
+        }
+    }
+
+    #[inline]
+    pub fn alloc_vertex(&mut self, v: Vertex) -> VertexId {
+        self.vertices.alloc(v)
+    }
+
+    #[inline]
+    pub fn alloc_val(&mut self, value: VertexValue, span: Span) -> VertexId {
+        self.vertices.alloc(Vertex::with_value(value, span))
+    }
+
+    #[inline]
+    pub fn alloc_conjunct(&mut self, conjunct: Conjunct) -> VertexId {
+        let mut v = Vertex::new(conjunct.span);
+        v.conjuncts.push(conjunct);
+        self.vertices.alloc(v)
+    }
+
+    #[inline]
+    pub fn vertex(&self, id: VertexId) -> &Vertex {
+        self.vertices.get(id)
+    }
+
+    #[inline]
+    pub fn vertex_mut(&mut self, id: VertexId) -> &mut Vertex {
+        self.vertices.get_mut(id)
+    }
+
+    #[inline]
+    pub fn alloc_env(&mut self, frame: EnvFrame) -> EnvId {
+        self.envs.alloc(frame)
+    }
+
+    #[inline]
+    pub fn env(&self, id: EnvId) -> &EnvFrame {
+        self.envs.get(id)
+    }
+
+    #[inline]
+    pub fn env_mut(&mut self, id: EnvId) -> &mut EnvFrame {
+        self.envs.get_mut(id)
+    }
+}

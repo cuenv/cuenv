@@ -1,0 +1,3827 @@
+//! Demand-driven CUE evaluation engine implementing [`EvalContext`],
+//! [`ComprehensionEngine`], [`Evaluator`], and [`UnifyHelper`].
+
+use rescue_core::{
+    BottomKind, Diagnostic, FxInterner, Interner, LabelId, LabelKind, PkgId, Span, Spanned, StrId,
+};
+use rescue_hir::{
+    HirArena, HirBinaryOp, HirComprehensionId, HirExpr, HirExprId, HirPackageId, HirStructId,
+    ResolvedRef, ScopeKind,
+};
+use rescue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
+use rescue_syntax::FieldConstraint;
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
+
+use crate::error::BottomPayload;
+use crate::eval_ops::{
+    CompYield, comprehension_tests_bottom, current_allow_siblings, eval_expr_with_policies,
+    expand_comprehension_raw, expand_comprehension_with_policies, lookup_let_slot,
+    materialize_regular_for_disjunction, materialize_vertex_with_policies, resolve_tag_attr_value,
+    walk_env_depth,
+};
+use crate::graph::{
+    BoundConstraint, BuiltinTarget, CloseMode, ClosedSet, Conjunct, ConjunctSource,
+    DynamicFieldEntry, EnvFrame, EnvId, EvalArena, EvalPackageEntry, EvalState, FieldSlot,
+    PatternEntry, ResolvedImportEntry, SlotSource, StructData, Vertex, VertexId, VertexValue,
+    merge_field_constraint,
+};
+use crate::lattice::{
+    CueBoundChecker, CueClosednessPolicy, CueCycleDetector, CueDefaultResolver, CueUnifier,
+    unwrap_default_val,
+};
+use crate::traits::{
+    BoundChecker, ClosednessPolicy, ComprehensionEngine, CycleDetector, DefaultResolver,
+    EvalContext, Evaluator, Unifier, UnifyHelper,
+};
+
+/// CLI / API `-t` tag injection entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TagBinding {
+    /// `-t key=value`
+    KeyValue { key: String, value: String },
+    /// `-t key`
+    Flag { key: String },
+}
+
+impl TagBinding {
+    /// Parses a CLI `-t` argument (`"key=val"` or `"key"`).
+    pub fn parse(raw: &str) -> Self {
+        if let Some((k, v)) = raw.split_once('=') {
+            Self::KeyValue {
+                key: k.to_string(),
+                value: v.to_string(),
+            }
+        } else {
+            Self::Flag {
+                key: raw.to_string(),
+            }
+        }
+    }
+}
+
+/// Core mutable state separated from evaluator policy structs for zero-unsafe static dispatch.
+pub struct EngineState<'hir, R> {
+    pub hir: &'hir mut HirArena,
+    pub arena: EvalArena,
+    pub stdlib: &'hir R,
+    pub packages: Vec<EvalPackageEntry>,
+    pub tags: Vec<TagBinding>,
+    pub inject_vars: bool,
+    pub diagnostics: Vec<Diagnostic>,
+    pub active_expand: SmallVec<[VertexId; 8]>,
+    pub eval_depth: usize,
+    pub current_eval_vertex: Option<VertexId>,
+    pub speculative_redirects: SmallVec<[(VertexId, VertexId); 4]>,
+}
+
+impl<'hir, R> EngineState<'hir, R> {
+    #[inline]
+    pub(crate) fn resolve_speculative(&self, mut id: VertexId) -> VertexId {
+        for _ in 0..8 {
+            if let Some(&(_, to)) = self
+                .speculative_redirects
+                .iter()
+                .rev()
+                .find(|&&(from, _)| from == id)
+            {
+                id = to;
+            } else {
+                break;
+            }
+        }
+        id
+    }
+}
+
+/// Core evaluation engine parameterized statically over [`Unifier`], [`BoundChecker`],
+/// [`ClosednessPolicy`], [`CycleDetector`], and [`DefaultResolver`].
+pub struct CueEvalEngine<
+    'hir,
+    R = DefaultStdlibRegistry,
+    U = CueUnifier,
+    B = CueBoundChecker,
+    C = CueClosednessPolicy,
+    CD = CueCycleDetector,
+    DR = CueDefaultResolver,
+> {
+    pub state: EngineState<'hir, R>,
+    pub unifier: U,
+    pub bound_checker: B,
+    pub closedness: C,
+    pub cycle_detector: CD,
+    pub default_resolver: DR,
+}
+
+impl<'hir, R: StdlibRegistry>
+    CueEvalEngine<
+        'hir,
+        R,
+        CueUnifier,
+        CueBoundChecker,
+        CueClosednessPolicy,
+        CueCycleDetector,
+        CueDefaultResolver,
+    >
+{
+    /// Creates a [`CueEvalEngine`] with default CUE policies.
+    pub fn new(
+        hir: &'hir mut HirArena,
+        stdlib: &'hir R,
+        tags: Vec<TagBinding>,
+        inject_vars: bool,
+        promote_float_bounds: bool,
+    ) -> Self {
+        let bound_checker = CueBoundChecker::with_float_promotion(promote_float_bounds);
+        let unifier =
+            CueUnifier::with_policies(bound_checker, CueClosednessPolicy, CueDefaultResolver);
+        Self {
+            state: EngineState {
+                hir,
+                arena: EvalArena::new(),
+                stdlib,
+                packages: Vec::new(),
+                tags,
+                inject_vars,
+                diagnostics: Vec::new(),
+                active_expand: SmallVec::new(),
+                eval_depth: 0,
+                current_eval_vertex: None,
+                speculative_redirects: SmallVec::new(),
+            },
+            unifier,
+            bound_checker,
+            closedness: CueClosednessPolicy,
+            cycle_detector: CueCycleDetector::new(),
+            default_resolver: CueDefaultResolver,
+        }
+    }
+}
+
+impl<'hir, R, U, B, C, CD, DR> EvalContext for CueEvalEngine<'hir, R, U, B, C, CD, DR>
+where
+    R: StdlibRegistry,
+{
+    #[inline]
+    fn hir(&self) -> &HirArena {
+        self.state.hir
+    }
+
+    #[inline]
+    fn interner(&self) -> &FxInterner {
+        self.state.hir.interner()
+    }
+
+    #[inline]
+    fn arena(&self) -> &EvalArena {
+        &self.state.arena
+    }
+
+    #[inline]
+    fn arena_mut(&mut self) -> &mut EvalArena {
+        &mut self.state.arena
+    }
+
+    #[inline]
+    fn stdlib(&self) -> &dyn StdlibRegistry {
+        self.state.stdlib
+    }
+
+    #[inline]
+    fn package_entry(&self, idx: usize) -> Option<&EvalPackageEntry> {
+        self.state.packages.get(idx)
+    }
+
+    fn emit_diagnostic(&mut self, diag: Diagnostic) {
+        self.state.diagnostics.push(diag);
+    }
+
+    fn diagnostics(&self) -> &[Diagnostic] {
+        &self.state.diagnostics
+    }
+}
+
+impl<'hir, R, U, B, C, CD, DR> Evaluator for CueEvalEngine<'hir, R, U, B, C, CD, DR>
+where
+    R: StdlibRegistry,
+    U: Unifier,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    fn eval_package(&mut self, pkg_idx: usize) -> VertexId {
+        let root_vid = self.state.packages[pkg_idx].root_vertex;
+        let v = self.eval_vertex(root_vid);
+        self.materialize_recursive(v);
+        v
+    }
+
+    fn eval_expr(&mut self, expr: HirExprId, env: EnvId, close_mode: CloseMode) -> VertexId {
+        self.eval_expr_impl(expr, env, close_mode)
+    }
+
+    fn eval_vertex(&mut self, vertex: VertexId) -> VertexId {
+        self.eval_vertex_inner(vertex);
+        vertex
+    }
+
+    fn materialize_recursive(&mut self, vertex: VertexId) {
+        self.materialize_vertex_rec(vertex, 0);
+    }
+}
+
+/// Bridge exposing `CueEvalEngine` to `Unifier::unify_values` without borrowing `self.unifier`.
+struct EngineUnifyBridge<'a, 'hir, R, B, C, CD, DR> {
+    state: &'a mut EngineState<'hir, R>,
+    bound_checker: &'a B,
+    closedness: &'a C,
+    cycle_detector: &'a mut CD,
+    default_resolver: &'a DR,
+    unifier: &'a dyn Unifier,
+}
+
+impl<R, B, C, CD, DR> UnifyHelper for EngineUnifyBridge<'_, '_, R, B, C, CD, DR>
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    #[inline]
+    fn arena(&self) -> &EvalArena {
+        &self.state.arena
+    }
+
+    #[inline]
+    fn arena_mut(&mut self) -> &mut EvalArena {
+        &mut self.state.arena
+    }
+
+    #[inline]
+    fn interner(&self) -> &FxInterner {
+        self.state.hir.interner()
+    }
+
+    fn eval_vertex_id(&mut self, id: VertexId) -> VertexId {
+        eval_vertex_with_policies(
+            id,
+            self.state,
+            self.unifier,
+            self.bound_checker,
+            self.closedness,
+            self.cycle_detector,
+            self.default_resolver,
+        );
+        id
+    }
+
+    fn clone_vertex(&mut self, id: VertexId) -> VertexId {
+        let v = self.state.arena.vertex(id).clone();
+        self.state.arena.alloc_vertex(v)
+    }
+
+    fn materialize_for_disjunction_check(&mut self, id: VertexId) {
+        let pushed = if let Some(target) = self.state.current_eval_vertex
+            && target != id
+        {
+            self.state.speculative_redirects.push((target, id));
+            true
+        } else {
+            false
+        };
+        materialize_regular_for_disjunction(
+            id,
+            0,
+            self.state,
+            self.unifier,
+            self.bound_checker,
+            self.closedness,
+            self.cycle_detector,
+            self.default_resolver,
+        );
+        if pushed {
+            self.state.speculative_redirects.pop();
+        }
+    }
+
+    fn unify_vertices(&mut self, lhs: VertexId, rhs: VertexId, span: Span) -> VertexId {
+        unify_vertices_with_policies(
+            lhs,
+            rhs,
+            span,
+            self.state,
+            self.unifier,
+            self.bound_checker,
+            self.closedness,
+            self.cycle_detector,
+            self.default_resolver,
+        )
+    }
+
+    fn check_bound_vs_value(
+        &mut self,
+        bound: &BoundConstraint,
+        val: &VertexValue,
+        span: Span,
+    ) -> Result<(), BottomPayload> {
+        self.bound_checker
+            .check_bound(bound, val, &mut self.state.arena, span)
+    }
+
+    fn simplify_bounds(
+        &mut self,
+        bounds: &[BoundConstraint],
+        span: Span,
+    ) -> Result<Vec<BoundConstraint>, BottomPayload> {
+        self.bound_checker
+            .simplify_bounds(bounds, false, &mut self.state.arena, span)
+    }
+
+    fn check_closedness_on_struct(&mut self, st: &mut StructData, span: Span) {
+        check_struct_closedness_with_policies(
+            st,
+            span,
+            self.state,
+            self.unifier,
+            self.bound_checker,
+            self.closedness,
+            self.cycle_detector,
+            self.default_resolver,
+        );
+    }
+
+    fn apply_patterns_to_fields(
+        &mut self,
+        patterns: &[PatternEntry],
+        fields: &mut [FieldSlot],
+        span: Span,
+    ) {
+        apply_patterns_with_policies(
+            patterns,
+            fields,
+            span,
+            self.state,
+            self.unifier,
+            self.bound_checker,
+            self.closedness,
+            self.cycle_detector,
+            self.default_resolver,
+        );
+    }
+}
+
+impl<'hir, R, U, B, C, CD, DR> CueEvalEngine<'hir, R, U, B, C, CD, DR>
+where
+    R: StdlibRegistry,
+    U: Unifier,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    /// Registers a compiled [`HirPackageId`] before evaluation begins.
+    pub fn register_package(
+        &mut self,
+        canonical_key: String,
+        pkg_id: PkgId,
+        hir_pkg: HirPackageId,
+        allow_embedding_siblings: bool,
+        import_targets: FxHashMap<StrId, ResolvedImportEntry>,
+    ) -> usize {
+        let pkg_idx = self.state.packages.len();
+        let pkg = self.state.hir.package(hir_pkg).clone();
+        let root_vertex = self.state.arena.alloc_vertex(Vertex::new(pkg.span));
+        let root_env = self.state.arena.alloc_env(EnvFrame {
+            kind: ScopeKind::PackageRoot,
+            parent: None,
+            vertex: Some(root_vertex),
+            pkg_id,
+            eval_pkg: Some(pkg_idx),
+            hir_struct: Some(pkg.root_struct),
+            lets: SmallVec::new(),
+            aliases: SmallVec::new(),
+            close_mode: CloseMode::Open,
+            closed_group: None,
+        });
+        self.state.arena.vertex_mut(root_vertex).conjuncts.push(Conjunct {
+            env: root_env,
+            source: ConjunctSource::Struct(pkg.root_struct),
+            close_mode: CloseMode::Open,
+            span: pkg.span,
+            caller_env: None,
+        });
+        self.state.packages.push(EvalPackageEntry {
+            canonical_key,
+            pkg_id,
+            hir_pkg,
+            root_vertex,
+            root_env,
+            allow_embedding_siblings,
+            import_targets,
+        });
+        pkg_idx
+    }
+
+    pub fn eval_vertex_inner(&mut self, id: VertexId) {
+        eval_vertex_with_policies(
+            id,
+            &mut self.state,
+            &self.unifier,
+            &self.bound_checker,
+            &self.closedness,
+            &mut self.cycle_detector,
+            &self.default_resolver,
+        );
+    }
+
+    fn eval_expr_impl(&mut self, expr: HirExprId, env: EnvId, close_mode: CloseMode) -> VertexId {
+        eval_expr_with_policies(
+            expr,
+            env,
+            close_mode,
+            &mut self.state,
+            &self.unifier,
+            &self.bound_checker,
+            &self.closedness,
+            &mut self.cycle_detector,
+            &self.default_resolver,
+        )
+    }
+
+    fn materialize_vertex_rec(&mut self, id: VertexId, depth: usize) {
+        materialize_vertex_with_policies(
+            id,
+            depth,
+            &mut self.state,
+            &self.unifier,
+            &self.bound_checker,
+            &self.closedness,
+            &mut self.cycle_detector,
+            &self.default_resolver,
+        );
+    }
+}
+
+impl<'hir, R, U, B, C, CD, DR> ComprehensionEngine for CueEvalEngine<'hir, R, U, B, C, CD, DR>
+where
+    R: StdlibRegistry,
+    U: Unifier,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    fn expand_struct_comprehension(
+        &mut self,
+        comp: HirComprehensionId,
+        env: EnvId,
+        target_struct: VertexId,
+        close_mode: CloseMode,
+    ) -> Result<Vec<VertexId>, BottomPayload> {
+        let _ = target_struct;
+        expand_comprehension_with_policies(
+            comp,
+            env,
+            close_mode,
+            &mut self.state,
+            &self.unifier,
+            &self.bound_checker,
+            &self.closedness,
+            &mut self.cycle_detector,
+            &self.default_resolver,
+        )
+    }
+
+    fn expand_list_comprehension(
+        &mut self,
+        comp: HirComprehensionId,
+        env: EnvId,
+        close_mode: CloseMode,
+    ) -> Result<Vec<VertexId>, BottomPayload> {
+        expand_comprehension_with_policies(
+            comp,
+            env,
+            close_mode,
+            &mut self.state,
+            &self.unifier,
+            &self.bound_checker,
+            &self.closedness,
+            &mut self.cycle_detector,
+            &self.default_resolver,
+        )
+    }
+}
+
+// ============================================================================
+// Core Policy-Parameterized Evaluation Functions
+// ============================================================================
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn call_unifier<R, B, C, CD, DR>(
+    lhs: &VertexValue,
+    rhs: &VertexValue,
+    lhs_vid: Option<VertexId>,
+    rhs_vid: Option<VertexId>,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexValue
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let mut bridge = EngineUnifyBridge {
+        state,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+        unifier,
+    };
+    unifier.unify_values(lhs, rhs, lhs_vid, rhs_vid, span, &mut bridge)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn unify_vertices_with_policies<R, B, C, CD, DR>(
+    lhs: VertexId,
+    rhs: VertexId,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    if lhs == rhs {
+        eval_vertex_with_policies(
+            lhs,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        return lhs;
+    }
+
+    // Check if either vertex carries struct recipes (`ConjunctSource::Struct` / recipe exprs)
+    // that benefit from late-bound combined instantiation onto one unified struct!
+    let combined = state.arena.alloc_vertex(Vertex::new(span));
+    let lhs_conjs = state.arena.vertex(lhs).conjuncts.clone();
+    let rhs_conjs = state.arena.vertex(rhs).conjuncts.clone();
+
+    let eval_if_unstarted_ref = |vid: VertexId,
+                                 conjs: &[Conjunct],
+                                 state: &mut EngineState<'_, R>,
+                                 cycle_detector: &mut CD| {
+        if state.arena.vertex(vid).state == EvalState::Unstarted
+            && conjs.len() == 1
+            && !state.active_expand.contains(&vid)
+            && let ConjunctSource::Expr(eid) = conjs[0].source
+            && matches!(
+                state.hir.expr(eid),
+                HirExpr::Ref { .. } | HirExpr::Selector { .. }
+            )
+        {
+            eval_vertex_with_policies(
+                vid,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+        }
+    };
+    eval_if_unstarted_ref(lhs, &lhs_conjs, state, cycle_detector);
+    eval_if_unstarted_ref(rhs, &rhs_conjs, state, cycle_detector);
+
+    let lhs_has_origin = |sid: HirStructId| -> bool {
+        let v = state.arena.vertex(lhs);
+        v.origin_structs.contains(&sid)
+            || matches!(&v.value, VertexValue::Struct(st) if st.origin_structs.contains(&sid))
+    };
+    let rhs_has_origin = |sid: HirStructId| -> bool {
+        let v = state.arena.vertex(rhs);
+        v.origin_structs.contains(&sid)
+            || matches!(&v.value, VertexValue::Struct(st) if st.origin_structs.contains(&sid))
+    };
+    let is_pkg_or_def_inner_struct = |mut env_id: EnvId| -> bool {
+        loop {
+            let f = state.arena.env(env_id);
+            match f.kind {
+                ScopeKind::PackageRoot => return true,
+                ScopeKind::Struct => {
+                    let ok_def = f.hir_struct.is_some_and(&lhs_has_origin)
+                        && f.vertex.is_some_and(|fv| {
+                            let fv_conjs = &state.arena.vertex(fv).conjuncts;
+                            !fv_conjs.is_empty()
+                                && fv_conjs.iter().all(|vc| {
+                                    state.arena.env(vc.env).kind == ScopeKind::PackageRoot
+                                })
+                        });
+                    if !ok_def {
+                        return false;
+                    }
+                    match f.parent {
+                        Some(p) => env_id = p,
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+    };
+    let is_pkg_or_def_inner_struct_rhs = |mut env_id: EnvId| -> bool {
+        loop {
+            let f = state.arena.env(env_id);
+            match f.kind {
+                ScopeKind::PackageRoot => return true,
+                ScopeKind::Struct => {
+                    let ok_def = f.hir_struct.is_some_and(&rhs_has_origin)
+                        && f.vertex.is_some_and(|fv| {
+                            let fv_conjs = &state.arena.vertex(fv).conjuncts;
+                            !fv_conjs.is_empty()
+                                && fv_conjs.iter().all(|vc| {
+                                    state.arena.env(vc.env).kind == ScopeKind::PackageRoot
+                                })
+                        });
+                    if !ok_def {
+                        return false;
+                    }
+                    match f.parent {
+                        Some(p) => env_id = p,
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+    };
+    if state.arena.vertex(lhs).state == EvalState::Evaluated
+        && matches!(&state.arena.vertex(lhs).value, VertexValue::Struct(_))
+        && !rhs_conjs.is_empty()
+        && rhs_conjs.iter().all(|c| {
+            matches!(
+                c.source,
+                ConjunctSource::Struct(rsid)
+                    if is_pkg_or_def_inner_struct(c.env) && lhs_has_origin(rsid)
+            )
+        })
+    {
+        return lhs;
+    }
+    if state.arena.vertex(rhs).state == EvalState::Evaluated
+        && matches!(&state.arena.vertex(rhs).value, VertexValue::Struct(_))
+        && !lhs_conjs.is_empty()
+        && lhs_conjs.iter().all(|c| {
+            matches!(
+                c.source,
+                ConjunctSource::Struct(lsid)
+                    if is_pkg_or_def_inner_struct_rhs(c.env) && rhs_has_origin(lsid)
+            )
+        })
+    {
+        return rhs;
+    }
+
+    let has_struct_hint = lhs_conjs.iter().chain(rhs_conjs.iter()).any(|c| {
+        matches!(c.source, ConjunctSource::Struct(_))
+            || matches!(c.source, ConjunctSource::Expr(_))
+    });
+    if has_struct_hint {
+        if lhs_conjs.is_empty() {
+            let rhs_env = rhs_conjs[0].env;
+            state.arena.vertex_mut(combined).conjuncts.push(Conjunct {
+                env: rhs_env,
+                source: ConjunctSource::Vertex(lhs),
+                close_mode: CloseMode::Open,
+                span,
+                caller_env: None,
+            });
+        } else {
+            state.arena.vertex_mut(combined).conjuncts.extend(lhs_conjs);
+        }
+        if rhs_conjs.is_empty() {
+            let fallback_env = state.arena.vertex(combined).conjuncts[0].env;
+            state.arena.vertex_mut(combined).conjuncts.push(Conjunct {
+                env: fallback_env,
+                source: ConjunctSource::Vertex(rhs),
+                close_mode: CloseMode::Open,
+                span,
+                caller_env: None,
+            });
+        } else {
+            state.arena.vertex_mut(combined).conjuncts.extend(rhs_conjs);
+        }
+        eval_vertex_with_policies(
+            combined,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        return combined;
+    }
+
+    eval_vertex_with_policies(
+        lhs,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+    eval_vertex_with_policies(
+        rhs,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+
+    let lv = state.arena.vertex(lhs).value.clone();
+    let rv = state.arena.vertex(rhs).value.clone();
+    let unified = call_unifier(
+        &lv,
+        &rv,
+        Some(lhs),
+        Some(rhs),
+        span,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+    state.arena.vertex_mut(combined).value = unified;
+    state.arena.vertex_mut(combined).state = EvalState::Evaluated;
+    combined
+}
+
+pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
+    id: VertexId,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let cur_state = state.arena.vertex(id).state;
+    if cur_state == EvalState::Evaluated || cur_state == EvalState::StructExpanding {
+        return;
+    }
+    let span = state.arena.vertex(id).span;
+    if state.eval_depth > 60 {
+        state.arena.vertex_mut(id).value = VertexValue::bottom(
+            BottomKind::StructuralCycle,
+            "structural evaluation depth exceeded",
+            span,
+        );
+        state.arena.vertex_mut(id).state = EvalState::Evaluated;
+        return;
+    }
+    if let Err(cyc) = cycle_detector.enter_vertex(id, span) {
+        state.arena.vertex_mut(id).value = VertexValue::Bottom(cyc);
+        state.arena.vertex_mut(id).state = EvalState::Evaluated;
+        return;
+    }
+
+    state.eval_depth += 1;
+    eval_vertex_with_policies_body(
+        id,
+        span,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+    state.eval_depth -= 1;
+    cycle_detector.exit_vertex(id);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
+    id: VertexId,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    state.arena.vertex_mut(id).state = EvalState::Evaluating;
+    let conjuncts = state.arena.vertex(id).conjuncts.clone();
+
+    if conjuncts.is_empty() {
+        state.arena.vertex_mut(id).state = EvalState::Evaluated;
+        return;
+    }
+
+    if conjuncts.len() == 1 {
+        let c = &conjuncts[0];
+        match &c.source {
+            ConjunctSource::Struct(sid) => {
+                eval_struct_recipes_with_policies(
+                    id,
+                    &[(*sid, c.env, c.close_mode, c.span, false, false)],
+                    &[],
+                    c.span,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                return;
+            }
+            ConjunctSource::Vertex(vid) => {
+                let target = *vid;
+                eval_vertex_with_policies(
+                    target,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                let mut val = state.arena.vertex(target).value.clone();
+                if matches!(c.close_mode, CloseMode::ShallowClosed) {
+                    closedness.apply_close(&mut val, &state.arena, c.span);
+                } else if c.close_mode.is_closed() && matches!(val, VertexValue::Struct(_)) {
+                    let mut recipes = Vec::new();
+                    let mut extra = Vec::new();
+                    if try_unwrap_vertex_recipes(
+                        target,
+                        c.close_mode,
+                        c.span,
+                        &mut recipes,
+                        &mut extra,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    ) && extra.is_empty()
+                    {
+                        eval_struct_recipes_with_policies(
+                            id,
+                            &recipes,
+                            &extra,
+                            c.span,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        );
+                        return;
+                    }
+                }
+                state.arena.vertex_mut(id).value = val;
+                state.arena.vertex_mut(id).origin_structs =
+                    state.arena.vertex(target).origin_structs.clone();
+                state.arena.vertex_mut(id).state = EvalState::Evaluated;
+                return;
+            }
+            ConjunctSource::Value(val) => {
+                let mut out = (**val).clone();
+                if matches!(c.close_mode, CloseMode::ShallowClosed) {
+                    closedness.apply_close(&mut out, &state.arena, c.span);
+                }
+                state.arena.vertex_mut(id).value = out;
+                state.arena.vertex_mut(id).state = EvalState::Evaluated;
+                return;
+            }
+            ConjunctSource::Expr(eid) => {
+                if let HirExpr::Struct { struct_id, span: st_span } = state.hir.expr(*eid) {
+                    let sid = *struct_id;
+                    let encloses = c.span.file == st_span.file
+                        && c.span.start <= st_span.start
+                        && c.span.end >= st_span.end;
+                    let force_ref = c.span != Span::dummy() && c.span != *st_span && !encloses;
+                    eval_struct_recipes_with_policies(
+                        id,
+                        &[(sid, c.env, c.close_mode, c.span, false, force_ref)],
+                        &[],
+                        c.span,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    return;
+                }
+                let res_vid = eval_expr_with_policies(
+                    *eid,
+                    c.env,
+                    c.close_mode,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                let val = state.arena.vertex(res_vid).value.clone();
+                state.arena.vertex_mut(id).value = val;
+                state.arena.vertex_mut(id).origin_structs =
+                    state.arena.vertex(res_vid).origin_structs.clone();
+                state.arena.vertex_mut(id).state = EvalState::Evaluated;
+                return;
+            }
+        }
+    }
+
+    // Multiple conjuncts
+    let mut recipes: Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)> = Vec::new();
+    let mut recipe_caller_envs: Vec<Option<EnvId>> = Vec::new();
+    let mut extra_vals: Vec<VertexId> = Vec::new();
+    let mut hard_err: Option<BottomPayload> = None;
+
+    for c in &conjuncts {
+        let ce = c.caller_env.unwrap_or(c.env);
+        match &c.source {
+            ConjunctSource::Struct(sid) => {
+                recipes.push((*sid, c.env, c.close_mode, c.span, false, false));
+                recipe_caller_envs.push(Some(ce));
+            }
+            ConjunctSource::Expr(eid) => {
+                if matches!(
+                    state.hir.expr(*eid),
+                    HirExpr::Binary {
+                        op: HirBinaryOp::And,
+                        ..
+                    }
+                ) {
+                    state.arena.vertex_mut(id).is_explicit_unify = true;
+                }
+                let before_r = recipes.len();
+                let before_e = extra_vals.len();
+                let unwrapped = try_collect_struct_recipes(
+                    *eid,
+                    c.env,
+                    c.close_mode,
+                    &mut recipes,
+                    &mut extra_vals,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                if unwrapped && extra_vals.len() == before_e {
+                    let expr_span = state.hir.expr(*eid).span();
+                    let encloses = c.span.file == expr_span.file
+                        && c.span.start <= expr_span.start
+                        && c.span.end >= expr_span.end;
+                    if c.span != Span::dummy() && c.span != expr_span && !encloses {
+                        for r in &mut recipes[before_r..] {
+                            r.3 = c.span;
+                            r.5 = true;
+                        }
+                    }
+                    recipe_caller_envs.resize(recipes.len(), Some(ce));
+                } else {
+                    recipes.truncate(before_r);
+                    extra_vals.truncate(before_e);
+                    let ev = eval_expr_with_policies(
+                        *eid,
+                        c.env,
+                        c.close_mode,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    if let VertexValue::Bottom(b) = &state.arena.vertex(ev).value
+                        && b.is_hard_error()
+                        && hard_err.is_none()
+                    {
+                        hard_err = Some(b.clone());
+                    }
+                    extra_vals.push(ev);
+                }
+            }
+            ConjunctSource::Vertex(vid) => {
+                let target = *vid;
+                let before_r = recipes.len();
+                let before_e = extra_vals.len();
+                let unwrapped = try_unwrap_vertex_recipes(
+                    target,
+                    c.close_mode,
+                    c.span,
+                    &mut recipes,
+                    &mut extra_vals,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                if unwrapped && extra_vals.len() == before_e {
+                    recipe_caller_envs.resize(recipes.len(), Some(ce));
+                } else {
+                    recipes.truncate(before_r);
+                    extra_vals.truncate(before_e);
+                    eval_vertex_with_policies(
+                        target,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    if let VertexValue::Bottom(b) = &state.arena.vertex(target).value
+                        && b.is_hard_error()
+                        && hard_err.is_none()
+                    {
+                        hard_err = Some(b.clone());
+                    }
+                    extra_vals.push(target);
+                }
+            }
+            ConjunctSource::Value(v) => {
+                let ev = state.arena.alloc_val((**v).clone(), c.span);
+                extra_vals.push(ev);
+            }
+        }
+    }
+
+    if let Some(err) = hard_err {
+        state.arena.vertex_mut(id).value = VertexValue::Bottom(err);
+        state.arena.vertex_mut(id).state = EvalState::Evaluated;
+        return;
+    }
+
+    if !recipes.is_empty()
+        && extra_vals.iter().all(|&ev| {
+            matches!(
+                &state.arena.vertex(ev).value,
+                VertexValue::Top | VertexValue::Struct(_)
+            )
+        })
+    {
+        eval_struct_recipes_with_caller_envs(
+            id,
+            &recipes,
+            &extra_vals,
+            &recipe_caller_envs,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        return;
+    }
+
+    if !recipes.is_empty() {
+        let struct_vid = state.arena.alloc_vertex(Vertex::new(span));
+        state.arena.vertex_mut(struct_vid).is_explicit_unify =
+            state.arena.vertex(id).is_explicit_unify;
+        state.arena.vertex_mut(struct_vid).ref_span = state.arena.vertex(id).ref_span;
+        eval_struct_recipes_with_caller_envs(
+            struct_vid,
+            &recipes,
+            &[],
+            &recipe_caller_envs,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        extra_vals.insert(0, struct_vid);
+    }
+
+    let mut acc = if let Some(&first) = extra_vals.first() {
+        eval_vertex_with_policies(
+            first,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        state.arena.vertex(first).value.clone()
+    } else {
+        VertexValue::Top
+    };
+    let mut acc_vid = extra_vals.first().copied();
+
+    let prev_eval_target = state.current_eval_vertex;
+    state.current_eval_vertex = Some(id);
+    for &next_id in extra_vals.iter().skip(1) {
+        eval_vertex_with_policies(
+            next_id,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        let next_val = state.arena.vertex(next_id).value.clone();
+        acc = call_unifier(
+            &acc,
+            &next_val,
+            acc_vid,
+            Some(next_id),
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        acc_vid = None;
+        if acc.is_bottom() {
+            break;
+        }
+    }
+    state.current_eval_vertex = prev_eval_target;
+
+    if let VertexValue::Struct(ref st) = acc {
+        let mut origins = st.origin_structs.clone();
+        for &ev_id in &extra_vals {
+            for &os in &state.arena.vertex(ev_id).origin_structs {
+                if !origins.contains(&os) {
+                    origins.push(os);
+                }
+            }
+        }
+        state.arena.vertex_mut(id).origin_structs = origins;
+    }
+    state.arena.vertex_mut(id).value = acc;
+    state.arena.vertex_mut(id).state = EvalState::Evaluated;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_collect_struct_recipes<R, B, C, CD, DR>(
+    expr_id: HirExprId,
+    env: EnvId,
+    close_mode: CloseMode,
+    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
+    extra_vals: &mut Vec<VertexId>,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> bool
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let expr = state.hir.expr(expr_id).clone();
+    match expr {
+        HirExpr::Struct { struct_id, span } => {
+            recipes.push((struct_id, env, close_mode, span, false, false));
+            true
+        }
+        HirExpr::Binary {
+            op: HirBinaryOp::And,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let before_r = recipes.len();
+            let before_e = extra_vals.len();
+            let lhs_is_struct = matches!(state.hir.expr(lhs), HirExpr::Struct { .. });
+            let rhs_is_struct = matches!(state.hir.expr(rhs), HirExpr::Struct { .. });
+            let (lhs_cm, rhs_cm) = match close_mode {
+                CloseMode::RecursiveClosed {
+                    allow_embedding_siblings,
+                } => (
+                    if lhs_is_struct {
+                        CloseMode::InheritedClosed {
+                            allow_embedding_siblings,
+                        }
+                    } else {
+                        close_mode
+                    },
+                    if rhs_is_struct {
+                        CloseMode::InheritedClosed {
+                            allow_embedding_siblings,
+                        }
+                    } else {
+                        close_mode
+                    },
+                ),
+                _ => (close_mode, close_mode),
+            };
+            let ok_l = try_collect_struct_recipes(
+                lhs,
+                env,
+                lhs_cm,
+                recipes,
+                extra_vals,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            if !ok_l {
+                recipes.truncate(before_r);
+                extra_vals.truncate(before_e);
+                let ev = eval_expr_with_policies(
+                    lhs,
+                    env,
+                    lhs_cm,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                if matches!(state.arena.vertex(ev).value, VertexValue::Struct(_)) {
+                    extra_vals.push(ev);
+                } else {
+                    return false;
+                }
+            }
+            let ok_r = try_collect_struct_recipes(
+                rhs,
+                env,
+                rhs_cm,
+                recipes,
+                extra_vals,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            if !ok_r {
+                if ok_l && recipes.len() > before_r {
+                    let ev = eval_expr_with_policies(
+                        rhs,
+                        env,
+                        rhs_cm,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    if matches!(state.arena.vertex(ev).value, VertexValue::Struct(_)) {
+                        extra_vals.push(ev);
+                        return true;
+                    }
+                }
+                recipes.truncate(before_r);
+                extra_vals.truncate(before_e);
+                return false;
+            }
+            if recipes.len() == before_r {
+                extra_vals.truncate(before_e);
+                return false;
+            }
+            true
+        }
+        HirExpr::Ref { reference, span } => try_collect_recipes_from_ref(
+            reference,
+            env,
+            close_mode,
+            span,
+            recipes,
+            extra_vals,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        HirExpr::Selector { base, label, span } => {
+            let base_vid = eval_expr_with_policies(
+                base,
+                env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let eff_close = if matches!(close_mode, CloseMode::PostfixOpened { .. }) {
+                close_mode
+            } else if label.is_definition() {
+                let allow_sib = current_allow_siblings(env, state);
+                CloseMode::RecursiveClosed {
+                    allow_embedding_siblings: allow_sib,
+                }
+            } else {
+                close_mode
+            };
+            let target_root = match &state.arena.vertex(base_vid).value {
+                VertexValue::Builtin(BuiltinTarget::CuePackage { root_vertex, .. }) => {
+                    Some(*root_vertex)
+                }
+                VertexValue::Struct(_) => Some(base_vid),
+                _ => None,
+            };
+            if let Some(root_v) = target_root {
+                eval_vertex_with_policies(
+                    root_v,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                if let VertexValue::Struct(st) = &state.arena.vertex(root_v).value
+                    && let Some(slot) = st.get_field(label)
+                    && slot.constraint != FieldConstraint::Optional
+                {
+                    let slot_v = slot.value;
+                    let strip_inherited = !label.is_definition() && !eff_close.is_closed();
+                    return try_unwrap_vertex_recipes_inner(
+                        slot_v,
+                        eff_close,
+                        strip_inherited,
+                        span,
+                        recipes,
+                        extra_vals,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                }
+            }
+            false
+        }
+        HirExpr::PostfixOpen { expr, .. } => {
+            let allow_sib = current_allow_siblings(env, state);
+            let opened_cm = CloseMode::PostfixOpened {
+                allow_embedding_siblings: allow_sib,
+            };
+            let before_r = recipes.len();
+            let before_e = extra_vals.len();
+            if try_collect_struct_recipes(
+                expr,
+                env,
+                opened_cm,
+                recipes,
+                extra_vals,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            ) {
+                true
+            } else {
+                recipes.truncate(before_r);
+                extra_vals.truncate(before_e);
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_collect_recipes_from_ref<R, B, C, CD, DR>(
+    reference: ResolvedRef,
+    env: EnvId,
+    close_mode: CloseMode,
+    span: Span,
+    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
+    extra_vals: &mut Vec<VertexId>,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> bool
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    match reference {
+        ResolvedRef::Field { depth, label } => {
+            let Some(target_env) = walk_env_depth(env, depth, &state.arena) else {
+                return false;
+            };
+            let Some(struct_vid) = state.arena.env(target_env).vertex else {
+                return false;
+            };
+            if state.active_expand.contains(&struct_vid) {
+                return false;
+            }
+            let eff_close = if matches!(close_mode, CloseMode::PostfixOpened { .. }) {
+                close_mode
+            } else if label.is_definition() {
+                let allow_sib = current_allow_siblings(target_env, state);
+                CloseMode::RecursiveClosed {
+                    allow_embedding_siblings: allow_sib,
+                }
+            } else {
+                close_mode
+            };
+            if state.arena.vertex(struct_vid).state == EvalState::Unstarted {
+                eval_vertex_with_policies(
+                    struct_vid,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+            if let VertexValue::Struct(st) = &state.arena.vertex(struct_vid).value
+                && let Some(slot) = st.get_field(label)
+                && slot.constraint != FieldConstraint::Optional
+            {
+                let slot_v = slot.value;
+                return try_unwrap_vertex_recipes(
+                    slot_v,
+                    eff_close,
+                    span,
+                    recipes,
+                    extra_vals,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+            false
+        }
+        ResolvedRef::Let { depth, slot } => {
+            let Some(target_env) = walk_env_depth(env, depth, &state.arena) else {
+                return false;
+            };
+            let vid = lookup_let_slot(
+                target_env,
+                slot,
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let before_r = recipes.len();
+            if try_unwrap_vertex_recipes(
+                vid,
+                close_mode,
+                span,
+                recipes,
+                extra_vals,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            ) {
+                for r in &mut recipes[before_r..] {
+                    if span != Span::dummy() {
+                        r.3 = span;
+                    }
+                    r.5 = true;
+                }
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_unwrap_vertex_recipes<R, B, C, CD, DR>(
+    vid: VertexId,
+    close_mode: CloseMode,
+    span: Span,
+    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
+    extra_vals: &mut Vec<VertexId>,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> bool
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    try_unwrap_vertex_recipes_inner(
+        vid,
+        close_mode,
+        false,
+        span,
+        recipes,
+        extra_vals,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_unwrap_vertex_recipes_inner<R, B, C, CD, DR>(
+    vid: VertexId,
+    close_mode: CloseMode,
+    strip_inherited: bool,
+    span: Span,
+    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
+    extra_vals: &mut Vec<VertexId>,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> bool
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    if state.active_expand.contains(&vid) || state.arena.vertex(vid).postfix_opened {
+        return false;
+    }
+    state.active_expand.push(vid);
+    let conjuncts = state.arena.vertex(vid).conjuncts.clone();
+    if conjuncts.is_empty() {
+        state.active_expand.pop();
+        if matches!(state.arena.vertex(vid).value, VertexValue::Struct(_))
+            && state.arena.vertex(vid).origin_structs.is_empty()
+        {
+            let out_vid = if strip_inherited {
+                let mut v = state.arena.vertex(vid).value.clone();
+                if let VertexValue::Struct(ref mut sdata) = v {
+                    sdata.closed_sets.retain(|cs| !cs.from_enclosing_def);
+                    sdata.is_closed = !sdata.closed_sets.is_empty();
+                }
+                state.arena.alloc_val(v, span)
+            } else {
+                vid
+            };
+            extra_vals.push(out_vid);
+            return true;
+        }
+        return false;
+    }
+    let before_r = recipes.len();
+    let before_e = extra_vals.len();
+    for c in &conjuncts {
+        let base_cm = if strip_inherited && c.close_mode.is_inherited_closed() {
+            CloseMode::Open
+        } else {
+            c.close_mode
+        };
+        let eff_cm = if matches!(
+            close_mode,
+            CloseMode::PostfixOpened { .. }
+                | CloseMode::RecursiveClosed { .. }
+                | CloseMode::InheritedClosed { .. }
+        ) || (matches!(close_mode, CloseMode::ShallowClosed) && !base_cm.is_closed())
+        {
+            close_mode
+        } else {
+            base_cm
+        };
+        match &c.source {
+            ConjunctSource::Struct(sid) => {
+                let use_span = if span != Span::dummy() && c.span.file != span.file {
+                    span
+                } else {
+                    c.span
+                };
+                recipes.push((*sid, c.env, eff_cm, use_span, false, false));
+            }
+            ConjunctSource::Expr(eid) => {
+                let before_r2 = recipes.len();
+                if !try_collect_struct_recipes(
+                    *eid,
+                    c.env,
+                    eff_cm,
+                    recipes,
+                    extra_vals,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                ) {
+                    recipes.truncate(before_r);
+                    extra_vals.truncate(before_e);
+                    state.active_expand.pop();
+                    return false;
+                }
+                if span != Span::dummy() {
+                    for r in &mut recipes[before_r2..] {
+                        if r.3.file != span.file {
+                            r.3 = span;
+                        }
+                    }
+                }
+            }
+            ConjunctSource::Vertex(inner_vid) => {
+                let use_span = if span != Span::dummy() && c.span.file != span.file {
+                    span
+                } else {
+                    c.span
+                };
+                if !try_unwrap_vertex_recipes_inner(
+                    *inner_vid,
+                    eff_cm,
+                    strip_inherited,
+                    use_span,
+                    recipes,
+                    extra_vals,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                ) {
+                    recipes.truncate(before_r);
+                    extra_vals.truncate(before_e);
+                    state.active_expand.pop();
+                    return false;
+                }
+            }
+            ConjunctSource::Value(v) => {
+                if matches!(**v, VertexValue::Struct(_)) {
+                    let mut sv = (**v).clone();
+                    if strip_inherited
+                        && let VertexValue::Struct(ref mut sdata) = sv
+                    {
+                        sdata.closed_sets.retain(|cs| !cs.from_enclosing_def);
+                        sdata.is_closed = !sdata.closed_sets.is_empty();
+                    }
+                    let tmp = state.arena.alloc_val(sv, c.span);
+                    extra_vals.push(tmp);
+                } else {
+                    recipes.truncate(before_r);
+                    extra_vals.truncate(before_e);
+                    state.active_expand.pop();
+                    let _ = span;
+                    return false;
+                }
+            }
+        }
+    }
+    state.active_expand.pop();
+    true
+}
+
+// ============================================================================
+// Struct Recipe Expansion
+// ============================================================================
+
+struct PendingEmb {
+    expr: HirExprId,
+    env: EnvId,
+    close_mode: CloseMode,
+    owner_cs: Option<usize>,
+    sibling_fields: SmallVec<[LabelId; 8]>,
+    span: Span,
+}
+
+struct PendingComp {
+    comp_id: HirComprehensionId,
+    env: EnvId,
+    close_mode: CloseMode,
+    owner_cs: Option<usize>,
+    has_bottom_test: bool,
+    root_span: Option<Span>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_struct_recipes_with_policies<R, B, C, CD, DR>(
+    target_vid: VertexId,
+    recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+    extra_struct_vals: &[VertexId],
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    eval_struct_recipes_with_caller_env(
+        target_vid,
+        recipes,
+        extra_struct_vals,
+        None,
+        span,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_struct_recipes_with_caller_env<R, B, C, CD, DR>(
+    target_vid: VertexId,
+    recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+    extra_struct_vals: &[VertexId],
+    caller_env: Option<EnvId>,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let envs = vec![caller_env; recipes.len()];
+    eval_struct_recipes_with_caller_envs(
+        target_vid,
+        recipes,
+        extra_struct_vals,
+        &envs,
+        span,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
+    target_vid: VertexId,
+    recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+    extra_struct_vals: &[VertexId],
+    caller_envs: &[Option<EnvId>],
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    state.arena.vertex_mut(target_vid).state = EvalState::StructExpanding;
+    state.arena.vertex_mut(target_vid).value = VertexValue::Struct(StructData::default());
+    if state.arena.vertex(target_vid).conjuncts.is_empty() && !recipes.is_empty() {
+        let mut init_conjs = SmallVec::with_capacity(recipes.len() + extra_struct_vals.len());
+        for (idx, &(sid, r_env, r_cm, r_span, _, _)) in recipes.iter().enumerate() {
+            init_conjs.push(Conjunct {
+                env: r_env,
+                source: ConjunctSource::Struct(sid),
+                close_mode: r_cm,
+                span: r_span,
+                caller_env: caller_envs.get(idx).copied().flatten(),
+            });
+        }
+        for &ev_id in extra_struct_vals {
+            let ev_span = state.arena.vertex(ev_id).span;
+            let ev_env = state
+                .arena
+                .vertex(ev_id)
+                .conjuncts
+                .first()
+                .map(|c| c.env)
+                .unwrap_or(recipes[0].1);
+            init_conjs.push(Conjunct {
+                env: ev_env,
+                source: ConjunctSource::Vertex(ev_id),
+                close_mode: CloseMode::Open,
+                span: ev_span,
+                caller_env: None,
+            });
+        }
+        state.arena.vertex_mut(target_vid).conjuncts = init_conjs;
+    }
+
+    let mut origin_ids: SmallVec<[HirStructId; 4]> = SmallVec::new();
+    for &(sid, _, _, _, _, _) in recipes {
+        if !origin_ids.contains(&sid) {
+            origin_ids.push(sid);
+        }
+    }
+    if let VertexValue::Struct(ref mut st) = state.arena.vertex_mut(target_vid).value {
+        st.origin_structs = origin_ids.clone();
+    }
+    state.arena.vertex_mut(target_vid).origin_structs = origin_ids;
+
+    let mut pending_embs: Vec<PendingEmb> = Vec::new();
+    let mut pending_comps: Vec<PendingComp> = Vec::new();
+
+    let target_ref_span = state.arena.vertex(target_vid).ref_span;
+    let target_is_explicit = state.arena.vertex(target_vid).is_explicit_unify;
+    for (idx, &(sid, parent_env, cm, r_span, is_emb, force_ref)) in recipes.iter().enumerate() {
+        let prev_cs = match &state.arena.vertex(target_vid).value {
+            VertexValue::Struct(s) => s.closed_sets.len(),
+            _ => 0,
+        };
+        let caller_ce = caller_envs.get(idx).copied().flatten();
+        let cg = caller_ce
+            .and_then(|ce| state.arena.env(ce).closed_group.or(Some(ce)))
+            .or_else(|| state.arena.env(parent_env).closed_group);
+        let st_span = state.hir.hir_struct(sid).span;
+        let eff_ref_span = if r_span != Span::dummy()
+            && (r_span.file != st_span.file || (force_ref && r_span != st_span))
+        {
+            Some(r_span)
+        } else {
+            None
+        };
+        let chain_span = eff_ref_span.unwrap_or(st_span);
+        install_hir_struct(
+            target_vid,
+            sid,
+            parent_env,
+            cm,
+            is_emb,
+            None,
+            cg,
+            chain_span,
+            target_is_explicit && !is_emb,
+            false,
+            eff_ref_span,
+            &mut pending_embs,
+            &mut pending_comps,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        if let Some(ce) = caller_ce
+            && let VertexValue::Struct(ref mut st) = state.arena.vertex_mut(target_vid).value
+        {
+            for cs in st.closed_sets.iter_mut().skip(prev_cs) {
+                cs.conjunct_env = Some(ce);
+                if cs.closed_group.is_none() {
+                    cs.closed_group = cg;
+                }
+            }
+        }
+    }
+
+    for &ev_id in extra_struct_vals {
+        let ev_val = state.arena.vertex(ev_id).value.clone();
+        if let VertexValue::Struct(mut extra_st) = ev_val {
+            if target_is_explicit {
+                for c in &mut extra_st.field_chains {
+                    if !c.is_comp {
+                        c.is_explicit = true;
+                    }
+                }
+            }
+            merge_struct_data_into_vertex(
+                target_vid,
+                extra_st,
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+        }
+    }
+
+    let mut comp_done = vec![false; pending_comps.len()];
+    let mut dyn_done_count = 0usize;
+    let mut emb_idx = 0usize;
+    let mut embedded_scalars: Vec<VertexValue> = Vec::new();
+    type DisjunctionSplit = (Vec<VertexId>, Option<usize>, SmallVec<[LabelId; 8]>);
+    let mut disjunction_splits: Vec<DisjunctionSplit> = Vec::new();
+    let init_cs_len = match &state.arena.vertex(target_vid).value {
+        VertexValue::Struct(s) => s.closed_sets.len(),
+        _ => 0,
+    };
+    let mut cs_parent: Vec<Option<usize>> = vec![None; init_cs_len];
+
+    for _pass in 0..32 {
+        let mut progress = false;
+
+        // 1. Expand pending embeddings
+        while emb_idx < pending_embs.len() {
+            let emb = PendingEmb {
+                expr: pending_embs[emb_idx].expr,
+                env: pending_embs[emb_idx].env,
+                close_mode: pending_embs[emb_idx].close_mode,
+                owner_cs: pending_embs[emb_idx].owner_cs,
+                sibling_fields: pending_embs[emb_idx].sibling_fields.clone(),
+                span: pending_embs[emb_idx].span,
+            };
+            emb_idx += 1;
+            progress = true;
+
+            let emb_is_and = matches!(
+                state.hir.expr(emb.expr),
+                HirExpr::Binary {
+                    op: HirBinaryOp::And,
+                    ..
+                }
+            );
+            let mut sub_recipes = Vec::new();
+            let mut sub_extra = Vec::new();
+            if try_collect_struct_recipes(
+                emb.expr,
+                emb.env,
+                emb.close_mode,
+                &mut sub_recipes,
+                &mut sub_extra,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            ) {
+                let allow_sib = match emb.close_mode {
+                    CloseMode::RecursiveClosed {
+                        allow_embedding_siblings,
+                    } => allow_embedding_siblings,
+                    _ => current_allow_siblings(emb.env, state),
+                };
+                for (sid, s_env, s_cm, sr_span, _, force_ref) in sub_recipes {
+                    let prev_cs_len = match &state.arena.vertex(target_vid).value {
+                        VertexValue::Struct(s) => s.closed_sets.len(),
+                        _ => 0,
+                    };
+                    let mut added_fields: SmallVec<[LabelId; 8]> = SmallVec::new();
+                    let mut added_pats: SmallVec<[VertexId; 2]> = SmallVec::new();
+                    let prev_pat_len = match &state.arena.vertex(target_vid).value {
+                        VertexValue::Struct(s) => s.patterns.len(),
+                        _ => 0,
+                    };
+                    let st_hir_fields: Vec<_> = state
+                        .hir
+                        .field_list(state.hir.hir_struct(sid).fields)
+                        .to_vec();
+                    for fid in st_hir_fields {
+                        let lbl = state.hir.field(fid).label;
+                        if lbl.is_regular() {
+                            added_fields.push(lbl);
+                        }
+                    }
+                    let st_span = state.hir.hir_struct(sid).span;
+                    let eff_ref_span = target_ref_span.or_else(|| {
+                        (sr_span != Span::dummy()
+                            && (sr_span.file != st_span.file || (force_ref && sr_span != st_span)))
+                        .then_some(sr_span)
+                    });
+                    install_hir_struct(
+                        target_vid,
+                        sid,
+                        s_env,
+                        s_cm,
+                        true,
+                        emb.owner_cs,
+                        None,
+                        eff_ref_span.unwrap_or(st_span),
+                        emb_is_and,
+                        false,
+                        eff_ref_span,
+                        &mut pending_embs,
+                        &mut pending_comps,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    comp_done.resize(pending_comps.len(), false);
+                    if let VertexValue::Struct(ref mut s) =
+                        state.arena.vertex_mut(target_vid).value
+                    {
+                        if s.closed_sets.len() > cs_parent.len() {
+                            cs_parent.resize(s.closed_sets.len(), emb.owner_cs);
+                        }
+                        for pat in s.patterns.iter().skip(prev_pat_len) {
+                            added_pats.push(pat.pattern);
+                        }
+                        let mut cur_ocs = emb.owner_cs;
+                        while let Some(ocs) = cur_ocs {
+                            if let Some(owner) = s.closed_sets.get_mut(ocs) {
+                                for &lbl in &added_fields {
+                                    if !owner.allowed_fields.contains(&lbl) {
+                                        owner.allowed_fields.push(lbl);
+                                    }
+                                }
+                                for &pv in &added_pats {
+                                    if !owner.patterns.contains(&pv) {
+                                        owner.patterns.push(pv);
+                                    }
+                                }
+                            }
+                            cur_ocs = cs_parent.get(ocs).copied().flatten();
+                        }
+                        if allow_sib {
+                            for cs in s.closed_sets.iter_mut().skip(prev_cs_len) {
+                                for &lbl in &emb.sibling_fields {
+                                    if !cs.allowed_fields.contains(&lbl) {
+                                        cs.allowed_fields.push(lbl);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for sv in sub_extra {
+                    let sval = state.arena.vertex(sv).value.clone();
+                    if let VertexValue::Struct(sdata) = sval {
+                        let added_fields: SmallVec<[LabelId; 8]> = sdata
+                            .fields
+                            .iter()
+                            .filter(|f| f.label.is_regular())
+                            .map(|f| f.label)
+                            .collect();
+                        let added_pats: SmallVec<[VertexId; 2]> =
+                            sdata.patterns.iter().map(|p| p.pattern).collect();
+                        merge_struct_data_into_vertex(
+                            target_vid,
+                            sdata,
+                            emb.span,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        );
+                        if let VertexValue::Struct(ref mut s) =
+                            state.arena.vertex_mut(target_vid).value
+                        {
+                            if s.closed_sets.len() > cs_parent.len() {
+                                cs_parent.resize(s.closed_sets.len(), emb.owner_cs);
+                            }
+                            let mut cur_ocs = emb.owner_cs;
+                            while let Some(ocs) = cur_ocs {
+                                if let Some(owner) = s.closed_sets.get_mut(ocs) {
+                                    for &lbl in &added_fields {
+                                        if !owner.allowed_fields.contains(&lbl) {
+                                            owner.allowed_fields.push(lbl);
+                                        }
+                                    }
+                                    for &pv in &added_pats {
+                                        if !owner.patterns.contains(&pv) {
+                                            owner.patterns.push(pv);
+                                        }
+                                    }
+                                }
+                                cur_ocs = cs_parent.get(ocs).copied().flatten();
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let emb_vid = eval_expr_with_policies(
+                emb.expr,
+                emb.env,
+                emb.close_mode,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let emb_val = state.arena.vertex(emb_vid).value.clone();
+            match emb_val {
+                VertexValue::Struct(mut sdata) => {
+                    let allow_sib = current_allow_siblings(emb.env, state);
+                    if allow_sib {
+                        for cs in &mut sdata.closed_sets {
+                            for &lbl in &emb.sibling_fields {
+                                if !cs.allowed_fields.contains(&lbl) {
+                                    cs.allowed_fields.push(lbl);
+                                }
+                            }
+                        }
+                    }
+                    let added_fields: SmallVec<[LabelId; 8]> = sdata
+                        .fields
+                        .iter()
+                        .filter(|f| f.label.is_regular())
+                        .map(|f| f.label)
+                        .collect();
+                    let added_pats: SmallVec<[VertexId; 2]> =
+                        sdata.patterns.iter().map(|p| p.pattern).collect();
+                    merge_struct_data_into_vertex(
+                        target_vid,
+                        sdata,
+                        emb.span,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    if let VertexValue::Struct(ref mut s) =
+                        state.arena.vertex_mut(target_vid).value
+                    {
+                        if s.closed_sets.len() > cs_parent.len() {
+                            cs_parent.resize(s.closed_sets.len(), emb.owner_cs);
+                        }
+                        let mut cur_ocs = emb.owner_cs;
+                        while let Some(ocs) = cur_ocs {
+                            if let Some(owner) = s.closed_sets.get_mut(ocs) {
+                                for &lbl in &added_fields {
+                                    if !owner.allowed_fields.contains(&lbl) {
+                                        owner.allowed_fields.push(lbl);
+                                    }
+                                }
+                                for &pv in &added_pats {
+                                    if !owner.patterns.contains(&pv) {
+                                        owner.patterns.push(pv);
+                                    }
+                                }
+                            }
+                            cur_ocs = cs_parent.get(ocs).copied().flatten();
+                        }
+                    }
+                }
+                VertexValue::Disjunction(disj) => {
+                    let branch_ids: Vec<VertexId> = disj.variants.iter().map(|b| b.vertex).collect();
+                    disjunction_splits.push((branch_ids, emb.owner_cs, emb.sibling_fields));
+                }
+                VertexValue::Bottom(b) => {
+                    if b.is_hard_error() {
+                        state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
+                        state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                        return;
+                    }
+                }
+                other => {
+                    embedded_scalars.push(other);
+                }
+            }
+        }
+
+        // 2. Resolve dynamic fields
+        let dyn_total = match &state.arena.vertex(target_vid).value {
+            VertexValue::Struct(s) => s.dynamic_fields.len(),
+            _ => 0,
+        };
+        while dyn_done_count < dyn_total {
+            let df = match &state.arena.vertex(target_vid).value {
+                VertexValue::Struct(s) => s.dynamic_fields[dyn_done_count].clone(),
+                _ => break,
+            };
+            let key_vid = eval_expr_with_policies(
+                df.key_expr,
+                df.env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let key_val =
+                unwrap_default_val(&state.arena.vertex(key_vid).value, &state.arena).clone();
+            if let VertexValue::String {
+                concrete: Some(key_str),
+                ..
+            } = key_val
+            {
+                let label =
+                    state
+                        .hir
+                        .interner_mut()
+                        .intern_label(&key_str, LabelKind::Regular, None);
+                let df_span = df.span;
+                let fresh_vid = state.arena.alloc_vertex(Vertex::new(df_span));
+                let mut slot_vid_out = None;
+                if let VertexValue::Struct(ref mut st_data) =
+                    state.arena.vertex_mut(target_vid).value
+                {
+                    st_data.dynamic_fields[dyn_done_count].resolved_key = Some(key_str);
+                    let slot_idx = st_data.ensure_field(label, df.constraint, || fresh_vid);
+                    let child_vid = st_data.fields[slot_idx].value;
+                    st_data.dynamic_fields[dyn_done_count].resolved_vertex = Some(child_vid);
+                    for attr in &df.attrs {
+                        st_data.push_field_attr(slot_idx, attr.clone());
+                    }
+                    slot_vid_out = Some(child_vid);
+                }
+                if let Some(child_vid) = slot_vid_out {
+                    state.arena.vertex_mut(child_vid).push_conjunct(Conjunct {
+                        env: df.env,
+                        source: ConjunctSource::Expr(df.value_expr),
+                        close_mode: df.close_mode,
+                        span: df.span,
+                        caller_env: None,
+                    });
+                    state.arena.vertex_mut(child_vid).is_optional_field =
+                        df.constraint == FieldConstraint::Optional;
+                }
+                dyn_done_count += 1;
+                progress = true;
+            } else if let VertexValue::Bottom(b) = key_val {
+                if b.is_hard_error() {
+                    state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
+                    state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                    return;
+                }
+                dyn_done_count += 1;
+            } else {
+                dyn_done_count += 1;
+            }
+        }
+
+        // 3. Expand comprehensions: non-bottom-testing first, then bottom-testing
+        let mut ran_non_bt = false;
+        let pc_len_before = pending_comps.len();
+        for idx in 0..pc_len_before {
+            if comp_done[idx] || pending_comps[idx].has_bottom_test {
+                continue;
+            }
+            let pc_comp = pending_comps[idx].comp_id;
+            let pc_env = pending_comps[idx].env;
+            let pc_cm = pending_comps[idx].close_mode;
+            let pc_ocs = pending_comps[idx].owner_cs;
+            let pc_root_span = pending_comps[idx]
+                .root_span
+                .unwrap_or_else(|| state.hir.comprehension(pc_comp).span);
+            match expand_comprehension_raw(
+                pc_comp,
+                pc_env,
+                pc_cm,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            ) {
+                Ok(yields) => {
+                    comp_done[idx] = true;
+                    ran_non_bt = true;
+                    progress = true;
+                    if let Err(b) = absorb_and_drain_comp_yields(
+                        target_vid,
+                        yields,
+                        pc_ocs,
+                        pc_root_span,
+                        &mut dyn_done_count,
+                        &mut pending_embs,
+                        &mut pending_comps,
+                        &mut comp_done,
+                        &mut embedded_scalars,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    ) {
+                        state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
+                        state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                        return;
+                    }
+                }
+                Err(b) if b.is_hard_error() => {
+                    state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
+                    state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                    return;
+                }
+                Err(_) => {
+                    comp_done[idx] = true;
+                }
+            }
+        }
+
+        if !ran_non_bt && emb_idx >= pending_embs.len() && dyn_done_count >= dyn_total {
+            let pc_len_bt = pending_comps.len();
+            for idx in 0..pc_len_bt {
+                if comp_done[idx] {
+                    continue;
+                }
+                let pc_comp = pending_comps[idx].comp_id;
+                let pc_env = pending_comps[idx].env;
+                let pc_cm = pending_comps[idx].close_mode;
+                let pc_ocs = pending_comps[idx].owner_cs;
+                let pc_root_span = pending_comps[idx]
+                    .root_span
+                    .unwrap_or_else(|| state.hir.comprehension(pc_comp).span);
+                match expand_comprehension_raw(
+                    pc_comp,
+                    pc_env,
+                    pc_cm,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                ) {
+                    Ok(yields) => {
+                        comp_done[idx] = true;
+                        progress = true;
+                        if let Err(b) = absorb_and_drain_comp_yields(
+                            target_vid,
+                            yields,
+                            pc_ocs,
+                            pc_root_span,
+                            &mut dyn_done_count,
+                            &mut pending_embs,
+                            &mut pending_comps,
+                            &mut comp_done,
+                            &mut embedded_scalars,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        ) {
+                            state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
+                            state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                            return;
+                        }
+                    }
+                    Err(b) if b.is_hard_error() => {
+                        state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
+                        state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                        return;
+                    }
+                    Err(_) => {
+                        comp_done[idx] = true;
+                    }
+                }
+            }
+        }
+
+        if !progress {
+            break;
+        }
+    }
+
+    // Disjunction splits from embedded disjunctions
+    if !disjunction_splits.is_empty() {
+        let mut base_st = match &state.arena.vertex(target_vid).value {
+            VertexValue::Struct(s) => s.clone(),
+            _ => StructData::default(),
+        };
+        let mut saved_open_flags: SmallVec<[(usize, bool); 4]> = SmallVec::new();
+        for &(_, ocs_opt, _) in &disjunction_splits {
+            let mut cur_ocs = ocs_opt;
+            while let Some(ocs) = cur_ocs {
+                if let Some(cs) = base_st.closed_sets.get_mut(ocs) {
+                    if !saved_open_flags.iter().any(|&(idx, _)| idx == ocs) {
+                        saved_open_flags.push((ocs, cs.is_open));
+                        cs.is_open = true;
+                    }
+                }
+                cur_ocs = cs_parent.get(ocs).copied().flatten();
+            }
+        }
+        let mut current_branches: Vec<(StructData, SmallVec<[VertexId; 2]>)> =
+            vec![(base_st, SmallVec::new())];
+        let mut last_bot: Option<BottomPayload> = None;
+
+        for (split_idx, (split, split_owner_cs, split_siblings)) in
+            disjunction_splits.iter().enumerate()
+        {
+            let mut next_branches: Vec<(StructData, SmallVec<[VertexId; 2]>)> = Vec::new();
+            for (cur_base, cur_chosen) in &current_branches {
+                for &b_vid in split {
+                    let mut branch_base = cur_base.clone();
+                    let mut eff_b_vid = b_vid;
+                    if let VertexValue::Struct(mut b_st) = state.arena.vertex(b_vid).value.clone() {
+                        let added_fields: SmallVec<[LabelId; 8]> = b_st
+                            .fields
+                            .iter()
+                            .filter(|f| f.label.is_regular())
+                            .map(|f| f.label)
+                            .collect();
+                        let added_pats: SmallVec<[VertexId; 2]> =
+                            b_st.patterns.iter().map(|p| p.pattern).collect();
+                        let mut cur_ocs = *split_owner_cs;
+                        while let Some(ocs) = cur_ocs {
+                            if let Some(owner) = branch_base.closed_sets.get_mut(ocs) {
+                                for &lbl in &added_fields {
+                                    if !owner.allowed_fields.contains(&lbl) {
+                                        owner.allowed_fields.push(lbl);
+                                    }
+                                }
+                                for &pv in &added_pats {
+                                    if !owner.patterns.contains(&pv) {
+                                        owner.patterns.push(pv);
+                                    }
+                                }
+                                // Re-enable closedness on `ocs` once all later splits sharing `ocs` have also run.
+                                let used_later = disjunction_splits[split_idx + 1..].iter().any(|&(_, o2, _)| {
+                                    let mut c2 = o2;
+                                    while let Some(x) = c2 {
+                                        if x == ocs {
+                                            return true;
+                                        }
+                                        c2 = cs_parent.get(x).copied().flatten();
+                                    }
+                                    false
+                                });
+                                if !used_later
+                                    && let Some(&(_, orig_open)) =
+                                        saved_open_flags.iter().find(|&&(idx, _)| idx == ocs)
+                                {
+                                    owner.is_open = orig_open;
+                                }
+                            }
+                            cur_ocs = cs_parent.get(ocs).copied().flatten();
+                        }
+                        let mut b_changed = false;
+                        for cs in &mut b_st.closed_sets {
+                            if cs.from_enclosing_def {
+                                for &lbl in split_siblings {
+                                    if !cs.allowed_fields.contains(&lbl) {
+                                        cs.allowed_fields.push(lbl);
+                                        b_changed = true;
+                                    }
+                                }
+                            }
+                        }
+                        if b_changed {
+                            let b_span = state.arena.vertex(b_vid).span;
+                            let b_conjs = state.arena.vertex(b_vid).conjuncts.clone();
+                            let b_origins = state.arena.vertex(b_vid).origin_structs.clone();
+                            eff_b_vid = state.arena.alloc_val(VertexValue::Struct(b_st), b_span);
+                            state.arena.vertex_mut(eff_b_vid).conjuncts = b_conjs;
+                            state.arena.vertex_mut(eff_b_vid).origin_structs = b_origins;
+                        }
+                    }
+                    let copy_vid = state
+                        .arena
+                        .alloc_val(VertexValue::Struct(branch_base), span);
+                    let u_vid = unify_vertices_with_policies(
+                        copy_vid,
+                        eff_b_vid,
+                        span,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    materialize_regular_for_disjunction(
+                        u_vid,
+                        0,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    let u_val = state.arena.vertex(u_vid).value.clone();
+                    if let Some(err) = crate::lattice::extract_first_hard_bottom(&u_val, &state.arena)
+                    {
+                        if last_bot.is_none() {
+                            last_bot = Some(err);
+                        }
+                    } else if let VertexValue::Struct(ust) = u_val {
+                        let mut chosen = cur_chosen.clone();
+                        chosen.push(eff_b_vid);
+                        next_branches.push((ust, chosen));
+                    }
+                }
+            }
+            if next_branches.is_empty() {
+                state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(
+                    last_bot.unwrap_or_else(|| {
+                        BottomPayload::new(
+                            BottomKind::Conflict,
+                            "empty disjunction (all branches failed)",
+                            span,
+                        )
+                    }),
+                );
+                state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                return;
+            }
+            current_branches = next_branches;
+        }
+
+        let orig_conjs = state.arena.vertex(target_vid).conjuncts.clone();
+        let orig_origins = state.arena.vertex(target_vid).origin_structs.clone();
+        let branch_vertices: Vec<(bool, VertexId)> = current_branches
+            .into_iter()
+            .map(|(mut st, chosen)| {
+                let mut origins = orig_origins.clone();
+                for &b_vid in &chosen {
+                    for &os in &state.arena.vertex(b_vid).origin_structs {
+                        if !origins.contains(&os) {
+                            origins.push(os);
+                        }
+                    }
+                }
+                st.origin_structs = origins.clone();
+                let vid = state.arena.alloc_val(VertexValue::Struct(st), span);
+                let mut conjs = orig_conjs.clone();
+                for b_vid in chosen {
+                    let b_conjs = state.arena.vertex(b_vid).conjuncts.clone();
+                    if b_conjs.is_empty() {
+                        let env_guess = conjs
+                            .first()
+                            .map(|c| c.env)
+                            .unwrap_or_else(|| EnvId::from_raw(0));
+                        conjs.push(Conjunct {
+                            env: env_guess,
+                            source: ConjunctSource::Vertex(b_vid),
+                            close_mode: CloseMode::Open,
+                            span: state.arena.vertex(b_vid).span,
+                            caller_env: None,
+                        });
+                    } else {
+                        conjs.extend(b_conjs);
+                    }
+                }
+                state.arena.vertex_mut(vid).conjuncts = conjs;
+                state.arena.vertex_mut(vid).origin_structs = origins;
+                (false, vid)
+            })
+            .collect();
+        let norm =
+            default_resolver.normalize_disjunction(branch_vertices, false, &mut state.arena, span);
+        state.arena.vertex_mut(target_vid).value = norm;
+        state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+        return;
+    }
+
+    // Apply pattern constraints & scalar embedding & closedness
+    if let VertexValue::Struct(mut st) = state.arena.vertex(target_vid).value.clone() {
+        let patterns = st.patterns.clone();
+        if !patterns.is_empty() {
+            apply_patterns_with_policies(
+                &patterns,
+                &mut st.fields,
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+        }
+        if !embedded_scalars.is_empty() {
+            let mut scalar_acc = if let Some(existing) = st.embedded_scalar.take() {
+                *existing
+            } else {
+                embedded_scalars.remove(0)
+            };
+            for sc in embedded_scalars {
+                scalar_acc = call_unifier(
+                    &scalar_acc,
+                    &sc,
+                    None,
+                    None,
+                    span,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+            if scalar_acc.is_bottom() {
+                state.arena.vertex_mut(target_vid).value = scalar_acc;
+                state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                return;
+            }
+            st.embedded_scalar = Some(Box::new(scalar_acc));
+        }
+        if st.embedded_scalar.is_some() && st.fields.iter().any(|f| f.label.is_regular()) {
+            state.arena.vertex_mut(target_vid).value = VertexValue::bottom(
+                BottomKind::Conflict,
+                "cannot embed scalar/non-struct value alongside regular fields",
+                span,
+            );
+            state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+            return;
+        }
+        check_struct_closedness_with_policies(
+            &mut st,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        // Collect resolved dynamic-field chains grouped by declaration span in st.fields order.
+        if !st.dynamic_fields.is_empty() {
+            let mut dyn_groups: Vec<(Span, Vec<(usize, LabelId)>)> = Vec::new();
+            for df in &st.dynamic_fields {
+                let Some(key_str) = df.resolved_key.as_deref() else {
+                    continue;
+                };
+                let gspan = df.comp_root_span.unwrap_or(df.span);
+                if let Some((fidx, lbl)) = st.fields.iter().enumerate().find_map(|(i, f)| {
+                    (f.label.is_regular() && state.hir.label(f.label) == key_str).then_some((i, f.label))
+                }) {
+                    if let Some(g) = dyn_groups
+                        .iter_mut()
+                        .find(|(s, _)| s.file == gspan.file && s.start == gspan.start)
+                    {
+                        if !g.1.iter().any(|&(_, l)| l == lbl) {
+                            g.1.push((fidx, lbl));
+                        }
+                    } else {
+                        dyn_groups.push((gspan, vec![(fidx, lbl)]));
+                    }
+                }
+            }
+            for (dspan, mut items) in dyn_groups {
+                items.sort_by_key(|&(idx, _)| idx);
+                let labels: SmallVec<[LabelId; 8]> = items.into_iter().map(|(_, l)| l).collect();
+                if !labels.is_empty() {
+                    st.field_chains.push(crate::graph::FieldChain {
+                        file: dspan.file,
+                        pos: dspan.start,
+                        is_explicit: false,
+                        is_comp: false,
+                        labels,
+                    });
+                }
+            }
+        }
+        if (recipes.len() > 1 || st.is_closed) && st.field_chains.len() > 1 {
+            st.toposort_fields(state.hir.interner());
+        }
+        for &os in &state.arena.vertex(target_vid).origin_structs {
+            if !st.origin_structs.contains(&os) {
+                st.origin_structs.push(os);
+            }
+        }
+        let synced_origins = st.origin_structs.clone();
+        state.arena.vertex_mut(target_vid).origin_structs = synced_origins;
+        if let Some(sc) = st.embedded_scalar.as_deref()
+            && st.fields.is_empty()
+            && st.patterns.is_empty()
+            && st.dynamic_fields.is_empty()
+            && st.closed_sets.is_empty()
+            && !st.is_closed
+        {
+            state.arena.vertex_mut(target_vid).value = sc.clone();
+        } else {
+            state.arena.vertex_mut(target_vid).value = VertexValue::Struct(st);
+        }
+    }
+
+    state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_hir_struct<R, B, C, CD, DR>(
+    target_vid: VertexId,
+    sid: HirStructId,
+    parent_env: EnvId,
+    cm: CloseMode,
+    is_embedding: bool,
+    inherited_owner_cs: Option<usize>,
+    override_closed_group: Option<EnvId>,
+    chain_span: Span,
+    is_explicit: bool,
+    is_comp: bool,
+    child_ref_span: Option<Span>,
+    embs_out: &mut Vec<PendingEmb>,
+    comps_out: &mut Vec<PendingComp>,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let st_hir = state.hir.hir_struct(sid).clone();
+    let eff_cg = override_closed_group.or_else(|| state.arena.env(parent_env).closed_group);
+    let struct_env = if state.arena.env(parent_env).hir_struct == Some(sid)
+        && state.arena.env(parent_env).vertex == Some(target_vid)
+    {
+        if state.arena.env(parent_env).lets.is_empty() && !st_hir.lets.is_empty() {
+            let mut new_lets = SmallVec::new();
+            for &lid in state.hir.let_list(st_hir.lets) {
+                let hl = *state.hir.hir_let(lid);
+                new_lets.push((
+                    hl.binding.slot,
+                    SlotSource::LetExpr {
+                        expr: hl.value,
+                        cached: None,
+                        evaluating: false,
+                    },
+                ));
+            }
+            state.arena.env_mut(parent_env).lets = new_lets;
+        }
+        if state.arena.env(parent_env).aliases.is_empty() && !st_hir.aliases.is_empty() {
+            let mut new_aliases = SmallVec::new();
+            for &aid in state.hir.alias_list(st_hir.aliases) {
+                let ha = *state.hir.alias(aid);
+                let src = match ha.target {
+                    rescue_hir::HirAliasTarget::FieldValue { label } => SlotSource::FieldValue {
+                        struct_vertex: target_vid,
+                        label,
+                    },
+                    rescue_hir::HirAliasTarget::FieldLabel { label } => {
+                        SlotSource::FieldLabel(state.hir.label(label).to_string())
+                    }
+                    rescue_hir::HirAliasTarget::DynamicValue { .. }
+                    | rescue_hir::HirAliasTarget::DynamicLabel { .. } => {
+                        SlotSource::FieldLabel(String::new())
+                    }
+                };
+                new_aliases.push((ha.binding.slot, src));
+            }
+            state.arena.env_mut(parent_env).aliases = new_aliases;
+        }
+        parent_env
+    } else {
+        let mut frame = EnvFrame {
+            kind: ScopeKind::Struct,
+            parent: Some(parent_env),
+            vertex: Some(target_vid),
+            pkg_id: state.arena.env(parent_env).pkg_id,
+            eval_pkg: state.arena.env(parent_env).eval_pkg,
+            hir_struct: Some(sid),
+            lets: SmallVec::new(),
+            aliases: SmallVec::new(),
+            close_mode: cm,
+            closed_group: eff_cg,
+        };
+        for &lid in state.hir.let_list(st_hir.lets) {
+            let hl = *state.hir.hir_let(lid);
+            frame.lets.push((
+                hl.binding.slot,
+                SlotSource::LetExpr {
+                    expr: hl.value,
+                    cached: None,
+                    evaluating: false,
+                },
+            ));
+        }
+        for &aid in state.hir.alias_list(st_hir.aliases) {
+            let ha = *state.hir.alias(aid);
+            let src = match ha.target {
+                rescue_hir::HirAliasTarget::FieldValue { label } => SlotSource::FieldValue {
+                    struct_vertex: target_vid,
+                    label,
+                },
+                rescue_hir::HirAliasTarget::FieldLabel { label } => {
+                    SlotSource::FieldLabel(state.hir.label(label).to_string())
+                }
+                rescue_hir::HirAliasTarget::DynamicValue { .. }
+                | rescue_hir::HirAliasTarget::DynamicLabel { .. } => {
+                    SlotSource::FieldLabel(String::new())
+                }
+            };
+            frame.aliases.push((ha.binding.slot, src));
+        }
+        state.arena.alloc_env(frame)
+    };
+
+    let mut st_data = match &state.arena.vertex(target_vid).value {
+        VertexValue::Struct(s) => s.clone(),
+        _ => StructData::default(),
+    };
+    if st_hir.has_ellipsis {
+        st_data.has_ellipsis = true;
+    }
+    if st_hir.closed_hash || cm.is_closed() {
+        st_data.is_closed = true;
+    }
+
+    for &attr_id in state.hir.attr_list(st_hir.attrs) {
+        let ha = state.hir.attr(attr_id);
+        st_data.push_attr(ha.to_core_attr(state.hir));
+    }
+
+    let child_cm = if st_hir.closed_hash {
+        let allow_sib = current_allow_siblings(struct_env, state);
+        CloseMode::RecursiveClosed {
+            allow_embedding_siblings: allow_sib,
+        }
+    } else {
+        cm.child_mode()
+    };
+
+    let mut local_regular_labels: SmallVec<[LabelId; 8]> = SmallVec::new();
+    let mut last_reg_pos: Option<u32> = None;
+    let field_ids: Vec<_> = state.hir.field_list(st_hir.fields).to_vec();
+    for fid in field_ids {
+        let hf = state.hir.field(fid).clone();
+        if hf.label.is_regular() {
+            local_regular_labels.push(hf.label);
+            last_reg_pos = Some(hf.span.start);
+        }
+        let mut has_none = false;
+        let mut has_req = false;
+        let conjs = state.hir.field_conjuncts(hf.conjuncts).to_vec();
+        for fc in &conjs {
+            match fc.constraint {
+                FieldConstraint::None => has_none = true,
+                FieldConstraint::Required => has_req = true,
+                FieldConstraint::Optional => {}
+            }
+        }
+        let eff_constraint = if has_none {
+            FieldConstraint::None
+        } else if has_req {
+            FieldConstraint::Required
+        } else {
+            FieldConstraint::Optional
+        };
+
+        let field_span = hf.span;
+        let fresh_vid = state.arena.alloc_vertex(Vertex::new(field_span));
+        let slot_idx = st_data.ensure_field(hf.label, eff_constraint, || fresh_vid);
+        let child_vid = st_data.fields[slot_idx].value;
+        st_data.fields[slot_idx].from_embedding |= is_embedding;
+        state.arena.vertex_mut(child_vid).is_optional_field =
+            st_data.fields[slot_idx].constraint == FieldConstraint::Optional;
+        for fc in &conjs {
+            let c_span = child_ref_span
+                .filter(|&rs| rs != fc.span)
+                .unwrap_or(fc.span);
+            state.arena.vertex_mut(child_vid).push_conjunct(Conjunct {
+                env: struct_env,
+                source: ConjunctSource::Expr(fc.value),
+                close_mode: child_cm,
+                span: c_span,
+                caller_env: None,
+            });
+        }
+
+        let attr_ids: Vec<_> = state.hir.attr_list(hf.attrs).to_vec();
+        for aid in attr_ids {
+            let core_attr = state.hir.attr(aid).to_core_attr(state.hir);
+            if core_attr.name == "tag" && eff_constraint != FieldConstraint::Optional {
+                if let Some(tag_val) = resolve_tag_attr_value(
+                    &core_attr.body,
+                    &state.tags,
+                    state.inject_vars,
+                    core_attr.span,
+                ) {
+                    state.arena.vertex_mut(child_vid).push_conjunct(Conjunct {
+                        env: struct_env,
+                        source: ConjunctSource::Value(Box::new(tag_val)),
+                        close_mode: CloseMode::Open,
+                        span: core_attr.span,
+                        caller_env: None,
+                    });
+                }
+            }
+            st_data.push_field_attr(slot_idx, core_attr);
+        }
+    }
+
+    // Patterns `[pat]: val`
+    let mut local_pat_vids: SmallVec<[VertexId; 2]> = SmallVec::new();
+    let pat_ids: Vec<_> = state.hir.pattern_list(st_hir.patterns).to_vec();
+    for pid in pat_ids {
+        let hp = state.hir.pattern(pid).clone();
+        let pat_vid = eval_expr_with_policies(
+            hp.pattern,
+            struct_env,
+            CloseMode::Open,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        local_pat_vids.push(pat_vid);
+        st_data.patterns.push(PatternEntry {
+            pattern: pat_vid,
+            template_expr: hp.value,
+            env: struct_env,
+            key_alias: hp.key_alias.map(|b| (b.slot, b.label, b.span)),
+            value_alias: hp.value_alias.map(|b| (b.slot, b.label, b.span)),
+            close_mode: child_cm,
+            span: hp.span,
+        });
+    }
+
+    // Dynamic fields
+    let df_ids: Vec<_> = state.hir.dynamic_field_list(st_hir.dynamic_fields).to_vec();
+    for dfid in df_ids {
+        let df = state.hir.dynamic_field(dfid).clone();
+        let mut df_attrs = SmallVec::new();
+        for &aid in state.hir.attr_list(df.attrs) {
+            df_attrs.push(state.hir.attr(aid).to_core_attr(state.hir));
+        }
+        let dyn_idx = st_data.dynamic_fields.len();
+        if let Some(ka) = df.key_alias
+            && let Some(slot_src) = state.arena.env_mut(struct_env).find_alias_mut(ka.slot)
+        {
+            *slot_src = SlotSource::DynamicAlias {
+                struct_vertex: target_vid,
+                dyn_idx,
+                is_label: true,
+            };
+        }
+        if let Some(va) = df.value_alias
+            && let Some(slot_src) = state.arena.env_mut(struct_env).find_alias_mut(va.slot)
+        {
+            *slot_src = SlotSource::DynamicAlias {
+                struct_vertex: target_vid,
+                dyn_idx,
+                is_label: false,
+            };
+        }
+        st_data.dynamic_fields.push(DynamicFieldEntry {
+            key_expr: df.key,
+            value_expr: df.value,
+            constraint: df.constraint,
+            env: struct_env,
+            attrs: df_attrs,
+            key_alias: df.key_alias.map(|b| (b.slot, b.label, b.span)),
+            value_alias: df.value_alias.map(|b| (b.slot, b.label, b.span)),
+            close_mode: child_cm,
+            span: df.span,
+            comp_root_span: None,
+            resolved_key: None,
+            resolved_vertex: None,
+        });
+    }
+
+    let sibling_labels = local_regular_labels.clone();
+    if !local_regular_labels.is_empty() {
+        let chain_pos = if child_ref_span.is_some() {
+            chain_span.start
+        } else {
+            last_reg_pos.unwrap_or(chain_span.start)
+        };
+        st_data.field_chains.push(crate::graph::FieldChain {
+            file: chain_span.file,
+            pos: chain_pos,
+            is_explicit,
+            is_comp,
+            labels: local_regular_labels.clone(),
+        });
+    }
+    let is_inh = cm.is_inherited_closed() && !st_hir.closed_hash;
+    let my_owner_cs = if (st_hir.closed_hash || cm.is_closed()) && !st_hir.has_ellipsis {
+        let idx = st_data.closed_sets.len();
+        st_data.closed_sets.push(ClosedSet {
+            allowed_fields: local_regular_labels,
+            patterns: local_pat_vids,
+            is_open: false,
+            from_enclosing_def: is_inh,
+            def_env: is_inh.then_some(parent_env),
+            conjunct_env: if inherited_owner_cs.is_none() {
+                Some(parent_env)
+            } else {
+                None
+            },
+            closed_group: eff_cg,
+            span: st_hir.span,
+        });
+        Some(idx)
+    } else {
+        inherited_owner_cs
+    };
+
+    state.arena.vertex_mut(target_vid).value = VertexValue::Struct(st_data);
+
+    for &emb_expr in state.hir.expr_list(st_hir.embeddings) {
+        embs_out.push(PendingEmb {
+            expr: emb_expr,
+            env: struct_env,
+            close_mode: child_cm,
+            owner_cs: my_owner_cs,
+            sibling_fields: sibling_labels.clone(),
+            span: state.hir.expr(emb_expr).span(),
+        });
+    }
+    for &comp_id in state.hir.comprehension_list(st_hir.comprehensions) {
+        let has_bt = comprehension_tests_bottom(comp_id, state.hir);
+        comps_out.push(PendingComp {
+            comp_id,
+            env: struct_env,
+            close_mode: child_cm,
+            owner_cs: my_owner_cs,
+            has_bottom_test: has_bt,
+            root_span: None,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn absorb_and_drain_comp_yields<R, B, C, CD, DR>(
+    target_vid: VertexId,
+    yields: Vec<CompYield>,
+    pc_ocs: Option<usize>,
+    pc_root_span: Span,
+    dyn_done_count: &mut usize,
+    pending_embs: &mut Vec<PendingEmb>,
+    pending_comps: &mut Vec<PendingComp>,
+    comp_done: &mut Vec<bool>,
+    embedded_scalars: &mut Vec<VertexValue>,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> Result<(), BottomPayload>
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let multi_yield = yields.len() > 1;
+    for y in yields {
+        let dyn_mark = match &state.arena.vertex(target_vid).value {
+            VertexValue::Struct(s) => s.dynamic_fields.len(),
+            _ => 0,
+        };
+        let comp_mark = pending_comps.len();
+        absorb_comprehension_yields(
+            target_vid,
+            vec![y],
+            pc_ocs,
+            pending_embs,
+            pending_comps,
+            embedded_scalars,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        if let VertexValue::Struct(ref mut s) = state.arena.vertex_mut(target_vid).value {
+            for df in s.dynamic_fields.iter_mut().skip(dyn_mark) {
+                df.comp_root_span = Some(pc_root_span);
+            }
+        }
+        for pc in pending_comps.iter_mut().skip(comp_mark) {
+            pc.root_span = Some(pc_root_span);
+        }
+        comp_done.resize(pending_comps.len(), false);
+
+        if multi_yield {
+            for _sub in 0..8 {
+                let mut sub_prog = false;
+                let d_tot = match &state.arena.vertex(target_vid).value {
+                    VertexValue::Struct(s) => s.dynamic_fields.len(),
+                    _ => 0,
+                };
+                while *dyn_done_count < d_tot {
+                    let df = match &state.arena.vertex(target_vid).value {
+                        VertexValue::Struct(s) => s.dynamic_fields[*dyn_done_count].clone(),
+                        _ => break,
+                    };
+                    let key_vid = eval_expr_with_policies(
+                        df.key_expr,
+                        df.env,
+                        CloseMode::Open,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    let key_val =
+                        unwrap_default_val(&state.arena.vertex(key_vid).value, &state.arena)
+                            .clone();
+                    if let VertexValue::String {
+                        concrete: Some(key_str),
+                        ..
+                    } = key_val
+                    {
+                        let label = state.hir.interner_mut().intern_label(
+                            &key_str,
+                            LabelKind::Regular,
+                            None,
+                        );
+                        let df_span = df.span;
+                        let fresh_vid = state.arena.alloc_vertex(Vertex::new(df_span));
+                        let mut slot_vid_out = None;
+                        if let VertexValue::Struct(ref mut st_data) =
+                            state.arena.vertex_mut(target_vid).value
+                        {
+                            st_data.dynamic_fields[*dyn_done_count].resolved_key = Some(key_str);
+                            let slot_idx =
+                                st_data.ensure_field(label, df.constraint, || fresh_vid);
+                            let child_vid = st_data.fields[slot_idx].value;
+                            st_data.dynamic_fields[*dyn_done_count].resolved_vertex =
+                                Some(child_vid);
+                            for attr in &df.attrs {
+                                st_data.push_field_attr(slot_idx, attr.clone());
+                            }
+                            slot_vid_out = Some(child_vid);
+                        }
+                        if let Some(child_vid) = slot_vid_out {
+                            state.arena.vertex_mut(child_vid).push_conjunct(Conjunct {
+                                env: df.env,
+                                source: ConjunctSource::Expr(df.value_expr),
+                                close_mode: df.close_mode,
+                                span: df.span,
+                                caller_env: None,
+                            });
+                            state.arena.vertex_mut(child_vid).is_optional_field =
+                                df.constraint == FieldConstraint::Optional;
+                        }
+                        *dyn_done_count += 1;
+                        sub_prog = true;
+                    } else if let VertexValue::Bottom(b) = key_val {
+                        if b.is_hard_error() {
+                            return Err(b);
+                        }
+                        *dyn_done_count += 1;
+                    } else {
+                        *dyn_done_count += 1;
+                    }
+                }
+                let sub_pc_len = pending_comps.len();
+                for s_idx in comp_mark..sub_pc_len {
+                    if comp_done[s_idx] {
+                        continue;
+                    }
+                    let sp_comp = pending_comps[s_idx].comp_id;
+                    let sp_env = pending_comps[s_idx].env;
+                    let sp_cm = pending_comps[s_idx].close_mode;
+                    let sp_ocs = pending_comps[s_idx].owner_cs;
+                    let sp_root = pending_comps[s_idx].root_span;
+                    match expand_comprehension_raw(
+                        sp_comp,
+                        sp_env,
+                        sp_cm,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    ) {
+                        Ok(sub_y) => {
+                            comp_done[s_idx] = true;
+                            sub_prog = true;
+                            let dm = match &state.arena.vertex(target_vid).value {
+                                VertexValue::Struct(s) => s.dynamic_fields.len(),
+                                _ => 0,
+                            };
+                            let cm2 = pending_comps.len();
+                            absorb_comprehension_yields(
+                                target_vid,
+                                sub_y,
+                                sp_ocs,
+                                pending_embs,
+                                pending_comps,
+                                embedded_scalars,
+                                state,
+                                unifier,
+                                bound_checker,
+                                closedness,
+                                cycle_detector,
+                                default_resolver,
+                            );
+                            if let VertexValue::Struct(ref mut s) =
+                                state.arena.vertex_mut(target_vid).value
+                            {
+                                for df in s.dynamic_fields.iter_mut().skip(dm) {
+                                    df.comp_root_span = sp_root;
+                                }
+                            }
+                            for pc in pending_comps.iter_mut().skip(cm2) {
+                                pc.root_span = sp_root;
+                            }
+                            comp_done.resize(pending_comps.len(), false);
+                        }
+                        Err(b) if b.is_hard_error() => return Err(b),
+                        Err(_) => {
+                            comp_done[s_idx] = true;
+                        }
+                    }
+                }
+                if !sub_prog {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn absorb_comprehension_yields<R, B, C, CD, DR>(
+    target_vid: VertexId,
+    yields: Vec<CompYield>,
+    owner_cs: Option<usize>,
+    pending_embs: &mut Vec<PendingEmb>,
+    pending_comps: &mut Vec<PendingComp>,
+    embedded_scalars: &mut Vec<VertexValue>,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    for y in yields {
+        match y {
+            CompYield::HirStruct {
+                struct_id,
+                env,
+                close_mode,
+            } => {
+                let st_fields: Vec<_> = state
+                    .hir
+                    .field_list(state.hir.hir_struct(struct_id).fields)
+                    .to_vec();
+                let added_fields: SmallVec<[LabelId; 8]> = st_fields
+                    .iter()
+                    .map(|&fid| state.hir.field(fid).label)
+                    .filter(|l| l.is_regular())
+                    .collect();
+                let prev_pat_len = match &state.arena.vertex(target_vid).value {
+                    VertexValue::Struct(s) => s.patterns.len(),
+                    _ => 0,
+                };
+                let comp_cm = match close_mode {
+                    CloseMode::RecursiveClosed {
+                        allow_embedding_siblings,
+                    }
+                    | CloseMode::InheritedClosed {
+                        allow_embedding_siblings,
+                    } => CloseMode::PostfixOpened {
+                        allow_embedding_siblings,
+                    },
+                    other => other,
+                };
+                let comp_st_span = state.hir.hir_struct(struct_id).span;
+                install_hir_struct(
+                    target_vid,
+                    struct_id,
+                    env,
+                    comp_cm,
+                    true,
+                    owner_cs,
+                    None,
+                    comp_st_span,
+                    false,
+                    true,
+                    None,
+                    pending_embs,
+                    pending_comps,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                if let Some(ocs) = owner_cs
+                    && let VertexValue::Struct(ref mut s) = state.arena.vertex_mut(target_vid).value
+                {
+                    let added_pats: SmallVec<[VertexId; 2]> =
+                        s.patterns.iter().skip(prev_pat_len).map(|p| p.pattern).collect();
+                    if let Some(owner) = s.closed_sets.get_mut(ocs) {
+                        for lbl in added_fields {
+                            if !owner.allowed_fields.contains(&lbl) {
+                                owner.allowed_fields.push(lbl);
+                            }
+                        }
+                        owner.patterns.extend(added_pats);
+                    }
+                }
+            }
+            CompYield::Vertex(y_vid) => {
+                eval_vertex_with_policies(
+                    y_vid,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                let y_val = state.arena.vertex(y_vid).value.clone();
+                match y_val {
+                    VertexValue::Struct(mut st) => {
+                        for c in &mut st.field_chains {
+                            c.is_comp = true;
+                        }
+                        let added_fields: SmallVec<[LabelId; 8]> = st
+                            .fields
+                            .iter()
+                            .filter(|f| f.label.is_regular())
+                            .map(|f| f.label)
+                            .collect();
+                        let added_pats: SmallVec<[VertexId; 2]> =
+                            st.patterns.iter().map(|p| p.pattern).collect();
+                        let span = state.arena.vertex(y_vid).span;
+                        merge_struct_data_into_vertex(
+                            target_vid,
+                            st,
+                            span,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        );
+                        if let Some(ocs) = owner_cs
+                            && let VertexValue::Struct(ref mut s) =
+                                state.arena.vertex_mut(target_vid).value
+                            && let Some(owner) = s.closed_sets.get_mut(ocs)
+                        {
+                            for lbl in added_fields {
+                                if !owner.allowed_fields.contains(&lbl) {
+                                    owner.allowed_fields.push(lbl);
+                                }
+                            }
+                            owner.patterns.extend(added_pats);
+                        }
+                    }
+                    VertexValue::Bottom(b) => {
+                        if b.is_hard_error() {
+                            state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
+                        }
+                    }
+                    other => {
+                        embedded_scalars.push(other);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
+    target_vid: VertexId,
+    other: StructData,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let mut st = match &state.arena.vertex(target_vid).value {
+        VertexValue::Struct(s) => s.clone(),
+        _ => StructData::default(),
+    };
+    st.has_ellipsis |= other.has_ellipsis;
+    st.is_closed |= other.is_closed;
+    for attr in other.attrs {
+        st.push_attr(attr);
+    }
+    st.closed_sets.extend(other.closed_sets);
+    st.patterns.extend(other.patterns);
+    st.validators.extend(other.validators);
+    for os in other.origin_structs {
+        if !st.origin_structs.contains(&os) {
+            st.origin_structs.push(os);
+        }
+    }
+    if other.field_chains.is_empty() {
+        let labels: SmallVec<[LabelId; 8]> = other
+            .fields
+            .iter()
+            .filter(|f| f.label.is_regular())
+            .map(|f| f.label)
+            .collect();
+        if !labels.is_empty() {
+            st.field_chains.push(crate::graph::FieldChain {
+                file: span.file,
+                pos: span.start,
+                is_explicit: false,
+                is_comp: false,
+                labels,
+            });
+        }
+    } else {
+        st.field_chains.extend(other.field_chains);
+    }
+
+    for f in other.fields {
+        if let Some(existing) = st.get_field_mut(f.label) {
+            existing.constraint = merge_field_constraint(existing.constraint, f.constraint);
+            for a in f.attrs {
+                if !existing.attrs.iter().any(|ea| ea.raw == a.raw) {
+                    existing.attrs.push(a);
+                }
+            }
+            let old_val = existing.value;
+            let combined_vid = if old_val == f.value {
+                old_val
+            } else {
+                let cv = state.arena.alloc_vertex(Vertex::new(span));
+                let lhs_conjs = state.arena.vertex(old_val).conjuncts.clone();
+                let rhs_conjs = state.arena.vertex(f.value).conjuncts.clone();
+                let fallback_env = lhs_conjs
+                    .first()
+                    .or_else(|| rhs_conjs.first())
+                    .map(|c| c.env)
+                    .unwrap_or_else(|| EnvId::from_raw(0));
+                if lhs_conjs.is_empty() {
+                    state.arena.vertex_mut(cv).conjuncts.push(Conjunct {
+                        env: fallback_env,
+                        source: ConjunctSource::Vertex(old_val),
+                        close_mode: CloseMode::Open,
+                        span,
+                        caller_env: None,
+                    });
+                } else {
+                    state.arena.vertex_mut(cv).conjuncts.extend(lhs_conjs);
+                }
+                if rhs_conjs.is_empty() {
+                    state.arena.vertex_mut(cv).conjuncts.push(Conjunct {
+                        env: fallback_env,
+                        source: ConjunctSource::Vertex(f.value),
+                        close_mode: CloseMode::Open,
+                        span,
+                        caller_env: None,
+                    });
+                } else {
+                    state.arena.vertex_mut(cv).conjuncts.extend(rhs_conjs);
+                }
+                cv
+            };
+            existing.value = combined_vid;
+            state.arena.vertex_mut(combined_vid).is_optional_field =
+                existing.constraint == FieldConstraint::Optional;
+        } else {
+            let isolated_v = state.arena.vertex(f.value).clone();
+            let isolated_vid = state.arena.alloc_vertex(isolated_v);
+            let idx = st.ensure_field(f.label, f.constraint, || isolated_vid);
+            for a in f.attrs {
+                st.push_field_attr(idx, a);
+            }
+        }
+    }
+    if let Some(sc) = other.embedded_scalar {
+        if let Some(existing_sc) = st.embedded_scalar {
+            let u = call_unifier(
+                &existing_sc,
+                &sc,
+                None,
+                None,
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            st.embedded_scalar = Some(Box::new(u));
+        } else {
+            st.embedded_scalar = Some(sc);
+        }
+    }
+    if st.embedded_scalar.is_some() && st.fields.iter().any(|f| f.label.is_regular()) {
+        state.arena.vertex_mut(target_vid).value = VertexValue::bottom(
+            BottomKind::Conflict,
+            "cannot embed scalar/non-struct value alongside regular fields",
+            span,
+        );
+        return;
+    }
+    state.arena.vertex_mut(target_vid).value = VertexValue::Struct(st);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_patterns_with_policies<R, B, C, CD, DR>(
+    patterns: &[PatternEntry],
+    fields: &mut [FieldSlot],
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    for field in fields.iter_mut() {
+        if !field.label.is_regular() || field.constraint == FieldConstraint::Optional {
+            continue;
+        }
+        let label_str = state.hir.label(field.label).to_string();
+        let label_val = VertexValue::string(label_str.clone());
+        for pat in patterns {
+            eval_vertex_with_policies(
+                pat.pattern,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let pat_val = state.arena.vertex(pat.pattern).value.clone();
+            let test = call_unifier(
+                &pat_val,
+                &label_val,
+                Some(pat.pattern),
+                None,
+                pat.span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            if test.is_bottom() {
+                continue;
+            }
+            let pat_env = if pat.key_alias.is_some() || pat.value_alias.is_some() {
+                let mut aliases = SmallVec::new();
+                if let Some((slot, _, _)) = pat.key_alias {
+                    aliases.push((slot, SlotSource::String(label_str.clone())));
+                }
+                if let Some((slot, _, _)) = pat.value_alias {
+                    aliases.push((slot, SlotSource::Vertex(field.value)));
+                }
+                state.arena.alloc_env(EnvFrame {
+                    kind: ScopeKind::Pattern,
+                    parent: Some(pat.env),
+                    vertex: None,
+                    pkg_id: state.arena.env(pat.env).pkg_id,
+                    eval_pkg: state.arena.env(pat.env).eval_pkg,
+                    hir_struct: None,
+                    lets: SmallVec::new(),
+                    aliases,
+                    close_mode: pat.close_mode,
+                    closed_group: state.arena.env(pat.env).closed_group,
+                })
+            } else {
+                pat.env
+            };
+            state.arena.vertex_mut(field.value).push_conjunct(Conjunct {
+                env: pat_env,
+                source: ConjunctSource::Expr(pat.template_expr),
+                close_mode: pat.close_mode,
+                span: pat.span,
+                caller_env: None,
+            });
+        }
+        let _ = span;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
+    st: &mut StructData,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    if st.closed_sets.is_empty() {
+        return;
+    }
+    let mut coalesced: SmallVec<[ClosedSet; 2]> = SmallVec::new();
+    for cs in &st.closed_sets {
+        if cs.from_enclosing_def
+            && let Some(de) = cs.def_env
+            && let Some(existing) = coalesced
+                .iter_mut()
+                .find(|e| e.from_enclosing_def && e.def_env == Some(de))
+        {
+            for &lbl in &cs.allowed_fields {
+                if !existing.allowed_fields.contains(&lbl) {
+                    existing.allowed_fields.push(lbl);
+                }
+            }
+            existing.patterns.extend(cs.patterns.iter().copied());
+            continue;
+        }
+        coalesced.push(cs.clone());
+    }
+    let snapshot = coalesced.clone();
+    for cs in &mut coalesced {
+        if cs.from_enclosing_def
+            && let Some(de) = cs.def_env
+        {
+            for sib in &snapshot {
+                if sib.conjunct_env == Some(de)
+                    || (cs.conjunct_env.is_some() && sib.conjunct_env == cs.conjunct_env)
+                    || (cs.closed_group.is_some() && sib.closed_group == cs.closed_group)
+                {
+                    for &lbl in &sib.allowed_fields {
+                        if !cs.allowed_fields.contains(&lbl) {
+                            cs.allowed_fields.push(lbl);
+                        }
+                    }
+                    cs.patterns.extend(sib.patterns.iter().copied());
+                }
+            }
+        }
+    }
+    st.closed_sets = coalesced.clone();
+    let closed_sets = coalesced;
+    for field in &mut st.fields {
+        if !field.label.is_regular() || field.constraint == FieldConstraint::Optional {
+            continue;
+        }
+        let label = field.label;
+        let allowed = closedness.is_field_allowed(label, &closed_sets, &mut |pat_vid, lbl| {
+            eval_vertex_with_policies(
+                pat_vid,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let pat_val = state.arena.vertex(pat_vid).value.clone();
+            let lbl_str = state.hir.label(lbl).to_string();
+            let lbl_val = VertexValue::string(lbl_str);
+            let u = call_unifier(
+                &pat_val,
+                &lbl_val,
+                Some(pat_vid),
+                None,
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            !u.is_bottom()
+        });
+        if !allowed {
+            let name = state.hir.label(label);
+            field.value = state.arena.alloc_val(
+                VertexValue::bottom(
+                    BottomKind::NotAllowedField,
+                    format!("field '{name}' not allowed"),
+                    span,
+                ),
+                span,
+            );
+        }
+    }
+}

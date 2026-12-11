@@ -979,15 +979,16 @@ name = "rescue-eval"
 version = "0.1.0"
 dependencies = [
  "bigdecimal",
- "indexmap",
  "num-bigint",
- "num-traits",
- "rayon",
+ "regex",
  "rescue-core",
+ "rescue-export",
  "rescue-hir",
  "rescue-loader",
  "rescue-stdlib",
+ "rescue-syntax",
  "rustc-hash",
+ "serde_json",
  "smallvec",
  "thiserror",
 ]

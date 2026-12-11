@@ -7,18 +7,17 @@ rust-version.workspace = true
 
 [dependencies]
 bigdecimal.workspace = true
-indexmap.workspace = true
 num-bigint.workspace = true
-num-traits.workspace = true
-rayon.workspace = true
+regex.workspace = true
 rescue-core.workspace = true
 rescue-hir.workspace = true
 rescue-loader.workspace = true
 rescue-stdlib.workspace = true
+rescue-syntax.workspace = true
 rustc-hash.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 
-# Stub crate: pre-wired workspace dependencies are unused until Wave 1+ implementation.
-[lints.cargo]
-unused_dependencies = "allow"
+[dev-dependencies]
+rescue-export.workspace = true
+serde_json.workspace = true

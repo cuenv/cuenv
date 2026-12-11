@@ -1,0 +1,4153 @@
+//! Expression evaluation, operators, stdlib/universe calls, comprehensions,
+//! and demand-driven deep materialization for `CueEvalEngine`.
+
+use std::sync::Arc;
+
+use rescue_core::{
+    BottomKind, BoundOp, CueFloat, CueInt, CueNumber, CueNumericOps, Interner, LabelId,
+    LabelKind, NumericOps, Span, Spanned, parse_cue_float, parse_cue_int, parse_cue_number,
+};
+use rescue_hir::{
+    HirArena, HirBinaryOp, HirClause, HirComprehensionId, HirExpr, HirExprId, HirInterpPart,
+    HirStructId, HirUnaryOp, ResolvedRef, ScopeKind, UniverseSymbol,
+};
+use rescue_stdlib::{
+    BuiltinMode, StdlibMember, StdlibRegistry, is_sorted_with_comparator, sort_with_comparator,
+};
+use rescue_syntax::FieldConstraint;
+use smallvec::SmallVec;
+
+use crate::engine::{
+    EngineState, TagBinding, call_unifier, eval_struct_recipes_with_policies,
+    eval_vertex_with_policies, try_unwrap_vertex_recipes, unify_vertices_with_policies,
+};
+use crate::error::BottomPayload;
+use crate::graph::{
+    BoundConstraint, BoundData, BoundRhs, BuiltinTarget, CloseMode, Conjunct, ConjunctSource,
+    EnvFrame, EnvId, EvalArena, EvalState, ListData, SlotSource, StructData, Vertex, VertexId,
+    VertexValue,
+};
+use crate::lattice::{
+    has_hard_bottom_recursive, is_incomplete_value, kind_label, ord_matches, unwrap_default_val,
+    vertex_values_structurally_equal,
+};
+use crate::traits::{
+    BoundChecker, ClosednessPolicy, CycleDetector, DefaultResolver, Unifier,
+};
+use crate::value_view::{ArenaView, materialized_to_vertex_value};
+
+pub(crate) enum CompYield {
+    HirStruct {
+        struct_id: HirStructId,
+        env: EnvId,
+        close_mode: CloseMode,
+    },
+    Vertex(VertexId),
+}
+
+// ============================================================================
+// Expression Evaluation
+// ============================================================================
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_expr_with_policies<R, B, C, CD, DR>(
+    expr_id: HirExprId,
+    env: EnvId,
+    close_mode: CloseMode,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let expr = state.hir.expr(expr_id).clone();
+    match expr {
+        HirExpr::Ref { reference, span } => eval_ref(
+            reference,
+            env,
+            close_mode,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        HirExpr::Unresolved { name, span } => {
+            let s = state.hir.str(name);
+            state.arena.alloc_val(
+                VertexValue::bottom(
+                    BottomKind::EvalError,
+                    format!("reference '{s}' not found"),
+                    span,
+                ),
+                span,
+            )
+        }
+        HirExpr::Bottom(span) => state.arena.alloc_val(
+            VertexValue::bottom(
+                BottomKind::UserError,
+                "explicit error (_|_ literal) in source",
+                span,
+            ),
+            span,
+        ),
+        HirExpr::Null(span) => state.arena.alloc_val(VertexValue::Null, span),
+        HirExpr::Bool { value, span } => state.arena.alloc_val(VertexValue::Bool(Some(value)), span),
+        HirExpr::Int { value, span } => state.arena.alloc_val(VertexValue::int(value), span),
+        HirExpr::Float { value, span } => state.arena.alloc_val(VertexValue::float(value), span),
+        HirExpr::String { value, span } => {
+            let s = state.hir.str(value).to_string();
+            state.arena.alloc_val(VertexValue::string(s), span)
+        }
+        HirExpr::Bytes { value, span } => {
+            let b = state.hir.bytes(value).to_vec();
+            state.arena.alloc_val(VertexValue::bytes(b), span)
+        }
+        HirExpr::Interpolate {
+            is_bytes,
+            parts,
+            span,
+        } => eval_interpolate(
+            is_bytes,
+            parts,
+            env,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        HirExpr::List {
+            elems,
+            ellipsis,
+            closed_hash: _,
+            span,
+        } => eval_list(
+            elems,
+            ellipsis,
+            env,
+            close_mode,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        HirExpr::Struct { struct_id, span } => {
+            let vid = state.arena.alloc_conjunct(Conjunct {
+                env,
+                source: ConjunctSource::Struct(struct_id),
+                close_mode,
+                span,
+                caller_env: None,
+            });
+            eval_struct_recipes_with_policies(
+                vid,
+                &[(struct_id, env, close_mode, span, false, false)],
+                &[],
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            vid
+        }
+        HirExpr::Comprehension { comp_id, span } => {
+            match expand_comprehension_with_policies(
+                comp_id,
+                env,
+                close_mode,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            ) {
+                Ok(yields) => {
+                    if yields.is_empty() {
+                        state
+                            .arena
+                            .alloc_val(VertexValue::Struct(StructData::default()), span)
+                    } else if yields.len() == 1 {
+                        yields[0]
+                    } else {
+                        let mut acc = yields[0];
+                        for &yv in &yields[1..] {
+                            acc = unify_vertices_with_policies(
+                                acc,
+                                yv,
+                                span,
+                                state,
+                                unifier,
+                                bound_checker,
+                                closedness,
+                                cycle_detector,
+                                default_resolver,
+                            );
+                        }
+                        acc
+                    }
+                }
+                Err(b) => state.arena.alloc_val(VertexValue::Bottom(b), span),
+            }
+        }
+        HirExpr::Selector { base, label, span } => {
+            let base_vid = eval_expr_with_policies(
+                base,
+                env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let res = eval_struct_field_lookup(
+                base_vid,
+                label,
+                true,
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            if label.is_definition() && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
+            {
+                let mut recipes = Vec::new();
+                let mut extra = Vec::new();
+                let allow_sib = current_allow_siblings(env, state);
+                let cm = CloseMode::RecursiveClosed {
+                    allow_embedding_siblings: allow_sib,
+                };
+                if try_unwrap_vertex_recipes(
+                    res,
+                    cm,
+                    span,
+                    &mut recipes,
+                    &mut extra,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                ) {
+                    let closed_v = state.arena.alloc_vertex(Vertex::new(span));
+                    let caller_env = state.arena.vertex(res).conjuncts.first().map(|c| c.env);
+                    crate::engine::eval_struct_recipes_with_caller_env(
+                        closed_v,
+                        &recipes,
+                        &extra,
+                        caller_env,
+                        span,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    return closed_v;
+                }
+            }
+            if !label.is_definition()
+                && let VertexValue::Struct(ref st) = state.arena.vertex(res).value
+                && has_inherited_closed_recursive(st, &state.arena)
+            {
+                let mut cloned = st.clone();
+                strip_inherited_closed_recursive(&mut cloned, &mut state.arena);
+                return state.arena.alloc_val(VertexValue::Struct(cloned), span);
+            }
+            res
+        }
+        HirExpr::Index { base, index, span } => eval_index(
+            base,
+            index,
+            env,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        HirExpr::Slice {
+            base,
+            low,
+            high,
+            span,
+        } => eval_slice(
+            base,
+            low,
+            high,
+            env,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        HirExpr::Call {
+            func,
+            args,
+            ellipsis: _,
+            span,
+        } => eval_call(
+            func,
+            args,
+            env,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        HirExpr::Unary { op, expr, span } => eval_unary(
+            op,
+            expr,
+            env,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        HirExpr::Bound { op, expr, span } => eval_bound(
+            op,
+            expr,
+            env,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        HirExpr::Binary { op, lhs, rhs, span } => eval_binary(
+            op,
+            lhs,
+            rhs,
+            env,
+            close_mode,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        HirExpr::Disjunction {
+            arms,
+            has_defaults,
+            span,
+        } => {
+            let arm_list: Vec<_> = state.hir.disjunction_arms(arms).to_vec();
+            let mut branches = Vec::with_capacity(arm_list.len());
+            for arm in arm_list {
+                let vid = eval_expr_with_policies(
+                    arm.expr,
+                    env,
+                    close_mode,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                materialize_regular_for_disjunction(
+                    vid,
+                    0,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                branches.push((arm.is_default, vid));
+            }
+            let norm = default_resolver.normalize_disjunction(
+                branches,
+                has_defaults,
+                &mut state.arena,
+                span,
+            );
+            state.arena.alloc_val(norm, span)
+        }
+        HirExpr::PostfixOpen { expr, span } => {
+            let inner = eval_expr_with_policies(
+                expr,
+                env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let mut val = state.arena.vertex(inner).value.clone();
+            closedness.apply_postfix_open(&mut val);
+            let out_vid = state.arena.alloc_val(val, span);
+            state.arena.vertex_mut(out_vid).postfix_opened = true;
+            out_vid
+        }
+        HirExpr::PostfixOptional { expr, span } => {
+            let inner = eval_expr_with_policies(
+                expr,
+                env,
+                close_mode,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let mut val = state.arena.vertex(inner).value.clone();
+            if let VertexValue::Bottom(ref mut b) = val
+                && b.kind.is_incomplete()
+            {
+                b.optional_miss = true;
+            }
+            state.arena.alloc_val(val, span)
+        }
+        HirExpr::ValueAlias { alias, expr, span } => {
+            let target_vid = state.arena.alloc_vertex(Vertex::new(span));
+            let alias_env = state.arena.alloc_env(EnvFrame {
+                kind: ScopeKind::ValueAlias,
+                parent: Some(env),
+                vertex: None,
+                pkg_id: state.arena.env(env).pkg_id,
+                eval_pkg: state.arena.env(env).eval_pkg,
+                hir_struct: None,
+                lets: SmallVec::new(),
+                aliases: smallvec::smallvec![(alias.slot, SlotSource::Vertex(target_vid))],
+                close_mode,
+                closed_group: state.arena.env(env).closed_group,
+            });
+            state.arena.vertex_mut(target_vid).conjuncts.push(Conjunct {
+                env: alias_env,
+                source: ConjunctSource::Expr(expr),
+                close_mode,
+                span,
+                caller_env: None,
+            });
+            eval_vertex_with_policies(
+                target_vid,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            target_vid
+        }
+        HirExpr::Error(span) => state.arena.alloc_val(
+            VertexValue::bottom(BottomKind::EvalError, "syntax/compile error expression", span),
+            span,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_ref<R, B, C, CD, DR>(
+    reference: ResolvedRef,
+    env: EnvId,
+    close_mode: CloseMode,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    match reference {
+        ResolvedRef::Universe(sym) => {
+            let vv = eval_universe(sym);
+            state.arena.alloc_val(vv, span)
+        }
+        ResolvedRef::Import { import_id } => {
+            let vv = eval_import(import_id, env, span, state);
+            state.arena.alloc_val(vv, span)
+        }
+        ResolvedRef::Field { depth, label } => {
+            let Some(target_env) = walk_env_depth(env, depth, &state.arena) else {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::EvalError, "invalid scope depth", span),
+                    span,
+                );
+            };
+            let Some(struct_vid) = state.arena.env(target_env).vertex else {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::EvalError, "missing struct vertex in scope", span),
+                    span,
+                );
+            };
+            let res = eval_struct_field_lookup(
+                struct_vid,
+                label,
+                false,
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            if label.is_definition() && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
+            {
+                let mut recipes = Vec::new();
+                let mut extra = Vec::new();
+                let allow_sib = current_allow_siblings(target_env, state);
+                let cm = CloseMode::RecursiveClosed {
+                    allow_embedding_siblings: allow_sib,
+                };
+                if try_unwrap_vertex_recipes(
+                    res,
+                    cm,
+                    span,
+                    &mut recipes,
+                    &mut extra,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                ) {
+                    let closed_v = state.arena.alloc_vertex(Vertex::new(span));
+                    let caller_env = state.arena.vertex(res).conjuncts.first().map(|c| c.env);
+                    crate::engine::eval_struct_recipes_with_caller_env(
+                        closed_v,
+                        &recipes,
+                        &extra,
+                        caller_env,
+                        span,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    return closed_v;
+                }
+            }
+            let _ = close_mode;
+            res
+        }
+        ResolvedRef::Let { depth, slot } => {
+            let Some(target_env) = walk_env_depth(env, depth, &state.arena) else {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::EvalError, "invalid let scope depth", span),
+                    span,
+                );
+            };
+            lookup_let_slot(
+                target_env,
+                slot,
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            )
+        }
+        ResolvedRef::Alias { depth, slot } => {
+            let Some(target_env) = walk_env_depth(env, depth, &state.arena) else {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::EvalError, "invalid alias scope depth", span),
+                    span,
+                );
+            };
+            lookup_alias_slot(
+                target_env,
+                slot,
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            )
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_struct_field_lookup<R, B, C, CD, DR>(
+    struct_vertex: VertexId,
+    label: LabelId,
+    as_selector: bool,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let struct_vertex = state.resolve_speculative(struct_vertex);
+    if state.arena.vertex(struct_vertex).state == EvalState::Unstarted {
+        eval_vertex_with_policies(
+            struct_vertex,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+    } else if state.arena.vertex(struct_vertex).state == EvalState::Evaluating {
+        return state.arena.alloc_val(
+            VertexValue::bottom(BottomKind::Cycle, "reference cycle detected", span),
+            span,
+        );
+    }
+
+    let val_clone = state.arena.vertex(struct_vertex).value.clone();
+    match val_clone {
+        VertexValue::Bottom(b) => state.arena.alloc_val(VertexValue::Bottom(b), span),
+        VertexValue::Struct(st) => {
+            if let Some(slot) = st.get_field(label) {
+                if slot.constraint == FieldConstraint::Optional {
+                    let name = state.hir.label(label);
+                    return state.arena.alloc_val(
+                        VertexValue::Bottom(BottomPayload::optional_miss(
+                            format!("optional field '{name}' is not present"),
+                            span,
+                        )),
+                        span,
+                    );
+                }
+                let child = state.resolve_speculative(slot.value);
+                eval_vertex_with_policies(
+                    child,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                return child;
+            }
+            let name = state.hir.label(label);
+            let msg = if as_selector {
+                format!("undefined field '{name}'")
+            } else {
+                format!("reference '{name}' not found")
+            };
+            state.arena.alloc_val(
+                VertexValue::Bottom(BottomPayload::optional_miss(msg, span)),
+                span,
+            )
+        }
+        VertexValue::Disjunction(disj) => {
+            if let Some(dv) = default_resolver.default_vertex(&disj) {
+                return eval_struct_field_lookup(
+                    dv,
+                    label,
+                    as_selector,
+                    span,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+            let name = state.hir.label(label);
+            state.arena.alloc_val(
+                VertexValue::bottom(
+                    BottomKind::Incomplete,
+                    format!("cannot select '{name}' on ambiguous disjunction"),
+                    span,
+                ),
+                span,
+            )
+        }
+        VertexValue::Builtin(BuiltinTarget::StdlibPkg { import_path }) => {
+            let sym_name = state.hir.label(label).to_string();
+            match state.stdlib.lookup(&import_path, &sym_name) {
+                Some(StdlibMember::Constant(mv)) => {
+                    let vv = materialized_to_vertex_value(
+                        mv.clone(),
+                        &mut state.arena,
+                        state.hir.interner_mut(),
+                        span,
+                    );
+                    state.arena.alloc_val(vv, span)
+                }
+                Some(StdlibMember::Builtin(b)) => {
+                    let b_arc = Arc::clone(b);
+                    state.arena.alloc_val(
+                        VertexValue::Builtin(BuiltinTarget::StdlibFn(b_arc)),
+                        span,
+                    )
+                }
+                None => state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::EvalError,
+                        format!("undefined symbol '{sym_name}' in package '{import_path}'"),
+                        span,
+                    ),
+                    span,
+                ),
+            }
+        }
+        VertexValue::Builtin(BuiltinTarget::CuePackage { root_vertex, .. }) => {
+            eval_struct_field_lookup(
+                root_vertex,
+                label,
+                true,
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            )
+        }
+        other if is_incomplete_value(&other) => {
+            let name = state.hir.label(label);
+            state.arena.alloc_val(
+                VertexValue::Bottom(BottomPayload::optional_miss(
+                    format!("cannot select '{name}' on incomplete value"),
+                    span,
+                )),
+                span,
+            )
+        }
+        other => {
+            let name = state.hir.label(label);
+            state.arena.alloc_val(
+                VertexValue::bottom(
+                    BottomKind::Conflict,
+                    format!("cannot select '{name}' on {}", kind_label(&other)),
+                    span,
+                ),
+                span,
+            )
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_interpolate<R, B, C, CD, DR>(
+    is_bytes: bool,
+    parts: rescue_core::IdxRange<rescue_hir::HirInterpPartId>,
+    env: EnvId,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let part_list: Vec<_> = state.hir.interp_parts(parts).to_vec();
+    if is_bytes {
+        let mut buf: Vec<u8> = Vec::new();
+        for p in part_list {
+            match p {
+                HirInterpPart::Bytes { value, .. } => {
+                    buf.extend_from_slice(state.hir.bytes(value));
+                }
+                HirInterpPart::Str { value, .. } => {
+                    buf.extend_from_slice(state.hir.str(value).as_bytes());
+                }
+                HirInterpPart::Expr { expr, span: pspan } => {
+                    let vid = eval_expr_with_policies(
+                        expr,
+                        env,
+                        CloseMode::Open,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    let val = unwrap_default_val(&state.arena.vertex(vid).value, &state.arena);
+                    match val {
+                        VertexValue::Bottom(b) => {
+                            return state.arena.alloc_val(VertexValue::Bottom(b.clone()), pspan);
+                        }
+                        VertexValue::Bytes {
+                            concrete: Some(b), ..
+                        } => buf.extend_from_slice(b),
+                        VertexValue::String {
+                            concrete: Some(s), ..
+                        } => buf.extend_from_slice(s.as_bytes()),
+                        VertexValue::Int {
+                            concrete: Some(i), ..
+                        } => buf.extend_from_slice(i.to_string().as_bytes()),
+                        VertexValue::Float {
+                            concrete: Some(f), ..
+                        } => buf.extend_from_slice(f.to_string().as_bytes()),
+                        VertexValue::Bool(Some(b)) => {
+                            buf.extend_from_slice(if *b { b"true" } else { b"false" });
+                        }
+                        other if is_incomplete_value(other) => {
+                            return state.arena.alloc_val(
+                                VertexValue::bottom(
+                                    BottomKind::Incomplete,
+                                    "incomplete interpolation argument",
+                                    pspan,
+                                ),
+                                pspan,
+                            );
+                        }
+                        other => {
+                            return state.arena.alloc_val(
+                                VertexValue::bottom(
+                                    BottomKind::EvalError,
+                                    format!(
+                                        "invalid interpolation: cannot use {} as (bool|string|bytes|number)",
+                                        kind_label(other)
+                                    ),
+                                    pspan,
+                                ),
+                                pspan,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        state.arena.alloc_val(VertexValue::bytes(buf), span)
+    } else {
+        let mut buf = String::new();
+        for p in part_list {
+            match p {
+                HirInterpPart::Str { value, .. } => buf.push_str(state.hir.str(value)),
+                HirInterpPart::Bytes { value, span: pspan } => {
+                    match std::str::from_utf8(state.hir.bytes(value)) {
+                        Ok(s) => buf.push_str(s),
+                        Err(_) => {
+                            return state.arena.alloc_val(
+                                VertexValue::bottom(
+                                    BottomKind::EvalError,
+                                    "invalid UTF-8 bytes in string interpolation",
+                                    pspan,
+                                ),
+                                pspan,
+                            );
+                        }
+                    }
+                }
+                HirInterpPart::Expr { expr, span: pspan } => {
+                    let vid = eval_expr_with_policies(
+                        expr,
+                        env,
+                        CloseMode::Open,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    let mut val = unwrap_default_val(&state.arena.vertex(vid).value, &state.arena);
+                    while let VertexValue::Struct(st) = val {
+                        if let Some(sc) = &st.embedded_scalar {
+                            val = unwrap_default_val(sc, &state.arena);
+                        } else {
+                            break;
+                        }
+                    }
+                    match val {
+                        VertexValue::Bottom(b) => {
+                            return state.arena.alloc_val(VertexValue::Bottom(b.clone()), pspan);
+                        }
+                        VertexValue::String {
+                            concrete: Some(s), ..
+                        } => buf.push_str(s),
+                        VertexValue::Bytes {
+                            concrete: Some(b), ..
+                        } => match std::str::from_utf8(b) {
+                            Ok(s) => buf.push_str(s),
+                            Err(_) => {
+                                return state.arena.alloc_val(
+                                    VertexValue::bottom(
+                                        BottomKind::EvalError,
+                                        "invalid UTF-8 bytes in string interpolation",
+                                        pspan,
+                                    ),
+                                    pspan,
+                                );
+                            }
+                        },
+                        VertexValue::Int {
+                            concrete: Some(i), ..
+                        } => buf.push_str(&i.to_string()),
+                        VertexValue::Float {
+                            concrete: Some(f), ..
+                        } => buf.push_str(&f.to_string()),
+                        VertexValue::Bool(Some(b)) => {
+                            buf.push_str(if *b { "true" } else { "false" });
+                        }
+                        other if is_incomplete_value(other) => {
+                            return state.arena.alloc_val(
+                                VertexValue::bottom(
+                                    BottomKind::Incomplete,
+                                    "incomplete interpolation argument",
+                                    pspan,
+                                ),
+                                pspan,
+                            );
+                        }
+                        other => {
+                            return state.arena.alloc_val(
+                                VertexValue::bottom(
+                                    BottomKind::EvalError,
+                                    format!(
+                                        "invalid interpolation: cannot use {} as (bool|string|bytes|number)",
+                                        kind_label(other)
+                                    ),
+                                    pspan,
+                                ),
+                                pspan,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        state.arena.alloc_val(VertexValue::string(buf), span)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_list<R, B, C, CD, DR>(
+    elems: rescue_core::IdxRange<rescue_hir::HirExprItemId>,
+    ellipsis: Option<rescue_hir::HirListEllipsis>,
+    env: EnvId,
+    close_mode: CloseMode,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let elem_exprs: Vec<_> = state.hir.expr_list(elems).to_vec();
+    let mut out_elems: Vec<VertexId> = Vec::with_capacity(elem_exprs.len());
+    for eid in elem_exprs {
+        if let HirExpr::Comprehension { comp_id, .. } = state.hir.expr(eid).clone() {
+            match expand_comprehension_with_policies(
+                comp_id,
+                env,
+                close_mode,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            ) {
+                Ok(spliced) => out_elems.extend(spliced),
+                Err(b) => return state.arena.alloc_val(VertexValue::Bottom(b), span),
+            }
+        } else {
+            let item_vid = state.arena.alloc_conjunct(Conjunct {
+                env,
+                source: ConjunctSource::Expr(eid),
+                close_mode: close_mode.child_mode(),
+                span: state.hir.expr(eid).span(),
+                caller_env: None,
+            });
+            eval_vertex_with_policies(
+                item_vid,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            out_elems.push(item_vid);
+        }
+    }
+
+    let (is_open, open_elem) = if let Some(ell) = ellipsis {
+        let oe = match ell.ty {
+            Some(ty_expr) => state.arena.alloc_conjunct(Conjunct {
+                env,
+                source: ConjunctSource::Expr(ty_expr),
+                close_mode: close_mode.child_mode(),
+                span: ell.span,
+                caller_env: None,
+            }),
+            None => state.arena.alloc_val(VertexValue::Top, ell.span),
+        };
+        (true, Some(oe))
+    } else {
+        (false, None)
+    };
+
+    state.arena.alloc_val(
+        VertexValue::List(ListData {
+            elems: out_elems,
+            is_open,
+            open_elem,
+            validators: SmallVec::new(),
+        }),
+        span,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_index<R, B, C, CD, DR>(
+    base: HirExprId,
+    index: HirExprId,
+    env: EnvId,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let base_vid = eval_expr_with_policies(
+        base,
+        env,
+        CloseMode::Open,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+    let idx_vid = eval_expr_with_policies(
+        index,
+        env,
+        CloseMode::Open,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+
+    let bval = unwrap_default_val(&state.arena.vertex(base_vid).value, &state.arena).clone();
+    let ival = unwrap_default_val(&state.arena.vertex(idx_vid).value, &state.arena).clone();
+
+    if let VertexValue::Bottom(b) = bval {
+        return state.arena.alloc_val(VertexValue::Bottom(b), span);
+    }
+    if let VertexValue::Bottom(b) = ival {
+        return state.arena.alloc_val(VertexValue::Bottom(b), span);
+    }
+
+    match bval {
+        VertexValue::Struct(st) => {
+            let VertexValue::String {
+                concrete: Some(key),
+                ..
+            } = ival
+            else {
+                return if is_incomplete_value(&ival) {
+                    state.arena.alloc_val(
+                        VertexValue::bottom(BottomKind::Incomplete, "incomplete struct index", span),
+                        span,
+                    )
+                } else {
+                    state.arena.alloc_val(
+                        VertexValue::bottom(
+                            BottomKind::EvalError,
+                            format!("invalid struct index of type {}", kind_label(&ival)),
+                            span,
+                        ),
+                        span,
+                    )
+                };
+            };
+            let label = state
+                .hir
+                .interner_mut()
+                .intern_label(&key, LabelKind::Regular, None);
+            if let Some(slot) = st.get_field(label) {
+                if slot.constraint == FieldConstraint::Optional {
+                    return state.arena.alloc_val(
+                        VertexValue::Bottom(BottomPayload::optional_miss(
+                            format!("optional field '{key}' is not present"),
+                            span,
+                        )),
+                        span,
+                    );
+                }
+                eval_vertex_with_policies(
+                    slot.value,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                return slot.value;
+            }
+            state.arena.alloc_val(
+                VertexValue::Bottom(BottomPayload::optional_miss(
+                    format!("undefined field '{key}'"),
+                    span,
+                )),
+                span,
+            )
+        }
+        VertexValue::List(list) => {
+            let VertexValue::Int {
+                concrete: Some(idx_int),
+                ..
+            } = ival
+            else {
+                return if is_incomplete_value(&ival) {
+                    state.arena.alloc_val(
+                        VertexValue::bottom(BottomKind::Incomplete, "incomplete list index", span),
+                        span,
+                    )
+                } else {
+                    state.arena.alloc_val(
+                        VertexValue::bottom(
+                            BottomKind::EvalError,
+                            format!("invalid list index of type {}", kind_label(&ival)),
+                            span,
+                        ),
+                        span,
+                    )
+                };
+            };
+            let Some(i) = idx_int.to_i64() else {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::EvalError, "list index overflow", span),
+                    span,
+                );
+            };
+            if i < 0 {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::EvalError,
+                        format!("invalid negative index {i}"),
+                        span,
+                    ),
+                    span,
+                );
+            }
+            let uidx = i as usize;
+            if let Some(&elem) = list.elems.get(uidx) {
+                eval_vertex_with_policies(
+                    elem,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                return elem;
+            }
+            if list.is_open {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::Incomplete,
+                        format!("index {uidx} out of open list fixed prefix"),
+                        span,
+                    ),
+                    span,
+                );
+            }
+            state.arena.alloc_val(
+                VertexValue::bottom(
+                    BottomKind::EvalError,
+                    format!("index {uidx} out of range [0..{})", list.elems.len()),
+                    span,
+                ),
+                span,
+            )
+        }
+        other if is_incomplete_value(&other) => state.arena.alloc_val(
+            VertexValue::bottom(BottomKind::Incomplete, "incomplete index base", span),
+            span,
+        ),
+        other => state.arena.alloc_val(
+            VertexValue::bottom(
+                BottomKind::EvalError,
+                format!("cannot index value of type {}", kind_label(&other)),
+                span,
+            ),
+            span,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_slice<R, B, C, CD, DR>(
+    base: HirExprId,
+    low: Option<HirExprId>,
+    high: Option<HirExprId>,
+    env: EnvId,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let base_vid = eval_expr_with_policies(
+        base,
+        env,
+        CloseMode::Open,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+    let bval = unwrap_default_val(&state.arena.vertex(base_vid).value, &state.arena).clone();
+    let VertexValue::List(list) = bval else {
+        return state.arena.alloc_val(
+            VertexValue::bottom(BottomKind::EvalError, "slice requires list operand", span),
+            span,
+        );
+    };
+
+    let lo = match low {
+        Some(le) => {
+            let lv = eval_expr_with_policies(
+                le,
+                env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            match unwrap_default_val(&state.arena.vertex(lv).value, &state.arena) {
+                VertexValue::Int {
+                    concrete: Some(i), ..
+                } => i.to_i64().unwrap_or(-1),
+                _ => {
+                    return state.arena.alloc_val(
+                        VertexValue::bottom(BottomKind::EvalError, "invalid slice low bound", span),
+                        span,
+                    );
+                }
+            }
+        }
+        None => 0,
+    };
+
+    let hi = match high {
+        Some(he) => {
+            let hv = eval_expr_with_policies(
+                he,
+                env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            match unwrap_default_val(&state.arena.vertex(hv).value, &state.arena) {
+                VertexValue::Int {
+                    concrete: Some(i), ..
+                } => i.to_i64().unwrap_or(-1),
+                _ => {
+                    return state.arena.alloc_val(
+                        VertexValue::bottom(
+                            BottomKind::EvalError,
+                            "invalid slice high bound",
+                            span,
+                        ),
+                        span,
+                    );
+                }
+            }
+        }
+        None => {
+            if list.is_open {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::Incomplete,
+                        "cannot omit high bound on open list",
+                        span,
+                    ),
+                    span,
+                );
+            }
+            list.elems.len() as i64
+        }
+    };
+
+    if lo < 0 || hi < lo || (hi as usize) > list.elems.len() {
+        return state.arena.alloc_val(
+            VertexValue::bottom(
+                BottomKind::EvalError,
+                format!("slice bounds [{lo}:{hi}] out of range"),
+                span,
+            ),
+            span,
+        );
+    }
+
+    let sliced = list.elems[lo as usize..hi as usize].to_vec();
+    state.arena.alloc_val(
+        VertexValue::List(ListData {
+            elems: sliced,
+            is_open: false,
+            open_elem: None,
+            validators: SmallVec::new(),
+        }),
+        span,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_call<R, B, C, CD, DR>(
+    func: HirExprId,
+    args: rescue_core::IdxRange<rescue_hir::HirExprItemId>,
+    env: EnvId,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let func_vid = eval_expr_with_policies(
+        func,
+        env,
+        CloseMode::Open,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+    let func_val = state.arena.vertex(func_vid).value.clone();
+    let arg_exprs: Vec<_> = state.hir.expr_list(args).to_vec();
+    let mut arg_vids = Vec::with_capacity(arg_exprs.len());
+    for ae in arg_exprs {
+        let av = eval_expr_with_policies(
+            ae,
+            env,
+            CloseMode::Open,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        arg_vids.push(av);
+    }
+
+    match func_val {
+        VertexValue::Bottom(b) => state.arena.alloc_val(VertexValue::Bottom(b), span),
+        VertexValue::Builtin(BuiltinTarget::UniverseFn(sym)) => eval_universe_call(
+            sym,
+            &arg_vids,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        VertexValue::Builtin(BuiltinTarget::StdlibFn(builtin)) => {
+            let qname = builtin.name();
+            if matches!(qname, "list.Sort" | "list.SortStable" | "list.IsSorted")
+                && arg_vids.len() == 2
+                && !has_builtin_cmp_attr(&state.arena.vertex(arg_vids[1]).value)
+            {
+                return eval_custom_list_sort(
+                    qname == "list.IsSorted",
+                    arg_vids[0],
+                    arg_vids[1],
+                    span,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+
+            for &av in &arg_vids {
+                materialize_vertex_with_policies(
+                    av,
+                    0,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+
+            let call_res = {
+                let views: Vec<ArenaView<'_>> = arg_vids
+                    .iter()
+                    .map(|&av| ArenaView::from_vertex(av, &state.arena, state.hir.interner()))
+                    .collect();
+                let refs: Vec<&dyn rescue_core::ValueView> = views
+                    .iter()
+                    .map(|v| v as &dyn rescue_core::ValueView)
+                    .collect();
+                builtin.call(&refs)
+            };
+
+            match call_res {
+                Ok(mv) => {
+                    let vv = materialized_to_vertex_value(
+                        mv,
+                        &mut state.arena,
+                        state.hir.interner_mut(),
+                        span,
+                    );
+                    state.arena.alloc_val(vv, span)
+                }
+                Err(e) => {
+                    let _ = builtin.mode() == BuiltinMode::Validator;
+                    state
+                        .arena
+                        .alloc_val(VertexValue::bottom(e.kind, e.message, span), span)
+                }
+            }
+        }
+        other => state.arena.alloc_val(
+            VertexValue::bottom(
+                BottomKind::EvalError,
+                format!("cannot call non-function of type {}", kind_label(&other)),
+                span,
+            ),
+            span,
+        ),
+    }
+}
+
+fn has_builtin_cmp_attr(val: &VertexValue) -> bool {
+    if let VertexValue::Struct(st) = val {
+        st.attrs.iter().any(|a| a.name == "rescue_cmp")
+    } else {
+        false
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_custom_list_sort<R, B, C, CD, DR>(
+    is_check_only: bool,
+    list_vid: VertexId,
+    cmp_vid: VertexId,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    materialize_vertex_with_policies(
+        list_vid,
+        0,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+
+    let list_mat_res = {
+        let list_view = ArenaView::from_vertex(list_vid, &state.arena, state.hir.interner());
+        rescue_stdlib::helpers::materialize_view(&list_view)
+    };
+    let list_mat = match list_mat_res {
+        Ok(m) => m,
+        Err(e) => {
+            return state
+                .arena
+                .alloc_val(VertexValue::bottom(e.kind, e.message, span), span);
+        }
+    };
+
+    let less_fn = |a: &dyn rescue_core::ValueView, b: &dyn rescue_core::ValueView| {
+        let ma = rescue_stdlib::helpers::materialize_view(a)?;
+        let mb = rescue_stdlib::helpers::materialize_view(b)?;
+        let va = materialized_to_vertex_value(ma, &mut state.arena, state.hir.interner_mut(), span);
+        let vb = materialized_to_vertex_value(mb, &mut state.arena, state.hir.interner_mut(), span);
+        let lx = state
+            .hir
+            .interner_mut()
+            .intern_label("x", LabelKind::Regular, None);
+        let ly = state
+            .hir
+            .interner_mut()
+            .intern_label("y", LabelKind::Regular, None);
+        let mut pair_st = StructData::default();
+        let vx = state.arena.alloc_val(va, span);
+        let vy = state.arena.alloc_val(vb, span);
+        pair_st.ensure_field(lx, FieldConstraint::None, || vx);
+        pair_st.ensure_field(ly, FieldConstraint::None, || vy);
+        let pair_vid = state.arena.alloc_val(VertexValue::Struct(pair_st), span);
+        let unified = unify_vertices_with_policies(
+            cmp_vid,
+            pair_vid,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        let less_lbl = state
+            .hir
+            .interner_mut()
+            .intern_label("less", LabelKind::Regular, None);
+        let res_vid = eval_struct_field_lookup(
+            unified,
+            less_lbl,
+            true,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        match unwrap_default_val(&state.arena.vertex(res_vid).value, &state.arena) {
+            VertexValue::Bool(Some(res)) => Ok(*res),
+            VertexValue::Bottom(e) => Err(rescue_core::ValidatorError::new(e.kind, e.message.clone())),
+            _ => Err(rescue_core::ValidatorError::incomplete(
+                "comparator 'less' must evaluate to concrete bool",
+            )),
+        }
+    };
+
+    if is_check_only {
+        match is_sorted_with_comparator(&list_mat, less_fn) {
+            Ok(sorted) => state.arena.alloc_val(VertexValue::Bool(Some(sorted)), span),
+            Err(e) => state
+                .arena
+                .alloc_val(VertexValue::bottom(e.kind, e.message, span), span),
+        }
+    } else {
+        match sort_with_comparator(&list_mat, less_fn) {
+            Ok(sorted_mv) => {
+                let vv = materialized_to_vertex_value(
+                    sorted_mv,
+                    &mut state.arena,
+                    state.hir.interner_mut(),
+                    span,
+                );
+                state.arena.alloc_val(vv, span)
+            }
+            Err(e) => state
+                .arena
+                .alloc_val(VertexValue::bottom(e.kind, e.message, span), span),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_universe_call<R, B, C, CD, DR>(
+    sym: UniverseSymbol,
+    arg_vids: &[VertexId],
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    match sym {
+        UniverseSymbol::Close => {
+            if arg_vids.len() != 1 {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::EvalError, "close expects 1 argument", span),
+                    span,
+                );
+            }
+            let target = arg_vids[0];
+            eval_vertex_with_policies(
+                target,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let mut val = state.arena.vertex(target).value.clone();
+            if let VertexValue::Bottom(b) = val {
+                return state.arena.alloc_val(VertexValue::Bottom(b), span);
+            }
+            if val.is_top() {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::Incomplete, "incomplete argument to close", span),
+                    span,
+                );
+            }
+            closedness.apply_close(&mut val, &state.arena, span);
+            state.arena.alloc_val(val, span)
+        }
+        UniverseSymbol::And => {
+            if arg_vids.len() != 1 {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::EvalError, "and expects 1 list argument", span),
+                    span,
+                );
+            }
+            let list_val =
+                unwrap_default_val(&state.arena.vertex(arg_vids[0]).value, &state.arena).clone();
+            if let VertexValue::Bottom(b) = list_val {
+                return state.arena.alloc_val(VertexValue::Bottom(b), span);
+            }
+            let VertexValue::List(list) = list_val else {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::EvalError,
+                        "and expects a closed list argument",
+                        span,
+                    ),
+                    span,
+                );
+            };
+            if list.is_open {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::Incomplete, "and requires a closed list", span),
+                    span,
+                );
+            }
+            if list.elems.is_empty() {
+                return state.arena.alloc_val(VertexValue::Top, span);
+            }
+            let mut acc = list.elems[0];
+            eval_vertex_with_policies(
+                acc,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            for &eid in &list.elems[1..] {
+                acc = unify_vertices_with_policies(
+                    acc,
+                    eid,
+                    span,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+            acc
+        }
+        UniverseSymbol::Or => {
+            if arg_vids.len() != 1 {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::EvalError, "or expects 1 list argument", span),
+                    span,
+                );
+            }
+            let list_val =
+                unwrap_default_val(&state.arena.vertex(arg_vids[0]).value, &state.arena).clone();
+            if let VertexValue::Bottom(b) = list_val {
+                return state.arena.alloc_val(VertexValue::Bottom(b), span);
+            }
+            let VertexValue::List(list) = list_val else {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::EvalError,
+                        "or expects a closed list argument",
+                        span,
+                    ),
+                    span,
+                );
+            };
+            if list.is_open {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::Incomplete, "or requires a closed list", span),
+                    span,
+                );
+            }
+            if list.elems.is_empty() {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::Incomplete, "empty list in call to or", span),
+                    span,
+                );
+            }
+            let branches: Vec<(bool, VertexId)> =
+                list.elems.into_iter().map(|v| (false, v)).collect();
+            let norm =
+                default_resolver.normalize_disjunction(branches, false, &mut state.arena, span);
+            state.arena.alloc_val(norm, span)
+        }
+        UniverseSymbol::Error => {
+            if arg_vids.len() != 1 {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::EvalError, "error expects 1 argument", span),
+                    span,
+                );
+            }
+            let msg_val = unwrap_default_val(&state.arena.vertex(arg_vids[0]).value, &state.arena);
+            match msg_val {
+                VertexValue::String {
+                    concrete: Some(msg),
+                    ..
+                } => state
+                    .arena
+                    .alloc_val(VertexValue::bottom(BottomKind::UserError, msg.clone(), span), span),
+                VertexValue::Bottom(b) => state.arena.alloc_val(VertexValue::Bottom(b.clone()), span),
+                other if is_incomplete_value(other) => state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::Incomplete,
+                        "incomplete message in call to error",
+                        span,
+                    ),
+                    span,
+                ),
+                other => state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::EvalError,
+                        format!("error argument must be string, got {}", kind_label(other)),
+                        span,
+                    ),
+                    span,
+                ),
+            }
+        }
+        _ => {
+            let Some(builtin) = state.stdlib.lookup_builtin("", sym.canonical_name()) else {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::EvalError,
+                        format!("missing universe builtin '{}'", sym.canonical_name()),
+                        span,
+                    ),
+                    span,
+                );
+            };
+            let call_res = {
+                let views: Vec<ArenaView<'_>> = arg_vids
+                    .iter()
+                    .map(|&av| ArenaView::from_vertex(av, &state.arena, state.hir.interner()))
+                    .collect();
+                let refs: Vec<&dyn rescue_core::ValueView> = views
+                    .iter()
+                    .map(|v| v as &dyn rescue_core::ValueView)
+                    .collect();
+                builtin.call(&refs)
+            };
+            match call_res {
+                Ok(mv) => {
+                    let vv = materialized_to_vertex_value(
+                        mv,
+                        &mut state.arena,
+                        state.hir.interner_mut(),
+                        span,
+                    );
+                    state.arena.alloc_val(vv, span)
+                }
+                Err(e) => state
+                    .arena
+                    .alloc_val(VertexValue::bottom(e.kind, e.message, span), span),
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_unary<R, B, C, CD, DR>(
+    op: HirUnaryOp,
+    expr: HirExprId,
+    env: EnvId,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let inner_vid = eval_expr_with_policies(
+        expr,
+        env,
+        CloseMode::Open,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+    let inner = unwrap_default_val(&state.arena.vertex(inner_vid).value, &state.arena).clone();
+    if let VertexValue::Bottom(b) = inner {
+        return state.arena.alloc_val(VertexValue::Bottom(b), span);
+    }
+
+    let res = match op {
+        HirUnaryOp::Plus => match inner {
+            VertexValue::Int {
+                concrete: Some(i), ..
+            } => VertexValue::int(i),
+            VertexValue::Float {
+                concrete: Some(f), ..
+            } => VertexValue::float(f),
+            other if is_incomplete_value(&other) => {
+                VertexValue::bottom(BottomKind::Incomplete, "incomplete operand for unary +", span)
+            }
+            other => VertexValue::bottom(
+                BottomKind::EvalError,
+                format!("cannot apply unary '+' to {}", kind_label(&other)),
+                span,
+            ),
+        },
+        HirUnaryOp::Neg => match inner {
+            VertexValue::Int {
+                concrete: Some(i), ..
+            } => VertexValue::int(i.checked_neg()),
+            VertexValue::Float {
+                concrete: Some(f), ..
+            } => VertexValue::float(f.neg_float()),
+            other if is_incomplete_value(&other) => {
+                VertexValue::bottom(BottomKind::Incomplete, "incomplete operand for unary -", span)
+            }
+            other => VertexValue::bottom(
+                BottomKind::EvalError,
+                format!("cannot apply unary '-' to {}", kind_label(&other)),
+                span,
+            ),
+        },
+        HirUnaryOp::Not => match inner {
+            VertexValue::Bool(Some(b)) => VertexValue::Bool(Some(!b)),
+            other if is_incomplete_value(&other) => {
+                VertexValue::bottom(BottomKind::Incomplete, "incomplete operand for '!'", span)
+            }
+            other => VertexValue::bottom(
+                BottomKind::EvalError,
+                format!("cannot apply '!' to {}", kind_label(&other)),
+                span,
+            ),
+        },
+    };
+    state.arena.alloc_val(res, span)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_bound<R, B, C, CD, DR>(
+    op: BoundOp,
+    expr: HirExprId,
+    env: EnvId,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let rhs_vid = eval_expr_with_policies(
+        expr,
+        env,
+        CloseMode::Open,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+    let rhs_val = unwrap_default_val(&state.arena.vertex(rhs_vid).value, &state.arena).clone();
+    if let VertexValue::Bottom(b) = rhs_val {
+        return state.arena.alloc_val(VertexValue::Bottom(b), span);
+    }
+
+    if let Some(br) = BoundRhs::from_value(&rhs_val, Some(rhs_vid)) {
+        if matches!(op, BoundOp::Match | BoundOp::NotMatch) {
+            let BoundRhs::String(ref pat) = br else {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(
+                        BottomKind::EvalError,
+                        format!("regex bound {op} requires string operand"),
+                        span,
+                    ),
+                    span,
+                );
+            };
+            if let Err(e) = bound_checker.compile_regex(pat, &mut state.arena) {
+                return state
+                    .arena
+                    .alloc_val(VertexValue::bottom(BottomKind::EvalError, e, span), span);
+            }
+        }
+        let mut constraints = SmallVec::new();
+        constraints.push(BoundConstraint {
+            op,
+            rhs: br,
+            span,
+        });
+        return state.arena.alloc_val(
+            VertexValue::Bound(BoundData {
+                constraints,
+                validators: SmallVec::new(),
+            }),
+            span,
+        );
+    }
+
+    if is_incomplete_value(&rhs_val) {
+        return state.arena.alloc_val(
+            VertexValue::bottom(
+                BottomKind::Incomplete,
+                format!("incomplete operand for bound {op}"),
+                span,
+            ),
+            span,
+        );
+    }
+
+    state.arena.alloc_val(
+        VertexValue::bottom(
+            BottomKind::EvalError,
+            format!("invalid operand of type {} for bound {op}", kind_label(&rhs_val)),
+            span,
+        ),
+        span,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_binary<R, B, C, CD, DR>(
+    op: HirBinaryOp,
+    lhs: HirExprId,
+    rhs: HirExprId,
+    env: EnvId,
+    close_mode: CloseMode,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    if op == HirBinaryOp::And {
+        let mut recipes = Vec::new();
+        let mut extra = Vec::new();
+        if crate::engine::try_collect_struct_recipes(
+            lhs,
+            env,
+            close_mode,
+            &mut recipes,
+            &mut extra,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ) && crate::engine::try_collect_struct_recipes(
+            rhs,
+            env,
+            close_mode,
+            &mut recipes,
+            &mut extra,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ) && !recipes.is_empty()
+            && extra.iter().all(|&ev| {
+                matches!(
+                    &state.arena.vertex(ev).value,
+                    VertexValue::Top | VertexValue::Struct(_)
+                )
+            })
+        {
+            let vid = state.arena.alloc_vertex(Vertex::new(span));
+            state.arena.vertex_mut(vid).is_explicit_unify = true;
+            crate::engine::eval_struct_recipes_with_caller_env(
+                vid,
+                &recipes,
+                &extra,
+                Some(env),
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            return vid;
+        }
+
+        let child_and_cm = match close_mode {
+            CloseMode::InheritedClosed {
+                allow_embedding_siblings,
+            } => CloseMode::PostfixOpened {
+                allow_embedding_siblings,
+            },
+            other => other,
+        };
+        let lv = eval_expr_with_policies(
+            lhs,
+            env,
+            child_and_cm,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        let rv = eval_expr_with_policies(
+            rhs,
+            env,
+            child_and_cm,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        let lval = state.arena.vertex(lv).value.clone();
+        let rval = state.arena.vertex(rv).value.clone();
+        let mut unified = call_unifier(
+            &lval,
+            &rval,
+            Some(lv),
+            Some(rv),
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        if close_mode.is_inherited_closed() {
+            apply_inherited_closed_to_value(&mut unified, env, span, &mut state.arena);
+        }
+        return state.arena.alloc_val(unified, span);
+    }
+
+    let lhs_is_bottom_lit = matches!(state.hir.expr(lhs), HirExpr::Bottom(_));
+    let rhs_is_bottom_lit = matches!(state.hir.expr(rhs), HirExpr::Bottom(_));
+    if matches!(op, HirBinaryOp::Eq | HirBinaryOp::Ne) && (lhs_is_bottom_lit || rhs_is_bottom_lit) {
+        if lhs_is_bottom_lit && rhs_is_bottom_lit {
+            return state
+                .arena
+                .alloc_val(VertexValue::Bool(Some(op == HirBinaryOp::Eq)), span);
+        }
+        let target_expr = if rhs_is_bottom_lit { lhs } else { rhs };
+        let tv = eval_expr_with_policies(
+            target_expr,
+            env,
+            CloseMode::Open,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        materialize_vertex_with_policies(
+            tv,
+            0,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        let is_bot = is_bottom_for_eq(&state.arena.vertex(tv).value, &state.arena);
+        let res = if op == HirBinaryOp::Eq {
+            is_bot
+        } else {
+            !is_bot
+        };
+        return state.arena.alloc_val(VertexValue::Bool(Some(res)), span);
+    }
+
+    let lv = eval_expr_with_policies(
+        lhs,
+        env,
+        CloseMode::Open,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+    let rv = eval_expr_with_policies(
+        rhs,
+        env,
+        CloseMode::Open,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+
+    let lval = unwrap_default_val(&state.arena.vertex(lv).value, &state.arena).clone();
+    let rval = unwrap_default_val(&state.arena.vertex(rv).value, &state.arena).clone();
+
+    if let VertexValue::Bottom(b) = lval {
+        return state.arena.alloc_val(VertexValue::Bottom(b), span);
+    }
+    if let VertexValue::Bottom(b) = rval {
+        return state.arena.alloc_val(VertexValue::Bottom(b), span);
+    }
+
+    let ops = CueNumericOps::default();
+    let res = match op {
+        HirBinaryOp::And => unreachable!(),
+        HirBinaryOp::LogAnd => match (&lval, &rval) {
+            (VertexValue::Bool(Some(a)), VertexValue::Bool(Some(b))) => {
+                VertexValue::Bool(Some(*a && *b))
+            }
+            (VertexValue::Bool(Some(false)), other) | (other, VertexValue::Bool(Some(false)))
+                if matches!(other, VertexValue::Bool(None) | VertexValue::Top) =>
+            {
+                VertexValue::Bool(Some(false))
+            }
+            _ if is_incomplete_value(&lval) || is_incomplete_value(&rval) => VertexValue::bottom(
+                BottomKind::Incomplete,
+                "incomplete operand for '&&'",
+                span,
+            ),
+            _ => VertexValue::bottom(
+                BottomKind::EvalError,
+                format!(
+                    "invalid operands {} and {} for '&&'",
+                    kind_label(&lval),
+                    kind_label(&rval)
+                ),
+                span,
+            ),
+        },
+        HirBinaryOp::LogOr => match (&lval, &rval) {
+            (VertexValue::Bool(Some(a)), VertexValue::Bool(Some(b))) => {
+                VertexValue::Bool(Some(*a || *b))
+            }
+            (VertexValue::Bool(Some(true)), other) | (other, VertexValue::Bool(Some(true)))
+                if matches!(other, VertexValue::Bool(None) | VertexValue::Top) =>
+            {
+                VertexValue::Bool(Some(true))
+            }
+            _ if is_incomplete_value(&lval) || is_incomplete_value(&rval) => VertexValue::bottom(
+                BottomKind::Incomplete,
+                "incomplete operand for '||'",
+                span,
+            ),
+            _ => VertexValue::bottom(
+                BottomKind::EvalError,
+                format!(
+                    "invalid operands {} and {} for '||'",
+                    kind_label(&lval),
+                    kind_label(&rval)
+                ),
+                span,
+            ),
+        },
+        HirBinaryOp::Eq | HirBinaryOp::Ne => {
+            if matches!(lval, VertexValue::Struct(_)) {
+                materialize_vertex_with_policies(
+                    lv,
+                    0,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+            if matches!(rval, VertexValue::Struct(_)) {
+                materialize_vertex_with_policies(
+                    rv,
+                    0,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+            let lf = unwrap_default_val(&state.arena.vertex(lv).value, &state.arena);
+            let rf = unwrap_default_val(&state.arena.vertex(rv).value, &state.arena);
+            match vertex_values_structurally_equal(lf, rf, &state.arena, &ops) {
+                Some(eq) => VertexValue::Bool(Some(if op == HirBinaryOp::Eq { eq } else { !eq })),
+                None => VertexValue::bottom(
+                    BottomKind::Incomplete,
+                    "comparison requires concrete operands",
+                    span,
+                ),
+            }
+        }
+        HirBinaryOp::Lt | HirBinaryOp::Le | HirBinaryOp::Gt | HirBinaryOp::Ge => {
+            let bop = match op {
+                HirBinaryOp::Lt => BoundOp::Lt,
+                HirBinaryOp::Le => BoundOp::Le,
+                HirBinaryOp::Gt => BoundOp::Gt,
+                HirBinaryOp::Ge => BoundOp::Ge,
+                _ => unreachable!(),
+            };
+            compare_ordered(bop, &lval, &rval, &ops, span)
+        }
+        HirBinaryOp::Match | HirBinaryOp::NotMatch => {
+            let want_match = op == HirBinaryOp::Match;
+            match (&lval, &rval) {
+                (
+                    VertexValue::String {
+                        concrete: Some(s), ..
+                    },
+                    VertexValue::String {
+                        concrete: Some(pat),
+                        ..
+                    },
+                ) => match bound_checker.compile_regex(pat, &mut state.arena) {
+                    Ok(re) => {
+                        let m = re.is_match(s);
+                        VertexValue::Bool(Some(if want_match { m } else { !m }))
+                    }
+                    Err(e) => VertexValue::bottom(BottomKind::EvalError, e, span),
+                },
+                _ if is_incomplete_value(&lval) || is_incomplete_value(&rval) => {
+                    VertexValue::bottom(
+                        BottomKind::Incomplete,
+                        "incomplete operand for regex match",
+                        span,
+                    )
+                }
+                _ => VertexValue::bottom(
+                    BottomKind::EvalError,
+                    format!(
+                        "invalid operands {} and {} for regex match",
+                        kind_label(&lval),
+                        kind_label(&rval)
+                    ),
+                    span,
+                ),
+            }
+        }
+        HirBinaryOp::Add => eval_add(&lval, &rval, &ops, span),
+        HirBinaryOp::Sub => eval_sub(&lval, &rval, &ops, span),
+        HirBinaryOp::Mul => eval_mul(&lval, &rval, &ops, span),
+        HirBinaryOp::Div => eval_div(&lval, &rval, &ops, span),
+    };
+    state.arena.alloc_val(res, span)
+}
+
+fn is_bottom_for_eq(val: &VertexValue, arena: &EvalArena) -> bool {
+    match val {
+        VertexValue::Bottom(_) => true,
+        VertexValue::Struct(_) | VertexValue::List(_) => has_hard_bottom_recursive(val, arena),
+        VertexValue::Disjunction(d) => {
+            if let Some(dv) = d.default_vertex {
+                is_bottom_for_eq(&arena.vertex(dv).value, arena)
+            } else {
+                false
+            }
+        }
+        v if is_incomplete_value(v) => true,
+        _ => false,
+    }
+}
+
+fn compare_ordered(
+    op: BoundOp,
+    lhs: &VertexValue,
+    rhs: &VertexValue,
+    ops: &CueNumericOps,
+    span: Span,
+) -> VertexValue {
+    match (lhs, rhs) {
+        (
+            VertexValue::Int {
+                concrete: Some(ia), ..
+            },
+            VertexValue::Int {
+                concrete: Some(ib), ..
+            },
+        ) => VertexValue::Bool(Some(ord_matches(op, ia.cmp(ib)))),
+        (
+            VertexValue::Float {
+                concrete: Some(fa), ..
+            },
+            VertexValue::Float {
+                concrete: Some(fb), ..
+            },
+        ) => VertexValue::Bool(Some(ord_matches(op, fa.cmp(fb)))),
+        (
+            VertexValue::Int {
+                concrete: Some(ia), ..
+            },
+            VertexValue::Float {
+                concrete: Some(fb), ..
+            },
+        ) => VertexValue::Bool(Some(ord_matches(
+            op,
+            ops.cmp_num(&CueNumber::Int(ia.clone()), &CueNumber::Float(fb.clone())),
+        ))),
+        (
+            VertexValue::Float {
+                concrete: Some(fa), ..
+            },
+            VertexValue::Int {
+                concrete: Some(ib), ..
+            },
+        ) => VertexValue::Bool(Some(ord_matches(
+            op,
+            ops.cmp_num(&CueNumber::Float(fa.clone()), &CueNumber::Int(ib.clone())),
+        ))),
+        (
+            VertexValue::String {
+                concrete: Some(sa), ..
+            },
+            VertexValue::String {
+                concrete: Some(sb), ..
+            },
+        ) => VertexValue::Bool(Some(ord_matches(op, sa.cmp(sb)))),
+        (
+            VertexValue::Bytes {
+                concrete: Some(ba), ..
+            },
+            VertexValue::Bytes {
+                concrete: Some(bb), ..
+            },
+        ) => VertexValue::Bool(Some(ord_matches(op, ba.cmp(bb)))),
+        _ if is_incomplete_value(lhs) || is_incomplete_value(rhs) => VertexValue::bottom(
+            BottomKind::Incomplete,
+            "incomplete operand for comparison",
+            span,
+        ),
+        _ => VertexValue::bottom(
+            BottomKind::EvalError,
+            format!("cannot compare {} and {}", kind_label(lhs), kind_label(rhs)),
+            span,
+        ),
+    }
+}
+
+fn eval_add(
+    lhs: &VertexValue,
+    rhs: &VertexValue,
+    ops: &CueNumericOps,
+    span: Span,
+) -> VertexValue {
+    match (lhs, rhs) {
+        (
+            VertexValue::Int {
+                concrete: Some(a), ..
+            },
+            VertexValue::Int {
+                concrete: Some(b), ..
+            },
+        ) => VertexValue::int(a.add_int(b)),
+        (
+            VertexValue::Float {
+                concrete: Some(a), ..
+            },
+            VertexValue::Float {
+                concrete: Some(b), ..
+            },
+        ) => match ops.add(&CueNumber::Float(a.clone()), &CueNumber::Float(b.clone())) {
+            Ok(CueNumber::Float(f)) => VertexValue::float(f),
+            Ok(CueNumber::Int(i)) => VertexValue::float(CueFloat::from_cue_int(&i)),
+            Err(e) => VertexValue::bottom(BottomKind::EvalError, e.to_string(), span),
+        },
+        (
+            VertexValue::Int {
+                concrete: Some(a), ..
+            },
+            VertexValue::Float {
+                concrete: Some(b), ..
+            },
+        )
+        | (
+            VertexValue::Float {
+                concrete: Some(b), ..
+            },
+            VertexValue::Int {
+                concrete: Some(a), ..
+            },
+        ) => match ops.add(&CueNumber::Int(a.clone()), &CueNumber::Float(b.clone())) {
+            Ok(CueNumber::Float(f)) => VertexValue::float(f),
+            Ok(CueNumber::Int(i)) => VertexValue::float(CueFloat::from_cue_int(&i)),
+            Err(e) => VertexValue::bottom(BottomKind::EvalError, e.to_string(), span),
+        },
+        (
+            VertexValue::String {
+                concrete: Some(a), ..
+            },
+            VertexValue::String {
+                concrete: Some(b), ..
+            },
+        ) => {
+            let mut s = String::with_capacity(a.len() + b.len());
+            s.push_str(a);
+            s.push_str(b);
+            VertexValue::string(s)
+        }
+        (
+            VertexValue::Bytes {
+                concrete: Some(a), ..
+            },
+            VertexValue::Bytes {
+                concrete: Some(b), ..
+            },
+        ) => {
+            let mut out = Vec::with_capacity(a.len() + b.len());
+            out.extend_from_slice(a);
+            out.extend_from_slice(b);
+            VertexValue::bytes(out)
+        }
+        _ if is_incomplete_value(lhs) || is_incomplete_value(rhs) => {
+            VertexValue::bottom(BottomKind::Incomplete, "incomplete operand for '+'", span)
+        }
+        _ => VertexValue::bottom(
+            BottomKind::EvalError,
+            format!("invalid operands {} and {} for '+'", kind_label(lhs), kind_label(rhs)),
+            span,
+        ),
+    }
+}
+
+fn eval_sub(
+    lhs: &VertexValue,
+    rhs: &VertexValue,
+    ops: &CueNumericOps,
+    span: Span,
+) -> VertexValue {
+    match (lhs, rhs) {
+        (
+            VertexValue::Int {
+                concrete: Some(a), ..
+            },
+            VertexValue::Int {
+                concrete: Some(b), ..
+            },
+        ) => VertexValue::int(a.sub_int(b)),
+        (
+            VertexValue::Float {
+                concrete: Some(a), ..
+            },
+            VertexValue::Float {
+                concrete: Some(b), ..
+            },
+        ) => match ops.sub(&CueNumber::Float(a.clone()), &CueNumber::Float(b.clone())) {
+            Ok(CueNumber::Float(f)) => VertexValue::float(f),
+            Ok(CueNumber::Int(i)) => VertexValue::float(CueFloat::from_cue_int(&i)),
+            Err(e) => VertexValue::bottom(BottomKind::EvalError, e.to_string(), span),
+        },
+        (
+            VertexValue::Int {
+                concrete: Some(a), ..
+            },
+            VertexValue::Float {
+                concrete: Some(b), ..
+            },
+        ) => match ops.sub(&CueNumber::Int(a.clone()), &CueNumber::Float(b.clone())) {
+            Ok(CueNumber::Float(f)) => VertexValue::float(f),
+            Ok(CueNumber::Int(i)) => VertexValue::float(CueFloat::from_cue_int(&i)),
+            Err(e) => VertexValue::bottom(BottomKind::EvalError, e.to_string(), span),
+        },
+        (
+            VertexValue::Float {
+                concrete: Some(a), ..
+            },
+            VertexValue::Int {
+                concrete: Some(b), ..
+            },
+        ) => match ops.sub(&CueNumber::Float(a.clone()), &CueNumber::Int(b.clone())) {
+            Ok(CueNumber::Float(f)) => VertexValue::float(f),
+            Ok(CueNumber::Int(i)) => VertexValue::float(CueFloat::from_cue_int(&i)),
+            Err(e) => VertexValue::bottom(BottomKind::EvalError, e.to_string(), span),
+        },
+        _ if is_incomplete_value(lhs) || is_incomplete_value(rhs) => {
+            VertexValue::bottom(BottomKind::Incomplete, "incomplete operand for '-'", span)
+        }
+        _ => VertexValue::bottom(
+            BottomKind::EvalError,
+            format!("invalid operands {} and {} for '-'", kind_label(lhs), kind_label(rhs)),
+            span,
+        ),
+    }
+}
+
+fn eval_mul(
+    lhs: &VertexValue,
+    rhs: &VertexValue,
+    ops: &CueNumericOps,
+    span: Span,
+) -> VertexValue {
+    match (lhs, rhs) {
+        (
+            VertexValue::Int {
+                concrete: Some(a), ..
+            },
+            VertexValue::Int {
+                concrete: Some(b), ..
+            },
+        ) => VertexValue::int(a.mul_int(b)),
+        (
+            VertexValue::Float {
+                concrete: Some(a), ..
+            },
+            VertexValue::Float {
+                concrete: Some(b), ..
+            },
+        ) => match ops.mul(&CueNumber::Float(a.clone()), &CueNumber::Float(b.clone())) {
+            Ok(CueNumber::Float(f)) => VertexValue::float(f),
+            Ok(CueNumber::Int(i)) => VertexValue::float(CueFloat::from_cue_int(&i)),
+            Err(e) => VertexValue::bottom(BottomKind::EvalError, e.to_string(), span),
+        },
+        (
+            VertexValue::Int {
+                concrete: Some(a), ..
+            },
+            VertexValue::Float {
+                concrete: Some(b), ..
+            },
+        )
+        | (
+            VertexValue::Float {
+                concrete: Some(b), ..
+            },
+            VertexValue::Int {
+                concrete: Some(a), ..
+            },
+        ) => match ops.mul(&CueNumber::Int(a.clone()), &CueNumber::Float(b.clone())) {
+            Ok(CueNumber::Float(f)) => VertexValue::float(f),
+            Ok(CueNumber::Int(i)) => VertexValue::float(CueFloat::from_cue_int(&i)),
+            Err(e) => VertexValue::bottom(BottomKind::EvalError, e.to_string(), span),
+        },
+        (
+            VertexValue::String {
+                concrete: Some(s), ..
+            },
+            VertexValue::Int {
+                concrete: Some(n), ..
+            },
+        )
+        | (
+            VertexValue::Int {
+                concrete: Some(n), ..
+            },
+            VertexValue::String {
+                concrete: Some(s), ..
+            },
+        ) => match n.to_i64() {
+            Some(c) if (0..=1_000_000).contains(&c) => VertexValue::string(s.repeat(c as usize)),
+            _ => VertexValue::bottom(BottomKind::EvalError, "invalid string repeat count", span),
+        },
+        (
+            VertexValue::Bytes {
+                concrete: Some(b), ..
+            },
+            VertexValue::Int {
+                concrete: Some(n), ..
+            },
+        )
+        | (
+            VertexValue::Int {
+                concrete: Some(n), ..
+            },
+            VertexValue::Bytes {
+                concrete: Some(b), ..
+            },
+        ) => match n.to_i64() {
+            Some(c) if (0..=1_000_000).contains(&c) => VertexValue::bytes(b.repeat(c as usize)),
+            _ => VertexValue::bottom(BottomKind::EvalError, "invalid bytes repeat count", span),
+        },
+        _ if is_incomplete_value(lhs) || is_incomplete_value(rhs) => {
+            VertexValue::bottom(BottomKind::Incomplete, "incomplete operand for '*'", span)
+        }
+        _ => VertexValue::bottom(
+            BottomKind::EvalError,
+            format!("invalid operands {} and {} for '*'", kind_label(lhs), kind_label(rhs)),
+            span,
+        ),
+    }
+}
+
+fn eval_div(
+    lhs: &VertexValue,
+    rhs: &VertexValue,
+    ops: &CueNumericOps,
+    span: Span,
+) -> VertexValue {
+    match (lhs, rhs) {
+        (
+            VertexValue::Int {
+                concrete: Some(a), ..
+            },
+            VertexValue::Int {
+                concrete: Some(b), ..
+            },
+        ) => {
+            if b.is_zero() {
+                return VertexValue::bottom(BottomKind::EvalError, "division by zero", span);
+            }
+            if let Ok(rem) = a.rem(b)
+                && rem.is_zero()
+                && let Ok(q) = a.quo(b)
+            {
+                return VertexValue::int(q);
+            }
+            match ops.div_float(&CueNumber::Int(a.clone()), &CueNumber::Int(b.clone())) {
+                Ok(f) => VertexValue::float(f),
+                Err(e) => VertexValue::bottom(BottomKind::EvalError, e.to_string(), span),
+            }
+        }
+        (
+            VertexValue::Float {
+                concrete: Some(a), ..
+            },
+            VertexValue::Float {
+                concrete: Some(b), ..
+            },
+        ) => match ops.div_float(&CueNumber::Float(a.clone()), &CueNumber::Float(b.clone())) {
+            Ok(f) => VertexValue::float(f),
+            Err(e) => VertexValue::bottom(BottomKind::EvalError, e.to_string(), span),
+        },
+        (
+            VertexValue::Int {
+                concrete: Some(a), ..
+            },
+            VertexValue::Float {
+                concrete: Some(b), ..
+            },
+        ) => match ops.div_float(&CueNumber::Int(a.clone()), &CueNumber::Float(b.clone())) {
+            Ok(f) => VertexValue::float(f),
+            Err(e) => VertexValue::bottom(BottomKind::EvalError, e.to_string(), span),
+        },
+        (
+            VertexValue::Float {
+                concrete: Some(a), ..
+            },
+            VertexValue::Int {
+                concrete: Some(b), ..
+            },
+        ) => match ops.div_float(&CueNumber::Float(a.clone()), &CueNumber::Int(b.clone())) {
+            Ok(f) => VertexValue::float(f),
+            Err(e) => VertexValue::bottom(BottomKind::EvalError, e.to_string(), span),
+        },
+        _ if is_incomplete_value(lhs) || is_incomplete_value(rhs) => {
+            VertexValue::bottom(BottomKind::Incomplete, "incomplete operand for '/'", span)
+        }
+        _ => VertexValue::bottom(
+            BottomKind::EvalError,
+            format!("invalid operands {} and {} for '/'", kind_label(lhs), kind_label(rhs)),
+            span,
+        ),
+    }
+}
+
+// ============================================================================
+// Comprehension Expansion
+// ============================================================================
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn expand_comprehension_with_policies<R, B, C, CD, DR>(
+    comp_id: HirComprehensionId,
+    env: EnvId,
+    close_mode: CloseMode,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> Result<Vec<VertexId>, BottomPayload>
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let raw = expand_comprehension_raw(
+        comp_id,
+        env,
+        close_mode,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    )?;
+    let mut out = Vec::with_capacity(raw.len());
+    for y in raw {
+        match y {
+            CompYield::HirStruct {
+                struct_id,
+                env: yenv,
+                close_mode: ycm,
+            } => {
+                let st_span = state.hir.hir_struct(struct_id).span;
+                let vid = state.arena.alloc_vertex(Vertex::new(st_span));
+                eval_struct_recipes_with_policies(
+                    vid,
+                    &[(struct_id, yenv, ycm, st_span, false, false)],
+                    &[],
+                    st_span,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                out.push(vid);
+            }
+            CompYield::Vertex(v) => out.push(v),
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn expand_comprehension_raw<R, B, C, CD, DR>(
+    comp_id: HirComprehensionId,
+    env: EnvId,
+    close_mode: CloseMode,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> Result<Vec<CompYield>, BottomPayload>
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let comp = state.hir.comprehension(comp_id).clone();
+    let clause_ids: Vec<_> = state.hir.clause_list(comp.clauses).to_vec();
+    let mut yields = Vec::new();
+    let mut had_try_miss = false;
+
+    expand_clauses_rec(
+        &clause_ids,
+        0,
+        comp.body,
+        env,
+        close_mode,
+        false,
+        &mut yields,
+        &mut had_try_miss,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    )?;
+
+    if yields.is_empty()
+        && let Some(fb) = comp.fallback
+    {
+        emit_comp_body(
+            fb.body,
+            env,
+            close_mode,
+            false,
+            &mut yields,
+            &mut had_try_miss,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+    }
+
+    Ok(yields)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_clauses_rec<R, B, C, CD, DR>(
+    clauses: &[rescue_hir::HirClauseId],
+    idx: usize,
+    body: HirExprId,
+    env: EnvId,
+    close_mode: CloseMode,
+    in_try: bool,
+    yields: &mut Vec<CompYield>,
+    had_try_miss: &mut bool,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> Result<(), BottomPayload>
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    if idx >= clauses.len() {
+        emit_comp_body(
+            body,
+            env,
+            close_mode,
+            in_try,
+            yields,
+            had_try_miss,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        return Ok(());
+    }
+
+    let clause = state.hir.clause(clauses[idx]).clone();
+    match clause {
+        HirClause::For {
+            key,
+            value,
+            source,
+            span,
+        } => {
+            let src_vid = eval_expr_with_policies(
+                source,
+                env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let src_val =
+                unwrap_default_val(&state.arena.vertex(src_vid).value, &state.arena).clone();
+            match src_val {
+                VertexValue::Bottom(b) => {
+                    if in_try && b.optional_miss {
+                        *had_try_miss = true;
+                        return Ok(());
+                    }
+                    Err(b)
+                }
+                VertexValue::List(list) => {
+                    for (i, &elem_vid) in list.elems.iter().enumerate() {
+                        let mut lets = SmallVec::new();
+                        if let Some(kb) = key
+                            && !kb.is_blank()
+                        {
+                            lets.push((kb.slot, SlotSource::Int(CueInt::Small(i as i128))));
+                        }
+                        if !value.is_blank() {
+                            lets.push((value.slot, SlotSource::Vertex(elem_vid)));
+                        }
+                        let iter_env = state.arena.alloc_env(EnvFrame {
+                            kind: ScopeKind::ComprehensionClause,
+                            parent: Some(env),
+                            vertex: None,
+                            pkg_id: state.arena.env(env).pkg_id,
+                            eval_pkg: state.arena.env(env).eval_pkg,
+                            hir_struct: None,
+                            lets,
+                            aliases: SmallVec::new(),
+                            close_mode,
+                            closed_group: state.arena.env(env).closed_group,
+                        });
+                        expand_clauses_rec(
+                            clauses,
+                            idx + 1,
+                            body,
+                            iter_env,
+                            close_mode,
+                            in_try,
+                            yields,
+                            had_try_miss,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        )?;
+                    }
+                    Ok(())
+                }
+                VertexValue::Struct(st) => {
+                    for slot in &st.fields {
+                        if !slot.label.is_regular() || slot.constraint == FieldConstraint::Optional
+                        {
+                            continue;
+                        }
+                        let mut lets = SmallVec::new();
+                        if let Some(kb) = key
+                            && !kb.is_blank()
+                        {
+                            lets.push((
+                                kb.slot,
+                                SlotSource::String(state.hir.label(slot.label).to_string()),
+                            ));
+                        }
+                        if !value.is_blank() {
+                            lets.push((value.slot, SlotSource::Vertex(slot.value)));
+                        }
+                        let iter_env = state.arena.alloc_env(EnvFrame {
+                            kind: ScopeKind::ComprehensionClause,
+                            parent: Some(env),
+                            vertex: None,
+                            pkg_id: state.arena.env(env).pkg_id,
+                            eval_pkg: state.arena.env(env).eval_pkg,
+                            hir_struct: None,
+                            lets,
+                            aliases: SmallVec::new(),
+                            close_mode,
+                            closed_group: state.arena.env(env).closed_group,
+                        });
+                        expand_clauses_rec(
+                            clauses,
+                            idx + 1,
+                            body,
+                            iter_env,
+                            close_mode,
+                            in_try,
+                            yields,
+                            had_try_miss,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        )?;
+                    }
+                    Ok(())
+                }
+                other if is_incomplete_value(&other) => Err(BottomPayload::new(
+                    BottomKind::Incomplete,
+                    "incomplete source in for clause",
+                    span,
+                )),
+                other => Err(BottomPayload::new(
+                    BottomKind::EvalError,
+                    format!("cannot iterate over {} in for clause", kind_label(&other)),
+                    span,
+                )),
+            }
+        }
+        HirClause::If { cond, span } => {
+            let cond_vid = eval_expr_with_policies(
+                cond,
+                env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let cval =
+                unwrap_default_val(&state.arena.vertex(cond_vid).value, &state.arena).clone();
+            match cval {
+                VertexValue::Bool(Some(true)) => expand_clauses_rec(
+                    clauses,
+                    idx + 1,
+                    body,
+                    env,
+                    close_mode,
+                    in_try,
+                    yields,
+                    had_try_miss,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                ),
+                VertexValue::Bool(Some(false)) => Ok(()),
+                VertexValue::Bottom(b) => {
+                    if in_try && b.optional_miss {
+                        *had_try_miss = true;
+                        return Ok(());
+                    }
+                    Err(b)
+                }
+                other if is_incomplete_value(&other) => Err(BottomPayload::new(
+                    BottomKind::Incomplete,
+                    "incomplete condition in if clause",
+                    span,
+                )),
+                other => Err(BottomPayload::new(
+                    BottomKind::EvalError,
+                    format!("if condition must be bool, got {}", kind_label(&other)),
+                    span,
+                )),
+            }
+        }
+        HirClause::Let { binding, value, .. } => {
+            let val_vid = eval_expr_with_policies(
+                value,
+                env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let mut lets = SmallVec::new();
+            if !binding.is_blank() {
+                lets.push((binding.slot, SlotSource::Vertex(val_vid)));
+            }
+            let next_env = state.arena.alloc_env(EnvFrame {
+                kind: ScopeKind::ComprehensionClause,
+                parent: Some(env),
+                vertex: None,
+                pkg_id: state.arena.env(env).pkg_id,
+                eval_pkg: state.arena.env(env).eval_pkg,
+                hir_struct: None,
+                lets,
+                aliases: SmallVec::new(),
+                close_mode,
+                closed_group: state.arena.env(env).closed_group,
+            });
+            expand_clauses_rec(
+                clauses,
+                idx + 1,
+                body,
+                next_env,
+                close_mode,
+                in_try,
+                yields,
+                had_try_miss,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            )
+        }
+        HirClause::Try {
+            binding: Some(b),
+            value: Some(expr),
+            ..
+        } => {
+            let val_vid = eval_expr_with_policies(
+                expr,
+                env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let val = &state.arena.vertex(val_vid).value;
+            if let VertexValue::Bottom(bot) = val {
+                if bot.optional_miss || bot.kind.is_incomplete() {
+                    *had_try_miss = true;
+                    return Ok(());
+                }
+                return Err(bot.clone());
+            }
+            let mut lets = SmallVec::new();
+            if !b.is_blank() {
+                lets.push((b.slot, SlotSource::Vertex(val_vid)));
+            }
+            let next_env = state.arena.alloc_env(EnvFrame {
+                kind: ScopeKind::ComprehensionClause,
+                parent: Some(env),
+                vertex: None,
+                pkg_id: state.arena.env(env).pkg_id,
+                eval_pkg: state.arena.env(env).eval_pkg,
+                hir_struct: None,
+                lets,
+                aliases: SmallVec::new(),
+                close_mode,
+                closed_group: state.arena.env(env).closed_group,
+            });
+            expand_clauses_rec(
+                clauses,
+                idx + 1,
+                body,
+                next_env,
+                close_mode,
+                true,
+                yields,
+                had_try_miss,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            )
+        }
+        HirClause::Try { .. } => expand_clauses_rec(
+            clauses,
+            idx + 1,
+            body,
+            env,
+            close_mode,
+            true,
+            yields,
+            had_try_miss,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_comp_body<R, B, C, CD, DR>(
+    body: HirExprId,
+    env: EnvId,
+    close_mode: CloseMode,
+    in_try: bool,
+    yields: &mut Vec<CompYield>,
+    had_try_miss: &mut bool,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    if let HirExpr::Struct { struct_id, span } = state.hir.expr(body).clone() {
+        if in_try {
+            let probe = state.arena.alloc_vertex(Vertex::new(span));
+            eval_struct_recipes_with_policies(
+                probe,
+                &[(struct_id, env, close_mode, span, false, false)],
+                &[],
+                span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            materialize_vertex_with_policies(
+                probe,
+                0,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            if has_optional_miss_recursive(&state.arena.vertex(probe).value, &state.arena) {
+                *had_try_miss = true;
+                return;
+            }
+        }
+        yields.push(CompYield::HirStruct {
+            struct_id,
+            env,
+            close_mode,
+        });
+    } else {
+        let vid = eval_expr_with_policies(
+            body,
+            env,
+            close_mode,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        if in_try {
+            if let VertexValue::Bottom(b) = &state.arena.vertex(vid).value
+                && b.optional_miss
+            {
+                *had_try_miss = true;
+                return;
+            }
+            if has_optional_miss_recursive(&state.arena.vertex(vid).value, &state.arena) {
+                *had_try_miss = true;
+                return;
+            }
+        }
+        yields.push(CompYield::Vertex(vid));
+    }
+}
+
+fn has_optional_miss_recursive(val: &VertexValue, arena: &EvalArena) -> bool {
+    match val {
+        VertexValue::Bottom(b) => b.optional_miss,
+        VertexValue::Struct(st) => st.fields.iter().any(|f| {
+            f.constraint != FieldConstraint::Optional
+                && has_optional_miss_recursive(&arena.vertex(f.value).value, arena)
+        }),
+        VertexValue::List(l) => l
+            .elems
+            .iter()
+            .any(|&e| has_optional_miss_recursive(&arena.vertex(e).value, arena)),
+        _ => false,
+    }
+}
+
+// ============================================================================
+// Deep Materialization (with Cycle & Structural Cycle Guard)
+// ============================================================================
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
+    id: VertexId,
+    depth: usize,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    if depth > 256 {
+        return;
+    }
+    eval_vertex_with_policies(
+        id,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+
+    let span = state.arena.vertex(id).span;
+    let origin_structs = state.arena.vertex(id).origin_structs.clone();
+    let conj_count = state.arena.vertex(id).conjuncts.len();
+
+    if let Err(cyc) = cycle_detector.enter_struct_path(id, &origin_structs, conj_count, span) {
+        state.arena.vertex_mut(id).value = VertexValue::Bottom(cyc);
+        return;
+    }
+
+    match state.arena.vertex(id).value.clone() {
+        VertexValue::Struct(st) => {
+            for slot in &st.fields {
+                if slot.constraint == FieldConstraint::Optional {
+                    continue;
+                }
+                materialize_vertex_with_policies(
+                    slot.value,
+                    depth + 1,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+        }
+        VertexValue::List(list) => {
+            for &elem in &list.elems {
+                materialize_vertex_with_policies(
+                    elem,
+                    depth + 1,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+        }
+        VertexValue::Disjunction(disj) => {
+            if let Some(dv) = disj.default_vertex {
+                materialize_vertex_with_policies(
+                    dv,
+                    depth + 1,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
+        }
+        _ => {}
+    }
+
+    cycle_detector.exit_struct_path();
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
+    id: VertexId,
+    depth: usize,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    if depth > 64 {
+        return;
+    }
+    eval_vertex_with_policies(
+        id,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+
+    let span = state.arena.vertex(id).span;
+    let origin_structs = state.arena.vertex(id).origin_structs.clone();
+    let conj_count = state.arena.vertex(id).conjuncts.len();
+    if let Err(cyc) = cycle_detector.enter_struct_path(id, &origin_structs, conj_count, span) {
+        state.arena.vertex_mut(id).value = VertexValue::Bottom(cyc);
+        return;
+    }
+
+    match state.arena.vertex(id).value.clone() {
+        VertexValue::Struct(st) => {
+            for slot in &st.fields {
+                if !slot.label.is_regular() || slot.constraint == FieldConstraint::Optional {
+                    continue;
+                }
+                materialize_regular_for_disjunction(
+                    slot.value,
+                    depth + 1,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                if crate::lattice::has_hard_bottom_recursive(
+                    &state.arena.vertex(slot.value).value,
+                    &state.arena,
+                ) {
+                    break;
+                }
+            }
+        }
+        VertexValue::List(list) => {
+            for &elem in &list.elems {
+                materialize_regular_for_disjunction(
+                    elem,
+                    depth + 1,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                if crate::lattice::has_hard_bottom_recursive(
+                    &state.arena.vertex(elem).value,
+                    &state.arena,
+                ) {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+
+    cycle_detector.exit_struct_path();
+}
+
+// ============================================================================
+// Helper Functions
+// ============================================================================
+
+#[inline]
+pub(crate) fn walk_env_depth(mut env: EnvId, depth: u16, arena: &EvalArena) -> Option<EnvId> {
+    for _ in 0..depth {
+        env = arena.env(env).parent?;
+    }
+    Some(env)
+}
+
+#[inline]
+pub(crate) fn current_allow_siblings<R>(mut env: EnvId, state: &EngineState<'_, R>) -> bool {
+    loop {
+        let frame = state.arena.env(env);
+        if let Some(ep) = frame.eval_pkg {
+            return state.packages[ep].allow_embedding_siblings;
+        }
+        let Some(p) = frame.parent else {
+            return true;
+        };
+        env = p;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lookup_let_slot<R, B, C, CD, DR>(
+    env: EnvId,
+    slot: u32,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let src = state
+        .arena
+        .env(env)
+        .lets
+        .iter()
+        .find_map(|(s, src)| (*s == slot).then(|| src.clone()));
+    match src {
+        Some(SlotSource::Vertex(vid)) => {
+            eval_vertex_with_policies(
+                vid,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            vid
+        }
+        Some(SlotSource::String(s)) => state.arena.alloc_val(VertexValue::string(s), span),
+        Some(SlotSource::Int(i)) => state.arena.alloc_val(VertexValue::int(i), span),
+        Some(SlotSource::LetExpr {
+            cached: Some(cid), ..
+        }) => {
+            eval_vertex_with_policies(
+                cid,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            cid
+        }
+        Some(SlotSource::LetExpr {
+            cached: None,
+            evaluating: true,
+            ..
+        }) => state.arena.alloc_val(
+            VertexValue::bottom(BottomKind::Cycle, "cycle in let binding", span),
+            span,
+        ),
+        Some(SlotSource::LetExpr {
+            expr,
+            cached: None,
+            evaluating: false,
+        }) => {
+            if let Some(SlotSource::LetExpr { evaluating, .. }) =
+                state.arena.env_mut(env).find_let_mut(slot)
+            {
+                *evaluating = true;
+            }
+            let vid = eval_expr_with_policies(
+                expr,
+                env,
+                CloseMode::Open,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            if let Some(SlotSource::LetExpr {
+                cached,
+                evaluating,
+                ..
+            }) = state.arena.env_mut(env).find_let_mut(slot)
+            {
+                *evaluating = false;
+                *cached = Some(vid);
+            }
+            vid
+        }
+        _ => state.arena.alloc_val(
+            VertexValue::bottom(BottomKind::Incomplete, "unbound let slot", span),
+            span,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_alias_slot<R, B, C, CD, DR>(
+    env: EnvId,
+    slot: u32,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let src = state
+        .arena
+        .env(env)
+        .aliases
+        .iter()
+        .find_map(|(s, src)| (*s == slot).then(|| src.clone()));
+    match src {
+        Some(SlotSource::Vertex(vid)) => {
+            eval_vertex_with_policies(
+                vid,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            vid
+        }
+        Some(SlotSource::String(s)) => state.arena.alloc_val(VertexValue::string(s), span),
+        Some(SlotSource::Int(i)) => state.arena.alloc_val(VertexValue::int(i), span),
+        Some(SlotSource::FieldLabel(s)) => state.arena.alloc_val(VertexValue::string(s), span),
+        Some(SlotSource::FieldValue {
+            struct_vertex,
+            label,
+        }) => eval_struct_field_lookup(
+            struct_vertex,
+            label,
+            false,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        Some(SlotSource::DynamicAlias {
+            struct_vertex,
+            dyn_idx,
+            is_label,
+        }) => {
+            eval_vertex_with_policies(
+                struct_vertex,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            if let VertexValue::Struct(st) = &state.arena.vertex(struct_vertex).value
+                && let Some(df) = st.dynamic_fields.get(dyn_idx)
+            {
+                if is_label {
+                    if let Some(k) = &df.resolved_key {
+                        return state
+                            .arena
+                            .alloc_val(VertexValue::string(k.clone()), df.span);
+                    }
+                } else if let Some(vid) = df.resolved_vertex {
+                    eval_vertex_with_policies(
+                        vid,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    return vid;
+                }
+            }
+            state.arena.alloc_val(
+                VertexValue::bottom(BottomKind::Incomplete, "unresolved dynamic alias", span),
+                span,
+            )
+        }
+        _ => state.arena.alloc_val(
+            VertexValue::bottom(BottomKind::Incomplete, "unbound alias slot", span),
+            span,
+        ),
+    }
+}
+
+fn eval_universe(sym: UniverseSymbol) -> VertexValue {
+    let span = Span::dummy();
+    match sym {
+        UniverseSymbol::Top => VertexValue::Top,
+        UniverseSymbol::Null => VertexValue::Null,
+        UniverseSymbol::True => VertexValue::Bool(Some(true)),
+        UniverseSymbol::False => VertexValue::Bool(Some(false)),
+        UniverseSymbol::Bool => VertexValue::Bool(None),
+        UniverseSymbol::Int => VertexValue::int_type(),
+        UniverseSymbol::Float => VertexValue::float_type(),
+        UniverseSymbol::Number => VertexValue::number_type(),
+        UniverseSymbol::String => VertexValue::string_type(),
+        UniverseSymbol::Bytes => VertexValue::bytes_type(),
+        UniverseSymbol::Rune => int_range_type("0", "1114111", span),
+        UniverseSymbol::Uint => int_lower_type("0", span),
+        UniverseSymbol::Uint8 => int_range_type("0", "255", span),
+        UniverseSymbol::Uint16 => int_range_type("0", "65535", span),
+        UniverseSymbol::Uint32 => int_range_type("0", "4294967295", span),
+        UniverseSymbol::Uint64 => int_range_type("0", "18446744073709551615", span),
+        UniverseSymbol::Uint128 => {
+            int_range_type("0", "340282366920938463463374607431768211455", span)
+        }
+        UniverseSymbol::Int8 => int_range_type("-128", "127", span),
+        UniverseSymbol::Int16 => int_range_type("-32768", "32767", span),
+        UniverseSymbol::Int32 => int_range_type("-2147483648", "2147483647", span),
+        UniverseSymbol::Int64 => {
+            int_range_type("-9223372036854775808", "9223372036854775807", span)
+        }
+        UniverseSymbol::Int128 => int_range_type(
+            "-170141183460469231731687303715884105728",
+            "170141183460469231731687303715884105727",
+            span,
+        ),
+        UniverseSymbol::Float32 => float_range_type(
+            "-3.40282346638528859811704183484516925440e+38",
+            "3.40282346638528859811704183484516925440e+38",
+            span,
+        ),
+        UniverseSymbol::Float64 => float_range_type(
+            "-1.797693134862315708145274237317043567981e+308",
+            "1.797693134862315708145274237317043567981e+308",
+            span,
+        ),
+        UniverseSymbol::Len
+        | UniverseSymbol::Close
+        | UniverseSymbol::And
+        | UniverseSymbol::Or
+        | UniverseSymbol::Div
+        | UniverseSymbol::Mod
+        | UniverseSymbol::Quo
+        | UniverseSymbol::Rem
+        | UniverseSymbol::Error => VertexValue::Builtin(BuiltinTarget::UniverseFn(sym)),
+    }
+}
+
+fn eval_import<R: StdlibRegistry>(
+    import_id: u32,
+    env: EnvId,
+    span: Span,
+    state: &EngineState<'_, R>,
+) -> VertexValue {
+    let imp = *state.hir.import_by_raw(import_id);
+    let raw_path_id = imp.import_path;
+    let raw_path_str = state.hir.str(raw_path_id).to_string();
+
+    let mut cur = env;
+    loop {
+        let frame = state.arena.env(cur);
+        if let Some(pkg_idx) = frame.eval_pkg {
+            if let Some(entry) = state.packages[pkg_idx].import_targets.get(&raw_path_id) {
+                match entry {
+                    crate::graph::ResolvedImportEntry::Stdlib(path) => {
+                        return VertexValue::Builtin(BuiltinTarget::StdlibPkg {
+                            import_path: path.clone(),
+                        });
+                    }
+                    crate::graph::ResolvedImportEntry::Package(target_idx) => {
+                        let target_root = state.packages[*target_idx].root_vertex;
+                        return VertexValue::Builtin(BuiltinTarget::CuePackage {
+                            pkg_idx: *target_idx,
+                            root_vertex: target_root,
+                        });
+                    }
+                }
+            }
+            break;
+        }
+        let Some(p) = frame.parent else { break };
+        cur = p;
+    }
+
+    if state.stdlib.has_package(&raw_path_str) {
+        return VertexValue::Builtin(BuiltinTarget::StdlibPkg {
+            import_path: raw_path_str,
+        });
+    }
+
+    VertexValue::bottom(
+        BottomKind::EvalError,
+        format!("imported package '{raw_path_str}' not found"),
+        span,
+    )
+}
+
+fn int_lower_type(lo: &str, span: Span) -> VertexValue {
+    let lo_i = parse_cue_int(lo).unwrap_or_else(|_| CueInt::zero());
+    VertexValue::Int {
+        concrete: None,
+        bounds: smallvec::smallvec![BoundConstraint {
+            op: BoundOp::Ge,
+            rhs: BoundRhs::Int(lo_i),
+            span,
+        }],
+        validators: SmallVec::new(),
+    }
+}
+
+fn int_range_type(lo: &str, hi: &str, span: Span) -> VertexValue {
+    let lo_i = parse_cue_int(lo).unwrap_or_else(|_| CueInt::zero());
+    let hi_i = parse_cue_int(hi).unwrap_or_else(|_| CueInt::zero());
+    VertexValue::Int {
+        concrete: None,
+        bounds: smallvec::smallvec![
+            BoundConstraint {
+                op: BoundOp::Ge,
+                rhs: BoundRhs::Int(lo_i),
+                span,
+            },
+            BoundConstraint {
+                op: BoundOp::Le,
+                rhs: BoundRhs::Int(hi_i),
+                span,
+            },
+        ],
+        validators: SmallVec::new(),
+    }
+}
+
+fn float_range_type(lo: &str, hi: &str, span: Span) -> VertexValue {
+    let lo_f = parse_cue_float(lo).unwrap_or_else(|_| CueFloat::from_cue_int(&CueInt::zero()));
+    let hi_f = parse_cue_float(hi).unwrap_or_else(|_| CueFloat::from_cue_int(&CueInt::zero()));
+    VertexValue::Float {
+        concrete: None,
+        bounds: smallvec::smallvec![
+            BoundConstraint {
+                op: BoundOp::Ge,
+                rhs: BoundRhs::Float(lo_f),
+                span,
+            },
+            BoundConstraint {
+                op: BoundOp::Le,
+                rhs: BoundRhs::Float(hi_f),
+                span,
+            },
+        ],
+        validators: SmallVec::new(),
+    }
+}
+
+pub(crate) fn comprehension_tests_bottom(comp_id: HirComprehensionId, hir: &HirArena) -> bool {
+    let comp = hir.comprehension(comp_id);
+    for &cid in hir.clause_list(comp.clauses) {
+        if let HirClause::If { cond, .. } = hir.clause(cid)
+            && expr_has_bottom_test(*cond, hir)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn expr_has_bottom_test(expr_id: HirExprId, hir: &HirArena) -> bool {
+    match hir.expr(expr_id) {
+        HirExpr::Bottom(_) => true,
+        HirExpr::Binary { lhs, rhs, .. } => {
+            expr_has_bottom_test(*lhs, hir) || expr_has_bottom_test(*rhs, hir)
+        }
+        HirExpr::Unary { expr, .. } => expr_has_bottom_test(*expr, hir),
+        _ => false,
+    }
+}
+
+pub(crate) fn resolve_tag_attr_value(
+    body: &str,
+    tags: &[TagBinding],
+    inject_vars: bool,
+    span: Span,
+) -> Option<VertexValue> {
+    let mut parts = body.split(',').map(str::trim);
+    let tag_name = parts.next().filter(|s| !s.is_empty())?;
+    let mut ty = "string";
+    let mut shorts: Vec<&str> = Vec::new();
+    let mut var_name: Option<&str> = None;
+
+    for opt in parts {
+        if let Some(t) = opt.strip_prefix("type=") {
+            ty = t.trim();
+        } else if let Some(s) = opt.strip_prefix("short=") {
+            shorts.extend(s.split('|').map(str::trim).filter(|x| !x.is_empty()));
+        } else if let Some(v) = opt.strip_prefix("var=") {
+            var_name = Some(v.trim());
+        }
+    }
+
+    let mut matched_raw: Option<String> = None;
+    let mut is_bool_flag = false;
+
+    for t in tags {
+        match t {
+            TagBinding::KeyValue { key, value } if key == tag_name => {
+                matched_raw = Some(value.clone());
+                break;
+            }
+            TagBinding::Flag { key } if key == tag_name => {
+                if ty == "bool" {
+                    is_bool_flag = true;
+                } else {
+                    matched_raw = Some(String::new());
+                }
+            }
+            TagBinding::Flag { key } if shorts.contains(&key.as_str()) => {
+                matched_raw = Some(key.clone());
+            }
+            _ => {}
+        }
+    }
+
+    if is_bool_flag {
+        return Some(VertexValue::Bool(Some(true)));
+    }
+
+    if matched_raw.is_none()
+        && inject_vars
+        && let Some(vn) = var_name
+    {
+        matched_raw = resolve_builtin_tag_var(vn);
+    }
+
+    let raw_val = matched_raw?;
+    let parsed = match ty {
+        "bool" => match raw_val.as_str() {
+            "true" | "" => VertexValue::Bool(Some(true)),
+            "false" => VertexValue::Bool(Some(false)),
+            _ => VertexValue::bottom(
+                BottomKind::EvalError,
+                format!("invalid bool tag value '{raw_val}' for '@tag({tag_name})'"),
+                span,
+            ),
+        },
+        "int" => match parse_cue_int(&raw_val) {
+            Ok(i) => VertexValue::int(i),
+            Err(e) => VertexValue::bottom(
+                BottomKind::EvalError,
+                format!("invalid int tag value '{raw_val}': {e}"),
+                span,
+            ),
+        },
+        "float" => match parse_cue_float(&raw_val) {
+            Ok(f) => VertexValue::float(f),
+            Err(e) => VertexValue::bottom(
+                BottomKind::EvalError,
+                format!("invalid float tag value '{raw_val}': {e}"),
+                span,
+            ),
+        },
+        "number" => match parse_cue_number(&raw_val) {
+            Ok(CueNumber::Int(i)) => VertexValue::int(i),
+            Ok(CueNumber::Float(f)) => VertexValue::float(f),
+            Err(e) => VertexValue::bottom(
+                BottomKind::EvalError,
+                format!("invalid number tag value '{raw_val}': {e}"),
+                span,
+            ),
+        },
+        _ => VertexValue::string(raw_val),
+    };
+    Some(parsed)
+}
+
+fn resolve_builtin_tag_var(var: &str) -> Option<String> {
+    match var {
+        "os" => Some(std::env::consts::OS.to_string()),
+        "arch" => Some(std::env::consts::ARCH.to_string()),
+        "cwd" => std::env::current_dir()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned()),
+        "username" => std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .ok(),
+        "hostname" => std::env::var("HOSTNAME").ok(),
+        _ => None,
+    }
+}
+
+fn has_inherited_closed_recursive(st: &StructData, arena: &EvalArena) -> bool {
+    if st.closed_sets.iter().any(|cs| cs.from_enclosing_def) {
+        return true;
+    }
+    st.fields.iter().any(|f| {
+        f.label.is_regular()
+            && matches!(&arena.vertex(f.value).value, VertexValue::Struct(sub) if has_inherited_closed_recursive(sub, arena))
+    })
+}
+
+fn strip_inherited_closed_recursive(st: &mut StructData, arena: &mut EvalArena) {
+    st.closed_sets.retain(|cs| !cs.from_enclosing_def);
+    st.is_closed = !st.closed_sets.is_empty();
+    for f in &mut st.fields {
+        if !f.label.is_regular() {
+            continue;
+        }
+        if let VertexValue::Struct(ref mut sub) = arena.vertex(f.value).value.clone() {
+            if has_inherited_closed_recursive(sub, arena) {
+                strip_inherited_closed_recursive(sub, arena);
+                let span = arena.vertex(f.value).span;
+                f.value = arena.alloc_val(VertexValue::Struct(sub.clone()), span);
+            }
+        }
+    }
+}
+
+fn apply_inherited_closed_to_value(
+    val: &mut VertexValue,
+    env: EnvId,
+    span: Span,
+    arena: &mut EvalArena,
+) {
+    match val {
+        VertexValue::Struct(st) => {
+            if !st.has_ellipsis && !st.closed_sets.iter().any(|cs| cs.from_enclosing_def && cs.def_env == Some(env)) {
+                let allowed_fields: SmallVec<[LabelId; 8]> = st
+                    .fields
+                    .iter()
+                    .filter(|f| f.label.is_regular())
+                    .map(|f| f.label)
+                    .collect();
+                let patterns: SmallVec<[VertexId; 2]> =
+                    st.patterns.iter().map(|p| p.pattern).collect();
+                st.is_closed = true;
+                st.closed_sets.push(crate::graph::ClosedSet {
+                    allowed_fields,
+                    patterns,
+                    is_open: false,
+                    from_enclosing_def: true,
+                    def_env: Some(env),
+                    conjunct_env: Some(env),
+                    closed_group: arena.env(env).closed_group,
+                    span,
+                });
+            }
+        }
+        VertexValue::Disjunction(disj) => {
+            for b in &disj.variants {
+                let mut bv = arena.vertex(b.vertex).value.clone();
+                apply_inherited_closed_to_value(&mut bv, env, span, arena);
+                arena.vertex_mut(b.vertex).value = bv;
+            }
+        }
+        _ => {}
+    }
+}
