@@ -5,6 +5,7 @@ use std::io::{Cursor, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use rscue_core::{FileSystem, MemoryFileSystem};
+use rustc_hash::FxHashMap;
 use zip::ZipArchive;
 
 use crate::error::LoaderError;
@@ -290,7 +291,10 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<(), LoaderError> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, data).map_err(|e| cache_error(&tmp, e))?;
+    if let Err(e) = std::fs::write(&tmp, data) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(cache_error(&tmp, e));
+    }
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         cache_error(path, e)
@@ -341,8 +345,12 @@ fn walk_tree(root: &Path) -> Vec<(PathBuf, bool)> {
     out
 }
 
+/// Updates `path`'s permissions; symlinks are skipped, since `set_permissions` would change
+/// their target, which may lie outside the cache.
 fn update_permissions(path: &Path, f: impl FnOnce(Permissions) -> Permissions) {
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && !meta.file_type().is_symlink()
+    {
         let _ = std::fs::set_permissions(path, f(meta.permissions()));
     }
 }
@@ -367,7 +375,14 @@ pub fn remove_cache_dir(path: &Path) -> std::io::Result<()> {
     };
     if !meta.is_dir() {
         update_permissions(path, owner_writable);
-        return std::fs::remove_file(path);
+        // A Windows directory symlink or junction is removed with `remove_dir`.
+        return std::fs::remove_file(path).or_else(|err| {
+            if meta.file_type().is_symlink() {
+                std::fs::remove_dir(path)
+            } else {
+                Err(err)
+            }
+        });
     }
     // Unix needs writable directories to delete their entries; Windows needs writable files.
     for (entry, is_dir) in walk_tree(path) {
@@ -391,6 +406,35 @@ fn owner_writable(mut perms: Permissions) -> Permissions {
     perms
 }
 
+/// Go `modzip`'s collision checker: rejects duplicate files, names equal under case folding,
+/// and paths used as both a file and a directory (which would also break extraction).
+#[derive(Default)]
+struct CollisionChecker(FxHashMap<String, (String, bool)>);
+
+impl CollisionChecker {
+    fn check(&mut self, path: &str, is_dir: bool) -> Result<(), String> {
+        match self.0.get(&path.to_lowercase()) {
+            Some((other, _)) if other != path => {
+                return Err(format!(
+                    "case-insensitive file name collision: {other:?} and {path:?}"
+                ));
+            }
+            Some((_, other_is_dir)) if *other_is_dir != is_dir => {
+                return Err(format!("entry {path:?} is both a file and a directory"));
+            }
+            Some(_) if !is_dir => return Err(format!("multiple entries for file {path:?}")),
+            Some(_) => {}
+            None => {
+                self.0.insert(path.to_lowercase(), (path.to_owned(), is_dir));
+            }
+        }
+        match path.rsplit_once('/') {
+            Some((parent, _)) => self.check(parent, true),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Validates and reads all regular file entries from a CUE module zip archive.
 pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, LoaderError> {
     const MAX_TOTAL_UNCOMPRESSED: u64 = 500 * 1024 * 1024;
@@ -400,6 +444,7 @@ pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<
     })?;
 
     let mut total_bytes: u64 = 0;
+    let mut collisions = CollisionChecker::default();
     let mut out = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| LoaderError::ZipError {
@@ -429,6 +474,10 @@ pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<
                 message: format!("unsafe zip entry path '{raw_name}'"),
             });
         }
+
+        collisions
+            .check(&raw_name, false)
+            .map_err(|message| LoaderError::ZipError { message })?;
 
         if let Some(mode) = file.unix_mode()
             && (mode & 0o170000) == 0o120000

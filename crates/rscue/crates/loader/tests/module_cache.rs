@@ -93,6 +93,12 @@ fn stale_partial_extraction_is_replaced() {
     let dir = cache.layout.extract_dir(MODULE, VERSION).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("leftover.cue"), "package demo\n").unwrap();
+    // A crashed extraction leaves read-only files and directories behind.
+    for path in [dir.join("leftover.cue"), dir.clone()] {
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).unwrap();
+    }
     std::fs::create_dir_all(cache.download_file("partial").parent().unwrap()).unwrap();
     std::fs::write(cache.download_file("partial"), b"").unwrap();
 
@@ -135,7 +141,9 @@ fn extracted_directories_are_read_only() {
         .ensure_extracted(MODULE, VERSION, || Ok(archive()))
         .unwrap();
 
-    assert!(std::fs::metadata(&dir).unwrap().permissions().readonly());
+    for sub in [dir.clone(), dir.join("cue.mod")] {
+        assert!(std::fs::metadata(&sub).unwrap().permissions().readonly());
+    }
     // Directory mode bits only block file creation on Unix, and not for root.
     #[cfg(unix)]
     if !running_as_root(&cache.root) {
@@ -266,5 +274,83 @@ fn regular_file_at_extract_path_is_replaced() {
         .layout
         .ensure_extracted(MODULE, VERSION, || Ok(archive()))
         .unwrap();
+    assert!(dir.join("demo.cue").is_file());
+}
+
+#[test]
+fn waiter_reuses_extraction_finished_while_it_waited_on_the_lock() {
+    let cache = TempCache::new("waiter");
+    let dir = cache.layout.extract_dir(MODULE, VERSION).unwrap();
+    let lock_path = cache.download_file("lock");
+    std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    // Hold the lock from outside, as a concurrent Go `cue` process would.
+    let lock = std::fs::File::create(&lock_path).unwrap();
+    lock.lock().unwrap();
+
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            cache
+                .layout
+                .ensure_extracted(MODULE, VERSION, || panic!("must not download"))
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        // The lock holder finishes its own extraction, then releases the lock.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("by-other-process.cue"), "package demo\n").unwrap();
+        lock.unlock().unwrap();
+
+        assert_eq!(waiter.join().unwrap().unwrap(), dir);
+    });
+    assert!(dir.join("by-other-process.cue").is_file());
+}
+
+#[test]
+fn archives_with_colliding_entries_are_rejected_before_caching() {
+    let module_cue = (
+        "cue.mod/module.cue",
+        "module: \"example.com/demo@v0\"\nlanguage: version: \"v0.18.0\"\n",
+    );
+    let colliding = [
+        [
+            module_cue,
+            ("demo.cue", "package demo\n"),
+            ("Demo.cue", "package demo\n"),
+        ],
+        [
+            module_cue,
+            ("demo", "package demo\n"),
+            ("demo/x.cue", "package x\n"),
+        ],
+    ];
+    for (i, files) in colliding.into_iter().enumerate() {
+        let cache = TempCache::new(&format!("collision-{i}"));
+        let result = cache
+            .layout
+            .ensure_extracted(MODULE, VERSION, || Ok(module_archive(&files)));
+        assert!(result.is_err(), "archive {i} accepted");
+        assert!(!cache.download_file("zip").exists(), "archive {i} cached");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn removing_a_symlinked_extract_dir_leaves_its_target_untouched() {
+    use std::os::unix::fs::PermissionsExt;
+    let cache = TempCache::new("symlink");
+    let outside = cache.root.join("outside.txt");
+    std::fs::create_dir_all(&cache.root).unwrap();
+    std::fs::write(&outside, b"not cache data").unwrap();
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let dir = cache.layout.extract_dir(MODULE, VERSION).unwrap();
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, &dir).unwrap();
+
+    cache
+        .layout
+        .ensure_extracted(MODULE, VERSION, || Ok(archive()))
+        .unwrap();
+
+    let mode = std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o400);
     assert!(dir.join("demo.cue").is_file());
 }
