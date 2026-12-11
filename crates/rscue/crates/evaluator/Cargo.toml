@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 bigdecimal.workspace = true
 num-bigint.workspace = true
+rayon.workspace = true
 regex.workspace = true
 rscue-core.workspace = true
 rscue-hir.workspace = true

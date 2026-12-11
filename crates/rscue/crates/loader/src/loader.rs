@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 use rayon::prelude::*;
 use rscue_core::{DiagnosticSink, FileId, FileSystem, OsFileSystem, SourceMap};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::cache::CueCacheLayout;
 use crate::error::LoaderError;
@@ -21,6 +21,12 @@ use crate::import_path::{
 use crate::modfile::{CueModFileParser, ModFileParser, ModuleFile};
 use crate::registry::{OciRegistryClient, OfflineRegistryClient, UreqOciRegistryClient};
 use crate::scanner::{FastHeaderScanner, HeaderScanner, ScannedFileHeader};
+
+/// Minimum number of candidate files before header scanning uses `rayon`.
+const PARALLEL_SCAN_MIN_FILES: usize = 64;
+
+/// Maximum recursion depth at which wildcard directory walks still spawn per-directory `rayon` tasks.
+const PARALLEL_WALK_MAX_DEPTH: usize = 5;
 
 /// Options controlling package loading and dependency resolution.
 #[derive(Clone, Debug)]
@@ -202,6 +208,7 @@ pub struct CueModuleRegistry<F, M, R> {
     mod_parser: M,
     registry: R,
     mvs_versions: BTreeMap<String, String>,
+    mvs_epoch: u64,
     allow_disk_cache_write: bool,
     /// Parsed `cue.mod/module.cue` contexts keyed by `(root, version)`; module files are
     /// consulted once per import, so caching avoids re-reading and re-parsing them.
@@ -216,6 +223,7 @@ impl<F: FileSystem> CueModuleRegistry<F, CueModFileParser, OfflineRegistryClient
             mod_parser: CueModFileParser,
             registry: OfflineRegistryClient,
             mvs_versions: BTreeMap::new(),
+            mvs_epoch: 0,
             allow_disk_cache_write: false,
             module_cache: Mutex::default(),
         }
@@ -230,6 +238,7 @@ impl CueModuleRegistry<OsFileSystem, CueModFileParser, UreqOciRegistryClient> {
             mod_parser: CueModFileParser,
             registry: UreqOciRegistryClient::default(),
             mvs_versions: BTreeMap::new(),
+            mvs_epoch: 0,
             allow_disk_cache_write: true,
             module_cache: Mutex::default(),
         }
@@ -244,6 +253,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             mod_parser,
             registry,
             mvs_versions: BTreeMap::new(),
+            mvs_epoch: 0,
             allow_disk_cache_write,
             module_cache: Mutex::default(),
         }
@@ -253,6 +263,25 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
     #[inline]
     pub fn fs(&self) -> &F {
         &self.fs
+    }
+
+    #[inline]
+    fn mvs_epoch(&self) -> u64 {
+        self.mvs_epoch
+    }
+
+    fn merge_mvs(&mut self, deps: &BTreeMap<String, crate::modfile::ModuleDep>) {
+        let changed = deps.iter().any(|(k, d)| {
+            d.v.as_deref()
+                .is_some_and(|v| self.mvs_versions.get(k).map(String::as_str) != Some(v))
+        });
+        if changed {
+            let prev = self.mvs_versions.clone();
+            ModuleFile::merge_mvs_versions(&mut self.mvs_versions, deps);
+            if self.mvs_versions != prev {
+                self.mvs_epoch = self.mvs_epoch.wrapping_add(1);
+            }
+        }
     }
 
     fn effective_cache_roots(&self, options: &LoadOptions) -> Vec<CueCacheLayout> {
@@ -469,7 +498,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
                     });
                 }
             }
-            ModuleFile::merge_mvs_versions(&mut self.mvs_versions, &mf.deps);
+            self.merge_mvs(&mf.deps);
         }
 
         // Check main module `cue.mod/{gen,usr,pkg}` local packages.
@@ -526,7 +555,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
             let ext_root = self.resolve_cached_or_fetch(&dep.base_module, &effective_ver, options)?;
             let ext_ctx = self.read_module_at_root(&ext_root, Some(effective_ver.clone()))?;
             if let Some(ext_mf) = &ext_ctx.mod_file {
-                ModuleFile::merge_mvs_versions(&mut self.mvs_versions, &ext_mf.deps);
+                self.merge_mvs(&ext_mf.deps);
             }
             let pkg_dir = join_slash_subpath(&ext_root, &dep.sub_path);
             if !self.fs.is_dir(&pkg_dir) || !self.dir_has_cue_files(&pkg_dir) {
@@ -640,6 +669,63 @@ where
         &self.registry
     }
 
+    /// Reads directory entries using the per-session directory cache.
+    fn read_dir_cached<'s, SM: SourceMap, D: DiagnosticSink>(
+        &self,
+        session: &'s mut LoadSession<'_, SM, D>,
+        dir: &Path,
+    ) -> Result<&'s [rscue_core::DirEntry], LoaderError> {
+        if !session.dir_cache.contains_key(dir) {
+            let entries = self.registry.fs().read_dir(dir)?;
+            session.dir_cache.insert(dir.to_path_buf(), entries);
+        }
+        Ok(session.dir_cache.get(dir).map_or(&[], Vec::as_slice))
+    }
+
+    /// Reads and scans `paths`, reusing cached headers/sources from `session.file_cache`.
+    fn read_and_scan_files_cached<SM: SourceMap, D: DiagnosticSink>(
+        &self,
+        session: &mut LoadSession<'_, SM, D>,
+        paths: &[PathBuf],
+    ) -> Result<Vec<(PathBuf, ScannedFileHeader)>, LoaderError> {
+        let mut misses = Vec::new();
+        let mut seen_misses: FxHashSet<&PathBuf> = FxHashSet::default();
+        for path in paths {
+            if !session.file_cache.contains_key(path) && seen_misses.insert(path) {
+                misses.push(path.clone());
+            }
+        }
+        if !misses.is_empty() {
+            let scanned = self.read_and_scan_files(&misses, session.options)?;
+            for (path, source, header) in scanned {
+                let existing_id = {
+                    let path_str = path.to_string_lossy();
+                    session.source_map.file_by_path(path_str.as_ref())
+                };
+                let entry = match existing_id {
+                    Some(id) => CachedScan {
+                        file_id: Some(id),
+                        source: None,
+                        header,
+                    },
+                    None => CachedScan {
+                        file_id: None,
+                        source: Some(source),
+                        header,
+                    },
+                };
+                session.file_cache.insert(path, entry);
+            }
+        }
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            if let Some(cached) = session.file_cache.get(path) {
+                out.push((path.clone(), cached.header.clone()));
+            }
+        }
+        Ok(out)
+    }
+
     /// Reads and scans a batch of candidate files, using `rayon` when `options.parallel` is true.
     fn read_and_scan_files(
         &self,
@@ -652,7 +738,7 @@ where
             Ok((path.clone(), source, header))
         };
 
-        if options.parallel && paths.len() >= 2 {
+        if options.parallel && paths.len() >= PARALLEL_SCAN_MIN_FILES {
             paths.par_iter().map(scan_one).collect()
         } else {
             paths.iter().map(scan_one).collect()
@@ -706,19 +792,19 @@ where
         let mut orphaned_files = Vec::new();
 
         for (_, leaf_dir) in spec.dirs {
-            let entries = self.registry.fs().read_dir(leaf_dir)?;
+            let entries = self.read_dir_cached(session, leaf_dir)?;
             for entry in entries {
                 if entry.is_dir {
                     continue;
                 }
                 match self.filter.check_filename(&entry.path, &dir_ctx) {
-                    BuildDecision::Include => leaf_candidates.push(entry.path),
+                    BuildDecision::Include => leaf_candidates.push(entry.path.clone()),
                     BuildDecision::Exclude(ExcludeReason::NotCueFile) => {
-                        orphaned_files.push(entry.path);
+                        orphaned_files.push(entry.path.clone());
                     }
                     BuildDecision::Exclude(reason) => {
                         ignored_files.push(IgnoredFile {
-                            path: entry.path,
+                            path: entry.path.clone(),
                             reason,
                         });
                     }
@@ -726,19 +812,18 @@ where
             }
         }
 
-        let scanned_leaf = self.read_and_scan_files(&leaf_candidates, session.options)?;
+        let scanned_leaf = self.read_and_scan_files_cached(session, &leaf_candidates)?;
         let all_packages_mode = spec.requested_pkg == Some("*");
 
         struct Candidate {
             path: PathBuf,
-            source: String,
             header: ScannedFileHeader,
         }
 
         let mut pkg_buckets: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
         let mut pkg_first_file: BTreeMap<String, String> = BTreeMap::new();
 
-        for (path, source, header) in scanned_leaf {
+        for (path, header) in scanned_leaf {
             let file_pkg = header.package.as_deref().unwrap_or("_");
             if let Some(want) = spec.requested_pkg {
                 if want != "*" && file_pkg != want {
@@ -775,11 +860,7 @@ where
                     pkg_buckets
                         .entry(file_pkg.to_owned())
                         .or_default()
-                        .push(Candidate {
-                            path,
-                            source,
-                            header,
-                        });
+                        .push(Candidate { path, header });
                 }
                 BuildDecision::Exclude(reason) => {
                     ignored_files.push(IgnoredFile { path, reason });
@@ -846,8 +927,10 @@ where
                         if !anc_dir.starts_with(&bound_clean) {
                             break;
                         }
-                        if self.registry.fs().is_dir(&anc_dir) {
-                            let entries = self.registry.fs().read_dir(&anc_dir)?;
+                        if session.dir_cache.contains_key(&anc_dir)
+                            || self.registry.fs().is_dir(&anc_dir)
+                        {
+                            let entries = self.read_dir_cached(session, &anc_dir)?;
                             for entry in entries {
                                 if entry.is_dir {
                                     continue;
@@ -857,7 +940,7 @@ where
                                     .check_filename(&entry.path, &dir_ctx)
                                     .is_included()
                                 {
-                                    ancestor_candidates.push(entry.path);
+                                    ancestor_candidates.push(entry.path.clone());
                                 }
                             }
                         }
@@ -869,18 +952,14 @@ where
                 }
 
                 let scanned_anc =
-                    self.read_and_scan_files(&ancestor_candidates, session.options)?;
-                for (path, source, header) in scanned_anc {
+                    self.read_and_scan_files_cached(session, &ancestor_candidates)?;
+                for (path, header) in scanned_anc {
                     if header.package.as_deref() != Some(target_pkg) {
                         continue;
                     }
                     match self.filter.check_header(&header, &path, &dir_ctx)? {
                         BuildDecision::Include => {
-                            candidates.push(Candidate {
-                                path,
-                                source,
-                                header,
-                            });
+                            candidates.push(Candidate { path, header });
                         }
                         BuildDecision::Exclude(reason) => {
                             ignored_files.push(IgnoredFile { path, reason });
@@ -900,10 +979,33 @@ where
             let mut loaded_files = Vec::with_capacity(candidates.len());
             let mut raw_imports = BTreeSet::new();
             for cand in candidates {
-                let path_str = cand.path.to_string_lossy().into_owned();
-                let file_id = match session.source_map.file_by_path(&path_str) {
-                    Some(id) => id,
-                    None => session.source_map.add_file(path_str, cand.source),
+                let file_id = if let Some(cached) = session.file_cache.get_mut(&cand.path) {
+                    if let Some(id) = cached.file_id {
+                        id
+                    } else {
+                        let path_str = cand.path.to_string_lossy().into_owned();
+                        let id = match session.source_map.file_by_path(&path_str) {
+                            Some(id) => {
+                                cached.source = None;
+                                id
+                            }
+                            None => {
+                                let src = cached.source.take().unwrap_or_default();
+                                session.source_map.add_file(path_str, src)
+                            }
+                        };
+                        cached.file_id = Some(id);
+                        id
+                    }
+                } else {
+                    let path_str = cand.path.to_string_lossy().into_owned();
+                    match session.source_map.file_by_path(&path_str) {
+                        Some(id) => id,
+                        None => {
+                            let src = self.registry.fs().read_to_string(&cand.path)?;
+                            session.source_map.add_file(path_str, src)
+                        }
+                    }
                 };
                 for imp in &cand.header.imports {
                     raw_imports.insert(imp.raw_path.clone());
@@ -967,6 +1069,19 @@ where
                 }
             })?;
 
+            let cache_key = (input.from_module.map(|m| m.root.clone()), raw.clone());
+            let mvs_epoch = self.registry.mvs_epoch();
+            if let Some(&(cached_epoch, dep_idx)) = session.resolved_import_cache.get(&cache_key)
+                && cached_epoch == mvs_epoch
+            {
+                let dep_key = session.result.packages[dep_idx].import_path.clone();
+                resolved_import_map.insert(raw, dep_key.clone());
+                if !package_imports.contains(&dep_key) {
+                    package_imports.push(dep_key);
+                }
+                continue;
+            }
+
             let target = self
                 .registry
                 .resolve_import(
@@ -998,6 +1113,9 @@ where
                     },
                 )?;
                 if let Some(&dep_idx) = dep_indices.first() {
+                    session
+                        .resolved_import_cache
+                        .insert(cache_key, (self.registry.mvs_epoch(), dep_idx));
                     let dep_key = session.result.packages[dep_idx].import_path.clone();
                     resolved_import_map.insert(raw, dep_key.clone());
                     if !package_imports.contains(&dep_key) {
@@ -1101,21 +1219,31 @@ where
     /// directories and nested `testdata`. Directories are read in parallel; each is read once.
     fn collect_wildcard_dirs(
         &self,
-        top_root: &Path,
+        _top_root: &Path,
         cur: &Path,
     ) -> Result<Vec<PathBuf>, LoaderError> {
-        let entries = self.registry.fs().read_dir(cur)?;
+        let root_scan = self.registry.fs().scan_wildcard_dir(cur, false)?;
+        if root_scan.subdirs.is_empty() {
+            return Ok(if root_scan.has_cue {
+                vec![cur.to_path_buf()]
+            } else {
+                Vec::new()
+            });
+        }
         let found: Mutex<Vec<PathBuf>> = Mutex::default();
         let first_err: Mutex<Option<LoaderError>> = Mutex::default();
         rayon::scope(|scope| {
-            self.visit_wildcard_dir(
-                scope,
-                top_root,
-                cur.to_path_buf(),
-                entries,
-                &found,
-                &first_err,
-            );
+            if root_scan.has_cue {
+                found
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(cur.to_path_buf());
+            }
+            for sub in root_scan.subdirs {
+                scope.spawn(|scope| {
+                    self.visit_wildcard_dir(scope, sub, 1, &found, &first_err);
+                });
+            }
         });
         if let Some(err) = first_err
             .into_inner()
@@ -1132,49 +1260,77 @@ where
     fn visit_wildcard_dir<'s>(
         &'s self,
         scope: &rayon::Scope<'s>,
-        top_root: &'s Path,
-        cur: PathBuf,
-        entries: Vec<rscue_core::DirEntry>,
+        mut cur: PathBuf,
+        mut depth: usize,
         found: &'s Mutex<Vec<PathBuf>>,
         first_err: &'s Mutex<Option<LoaderError>>,
     ) {
-        let mut has_cue = false;
-        for entry in entries {
-            if !entry.is_dir {
-                has_cue |= entry.file_name.ends_with(".cue");
-                continue;
-            }
-            let name = entry.file_name.as_str();
-            if name == "cue.mod"
-                || name.starts_with('.')
-                || name.starts_with('_')
-                || (name == "testdata" && cur != top_root)
-            {
-                continue;
-            }
-            let dir = entry.path;
-            scope.spawn(move |scope| match self.registry.fs().read_dir(&dir) {
-                Ok(child) => {
-                    if child.iter().any(|e| e.file_name == "cue.mod") {
-                        return;
-                    }
-                    self.visit_wildcard_dir(scope, top_root, dir, child, found, first_err);
-                }
+        while depth < PARALLEL_WALK_MAX_DEPTH {
+            let mut scan = match self.registry.fs().scan_wildcard_dir(&cur, true) {
+                Ok(s) => s,
                 Err(e) => {
                     first_err
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .get_or_insert(e.into());
+                    return;
                 }
-            });
+            };
+            if scan.has_cue_mod {
+                return;
+            }
+            if scan.has_cue {
+                found
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(cur);
+            }
+            let Some(first) = scan.subdirs.pop() else {
+                return;
+            };
+            for sub in scan.subdirs {
+                scope.spawn(move |scope| {
+                    self.visit_wildcard_dir(scope, sub, depth + 1, found, first_err);
+                });
+            }
+            cur = first;
+            depth += 1;
         }
-        if has_cue {
+
+        let mut stack = vec![cur];
+        let mut local_found = Vec::new();
+        while let Some(dir) = stack.pop() {
+            let scan = match self.registry.fs().scan_wildcard_dir(&dir, true) {
+                Ok(s) => s,
+                Err(e) => {
+                    first_err
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_or_insert(e.into());
+                    break;
+                }
+            };
+            if scan.has_cue_mod {
+                continue;
+            }
+            if scan.has_cue {
+                local_found.push(dir);
+            }
+            stack.extend(scan.subdirs);
+        }
+        if !local_found.is_empty() {
             found
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push(cur);
+                .extend(local_found);
         }
     }
+}
+
+struct CachedScan {
+    file_id: Option<FileId>,
+    source: Option<String>,
+    header: ScannedFileHeader,
 }
 
 struct LoadSession<'a, SM, D> {
@@ -1183,6 +1339,24 @@ struct LoadSession<'a, SM, D> {
     diagnostics: &'a mut D,
     import_stack: Vec<String>,
     result: LoadResult,
+    dir_cache: FxHashMap<PathBuf, Vec<rscue_core::DirEntry>>,
+    file_cache: FxHashMap<PathBuf, CachedScan>,
+    resolved_import_cache: FxHashMap<(Option<PathBuf>, String), (u64, usize)>,
+}
+
+impl<'a, SM, D> LoadSession<'a, SM, D> {
+    fn new(options: &'a LoadOptions, source_map: &'a mut SM, diagnostics: &'a mut D) -> Self {
+        Self {
+            options,
+            source_map,
+            diagnostics,
+            import_stack: Vec::new(),
+            result: LoadResult::default(),
+            dir_cache: FxHashMap::default(),
+            file_cache: FxHashMap::default(),
+            resolved_import_cache: FxHashMap::default(),
+        }
+    }
 }
 
 struct PackageDirSpec<'a> {
@@ -1262,13 +1436,7 @@ where
         let clean_wd = clean_path(working_dir);
         let (base_target, explicit_pkg) = split_target_qualifier(target);
 
-        let mut session = LoadSession {
-            options,
-            source_map,
-            diagnostics,
-            import_stack: Vec::new(),
-            result: LoadResult::default(),
-        };
+        let mut session = LoadSession::new(options, source_map, diagnostics);
 
         if base_target.contains("...") {
             self.load_wildcard_pattern(&mut session, &clean_wd, base_target, explicit_pkg)?;
@@ -1472,13 +1640,7 @@ where
             });
         }
 
-        let mut session = LoadSession {
-            options,
-            source_map,
-            diagnostics,
-            import_stack: Vec::new(),
-            result: LoadResult::default(),
-        };
+        let mut session = LoadSession::new(options, source_map, diagnostics);
         let idx = self.finalize_package_with_imports(
             &mut session,
             FinalizedPackageInput {

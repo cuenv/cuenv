@@ -1,7 +1,7 @@
 //! Arena-backed graph nodes, environments, conjuncts, bounds, and regex cache.
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use regex::Regex;
 use rscue_core::{
@@ -146,6 +146,27 @@ pub struct Conjunct {
     pub caller_env: Option<EnvId>,
 }
 
+fn global_compile_regex(pattern: &str) -> Result<Regex, String> {
+    static GLOBAL_REGEX_CACHE: OnceLock<RwLock<FxHashMap<String, Result<Regex, String>>>> =
+        OnceLock::new();
+    let lock = GLOBAL_REGEX_CACHE.get_or_init(Default::default);
+    if let Some(hit) = lock
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(pattern)
+    {
+        return hit.clone();
+    }
+    let translated = translate_re2_pattern(pattern);
+    let compiled =
+        Regex::new(translated.as_ref()).map_err(|e| format!("invalid regex '{pattern}': {e}"));
+    lock.write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(pattern.to_string())
+        .or_insert(compiled)
+        .clone()
+}
+
 /// Cached regex compiler translating Go RE2 escapes (`\v`, `\f`, `\a`, `\pX`) into Rust `regex` syntax.
 #[derive(Debug, Default)]
 pub struct RegexCache {
@@ -161,9 +182,7 @@ impl RegexCache {
         if let Some(res) = self.entries.get(pattern) {
             return res.clone();
         }
-        let translated = translate_re2_pattern(pattern);
-        let compiled =
-            Regex::new(translated.as_ref()).map_err(|e| format!("invalid regex '{pattern}': {e}"));
+        let compiled = global_compile_regex(pattern);
         self.entries.insert(pattern.to_string(), compiled.clone());
         compiled
     }
@@ -171,9 +190,7 @@ impl RegexCache {
     /// Checks that `pattern` compiles (caching the result) without cloning the `Regex`.
     pub fn validate(&mut self, pattern: &str) -> Result<(), String> {
         if !self.entries.contains_key(pattern) {
-            let translated = translate_re2_pattern(pattern);
-            let compiled = Regex::new(translated.as_ref())
-                .map_err(|e| format!("invalid regex '{pattern}': {e}"));
+            let compiled = global_compile_regex(pattern);
             self.entries.insert(pattern.to_string(), compiled);
         }
         match &self.entries[pattern] {
@@ -189,9 +206,7 @@ impl RegexCache {
                 Err(e) => Err(e.clone()),
             };
         }
-        let translated = translate_re2_pattern(pattern);
-        let compiled =
-            Regex::new(translated.as_ref()).map_err(|e| format!("invalid regex '{pattern}': {e}"));
+        let compiled = global_compile_regex(pattern);
         let matched = compiled.as_ref().map(|re| re.is_match(text)).map_err(Clone::clone);
         self.entries.insert(pattern.to_string(), compiled);
         matched

@@ -1,7 +1,7 @@
 //! Trait-first standard library and universe builtin abstractions.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rscue_core::value::{
     BottomKind, MaterializedValue, ValidatorConstraint, ValidatorError, ValidatorFn, ValueView,
@@ -253,10 +253,38 @@ impl StdlibPackage for DefaultStdlibPackage {
     }
 }
 
+#[derive(Clone)]
+enum PackageSlot {
+    Loaded(Arc<dyn StdlibPackage>),
+    Lazy {
+        build: fn() -> Arc<dyn StdlibPackage>,
+        cell: OnceLock<Arc<dyn StdlibPackage>>,
+    },
+}
+
+impl PackageSlot {
+    #[inline]
+    fn get(&self) -> &dyn StdlibPackage {
+        match self {
+            Self::Loaded(pkg) => pkg.as_ref(),
+            Self::Lazy { build, cell } => cell.get_or_init(build).as_ref(),
+        }
+    }
+}
+
+impl fmt::Debug for PackageSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Loaded(pkg) => f.debug_tuple("Loaded").field(pkg).finish(),
+            Self::Lazy { cell, .. } => f.debug_struct("Lazy").field("loaded", &cell.get().is_some()).finish(),
+        }
+    }
+}
+
 /// Default [`StdlibRegistry`] backed by [`FxHashMap`] for O(1) package & symbol lookup.
 #[derive(Clone, Debug)]
 pub struct DefaultStdlibRegistry {
-    packages: FxHashMap<String, Arc<dyn StdlibPackage>>,
+    packages: FxHashMap<String, PackageSlot>,
     order: Vec<String>,
 }
 
@@ -277,6 +305,12 @@ impl DefaultStdlibRegistry {
         reg
     }
 
+    /// Returns a process-shared [`DefaultStdlibRegistry`] initialized once on first use.
+    pub fn shared() -> &'static Self {
+        static SHARED: OnceLock<DefaultStdlibRegistry> = OnceLock::new();
+        SHARED.get_or_init(Self::new)
+    }
+
     /// Registers or replaces a [`StdlibPackage`].
     pub fn register_package<P: StdlibPackage + 'static>(&mut self, pkg: P) {
         self.register_arc(Arc::new(pkg));
@@ -288,7 +322,26 @@ impl DefaultStdlibRegistry {
         if !self.packages.contains_key(&path) {
             self.order.push(path.clone());
         }
-        self.packages.insert(path, pkg);
+        self.packages.insert(path, PackageSlot::Loaded(pkg));
+    }
+
+    /// Registers a lazily constructed [`StdlibPackage`] under `import_path`.
+    pub fn register_lazy_package(
+        &mut self,
+        import_path: impl Into<String>,
+        build: fn() -> Arc<dyn StdlibPackage>,
+    ) {
+        let path = import_path.into();
+        if !self.packages.contains_key(&path) {
+            self.order.push(path.clone());
+        }
+        self.packages.insert(
+            path,
+            PackageSlot::Lazy {
+                build,
+                cell: OnceLock::new(),
+            },
+        );
     }
 
     /// Returns the number of registered packages (including `""` universe if present).
@@ -313,7 +366,12 @@ impl Default for DefaultStdlibRegistry {
 impl StdlibRegistry for DefaultStdlibRegistry {
     #[inline]
     fn get_package(&self, import_path: &str) -> Option<&dyn StdlibPackage> {
-        self.packages.get(import_path).map(Arc::as_ref)
+        self.packages.get(import_path).map(PackageSlot::get)
+    }
+
+    #[inline]
+    fn has_package(&self, import_path: &str) -> bool {
+        self.packages.contains_key(import_path)
     }
 
     fn package_paths(&self) -> Vec<&str> {

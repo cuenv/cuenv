@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -471,9 +471,9 @@ struct TagsListResponse {
 #[derive(Debug)]
 pub struct UreqOciRegistryClient {
     config: CueRegistryConfig,
-    agent: Agent,
+    agent: OnceLock<Agent>,
     tokens: Mutex<FxHashMap<(String, String), CachedBearerToken>>,
-    logins: CueLoginsFile,
+    logins: OnceLock<CueLoginsFile>,
 }
 
 impl Default for UreqOciRegistryClient {
@@ -485,20 +485,28 @@ impl Default for UreqOciRegistryClient {
 impl UreqOciRegistryClient {
     /// Creates an OCI client using the supplied [`CueRegistryConfig`].
     pub fn new(config: CueRegistryConfig) -> Self {
-        let cfg = Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .user_agent("rscue-loader/0.1")
-            .redirect_auth_headers(RedirectAuthHeaders::Never)
-            .build();
-        let agent = Agent::new_with_config(cfg);
-        let logins = load_cue_logins();
         Self {
             config,
-            agent,
+            agent: OnceLock::new(),
             tokens: Mutex::new(FxHashMap::default()),
-            logins,
+            logins: OnceLock::new(),
         }
+    }
+
+    fn agent(&self) -> &Agent {
+        self.agent.get_or_init(|| {
+            let cfg = Agent::config_builder()
+                .http_status_as_error(false)
+                .timeout_global(Some(Duration::from_secs(30)))
+                .user_agent("rscue-loader/0.1")
+                .redirect_auth_headers(RedirectAuthHeaders::Never)
+                .build();
+            Agent::new_with_config(cfg)
+        })
+    }
+
+    fn logins(&self) -> &CueLoginsFile {
+        self.logins.get_or_init(load_cue_logins)
     }
 
     /// Creates an OCI client configured from `$CUE_REGISTRY`.
@@ -532,14 +540,14 @@ impl UreqOciRegistryClient {
         let mut bearer = self.cached_token(&loc.host, &scope_key);
 
         if bearer.is_none()
-            && let Some(login) = self.logins.registries.get(&loc.host)
+            && let Some(login) = self.logins().registries.get(&loc.host)
             && !login.access_token.is_empty()
         {
             bearer = Some(login.access_token.clone());
         }
 
         for attempt in 0..2 {
-            let mut req = self.agent.get(url);
+            let mut req = self.agent().get(url);
             if let Some(acc) = accept {
                 req = req.header("Accept", acc);
             }
@@ -641,8 +649,8 @@ impl UreqOciRegistryClient {
         let scope = params.get("scope").map(String::as_str).unwrap_or("");
 
         // Prefer OAuth2 refresh_token exchange if logged in; otherwise anonymous/Basic token GET.
-        let login = self.logins.registries.get(host);
-        let mut req = self.agent.get(realm);
+        let login = self.logins().registries.get(host);
+        let mut req = self.agent().get(realm);
         if !service.is_empty() {
             req = req.query("service", service);
         }
@@ -684,7 +692,7 @@ impl UreqOciRegistryClient {
                 && !entry.refresh_token.is_empty()
             {
                 let mut post_resp = self
-                    .agent
+                    .agent()
                     .post(realm)
                     .send_form([
                         ("scope", scope),
@@ -972,15 +980,21 @@ mod tests {
         });
 
         let mut client = UreqOciRegistryClient::new(CueRegistryConfig::default());
-        client.logins.registries.insert(
-            addr.to_string(),
-            CueLoginEntry {
-                username: "u".into(),
-                password: "p".into(),
-                refresh_token: "a+b &é".into(),
-                ..Default::default()
-            },
-        );
+        let _ = client.logins.set(CueLoginsFile::default());
+        client
+            .logins
+            .get_mut()
+            .expect("logins initialized")
+            .registries
+            .insert(
+                addr.to_string(),
+                CueLoginEntry {
+                    username: "u".into(),
+                    password: "p".into(),
+                    refresh_token: "a+b &é".into(),
+                    ..Default::default()
+                },
+            );
         let challenge = format!(
             r#"Bearer realm="http://{addr}/token?keep=already%20encoded",service="s &+",scope="repository:x/y:pull""#
         );

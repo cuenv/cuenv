@@ -1,6 +1,6 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+
+use rayon::prelude::*;
 
 use rscue_core::{Diagnostic, Severity};
 use rscue_evaluator::EvaluatedValue;
@@ -134,38 +134,15 @@ fn render_items(
     plan: &BatchRenderPlan<'_>,
     all_errors: bool,
 ) -> Vec<RenderedItem> {
-    let workers = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
-        .min(items.len());
-    if workers <= 1 {
+    if items.len() < 4 {
         return items
             .iter()
             .map(|(_, value)| render_item(value, plan, all_errors))
             .collect();
     }
 
-    let next = AtomicUsize::new(0);
-    let slots: Mutex<Vec<Option<RenderedItem>>> =
-        Mutex::new((0..items.len()).map(|_| None).collect());
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some((_, value)) = items.get(i) else {
-                        break;
-                    };
-                    let item = render_item(value, plan, all_errors);
-                    slots.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(item);
-                }
-            });
-        }
-    });
-    slots
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner)
-        .into_iter()
-        .map(|item| item.expect("every batch item rendered"))
+    items
+        .par_iter()
+        .map(|(_, value)| render_item(value, plan, all_errors))
         .collect()
 }

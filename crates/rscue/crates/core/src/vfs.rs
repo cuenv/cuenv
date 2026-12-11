@@ -61,6 +61,14 @@ pub struct DirEntry {
     pub is_file: bool,
 }
 
+/// Result of probing a single directory during a `./...` wildcard walk.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WildcardDirScan {
+    pub has_cue: bool,
+    pub has_cue_mod: bool,
+    pub subdirs: Vec<PathBuf>,
+}
+
 /// Thread-safe filesystem abstraction used by the CUE loader and stdlib tooling.
 pub trait FileSystem: Send + Sync {
     fn read_to_string(&self, path: &Path) -> Result<String, VfsError>;
@@ -72,6 +80,43 @@ pub trait FileSystem: Send + Sync {
 
     fn is_file(&self, path: &Path) -> bool {
         self.exists(path) && !self.is_dir(path)
+    }
+
+    /// Scans one directory for a `./...` wildcard walk without requiring callers
+    /// to sort entries or allocate `DirEntry` names for ignored files.
+    fn scan_wildcard_dir(
+        &self,
+        path: &Path,
+        skip_testdata: bool,
+    ) -> Result<WildcardDirScan, VfsError> {
+        let entries = self.read_dir(path)?;
+        let mut scan = WildcardDirScan::default();
+        for entry in entries {
+            let name = entry.file_name.as_str();
+            if name == "cue.mod" {
+                scan.has_cue_mod = true;
+                if skip_testdata {
+                    return Ok(WildcardDirScan {
+                        has_cue: false,
+                        has_cue_mod: true,
+                        subdirs: Vec::new(),
+                    });
+                }
+                continue;
+            }
+            if !entry.is_dir {
+                scan.has_cue |= name.ends_with(".cue");
+                continue;
+            }
+            if name.starts_with('.')
+                || name.starts_with('_')
+                || (skip_testdata && name == "testdata")
+            {
+                continue;
+            }
+            scan.subdirs.push(entry.path);
+        }
+        Ok(scan)
     }
 }
 
@@ -110,6 +155,15 @@ impl<F: FileSystem + ?Sized> FileSystem for &F {
     fn canonicalize(&self, path: &Path) -> Result<PathBuf, VfsError> {
         (**self).canonicalize(path)
     }
+
+    #[inline]
+    fn scan_wildcard_dir(
+        &self,
+        path: &Path,
+        skip_testdata: bool,
+    ) -> Result<WildcardDirScan, VfsError> {
+        (**self).scan_wildcard_dir(path, skip_testdata)
+    }
 }
 
 impl<F: FileSystem + ?Sized> FileSystem for Arc<F> {
@@ -146,6 +200,15 @@ impl<F: FileSystem + ?Sized> FileSystem for Arc<F> {
     #[inline]
     fn canonicalize(&self, path: &Path) -> Result<PathBuf, VfsError> {
         (**self).canonicalize(path)
+    }
+
+    #[inline]
+    fn scan_wildcard_dir(
+        &self,
+        path: &Path,
+        skip_testdata: bool,
+    ) -> Result<WildcardDirScan, VfsError> {
+        (**self).scan_wildcard_dir(path, skip_testdata)
     }
 }
 
@@ -193,6 +256,48 @@ impl FileSystem for OsFileSystem {
 
     fn canonicalize(&self, path: &Path) -> Result<PathBuf, VfsError> {
         std::fs::canonicalize(path).map_err(|e| VfsError::from_io(path, e))
+    }
+
+    fn scan_wildcard_dir(
+        &self,
+        path: &Path,
+        skip_testdata: bool,
+    ) -> Result<WildcardDirScan, VfsError> {
+        let read_dir = std::fs::read_dir(path).map_err(|e| VfsError::from_io(path, e))?;
+        let mut scan = WildcardDirScan::default();
+        for item in read_dir {
+            let entry = item.map_err(|e| VfsError::from_io(path, e))?;
+            let os_name = entry.file_name();
+            let bytes = os_name.as_encoded_bytes();
+            if bytes == b"cue.mod" {
+                scan.has_cue_mod = true;
+                if skip_testdata {
+                    return Ok(WildcardDirScan {
+                        has_cue: false,
+                        has_cue_mod: true,
+                        subdirs: Vec::new(),
+                    });
+                }
+                continue;
+            }
+            let file_type = entry
+                .file_type()
+                .map_err(|e| VfsError::from_io(&entry.path(), e))?;
+            if !file_type.is_dir() {
+                if bytes.ends_with(b".cue") {
+                    scan.has_cue = true;
+                }
+                continue;
+            }
+            if bytes.starts_with(b".")
+                || bytes.starts_with(b"_")
+                || (skip_testdata && bytes == b"testdata")
+            {
+                continue;
+            }
+            scan.subdirs.push(entry.path());
+        }
+        Ok(scan)
     }
 }
 

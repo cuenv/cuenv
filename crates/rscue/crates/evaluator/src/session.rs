@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use rayon::prelude::*;
 use rscue_core::{
-    Diagnostic, FileId, FileSystem, InMemorySourceMap, Interner, LabelKind, MemoryFileSystem,
-    OsFileSystem, PkgId, SourceFile, SourceMap, VecDiagnosticSink,
+    Diagnostic, DiagnosticSink, FileId, FileSystem, InMemorySourceMap, Interner, LabelKind,
+    MemoryFileSystem, OsFileSystem, PkgId, SourceFile, SourceMap, VecDiagnosticSink,
 };
 use rscue_hir::{Compiler, CueCompiler, HirArena, ParsedFile};
 use rscue_loader::{
@@ -15,7 +16,7 @@ use rscue_loader::{
 };
 use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rscue_parser::parse_file;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::engine::{CueEvalEngine, TagBinding};
 use crate::error::EvalError;
@@ -28,6 +29,12 @@ const EXPR_SYNTHETIC_FIELD: &str = "_rscue_eval_expr_";
 /// Minimum number of root packages (e.g. from `./...`) before roots are evaluated on
 /// parallel worker engines.
 const PARALLEL_ROOTS_MIN: usize = 4;
+
+/// Minimum number of unique loaded files before parsing runs in parallel on `rayon`.
+const PARALLEL_PARSE_MIN_FILES: usize = 16;
+
+/// Upper bound on worker engines cloned for parallel root evaluation.
+const PARALLEL_EVAL_MAX_WORKERS: usize = 16;
 
 /// Stack size for evaluator threads so deep acyclic evaluation chains never overflow.
 const EVAL_STACK_SIZE: usize = 32 * 1024 * 1024;
@@ -170,7 +177,7 @@ impl EvalOutput {
 /// Reusable CUE evaluator wrapping loader, stdlib registry, and evaluation session.
 #[derive(Debug)]
 pub struct CueEvaluator {
-    stdlib: DefaultStdlibRegistry,
+    stdlib: &'static DefaultStdlibRegistry,
 }
 
 impl Default for CueEvaluator {
@@ -182,7 +189,7 @@ impl Default for CueEvaluator {
 impl CueEvaluator {
     pub fn new() -> Self {
         Self {
-            stdlib: DefaultStdlibRegistry::new(),
+            stdlib: DefaultStdlibRegistry::shared(),
         }
     }
 
@@ -295,17 +302,46 @@ impl CueEvaluator {
             ));
         }
 
-        // Parse every unique FileId once
-        let mut parsed_files_by_id: FxHashMap<FileId, _> = FxHashMap::default();
+        // Parse every unique FileId once (in parallel for large multi-package loads).
+        let mut unique_file_ids = Vec::new();
+        let mut seen_file_ids: FxHashSet<FileId> = FxHashSet::default();
         for pkg in &loaded.packages {
             for lf in &pkg.files {
-                parsed_files_by_id.entry(lf.file_id).or_insert_with(|| {
+                if seen_file_ids.insert(lf.file_id) {
+                    unique_file_ids.push(lf.file_id);
+                }
+            }
+        }
+        let mut parsed_files_by_id: FxHashMap<FileId, _> =
+            FxHashMap::with_capacity_and_hasher(unique_file_ids.len() + 1, Default::default());
+        if loaded.roots.len() >= PARALLEL_ROOTS_MIN
+            && unique_file_ids.len() >= PARALLEL_PARSE_MIN_FILES
+        {
+            let parsed_batch: Vec<_> = unique_file_ids
+                .par_iter()
+                .map(|&fid| {
                     let src = source_map
-                        .get_file(lf.file_id)
+                        .get_file(fid)
                         .map(|sf| sf.source())
                         .unwrap_or("");
-                    parse_file(lf.file_id, src, &mut diags)
-                });
+                    let mut local_diags = VecDiagnosticSink::new();
+                    let parsed = parse_file(fid, src, &mut local_diags);
+                    (fid, parsed, local_diags.into_diagnostics())
+                })
+                .collect();
+            for (fid, parsed, local_diags) in parsed_batch {
+                parsed_files_by_id.insert(fid, parsed);
+                for diag in local_diags {
+                    diags.emit(diag);
+                }
+            }
+        } else {
+            for fid in unique_file_ids {
+                let src = source_map
+                    .get_file(fid)
+                    .map(|sf| sf.source())
+                    .unwrap_or("");
+                parsed_files_by_id.insert(fid, parse_file(fid, src, &mut diags));
             }
         }
 
@@ -383,6 +419,9 @@ impl CueEvaluator {
             );
             compiled_pkgs.push((idx, pkg_id, hir_pkg, allow_siblings));
         }
+        if options.skip_teardown {
+            std::mem::forget(parsed_files_by_id);
+        }
 
         let total_source_bytes: usize = loaded
             .packages
@@ -395,7 +434,8 @@ impl CueEvaluator {
         let workers = std::thread::available_parallelism()
             .map(std::num::NonZeroUsize::get)
             .unwrap_or(1)
-            .min(loaded.roots.len());
+            .min(loaded.roots.len())
+            .min(PARALLEL_EVAL_MAX_WORKERS);
         if expr_file_id.is_none() && workers > 1 && loaded.roots.len() >= PARALLEL_ROOTS_MIN {
             let all_diags = diags.into_diagnostics();
             let roots = self.eval_roots_parallel(
@@ -421,13 +461,13 @@ impl CueEvaluator {
         let run_eval = || -> Result<EvalOutput, EvalError> {
             let mut engine = CueEvalEngine::new(
                 &mut hir,
-                &self.stdlib,
+                self.stdlib,
                 options.tags.clone(),
                 options.inject_vars,
                 options.promote_float_bounds,
             );
 
-            register_packages(&mut engine, &self.stdlib, loaded, &compiled_pkgs);
+            register_packages(&mut engine, self.stdlib, loaded, &compiled_pkgs);
 
             let all_diags: Vec<Diagnostic> = diags.into_diagnostics();
 
@@ -497,6 +537,7 @@ impl CueEvaluator {
             }
 
             if options.skip_teardown {
+                std::mem::forget(memo);
                 std::mem::forget(engine);
             } else {
                 drop(engine);
@@ -510,7 +551,7 @@ impl CueEvaluator {
             })
         };
 
-        if loaded.packages.len() > 2 || total_source_bytes > 1024 {
+        let out = if loaded.packages.len() > 2 || total_source_bytes > 1024 {
             std::thread::scope(|s| {
                 std::thread::Builder::new()
                     .name("rscue-evaluator".to_string())
@@ -522,7 +563,11 @@ impl CueEvaluator {
             })
         } else {
             run_eval()
+        }?;
+        if options.skip_teardown {
+            std::mem::forget(hir);
         }
+        Ok(out)
     }
 }
 
@@ -548,16 +593,22 @@ impl CueEvaluator {
         } else {
             freeze_vertex
         };
+        let import_targets_by_pkg = build_import_targets(self.stdlib, loaded, compiled_pkgs);
         let worker = || {
             let mut local_hir = hir.clone();
             let mut engine = CueEvalEngine::new(
                 &mut local_hir,
-                &self.stdlib,
+                self.stdlib,
                 options.tags.clone(),
                 options.inject_vars,
                 options.promote_float_bounds,
             );
-            register_packages(&mut engine, &self.stdlib, loaded, compiled_pkgs);
+            register_packages_with_targets(
+                &mut engine,
+                loaded,
+                compiled_pkgs,
+                &import_targets_by_pkg,
+            );
             let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
@@ -612,6 +663,55 @@ impl CueEvaluator {
     }
 }
 
+/// Pre-computes resolved package/stdlib import targets once per compiled package.
+fn build_import_targets(
+    stdlib: &DefaultStdlibRegistry,
+    loaded: &LoadResult,
+    compiled_pkgs: &[CompiledPkg],
+) -> Vec<FxHashMap<String, ResolvedImportEntry>> {
+    compiled_pkgs
+        .iter()
+        .map(|&(idx, _, _, _)| {
+            let lpkg = &loaded.packages[idx];
+            let mut import_targets = FxHashMap::default();
+            for (raw, canonical) in &lpkg.resolved_import_map {
+                if let Some(&target_idx) = loaded.by_key.get(canonical) {
+                    import_targets.insert(raw.clone(), ResolvedImportEntry::Package(target_idx));
+                } else if stdlib.has_package(canonical) {
+                    import_targets
+                        .insert(raw.clone(), ResolvedImportEntry::Stdlib(canonical.clone()));
+                }
+            }
+            for stdlib_path in &lpkg.stdlib_imports {
+                import_targets
+                    .entry(stdlib_path.clone())
+                    .or_insert_with(|| ResolvedImportEntry::Stdlib(stdlib_path.clone()));
+            }
+            import_targets
+        })
+        .collect()
+}
+
+/// Registers every compiled package (with pre-computed import targets) in `engine`.
+fn register_packages_with_targets(
+    engine: &mut CueEvalEngine<'_, DefaultStdlibRegistry>,
+    loaded: &LoadResult,
+    compiled_pkgs: &[CompiledPkg],
+    import_targets_by_pkg: &[FxHashMap<String, ResolvedImportEntry>],
+) {
+    for (&(idx, pkg_id, hir_pkg, allow_siblings), targets) in
+        compiled_pkgs.iter().zip(import_targets_by_pkg)
+    {
+        engine.register_package(
+            loaded.packages[idx].import_path.clone(),
+            pkg_id,
+            hir_pkg,
+            allow_siblings,
+            targets.clone(),
+        );
+    }
+}
+
 /// Registers every compiled package (with resolved package/stdlib imports) in `engine`.
 fn register_packages(
     engine: &mut CueEvalEngine<'_, DefaultStdlibRegistry>,
@@ -619,29 +719,8 @@ fn register_packages(
     loaded: &LoadResult,
     compiled_pkgs: &[CompiledPkg],
 ) {
-    for &(idx, pkg_id, hir_pkg, allow_siblings) in compiled_pkgs {
-        let lpkg = &loaded.packages[idx];
-        let mut import_targets = FxHashMap::default();
-        for (raw, canonical) in &lpkg.resolved_import_map {
-            if let Some(&target_idx) = loaded.by_key.get(canonical) {
-                import_targets.insert(raw.clone(), ResolvedImportEntry::Package(target_idx));
-            } else if stdlib.has_package(canonical) {
-                import_targets.insert(raw.clone(), ResolvedImportEntry::Stdlib(canonical.clone()));
-            }
-        }
-        for stdlib_path in &lpkg.stdlib_imports {
-            import_targets
-                .entry(stdlib_path.clone())
-                .or_insert_with(|| ResolvedImportEntry::Stdlib(stdlib_path.clone()));
-        }
-        engine.register_package(
-            lpkg.import_path.clone(),
-            pkg_id,
-            hir_pkg,
-            allow_siblings,
-            import_targets,
-        );
-    }
+    let targets = build_import_targets(stdlib, loaded, compiled_pkgs);
+    register_packages_with_targets(engine, loaded, compiled_pkgs, &targets);
 }
 
 /// Session-oriented alias for [`CueEvaluator`] with bound default [`EvalOptions`].

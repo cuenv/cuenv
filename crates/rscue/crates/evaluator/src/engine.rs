@@ -4181,7 +4181,8 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     for &(sid, penv, ..) in recipes {
         installed_sids.push((sid, penv, None));
     }
-    let mut seen_embs: SmallVec<[(HirExprId, Option<EnvId>, Option<usize>); 8]> = SmallVec::new();
+    type SeenEmb = (HirExprId, Option<EnvId>, Option<usize>);
+    let mut seen_embs: SmallVec<[SeenEmb; 8]> = SmallVec::new();
 
     for _pass in 0..32 {
         let mut progress = false;

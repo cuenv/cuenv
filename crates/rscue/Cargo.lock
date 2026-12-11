@@ -1050,6 +1050,7 @@ version = "0.18.0"
 dependencies = [
  "clap",
  "mimalloc",
+ "rayon",
  "rscue-core",
  "rscue-evaluator",
  "rscue-export",
@@ -1098,6 +1099,7 @@ version = "0.18.0"
 dependencies = [
  "bigdecimal",
  "num-bigint",
+ "rayon",
  "regex",
  "rscue-core",
  "rscue-export",

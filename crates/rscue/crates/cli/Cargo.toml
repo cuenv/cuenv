@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 mimalloc.workspace = true
+rayon.workspace = true
 rscue-core.workspace = true
 rscue-evaluator.workspace = true
 rscue-export.workspace = true

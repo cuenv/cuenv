@@ -31,4 +31,6 @@ pub use value::{
     MaterializedList, MaterializedStruct, MaterializedValue, ValidatorConstraint, ValidatorError,
     ValidatorFn, ValueKind, ValueView, ValueViewExt,
 };
-pub use vfs::{DirEntry, FileSystem, MemoryFileSystem, OsFileSystem, VfsError, VfsErrorKind};
+pub use vfs::{
+    DirEntry, FileSystem, MemoryFileSystem, OsFileSystem, VfsError, VfsErrorKind, WildcardDirScan,
+};
