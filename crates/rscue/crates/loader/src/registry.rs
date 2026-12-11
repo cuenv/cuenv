@@ -1,20 +1,21 @@
 //! OCI registry resolution (`CUE_REGISTRY`) and native OCI Distribution v2 client.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
-use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use ureq::Agent;
-use ureq::config::RedirectAuthHeaders;
 
+use crate::auth::Environment;
+use crate::auth::http_agent;
+use crate::auth::scope::Scope;
+use crate::auth::transport::RegistryAuth;
 use crate::error::LoaderError;
 use crate::import_path::{compare_semver, is_valid_semver};
-pub use crate::registry_config::{CueRegistryConfig, DEFAULT_CUE_REGISTRY, RegistryLocation};
+pub use crate::registry_config::{
+    CueRegistryConfig, DEFAULT_CUE_REGISTRY, RegistryHost, RegistryLocation,
+};
 
 pub(crate) const CUE_MODULE_ARTIFACT_TYPE: &str = "application/vnd.cue.module.v1+json";
 pub(crate) const CUE_MODULE_FILE_MEDIA_TYPE: &str = "application/vnd.cue.modulefile.v1";
@@ -247,40 +248,6 @@ impl OciRegistryClient for OfflineRegistryClient {
     }
 }
 
-#[derive(Clone, Debug)]
-struct CachedBearerToken {
-    token: String,
-    expires_at: Instant,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct CueLoginsFile {
-    #[serde(default)]
-    registries: HashMap<String, CueLoginEntry>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct CueLoginEntry {
-    #[serde(default)]
-    access_token: String,
-    #[serde(default)]
-    refresh_token: String,
-    #[serde(default)]
-    username: String,
-    #[serde(default)]
-    password: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct TokenEndpointResponse {
-    #[serde(default)]
-    token: String,
-    #[serde(default)]
-    access_token: String,
-    #[serde(default)]
-    expires_in: u64,
-}
-
 #[derive(Debug, Deserialize)]
 struct TagsListResponse {
     #[serde(default)]
@@ -291,46 +258,36 @@ struct TagsListResponse {
 #[derive(Debug)]
 pub struct UreqOciRegistryClient {
     config: OnceLock<Result<CueRegistryConfig, LoaderError>>,
-    agent: OnceLock<Agent>,
-    tokens: Mutex<FxHashMap<(String, String), CachedBearerToken>>,
-    logins: OnceLock<CueLoginsFile>,
+    agent: Agent,
+    auth: RegistryAuth,
 }
 
 impl Default for UreqOciRegistryClient {
     fn default() -> Self {
-        Self::with_config(OnceLock::new())
+        Self::with_config(OnceLock::new(), Environment::process())
     }
 }
 
 impl UreqOciRegistryClient {
-    /// Creates an OCI client using the supplied [`CueRegistryConfig`].
+    /// Creates an OCI client using the supplied [`CueRegistryConfig`], with credentials from
+    /// this process's environment (`cue login` tokens, then Docker config).
     pub fn new(config: CueRegistryConfig) -> Self {
-        Self::with_config(OnceLock::from(Ok(config)))
+        Self::with_environment(config, Environment::process())
     }
 
-    fn with_config(config: OnceLock<Result<CueRegistryConfig, LoaderError>>) -> Self {
+    /// Creates an OCI client whose credentials come from `env`: `logins.json` in
+    /// `$CUE_CONFIG_DIR` (or the OS config directory), then the Docker config it names.
+    pub fn with_environment(config: CueRegistryConfig, env: Environment) -> Self {
+        Self::with_config(OnceLock::from(Ok(config)), env)
+    }
+
+    fn with_config(config: OnceLock<Result<CueRegistryConfig, LoaderError>>, env: Environment) -> Self {
+        let agent = http_agent();
         Self {
+            auth: RegistryAuth::new(env, agent.clone()),
             config,
-            agent: OnceLock::new(),
-            tokens: Mutex::new(FxHashMap::default()),
-            logins: OnceLock::new(),
+            agent,
         }
-    }
-
-    fn agent(&self) -> &Agent {
-        self.agent.get_or_init(|| {
-            let cfg = Agent::config_builder()
-                .http_status_as_error(false)
-                .timeout_global(Some(Duration::from_secs(30)))
-                .user_agent("rscue-loader/0.1")
-                .redirect_auth_headers(RedirectAuthHeaders::Never)
-                .build();
-            Agent::new_with_config(cfg)
-        })
-    }
-
-    fn logins(&self) -> &CueLoginsFile {
-        self.logins.get_or_init(load_cue_logins)
     }
 
     /// Creates an OCI client configured from `$CUE_REGISTRY`.
@@ -363,230 +320,62 @@ impl UreqOciRegistryClient {
         base_module: &str,
         version: &str,
     ) -> Result<Vec<u8>, LoaderError> {
-        let scope_key = format!("repository:{}:pull", loc.repository);
-        let mut bearer = self.cached_token(&loc.host, &scope_key);
-
-        if bearer.is_none()
-            && let Some(login) = self.logins().registries.get(&loc.host)
-            && !login.access_token.is_empty()
-        {
-            bearer = Some(login.access_token.clone());
-        }
-
-        for attempt in 0..2 {
-            let mut req = self.agent().get(url);
+        let required = Scope::repository_pull(&loc.repository);
+        let mut resp = self.auth.send(loc.scheme, &loc.host, &required, |authorization| {
+            let mut req = self.agent.get(url);
             if let Some(acc) = accept {
                 req = req.header("Accept", acc);
             }
-            if let Some(tok) = &bearer {
-                req = req.header("Authorization", &format!("Bearer {tok}"));
+            if let Some(authorization) = authorization {
+                req = req.header("Authorization", authorization);
             }
-
-            let mut resp = req.call().map_err(|e| LoaderError::RegistryError {
+            req.call().map_err(|e| LoaderError::RegistryError {
                 host: loc.host.clone(),
                 status: None,
                 message: e.to_string(),
-            })?;
-
-            let status = resp.status().as_u16();
-            if status == 401 && attempt == 0 {
-                let www_auth = resp
-                    .headers()
-                    .get("www-authenticate")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned);
-                // Drain body before retrying.
-                let _ = resp.body_mut().read_to_vec();
-                if let Some(header_val) = www_auth
-                    && let Some(new_token) = self.exchange_challenge(&loc.host, &header_val)?
-                {
-                    bearer = Some(new_token);
-                    continue;
-                }
-                return Err(LoaderError::RegistryError {
-                    host: loc.host.clone(),
-                    status: Some(401),
-                    message: format!("unauthorized accessing {url}"),
-                });
-            }
-
-            if status == 404 || status == 403 {
-                return Err(LoaderError::ModuleNotFound {
-                    module: base_module.to_owned(),
-                    version: version.to_owned(),
-                    reason: format!("registry '{}' returned HTTP {status}", loc.host),
-                });
-            }
-
-            if !(200..300).contains(&status) {
-                let body = resp
-                    .body_mut()
-                    .with_config()
-                    .limit(64 * 1024)
-                    .read_to_string()
-                    .unwrap_or_default();
-                return Err(LoaderError::RegistryError {
-                    host: loc.host.clone(),
-                    status: Some(status),
-                    message: format!("HTTP {status} from {url}: {body}"),
-                });
-            }
-
-            return resp
-                .body_mut()
-                .with_config()
-                .limit(MAX_MODULE_BLOB_BYTES)
-                .read_to_vec()
-                .map_err(|e| LoaderError::RegistryError {
-                    host: loc.host.clone(),
-                    status: Some(status),
-                    message: format!("failed reading response body: {e}"),
-                });
-        }
-
-        Err(LoaderError::RegistryError {
-            host: loc.host.clone(),
-            status: Some(401),
-            message: "OCI authentication failed after token refresh".to_owned(),
-        })
-    }
-
-    fn cached_token(&self, host: &str, scope: &str) -> Option<String> {
-        let mut guard = self.tokens.lock().expect("token cache lock poisoned");
-        let key = (host.to_owned(), scope.to_owned());
-        if let Some(entry) = guard.get(&key) {
-            if Instant::now() + Duration::from_secs(2) < entry.expires_at {
-                return Some(entry.token.clone());
-            }
-            guard.remove(&key);
-        }
-        None
-    }
-
-    fn exchange_challenge(
-        &self,
-        host: &str,
-        www_authenticate: &str,
-    ) -> Result<Option<String>, LoaderError> {
-        let params = parse_bearer_challenge(www_authenticate);
-        let Some(realm) = params.get("realm") else {
-            return Ok(None);
-        };
-        let service = params.get("service").map(String::as_str).unwrap_or("");
-        let scope = params.get("scope").map(String::as_str).unwrap_or("");
-
-        // Prefer OAuth2 refresh_token exchange if logged in; otherwise anonymous/Basic token GET.
-        let login = self.logins().registries.get(host);
-        let mut req = self.agent().get(realm);
-        if !service.is_empty() {
-            req = req.query("service", service);
-        }
-        if !scope.is_empty() {
-            req = req.query("scope", scope);
-        }
-
-        if let Some(entry) = login
-            && !entry.username.is_empty()
-            && !entry.password.is_empty()
-        {
-            use std::fmt::Write as _;
-            let mut creds = String::new();
-            let _ = write!(creds, "{}:{}", entry.username, entry.password);
-            let encoded = STANDARD.encode(creds.as_bytes());
-            req = req.header("Authorization", &format!("Basic {encoded}"));
-        }
-
-        let mut resp = req.call().map_err(|e| LoaderError::RegistryError {
-            host: host.to_owned(),
-            status: None,
-            message: format!("token endpoint error: {e}"),
+            })
         })?;
-        let status = resp.status().as_u16();
-        let body = resp
-            .body_mut()
-            .with_config()
-            .limit(1024 * 1024)
-            .read_to_vec()
-            .map_err(|e| LoaderError::RegistryError {
-                host: host.to_owned(),
-                status: Some(status),
-                message: format!("token response read failed: {e}"),
-            })?;
 
-        if !(200..300).contains(&status) {
-            // If refresh token exists, try POST grant_type=refresh_token as Go ociauth does.
-            if let Some(entry) = login
-                && !entry.refresh_token.is_empty()
-            {
-                let mut post_resp = self
-                    .agent()
-                    .post(realm)
-                    .send_form([
-                        ("scope", scope),
-                        ("service", service),
-                        ("client_id", "rscue-loader"),
-                        ("grant_type", "refresh_token"),
-                        ("refresh_token", entry.refresh_token.as_str()),
-                    ])
-                    .map_err(|e| LoaderError::RegistryError {
-                        host: host.to_owned(),
-                        status: None,
-                        message: format!("refresh token request failed: {e}"),
-                    })?;
-                if (200..300).contains(&post_resp.status().as_u16()) {
-                    let post_body = post_resp
-                        .body_mut()
-                        .with_config()
-                        .limit(1024 * 1024)
-                        .read_to_vec()
-                        .map_err(|e| LoaderError::RegistryError {
-                            host: host.to_owned(),
-                            status: None,
-                            message: e.to_string(),
-                        })?;
-                    return self.store_parsed_token(host, scope, &post_body);
-                }
-            }
+        let status = resp.status().as_u16();
+        if status == 401 {
             return Err(LoaderError::RegistryError {
-                host: host.to_owned(),
-                status: Some(status),
-                message: format!("token server returned HTTP {status}"),
+                host: loc.host.clone(),
+                status: Some(401),
+                message: format!("unauthorized accessing {url}"),
             });
         }
 
-        self.store_parsed_token(host, scope, &body)
-    }
-
-    fn store_parsed_token(
-        &self,
-        host: &str,
-        scope: &str,
-        body: &[u8],
-    ) -> Result<Option<String>, LoaderError> {
-        let parsed: TokenEndpointResponse =
-            serde_json::from_slice(body).map_err(|e| LoaderError::RegistryError {
-                host: host.to_owned(),
-                status: None,
-                message: format!("invalid token JSON: {e}"),
-            })?;
-        let token = if !parsed.token.is_empty() {
-            parsed.token
-        } else {
-            parsed.access_token
-        };
-        if token.is_empty() {
-            return Ok(None);
+        if status == 404 || status == 403 {
+            return Err(LoaderError::ModuleNotFound {
+                module: base_module.to_owned(),
+                version: version.to_owned(),
+                reason: format!("registry '{}' returned HTTP {status}", loc.host),
+            });
         }
-        let ttl = parsed.expires_in.max(60);
-        let mut guard = self.tokens.lock().expect("token cache lock poisoned");
-        guard.insert(
-            (host.to_owned(), scope.to_owned()),
-            CachedBearerToken {
-                token: token.clone(),
-                expires_at: Instant::now() + Duration::from_secs(ttl),
-            },
-        );
-        Ok(Some(token))
+
+        if !(200..300).contains(&status) {
+            let body = resp
+                .body_mut()
+                .with_config()
+                .limit(64 * 1024)
+                .read_to_string()
+                .unwrap_or_default();
+            return Err(LoaderError::RegistryError {
+                host: loc.host.clone(),
+                status: Some(status),
+                message: format!("HTTP {status} from {url}: {body}"),
+            });
+        }
+
+        resp.body_mut()
+            .with_config()
+            .limit(MAX_MODULE_BLOB_BYTES)
+            .read_to_vec()
+            .map_err(|e| LoaderError::RegistryError {
+                host: loc.host.clone(),
+                status: Some(status),
+                message: format!("failed reading response body: {e}"),
+            })
     }
 }
 
@@ -674,69 +463,12 @@ fn verify_digest(digest: &str, bytes: &[u8], host: &str) -> Result<(), LoaderErr
     Ok(())
 }
 
-fn parse_bearer_challenge(header: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    let trimmed = header.trim();
-    let Some(rest) = trimmed
-        .strip_prefix("Bearer ")
-        .or_else(|| trimmed.strip_prefix("bearer "))
-    else {
-        return out;
-    };
-    let mut s = rest.trim();
-    while !s.is_empty() {
-        let Some((k, after_eq)) = s.split_once('=') else {
-            break;
-        };
-        let key = k.trim().to_ascii_lowercase();
-        let after_eq = after_eq.trim_start();
-        if let Some(quoted) = after_eq.strip_prefix('"') {
-            if let Some(end) = quoted.find('"') {
-                out.insert(key, quoted[..end].to_owned());
-                s = quoted[end + 1..].trim_start_matches([',', ' ']);
-            } else {
-                break;
-            }
-        } else if let Some(comma) = after_eq.find(',') {
-            out.insert(key, after_eq[..comma].trim().to_owned());
-            s = after_eq[comma + 1..].trim_start();
-        } else {
-            out.insert(key, after_eq.trim().to_owned());
-            break;
-        }
-    }
-    out
-}
 
-fn load_cue_logins() -> CueLoginsFile {
-    let candidates = [
-        std::env::var("CUE_CONFIG_DIR")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(|d| PathBuf::from(d).join("logins.json")),
-        std::env::var("XDG_CONFIG_HOME")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(|d| PathBuf::from(d).join("cue/logins.json")),
-        std::env::var("HOME")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(|d| PathBuf::from(d).join(".config/cue/logins.json")),
-    ];
-    for path in candidates.into_iter().flatten() {
-        if let Ok(bytes) = std::fs::read(&path)
-            && let Ok(parsed) = serde_json::from_slice::<CueLoginsFile>(&bytes)
-        {
-            return parsed;
-        }
-    }
-    CueLoginsFile::default()
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
 
@@ -765,98 +497,6 @@ mod tests {
 
         let none_cfg = CueRegistryConfig::parse("none").unwrap();
         assert_eq!(none_cfg.resolve("github.com/cuenv/cuenv", "v0.86.0"), None);
-    }
-
-    #[test]
-    fn token_exchange_encodes_query_and_refresh_form() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let mut requests = Vec::new();
-            for (status, response) in [
-                ("401 Unauthorized", ""),
-                ("200 OK", r#"{"access_token":"new-token"}"#),
-            ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut reader = BufReader::new(&mut stream);
-                let mut headers = String::new();
-                let mut content_len = 0;
-                loop {
-                    let mut line = String::new();
-                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        content_len = value.trim().parse().unwrap();
-                    }
-                    headers.push_str(&line);
-                }
-                let mut body = vec![0; content_len];
-                reader.read_exact(&mut body).unwrap();
-                write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
-                    response.len()
-                )
-                .unwrap();
-                requests.push((headers, body));
-            }
-            requests
-        });
-
-        let mut client = UreqOciRegistryClient::new(CueRegistryConfig::default());
-        let _ = client.logins.set(CueLoginsFile::default());
-        client
-            .logins
-            .get_mut()
-            .expect("logins initialized")
-            .registries
-            .insert(
-                addr.to_string(),
-                CueLoginEntry {
-                    username: "u".into(),
-                    password: "p".into(),
-                    refresh_token: "a+b &é".into(),
-                    ..Default::default()
-                },
-            );
-        let challenge = format!(
-            r#"Bearer realm="http://{addr}/token?keep=already%20encoded",service="s &+",scope="repository:x/y:pull""#
-        );
-        assert_eq!(
-            client
-                .exchange_challenge(&addr.to_string(), &challenge)
-                .unwrap()
-                .as_deref(),
-            Some("new-token")
-        );
-        let requests = server.join().unwrap();
-        assert!(requests[0].0.starts_with(
-            "GET /token?keep=already%20encoded&service=s%20%26%2B&scope=repository%3Ax%2Fy%3Apull HTTP/1.1\r\n"
-        ));
-        assert!(
-            requests[0]
-                .0
-                .lines()
-                .any(|line| line.eq_ignore_ascii_case("authorization: Basic dTpw"))
-        );
-        assert!(requests[0].1.is_empty());
-        assert!(
-            requests[1]
-                .0
-                .starts_with("POST /token?keep=already%20encoded HTTP/1.1\r\n")
-        );
-        assert!(requests[1].0.lines().any(|line| {
-            line.eq_ignore_ascii_case("content-type: application/x-www-form-urlencoded")
-        }));
-        assert_eq!(
-            requests[1].1,
-            b"scope=repository%3Ax%2Fy%3Apull&service=s+%26%2B&client_id=rscue-loader&grant_type=refresh_token&refresh_token=a%2Bb+%26%C3%A9"
-        );
     }
 
     #[test]
@@ -960,7 +600,10 @@ mod tests {
         });
 
         let cfg = CueRegistryConfig::parse(&format!("{addr}+insecure")).unwrap();
-        let client = UreqOciRegistryClient::new(cfg);
+        let client = UreqOciRegistryClient::with_environment(
+            cfg,
+            Environment::from_vars([("CUE_CONFIG_DIR", "/nonexistent/rscue-test-config")]),
+        );
         let downloaded = client
             .fetch_module_archive("example.com/demo", "v0.1.0")
             .unwrap();

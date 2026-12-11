@@ -60,6 +60,27 @@ pub enum Command {
     Vet(VetArgs),
     /// Print `rscue` version and build metadata.
     Version(VersionArgs),
+    /// Log into a CUE registry.
+    Login(LoginArgs),
+}
+
+/// Arguments for `rscue login`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+#[command(long_about = "Log into a CUE registry via the OAuth 2.0 Device Authorization Grant.
+Without an argument, CUE_REGISTRY is used if it points to a single registry.
+
+Use the --token flag to provide a token generated via the web interface,
+removing the need for a human to interact with the OAuth device flow.
+
+Once the authorization is successful, a token is stored in a logins.json file
+inside $CUE_CONFIG_DIR; see 'cue help environment'.")]
+pub struct LoginArgs {
+    /// Registry to log into, in `CUE_REGISTRY` syntax.
+    pub registry: Option<String>,
+
+    /// Provide an access token rather than starting the OAuth device flow.
+    #[arg(long)]
+    pub token: Option<String>,
 }
 
 /// Arguments for `rscue eval`.

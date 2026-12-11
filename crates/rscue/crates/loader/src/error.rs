@@ -89,6 +89,9 @@ pub enum LoaderError {
 
     #[error("module archive error: {message}")]
     ZipError { message: String },
+
+    #[error("registry authentication error: {message}")]
+    AuthError { message: String },
 }
 
 impl LoaderError {
@@ -116,6 +119,7 @@ impl LoaderError {
             Self::RegistryError { .. } => "L013",
             Self::CacheError { .. } => "L014",
             Self::ZipError { .. } => "L015",
+            Self::AuthError { .. } => "L016",
         };
         Diagnostic::error(span, self.to_string()).with_code(code)
     }

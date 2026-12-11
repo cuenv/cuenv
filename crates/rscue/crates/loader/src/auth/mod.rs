@@ -1,0 +1,82 @@
+//! OCI registry authentication with Go `cue` parity: `cue login` tokens from `logins.json`
+//! (`internal/cueconfig`), falling back to Docker/OCI credentials (`ociauth`).
+
+mod challenge;
+pub mod docker;
+pub mod logins;
+pub mod oauth;
+pub(crate) mod scope;
+pub(crate) mod transport;
+
+use std::collections::HashMap;
+use std::process::Command;
+use std::sync::Arc;
+
+pub use docker::{
+    CredentialEntry, CredentialHelper, CredentialHelperError, DockerConfig, ExecCredentialHelper,
+};
+pub use logins::{CueLogins, RegistryLogin, config_dir, logins_path};
+pub use oauth::{DeviceAuthorization, RegistryOAuth};
+
+use crate::LoaderError;
+
+/// The environment variables auth reads: this process's, or a fixed set (for tests and embedders).
+#[derive(Clone, Debug, Default)]
+pub struct Environment {
+    /// `None` means the process environment.
+    vars: Option<Arc<HashMap<String, String>>>,
+}
+
+impl Environment {
+    /// This process's environment.
+    pub fn process() -> Self {
+        Self::default()
+    }
+
+    /// A fixed set of variables; anything else is unset. Child processes (credential helpers)
+    /// get exactly these.
+    pub fn from_vars<K: Into<String>, V: Into<String>>(
+        vars: impl IntoIterator<Item = (K, V)>,
+    ) -> Self {
+        let vars = vars
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        Self {
+            vars: Some(Arc::new(vars)),
+        }
+    }
+
+    /// A variable's value; empty counts as unset, as in Go `cue`.
+    pub fn var(&self, key: &str) -> Option<String> {
+        match &self.vars {
+            Some(vars) => vars.get(key).cloned(),
+            None => std::env::var(key).ok(),
+        }
+        .filter(|v| !v.is_empty())
+    }
+
+    /// Gives a child process this environment.
+    fn apply(&self, command: &mut Command) {
+        if let Some(vars) = &self.vars {
+            command.env_clear().envs(vars.iter());
+        }
+    }
+}
+
+/// The HTTP client registry and token requests share.
+pub(crate) fn http_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .user_agent("rscue-loader/0.1")
+        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+fn auth_error(message: impl Into<String>) -> LoaderError {
+    LoaderError::AuthError {
+        message: message.into(),
+    }
+}

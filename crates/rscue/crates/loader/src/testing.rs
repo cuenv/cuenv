@@ -1,7 +1,9 @@
 //! In-process mock OCI Distribution registry for tests (`test-support` feature).
 //!
 //! Serves CUE module artifacts (`manifests`, `blobs`, `tags/list`) over plain HTTP on
-//! `127.0.0.1`, optionally behind a Bearer token challenge, and records every request line.
+//! `127.0.0.1`, optionally behind Basic or Bearer auth, with an OCI token server (`/token`) and the
+//! CUE registry's OAuth endpoints (`/login/oauth/token`, `/login/device/code`). Every request is
+//! recorded.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -28,8 +30,62 @@ struct State {
     /// `(repository, tag or digest)` → manifest JSON.
     manifests: HashMap<(String, String), Vec<u8>>,
     bearer_token: Option<String>,
+    issued_token: Option<String>,
+    basic_auth: Option<String>,
+    token_credential: Option<TokenCredential>,
+    oauth_refresh: Option<OAuthRefresh>,
+    device_login: Option<DeviceLogin>,
+    device_polls: usize,
     response_delay: Duration,
-    requests: Vec<String>,
+    requests: Vec<RecordedRequest>,
+}
+
+/// A request the mock received.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedRequest {
+    pub method: String,
+    /// Path and query.
+    pub target: String,
+    pub authorization: Option<String>,
+    pub body: String,
+}
+
+/// What the `/token` server requires before issuing a token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenCredential {
+    /// `GET /token` with this Basic `Authorization` header.
+    Basic { username: String, password: String },
+    /// `POST /token` with `grant_type=refresh_token` and this refresh token.
+    RefreshToken(String),
+}
+
+impl TokenCredential {
+    pub fn basic(username: &str, password: &str) -> Self {
+        Self::Basic {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        }
+    }
+}
+
+/// A refresh grant `POST /login/oauth/token` accepts (CUE registry OAuth, used by `cue login`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OAuthRefresh {
+    pub refresh_token: String,
+    pub access_token: String,
+    pub expires_in: u64,
+}
+
+/// An OAuth device authorization `POST /login/device/code` starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceLogin {
+    pub device_code: String,
+    pub user_code: String,
+    /// Issued once the device code is polled after `pending_polls` "authorization_pending" answers.
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_in: u64,
+    pub pending_polls: usize,
 }
 
 /// A mock OCI registry listening on an ephemeral `127.0.0.1` port; shut down on drop.
@@ -76,9 +132,36 @@ impl MockRegistry {
         self.addr.to_string()
     }
 
-    /// Requires `Authorization: Bearer <token>`, issued anonymously by the `/token` realm.
+    /// Requires `Authorization: Bearer <token>`, issued by the `/token` realm (anonymously unless
+    /// [`Self::require_token_credentials`] says otherwise).
     pub fn require_bearer_token(&self, token: &str) {
         self.lock().bearer_token = Some(token.to_owned());
+    }
+
+    /// Makes `/token` issue `token` instead of the one the registry requires.
+    pub fn set_issued_token(&self, token: &str) {
+        self.lock().issued_token = Some(token.to_owned());
+    }
+
+    /// Requires credentials at the `/token` realm. Without a refresh token configured,
+    /// `POST /token` answers 404, like a token server without refresh grant support.
+    pub fn require_token_credentials(&self, credential: TokenCredential) {
+        self.lock().token_credential = Some(credential);
+    }
+
+    /// Requires `Authorization: Basic` with these credentials, challenging with `Basic realm`.
+    pub fn require_basic_auth(&self, username: &str, password: &str) {
+        self.lock().basic_auth = Some(basic_header(username, password));
+    }
+
+    /// Accepts this refresh grant at `/login/oauth/token`.
+    pub fn set_oauth_refresh(&self, refresh: OAuthRefresh) {
+        self.lock().oauth_refresh = Some(refresh);
+    }
+
+    /// Serves the OAuth device flow at `/login/device/code` and `/login/oauth/token`.
+    pub fn enable_device_login(&self, login: DeviceLogin) {
+        self.lock().device_login = Some(login);
     }
 
     /// Delays every response, widening race windows in concurrency tests.
@@ -129,6 +212,15 @@ impl MockRegistry {
 
     /// Request lines received so far, as `"<METHOD> <target>"`.
     pub fn requests(&self) -> Vec<String> {
+        self.lock()
+            .requests
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.target))
+            .collect()
+    }
+
+    /// Requests received so far, with their `Authorization` header and body.
+    pub fn recorded_requests(&self) -> Vec<RecordedRequest> {
         self.lock().requests.clone()
     }
 
@@ -173,6 +265,46 @@ pub fn module_archive<K: AsRef<str>, V: AsRef<[u8]>>(files: &[(K, V)]) -> Downlo
         module_file_bytes,
         zip_bytes,
     }
+}
+
+fn basic_header(username: &str, password: &str) -> String {
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+    format!("Basic {encoded}")
+}
+
+/// Decodes an `application/x-www-form-urlencoded` body.
+fn parse_form(body: &str) -> HashMap<String, String> {
+    let decode = |s: &str| {
+        let bytes = s.replace('+', " ").into_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let hex = bytes
+                .get(i + 1..i + 3)
+                .and_then(|h| std::str::from_utf8(h).ok())
+                .and_then(|h| u8::from_str_radix(h, 16).ok());
+            match (bytes[i], hex) {
+                (b'%', Some(byte)) => {
+                    out.push(byte);
+                    i += 3;
+                }
+                (byte, _) => {
+                    out.push(byte);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    body.split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(k, v)| (decode(k), decode(v)))
+        .collect()
+}
+
+fn json_response(status: &'static str, body: serde_json::Value) -> Response {
+    Response::new(status, "application/json", body.to_string().into_bytes())
 }
 
 fn sha256_digest(bytes: &[u8]) -> String {
@@ -232,16 +364,22 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
             }
         }
     }
-    // Request bodies are not used yet; drain (bounded) so the client sees a clean response.
-    std::io::copy(
-        &mut reader.by_ref().take(content_length.min(MAX_BODY_BYTES)),
-        &mut std::io::sink(),
-    )?;
+    let mut body = Vec::new();
+    reader
+        .by_ref()
+        .take(content_length.min(MAX_BODY_BYTES))
+        .read_to_end(&mut body)?;
+    let request = RecordedRequest {
+        method: method.clone(),
+        target,
+        authorization,
+        body: String::from_utf8_lossy(&body).into_owned(),
+    };
 
     let (response, delay) = {
         let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.requests.push(format!("{method} {target}"));
-        let response = route(&state, addr, &target, authorization.as_deref());
+        let response = route(&mut state, addr, &request);
+        state.requests.push(request);
         (response, state.response_delay)
     };
     std::thread::sleep(delay);
@@ -312,16 +450,28 @@ impl<'a> Endpoint<'a> {
     }
 }
 
-fn route(state: &State, addr: SocketAddr, target: &str, authorization: Option<&str>) -> Response {
+fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Response {
+    let target = request.target.as_str();
+    let authorization = request.authorization.as_deref();
     let path = target.split_once('?').map_or(target, |(p, _)| p);
-    if path == "/token" {
-        let token = state.bearer_token.clone().unwrap_or_default();
-        let body = serde_json::json!({ "token": token, "expires_in": 300 });
-        return Response::new("200 OK", "application/json", body.to_string().into_bytes());
+    match (request.method.as_str(), path) {
+        (_, "/token") => return token_endpoint(state, request),
+        ("POST", "/login/oauth/token") => return oauth_token_endpoint(state, &request.body),
+        ("POST", "/login/device/code") => return device_code_endpoint(state, addr),
+        _ => {}
     }
     let Some(endpoint) = path.strip_prefix("/v2/").and_then(Endpoint::parse) else {
         return Response::not_found();
     };
+    if let Some(expected) = &state.basic_auth
+        && authorization != Some(expected.as_str())
+    {
+        let mut response = Response::new("401 Unauthorized", "application/json", Vec::new());
+        response
+            .headers
+            .push(("WWW-Authenticate", "Basic realm=\"mock\"".to_owned()));
+        return response;
+    }
     if let Some(token) = &state.bearer_token
         && authorization != Some(format!("Bearer {token}").as_str())
     {
@@ -374,4 +524,100 @@ fn route(state: &State, addr: SocketAddr, target: &str, authorization: Option<&s
             Response::new("200 OK", "application/json", body.to_string().into_bytes())
         }
     }
+}
+
+/// The OCI token server: `GET` issues tokens (to Basic credentials if required), `POST` handles
+/// refresh grants.
+fn token_endpoint(state: &State, request: &RecordedRequest) -> Response {
+    let unauthorized = || json_response("401 Unauthorized", serde_json::json!({}));
+    if request.method == "POST" {
+        let Some(TokenCredential::RefreshToken(expected)) = &state.token_credential else {
+            return Response::not_found();
+        };
+        let form = parse_form(&request.body);
+        if form.get("grant_type").map(String::as_str) != Some("refresh_token")
+            || form.get("refresh_token") != Some(expected)
+        {
+            return unauthorized();
+        }
+    } else {
+        match &state.token_credential {
+            Some(TokenCredential::Basic { username, password })
+                if request.authorization.as_deref() != Some(basic_header(username, password).as_str()) =>
+            {
+                return unauthorized();
+            }
+            Some(TokenCredential::RefreshToken(_)) => return unauthorized(),
+            _ => {}
+        }
+    }
+    let token = state
+        .issued_token
+        .clone()
+        .or_else(|| state.bearer_token.clone())
+        .unwrap_or_default();
+    json_response(
+        "200 OK",
+        serde_json::json!({ "token": token, "expires_in": 300 }),
+    )
+}
+
+/// The CUE registry's OAuth token endpoint: refresh grants and device code polls.
+fn oauth_token_endpoint(state: &mut State, body: &str) -> Response {
+    let form = parse_form(body);
+    let error = |code: &str| json_response("400 Bad Request", serde_json::json!({ "error": code }));
+    match form.get("grant_type").map(String::as_str) {
+        Some("refresh_token") => match &state.oauth_refresh {
+            Some(refresh) if form.get("refresh_token") == Some(&refresh.refresh_token) => {
+                json_response(
+                    "200 OK",
+                    serde_json::json!({
+                        "access_token": refresh.access_token,
+                        "token_type": "Bearer",
+                        "expires_in": refresh.expires_in,
+                    }),
+                )
+            }
+            _ => error("invalid_grant"),
+        },
+        Some("urn:ietf:params:oauth:grant-type:device_code") => {
+            let Some(login) = state.device_login.clone() else {
+                return error("invalid_grant");
+            };
+            if form.get("device_code") != Some(&login.device_code) {
+                return error("invalid_grant");
+            }
+            state.device_polls += 1;
+            if state.device_polls <= login.pending_polls {
+                return error("authorization_pending");
+            }
+            json_response(
+                "200 OK",
+                serde_json::json!({
+                    "access_token": login.access_token,
+                    "token_type": "Bearer",
+                    "refresh_token": login.refresh_token,
+                    "expires_in": login.expires_in,
+                }),
+            )
+        }
+        _ => error("unsupported_grant_type"),
+    }
+}
+
+fn device_code_endpoint(state: &State, addr: SocketAddr) -> Response {
+    let Some(login) = &state.device_login else {
+        return Response::not_found();
+    };
+    json_response(
+        "200 OK",
+        serde_json::json!({
+            "device_code": login.device_code,
+            "user_code": login.user_code,
+            "verification_uri": format!("http://{addr}/login/device"),
+            "verification_uri_complete": format!("http://{addr}/login/device?code={}", login.user_code),
+            "expires_in": 600,
+            "interval": 1,
+        }),
+    )
 }

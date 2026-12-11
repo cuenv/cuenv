@@ -2337,7 +2337,10 @@ deps: {
         });
 
         let reg_cfg = CueRegistryConfig::parse(&format!("{addr}+insecure")).unwrap();
-        let oci = UreqOciRegistryClient::new(reg_cfg);
+        let oci = UreqOciRegistryClient::with_environment(
+            reg_cfg,
+            crate::auth::Environment::from_vars([("CUE_CONFIG_DIR", "/nonexistent/rscue-test-config")]),
+        );
         let reg = CueModuleRegistry::new(OsFileSystem, CueModFileParser, oci, true);
         let mut loader = CuePackageLoader::new(
             reg,

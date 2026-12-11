@@ -8,6 +8,7 @@
 //! - [`ModuleRegistry`] (with [`CueModuleRegistry`])
 //! - [`PackageLoader`] (with [`CuePackageLoader`] and [`DefaultCueLoader`])
 
+pub mod auth;
 pub mod cache;
 pub mod error;
 pub mod filter;
@@ -43,7 +44,7 @@ pub use modfile::{
 };
 pub use registry::{
     CueRegistryConfig, DEFAULT_CUE_REGISTRY, DownloadedModuleArchive, OciDescriptor,
-    OciModuleManifest, OciRegistryClient, OfflineRegistryClient, RegistryLocation,
+    OciModuleManifest, OciRegistryClient, OfflineRegistryClient, RegistryHost, RegistryLocation,
     UreqOciRegistryClient,
 };
 pub use scanner::{

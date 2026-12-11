@@ -1,5 +1,6 @@
 //! `UreqOciRegistryClient` against the in-process [`MockRegistry`] under `inline:` / `file:` configs.
 
+use rscue_loader::auth::Environment;
 use rscue_loader::testing::MockRegistry;
 use rscue_loader::{CueRegistryConfig, OciRegistryClient, UreqOciRegistryClient};
 
@@ -16,8 +17,12 @@ fn module_files(module: &str, body: &str) -> Vec<(String, String)> {
     ]
 }
 
+/// A client that sees no credentials, whatever the developer's own Docker config or logins hold.
 fn client(spec: &str) -> UreqOciRegistryClient {
-    UreqOciRegistryClient::new(CueRegistryConfig::parse(spec).unwrap())
+    UreqOciRegistryClient::with_environment(
+        CueRegistryConfig::parse(spec).unwrap(),
+        Environment::from_vars([("CUE_CONFIG_DIR", "/nonexistent/rscue-test-config")]),
+    )
 }
 
 #[test]

@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 base64.workspace = true
+chrono.workspace = true
 flate2.workspace = true
 hex.workspace = true
 rayon.workspace = true
@@ -33,6 +34,7 @@ test-support = []
 
 [dev-dependencies]
 rscue-loader = { path = ".", features = ["test-support"] }
+tempfile.workspace = true
 
 # rscue-parser stays pre-wired while Wave 1 HeaderScanner decouples syntax parsing.
 [lints.cargo]

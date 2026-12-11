@@ -31,6 +31,15 @@ pub struct RegistryLocation {
     pub tag: String,
 }
 
+/// A registry host a configuration routes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistryHost {
+    /// `host[:port]`.
+    pub name: String,
+    /// Reached over plain HTTP.
+    pub insecure: bool,
+}
+
 /// How a module path maps to a repository/tag within a registry (`pathEncoding`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PathEncoding {
@@ -202,6 +211,21 @@ impl CueRegistryConfig {
     /// Resolves `(base_module, version)` to an OCI registry location, returning `None` if `none` matched.
     ///
     /// With an empty `version`, the returned tag is the prefix shared by all of the module's version tags.
+    /// Every host modules can resolve to, sorted by name (Go `Resolver.AllHosts`).
+    pub fn hosts(&self) -> Vec<RegistryHost> {
+        let mut hosts: Vec<RegistryHost> = std::iter::once(&self.default_registry)
+            .chain(self.module_registries.iter().map(|(_, target)| target))
+            .filter(|target| !target.none)
+            .map(|target| RegistryHost {
+                name: target.host.clone(),
+                insecure: target.insecure,
+            })
+            .collect();
+        hosts.sort_by(|a, b| a.name.cmp(&b.name));
+        hosts.dedup_by(|a, b| a.name == b.name);
+        hosts
+    }
+
     pub fn resolve(&self, base_module: &str, version: &str) -> Option<RegistryLocation> {
         let (prefix, reg) = self
             .module_registries

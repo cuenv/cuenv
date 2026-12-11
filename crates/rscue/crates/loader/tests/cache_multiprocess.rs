@@ -34,7 +34,10 @@ fn child_loads_shared_module() {
         panic!("malformed {CHILD_ENV}");
     };
 
-    let client = UreqOciRegistryClient::new(CueRegistryConfig::parse(registry_host).unwrap());
+    let client = UreqOciRegistryClient::with_environment(
+        CueRegistryConfig::parse(registry_host).unwrap(),
+        rscue_loader::auth::Environment::from_vars([("CUE_CONFIG_DIR", "/nonexistent/rscue-test-config")]),
+    );
     let registry = CueModuleRegistry::new(OsFileSystem, CueModFileParser, client, true);
     let mut loader = CuePackageLoader::new(
         registry,

@@ -202,15 +202,7 @@ impl CueCacheLayout {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| cache_error(parent, e))?;
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|e| cache_error(&path, e))?;
-        file.lock().map_err(|e| cache_error(&path, e))?;
-        Ok(file)
+        lock_file(&path).map_err(|e| cache_error(&path, e))
     }
 
     /// Extracts a downloaded module `.zip` archive directly into a [`MemoryFileSystem`]
@@ -285,6 +277,19 @@ fn sweep_temp_files(files: &[&Path], extract_dir: &Path) {
     }
 }
 
+/// Opens (creating, never truncating) and exclusively locks `path`, like Go's
+/// `lockedfile.MutexAt(path).Lock()`. The lock is released when the file is dropped.
+pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// How long Go `cue`'s `robustio` keeps retrying transient file errors.
 const ROBUST_RETRY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -315,7 +320,7 @@ fn retry_transient_for<T>(
 /// Runs a file operation like Go `cue`'s `robustio`: on Windows, a file briefly held open by
 /// another process (a concurrent `cue`, an antivirus scanner) makes renames and removals fail
 /// with errors that clear up by waiting.
-fn robust<T>(op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+pub(crate) fn robust<T>(op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     retry_transient_for(ROBUST_RETRY_TIMEOUT, is_ephemeral_error, op)
 }
 

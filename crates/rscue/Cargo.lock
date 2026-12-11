@@ -1141,6 +1141,7 @@ name = "rscue-loader"
 version = "0.18.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "flate2",
  "hex",
  "rayon",
@@ -1153,6 +1154,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "smallvec",
+ "tempfile",
  "thiserror",
  "ureq",
  "zip",
