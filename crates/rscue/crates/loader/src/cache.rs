@@ -174,7 +174,7 @@ impl CueCacheLayout {
             }
             return Err(err);
         }
-        std::fs::remove_file(&partial_path).map_err(|e| cache_error(&partial_path, e))?;
+        robust(|| std::fs::remove_file(&partial_path)).map_err(|e| cache_error(&partial_path, e))?;
         make_dirs_read_only(&dir);
         Ok(dir)
     }
@@ -294,11 +294,16 @@ fn retry_transient_for<T>(
     is_transient: impl Fn(&std::io::Error) -> bool,
     mut op: impl FnMut() -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    let start = Instant::now();
+    // Like Go's `robustio`, the timeout counts from the first transient failure.
+    let mut first_failure: Option<Instant> = None;
     let mut delay = Duration::from_millis(1);
     loop {
         match op() {
-            Err(err) if is_transient(&err) && start.elapsed() + delay < timeout => {
+            Err(err) if is_transient(&err) => {
+                let start = *first_failure.get_or_insert_with(Instant::now);
+                if start.elapsed() + delay >= timeout {
+                    return Err(err);
+                }
                 std::thread::sleep(delay);
                 delay = (delay * 2).min(Duration::from_millis(100));
             }
@@ -413,7 +418,7 @@ pub fn remove_cache_dir(path: &Path) -> std::io::Result<()> {
     if !meta.is_dir() {
         update_permissions(path, owner_writable);
         // A Windows directory symlink or junction is removed with `remove_dir`.
-        return std::fs::remove_file(path).or_else(|err| {
+        return robust(|| std::fs::remove_file(path)).or_else(|err| {
             if meta.file_type().is_symlink() {
                 std::fs::remove_dir(path)
             } else {
@@ -450,7 +455,8 @@ struct CollisionChecker(FxHashMap<String, (String, bool)>);
 
 impl CollisionChecker {
     fn check(&mut self, path: &str, is_dir: bool) -> Result<(), String> {
-        match self.0.get(&path.to_lowercase()) {
+        let folded = fold_case(path);
+        match self.0.get(&folded) {
             Some((other, _)) if other != path => {
                 return Err(format!(
                     "case-insensitive file name collision: {other:?} and {path:?}"
@@ -462,7 +468,7 @@ impl CollisionChecker {
             Some(_) if !is_dir => return Err(format!("multiple entries for file {path:?}")),
             Some(_) => {}
             None => {
-                self.0.insert(path.to_lowercase(), (path.to_owned(), is_dir));
+                self.0.insert(folded, (path.to_owned(), is_dir));
             }
         }
         match path.rsplit_once('/') {
@@ -470,6 +476,46 @@ impl CollisionChecker {
             None => Ok(()),
         }
     }
+}
+
+/// Go `path.Clean(p) == p` for a relative slash path: non-empty, with no empty, `.` or `..`
+/// elements.
+fn is_clean_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .split('/')
+            .all(|element| !element.is_empty() && element != "." && element != "..")
+}
+
+/// A key that is equal for names Go's `strToFold` (Unicode simple case folding) treats as equal:
+/// each char is mapped through upper- then lowercase when both are single chars, which also
+/// joins already-lowercase variants such as `ſ`/`s` and `ς`/`σ`. Checked against Go 1.27's
+/// `unicode.SimpleFold` over every code point: the only differences are case pairs added in
+/// Unicode versions newer than Go's tables, which this joins too (rejecting slightly more).
+fn fold_case(s: &str) -> String {
+    fn single_char(mut chars: impl Iterator<Item = char>) -> Option<char> {
+        let first = chars.next()?;
+        chars.next().is_none().then_some(first)
+    }
+    s.chars()
+        .map(|c| {
+            match c {
+                // Go keeps dotless `ı` distinct from `i`.
+                '\u{131}' => return c,
+                // Pairs Go's SimpleFold joins that have no single-char case mapping.
+                '\u{1FD3}' => return '\u{390}',
+                '\u{1FE3}' => return '\u{3B0}',
+                '\u{FB05}' => return '\u{FB06}',
+                _ => {}
+            }
+            // Upper- then lowercase joins `ſ`/`s`, `ς`/`σ`; when the uppercase is several chars
+            // (e.g. Greek `ᾀ` -> "ἈΙ"), lowercase alone still joins it with its titlecase `ᾈ`.
+            single_char(c.to_uppercase())
+                .and_then(|u| single_char(u.to_lowercase()))
+                .or_else(|| single_char(c.to_lowercase()))
+                .unwrap_or(c)
+        })
+        .collect()
 }
 
 /// Validates and reads all regular file entries from a CUE module zip archive.
@@ -487,14 +533,28 @@ pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<
         let mut file = archive.by_index(i).map_err(|e| LoaderError::ZipError {
             message: format!("failed to read zip entry #{i}: {e}"),
         })?;
-        if file.is_dir() {
-            continue;
-        }
         let raw_name = file.name().to_owned();
         if raw_name.contains('\\') || raw_name.starts_with('/') {
             return Err(LoaderError::ZipError {
                 message: format!("unsafe zip entry path '{raw_name}'"),
             });
+        }
+        // Like Go `modzip.CheckZip`: every entry, directories included, must be a clean path
+        // and must not collide with another.
+        let (name, is_dir) = match raw_name.strip_suffix('/') {
+            Some(dir) => (dir, true),
+            None => (raw_name.as_str(), file.is_dir()),
+        };
+        if !is_clean_path(name) {
+            return Err(LoaderError::ZipError {
+                message: format!("zip entry path '{raw_name}' is not clean"),
+            });
+        }
+        collisions
+            .check(name, is_dir)
+            .map_err(|message| LoaderError::ZipError { message })?;
+        if is_dir {
+            continue;
         }
         let Some(rel_path) = file.enclosed_name() else {
             return Err(LoaderError::ZipError {
@@ -511,10 +571,6 @@ pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<
                 message: format!("unsafe zip entry path '{raw_name}'"),
             });
         }
-
-        collisions
-            .check(&raw_name, false)
-            .map_err(|message| LoaderError::ZipError { message })?;
 
         if let Some(mode) = file.unix_mode()
             && (mode & 0o170000) == 0o120000
@@ -616,6 +672,19 @@ mod tests {
             Err(std::io::Error::from(ErrorKind::NotFound))
         });
         assert_eq!((result.unwrap_err().kind(), calls), (ErrorKind::NotFound, 1));
+
+        // The timeout counts from the first transient failure, not from the first attempt.
+        let mut calls = 0;
+        let result = retry_transient_for(Duration::from_millis(50), transient, || {
+            calls += 1;
+            if calls == 1 {
+                std::thread::sleep(Duration::from_millis(80));
+                Err(denied())
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(result.unwrap(), 2);
 
         let start = Instant::now();
         let result: std::io::Result<()> =

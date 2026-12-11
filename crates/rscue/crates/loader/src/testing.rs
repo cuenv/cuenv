@@ -147,7 +147,7 @@ impl Drop for MockRegistry {
     }
 }
 
-/// Builds a module archive (zip of `files` plus the `cue.mod/module.cue` bytes, which `files` must contain).
+/// Builds a module archive (zip of `files`, where names ending in `/` are directory entries, plus the `cue.mod/module.cue` bytes, which `files` must contain).
 pub fn module_archive<K: AsRef<str>, V: AsRef<[u8]>>(files: &[(K, V)]) -> DownloadedModuleArchive {
     let module_file_bytes = files
         .iter()
@@ -158,8 +158,13 @@ pub fn module_archive<K: AsRef<str>, V: AsRef<[u8]>>(files: &[(K, V)]) -> Downlo
     {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
         for (name, bytes) in files {
-            zip.start_file(name.as_ref(), zip::write::SimpleFileOptions::default())
-                .expect("zip entry");
+            let options = zip::write::SimpleFileOptions::default();
+            // A name ending in `/` is written as a directory entry.
+            if name.as_ref().ends_with('/') {
+                zip.add_directory(name.as_ref(), options).expect("zip dir");
+                continue;
+            }
+            zip.start_file(name.as_ref(), options).expect("zip entry");
             zip.write_all(bytes.as_ref()).expect("zip write");
         }
         zip.finish().expect("zip finish");

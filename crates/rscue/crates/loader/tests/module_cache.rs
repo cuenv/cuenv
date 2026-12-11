@@ -321,6 +321,31 @@ fn archives_with_colliding_entries_are_rejected_before_caching() {
             ("demo", "package demo\n"),
             ("demo/x.cue", "package x\n"),
         ],
+        // Unclean paths name the same file twice.
+        [
+            module_cue,
+            ("foo.cue", "package demo\n"),
+            ("./foo.cue", "package demo\n"),
+        ],
+        [
+            module_cue,
+            ("a/b.cue", "package a\n"),
+            ("a//b.cue", "package a\n"),
+        ],
+        // Directory entries take part in collisions, as in Go `modzip`.
+        [module_cue, ("Demo/", ""), ("demo/x.cue", "package x\n")],
+        [module_cue, ("demo/", ""), ("demo", "package demo\n")],
+        // Equal under Unicode case folding (Go `strToFold`), though both already lowercase.
+        [
+            module_cue,
+            ("\u{17F}.cue", "package demo\n"),
+            ("s.cue", "package demo\n"),
+        ],
+        [
+            module_cue,
+            ("\u{3C2}.cue", "package demo\n"),
+            ("\u{3C3}.cue", "package demo\n"),
+        ],
     ];
     for (i, files) in colliding.into_iter().enumerate() {
         let cache = TempCache::new(&format!("collision-{i}"));
@@ -387,4 +412,24 @@ fn unreadable_partial_marker_is_an_error_not_a_cache_hit() {
 
     assert!(found.is_err(), "find_extracted: {found:?}");
     assert!(ensured.is_err(), "ensure_extracted: {ensured:?}");
+}
+
+#[test]
+fn distinct_names_under_go_case_folding_are_accepted() {
+    let cache = TempCache::new("fold-distinct");
+    // Go's SimpleFold keeps dotless `ı` distinct from `i`.
+    let files = [
+        (
+            "cue.mod/module.cue",
+            "module: \"example.com/demo@v0\"\nlanguage: version: \"v0.18.0\"\n",
+        ),
+        ("\u{131}.cue", "package demo\n"),
+        ("i.cue", "package demo\n"),
+        ("sub/", ""),
+        ("sub/x.cue", "package sub\n"),
+    ];
+    cache
+        .layout
+        .ensure_extracted(MODULE, VERSION, || Ok(module_archive(&files)))
+        .unwrap();
 }
