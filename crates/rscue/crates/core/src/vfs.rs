@@ -97,6 +97,11 @@ impl<F: FileSystem + ?Sized> FileSystem for &F {
     }
 
     #[inline]
+    fn is_file(&self, path: &Path) -> bool {
+        (**self).is_file(path)
+    }
+
+    #[inline]
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, VfsError> {
         (**self).read_dir(path)
     }
@@ -126,6 +131,11 @@ impl<F: FileSystem + ?Sized> FileSystem for Arc<F> {
     #[inline]
     fn is_dir(&self, path: &Path) -> bool {
         (**self).is_dir(path)
+    }
+
+    #[inline]
+    fn is_file(&self, path: &Path) -> bool {
+        (**self).is_file(path)
     }
 
     #[inline]
@@ -391,6 +401,48 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::thread;
+
+    #[test]
+    fn adapters_forward_custom_is_file() {
+        struct SpecialFileSystem;
+
+        impl FileSystem for SpecialFileSystem {
+            fn read_to_string(&self, _: &Path) -> Result<String, VfsError> {
+                unreachable!()
+            }
+
+            fn read_bytes(&self, _: &Path) -> Result<Vec<u8>, VfsError> {
+                unreachable!()
+            }
+
+            fn exists(&self, _: &Path) -> bool {
+                true
+            }
+
+            fn is_dir(&self, _: &Path) -> bool {
+                false
+            }
+
+            fn is_file(&self, _: &Path) -> bool {
+                false
+            }
+
+            fn read_dir(&self, _: &Path) -> Result<Vec<DirEntry>, VfsError> {
+                unreachable!()
+            }
+
+            fn canonicalize(&self, _: &Path) -> Result<PathBuf, VfsError> {
+                unreachable!()
+            }
+        }
+
+        let path = Path::new("special");
+        let fs: Arc<dyn FileSystem> = Arc::new(SpecialFileSystem);
+        let borrowed = fs.as_ref();
+        assert!(fs.exists(path) && !fs.is_dir(path));
+        assert!(!FileSystem::is_file(&borrowed, path));
+        assert!(!FileSystem::is_file(&fs, path));
+    }
 
     #[test]
     fn memory_fs_crud_canonicalize_and_threads() {
