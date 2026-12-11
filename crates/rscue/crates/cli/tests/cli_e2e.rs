@@ -497,15 +497,26 @@ fn eval_and_export_render_multiple_expressions_as_a_batch() {
     }
 
     dir.write("output.json", "existing\n");
-    let output = run_rscue(
-        dir.path(),
-        &["export", "-e", "a", "-e", "bad", "-o", "output.json", "main.cue"],
-    );
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert_eq!(output.stderr, b"error: incomplete value string\n");
-    assert_eq!(
-        std::fs::read(dir.path().join("output.json")).unwrap(),
-        b"existing\n"
-    );
+    dir.write("text.cue", "ok: \"first\"\nwrong: 1\n");
+    for (args, error) in [
+        (
+            &["-e", "a", "-e", "bad", "main.cue"][..],
+            "error: incomplete value string\n",
+        ),
+        (
+            &["--out", "text", "-e", "ok", "-e", "wrong", "text.cue"],
+            "error: cannot export Int as text (expected concrete string)\n",
+        ),
+    ] {
+        let mut command = vec!["export", "-o", "output.json"];
+        command.extend_from_slice(args);
+        let output = run_rscue(dir.path(), &command);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, error.as_bytes());
+        assert_eq!(
+            std::fs::read(dir.path().join("output.json")).unwrap(),
+            b"existing\n"
+        );
+    }
 }
