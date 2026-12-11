@@ -81,3 +81,58 @@ fn file_config_with_strip_prefix_fetches_through_bearer_auth() {
     assert!(requests.iter().any(|r| r.starts_with("GET /token")));
     assert!(requests.contains(&"GET /v2/cue/lib/manifests/v1.0.0".to_owned()));
 }
+
+#[test]
+fn hash_as_repo_and_path_tag_prefix_configs_fetch_through_client() {
+    let registry = MockRegistry::start();
+    let files = module_files("example.com/foo/bar", "package bar\n");
+    registry.push_module(&format!("mods/{FOO_BAR_SHA256}"), "v1.2.0", &files);
+    registry.push_module("plain/example.com/foo/bar", "rel-v0.3.0", &files);
+    registry.push_module("plain/example.com/foo/bar", "v9.9.9", &files);
+
+    let hashed = client(&format!(
+        r#"inline:defaultRegistry: {{registry: "{}/mods", pathEncoding: "hashAsRepo"}}"#,
+        registry.host()
+    ));
+    assert_eq!(
+        hashed.list_module_versions("example.com/foo/bar").unwrap(),
+        ["v1.2.0"]
+    );
+    hashed
+        .fetch_module_archive("example.com/foo/bar", "v1.2.0")
+        .unwrap();
+
+    let prefixed = client(&format!(
+        r#"inline:defaultRegistry: {{registry: "{}/plain", prefixForTags: "rel-"}}"#,
+        registry.host()
+    ));
+    assert_eq!(
+        prefixed
+            .list_module_versions("example.com/foo/bar")
+            .unwrap(),
+        ["v0.3.0"]
+    );
+    prefixed
+        .fetch_module_archive("example.com/foo/bar", "v0.3.0")
+        .unwrap();
+}
+
+#[test]
+fn bearer_challenge_scopes_full_repository_name() {
+    let registry = MockRegistry::start();
+    registry.require_bearer_token("t");
+    let files = module_files("example.com/manifests/app", "package app\n");
+    registry.push_module("example.com/manifests/app", "v0.1.0", &files);
+
+    client(&registry.host())
+        .fetch_module_archive("example.com/manifests/app", "v0.1.0")
+        .unwrap();
+
+    assert!(
+        registry
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("GET /token")
+                && r.contains("scope=repository%3Aexample.com%2Fmanifests%2Fapp%3Apull"))
+    );
+}

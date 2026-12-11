@@ -217,7 +217,14 @@ defaultRegistry: registry: "ok.com""#,
         ("myreg", "invalid host name"),
         ("[::1]foo", "invalid host name"),
         ("my_org.example/foo=r.example", "invalid module path"),
+        ("example.com/con=r.example", "invalid module path"),
+        ("con.com/foo=r.example", "invalid module path"),
+        ("example.com/lpt9.x=r.example", "invalid module path"),
     ];
+    let too_long = format!("r.example/{}", "a".repeat(256));
+    let cases = cases
+        .into_iter()
+        .chain([(too_long.as_str(), "repository name too long")]);
     for (spec, want) in cases {
         let err = CueRegistryConfig::parse(spec).expect_err(spec).to_string();
         assert!(err.contains(want), "{spec}: got {err:?}, want {want:?}");
@@ -286,4 +293,16 @@ fn simple_specs_match_go_host_and_prefix_forms() {
         ),
         Some(loc("https", "r.example", "repo", "v0.1.0"))
     );
+}
+
+#[test]
+fn accepts_go_valid_edge_cases() {
+    let max_repo = format!("r.example/{}", "a".repeat(255));
+    for spec in [
+        max_repo.as_str(),
+        "example.com/com0=r.example",
+        "example.com/con1=r.example",
+    ] {
+        CueRegistryConfig::parse(spec).unwrap_or_else(|e| panic!("{spec}: {e}"));
+    }
 }

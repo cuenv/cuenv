@@ -235,6 +235,56 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
     stream.flush()
 }
 
+/// An OCI Distribution v2 endpoint under `/v2/`, split into repository and reference.
+enum Endpoint<'a> {
+    Ping,
+    Manifest {
+        repository: &'a str,
+        reference: &'a str,
+    },
+    Blob {
+        repository: &'a str,
+        digest: &'a str,
+    },
+    Tags {
+        repository: &'a str,
+    },
+}
+
+impl<'a> Endpoint<'a> {
+    /// Parses the path after `/v2/`. References never contain `/`, so the endpoint kind is read
+    /// from the end; repository names may themselves contain `manifests` or `blobs` elements.
+    fn parse(rest: &'a str) -> Option<Self> {
+        if rest.is_empty() {
+            return Some(Self::Ping);
+        }
+        if let Some(repository) = rest.strip_suffix("/tags/list") {
+            return Some(Self::Tags { repository });
+        }
+        let (head, reference) = rest.rsplit_once('/')?;
+        if let Some(repository) = head.strip_suffix("/manifests") {
+            return Some(Self::Manifest {
+                repository,
+                reference,
+            });
+        }
+        let repository = head.strip_suffix("/blobs")?;
+        Some(Self::Blob {
+            repository,
+            digest: reference,
+        })
+    }
+
+    fn repository(&self) -> &'a str {
+        match self {
+            Self::Ping => "",
+            Self::Manifest { repository, .. }
+            | Self::Blob { repository, .. }
+            | Self::Tags { repository } => repository,
+        }
+    }
+}
+
 fn route(state: &State, addr: SocketAddr, target: &str, authorization: Option<&str>) -> Response {
     let path = target.split_once('?').map_or(target, |(p, _)| p);
     if path == "/token" {
@@ -242,30 +292,28 @@ fn route(state: &State, addr: SocketAddr, target: &str, authorization: Option<&s
         let body = serde_json::json!({ "token": token, "expires_in": 300 });
         return Response::new("200 OK", "application/json", body.to_string().into_bytes());
     }
-    let Some(rest) = path.strip_prefix("/v2/") else {
+    let Some(endpoint) = path.strip_prefix("/v2/").and_then(Endpoint::parse) else {
         return Response::not_found();
     };
     if let Some(token) = &state.bearer_token
         && authorization != Some(format!("Bearer {token}").as_str())
     {
-        let repository = ["/manifests/", "/blobs/", "/tags/list"]
-            .iter()
-            .find_map(|sep| rest.split_once(sep).map(|(repo, _)| repo))
-            .unwrap_or_default();
         let mut response = Response::new("401 Unauthorized", "application/json", Vec::new());
         response.headers.push((
             "WWW-Authenticate",
             format!(
-                "Bearer realm=\"http://{addr}/token\",service=\"mock\",scope=\"repository:{repository}:pull\""
+                "Bearer realm=\"http://{addr}/token\",service=\"mock\",scope=\"repository:{}:pull\"",
+                endpoint.repository()
             ),
         ));
         return response;
     }
-    if rest.is_empty() {
-        return Response::new("200 OK", "application/json", b"{}".to_vec());
-    }
-    if let Some((repository, reference)) = rest.rsplit_once("/manifests/") {
-        return match state
+    match endpoint {
+        Endpoint::Ping => Response::new("200 OK", "application/json", b"{}".to_vec()),
+        Endpoint::Manifest {
+            repository,
+            reference,
+        } => match state
             .manifests
             .get(&(repository.to_owned(), reference.to_owned()))
         {
@@ -277,27 +325,26 @@ fn route(state: &State, addr: SocketAddr, target: &str, authorization: Option<&s
                 response
             }
             None => Response::not_found(),
-        };
-    }
-    if let Some((repository, digest)) = rest.rsplit_once("/blobs/") {
-        return match state.blobs.get(&(repository.to_owned(), digest.to_owned())) {
-            Some(blob) => Response::new("200 OK", "application/octet-stream", blob.clone()),
-            None => Response::not_found(),
-        };
-    }
-    if let Some(repository) = rest.strip_suffix("/tags/list") {
-        let mut tags: Vec<&str> = state
-            .manifests
-            .keys()
-            .filter(|(repo, reference)| repo == repository && !reference.starts_with("sha256:"))
-            .map(|(_, tag)| tag.as_str())
-            .collect();
-        if tags.is_empty() {
-            return Response::not_found();
+        },
+        Endpoint::Blob { repository, digest } => {
+            match state.blobs.get(&(repository.to_owned(), digest.to_owned())) {
+                Some(blob) => Response::new("200 OK", "application/octet-stream", blob.clone()),
+                None => Response::not_found(),
+            }
         }
-        tags.sort_unstable();
-        let body = serde_json::json!({ "name": repository, "tags": tags });
-        return Response::new("200 OK", "application/json", body.to_string().into_bytes());
+        Endpoint::Tags { repository } => {
+            let mut tags: Vec<&str> = state
+                .manifests
+                .keys()
+                .filter(|(repo, reference)| repo == repository && !reference.starts_with("sha256:"))
+                .map(|(_, tag)| tag.as_str())
+                .collect();
+            if tags.is_empty() {
+                return Response::not_found();
+            }
+            tags.sort_unstable();
+            let body = serde_json::json!({ "name": repository, "tags": tags });
+            Response::new("200 OK", "application/json", body.to_string().into_bytes())
+        }
     }
-    Response::not_found()
 }

@@ -15,6 +15,9 @@ use sha2::{Digest, Sha256};
 use crate::error::LoaderError;
 use crate::modfile::{ModValue, parse_static_cue};
 
+/// OCI distribution-spec limit on repository name length.
+const MAX_REPOSITORY_LEN: usize = 255;
+
 /// Default CUE OCI registry host.
 pub const DEFAULT_CUE_REGISTRY: &str = "registry.cue.works";
 
@@ -330,6 +333,11 @@ fn parse_registry(raw: &str) -> Result<RegistryTarget, LoaderError> {
     if repository.contains([':', '@']) {
         return Err(config_error("cannot have an associated tag or digest"));
     }
+    if repository.len() > MAX_REPOSITORY_LEN {
+        return Err(config_error(format!(
+            "invalid registry {raw:?}: repository name too long"
+        )));
+    }
     if addr.contains('/') && !is_valid_repository(repository) {
         return Err(config_error(format!("invalid reference syntax ({addr:?})")));
     }
@@ -424,6 +432,16 @@ fn is_valid_repository(path: &str) -> bool {
     })
 }
 
+/// Go `module` rejects path elements whose stem (before the first `.`) is a Windows device name.
+fn is_windows_reserved(element: &str) -> bool {
+    let stem = element.split('.').next().unwrap_or_default();
+    matches!(stem, "con" | "prn" | "aux" | "nul")
+        || matches!(
+            stem.as_bytes(),
+            [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
+        )
+}
+
 /// Module path prefix without a version (Go `module.CheckPathWithoutVersion`):
 /// an OCI repository name whose first element is a dotted domain.
 fn check_module_prefix(prefix: &str) -> Result<(), LoaderError> {
@@ -433,7 +451,7 @@ fn check_module_prefix(prefix: &str) -> Result<(), LoaderError> {
         && first
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'));
-    if !first_ok || !is_valid_repository(prefix) {
+    if !first_ok || !is_valid_repository(prefix) || prefix.split('/').any(is_windows_reserved) {
         return Err(config_error(format!("invalid module path {prefix:?}")));
     }
     Ok(())
