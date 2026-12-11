@@ -2,13 +2,13 @@
 //! `golang.org/x/oauth2`): refreshing `cue login` tokens and the device authorization flow.
 
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use chrono::Utc;
 use serde::Deserialize;
 use ureq::Agent;
 
-use super::{RegistryLogin, auth_error, http_agent, read_limited};
+use super::{RegistryLogin, auth_error, http_agent, read_limited, server_duration};
 use crate::LoaderError;
 
 /// `Authorization` for an empty client ID and secret, which `oauth2` tries first.
@@ -197,7 +197,7 @@ impl RegistryOAuth {
             },
             verification_uri_complete: parsed.verification_uri_complete,
             expires_at: (parsed.expires_in > 0)
-                .then(|| started + Duration::from_secs(parsed.expires_in)),
+                .then(|| started + server_duration(parsed.expires_in)),
             interval: parsed.interval,
         })
     }
@@ -215,7 +215,7 @@ impl RegistryOAuth {
             authorization.interval
         };
         loop {
-            let wait = Duration::from_secs(interval);
+            let wait = server_duration(interval);
             if authorization
                 .expires_at
                 .is_some_and(|deadline| Instant::now() + wait > deadline)
@@ -296,12 +296,7 @@ impl RegistryOAuth {
             access_token: parsed.access_token,
             token_type: parsed.token_type,
             refresh_token: parsed.refresh_token,
-            expiry: (expires_in > 0).then(|| {
-                Utc::now()
-                    + chrono::TimeDelta::seconds(
-                        i64::try_from(expires_in).unwrap_or(i64::MAX / 1000),
-                    )
-            }),
+            expiry: (expires_in > 0).then(|| Utc::now() + server_duration(expires_in)),
         })
     }
 }

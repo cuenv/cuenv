@@ -89,6 +89,12 @@ pub(crate) fn http_agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
+/// A lifetime or interval in seconds sent by a server, capped at `i32::MAX` (about 68 years) as
+/// Go's `oauth2` caps `expires_in`, so adding it to the current time cannot overflow.
+pub(crate) fn server_duration(seconds: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(seconds.min(i32::MAX as u64))
+}
+
 /// An `Authorization: Basic` header value.
 pub(crate) fn basic_auth(username: &str, password: &str) -> String {
     use base64::Engine as _;

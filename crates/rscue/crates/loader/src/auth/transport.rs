@@ -18,7 +18,7 @@ use super::challenge::{self, Challenge};
 use super::scope::Scope;
 use super::{
     CueLogins, DockerConfig, Environment, ExecCredentialHelper, RegistryLogin, RegistryOAuth,
-    basic_auth, logins_path,
+    basic_auth, logins_path, server_duration,
 };
 use crate::LoaderError;
 
@@ -317,7 +317,7 @@ impl OciHost {
         self.tokens.push(ScopedToken {
             scope,
             token: access.clone(),
-            expires: Some(Instant::now() + Duration::from_secs(lifetime)),
+            expires: Some(Instant::now() + server_duration(lifetime)),
         });
         Ok(access)
     }

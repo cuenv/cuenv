@@ -341,6 +341,31 @@ printf '{\"Username\":\"helper-user\",\"Secret\":\"helper-pw\"}'
     );
 }
 
+/// A huge `expires_in` is capped at `i32::MAX` seconds (about 68 years) like Go's `oauth2`,
+/// instead of overflowing the expiry.
+#[test]
+fn refreshed_login_with_huge_lifetime_is_capped() {
+    let setup = Setup::new();
+    let host = setup.registry.host();
+    setup.registry.require_bearer_token("new-tok");
+    setup.registry.set_oauth_refresh(OAuthRefresh {
+        refresh_token: "r1".into(),
+        access_token: "new-tok".into(),
+        expires_in: u64::MAX,
+    });
+    setup.write_logins(&format!(
+        r#"{{"registries":{{"{host}":{{"access_token":"old","refresh_token":"r1","expiry":"2001-01-01T00:00:00Z"}}}}}}"#
+    ));
+
+    fetch(&setup.client(setup.env(&[]))).unwrap();
+
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(setup.logins_path()).unwrap()).unwrap();
+    let year = year_of(stored["registries"][&host]["expiry"].as_str().unwrap());
+    let now = year_of(&chrono::Utc::now().to_rfc3339());
+    assert!((now + 67..=now + 69).contains(&year), "{year}");
+}
+
 #[test]
 fn expired_login_is_refreshed_and_written_back() {
     let setup = Setup::new();

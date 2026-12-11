@@ -65,7 +65,7 @@ pub enum Command {
 }
 
 /// Arguments for `rscue login`.
-#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+#[derive(Clone, Default, Args, PartialEq, Eq)]
 #[command(long_about = "Log into a CUE registry via the OAuth 2.0 Device Authorization Grant.
 Without an argument, CUE_REGISTRY is used if it points to a single registry.
 
@@ -81,6 +81,16 @@ pub struct LoginArgs {
     /// Provide an access token rather than starting the OAuth device flow.
     #[arg(long)]
     pub token: Option<String>,
+}
+
+/// The token is a credential, so it is never printed.
+impl std::fmt::Debug for LoginArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginArgs")
+            .field("registry", &self.registry)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// Arguments for `rscue eval`.
@@ -444,5 +454,20 @@ mod tests {
         let cli = Cli::try_parse_from(["rscue", "-C", "/tmp", "version"]).unwrap();
         assert_eq!(cli.chdir, Some(PathBuf::from("/tmp")));
         assert!(matches!(cli.command, Command::Version(_)));
+    }
+}
+
+#[cfg(test)]
+mod login_args_tests {
+    use super::LoginArgs;
+
+    #[test]
+    fn debug_hides_the_token() {
+        let args = LoginArgs {
+            registry: Some("r.example".into()),
+            token: Some("appv1_secret".into()),
+        };
+        let printed = format!("{args:?}");
+        assert!(!printed.contains("secret") && printed.contains("r.example"), "{printed}");
     }
 }
