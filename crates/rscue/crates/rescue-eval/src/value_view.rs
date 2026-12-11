@@ -16,7 +16,7 @@ use rescue_core::{
     ValidatorError, ValueKind, ValueView,
 };
 use rescue_syntax::FieldConstraint;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::error::BottomPayload;
@@ -428,6 +428,53 @@ impl ValueView for EvalNode {
     }
 
     fn is_concrete(&self) -> bool {
+        fn is_concrete_memo(node: &EvalNode, memo: &mut FxHashMap<usize, bool>) -> bool {
+            match node {
+                EvalNode::Null => true,
+                EvalNode::Bool(Some(_))
+                | EvalNode::Int(Some(_))
+                | EvalNode::Float(Some(_))
+                | EvalNode::String(Some(_))
+                | EvalNode::Bytes(Some(_)) => true,
+                EvalNode::Struct { fields, .. } => {
+                    let key = (node as *const EvalNode) as usize;
+                    if let Some(&cached) = memo.get(&key) {
+                        return cached;
+                    }
+                    memo.insert(key, false);
+                    let ok = fields
+                        .iter()
+                        .filter(|(info, _)| info.is_exported_data())
+                        .all(|(info, val)| !info.is_required && is_concrete_memo(val, memo));
+                    memo.insert(key, ok);
+                    ok
+                }
+                EvalNode::List { elems, is_open, .. } => {
+                    if *is_open {
+                        return false;
+                    }
+                    let key = (node as *const EvalNode) as usize;
+                    if let Some(&cached) = memo.get(&key) {
+                        return cached;
+                    }
+                    memo.insert(key, false);
+                    let ok = elems.iter().all(|e| is_concrete_memo(e, memo));
+                    memo.insert(key, ok);
+                    ok
+                }
+                EvalNode::Top
+                | EvalNode::Bottom(_)
+                | EvalNode::Bool(None)
+                | EvalNode::Int(None)
+                | EvalNode::Float(None)
+                | EvalNode::Number
+                | EvalNode::String(None)
+                | EvalNode::Bytes(None)
+                | EvalNode::Bound { .. }
+                | EvalNode::Disjunction { .. }
+                | EvalNode::Validator { .. } => false,
+            }
+        }
         match self {
             Self::Null => true,
             Self::Bool(Some(_))
@@ -435,12 +482,9 @@ impl ValueView for EvalNode {
             | Self::Float(Some(_))
             | Self::String(Some(_))
             | Self::Bytes(Some(_)) => true,
-            Self::Struct { fields, .. } => fields
-                .iter()
-                .filter(|(info, _)| info.is_exported_data())
-                .all(|(info, val)| !info.is_required && val.is_concrete()),
-            Self::List { elems, is_open, .. } => {
-                !is_open && elems.iter().all(|e| e.is_concrete())
+            Self::Struct { .. } | Self::List { .. } => {
+                let mut memo = FxHashMap::default();
+                is_concrete_memo(self, &mut memo)
             }
             Self::Top
             | Self::Bottom(_)
@@ -828,34 +872,48 @@ impl EvaluatedValue {
     /// Recursively collects all hard bottom errors reachable in non-optional exported/hidden fields.
     pub fn collect_errors(&self) -> Vec<BottomInfo<'_>> {
         let mut out = Vec::new();
-        collect_node_errors(&self.root, &mut out);
+        let mut visited = FxHashSet::default();
+        collect_node_errors(&self.root, &mut visited, &mut out);
         out
     }
 }
 
-fn collect_node_errors<'a>(node: &'a EvalNode, out: &mut Vec<BottomInfo<'a>>) {
+fn collect_node_errors<'a>(
+    node: &'a EvalNode,
+    visited: &mut FxHashSet<usize>,
+    out: &mut Vec<BottomInfo<'a>>,
+) {
     match node {
         EvalNode::Bottom(b) if !b.kind.is_incomplete() => {
             out.push(b.as_info());
         }
         EvalNode::Struct { fields, .. } => {
+            if !visited.insert((node as *const EvalNode) as usize) {
+                return;
+            }
             for (info, child) in fields {
                 if info.is_optional {
                     continue;
                 }
-                collect_node_errors(child, out);
+                collect_node_errors(child, visited, out);
             }
         }
         EvalNode::List { elems, .. } => {
+            if !visited.insert((node as *const EvalNode) as usize) {
+                return;
+            }
             for elem in elems {
-                collect_node_errors(elem, out);
+                collect_node_errors(elem, visited, out);
             }
         }
         EvalNode::Disjunction {
             default_node: Some(def),
             ..
         } => {
-            collect_node_errors(def, out);
+            if !visited.insert((node as *const EvalNode) as usize) {
+                return;
+            }
+            collect_node_errors(def, visited, out);
         }
         _ => {}
     }

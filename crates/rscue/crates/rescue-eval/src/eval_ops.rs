@@ -18,8 +18,9 @@ use rescue_syntax::FieldConstraint;
 use smallvec::SmallVec;
 
 use crate::engine::{
-    EngineState, TagBinding, call_unifier, eval_struct_recipes_with_policies,
-    eval_vertex_with_policies, try_unwrap_vertex_recipes, unify_vertices_with_policies,
+    EngineState, TagBinding, call_unifier, compute_conjunct_key, compute_recipes_conjunct_key,
+    eval_struct_recipes_with_policies, eval_vertex_with_policies, try_fast_reuse_pure_def,
+    try_unwrap_vertex_recipes, unify_vertices_with_policies,
 };
 use crate::error::BottomPayload;
 use crate::graph::{
@@ -68,7 +69,7 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
-    if state.expr_depth > 90 {
+    if state.expr_depth > 1536 {
         let span = state.hir.expr(expr_id).span();
         return state.arena.alloc_val(
             VertexValue::bottom(
@@ -281,9 +282,31 @@ where
             );
             if label.is_definition() && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
             {
+                let is_pkg_base = matches!(
+                    state.arena.vertex(base_vid).value,
+                    VertexValue::Builtin(BuiltinTarget::CuePackage { .. })
+                );
+                let allow_sib = current_allow_siblings(env, state);
+                let can_cache_def = is_pkg_base
+                    && state.arena.vertex(res).state == EvalState::Evaluated
+                    && state.eval_delegations.is_empty()
+                    && state.speculative_redirects.is_empty()
+                    && state.transient_cycles.is_empty()
+                    && state.pending_cycle_checks.is_empty()
+                    && !cycle_detector.is_visiting_struct(res)
+                    && !cycle_detector.is_evaluating(res)
+                    && !state.active_expand.contains(&res);
+                let res_epoch = state.arena.vertex(res).epoch;
+                if can_cache_def
+                    && let Some(&cached) = state.closed_def_cache.get(&(res, allow_sib))
+                    && state.closed_def_epochs.get(&(res, allow_sib)).copied() == Some(res_epoch)
+                    && !cycle_detector.is_visiting_struct(cached)
+                    && !cycle_detector.is_evaluating(cached)
+                {
+                    return cached;
+                }
                 let mut recipes = Vec::new();
                 let mut extra = Vec::new();
-                let allow_sib = current_allow_siblings(env, state);
                 let cm = CloseMode::RecursiveClosed {
                     allow_embedding_siblings: allow_sib,
                 };
@@ -315,6 +338,21 @@ where
                         cycle_detector,
                         default_resolver,
                     );
+                    if can_cache_def
+                        && state.eval_delegations.is_empty()
+                        && state.speculative_redirects.is_empty()
+                        && state.transient_cycles.is_empty()
+                        && state.pending_cycle_checks.is_empty()
+                        && state.arena.vertex(closed_v).state == EvalState::Evaluated
+                        && !matches!(state.arena.vertex(closed_v).value, VertexValue::Bottom(_))
+                        && !has_hard_bottom_recursive(
+                            &state.arena.vertex(closed_v).value,
+                            &state.arena,
+                        )
+                    {
+                        state.closed_def_cache.insert((res, allow_sib), closed_v);
+                        state.closed_def_epochs.insert((res, allow_sib), res_epoch);
+                    }
                     return closed_v;
                 }
             }
@@ -610,7 +648,14 @@ where
                 && !has_evaluating_field
                 && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
             {
-                if state.eval_depth > 28 {
+                if state.eval_depth > 1024
+                    || state
+                        .active_def_lookups
+                        .iter()
+                        .filter(|&&r| r == res)
+                        .count()
+                        >= 14
+                {
                     return state.arena.alloc_val(
                         VertexValue::bottom(
                             BottomKind::StructuralCycle,
@@ -619,6 +664,25 @@ where
                         ),
                         span,
                     );
+                }
+                let is_pkg_root = state.arena.env(target_env).kind == ScopeKind::PackageRoot;
+                let allow_sib = current_allow_siblings(target_env, state);
+                let can_read_def = is_pkg_root
+                    && (state.speculative_redirects.is_empty() || state.speculative_hits == 0)
+                    && state.transient_cycles.is_empty()
+                    && state.pending_cycle_checks.is_empty()
+                    && !cycle_detector.is_visiting_struct(res)
+                    && !cycle_detector.is_evaluating(res)
+                    && !state.active_expand.contains(&res);
+                let can_cache_def = can_read_def && state.eval_delegations.is_empty();
+                let res_epoch = state.arena.vertex(res).epoch;
+                if can_read_def
+                    && let Some(&cached) = state.closed_def_cache.get(&(res, allow_sib))
+                    && state.closed_def_epochs.get(&(res, allow_sib)).copied() == Some(res_epoch)
+                    && !cycle_detector.is_visiting_struct(cached)
+                    && !cycle_detector.is_evaluating(cached)
+                {
+                    return cached;
                 }
                 if !cycle_detector.is_visiting_struct(res) && !state.active_expand.contains(&res) {
                     materialize_vertex_with_policies(
@@ -633,10 +697,8 @@ where
                     );
                 }
                 let res_origins = state.arena.vertex(res).origin_structs.clone();
-                let res_conjs = state.arena.vertex(res).conjuncts.len();
                 let mut recipes = Vec::new();
                 let mut extra = Vec::new();
-                let allow_sib = current_allow_siblings(target_env, state);
                 let cm = CloseMode::RecursiveClosed {
                     allow_embedding_siblings: allow_sib,
                 };
@@ -653,12 +715,20 @@ where
                     cycle_detector,
                     default_resolver,
                 ) {
+                    let key = compute_recipes_conjunct_key(&recipes, &extra, state);
+                    let conj_count = recipes.len() + extra.len();
                     let closed_v = state.arena.alloc_vertex(Vertex::new(span));
-                    if let Err(cyc) =
-                        cycle_detector.enter_struct_path(closed_v, &res_origins, res_conjs, span)
-                    {
+                    if let Err(cyc) = cycle_detector.enter_struct_path_with_key(
+                        closed_v,
+                        &res_origins,
+                        conj_count,
+                        key,
+                        span,
+                    ) {
                         return state.arena.alloc_val(VertexValue::Bottom(cyc), span);
                     }
+                    state.closed_def_origins.insert(closed_v, res);
+                    state.active_def_lookups.push(res);
                     let caller_env = state.arena.vertex(res).conjuncts.first().map(|c| c.env);
                     state.eval_depth += 1;
                     crate::engine::eval_struct_recipes_with_caller_env(
@@ -675,14 +745,48 @@ where
                         default_resolver,
                     );
                     state.eval_depth -= 1;
+                    state.active_def_lookups.pop();
                     cycle_detector.exit_struct_path();
+                    if can_cache_def
+                        && state.eval_delegations.is_empty()
+                        && state.speculative_redirects.is_empty()
+                        && state.transient_cycles.is_empty()
+                        && state.pending_cycle_checks.is_empty()
+                        && state.arena.vertex(closed_v).state == EvalState::Evaluated
+                        && !matches!(state.arena.vertex(closed_v).value, VertexValue::Bottom(_))
+                        && !has_hard_bottom_recursive(
+                            &state.arena.vertex(closed_v).value,
+                            &state.arena,
+                        )
+                    {
+                        state.closed_def_cache.insert((res, allow_sib), closed_v);
+                        state.closed_def_epochs.insert((res, allow_sib), res_epoch);
+                    }
                     return closed_v;
                 }
             } else if label.is_definition()
                 && state.arena.vertex(res).state == EvalState::Evaluated
                 && let VertexValue::Disjunction(d) = state.arena.vertex(res).value.clone()
             {
+                let is_pkg_root = state.arena.env(target_env).kind == ScopeKind::PackageRoot;
                 let allow_sib = current_allow_siblings(target_env, state);
+                let can_read_def = is_pkg_root
+                    && (state.speculative_redirects.is_empty() || state.speculative_hits == 0)
+                    && state.transient_cycles.is_empty()
+                    && state.pending_cycle_checks.is_empty()
+                    && !cycle_detector.is_visiting_struct(res)
+                    && !cycle_detector.is_evaluating(res)
+                    && !state.active_expand.contains(&res);
+                let can_cache_def = can_read_def && state.eval_delegations.is_empty();
+                let res_epoch = state.arena.vertex(res).epoch;
+                if can_read_def
+                    && let Some(&cached) = state.closed_def_cache.get(&(res, allow_sib))
+                    && state.closed_def_epochs.get(&(res, allow_sib)).copied() == Some(res_epoch)
+                    && !cycle_detector.is_visiting_struct(cached)
+                    && !cycle_detector.is_evaluating(cached)
+                {
+                    return cached;
+                }
                 let cm = CloseMode::RecursiveClosed {
                     allow_embedding_siblings: allow_sib,
                 };
@@ -768,7 +872,18 @@ where
                         &mut state.arena,
                         span,
                     );
-                    return state.arena.alloc_val(norm, span);
+                    let out_vid = state.arena.alloc_val(norm, span);
+                    if can_cache_def
+                        && state.eval_delegations.is_empty()
+                        && state.speculative_redirects.is_empty()
+                        && state.transient_cycles.is_empty()
+                        && state.pending_cycle_checks.is_empty()
+                        && !matches!(state.arena.vertex(out_vid).value, VertexValue::Bottom(_))
+                    {
+                        state.closed_def_cache.insert((res, allow_sib), out_vid);
+                        state.closed_def_epochs.insert((res, allow_sib), res_epoch);
+                    }
+                    return out_vid;
                 }
             }
             let _ = close_mode;
@@ -918,6 +1033,10 @@ where
                 );
             }
             let child = state.resolve_speculative(value);
+            let def_origin = state.closed_def_origins.get(&struct_vertex).copied();
+            if let Some(res_def) = def_origin {
+                state.active_def_lookups.push(res_def);
+            }
             eval_vertex_with_policies(
                 child,
                 state,
@@ -927,6 +1046,9 @@ where
                 cycle_detector,
                 default_resolver,
             );
+            if def_origin.is_some() {
+                state.active_def_lookups.pop();
+            }
             child
         }
         FieldLookupPlan::StructMiss { is_eval_err } => {
@@ -1425,6 +1547,10 @@ where
                     );
                 }
                 let child = state.resolve_speculative(slot.value);
+                let def_origin = state.closed_def_origins.get(&base_vid).copied();
+                if let Some(res_def) = def_origin {
+                    state.active_def_lookups.push(res_def);
+                }
                 eval_vertex_with_policies(
                     child,
                     state,
@@ -1434,6 +1560,9 @@ where
                     cycle_detector,
                     default_resolver,
                 );
+                if def_origin.is_some() {
+                    state.active_def_lookups.pop();
+                }
                 return child;
             }
             state.arena.alloc_val(
@@ -2472,6 +2601,30 @@ where
         );
         let lval = state.arena.vertex(lv).value.clone();
         let rval = state.arena.vertex(rv).value.clone();
+        if matches!(
+            (&lval, &rval),
+            (VertexValue::Struct(_), VertexValue::Disjunction(_))
+                | (VertexValue::Disjunction(_), VertexValue::Struct(_))
+        ) && let Some(reused) = try_fast_reuse_pure_def(
+            lv,
+            rv,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ) {
+            if !close_mode.is_inherited_closed() {
+                return reused;
+            }
+            let mut val = state.arena.vertex(reused).value.clone();
+            let origins = state.arena.vertex(reused).origin_structs.clone();
+            apply_inherited_closed_to_value(&mut val, env, span, &mut state.arena);
+            let out_vid = state.arena.alloc_val(val, span);
+            state.arena.vertex_mut(out_vid).origin_structs = origins;
+            return out_vid;
+        }
         let mut unified = call_unifier(
             &lval,
             &rval,
@@ -2488,7 +2641,15 @@ where
         if close_mode.is_inherited_closed() {
             apply_inherited_closed_to_value(&mut unified, env, span, &mut state.arena);
         }
-        return state.arena.alloc_val(unified, span);
+        let origins = match &unified {
+            VertexValue::Struct(st) => Some(st.origin_structs.clone()),
+            _ => None,
+        };
+        let out_vid = state.arena.alloc_val(unified, span);
+        if let Some(os) = origins {
+            state.arena.vertex_mut(out_vid).origin_structs = os;
+        }
+        return out_vid;
     }
 
     let lhs_is_bottom_lit = matches!(state.hir.expr(lhs), HirExpr::Bottom(_));
@@ -3735,12 +3896,14 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     CD: CycleDetector,
     DR: DefaultResolver,
 {
-    if depth > 256 {
+    if depth > 1024 {
         return;
     }
+    let spec_before = state.speculative_hits;
     let can_memo_mat = state.pending_cycle_checks.is_empty()
-        && state.speculative_redirects.is_empty()
-        && state.eval_delegations.is_empty();
+        && (state.speculative_redirects.is_empty() || spec_before == 0)
+        && state.transient_cycles.is_empty()
+        && !state.eval_delegations.iter().any(|&(c, p)| c == id || p == id);
     if can_memo_mat {
         let v = state.arena.vertex(id);
         if v.state == EvalState::Evaluated && (v.mat_flags & crate::graph::MAT_FULL) != 0 {
@@ -3761,8 +3924,21 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
         state.arena.vertex(id).value,
         VertexValue::Struct(_) | VertexValue::List(_) | VertexValue::Disjunction(_)
     ) {
-        if can_memo_mat && state.arena.vertex(id).state == EvalState::Evaluated {
-            state.arena.vertex_mut(id).mat_flags |= crate::graph::MAT_FULL | crate::graph::MAT_REGULAR;
+        if can_memo_mat
+            && state.speculative_hits == spec_before
+            && state.transient_cycles.is_empty()
+            && state.pending_cycle_checks.is_empty()
+            && state.arena.vertex(id).state == EvalState::Evaluated
+        {
+            let no_hard = !matches!(
+                &state.arena.vertex(id).value,
+                VertexValue::Bottom(b) if b.is_hard_error()
+            );
+            let mut flags = crate::graph::MAT_FULL | crate::graph::MAT_REGULAR;
+            if no_hard {
+                flags |= crate::graph::MAT_NO_HARD_BOTTOM;
+            }
+            state.arena.vertex_mut(id).mat_flags |= flags;
         }
         return;
     }
@@ -3770,8 +3946,15 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     let span = state.arena.vertex(id).span;
     let origin_structs = state.arena.vertex(id).origin_structs.clone();
     let conj_count = state.arena.vertex(id).conjuncts.len();
+    let conj_key = if origin_structs.is_empty() {
+        0
+    } else {
+        compute_conjunct_key(&state.arena.vertex(id).conjuncts, state)
+    };
 
-    if let Err(cyc) = cycle_detector.enter_struct_path(id, &origin_structs, conj_count, span) {
+    if let Err(cyc) =
+        cycle_detector.enter_struct_path_with_key(id, &origin_structs, conj_count, conj_key, span)
+    {
         let vm = state.arena.vertex_mut(id);
         vm.value = VertexValue::Bottom(cyc);
         vm.mat_flags = 0;
@@ -3836,13 +4019,25 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
         }
         MatFullItem::Disj(None) => {}
     }
-    if depth >= 256 {
+    if depth >= 1024 {
         did_full = false;
     }
 
     cycle_detector.exit_struct_path();
-    if can_memo_mat && did_full && state.arena.vertex(id).state == EvalState::Evaluated {
-        state.arena.vertex_mut(id).mat_flags |= crate::graph::MAT_FULL | crate::graph::MAT_REGULAR;
+    if can_memo_mat
+        && did_full
+        && state.speculative_hits == spec_before
+        && state.transient_cycles.is_empty()
+        && state.pending_cycle_checks.is_empty()
+        && state.arena.vertex(id).state == EvalState::Evaluated
+    {
+        let no_hard =
+            !crate::lattice::has_hard_bottom_recursive(&state.arena.vertex(id).value, &state.arena);
+        let mut flags = crate::graph::MAT_FULL | crate::graph::MAT_REGULAR;
+        if no_hard {
+            flags |= crate::graph::MAT_NO_HARD_BOTTOM;
+        }
+        state.arena.vertex_mut(id).mat_flags |= flags;
     }
 }
 
@@ -3863,12 +4058,14 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
     CD: CycleDetector,
     DR: DefaultResolver,
 {
-    if depth > 64 {
+    if depth > 1024 {
         return;
     }
+    let spec_before = state.speculative_hits;
     let can_memo_mat = state.pending_cycle_checks.is_empty()
-        && state.speculative_redirects.is_empty()
-        && state.eval_delegations.is_empty();
+        && (state.speculative_redirects.is_empty() || spec_before == 0)
+        && state.transient_cycles.is_empty()
+        && !state.eval_delegations.iter().any(|&(c, p)| c == id || p == id);
     if can_memo_mat {
         let v = state.arena.vertex(id);
         if v.state == EvalState::Evaluated && (v.mat_flags & crate::graph::MAT_REGULAR) != 0 {
@@ -3889,8 +4086,21 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
         state.arena.vertex(id).value,
         VertexValue::Struct(_) | VertexValue::List(_)
     ) {
-        if can_memo_mat && state.arena.vertex(id).state == EvalState::Evaluated {
-            state.arena.vertex_mut(id).mat_flags |= crate::graph::MAT_REGULAR;
+        if can_memo_mat
+            && state.speculative_hits == spec_before
+            && state.transient_cycles.is_empty()
+            && state.pending_cycle_checks.is_empty()
+            && state.arena.vertex(id).state == EvalState::Evaluated
+        {
+            let no_hard = !matches!(
+                &state.arena.vertex(id).value,
+                VertexValue::Bottom(b) if b.is_hard_error()
+            );
+            let mut flags = crate::graph::MAT_REGULAR;
+            if no_hard {
+                flags |= crate::graph::MAT_NO_HARD_BOTTOM;
+            }
+            state.arena.vertex_mut(id).mat_flags |= flags;
         }
         return;
     }
@@ -3898,10 +4108,17 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
     let span = state.arena.vertex(id).span;
     let origin_structs = state.arena.vertex(id).origin_structs.clone();
     let conj_count = state.arena.vertex(id).conjuncts.len();
+    let conj_key = if origin_structs.is_empty() {
+        0
+    } else {
+        compute_conjunct_key(&state.arena.vertex(id).conjuncts, state)
+    };
     if cycle_detector.is_visiting_struct(id) {
         return;
     }
-    if let Err(cyc) = cycle_detector.enter_struct_path(id, &origin_structs, conj_count, span) {
+    if let Err(cyc) =
+        cycle_detector.enter_struct_path_with_key(id, &origin_structs, conj_count, conj_key, span)
+    {
         let vm = state.arena.vertex_mut(id);
         vm.value = VertexValue::Bottom(cyc);
         vm.mat_flags = 0;
@@ -3934,10 +4151,12 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
                     cycle_detector,
                     default_resolver,
                 );
-                if crate::lattice::has_hard_bottom_recursive(
-                    &state.arena.vertex(slot.value).value,
-                    &state.arena,
-                ) {
+                if (state.arena.vertex(slot.value).mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) == 0
+                    && crate::lattice::has_hard_bottom_recursive(
+                        &state.arena.vertex(slot.value).value,
+                        &state.arena,
+                    )
+                {
                     early_break = true;
                     break;
                 }
@@ -3955,10 +4174,12 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
                     cycle_detector,
                     default_resolver,
                 );
-                if crate::lattice::has_hard_bottom_recursive(
-                    &state.arena.vertex(elem).value,
-                    &state.arena,
-                ) {
+                if (state.arena.vertex(elem).mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) == 0
+                    && crate::lattice::has_hard_bottom_recursive(
+                        &state.arena.vertex(elem).value,
+                        &state.arena,
+                    )
+                {
                     early_break = true;
                     break;
                 }
@@ -3967,8 +4188,21 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
     }
 
     cycle_detector.exit_struct_path();
-    if can_memo_mat && !early_break && depth < 64 && state.arena.vertex(id).state == EvalState::Evaluated {
-        state.arena.vertex_mut(id).mat_flags |= crate::graph::MAT_REGULAR;
+    if can_memo_mat
+        && !early_break
+        && depth < 1024
+        && state.speculative_hits == spec_before
+        && state.transient_cycles.is_empty()
+        && state.pending_cycle_checks.is_empty()
+        && state.arena.vertex(id).state == EvalState::Evaluated
+    {
+        let no_hard =
+            !crate::lattice::has_hard_bottom_recursive(&state.arena.vertex(id).value, &state.arena);
+        let mut flags = crate::graph::MAT_REGULAR;
+        if no_hard {
+            flags |= crate::graph::MAT_NO_HARD_BOTTOM;
+        }
+        state.arena.vertex_mut(id).mat_flags |= flags;
     }
 }
 
@@ -4203,7 +4437,7 @@ where
     }
 }
 
-fn eval_universe(sym: UniverseSymbol) -> VertexValue {
+pub(crate) fn eval_universe(sym: UniverseSymbol) -> VertexValue {
     let span = Span::dummy();
     match sym {
         UniverseSymbol::Top => VertexValue::Top,

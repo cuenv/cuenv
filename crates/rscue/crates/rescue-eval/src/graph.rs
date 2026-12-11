@@ -1081,6 +1081,7 @@ impl VertexValue {
 
 pub const MAT_REGULAR: u8 = 1 << 0;
 pub const MAT_FULL: u8 = 1 << 1;
+pub const MAT_NO_HARD_BOTTOM: u8 = 1 << 2;
 
 /// A demand-driven, memoized CUE evaluation node in [`EvalArena`].
 #[derive(Clone, Debug)]
@@ -1105,6 +1106,8 @@ pub struct Vertex {
     pub lazy_list_pair: bool,
     /// Materialization bitmask (`MAT_REGULAR`, `MAT_FULL`) cleared on reset/mutation.
     pub mat_flags: u8,
+    /// Monotonic mutation epoch incremented on reset or conjunct append to prevent stale memoization.
+    pub epoch: u32,
 }
 
 impl Vertex {
@@ -1122,6 +1125,7 @@ impl Vertex {
             is_explicit_unify: false,
             lazy_list_pair: false,
             mat_flags: 0,
+            epoch: 0,
         }
     }
 
@@ -1139,6 +1143,7 @@ impl Vertex {
             is_explicit_unify: false,
             lazy_list_pair: false,
             mat_flags: 0,
+            epoch: 0,
         }
     }
 
@@ -1147,6 +1152,7 @@ impl Vertex {
         self.state = EvalState::Unstarted;
         self.value = VertexValue::Top;
         self.mat_flags = 0;
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     /// Appends a conjunct and invalidates memoized evaluation, preserving any standalone
@@ -1164,6 +1170,8 @@ impl Vertex {
                 });
             }
             self.reset_unstarted();
+        } else {
+            self.epoch = self.epoch.wrapping_add(1);
         }
         self.conjuncts.push(c);
     }

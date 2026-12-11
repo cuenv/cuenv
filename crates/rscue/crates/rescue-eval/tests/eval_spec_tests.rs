@@ -926,3 +926,183 @@ fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
     assert_eq!(j_task["out"]["tasks"]["x"]["command"], serde_json::json!("env"));
 }
 
+#[test]
+fn deep_acyclic_chains_and_true_cycle_separation() {
+    use std::fmt::Write as _;
+
+    // #4512 fan-in DAG (d=40): 2^40 paths if not shared
+    let mut fanin = String::from("#T: {cmd: string, deps?: [...#T]}\ntasks: [string]: #T\ntasks: {\n\ta0: {cmd: \"x\"}\n\tb0: {cmd: \"x\"}\n");
+    for i in 1..=40 {
+        let prev = i - 1;
+        let _ = writeln!(fanin, "\ta{i}: {{cmd: \"x\", deps: [a{prev}, b{prev}]}}");
+        let _ = writeln!(fanin, "\tb{i}: {{cmd: \"x\", deps: [a{prev}, b{prev}]}}");
+    }
+    fanin.push_str("}\n");
+    let out_fanin = eval_src(&fanin);
+    assert!(out_fanin.value.collect_errors().is_empty());
+    assert!(out_fanin.value.is_concrete());
+
+    // #4512 embedded disjunction chain (d=40)
+    let mut embedded = String::from(
+        "#T: {\n\tcmd?: string\n\tscript?: string\n\t({cmd!: string, script?: _|_} | {script!: string, cmd?: _|_})\n\tdeps?: [...#T]\n}\ntasks: [string]: #T\ntasks: {\n\tn0: {cmd: \"x\"}\n",
+    );
+    for i in 1..=40 {
+        let prev = i - 1;
+        let _ = writeln!(embedded, "\tn{i}: {{cmd: \"x\", deps: [n{prev}]}}");
+    }
+    embedded.push_str("}\n");
+    let out_embedded = eval_src(&embedded);
+    assert!(out_embedded.value.collect_errors().is_empty());
+
+    // #4512 union chain (d=30) + invalid negative rejections
+    let mut union_src = String::from(
+        "#Task: {\n\ttype?: _|_\n\tcmd?: string\n\tscript?: string\n\t({cmd!: string, script?: _|_} | {script!: string, cmd?: _|_})\n\tenv?: [string]: string | {secret: string}\n\tdeps?: [...#Node]\n}\n#Group: {\n\ttype: \"group\"\n\tdeps?: [...#Node]\n\t[!~\"^(type|deps)$\"]: #Task | #Group\n}\n#Sequence: [...#Node]\n#Node: #Task | #Group | #Sequence\ntasks: [string]: ((#Task | #Group) & {_kind: \"task\"}) | #Sequence\ntasks: {\n\tn0: {cmd: \"x\"}\n",
+    );
+    for i in 1..=30 {
+        let prev = i - 1;
+        let _ = writeln!(union_src, "\tn{i}: {{cmd: \"x\", deps: [n{prev}]}}");
+    }
+    union_src.push_str("}\n");
+    let out_union = eval_src(&union_src);
+    assert!(out_union.value.collect_errors().is_empty());
+
+    let bad_dep = eval_src(
+        r#"
+        #Task: {
+            type?: _|_
+            cmd?: string
+            script?: string
+            ({cmd!: string, script?: _|_} | {script!: string, cmd?: _|_})
+            deps?: [...#Node]
+        }
+        #Group: { type: "group", deps?: [...#Node] }
+        #Sequence: [...#Node]
+        #Node: #Task | #Group | #Sequence
+        tasks: [string]: ((#Task | #Group) & {_kind: "task"}) | #Sequence
+        tasks: {
+            n0: {cmd: "x"}
+            n1: {cmd: "x", deps: [n0, {bad: 1}]}
+        }
+        "#,
+    );
+    assert!(export_json(&bad_dep.value).is_err());
+
+    let bad_conflict = eval_src(
+        r#"
+        #Task: {
+            type?: _|_
+            cmd?: string
+            script?: string
+            ({cmd!: string, script?: _|_} | {script!: string, cmd?: _|_})
+            deps?: [...#Node]
+        }
+        #Group: { type: "group", deps?: [...#Node] }
+        #Sequence: [...#Node]
+        #Node: #Task | #Group | #Sequence
+        tasks: [string]: ((#Task | #Group) & {_kind: "task"}) | #Sequence
+        tasks: {
+            n0: {cmd: "x"}
+            n1: {cmd: "x", deps: [n0, {cmd: "x", script: "y"}]}
+        }
+        "#,
+    );
+    assert!(!bad_conflict.value.collect_errors().is_empty());
+
+    let bad_group_field = eval_src(
+        r#"
+        #Task: {
+            type?: _|_
+            cmd?: string
+            script?: string
+            ({cmd!: string, script?: _|_} | {script!: string, cmd?: _|_})
+            deps?: [...#Node]
+        }
+        #Group: { type: "group", deps?: [...#Node] }
+        #Sequence: [...#Node]
+        #Node: #Task | #Group | #Sequence
+        tasks: [string]: ((#Task | #Group) & {_kind: "task"}) | #Sequence
+        tasks: {
+            n0: {cmd: "x"}
+            n1: {cmd: "x", deps: [n0, {type: "group", bad: 1}]}
+        }
+        "#,
+    );
+    assert!(!bad_group_field.value.collect_errors().is_empty());
+
+    // #4513 forward order at d=50 and d=100
+    for d in [50usize, 100] {
+        let mut s4513 = format!(
+            "#Task: {{\n\tcmd?: string\n\tscript?: string\n\t({{cmd!: string, script?: _|_}} | {{script!: string, cmd?: _|_}})\n\tdeps?: [...]\n}}\n#Group: {{type: \"group\", deps?: [...]}}\n#Project: close({{\n\tpipelines?: [string]: close({{tasks?: [...]}})\n\ttasks?: [string]: #Task | #Group\n}})\np: #Project & {{\n\tpipelines: main: \"tasks\": [tasks.n{d}]\n\ttasks: {{\n\t\tn0: {{cmd: \"x\"}}\n"
+        );
+        for i in 1..=d {
+            let prev = i - 1;
+            let _ = writeln!(s4513, "\t\tn{i}: {{cmd: \"x\", deps: [n{prev}]}}");
+        }
+        s4513.push_str("\t}\n}\n");
+        let out = eval_src(&s4513);
+        assert!(out.value.collect_errors().is_empty());
+    }
+
+    // #4540 inline-rev at d=100
+    let mut s4540 = String::from(
+        "package cuenv\n#Task: {cmd: string, deps?: [...#Node]}\n#Group: {type: \"group\"}\n#Node: #Task | #Group\ntasks: [string]: (#Task | #Group)\ntasks: {\n",
+    );
+    for i in (1..=100).rev() {
+        let prev = i - 1;
+        let _ = writeln!(s4540, "\tn{i}: {{cmd: \"x\", deps: [n{prev}]}}");
+    }
+    s4540.push_str("\tn0: {cmd: \"x\"}\n}\n");
+    let out_4540 = eval_src(&s4540);
+    assert!(out_4540.value.collect_errors().is_empty());
+
+    // True structural cycles still detected promptly
+    let cyc_out = eval_src(
+        r#"
+        #list: {
+            tail: #list
+            if tail != null {
+                sum: tail.sum
+            }
+        }
+        list1: #list
+        list1: {
+            tail: {
+                tail: {}
+            }
+        }
+        "#,
+    );
+    assert!(
+        cyc_out
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::StructuralCycle)
+    );
+
+    let same_def_unroll_out = eval_src(
+        r#"
+        _Q: [{pos: 0}, {pos: 1}]
+        #d: [rn=string]: [...{pos: uint}] & _Q[0:len(#d[rn])]
+        #d: ben: [{}]
+        d: #d
+        "#,
+    );
+    assert!(
+        same_def_unroll_out
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::StructuralCycle)
+    );
+
+    // Mutual cyclic disjunction terminates rapidly without overflowing stack
+    let mutual_disj_out = eval_src(
+        r#"
+        b1: (*0 | 1) & b2
+        b2: (0 | *1) & b1
+        "#,
+    );
+    assert!(export_json(&mutual_disj_out.value).is_err());
+}
+

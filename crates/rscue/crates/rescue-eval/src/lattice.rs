@@ -12,6 +12,7 @@ use rescue_core::{
 };
 use rescue_hir::HirStructId;
 use rescue_syntax::FieldConstraint;
+use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use crate::error::BottomPayload;
@@ -1132,6 +1133,7 @@ struct StructStackEntry {
     vertex: VertexId,
     origin_structs: SmallVec<[HirStructId; 2]>,
     conjunct_count: usize,
+    conjunct_key: Option<u64>,
 }
 
 /// Default [`CycleDetector`] distinguishing reference cycles (`BottomKind::Cycle`)
@@ -1145,6 +1147,55 @@ pub struct CueCycleDetector {
 impl CueCycleDetector {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn enter_struct_path_inner(
+        &mut self,
+        struct_vertex: VertexId,
+        origin_structs: &[HirStructId],
+        conjunct_count: usize,
+        conjunct_key: Option<u64>,
+        span: Span,
+    ) -> Result<(), BottomPayload> {
+        let mut same_count = 0usize;
+        let check_origins = !origin_structs.is_empty();
+        for entry in &self.struct_path {
+            if entry.vertex == struct_vertex {
+                return Err(BottomPayload::new(
+                    BottomKind::StructuralCycle,
+                    "structural cycle",
+                    span,
+                ));
+            }
+            if check_origins
+                && entry.conjunct_count == conjunct_count
+                && (conjunct_key.is_none() || entry.conjunct_key == conjunct_key)
+                && entry.origin_structs.as_slice() == origin_structs
+            {
+                same_count += 1;
+                if same_count >= 2 {
+                    return Err(BottomPayload::new(
+                        BottomKind::StructuralCycle,
+                        "structural cycle",
+                        span,
+                    ));
+                }
+            }
+        }
+        if self.struct_path.len() > 1024 {
+            return Err(BottomPayload::new(
+                BottomKind::StructuralCycle,
+                "structural recursion depth exceeded",
+                span,
+            ));
+        }
+        self.struct_path.push(StructStackEntry {
+            vertex: struct_vertex,
+            origin_structs: origin_structs.iter().copied().collect(),
+            conjunct_count,
+            conjunct_key,
+        });
+        Ok(())
     }
 }
 
@@ -1176,43 +1227,24 @@ impl CycleDetector for CueCycleDetector {
         conjunct_count: usize,
         span: Span,
     ) -> Result<(), BottomPayload> {
-        if self.struct_path.iter().any(|e| e.vertex == struct_vertex) {
-            return Err(BottomPayload::new(
-                BottomKind::StructuralCycle,
-                "structural cycle",
-                span,
-            ));
-        }
-        if !origin_structs.is_empty() {
-            let mut same_count = 0usize;
-            for entry in &self.struct_path {
-                if entry.origin_structs.as_slice() == origin_structs
-                    && entry.conjunct_count == conjunct_count
-                {
-                    same_count += 1;
-                }
-            }
-            if same_count >= 2 {
-                return Err(BottomPayload::new(
-                    BottomKind::StructuralCycle,
-                    "structural cycle",
-                    span,
-                ));
-            }
-        }
-        if self.struct_path.len() > 256 {
-            return Err(BottomPayload::new(
-                BottomKind::StructuralCycle,
-                "structural recursion depth exceeded",
-                span,
-            ));
-        }
-        self.struct_path.push(StructStackEntry {
-            vertex: struct_vertex,
-            origin_structs: origin_structs.iter().copied().collect(),
+        self.enter_struct_path_inner(struct_vertex, origin_structs, conjunct_count, None, span)
+    }
+
+    fn enter_struct_path_with_key(
+        &mut self,
+        struct_vertex: VertexId,
+        origin_structs: &[HirStructId],
+        conjunct_count: usize,
+        conjunct_key: u64,
+        span: Span,
+    ) -> Result<(), BottomPayload> {
+        self.enter_struct_path_inner(
+            struct_vertex,
+            origin_structs,
             conjunct_count,
-        });
-        Ok(())
+            Some(conjunct_key),
+            span,
+        )
     }
 
     fn exit_struct_path(&mut self) {
@@ -1368,7 +1400,7 @@ impl DefaultResolver for CueDefaultResolver {
     }
 }
 
-fn branches_equivalent(
+pub(crate) fn branches_equivalent(
     a: &VertexValue,
     b: &VertexValue,
     arena: &EvalArena,
@@ -3284,11 +3316,28 @@ pub fn has_any_hard_or_immediate_bottom(val: &VertexValue, arena: &EvalArena) ->
 }
 
 pub fn extract_first_hard_bottom(val: &VertexValue, arena: &EvalArena) -> Option<BottomPayload> {
+    let mut visited: Option<FxHashSet<usize>> = None;
+    extract_first_hard_bottom_inner(val, arena, &mut visited, 0)
+}
+
+fn extract_first_hard_bottom_inner(
+    val: &VertexValue,
+    arena: &EvalArena,
+    visited: &mut Option<FxHashSet<usize>>,
+    depth: u8,
+) -> Option<BottomPayload> {
     match val {
         VertexValue::Bottom(b) if b.is_hard_error() => Some(b.clone()),
         VertexValue::Struct(st) => {
+            if depth >= 6 {
+                let set = visited.get_or_insert_with(FxHashSet::default);
+                if !set.insert(Arc::as_ptr(st) as usize) {
+                    return None;
+                }
+            }
             if let Some(sc) = &st.embedded_scalar
-                && let Some(b) = extract_first_hard_bottom(sc, arena)
+                && let Some(b) =
+                    extract_first_hard_bottom_inner(sc, arena, visited, depth.saturating_add(1))
             {
                 return Some(b);
             }
@@ -3296,15 +3345,39 @@ pub fn extract_first_hard_bottom(val: &VertexValue, arena: &EvalArena) -> Option
                 if f.constraint == FieldConstraint::Optional {
                     continue;
                 }
-                if let Some(b) = extract_first_hard_bottom(&arena.vertex(f.value).value, arena) {
+                let fv = arena.vertex(f.value);
+                if (fv.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
+                    continue;
+                }
+                if let Some(b) = extract_first_hard_bottom_inner(
+                    &fv.value,
+                    arena,
+                    visited,
+                    depth.saturating_add(1),
+                ) {
                     return Some(b);
                 }
             }
             None
         }
         VertexValue::List(list) => {
+            if depth >= 6 {
+                let set = visited.get_or_insert_with(FxHashSet::default);
+                if !set.insert(Arc::as_ptr(list) as usize) {
+                    return None;
+                }
+            }
             for &eid in &list.elems {
-                if let Some(b) = extract_first_hard_bottom(&arena.vertex(eid).value, arena) {
+                let ev = arena.vertex(eid);
+                if (ev.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
+                    continue;
+                }
+                if let Some(b) = extract_first_hard_bottom_inner(
+                    &ev.value,
+                    arena,
+                    visited,
+                    depth.saturating_add(1),
+                ) {
                     return Some(b);
                 }
             }
@@ -3312,7 +3385,17 @@ pub fn extract_first_hard_bottom(val: &VertexValue, arena: &EvalArena) -> Option
         }
         VertexValue::Disjunction(disj) => {
             if let Some(dv) = disj.default_vertex {
-                extract_first_hard_bottom(&arena.vertex(dv).value, arena)
+                let dvv = arena.vertex(dv);
+                if (dvv.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
+                    None
+                } else {
+                    extract_first_hard_bottom_inner(
+                        &dvv.value,
+                        arena,
+                        visited,
+                        depth.saturating_add(1),
+                    )
+                }
             } else {
                 None
             }
@@ -3341,8 +3424,44 @@ pub fn kind_label(v: &VertexValue) -> &'static str {
     }
 }
 
-fn quick_branches_disjoint(a: &VertexValue, b: &VertexValue, arena: &EvalArena) -> bool {
+pub(crate) fn quick_branches_disjoint(a: &VertexValue, b: &VertexValue, arena: &EvalArena) -> bool {
     quick_branches_disjoint_depth(a, b, arena, 0)
+}
+
+#[inline]
+fn is_permanent_hard_bottom(val: &VertexValue) -> bool {
+    matches!(
+        val,
+        VertexValue::Bottom(b) if b.is_hard_error() && b.kind != BottomKind::Cycle
+    )
+}
+
+#[inline]
+fn closed_struct_rejects_field(
+    sa: &crate::graph::StructData,
+    sb: &crate::graph::StructData,
+    label: rescue_core::LabelId,
+) -> bool {
+    if !sb.is_closed
+        || sb.has_ellipsis
+        || !sb.patterns.is_empty()
+        || !sb.dynamic_fields.is_empty()
+        || sb.closed_sets.is_empty()
+        || sb.get_field(label).is_some()
+    {
+        return false;
+    }
+    sb.closed_sets.iter().all(|cs| {
+        !cs.is_open
+            && cs.patterns.is_empty()
+            && !cs.allowed_fields.contains(&label)
+            && (!cs.from_enclosing_def
+                || !sa.closed_sets.iter().any(|sa_cs| {
+                    (cs.def_env.is_some() && sa_cs.conjunct_env == cs.def_env)
+                        || (cs.conjunct_env.is_some() && sa_cs.conjunct_env == cs.conjunct_env)
+                        || (cs.closed_group.is_some() && sa_cs.closed_group == cs.closed_group)
+                }))
+    })
 }
 
 fn quick_branches_disjoint_depth(
@@ -3429,23 +3548,44 @@ fn quick_branches_disjoint_depth(
                 && sb.validators.is_empty() =>
         {
             for fa in &sa.fields {
-                if !fa.label.is_regular()
-                    || fa.constraint == rescue_syntax::FieldConstraint::Optional
+                if !fa.label.is_regular() || fa.constraint == rescue_syntax::FieldConstraint::Optional
                 {
                     continue;
                 }
-                let Some(fb) = sb.get_field(fa.label) else {
-                    continue;
-                };
-                if fb.constraint == rescue_syntax::FieldConstraint::Optional {
+                if let Some(fb) = sb.get_field(fa.label) {
+                    let vb = arena.vertex(fb.value);
+                    if vb.state == crate::graph::EvalState::Evaluated
+                        && is_permanent_hard_bottom(&vb.value)
+                    {
+                        return true;
+                    }
+                    if fb.constraint == rescue_syntax::FieldConstraint::Optional {
+                        continue;
+                    }
+                    let va = arena.vertex(fa.value);
+                    if va.state == crate::graph::EvalState::Evaluated
+                        && vb.state == crate::graph::EvalState::Evaluated
+                        && quick_branches_disjoint_depth(&va.value, &vb.value, arena, depth + 1)
+                    {
+                        return true;
+                    }
+                } else if closed_struct_rejects_field(sa, sb, fa.label) {
+                    return true;
+                }
+            }
+            for fb in &sb.fields {
+                if !fb.label.is_regular() || fb.constraint == rescue_syntax::FieldConstraint::Optional
+                {
                     continue;
                 }
-                let va = arena.vertex(fa.value);
-                let vb = arena.vertex(fb.value);
-                if va.state == crate::graph::EvalState::Evaluated
-                    && vb.state == crate::graph::EvalState::Evaluated
-                    && quick_branches_disjoint_depth(&va.value, &vb.value, arena, depth + 1)
-                {
+                if let Some(fa) = sa.get_field(fb.label) {
+                    let va = arena.vertex(fa.value);
+                    if va.state == crate::graph::EvalState::Evaluated
+                        && is_permanent_hard_bottom(&va.value)
+                    {
+                        return true;
+                    }
+                } else if closed_struct_rejects_field(sb, sa, fb.label) {
                     return true;
                 }
             }

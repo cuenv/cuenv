@@ -358,6 +358,14 @@ impl CueEvaluator {
             compiled_pkgs.push((idx, pkg_id, hir_pkg, allow_siblings));
         }
 
+        let total_source_bytes: usize = loaded
+            .packages
+            .iter()
+            .flat_map(|p| &p.files)
+            .filter_map(|lf| source_map.get_file(lf.file_id))
+            .map(|sf| sf.source().len())
+            .sum();
+
         let run_eval = || -> Result<EvalOutput, EvalError> {
             let mut engine = CueEvalEngine::new(
                 &mut hir,
@@ -463,7 +471,7 @@ impl CueEvaluator {
             })
         };
 
-        if loaded.packages.len() > 2 {
+        if loaded.packages.len() > 2 || total_source_bytes > 1024 {
             std::thread::scope(|s| {
                 std::thread::Builder::new()
                     .name("rescue-eval".to_string())

@@ -167,6 +167,20 @@ pub trait CycleDetector {
         span: Span,
     ) -> Result<(), BottomPayload>;
 
+    /// Records entering a descendant field path with a structural conjunct fingerprint so
+    /// distinct user vertices sharing a `#Definition` are distinguished from true cycles.
+    fn enter_struct_path_with_key(
+        &mut self,
+        struct_vertex: VertexId,
+        origin_structs: &[HirStructId],
+        conjunct_count: usize,
+        conjunct_key: u64,
+        span: Span,
+    ) -> Result<(), BottomPayload> {
+        let _ = conjunct_key;
+        self.enter_struct_path(struct_vertex, origin_structs, conjunct_count, span)
+    }
+
     /// Exits the descendant field path.
     fn exit_struct_path(&mut self);
 
