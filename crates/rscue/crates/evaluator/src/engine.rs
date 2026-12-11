@@ -99,6 +99,7 @@ pub struct EngineState<'hir, R> {
     pub(crate) active_parent_groups: SmallVec<[EnvId; 4]>,
     pub(crate) vertex_parent_groups: FxHashMap<VertexId, SmallVec<[EnvId; 2]>>,
     pub(crate) parent_group_tag_cache: FxHashMap<(VertexId, u32, SmallVec<[EnvId; 2]>), VertexId>,
+    embedding_hosts: FxHashMap<EnvId, EnvId>,
 }
 
 impl<'hir, R> EngineState<'hir, R> {
@@ -212,6 +213,7 @@ impl<'hir, R: StdlibRegistry>
                 active_parent_groups: SmallVec::new(),
                 vertex_parent_groups: FxHashMap::default(),
                 parent_group_tag_cache: FxHashMap::default(),
+                embedding_hosts: FxHashMap::default(),
             },
             unifier,
             bound_checker,
@@ -2752,11 +2754,13 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
 
     // Flatten top-level `&` expressions in conjuncts so cyclic arms inside `s1: s2 & {a: 1}`
     // can defer and retry against non-cyclic arms just like separate conjunct declarations.
+    // Keep definition operands together so a root ellipsis can open their shared scope.
     let mut flat_conjuncts: Vec<Conjunct> = Vec::with_capacity(conjuncts.len());
     {
         let mut stack: Vec<Conjunct> = conjuncts.iter().cloned().rev().collect();
         while let Some(item) = stack.pop() {
             if item.caller_env.is_none()
+                && !matches!(item.close_mode, CloseMode::RecursiveClosed { .. })
                 && let ConjunctSource::Expr(eid) = item.source
                 && let HirExpr::Binary {
                     op: HirBinaryOp::And,
@@ -3314,33 +3318,82 @@ where
         } => {
             let before_r = recipes.len();
             let before_e = extra_vals.len();
-            let lhs_is_struct = matches!(state.hir.expr(lhs), HirExpr::Struct { .. });
-            let rhs_is_struct = matches!(state.hir.expr(rhs), HirExpr::Struct { .. });
-            let (lhs_cm, rhs_cm) = match close_mode {
-                CloseMode::RecursiveClosed {
-                    allow_embedding_siblings,
-                } => (
-                    if lhs_is_struct {
-                        CloseMode::InheritedClosed {
-                            allow_embedding_siblings,
+            if let CloseMode::RecursiveClosed { allow_embedding_siblings } = close_mode {
+                let mut pending: SmallVec<[HirExprId; 4]> = smallvec::smallvec![rhs, lhs];
+                let mut local_literals: SmallVec<[usize; 4]> = SmallVec::new();
+                while let Some(operand) = pending.pop() {
+                    let mode = match state.hir.expr(operand) {
+                        HirExpr::Binary {
+                            op: HirBinaryOp::And,
+                            lhs,
+                            rhs,
+                            ..
+                        } => {
+                            pending.push(*rhs);
+                            pending.push(*lhs);
+                            continue;
                         }
-                    } else {
-                        close_mode
-                    },
-                    if rhs_is_struct {
-                        CloseMode::InheritedClosed {
-                            allow_embedding_siblings,
+                        HirExpr::Struct { .. } => {
+                            local_literals.push(recipes.len());
+                            CloseMode::InheritedClosed { allow_embedding_siblings }
                         }
-                    } else {
-                        close_mode
-                    },
-                ),
-                _ => (close_mode, close_mode),
-            };
+                        _ => close_mode,
+                    };
+                    if !try_collect_struct_recipes(
+                        operand,
+                        env,
+                        mode,
+                        recipes,
+                        extra_vals,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    ) {
+                        let value = eval_expr_with_policies(
+                            operand,
+                            env,
+                            mode,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        );
+                        if !matches!(state.arena.vertex(value).value, VertexValue::Struct(_)) {
+                            recipes.truncate(before_r);
+                            extra_vals.truncate(before_e);
+                            return false;
+                        }
+                        extra_vals.push(value);
+                    }
+                }
+                if recipes.len() == before_r {
+                    extra_vals.truncate(before_e);
+                    return false;
+                }
+                if recipes[before_r..]
+                    .iter()
+                    .any(|recipe| state.hir.hir_struct(recipe.0).has_ellipsis)
+                    || extra_vals[before_e..].iter().any(|&vid| {
+                        matches!(&state.arena.vertex(vid).value, VertexValue::Struct(st) if st.has_ellipsis)
+                    })
+                {
+                    // The ellipsis opens the definition's own conjuncts at this level.
+                    // Each referenced definition and nested field retains its own closedness.
+                    for index in local_literals {
+                        recipes[index].2 = CloseMode::InheritedChildren { allow_embedding_siblings };
+                    }
+                }
+                return true;
+            }
             let ok_l = try_collect_struct_recipes(
                 lhs,
                 env,
-                lhs_cm,
+                close_mode,
                 recipes,
                 extra_vals,
                 state,
@@ -3356,7 +3409,7 @@ where
                 let ev = eval_expr_with_policies(
                     lhs,
                     env,
-                    lhs_cm,
+                    close_mode,
                     state,
                     unifier,
                     bound_checker,
@@ -3373,7 +3426,7 @@ where
             let ok_r = try_collect_struct_recipes(
                 rhs,
                 env,
-                rhs_cm,
+                close_mode,
                 recipes,
                 extra_vals,
                 state,
@@ -3388,7 +3441,7 @@ where
                     let ev = eval_expr_with_policies(
                         rhs,
                         env,
-                        rhs_cm,
+                        close_mode,
                         state,
                         unifier,
                         bound_checker,
@@ -3701,7 +3754,16 @@ where
         return false;
     }
     state.active_expand.push(vid);
-    let conjuncts = state.arena.vertex(vid).conjuncts.clone();
+    let vertex = state.arena.vertex(vid);
+    let named_definition = vertex.is_definition;
+    let conjuncts = vertex.conjuncts.clone();
+    let repeated_literals = named_definition
+        && conjuncts.len() > 1
+        && conjuncts.iter().all(|c| match c.source {
+            ConjunctSource::Struct(_) => true,
+            ConjunctSource::Expr(eid) => matches!(state.hir.expr(eid), HirExpr::Struct { .. }),
+            _ => false,
+        });
     if conjuncts.is_empty() {
         state.active_expand.pop();
         if matches!(state.arena.vertex(vid).value, VertexValue::Struct(_))
@@ -3731,18 +3793,28 @@ where
         } else {
             c.close_mode
         };
-        let eff_cm = if matches!(
+        let mut eff_cm = if matches!(
             close_mode,
             CloseMode::PostfixOpened { .. }
                 | CloseMode::InheritedChildren { .. }
                 | CloseMode::RecursiveClosed { .. }
                 | CloseMode::InheritedClosed { .. }
+                | CloseMode::DefinitionPart { .. }
         ) || (matches!(close_mode, CloseMode::ShallowClosed) && !base_cm.is_closed())
         {
             close_mode
         } else {
             base_cm
         };
+        if repeated_literals
+            && let CloseMode::RecursiveClosed { allow_embedding_siblings } = eff_cm
+        {
+            eff_cm = CloseMode::DefinitionPart {
+                definition: vid,
+                allow_embedding_siblings,
+                inherited: false,
+            };
+        }
         match &c.source {
             ConjunctSource::Struct(sid) => {
                 let use_span = if span != Span::dummy() && c.span.file != span.file {
@@ -3754,8 +3826,18 @@ where
             }
             ConjunctSource::Expr(eid) => {
                 let before_r2 = recipes.len();
+                let root_expr = match state.hir.expr(*eid) {
+                    // The reference closes the alias again at its own definition boundary.
+                    HirExpr::PostfixOpen { expr, .. }
+                        if named_definition
+                            && matches!(eff_cm, CloseMode::RecursiveClosed { .. }) =>
+                    {
+                        *expr
+                    }
+                    _ => *eid,
+                };
                 if !try_collect_struct_recipes(
-                    *eid,
+                    root_expr,
                     c.env,
                     eff_cm,
                     recipes,
@@ -4006,6 +4088,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         let cg = caller_ce
             .and_then(|ce| state.arena.env(ce).closed_group.or(Some(ce)))
             .or_else(|| state.arena.env(parent_env).closed_group);
+        let embedding_host = caller_ce.and_then(|ce| state.embedding_hosts.get(&ce).copied());
         let st_span = state.hir.hir_struct(sid).span;
         let eff_ref_span = if r_span != Span::dummy()
             && (r_span.file != st_span.file || (force_ref && r_span != st_span))
@@ -4027,6 +4110,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             is_emb,
             None,
             cg,
+            embedding_host,
             chain_span,
             target_is_explicit && !is_emb,
             false,
@@ -4089,7 +4173,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     for &(sid, penv, ..) in recipes {
         installed_sids.push((sid, penv, None));
     }
-    let mut seen_embs: SmallVec<[(HirExprId, Option<usize>); 8]> = SmallVec::new();
+    let mut seen_embs: SmallVec<[(HirExprId, Option<EnvId>, Option<usize>); 8]> = SmallVec::new();
 
     for _pass in 0..32 {
         let mut progress = false;
@@ -4105,10 +4189,17 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 span: pending_embs[emb_idx].span,
             };
             emb_idx += 1;
-            if seen_embs.contains(&(emb.expr, emb.owner_cs)) {
+            // A comprehension reuses the same embedding expression with different bindings.
+            let iteration = state
+                .arena
+                .env(emb.env)
+                .parent
+                .filter(|&env| state.arena.env(env).kind == ScopeKind::ComprehensionClause);
+            let embedding_key = (emb.expr, iteration, emb.owner_cs);
+            if seen_embs.contains(&embedding_key) {
                 continue;
             }
-            seen_embs.push((emb.expr, emb.owner_cs));
+            seen_embs.push(embedding_key);
             progress = true;
 
             let emb_is_and = matches!(
@@ -4120,7 +4211,11 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             );
             let mut sub_recipes = Vec::new();
             let mut sub_extra = Vec::new();
-            if try_collect_struct_recipes(
+            // Keep selected fields bound to the iteration's source instead of
+            // reinstalling their recipes into the shared comprehension result.
+            let selected_iteration_value = iteration.is_some()
+                && matches!(state.hir.expr(emb.expr), HirExpr::Selector { label, .. } if !label.is_definition());
+            if !selected_iteration_value && try_collect_struct_recipes(
                 emb.expr,
                 emb.env,
                 emb.close_mode,
@@ -4183,6 +4278,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         true,
                         emb.owner_cs,
                         emb_cg,
+                        Some(emb.env),
                         eff_ref_span.unwrap_or(st_span),
                         emb_is_and,
                         false,
@@ -5039,6 +5135,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
     is_embedding: bool,
     inherited_owner_cs: Option<usize>,
     override_closed_group: Option<EnvId>,
+    embedding_host: Option<EnvId>,
     chain_span: Span,
     is_explicit: bool,
     is_comp: bool,
@@ -5151,6 +5248,9 @@ fn install_hir_struct<R, B, C, CD, DR>(
         if eff_cg.is_none() && (st_hir.closed_hash || cm.is_closed()) && has_postfix_open_emb {
             state.arena.env_mut(new_env).closed_group = Some(new_env);
         }
+        if let Some(host) = embedding_host {
+            state.embedding_hosts.insert(new_env, host);
+        }
         new_env
     };
 
@@ -5223,6 +5323,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
         st_data.fields[slot_idx].from_embedding |= is_embedding;
         {
             let cv = state.arena.vertex_mut(child_vid);
+            cv.is_definition = hf_label.is_definition();
             cv.is_optional_field = st_data.fields[slot_idx].constraint == FieldConstraint::Optional;
             cv.is_required_field = st_data.fields[slot_idx].constraint == FieldConstraint::Required;
             if conj_count > 0 && cv.state == EvalState::Evaluated {
@@ -5371,7 +5472,13 @@ fn install_hir_struct<R, B, C, CD, DR>(
         });
     }
     let is_inh = cm.is_inherited_closed() && !st_hir.closed_hash;
-    let my_owner_cs = if (st_hir.closed_hash || cm.is_closed()) && !st_hir.has_ellipsis {
+    let definition = match cm {
+        CloseMode::DefinitionPart { definition, .. } if !st_hir.closed_hash => Some(definition),
+        _ => None,
+    };
+    let my_owner_cs = if (st_hir.closed_hash || cm.is_closed())
+        && (!st_hir.has_ellipsis || definition.is_some())
+    {
         let idx = st_data.closed_sets.len();
         let mut pgs: SmallVec<[EnvId; 2]> = SmallVec::new();
         for &g in &state.active_parent_groups {
@@ -5382,7 +5489,8 @@ fn install_hir_struct<R, B, C, CD, DR>(
         st_data.closed_sets.push(ClosedSet {
             allowed_fields: local_regular_labels,
             patterns: local_pat_vids,
-            is_open: false,
+            is_open: st_hir.has_ellipsis,
+            definition,
             from_enclosing_def: is_inh,
             def_env: is_inh.then_some(parent_env),
             conjunct_env: if inherited_owner_cs.is_none() {
@@ -5700,6 +5808,10 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                     CloseMode::RecursiveClosed {
                         allow_embedding_siblings,
                     }
+                    | CloseMode::DefinitionPart {
+                        allow_embedding_siblings,
+                        ..
+                    }
                     | CloseMode::InheritedClosed {
                         allow_embedding_siblings,
                     } => CloseMode::InheritedChildren {
@@ -5715,6 +5827,7 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                     comp_cm,
                     true,
                     owner_cs,
+                    None,
                     None,
                     comp_st_span,
                     false,
@@ -6087,6 +6200,27 @@ fn apply_patterns_with_policies<R, B, C, CD, DR>(
             if test.is_bottom() {
                 continue;
             }
+            // A selector on an import resolves independently of the pattern's
+            // iteration bindings. Avoid multiplying identical schema conjuncts.
+            if pat.key_alias.is_none()
+                && pat.value_alias.is_none()
+                && matches!(
+                    state.hir.expr(pat.template_expr),
+                    HirExpr::Selector { base, label, .. }
+                        if label.is_definition()
+                            && matches!(
+                                state.hir.expr(*base),
+                                HirExpr::Ref { reference: ResolvedRef::Import { .. }, .. }
+                            )
+                )
+                && state.arena.vertex(field.value).conjuncts.iter().any(|conjunct| {
+                    matches!(conjunct.source, ConjunctSource::Expr(expr) if expr == pat.template_expr)
+                        && conjunct.close_mode == pat.close_mode
+                        && state.arena.env(conjunct.env).eval_pkg == state.arena.env(pat.env).eval_pkg
+                })
+            {
+                continue;
+            }
             let pat_env = if pat.key_alias.is_some() || pat.value_alias.is_some() {
                 let mut aliases = SmallVec::new();
                 if let Some((slot, _, _)) = pat.key_alias {
@@ -6144,18 +6278,24 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
     }
     let mut coalesced: SmallVec<[ClosedSet; 2]> = SmallVec::new();
     for cs in &st.closed_sets {
-        if cs.from_enclosing_def
-            && let Some(de) = cs.def_env
-            && let Some(existing) = coalesced
-                .iter_mut()
-                .find(|e| e.from_enclosing_def && e.def_env == Some(de))
-        {
+        if let Some(existing) = coalesced.iter_mut().find(|other| {
+            (cs.definition.is_some()
+                && cs.definition == other.definition
+                && cs.from_enclosing_def == other.from_enclosing_def)
+                || (cs.from_enclosing_def
+                    && other.from_enclosing_def
+                    && cs.def_env.is_some()
+                    && cs.def_env == other.def_env)
+        }) {
             for &lbl in &cs.allowed_fields {
                 if !existing.allowed_fields.contains(&lbl) {
                     existing.allowed_fields.push(lbl);
                 }
             }
             existing.patterns.extend(cs.patterns.iter().copied());
+            if cs.definition.is_some() {
+                existing.is_open |= cs.is_open;
+            }
             continue;
         }
         coalesced.push(cs.clone());
@@ -6170,6 +6310,21 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
                     || (cs.conjunct_env.is_some() && sib.conjunct_env == cs.conjunct_env)
                     || cs.closed_group.is_some_and(|cg| {
                         sib.closed_group == Some(cg) || sib.parent_groups.contains(&cg)
+                    })
+                    || sib.conjunct_env.is_some_and(|mut env| {
+                        // A refinement admits fields declared by its embedded base.
+                        // The base's own closed set still restricts the refinement.
+                        while let Some(&host) = state.embedding_hosts.get(&env) {
+                            let mut scope = Some(de);
+                            while let Some(local) = scope {
+                                if local == host {
+                                    return true;
+                                }
+                                scope = state.arena.env(local).parent;
+                            }
+                            env = host;
+                        }
+                        false
                     })
                 {
                     for &lbl in &sib.allowed_fields {

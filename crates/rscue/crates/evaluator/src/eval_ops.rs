@@ -449,6 +449,7 @@ where
             default_resolver,
         ),
         HirExpr::Binary { op, lhs, rhs, span } => eval_binary(
+            expr_id,
             op,
             lhs,
             rhs,
@@ -825,6 +826,18 @@ where
                 let mut changed = false;
                 for b in &d.variants {
                     let b_v = state.arena.vertex(b.vertex);
+                    if let VertexValue::Struct(st) = &b_v.value
+                        && !st.has_ellipsis
+                        && st.closed_sets.is_empty()
+                        && b_v.is_explicit_unify
+                    {
+                        let mut value = b_v.value.clone();
+                        closedness.apply_close(&mut value, &state.arena, span);
+                        let cv = state.arena.alloc_val(value, span);
+                        closed_branches.push((b.is_default, cv));
+                        changed = true;
+                        continue;
+                    }
                     let is_plain_open_lit = matches!(
                         &b_v.value,
                         VertexValue::Struct(b_st)
@@ -2538,6 +2551,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 fn eval_binary<R, B, C, CD, DR>(
+    expr_id: HirExprId,
     op: HirBinaryOp,
     lhs: HirExprId,
     rhs: HirExprId,
@@ -2561,31 +2575,26 @@ where
     if op == HirBinaryOp::And {
         let mut recipes = Vec::new();
         let mut extra = Vec::new();
-        if crate::engine::try_collect_struct_recipes(
-            lhs,
-            env,
-            close_mode,
-            &mut recipes,
-            &mut extra,
-            state,
-            unifier,
-            bound_checker,
-            closedness,
-            cycle_detector,
-            default_resolver,
-        ) && crate::engine::try_collect_struct_recipes(
-            rhs,
-            env,
-            close_mode,
-            &mut recipes,
-            &mut extra,
-            state,
-            unifier,
-            bound_checker,
-            closedness,
-            cycle_detector,
-            default_resolver,
-        ) && !recipes.is_empty()
+        let operands: &[HirExprId] = if matches!(close_mode, CloseMode::RecursiveClosed { .. }) {
+            &[expr_id]
+        } else {
+            &[lhs, rhs]
+        };
+        if operands.iter().all(|&operand| {
+            crate::engine::try_collect_struct_recipes(
+                operand,
+                env,
+                close_mode,
+                &mut recipes,
+                &mut extra,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            )
+        }) && !recipes.is_empty()
             && extra.iter().all(|&ev| {
                 matches!(
                     &state.arena.vertex(ev).value,
@@ -4867,6 +4876,7 @@ pub(crate) fn apply_inherited_closed_to_value(
                     allowed_fields,
                     patterns,
                     is_open: false,
+                    definition: None,
                     from_enclosing_def: true,
                     def_env: Some(env),
                     conjunct_env: Some(env),

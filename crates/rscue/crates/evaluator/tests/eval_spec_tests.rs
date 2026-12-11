@@ -376,6 +376,99 @@ fn closed_definition_lookup_observes_a_new_conjunct() {
 }
 
 #[test]
+fn open_definition_conjunction_in_optional_disjunction() {
+    let actual = eval_json(
+        r#"
+        #Secret: {resolver!: string, ...}
+        #WriteOnly: #Secret & {writeOnly: true}
+        #Ref: {type: "string", resolver?: _|_, ...}
+        #Config: {value_wo?: ((string | #Secret) & #WriteOnly) | #Ref}
+        out: #Config & {value_wo: #WriteOnly & {resolver: "example", ref: "test"}}
+        #Either: (#WriteOnly | {count?: int}) & {writeOnly?: bool}
+        selected: #Either & {resolver: "example", ref: "test"}
+        "#,
+    );
+    assert_eq!(
+        actual["out"]["value_wo"],
+        serde_json::json!({"resolver": "example", "ref": "test", "writeOnly": true})
+    );
+    assert_eq!(actual["selected"], actual["out"]["value_wo"]);
+
+    for bad in [
+        "#Open: {...}, #Closed: {x: 1}, #Combined: #Open & #Closed, out: #Combined & {extra: 2}",
+        "#Open: {...}, #Combined: #Open & {nested: {x: 1}}, out: #Combined & {nested: {extra: 2}}",
+        "#Closed: {x?: int}, #Alias: #Closed..., #Combined: {...} & {x?: int} & #Alias, out: #Combined & {extra: 2}",
+    ] {
+        let out = eval_src(bad);
+        assert!(
+            out.value.collect_errors().iter().any(|e| e.kind == BottomKind::NotAllowedField),
+            "expected NotAllowedField for {bad}, got {:?}",
+            out.value.collect_errors()
+        );
+    }
+}
+
+#[test]
+fn repeated_definition_declarations_share_closedness() {
+    let actual = eval_json(
+        r#"
+        #Schema: {[=~"^item"]: int, nested: {first: 1}}
+        #Schema: {name!: string, nested: {second: 2}, if true {ready: true}}
+        #Extended: {#Schema}
+        out: #Extended & {name: "example", itemA: 1}
+        "#,
+    );
+    assert_eq!(
+        actual["out"],
+        serde_json::json!({
+            "name": "example", "itemA": 1, "ready": true, "nested": {"first": 1, "second": 2}
+        })
+    );
+
+    let out = eval_src("#A: {a: 1}, #A: {b: 2}, #B: {a: 1, b: 2, c: 3}, out: #A & #B");
+    assert!(out.value.collect_errors().iter().any(|error| {
+        error.kind == BottomKind::NotAllowedField && error.message.contains("'c'")
+    }));
+}
+
+#[test]
+fn embedded_configuration_fields_remain_available_to_refinements() {
+    let schema = r#"
+        #Config: {nested: {name?: string, content?: string}}
+        #Resource: {configuration: #Config, ...}
+        #Derived: {#Resource, configuration: {nested: {name: "example"}}}
+    "#;
+    let actual = eval_json(&format!(
+        r#"{schema} out: #Derived & {{configuration: {{nested: {{content: "text"}}}}}}"#
+    ));
+    assert_eq!(
+        actual["out"]["configuration"]["nested"],
+        serde_json::json!({"name": "example", "content": "text"})
+    );
+
+    let bad = eval_src(&format!(
+        "{schema} out: #Derived & {{configuration: {{nested: {{extra: 1}}}}}}"
+    ));
+    assert!(bad.value.collect_errors().iter().any(|error| {
+        error.kind == BottomKind::NotAllowedField && error.message.contains("'extra'")
+    }));
+}
+
+#[test]
+fn comprehension_embeds_each_iterations_fields() {
+    let actual = eval_json(
+        r#"
+        zones: {
+            a: {resources: {a: "a"}}
+            b: {resources: {b: "b"}}
+        }
+        out: {for _, zone in zones {zone.resources}}
+        "#,
+    );
+    assert_eq!(actual["out"], serde_json::json!({"a": "a", "b": "b"}));
+}
+
+#[test]
 fn comprehensions_for_if_let_try_fallback_and_patterns() {
     let j = eval_json(
         r#"

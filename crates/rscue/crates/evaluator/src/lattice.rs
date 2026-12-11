@@ -1057,6 +1057,7 @@ impl ClosednessPolicy for CueClosednessPolicy {
                     allowed_fields,
                     patterns,
                     is_open: false,
+                    definition: None,
                     from_enclosing_def: false,
                     def_env: None,
                     conjunct_env: None,
@@ -1740,6 +1741,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
             return rhs.clone();
         }
         if rhs.is_top() {
+            return lhs.clone();
+        }
+
+        if let (VertexValue::Disjunction(a), VertexValue::Disjunction(b)) = (lhs, rhs)
+            && Arc::ptr_eq(a, b)
+        {
             return lhs.clone();
         }
 

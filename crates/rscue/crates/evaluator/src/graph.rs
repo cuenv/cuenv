@@ -45,6 +45,12 @@ pub enum CloseMode {
         /// Pre-v0.18 embedding rule: sibling fields in the same literal bypass closed embeddings.
         allow_embedding_siblings: bool,
     },
+    /// A literal contributed by one declaration of a multiply declared definition.
+    DefinitionPart {
+        definition: VertexId,
+        allow_embedding_siblings: bool,
+        inherited: bool,
+    },
     /// Nested inside an enclosing `#Definition`: closed when reached through the enclosing `#Def`,
     /// but opened if extracted out via a regular field selector (`x.sub`).
     InheritedClosed {
@@ -69,13 +75,23 @@ impl CloseMode {
     pub const fn is_closed(self) -> bool {
         matches!(
             self,
-            Self::RecursiveClosed { .. } | Self::InheritedClosed { .. } | Self::ShallowClosed
+            Self::RecursiveClosed { .. }
+                | Self::DefinitionPart { .. }
+                | Self::InheritedClosed { .. }
+                | Self::ShallowClosed
         )
     }
 
     #[inline]
     pub const fn is_inherited_closed(self) -> bool {
-        matches!(self, Self::InheritedClosed { .. })
+        matches!(
+            self,
+            Self::InheritedClosed { .. }
+                | Self::DefinitionPart {
+                    inherited: true,
+                    ..
+                }
+        )
     }
 
     /// Mode propagated into child fields of a struct evaluated with `self`.
@@ -92,6 +108,15 @@ impl CloseMode {
                 allow_embedding_siblings,
             } => Self::InheritedClosed {
                 allow_embedding_siblings,
+            },
+            Self::DefinitionPart {
+                definition,
+                allow_embedding_siblings,
+                ..
+            } => Self::DefinitionPart {
+                definition,
+                allow_embedding_siblings,
+                inherited: true,
             },
             Self::Open | Self::ShallowClosed | Self::PostfixOpened { .. } => Self::Open,
         }
@@ -420,6 +445,8 @@ pub struct ClosedSet {
     pub allowed_fields: SmallVec<[LabelId; 8]>,
     pub patterns: SmallVec<[VertexId; 2]>,
     pub is_open: bool,
+    /// Definition identity for literals contributed by separate declarations.
+    pub definition: Option<VertexId>,
     /// True when closedness was inherited from an enclosing `#Definition` rather than
     /// originating from a `#Definition` or `close(...)` directly on this field.
     pub from_enclosing_def: bool,
@@ -1096,6 +1123,7 @@ pub struct Vertex {
     pub origin_structs: SmallVec<[HirStructId; 2]>,
     /// `true` if this vertex represents an explicitly optional field (`?`).
     pub is_optional_field: bool,
+    pub is_definition: bool,
     /// `true` if this vertex represents a required field (`!`) without a concrete/non-required value.
     pub is_required_field: bool,
     /// `true` if a `PostfixOpen` (`expr...`) opened this vertex's top-level struct.
@@ -1121,6 +1149,7 @@ impl Vertex {
             span,
             origin_structs: SmallVec::new(),
             is_optional_field: false,
+            is_definition: false,
             is_required_field: false,
             postfix_opened: false,
             ref_span: None,
@@ -1139,6 +1168,7 @@ impl Vertex {
             span,
             origin_structs: SmallVec::new(),
             is_optional_field: false,
+            is_definition: false,
             is_required_field: false,
             postfix_opened: false,
             ref_span: None,
