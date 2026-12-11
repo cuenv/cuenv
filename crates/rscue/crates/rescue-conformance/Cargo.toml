@@ -1,0 +1,26 @@
+[package]
+name = "rescue-conformance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rayon.workspace = true
+rescue-core.workspace = true
+rescue-eval.workspace = true
+rescue-export.workspace = true
+rescue-hir.workspace = true
+rescue-loader.workspace = true
+rescue-stdlib.workspace = true
+rescue-syntax.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+# Stub crate: pre-wired workspace dependencies are unused until Wave 1+ implementation.
+[lints.cargo]
+unused_dependencies = "allow"

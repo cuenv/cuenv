@@ -1,0 +1,22 @@
+[package]
+name = "rescue-loader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+flate2.workspace = true
+rescue-core.workspace = true
+rescue-syntax.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+zip.workspace = true
+
+# Stub crate: pre-wired workspace dependencies are unused until Wave 1+ implementation.
+[lints.cargo]
+unused_dependencies = "allow"

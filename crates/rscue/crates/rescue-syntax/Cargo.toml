@@ -1,0 +1,16 @@
+[package]
+name = "rescue-syntax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+memchr.workspace = true
+rescue-core.workspace = true
+rustc-hash.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
+
+[lints.cargo]
+unused_dependencies = "allow"
