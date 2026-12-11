@@ -27,6 +27,9 @@ pub enum EvalError {
 
     #[error("invalid tag '{raw}': {reason}")]
     InvalidTag { raw: String, reason: String },
+
+    #[error("embed error: {0}")]
+    Embed(String),
 }
 
 impl EvalError {

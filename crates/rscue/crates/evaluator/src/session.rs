@@ -348,6 +348,15 @@ impl CueEvaluator {
             }
             let hir_pkg = compiler.compile_package(&pfs, pkg_id, &mut hir, &mut diags);
 
+            let pkg_module_root = lpkg.module_root.as_deref().unwrap_or(lpkg.dir.as_path());
+            crate::embed::inject_embeds_in_package(
+                fs,
+                pkg_module_root,
+                &source_map,
+                &mut hir,
+                hir_pkg,
+            )?;
+
             let allow_siblings = determine_allow_embedding_siblings(
                 lpkg.module_root.as_deref(),
                 options.language_version_override.as_deref(),

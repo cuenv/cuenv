@@ -2,6 +2,7 @@
 //! closedness/cycle/default/bound/comprehension engines, and zero-copy `ValueView`
 //! integration for `rscue-export` and `rscue-stdlib`.
 
+pub mod embed;
 pub mod engine;
 pub mod error;
 pub(crate) mod eval_ops;
