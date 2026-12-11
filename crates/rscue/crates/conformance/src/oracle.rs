@@ -3,15 +3,13 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use rscue_core::diag::Diagnostic;
-use rscue_core::span::Span;
 use serde_json::Value;
 
+use crate::cli_runner::run_cli_case;
 use crate::runner::{
     CaseOutcome, CaseSource, ConformanceError, CueCommand, TestCaseInput, TestCaseRunner,
-    exec_command_with_timeout,
 };
 
 /// Classification of a differential comparison between candidate and reference runners.
@@ -108,58 +106,6 @@ impl GoCueOracle {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
-    fn invoke_cli(
-        &self,
-        work_dir: &Path,
-        command: CueCommand,
-        target: &str,
-        extra_args: &[String],
-        timeout: Option<Duration>,
-    ) -> Result<(CaseOutcome, bool), ConformanceError> {
-        let mut cmd = Command::new(&self.cue_bin);
-        cmd.current_dir(work_dir);
-        cmd.args(command.cue_cli_args());
-        for arg in extra_args {
-            cmd.arg(arg);
-        }
-        if !target.is_empty() {
-            cmd.arg(target);
-        }
-
-        let exec = exec_command_with_timeout(&mut cmd, timeout)?;
-        let mut diagnostics = Vec::new();
-        if !exec.passed && !exec.stderr.trim().is_empty() {
-            diagnostics.push(Diagnostic::error(Span::dummy(), exec.stderr.trim().to_string()));
-        }
-        let failure_reason = if exec.timed_out {
-            let ms = timeout.map_or(exec.elapsed_ms, |d| d.as_secs_f64() * 1000.0);
-            Some(format!("timed out after {ms:.0} ms"))
-        } else {
-            (!exec.passed).then(|| {
-                exec.stderr
-                    .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("non-zero exit code")
-                    .trim()
-                    .to_string()
-            })
-        };
-
-        Ok((
-            CaseOutcome {
-                passed: exec.passed,
-                skipped: false,
-                exit_code: exec.exit_code,
-                stdout: exec.stdout,
-                stderr: exec.stderr,
-                elapsed_ms: exec.elapsed_ms,
-                diagnostics,
-                failure_reason,
-            },
-            exec.timed_out,
-        ))
-    }
-
     /// Evaluates `case` with an optional child-process wall-clock `timeout`.
     ///
     /// Returns `(outcome, timed_out)`. When `timeout` elapses, the child process
@@ -169,41 +115,16 @@ impl GoCueOracle {
         case: &TestCaseInput,
         timeout: Option<Duration>,
     ) -> Result<(CaseOutcome, bool), ConformanceError> {
-        match &case.source {
-            CaseSource::DiskTarget { work_dir, target } => {
-                self.invoke_cli(work_dir, case.command, target, &case.extra_args, timeout)
-            }
-            CaseSource::Txtar { archive, .. } => {
-                if archive.directives.is_skipped_for(self.name())
-                    || archive.cue_files().next().is_none()
-                {
-                    return Ok((
-                        CaseOutcome::skipped("archive skipped or has no .cue files"),
-                        false,
-                    ));
-                }
-                let temp = TempCaseDir::new("txtar")?;
-                for file in archive.input_files() {
-                    temp.write_file(&file.name, file.data.as_bytes())?;
-                }
-                let target = if archive.cue_files().count() == 1
-                    && !archive.files.iter().any(|f| f.name == "cue.mod/module.cue")
-                {
-                    let only = archive.cue_files().next().expect("count == 1");
-                    format!("./{}", only.name)
-                } else {
-                    ".".to_string()
-                };
-                self.invoke_cli(temp.path(), case.command, &target, &case.extra_args, timeout)
-            }
-            CaseSource::InlineFiles { files, target, .. } => {
-                let temp = TempCaseDir::new("inline")?;
-                for (rel, content) in files {
-                    temp.write_file(rel, content.as_bytes())?;
-                }
-                self.invoke_cli(temp.path(), case.command, target, &case.extra_args, timeout)
-            }
+        if let CaseSource::Txtar { archive, .. } = &case.source
+            && (archive.directives.is_skipped_for(self.name())
+                || archive.cue_files().next().is_none())
+        {
+            return Ok((
+                CaseOutcome::skipped("archive skipped or has no .cue files"),
+                false,
+            ));
         }
+        run_cli_case(&self.cue_bin, case, timeout)
     }
 }
 
@@ -411,45 +332,6 @@ pub fn json_diff(path: &str, expected: &Value, actual: &Value) -> Option<String>
         _ => Some(format!(
             "{path}: value mismatch (expected {expected}, got {actual})"
         )),
-    }
-}
-
-struct TempCaseDir {
-    path: PathBuf,
-}
-
-impl TempCaseDir {
-    fn new(prefix: &str) -> std::io::Result<Self> {
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "rscue-conformance-{prefix}-{}-{nanos}-{seq}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir)?;
-        Ok(Self { path: dir })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn write_file(&self, rel: &str, bytes: &[u8]) -> std::io::Result<()> {
-        let dest = self.path.join(rel);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(dest, bytes)
-    }
-}
-
-impl Drop for TempCaseDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 

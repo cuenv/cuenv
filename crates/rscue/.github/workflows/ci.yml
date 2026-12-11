@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  minimum-rust:
+    name: Minimum Rust version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.89.0'
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked
+
+  stable:
+    name: Stable Rust and Go CUE parity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+      - name: Install Go CUE v0.18.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            --output cue.tar.gz \
+            https://github.com/cue-lang/cue/releases/download/v0.18.0/cue_v0.18.0_linux_amd64.tar.gz
+          sha256sum --check <<'CHECKSUM'
+          6f763cc20c42174344fbead70737714d63a50c3fa7ec71179e67974c4f9c5f81  cue.tar.gz
+          CHECKSUM
+          tar -xzf cue.tar.gz cue
+          ./cue version
+
+      - name: Run differential smoke tests
+        env:
+          GO_CUE_BIN: ${{ runner.temp }}/cue
+        run: cargo test --locked -p rscue-cli --test go_cue_smoke -- --ignored

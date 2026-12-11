@@ -2,12 +2,10 @@
 //! implementations of [`TestCaseRunner`] for conformance and differential testing.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use rscue_core::diag::{Diagnostic, Severity};
-use rscue_core::span::Span;
-use rscue_core::vfs::{MemoryFileSystem, OsFileSystem};
+use rscue_core::vfs::MemoryFileSystem;
 use rscue_core::{InMemorySourceMap, PkgId, SourceFile, SourceMap, VecDiagnosticSink};
 use rscue_evaluator::{CueEvaluator, EvalOptions};
 use rscue_export::{
@@ -17,9 +15,9 @@ use rscue_hir::{Compiler, CueCompiler, HirArena, ParsedFile};
 use rscue_loader::{CuePackageLoader, DefaultCueLoader, PackageLoader};
 use rscue_parser::parse_file;
 
+use crate::cli_runner::run_cli_case;
 use crate::runner::{
     CaseOutcome, CaseSource, ConformanceError, CueCommand, TestCaseInput, TestCaseRunner,
-    exec_command_with_timeout,
 };
 
 /// Parsed CLI-style options extracted from [`TestCaseInput::extra_args`].
@@ -240,17 +238,6 @@ fn finish_parse_only(
     }
 }
 
-fn txtar_target(archive: &crate::txtar::TxtarArchive) -> String {
-    if archive.cue_files().count() == 1
-        && !archive.files.iter().any(|f| f.name == "cue.mod/module.cue")
-    {
-        let only = archive.cue_files().next().expect("count == 1");
-        format!("./{}", only.name)
-    } else {
-        ".".to_string()
-    }
-}
-
 fn format_eval_output(
     command: CueCommand,
     extra: &ParsedExtraArgs,
@@ -416,20 +403,20 @@ fn format_eval_output(
                     failure_reason: Some(msg),
                 };
             }
-            if !extra.concrete_false {
-                if let Err(err) = JsonExporter::default().export_to_string(&out.value) {
-                    let msg = err.to_string();
-                    return CaseOutcome {
-                        passed: false,
-                        skipped: false,
-                        exit_code: 1,
-                        stdout: String::new(),
-                        stderr: msg.clone(),
-                        elapsed_ms,
-                        diagnostics: out.diagnostics,
-                        failure_reason: Some(msg),
-                    };
-                }
+            if !extra.concrete_false
+                && let Err(err) = JsonExporter::default().export_to_string(&out.value)
+            {
+                let msg = err.to_string();
+                return CaseOutcome {
+                    passed: false,
+                    skipped: false,
+                    exit_code: 1,
+                    stdout: String::new(),
+                    stderr: msg.clone(),
+                    elapsed_ms,
+                    diagnostics: out.diagnostics,
+                    failure_reason: Some(msg),
+                };
             }
             CaseOutcome {
                 passed: true,
@@ -498,7 +485,7 @@ impl TestCaseRunner for RscueEvalRunner {
                 let fs = MemoryFileSystem::new();
                 let root = Path::new("/case");
                 archive.materialize_into_vfs(root, &fs);
-                let target = txtar_target(archive);
+                let target = archive.cli_target();
                 if case.command == CueCommand::Parse {
                     return Ok(self.run_parse_only_fs(fs, root, &target, &opts));
                 }
@@ -597,56 +584,6 @@ impl RscueBinaryRunner {
         &self.rscue_bin
     }
 
-    fn invoke(
-        &self,
-        work_dir: &Path,
-        command: CueCommand,
-        target: &str,
-        extra_args: &[String],
-        timeout: Option<Duration>,
-    ) -> Result<(CaseOutcome, bool), ConformanceError> {
-        let mut cmd = Command::new(&self.rscue_bin);
-        cmd.current_dir(work_dir);
-        cmd.args(command.cue_cli_args());
-        for arg in extra_args {
-            cmd.arg(arg);
-        }
-        if !target.is_empty() {
-            cmd.arg(target);
-        }
-        let exec = exec_command_with_timeout(&mut cmd, timeout)?;
-        let mut diagnostics = Vec::new();
-        if !exec.passed && !exec.stderr.trim().is_empty() {
-            diagnostics.push(Diagnostic::error(Span::dummy(), exec.stderr.trim().to_string()));
-        }
-        let failure_reason = if exec.timed_out {
-            let ms = timeout.map_or(exec.elapsed_ms, |d| d.as_secs_f64() * 1000.0);
-            Some(format!("timed out after {ms:.0} ms"))
-        } else {
-            (!exec.passed).then(|| {
-                exec.stderr
-                    .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("non-zero exit code")
-                    .trim()
-                    .to_string()
-            })
-        };
-        Ok((
-            CaseOutcome {
-                passed: exec.passed,
-                skipped: false,
-                exit_code: exec.exit_code,
-                stdout: exec.stdout,
-                stderr: exec.stderr,
-                elapsed_ms: exec.elapsed_ms,
-                diagnostics,
-                failure_reason,
-            },
-            exec.timed_out,
-        ))
-    }
-
     /// Executes `case` in a child `rscue` CLI process bounded by an optional `timeout`.
     ///
     /// Returns `(outcome, timed_out)`.
@@ -655,36 +592,16 @@ impl RscueBinaryRunner {
         case: &TestCaseInput,
         timeout: Option<Duration>,
     ) -> Result<(CaseOutcome, bool), ConformanceError> {
-        match &case.source {
-            CaseSource::DiskTarget { work_dir, target } => {
-                self.invoke(work_dir, case.command, target, &case.extra_args, timeout)
-            }
-            CaseSource::Txtar { archive, .. } => {
-                if archive.directives.is_skipped_for(self.name())
-                    || archive.cue_files().next().is_none()
-                {
-                    return Ok((
-                        CaseOutcome::skipped("archive skipped or has no .cue files"),
-                        false,
-                    ));
-                }
-                let fs = OsFileSystem;
-                let _ = fs;
-                let temp = TempDirGuard::new("cli-txtar")?;
-                for file in archive.input_files() {
-                    temp.write_file(&file.name, file.data.as_bytes())?;
-                }
-                let target = txtar_target(archive);
-                self.invoke(temp.path(), case.command, &target, &case.extra_args, timeout)
-            }
-            CaseSource::InlineFiles { files, target, .. } => {
-                let temp = TempDirGuard::new("cli-inline")?;
-                for (rel, content) in files {
-                    temp.write_file(rel, content.as_bytes())?;
-                }
-                self.invoke(temp.path(), case.command, target, &case.extra_args, timeout)
-            }
+        if let CaseSource::Txtar { archive, .. } = &case.source
+            && (archive.directives.is_skipped_for(self.name())
+                || archive.cue_files().next().is_none())
+        {
+            return Ok((
+                CaseOutcome::skipped("archive skipped or has no .cue files"),
+                false,
+            ));
         }
+        run_cli_case(&self.rscue_bin, case, timeout)
     }
 }
 
@@ -695,41 +612,6 @@ impl TestCaseRunner for RscueBinaryRunner {
 
     fn run_case(&self, case: &TestCaseInput) -> Result<CaseOutcome, ConformanceError> {
         Ok(self.run_case_with_timeout(case, None)?.0)
-    }
-}
-
-struct TempDirGuard {
-    path: PathBuf,
-}
-
-impl TempDirGuard {
-    fn new(prefix: &str) -> std::io::Result<Self> {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "rscue-conf-{prefix}-{}-{id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir)?;
-        Ok(Self { path: dir })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn write_file(&self, rel: &str, bytes: &[u8]) -> std::io::Result<()> {
-        let p = self.path.join(rel);
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(p, bytes)
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 

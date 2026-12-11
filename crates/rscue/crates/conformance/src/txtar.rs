@@ -146,6 +146,17 @@ impl TxtarArchive {
             .filter(|f| !f.name.starts_with("out/") && f.name.ends_with(".cue"))
     }
 
+    /// Returns the CLI target for this archive's original file layout.
+    pub fn cli_target(&self) -> String {
+        let mut files = self.cue_files();
+        match (files.next(), files.next()) {
+            (Some(file), None) if self.file("cue.mod/module.cue").is_none() => {
+                format!("./{}", file.name)
+            }
+            _ => ".".to_string(),
+        }
+    }
+
     /// Iterates over all input files (non-`out/*`, non-`stdin`/`stdout`/`stderr`).
     pub fn input_files(&self) -> impl Iterator<Item = &TxtarFile> {
         self.files.iter().filter(|f| {

@@ -2,6 +2,7 @@
 //! oracle, and Criterion benchmark drivers for `rscue`.
 
 pub mod baseline;
+mod cli_runner;
 pub mod oracle;
 pub mod perf_issues;
 pub mod rscue_runner;

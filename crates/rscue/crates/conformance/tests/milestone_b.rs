@@ -3,8 +3,8 @@ use std::path::Path;
 
 use rayon::prelude::*;
 use rscue_conformance::{
-    CueCommand, DiffKind, DiffOracle, GoCueOracle, RscueEvalRunner, TestCaseInput,
-    load_txtar_dir,
+    CaseSource, CueCommand, DiffKind, DiffOracle, GoCueOracle, RscueEvalRunner, TestCaseInput,
+    TxtarArchive, load_txtar_dir,
 };
 
 const MILESTONE_B_DIRS: &[&str] = &[
@@ -68,81 +68,37 @@ fn classify_mismatch_bucket(summary: &str, go_err: Option<&str>, rscue_err: Opti
 }
 
 fn run_go_with_v090_compat(
-    go_bin: &Path,
-    archive: &rscue_conformance::TxtarArchive,
+    oracle: &GoCueOracle,
+    archive: &TxtarArchive,
 ) -> Option<rscue_conformance::CaseOutcome> {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "rscue-conf-v090-{}-{nanos}-{seq}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).ok()?;
-    for file in archive.input_files() {
-        let dest = dir.join(&file.name);
-        if let Some(p) = dest.parent() {
-            let _ = std::fs::create_dir_all(p);
-        }
-        let _ = std::fs::write(dest, file.data.as_bytes());
-    }
-    let mod_path = dir.join("cue.mod").join("module.cue");
-    if mod_path.exists() {
-        let existing = std::fs::read_to_string(&mod_path).unwrap_or_default();
-        if !existing.contains("language:") {
-            let updated = format!("{existing}\nlanguage: {{ version: \"v0.9.0\" }}\n");
-            let _ = std::fs::write(&mod_path, updated);
+    let mut files: Vec<_> = archive
+        .input_files()
+        .map(|file| (file.name.clone(), file.data.clone()))
+        .collect();
+    const MODULE_FILE: &str = "cue.mod/module.cue";
+    if let Some((_, module)) = files.iter_mut().rfind(|(name, _)| name == MODULE_FILE) {
+        if !module.contains("language:") {
+            module.push_str("\nlanguage: { version: \"v0.9.0\" }\n");
         }
     } else {
-        if let Some(p) = mod_path.parent() {
-            let _ = std::fs::create_dir_all(p);
-        }
-        let _ = std::fs::write(
-            &mod_path,
-            "module: \"test.local\"\nlanguage: { version: \"v0.9.0\" }\n",
-        );
+        files.push((
+            MODULE_FILE.to_string(),
+            "module: \"test.local\"\nlanguage: { version: \"v0.9.0\" }\n".to_string(),
+        ));
     }
 
-    let cue_files: Vec<_> = archive.cue_files().collect();
-    let target = if cue_files.len() == 1
-        && !archive.files.iter().any(|f| f.name == "cue.mod/module.cue")
-    {
-        format!("./{}", cue_files[0].name)
-    } else {
-        ".".to_string()
+    let case = TestCaseInput {
+        id: "v0.9.0 compatibility".to_string(),
+        command: CueCommand::ExportJson,
+        source: CaseSource::InlineFiles {
+            name: "v0.9.0 compatibility".to_string(),
+            files,
+            target: archive.cli_target(),
+        },
+        extra_args: Vec::new(),
+        include_tests: false,
     };
-
-    let out = std::process::Command::new(go_bin)
-        .current_dir(&dir)
-        .args(["export", "--out", "json", &target])
-        .output()
-        .ok();
-    let _ = std::fs::remove_dir_all(&dir);
-    let out = out?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    let passed = out.status.success();
-    Some(rscue_conformance::CaseOutcome {
-        passed,
-        skipped: false,
-        exit_code: out.status.code().unwrap_or(-1),
-        stdout,
-        stderr: stderr.clone(),
-        elapsed_ms: 0.0,
-        diagnostics: Vec::new(),
-        failure_reason: (!passed).then(|| {
-            stderr
-                .lines()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("non-zero")
-                .trim()
-                .to_string()
-        }),
-    })
+    oracle.run_reference(&case).ok()
 }
 
 #[test]
@@ -215,7 +171,7 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
                 bucket,
                 "legacy_v0_17_prefix_alias" | "missing_module_language_version"
             ) {
-                run_go_with_v090_compat(oracle.bin_path(), archive).map(|go_compat| {
+                run_go_with_v090_compat(&oracle, archive).map(|go_compat| {
                     let cmp = oracle.compare_outcomes(
                         rel,
                         CueCommand::ExportJson,
