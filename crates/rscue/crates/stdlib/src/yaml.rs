@@ -6,11 +6,13 @@
 //! (`|`, `>`), and `!!binary` byte sequences.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::fmt::Write as _;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use num_bigint::BigInt;
+use rscue_core::encoding::{YamlScalarStyle, write_yaml_quoted, yaml_needs_quotes};
 use rscue_core::num::{CueInt, parse_cue_float, parse_cue_int};
 use rscue_core::value::{
     BottomKind, MaterializedList, MaterializedStruct, MaterializedValue, ValidatorError, ValueKind,
@@ -306,115 +308,15 @@ fn emit_yaml_string(
 }
 
 fn emit_yaml_double_quoted(s: &str, out: &mut String) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x00' => out.push_str("\\0"),
-            '\x07' => out.push_str("\\a"),
-            '\x08' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\x0b' => out.push_str("\\v"),
-            '\x0c' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            '\x1b' => out.push_str("\\e"),
-            c if c.is_control() => {
-                let code = c as u32;
-                if code <= 0xFF {
-                    let _ = write!(out, "\\x{code:02x}");
-                } else if code <= 0xFFFF {
-                    let _ = write!(out, "\\u{code:04x}");
-                } else {
-                    let _ = write!(out, "\\U{code:08x}");
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
+    write_yaml_quoted(s, YamlScalarStyle::Marshal, |part| {
+        out.push_str(part);
+        Ok::<_, Infallible>(())
+    })
+    .unwrap();
 }
 
 fn is_safe_plain_yaml_scalar(s: &str, is_key: bool) -> bool {
-    if s.is_empty() {
-        return false;
-    }
-    if s.starts_with(char::is_whitespace) || s.ends_with(char::is_whitespace) {
-        return false;
-    }
-    if s.chars().any(|c| c.is_control()) {
-        return false;
-    }
-    if is_key && s.len() > 1024 {
-        return false;
-    }
-    let first = s.chars().next().expect("non-empty");
-    if matches!(
-        first,
-        ',' | '[' | ']' | '{' | '}' | '#' | '&' | '*' | '!' | '|' | '>' | '\'' | '"' | '%' | '@' | '`'
-    ) {
-        return false;
-    }
-    if matches!(first, '-' | '?' | ':')
-        && (s.len() == 1 || matches!(s.as_bytes()[1], b' ' | b'\t'))
-    {
-        return false;
-    }
-    if s.contains(": ") || s.contains(" #") || s.ends_with(':') {
-        return false;
-    }
-    if is_key && s.contains(['[', ']', '{', '}', ',']) {
-        return false;
-    }
-    // Quote ambiguous YAML 1.1 / 1.2 keywords and numeric-looking strings.
-    if matches!(
-        s,
-        "null"
-            | "Null"
-            | "NULL"
-            | "~"
-            | "true"
-            | "True"
-            | "TRUE"
-            | "false"
-            | "False"
-            | "FALSE"
-            | "yes"
-            | "Yes"
-            | "YES"
-            | "no"
-            | "No"
-            | "NO"
-            | "on"
-            | "On"
-            | "ON"
-            | "off"
-            | "Off"
-            | "OFF"
-            | "y"
-            | "Y"
-            | "n"
-            | "N"
-            | ".inf"
-            | ".Inf"
-            | ".INF"
-            | "+.inf"
-            | "+.Inf"
-            | "+.INF"
-            | "-.inf"
-            | "-.Inf"
-            | "-.INF"
-            | ".nan"
-            | ".NaN"
-            | ".NAN"
-    ) {
-        return false;
-    }
-    if looks_like_yaml_number(s) {
-        return false;
-    }
-    true
+    !yaml_needs_quotes(s, is_key, YamlScalarStyle::Marshal) && !looks_like_yaml_number(s)
 }
 
 fn looks_like_yaml_number(s: &str) -> bool {
@@ -1776,4 +1678,25 @@ fn parse_yaml_float(raw: &str) -> Option<rscue_core::num::CueFloat> {
         }
     }
     parse_cue_float(raw).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yaml_marshal_scalar_quoting_policy() {
+        let medium_key = "k".repeat(513);
+        let long_key = "k".repeat(1025);
+        let value = MaterializedValue::Struct(
+            MaterializedStruct::new()
+                .with_field(&medium_key, MaterializedValue::string("2025-05-01"))
+                .with_field(&long_key, MaterializedValue::string("on"))
+                .with_field("key:part", MaterializedValue::string("a\x00\u{85}\u{2028}\u{2029}z"))
+        );
+        assert_eq!(
+            marshal_yaml(&value).unwrap(),
+            format!("{medium_key}: 2025-05-01\n\"{long_key}\": \"on\"\nkey:part: \"a\\0\\x85\u{2028}\u{2029}z\"\n")
+        );
+    }
 }

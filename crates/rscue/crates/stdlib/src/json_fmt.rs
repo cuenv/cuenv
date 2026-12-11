@@ -1,8 +1,12 @@
 //! High-performance JSON validation, formatting, marshaling, and arbitrary-precision unmarshaling.
 
+use std::convert::Infallible;
+use std::fmt::Write as _;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
-use rscue_core::num::{CueFloat, CueInt, parse_cue_float, parse_cue_int};
+use rscue_core::encoding::{JsonEscaping, write_json_escaped};
+use rscue_core::num::{CueInt, parse_cue_float, parse_cue_int};
 use rscue_core::value::{
     BottomKind, MaterializedList, MaterializedStruct, MaterializedValue, ValidatorError, ValueKind,
     ValueView, ValueViewExt,
@@ -48,16 +52,7 @@ pub fn indent_json(src: &[u8], prefix: &str, indent: &str) -> Result<String, Val
 pub fn html_escape_json(src: &[u8]) -> String {
     let s = String::from_utf8_lossy(src);
     let mut out = String::with_capacity(s.len() + 16);
-    for ch in s.chars() {
-        match ch {
-            '<' => out.push_str("\\u003c"),
-            '>' => out.push_str("\\u003e"),
-            '&' => out.push_str("\\u0026"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            _ => out.push(ch),
-        }
-    }
+    append_json_escaped(&s, JsonEscaping::HtmlOnly, &mut out);
     out
 }
 
@@ -140,14 +135,13 @@ fn write_value_json(v: &dyn ValueView, out: &mut String) -> Result<(), Validator
             let i = v.as_int().ok_or_else(|| {
                 ValidatorError::incomplete("non-concrete int in json.Marshal")
             })?;
-            use std::fmt::Write;
             let _ = write!(out, "{i}");
         }
         ValueKind::Float => {
             let f = v.as_float().ok_or_else(|| {
                 ValidatorError::incomplete("non-concrete float in json.Marshal")
             })?;
-            format_cue_float_json(f, out);
+            let _ = write!(out, "{f}");
         }
         ValueKind::String => {
             let s = v.as_str().ok_or_else(|| {
@@ -160,8 +154,7 @@ fn write_value_json(v: &dyn ValueView, out: &mut String) -> Result<(), Validator
                 ValidatorError::incomplete("non-concrete bytes in json.Marshal")
             })?;
             out.push('"');
-            let encoded = BASE64_STD.encode(b);
-            out.push_str(&encoded);
+            BASE64_STD.encode_string(b, out);
             out.push('"');
         }
         ValueKind::List => {
@@ -212,30 +205,18 @@ fn write_value_json(v: &dyn ValueView, out: &mut String) -> Result<(), Validator
     Ok(())
 }
 
-fn format_cue_float_json(f: &CueFloat, out: &mut String) {
-    let s = f.to_string();
-    out.push_str(&s);
-}
-
 fn write_json_string(s: &str, out: &mut String) {
     out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x08' => out.push_str("\\b"),
-            '\x0c' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
+    append_json_escaped(s, JsonEscaping::String, out);
     out.push('"');
+}
+
+fn append_json_escaped(s: &str, escaping: JsonEscaping, out: &mut String) {
+    write_json_escaped(s, escaping, |part| {
+        out.push_str(part);
+        Ok::<_, Infallible>(())
+    })
+    .unwrap();
 }
 
 fn format_json_tokens(
@@ -800,5 +781,55 @@ impl<'a> JsonParser<'a> {
                 _ => return Err(self.err("expected ',' or '}' in object")),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rscue_core::FieldInfo;
+
+    #[test]
+    fn json_duplicate_fields_and_exact_number_spelling() {
+        let json = br#"{"dup":{"x":1},"dup":{"y":2},"int":1234567890123456789012345678901234567890,"float":1234567890123456789012345678901234567890.5}"#;
+        let value = unmarshal_json(json).unwrap();
+        let kinds: Vec<_> = value.iter_fields().map(|(_, child)| child.kind()).collect();
+        assert_eq!(kinds, [ValueKind::Struct, ValueKind::Int, ValueKind::Float]);
+        assert_eq!(
+            marshal_json(&value).unwrap(),
+            r#"{"dup":{"x":1,"y":2},"int":1234567890123456789012345678901234567890,"float":1234567890123456789012345678901234567890.5}"#
+        );
+        assert_eq!(
+            unmarshal_json(br#"{"x":1,"x":2}"#).unwrap_err().kind,
+            BottomKind::Conflict
+        );
+    }
+
+    #[test]
+    fn json_surrogate_pairs_and_malformed_escapes() {
+        let decoded = unmarshal_json(br#""\ud800\u0041\udf00\ud83d\ude00""#).unwrap();
+        assert_eq!(decoded.as_str(), Some("�A�😀"));
+        assert!(unmarshal_json(br#""\ud800\u00""#).is_err());
+    }
+
+    #[test]
+    fn json_escaping_and_field_policy() {
+        let mut hidden = FieldInfo::regular("_hidden");
+        hidden.is_hidden = true;
+        let value = MaterializedStruct::new()
+            .with_field("<key>", MaterializedValue::string("<>&\u{2028}\u{2029}"))
+            .with_field_info(hidden.clone(), MaterializedValue::int(1))
+            .with_field_info(FieldInfo::definition("#Def"), MaterializedValue::int(2));
+
+        let marshaled = marshal_json(&MaterializedValue::Struct(value.clone())).unwrap();
+        assert_eq!(marshaled, "{\"<key>\":\"<>&\u{2028}\u{2029}\"}");
+        assert_eq!(
+            html_escape_json(marshaled.as_bytes()),
+            r#"{"\u003ckey\u003e":"\u003c\u003e\u0026\u2028\u2029"}"#
+        );
+
+        let value = value.with_field_info(hidden.required(true), MaterializedValue::int(1));
+        let error = marshal_json(&MaterializedValue::Struct(value)).unwrap_err();
+        assert_eq!(error.kind, BottomKind::Incomplete);
     }
 }

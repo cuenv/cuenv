@@ -7,6 +7,8 @@
 
 pub mod arena;
 pub mod diag;
+#[doc(hidden)]
+pub mod encoding;
 pub mod intern;
 pub mod num;
 pub mod span;

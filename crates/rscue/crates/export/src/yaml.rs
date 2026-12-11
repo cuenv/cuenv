@@ -1,5 +1,6 @@
 //! Native zero-dependency YAML 1.2 exporter matching Go `cue export --out yaml` semantics.
 
+use rscue_core::encoding::{YamlScalarStyle, write_yaml_quoted, yaml_needs_quotes};
 use rscue_core::{ValueKind, ValueView};
 
 use crate::common::{
@@ -10,8 +11,6 @@ use crate::error::{ExportError, PathNode, format_path};
 use crate::format::Exporter;
 use crate::options::YamlOptions;
 use crate::writer::FormatWriter;
-
-const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum YamlPos {
@@ -382,219 +381,36 @@ fn can_use_block_scalar(s: &str) -> bool {
 }
 
 fn needs_yaml_quotes(s: &str, is_key: bool) -> bool {
-    if s.is_empty() || s.len() > 512 {
-        return true;
-    }
-    let bytes = s.as_bytes();
-    if matches!(bytes[0], b' ' | b'\t') || matches!(bytes[bytes.len() - 1], b' ' | b'\t') {
-        return true;
-    }
-
-    // YAML indicator prefixes
-    match bytes[0] {
-        b'#' | b'&' | b'*' | b'!' | b'|' | b'>' | b'\'' | b'"' | b'%' | b'@' | b'`' | b'{'
-        | b'}' | b'[' | b']' | b',' => return true,
-        b':' | b'?' => return true,
-        b'-' if bytes.len() == 1 || matches!(bytes[1], b' ' | b'\t') => return true,
-        _ => {}
-    }
-
-    if s == "<<" {
-        return true;
-    }
-
-    // Control characters or non-printable Unicode line/paragraph separators
-    for ch in s.chars() {
-        if ch.is_control() || matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}') {
-            return true;
-        }
-    }
-
-    // Inline comment or mapping indicator anywhere in string
-    if bytes[bytes.len() - 1] == b':' {
-        return true;
-    }
-    for i in 0..bytes.len() {
-        let b = bytes[i];
-        if is_key && matches!(b, b':' | b'{' | b'}' | b'[' | b']' | b',') {
-            return true;
-        }
-        if b == b':' && i + 1 < bytes.len() && matches!(bytes[i + 1], b' ' | b'\t') {
-            return true;
-        }
-        if b == b'#' && i > 0 && matches!(bytes[i - 1], b' ' | b'\t') {
-            return true;
-        }
-    }
-
-    // Ambiguous YAML 1.1 / 1.2 keywords (case-insensitive)
-    if s.eq_ignore_ascii_case("true")
-        || s.eq_ignore_ascii_case("false")
-        || s.eq_ignore_ascii_case("null")
-        || s.eq_ignore_ascii_case("yes")
-        || s.eq_ignore_ascii_case("no")
-        || s.eq_ignore_ascii_case("on")
-        || s.eq_ignore_ascii_case("off")
-        || s.eq_ignore_ascii_case("y")
-        || s.eq_ignore_ascii_case("n")
-        || s == "~"
-        || s.eq_ignore_ascii_case(".inf")
-        || s.eq_ignore_ascii_case("+.inf")
-        || s.eq_ignore_ascii_case("-.inf")
-        || s.eq_ignore_ascii_case(".nan")
-    {
-        return true;
-    }
-
-    looks_like_yaml_number_or_timestamp(s)
-}
-
-fn looks_like_yaml_number_or_timestamp(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    if bytes.is_empty() {
-        return false;
-    }
-
-    // YAML timestamp prefix: YYYY-MM... (4 digits + '-')
-    if bytes.len() >= 5
-        && bytes[0..4].iter().all(u8::is_ascii_digit)
-        && bytes[4] == b'-'
-    {
-        return true;
-    }
-
-    // Only numbers starting with sign, digit, or '.' can be implicitly typed as YAML int/float.
-    let unsigned = match bytes[0] {
-        b'+' | b'-' => &s[1..],
-        _ => s,
-    };
-    if unsigned.is_empty() {
-        return false;
-    }
-    let ub = unsigned.as_bytes();
-
-    // Radix integers: 0x..., 0o..., 0b...
-    if ub.len() > 2 && ub[0] == b'0' && matches!(ub[1], b'x' | b'X' | b'o' | b'O' | b'b' | b'B') {
-        let rest = &ub[2..];
-        let valid = match ub[1] {
-            b'x' | b'X' => rest.iter().all(|&c| c.is_ascii_hexdigit() || c == b'_'),
-            b'o' | b'O' => rest.iter().all(|&c| matches!(c, b'0'..=b'7' | b'_')),
-            _ => rest.iter().all(|&c| matches!(c, b'0' | b'1' | b'_')),
-        };
-        if valid {
-            return true;
-        }
-    }
-
-    // Base-60 sexagesimal (YAML 1.1 compatibility, e.g. "12:30")
-    if ub[0].is_ascii_digit()
-        && ub.contains(&b':')
-        && ub
-            .iter()
-            .all(|&c| c.is_ascii_digit() || c == b':' || c == b'.' || c == b'_')
-    {
-        return true;
-    }
-
-    // Decimal integer or float (with optional '_' separators)
-    if !ub[0].is_ascii_digit() && ub[0] != b'.' {
-        return false;
-    }
-
-    let mut idx = 0usize;
-    let mut has_digits = false;
-    while idx < ub.len() && (ub[idx].is_ascii_digit() || ub[idx] == b'_') {
-        if ub[idx].is_ascii_digit() {
-            has_digits = true;
-        }
-        idx += 1;
-    }
-    if idx < ub.len() && ub[idx] == b'.' {
-        idx += 1;
-        while idx < ub.len() && (ub[idx].is_ascii_digit() || ub[idx] == b'_') {
-            if ub[idx].is_ascii_digit() {
-                has_digits = true;
-            }
-            idx += 1;
-        }
-    }
-    if !has_digits {
-        return false;
-    }
-    if idx < ub.len() && matches!(ub[idx], b'e' | b'E') {
-        idx += 1;
-        if idx < ub.len() && matches!(ub[idx], b'+' | b'-') {
-            idx += 1;
-        }
-        let mut exp_digits = false;
-        while idx < ub.len() && (ub[idx].is_ascii_digit() || ub[idx] == b'_') {
-            if ub[idx].is_ascii_digit() {
-                exp_digits = true;
-            }
-            idx += 1;
-        }
-        if !exp_digits {
-            return false;
-        }
-    }
-    idx == ub.len()
+    yaml_needs_quotes(s, is_key, YamlScalarStyle::Export)
 }
 
 fn write_yaml_double_quoted<W: FormatWriter + ?Sized>(
     w: &mut W,
     s: &str,
 ) -> Result<(), ExportError> {
-    w.write_byte(b'"')?;
-    let mut start = 0usize;
-
-    for (idx, ch) in s.char_indices() {
-        let escape = match ch {
-            '"' => Some("\\\""),
-            '\\' => Some("\\\\"),
-            '\0' => Some("\\0"),
-            '\x07' => Some("\\a"),
-            '\x08' => Some("\\b"),
-            '\t' => Some("\\t"),
-            '\n' => Some("\\n"),
-            '\x0b' => Some("\\v"),
-            '\x0c' => Some("\\f"),
-            '\r' => Some("\\r"),
-            '\x1b' => Some("\\e"),
-            _ if (ch as u32) < 0x20 || ch == '\x7f' => None,
-            '\u{0085}' => Some("\\N"),
-            '\u{2028}' => Some("\\L"),
-            '\u{2029}' => Some("\\P"),
-            _ => continue,
-        };
-
-        if start < idx {
-            w.write_str(&s[start..idx])?;
-        }
-        if let Some(seq) = escape {
-            w.write_str(seq)?;
-        } else {
-            let b = ch as u8;
-            let esc = [
-                b'\\',
-                b'x',
-                HEX_LOWER[(b >> 4) as usize],
-                HEX_LOWER[(b & 0x0f) as usize],
-            ];
-            w.write_bytes_raw(&esc)?;
-        }
-        start = idx + ch.len_utf8();
-    }
-
-    if start < s.len() {
-        w.write_str(&s[start..])?;
-    }
-    w.write_byte(b'"')
+    write_yaml_quoted(s, YamlScalarStyle::Export, |part| w.write_str(part))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rscue_core::{MaterializedList, MaterializedStruct, MaterializedValue};
+
+    #[test]
+    fn yaml_export_scalar_quoting_policy() {
+        let medium_key = "k".repeat(513);
+        let long_key = "k".repeat(1025);
+        let value = MaterializedValue::Struct(
+            MaterializedStruct::new()
+                .with_field(&medium_key, MaterializedValue::string("2025-05-01"))
+                .with_field(&long_key, MaterializedValue::string("on"))
+                .with_field("key:part", MaterializedValue::string("a\x00\u{85}\u{2028}\u{2029}z")),
+        );
+        assert_eq!(
+            YamlExporter::default().export_to_string(&value).unwrap(),
+            format!("\"{medium_key}\": \"2025-05-01\"\n\"{long_key}\": \"on\"\n\"key:part\": \"a\\0\\N\\L\\Pz\"\n")
+        );
+    }
 
     #[test]
     fn yaml_quoting_predicates_and_options() {

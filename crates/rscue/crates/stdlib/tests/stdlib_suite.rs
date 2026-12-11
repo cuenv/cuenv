@@ -699,17 +699,75 @@ fn regexp_and_strconv_packages() {
 }
 
 #[test]
+fn math_rounding_and_exponent_guards() {
+    let reg = DefaultStdlibRegistry::new();
+    let functions = ["Floor", "Ceil", "Trunc", "Round", "RoundToEven"];
+    for (input, expected) in [
+        ("-3.5", [-4, -3, -3, -4, -4]),
+        ("-2.5", [-3, -2, -2, -3, -2]),
+        ("-0.01", [-1, 0, 0, 0, 0]),
+        ("0.0", [0, 0, 0, 0, 0]),
+        ("0.01", [0, 1, 0, 0, 0]),
+        ("2.5", [2, 3, 2, 3, 2]),
+        ("3.5", [3, 4, 3, 4, 4]),
+        ("-1e-100000", [-1, 0, 0, 0, 0]),
+        ("1e-100000", [0, 1, 0, 0, 0]),
+        ("-1e-100001", [-1, 0, 0, 0, 0]),
+        ("1e-100001", [0, 1, 0, 0, 0]),
+    ] {
+        let number = float_v(input);
+        for (function, result) in functions.into_iter().zip(expected) {
+            assert_eq!(
+                call_pkg(&reg, "math", function, &[&number]),
+                int_v(result),
+                "{function}({input})"
+            );
+        }
+    }
+
+    let carry = BigInt::from(10u8).pow(45);
+    let below = &carry - 1u8;
+    for (input, expected) in [
+        (
+            format!("{below}.5"),
+            [
+                below.clone(),
+                carry.clone(),
+                below.clone(),
+                carry.clone(),
+                carry.clone(),
+            ],
+        ),
+        (
+            format!("-{below}.5"),
+            [-&carry, -&below, -&below, -&carry, -&carry],
+        ),
+    ] {
+        let number = float_v(&input);
+        for (function, result) in functions.into_iter().zip(expected) {
+            assert_eq!(
+                call_pkg(&reg, "math", function, &[&number]),
+                MaterializedValue::Int(Some(CueInt::from_bigint(result))),
+                "{function}({input})"
+            );
+        }
+    }
+
+    let boundary =
+        MaterializedValue::Int(Some(CueInt::from_bigint(BigInt::from(10u8).pow(100_000))));
+    assert_eq!(
+        call_pkg(&reg, "math", "Round", &[&float_v("1e100000")]),
+        boundary
+    );
+    assert_eq!(
+        call_pkg_err(&reg, "math", "Round", &[&float_v("1e100001")]).kind,
+        BottomKind::EvalError
+    );
+}
+
+#[test]
 fn math_and_bits_packages() {
     let reg = DefaultStdlibRegistry::new();
-
-    assert_eq!(call_pkg(&reg, "math", "Floor", &[&float_v("-1.5")]), int_v(-2));
-    assert_eq!(call_pkg(&reg, "math", "Ceil", &[&float_v("-1.5")]), int_v(-1));
-    assert_eq!(call_pkg(&reg, "math", "Trunc", &[&float_v("-1.5")]), int_v(-1));
-    assert_eq!(call_pkg(&reg, "math", "Round", &[&float_v("2.5")]), int_v(3));
-    assert_eq!(call_pkg(&reg, "math", "Round", &[&float_v("-2.5")]), int_v(-3));
-    assert_eq!(call_pkg(&reg, "math", "RoundToEven", &[&float_v("2.5")]), int_v(2));
-    assert_eq!(call_pkg(&reg, "math", "RoundToEven", &[&float_v("3.5")]), int_v(4));
-
     // Exact decimal MultipleOf!
     assert_eq!(
         call_pkg(&reg, "math", "MultipleOf", &[&float_v("0.3"), &float_v("0.1")]),

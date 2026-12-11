@@ -1,5 +1,6 @@
 //! Fast custom byte-buffer JSON exporter matching Go `cue export --out json` semantics.
 
+use rscue_core::encoding::{JsonEscaping, write_json_escaped};
 use rscue_core::{ValueKind, ValueView};
 
 use crate::common::{
@@ -10,31 +11,6 @@ use crate::error::{ExportError, PathNode, format_path};
 use crate::format::Exporter;
 use crate::options::JsonOptions;
 use crate::writer::FormatWriter;
-
-const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
-
-/// Lookup table marking ASCII bytes `< 0x20`, `"` (`0x22`), and `\` (`0x5c`) as requiring escaping.
-const JSON_ESCAPE_BASIC: [u8; 256] = {
-    let mut table = [0u8; 256];
-    let mut i = 0usize;
-    while i < 0x20 {
-        table[i] = 1;
-        i += 1;
-    }
-    table[b'"' as usize] = 1;
-    table[b'\\' as usize] = 1;
-    table
-};
-
-/// Lookup table additionally marking `<`, `>`, `&`, and UTF-8 lead `0xE2` (for U+2028/U+2029).
-const JSON_ESCAPE_HTML: [u8; 256] = {
-    let mut table = JSON_ESCAPE_BASIC;
-    table[b'<' as usize] = 1;
-    table[b'>' as usize] = 1;
-    table[b'&' as usize] = 1;
-    table[0xE2] = 1;
-    table
-};
 
 /// High-performance JSON exporter operating directly over [`ValueView`] and [`FormatWriter`]
 /// without constructing intermediate `serde_json::Value` trees.
@@ -283,79 +259,13 @@ pub(crate) fn write_json_string<W: FormatWriter + ?Sized>(
     s: &str,
     escape_html: bool,
 ) -> Result<(), ExportError> {
-    w.write_byte(b'"')?;
-    let table = if escape_html {
-        &JSON_ESCAPE_HTML
+    let escaping = if escape_html {
+        JsonEscaping::StringWithHtml
     } else {
-        &JSON_ESCAPE_BASIC
+        JsonEscaping::String
     };
-    let bytes = s.as_bytes();
-    let mut start = 0usize;
-    let mut i = 0usize;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if table[b as usize] == 0 {
-            i += 1;
-            continue;
-        }
-
-        // Check U+2028 / U+2029 when escape_html is enabled.
-        if b == 0xE2 {
-            if i + 2 < bytes.len() && bytes[i + 1] == 0x80 && (bytes[i + 2] == 0xA8 || bytes[i + 2] == 0xA9) {
-                if start < i {
-                    w.write_str(&s[start..i])?;
-                }
-                if bytes[i + 2] == 0xA8 {
-                    w.write_str("\\u2028")?;
-                } else {
-                    w.write_str("\\u2029")?;
-                }
-                i += 3;
-                start = i;
-            } else {
-                // Skip remaining bytes of this UTF-8 sequence safely without advancing `start`.
-                i += 1;
-                while i < bytes.len() && (bytes[i] & 0b1100_0000) == 0b1000_0000 {
-                    i += 1;
-                }
-            }
-            continue;
-        }
-
-        if start < i {
-            w.write_str(&s[start..i])?;
-        }
-        match b {
-            b'"' => w.write_str("\\\"")?,
-            b'\\' => w.write_str("\\\\")?,
-            0x08 => w.write_str("\\b")?,
-            0x0c => w.write_str("\\f")?,
-            b'\n' => w.write_str("\\n")?,
-            b'\r' => w.write_str("\\r")?,
-            b'\t' => w.write_str("\\t")?,
-            b'<' => w.write_str("\\u003c")?,
-            b'>' => w.write_str("\\u003e")?,
-            b'&' => w.write_str("\\u0026")?,
-            ctrl => {
-                let esc = [
-                    b'\\',
-                    b'u',
-                    b'0',
-                    b'0',
-                    HEX_LOWER[(ctrl >> 4) as usize],
-                    HEX_LOWER[(ctrl & 0x0f) as usize],
-                ];
-                w.write_bytes_raw(&esc)?;
-            }
-        }
-        i += 1;
-        start = i;
-    }
-
-    if start < bytes.len() {
-        w.write_str(&s[start..])?;
-    }
+    w.write_byte(b'"')?;
+    write_json_escaped(s, escaping, |part| w.write_str(part))?;
     w.write_byte(b'"')
 }
 

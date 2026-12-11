@@ -3,8 +3,8 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use bigdecimal::BigDecimal;
-use num_bigint::BigInt;
+use bigdecimal::{BigDecimal, RoundingMode};
+use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, Zero};
 use rscue_core::num::{CueFloat, CueInt, CueNumber, CueNumericOps, NumericOps, parse_cue_float};
 use rscue_core::value::{
@@ -248,123 +248,52 @@ fn is_exact_multiple(x: &CueNumber, y: &CueNumber) -> Result<bool, ValidatorErro
     Ok((scaled_x % scaled_y).is_zero())
 }
 
-#[derive(Copy, Clone)]
-enum RoundKind {
-    Floor,
-    Ceil,
-    Trunc,
-    HalfAway,
-    HalfEven,
-}
-
-fn round_decimal_to_int(n: CueNumber, kind: RoundKind) -> Result<CueInt, ValidatorError> {
-    match n {
-        CueNumber::Int(i) => Ok(i),
-        CueNumber::Float(f) => {
-            let (mant, scale) = f.as_bigdecimal().as_bigint_and_exponent();
-            if scale <= 0 {
-                let shift = (-scale) as u64;
-                if shift > 100_000 {
-                    return Err(ValidatorError::new(
-                        BottomKind::EvalError,
-                        "integer overflow converting float exponent",
-                    ));
-                }
-                let scaled = mant * BigInt::from(10u8).pow(shift as u32);
-                return Ok(CueInt::from_bigint(scaled));
-            }
-            if scale > 100_000 {
-                // Fractional magnitude < 10^-100000
-                return Ok(match kind {
-                    RoundKind::Floor if mant.is_negative() => CueInt::Small(-1),
-                    RoundKind::Ceil if mant.is_positive() => CueInt::Small(1),
-                    _ => CueInt::zero(),
-                });
-            }
-            let denom = BigInt::from(10u8).pow(scale as u32);
-            let q = &mant / &denom;
-            let r = &mant % &denom;
-            if r.is_zero() {
-                return Ok(CueInt::from_bigint(q));
-            }
-            let res = match kind {
-                RoundKind::Trunc => q,
-                RoundKind::Floor => {
-                    if r.is_negative() {
-                        q - 1
-                    } else {
-                        q
-                    }
-                }
-                RoundKind::Ceil => {
-                    if r.is_positive() {
-                        q + 1
-                    } else {
-                        q
-                    }
-                }
-                RoundKind::HalfAway => {
-                    let two_abs_r = r.abs() * 2u8;
-                    if two_abs_r >= denom {
-                        if r.is_negative() { q - 1 } else { q + 1 }
-                    } else {
-                        q
-                    }
-                }
-                RoundKind::HalfEven => {
-                    let two_abs_r = r.abs() * 2u8;
-                    match two_abs_r.cmp(&denom) {
-                        Ordering::Greater => {
-                            if r.is_negative() {
-                                q - 1
-                            } else {
-                                q + 1
-                            }
-                        }
-                        Ordering::Equal => {
-                            let is_odd = !(&q % 2u8).is_zero();
-                            if is_odd {
-                                if r.is_negative() {
-                                    q - 1
-                                } else {
-                                    q + 1
-                                }
-                            } else {
-                                q
-                            }
-                        }
-                        Ordering::Less => q,
-                    }
-                }
-            };
-            Ok(CueInt::from_bigint(res))
-        }
+fn round_decimal_to_int(n: CueNumber, mode: RoundingMode) -> Result<CueInt, ValidatorError> {
+    let decimal = match n {
+        CueNumber::Int(i) => return Ok(i),
+        CueNumber::Float(f) => f.into_bigdecimal(),
+    };
+    let scale = decimal.fractional_digit_count();
+    if scale < -100_000 {
+        return Err(ValidatorError::new(
+            BottomKind::EvalError,
+            "integer overflow converting float exponent",
+        ));
     }
+    if scale > 100_000 {
+        return Ok(match (mode, decimal.sign()) {
+            (RoundingMode::Floor, Sign::Minus) => CueInt::Small(-1),
+            (RoundingMode::Ceiling, Sign::Plus) => CueInt::Small(1),
+            _ => CueInt::zero(),
+        });
+    }
+    let (mantissa, _) = decimal.with_scale_round(0, mode).into_bigint_and_scale();
+    Ok(CueInt::from_bigint(mantissa))
 }
 
 fn floor_val(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let n = require_number(args[0], "math.Floor")?;
-    round_decimal_to_int(n, RoundKind::Floor).map(|i| MaterializedValue::Int(Some(i)))
+    round_decimal_to_int(n, RoundingMode::Floor).map(|i| MaterializedValue::Int(Some(i)))
 }
 
 fn ceil_val(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let n = require_number(args[0], "math.Ceil")?;
-    round_decimal_to_int(n, RoundKind::Ceil).map(|i| MaterializedValue::Int(Some(i)))
+    round_decimal_to_int(n, RoundingMode::Ceiling).map(|i| MaterializedValue::Int(Some(i)))
 }
 
 fn trunc_val(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let n = require_number(args[0], "math.Trunc")?;
-    round_decimal_to_int(n, RoundKind::Trunc).map(|i| MaterializedValue::Int(Some(i)))
+    round_decimal_to_int(n, RoundingMode::Down).map(|i| MaterializedValue::Int(Some(i)))
 }
 
 fn round_val(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let n = require_number(args[0], "math.Round")?;
-    round_decimal_to_int(n, RoundKind::HalfAway).map(|i| MaterializedValue::Int(Some(i)))
+    round_decimal_to_int(n, RoundingMode::HalfUp).map(|i| MaterializedValue::Int(Some(i)))
 }
 
 fn round_to_even(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let n = require_number(args[0], "math.RoundToEven")?;
-    round_decimal_to_int(n, RoundKind::HalfEven).map(|i| MaterializedValue::Int(Some(i)))
+    round_decimal_to_int(n, RoundingMode::HalfEven).map(|i| MaterializedValue::Int(Some(i)))
 }
 
 fn abs_val(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
