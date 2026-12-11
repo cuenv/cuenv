@@ -18,7 +18,7 @@ The workspace is organized into 9 crates, favoring static dispatch (`<T: Trait>`
 | [`rescue-hir`](crates/rescue-hir) | Lexical/package/universe scope resolution and arena HIR lowering | `ScopeResolver` (`CueScopeResolver`), `Compiler` (`CueCompiler`), `HirArena`, `HirVisitor` |
 | [`rescue-eval`](crates/rescue-eval) | Demand-driven lattice unification, closedness, cycles, bounds, defaults, comprehensions | `EvalContext`, `Evaluator`, `Unifier` (`CueUnifier`), `Subsumer` (`CueSubsumer`), `BoundChecker` (`CueBoundChecker`), `ClosednessPolicy` (`CueClosednessPolicy`), `CycleDetector` (`CueCycleDetector`), `DefaultResolver` (`CueDefaultResolver`), `ComprehensionEngine`, `CueEvalEngine`, `CueEvaluator`, `EvaluatedValue`, `ArenaView` |
 | [`rescue-cli`](crates/rescue-cli) | Native `rescue` CLI binary supporting CUE packages plus JSON/JSONL/YAML data ingestion | `CliCommand` (`EvalCommand`, `ExportCommand`, `VetCommand`, `VersionCommand`), `OutputSink` (`StdoutSink`, `StderrSink`, `FileSink`, `BufferSink`, `SinkFormatWriter`), `DiagnosticRenderer` (`RichDiagnosticRenderer`) |
-| [`rescue-conformance`](crates/rescue-conformance) | Differential Go `cue` oracle, upstream `txtar` runner, and Criterion benchmark harness | `TestCaseRunner` (`RescueEvalRunner`, `RescueBinaryRunner`, `RescueStubRunner`), `DiffOracle` (`GoCueOracle`), `TxtarArchive`, `BaselineReport`, `cue_baseline` |
+| [`rescue-conformance`](crates/rescue-conformance) | Differential Go `cue` oracle, upstream `txtar` runner, scaling regression harness, and Criterion benchmarks | `TestCaseRunner` (`RescueEvalRunner`, `RescueBinaryRunner`, `RescueStubRunner`), `DiffOracle` (`GoCueOracle`), `PerfScenario`, `ScalingRunner`, `TxtarArchive`, `BaselineReport`, `cue_baseline`, `cue_issues_perf` |
 
 ## Build, Test, and CLI Usage
 
@@ -32,9 +32,11 @@ cargo build --release -p rescue-cli
 cargo test --workspace -j 1
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Run release conformance sweeps and Criterion benchmarks
+# Run release conformance sweeps, upstream scaling checks, and Criterion benchmarks
 cargo test -p rescue-conformance --release -j 1 -- --nocapture
+cargo test -p rescue-conformance --release --test cue_issues_perf -j 1 -- --nocapture --test-threads=1
 cargo bench -p rescue-conformance --bench cue_baseline -j 1 -- --noplot
+cargo bench -p rescue-conformance --bench cue_issues_perf -j 1 -- --noplot
 ```
 
 ### CLI Commands
@@ -82,7 +84,7 @@ All conformance suites compare `rescue` directly against official Go `/go/bin/cu
 
 | Mode | Export Parity | Details |
 | --- | --- | --- |
-| **Raw Go `cue v0.18.0` CLI** | **273 / 303 (90.1%)** | 306 total archives (303 active, 3 `#skip`/no-`.cue` skipped), **0 hangs/overflows**, **245/303** `eval` status parity |
+| **Raw Go `cue v0.18.0` CLI** | **273 / 303 (90.1%)** | 306 total archives (303 active, 3 `#skip`/no-`.cue` skipped), **0 hangs/overflows**, **246/303** `eval` status parity |
 | **With `v0.9.0` `language.version` compat on legacy txtars** | **299 / 303 (98.7%)** | Re-running the 24 `X=expr` prefix-alias + 2 `cue.mod` archives with `language: { version: "v0.9.0" }` matches Go `cue` on **26/26** (`+26, compat_diffs=0`) |
 
 Per-category raw Go `v0.18.0` export parity: `scalars` **3/3**, `lists` **4/4**, `eval` **31/34**, `export` **32/34**, `fulleval` **35/47**, `disjunctions` **8/8**, `comprehensions` **18/18**, `definitions` **32/34**, `references` **7/10**, `resolve` **32/36**, `builtins` **9/10**, `cycle` **24/25**, `choosedefault` **3/3**, `interpolation` **5/5**, `packages` **2/3**, `basicrewrite` **21/22**, `compile` **7/7**.
@@ -117,7 +119,34 @@ Measured on Linux `x86_64` against `/go/bin/cue v0.18.0`.
 
 ### 155-Target Parallel Milestone A Export Sweep
 
-- **`RescueEvalRunner` vs `GoCueOracle`**: **4.40 s** vs **31.96 s** (**7.27x faster** overall across all 155 baseline targets; down from 17.62 s pre-optimization).
+- **`RescueEvalRunner` vs `GoCueOracle`**: **3.66 s** vs **29.29 s** (**7.99x faster** aggregate eval time across all 155 baseline targets; down from 17.62 s pre-optimization).
+
+### Upstream `cue-lang/cue` Scaling & Regression Suites (`#4512`, `#4513`, `#4540`, `#4548`)
+
+Measured via `cue_issues_perf` (`--release`, `vet -c=false` 3-run median in-process / 5-run median CLI vs `/go/bin/cue v0.18.0`):
+
+| Issue / Scenario | Depth | `rescue-eval` | `rescue-cli` | Go `cue v0.18.0` | Speedup (`eval` / `cli`) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| [`#4512` `fanin`](https://github.com/cue-lang/cue/issues/4512) | 4 | **0.23 ms** | **5.15 ms** | 9.80 ms | **42.6x** / **1.90x** |
+| [`#4512` `fanin`](https://github.com/cue-lang/cue/issues/4512) | 40 | **1.62 ms** | **7.53 ms** | 12.96 ms | **8.00x** / **1.72x** |
+| [`#4512` `embedded`](https://github.com/cue-lang/cue/issues/4512) | 4 | **0.42 ms** | **5.07 ms** | 11.61 ms | **27.6x** / **2.29x** |
+| [`#4512` `embedded`](https://github.com/cue-lang/cue/issues/4512) | 40 | **2.06 ms** | **8.96 ms** | 13.09 ms | **6.35x** / **1.46x** |
+| [`#4512` `union`](https://github.com/cue-lang/cue/issues/4512) | 4 | **1.28 ms** | **6.73 ms** | 19.87 ms | **15.5x** / **2.95x** |
+| [`#4512` `union`](https://github.com/cue-lang/cue/issues/4512) | 30 | **6.58 ms** | **17.86 ms** | 661.84 ms | **100.6x** / **37.1x** |
+| [`#4513` `forward`](https://github.com/cue-lang/cue/issues/4513) | 8 | **0.79 ms** | **6.08 ms** | 11.27 ms | **14.3x** / **1.85x** |
+| [`#4513` `forward`](https://github.com/cue-lang/cue/issues/4513) | 50 | **7.67 ms** | **15.39 ms** | 17.00 ms | **2.22x** / **1.10x** |
+| [`#4513` `reverse`](https://github.com/cue-lang/cue/issues/4513) | 8 | **0.83 ms** | **5.85 ms** | 10.53 ms | **12.7x** / **1.80x** |
+| [`#4513` `reverse`](https://github.com/cue-lang/cue/issues/4513) | 50 | **6.82 ms** | **12.35 ms** | 14.19 ms | **2.08x** / **1.15x** |
+| [`#4540` `inline`](https://github.com/cue-lang/cue/issues/4540) | 4 | **0.19 ms** | **5.23 ms** | 29.03 ms | **152.8x** / **5.55x** |
+| [`#4540` `inline`](https://github.com/cue-lang/cue/issues/4540) | 8 | **0.25 ms** | **5.13 ms** | >2,000 ms (timeout) | **>8,000x** / **>389x** |
+| [`#4540` `inline`](https://github.com/cue-lang/cue/issues/4540) | 100 | **2.29 ms** | **9.46 ms** | >2,000 ms (timeout) | **>873x** / **>211x** |
+| [`#4540` `inline-rev`](https://github.com/cue-lang/cue/issues/4540) | 4 | **0.19 ms** | **4.97 ms** | 24.03 ms | **126.5x** / **4.84x** |
+| [`#4540` `inline-rev`](https://github.com/cue-lang/cue/issues/4540) | 8 | **0.30 ms** | **5.04 ms** | >2,000 ms (timeout) | **>6,666x** / **>396x** |
+| [`#4540` `inline-rev`](https://github.com/cue-lang/cue/issues/4540) | 100 | **4.06 ms** | **10.82 ms** | >2,000 ms (timeout) | **>492x** / **>184x** |
+| [`#4540` `named`](https://github.com/cue-lang/cue/issues/4540) | 4 | **0.18 ms** | **5.01 ms** | 10.09 ms | **56.1x** / **2.01x** |
+| [`#4540` `named`](https://github.com/cue-lang/cue/issues/4540) | 100 | **2.28 ms** | **8.64 ms** | 16.65 ms | **7.30x** / **1.93x** |
+
+- **[`cue-lang/cue#4548`](https://github.com/cue-lang/cue/issues/4548) (`let`-conflict suite)**: `rescue` (`rescue-eval` and `rescue-cli`) rejects **11 / 11** cases (`compare.cue`, `reversed.cue`, `interpolation.cue`, `number.cue`, `condition.cue`, `clause.cue`, `direct.cue`, `field.cue`, `inline.cue`, `literal.cue`, `letfield.cue`, plus `eval` and `vet -c` on `compare.cue`) with `"conflicting values"`, whereas Go `cue v0.18.0` silently succeeds and drops the conflict on the first **6 / 11** cases.
 
 ## License
 
