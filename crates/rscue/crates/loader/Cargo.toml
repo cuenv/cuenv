@@ -1,9 +1,14 @@
 [package]
 name = "rscue-loader"
+description = "CUE module discovery, ancestor inheritance, build filtering, and OCI registry loader for rscue"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 flate2.workspace = true

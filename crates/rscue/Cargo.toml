@@ -17,6 +17,10 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
+repository = "https://github.com/rawkode/rescue"
+readme = "README.md"
+keywords = ["cue", "config", "configuration", "evaluator", "parser"]
+categories = ["config", "development-tools", "parser-implementations"]
 
 [profile.release]
 opt-level = 3
@@ -25,13 +29,13 @@ codegen-units = 1
 
 [workspace.dependencies]
 # Internal workspace crates
-rscue-core = { path = "crates/core" }
-rscue-parser = { path = "crates/parser" }
-rscue-loader = { path = "crates/loader" }
-rscue-stdlib = { path = "crates/stdlib" }
-rscue-export = { path = "crates/export" }
-rscue-hir = { path = "crates/hir" }
-rscue-evaluator = { path = "crates/evaluator" }
+rscue-core = { version = "0.1.0", path = "crates/core" }
+rscue-parser = { version = "0.1.0", path = "crates/parser" }
+rscue-loader = { version = "0.1.0", path = "crates/loader" }
+rscue-stdlib = { version = "0.1.0", path = "crates/stdlib" }
+rscue-export = { version = "0.1.0", path = "crates/export" }
+rscue-hir = { version = "0.1.0", path = "crates/hir" }
+rscue-evaluator = { version = "0.1.0", path = "crates/evaluator" }
 
 # Shared external dependencies
 rustc-hash = "2"

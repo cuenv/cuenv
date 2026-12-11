@@ -1,9 +1,14 @@
 [package]
 name = "rscue-stdlib"
+description = "CUE universe builtins and standard library packages for rscue"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 base64.workspace = true

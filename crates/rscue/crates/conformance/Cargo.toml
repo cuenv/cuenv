@@ -1,5 +1,7 @@
 [package]
 name = "rscue-conformance"
+description = "Internal conformance, differential oracle, and benchmark suite for rscue"
+publish = false
 version.workspace = true
 edition.workspace = true
 license.workspace = true
