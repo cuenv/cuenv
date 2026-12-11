@@ -354,3 +354,37 @@ fn removing_a_symlinked_extract_dir_leaves_its_target_untouched() {
     assert_eq!(mode, 0o400);
     assert!(dir.join("demo.cue").is_file());
 }
+
+/// An unreadable `.partial` marker must not make a half-extracted directory look complete.
+#[cfg(unix)]
+#[test]
+fn unreadable_partial_marker_is_an_error_not_a_cache_hit() {
+    use rscue_core::OsFileSystem;
+    use std::os::unix::fs::PermissionsExt;
+    let cache = TempCache::new("unreadable-partial");
+    if running_as_root(&{
+        std::fs::create_dir_all(&cache.root).unwrap();
+        cache.root.clone()
+    }) {
+        return;
+    }
+    let dir = cache.layout.extract_dir(MODULE, VERSION).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let at_v = cache
+        .download_file("partial")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    std::fs::create_dir_all(&at_v).unwrap();
+    std::fs::write(cache.download_file("partial"), b"").unwrap();
+    std::fs::set_permissions(&at_v, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let found = cache.layout.find_extracted(&OsFileSystem, MODULE, VERSION);
+    let ensured = cache
+        .layout
+        .ensure_extracted(MODULE, VERSION, || panic!("must not download"));
+    std::fs::set_permissions(&at_v, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(found.is_err(), "find_extracted: {found:?}");
+    assert!(ensured.is_err(), "ensure_extracted: {ensured:?}");
+}

@@ -3,6 +3,7 @@
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{Cursor, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rscue_core::{FileSystem, MemoryFileSystem};
 use rustc_hash::FxHashMap;
@@ -105,7 +106,8 @@ impl CueCacheLayout {
             return Ok(None);
         }
         let partial = self.download_file(base_module, version, "partial")?;
-        if fs.exists(&partial) {
+        // An unreadable marker is an error, not a sign that extraction finished.
+        if fs.try_exists(&partial)? {
             return Ok(None);
         }
         Ok(Some(dir))
@@ -252,9 +254,9 @@ fn is_extracted(dir: &Path, partial: &Path) -> Result<bool, LoaderError> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(cache_error(dir, e)),
     }
-    match std::fs::symlink_metadata(partial) {
-        Ok(_) => Ok(false),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+    // Like Go's `os.Stat` + `IsNotExist`: only "not found" means no marker.
+    match partial.try_exists() {
+        Ok(exists) => Ok(!exists),
         Err(e) => Err(cache_error(partial, e)),
     }
 }
@@ -283,6 +285,41 @@ fn sweep_temp_files(files: &[&Path], extract_dir: &Path) {
     }
 }
 
+/// How long Go `cue`'s `robustio` keeps retrying transient file errors.
+const ROBUST_RETRY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Retries `op` with backoff while it fails with an error `is_transient` accepts, until `timeout`.
+fn retry_transient_for<T>(
+    timeout: Duration,
+    is_transient: impl Fn(&std::io::Error) -> bool,
+    mut op: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let start = Instant::now();
+    let mut delay = Duration::from_millis(1);
+    loop {
+        match op() {
+            Err(err) if is_transient(&err) && start.elapsed() + delay < timeout => {
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Runs a file operation like Go `cue`'s `robustio`: on Windows, a file briefly held open by
+/// another process (a concurrent `cue`, an antivirus scanner) makes renames and removals fail
+/// with errors that clear up by waiting.
+fn robust<T>(op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    retry_transient_for(ROBUST_RETRY_TIMEOUT, is_ephemeral_error, op)
+}
+
+/// `ERROR_FILE_NOT_FOUND`, `ERROR_ACCESS_DENIED` and `ERROR_SHARING_VIOLATION` on Windows
+/// (Go `robustio.isEphemeralError`); never on other platforms.
+fn is_ephemeral_error(err: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(err.raw_os_error(), Some(2 | 5 | 32))
+}
+
 /// Writes via a process-unique temporary file and a rename, so readers never see partial data.
 fn write_atomic(path: &Path, data: &[u8]) -> Result<(), LoaderError> {
     if let Some(parent) = path.parent() {
@@ -295,7 +332,7 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<(), LoaderError> {
         let _ = std::fs::remove_file(&tmp);
         return Err(cache_error(&tmp, e));
     }
-    std::fs::rename(&tmp, path).map_err(|e| {
+    robust(|| std::fs::rename(&tmp, path)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         cache_error(path, e)
     })
@@ -390,7 +427,7 @@ pub fn remove_cache_dir(path: &Path) -> std::io::Result<()> {
             update_permissions(&entry, owner_writable);
         }
     }
-    std::fs::remove_dir_all(path)
+    robust(|| std::fs::remove_dir_all(path))
 }
 
 #[cfg(unix)]
@@ -560,6 +597,32 @@ fn escape_ascii_upper(s: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn transient_errors_are_retried_until_success_or_timeout() {
+        let transient = |e: &std::io::Error| e.kind() == ErrorKind::PermissionDenied;
+        let denied = || std::io::Error::from(ErrorKind::PermissionDenied);
+
+        let mut calls = 0;
+        let result = retry_transient_for(Duration::from_secs(5), transient, || {
+            calls += 1;
+            if calls < 3 { Err(denied()) } else { Ok(calls) }
+        });
+        assert_eq!(result.unwrap(), 3);
+
+        let mut calls = 0;
+        let result: std::io::Result<()> = retry_transient_for(Duration::from_secs(5), transient, || {
+            calls += 1;
+            Err(std::io::Error::from(ErrorKind::NotFound))
+        });
+        assert_eq!((result.unwrap_err().kind(), calls), (ErrorKind::NotFound, 1));
+
+        let start = Instant::now();
+        let result: std::io::Result<()> =
+            retry_transient_for(Duration::from_millis(50), transient, || Err(denied()));
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
 
     #[test]
     fn case_escaping_matches_go_cue_cache_layout() {
