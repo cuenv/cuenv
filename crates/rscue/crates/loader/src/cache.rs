@@ -417,14 +417,10 @@ pub fn remove_cache_dir(path: &Path) -> std::io::Result<()> {
     };
     if !meta.is_dir() {
         update_permissions(path, owner_writable);
-        // A Windows directory symlink or junction is removed with `remove_dir`.
-        return robust(|| std::fs::remove_file(path)).or_else(|err| {
-            if meta.file_type().is_symlink() {
-                std::fs::remove_dir(path)
-            } else {
-                Err(err)
-            }
-        });
+        if is_directory_link(&meta) {
+            return robust(|| std::fs::remove_dir(path));
+        }
+        return robust(|| std::fs::remove_file(path));
     }
     // Unix needs writable directories to delete their entries; Windows needs writable files.
     for (entry, is_dir) in walk_tree(path) {
@@ -433,6 +429,18 @@ pub fn remove_cache_dir(path: &Path) -> std::io::Result<()> {
         }
     }
     robust(|| std::fs::remove_dir_all(path))
+}
+
+/// A Windows directory symlink or junction, which only `remove_dir` can remove.
+#[cfg(windows)]
+fn is_directory_link(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::FileTypeExt;
+    meta.file_type().is_symlink_dir()
+}
+
+#[cfg(not(windows))]
+fn is_directory_link(_: &std::fs::Metadata) -> bool {
+    false
 }
 
 #[cfg(unix)]
