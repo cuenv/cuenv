@@ -366,6 +366,7 @@ fn simple_syntax_errors_match_go_wording() {
         message("example.com/x=a.example", None),
         "no default catch-all registry provided"
     );
+    assert_eq!(message("", None), "no catch-all registry or default");
     assert!(
         CueRegistryConfig::parse_simple_with_default("example.com/x=a.example", default).is_ok()
     );

@@ -156,6 +156,7 @@ impl CueRegistryConfig {
     ) -> Result<Self, LoaderError> {
         let spec = match (spec, catch_all_default) {
             ("", Some(default)) => default,
+            ("", None) => return Err(config_error("no catch-all registry or default")),
             _ => spec,
         };
         let mut module_registries: Vec<(String, RegistryTarget)> = Vec::new();

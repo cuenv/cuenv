@@ -149,7 +149,8 @@ fn device_flow_stores_the_granted_token() {
         access_token: "granted".into(),
         refresh_token: "refresh".into(),
         expires_in: 3600,
-        pending_polls: 1,
+        // Each poll tries two auth styles, so 2 pending answers make the client poll again.
+        pending_polls: 2,
     });
     let dir = tempfile::tempdir().unwrap();
     let host = registry.host();

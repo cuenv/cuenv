@@ -34,11 +34,14 @@ struct Sources {
 }
 
 /// One host's credentials. Go layers the `cue login` token's transport over `ociauth`'s, so a
-/// logged-in host has both.
+/// logged-in host has both, each under its own lock as in Go.
 struct HostAuth {
-    login: Option<RegistryLogin>,
-    oci: OciHost,
+    login: Mutex<Option<RegistryLogin>>,
+    oci: Mutex<OciHost>,
 }
+
+/// A host's credentials, set up once on first use (Go `registry.initOnce`); the error is kept.
+type HostSlot = Arc<OnceLock<Result<HostAuth, String>>>;
 
 /// `ociauth`'s per-registry state.
 #[derive(Default)]
@@ -61,7 +64,7 @@ pub(crate) struct RegistryAuth {
     env: Environment,
     agent: Agent,
     sources: OnceLock<Result<Sources, String>>,
-    hosts: Mutex<HashMap<String, Arc<Mutex<HostAuth>>>>,
+    hosts: Mutex<HashMap<String, HostSlot>>,
 }
 
 impl fmt::Debug for RegistryAuth {
@@ -115,23 +118,17 @@ impl RegistryAuth {
             .map_err(Clone::clone)
     }
 
-    fn host_auth(&self, host: &str) -> Result<Arc<Mutex<HostAuth>>, LoaderError> {
-        if let Some(auth) = lock(&self.hosts).get(host) {
-            return Ok(Arc::clone(auth));
-        }
-        let sources = self.sources().map_err(|e| registry_error(host, None, e))?;
+    fn load_host(&self, host: &str) -> Result<HostAuth, String> {
+        let sources = self.sources()?;
         let login = sources
             .logins
             .as_ref()
             .and_then(|logins| logins.registries.get(host))
             .cloned();
-        let entry = sources.docker.entry_for_registry(host).map_err(|e| {
-            registry_error(
-                host,
-                None,
-                format!("cannot acquire auth info for registry \"{host}\": {e}"),
-            )
-        })?;
+        let entry = sources
+            .docker
+            .entry_for_registry(host)
+            .map_err(|e| format!("cannot acquire auth info for registry \"{host}\": {e}"))?;
         let mut oci = OciHost {
             refresh_token: entry.refresh_token,
             ..OciHost::default()
@@ -146,12 +143,10 @@ impl RegistryAuth {
         if !entry.username.is_empty() && !entry.password.is_empty() {
             oci.basic_header = Some(basic_auth(&entry.username, &entry.password));
         }
-        let auth = HostAuth { login, oci };
-        Ok(Arc::clone(
-            lock(&self.hosts)
-                .entry(host.to_owned())
-                .or_insert_with(|| Arc::new(Mutex::new(auth))),
-        ))
+        Ok(HostAuth {
+            login: Mutex::new(login),
+            oci: Mutex::new(oci),
+        })
     }
 
     /// Sends a request needing `required` to `host`, adding credentials. `send` performs it with
@@ -163,17 +158,16 @@ impl RegistryAuth {
         required: &Scope,
         mut send: impl FnMut(Option<&str>) -> Result<Response<ureq::Body>, LoaderError>,
     ) -> Result<Response<ureq::Body>, LoaderError> {
-        let auth = self.host_auth(host)?;
-        let header = {
-            let mut auth = lock(&auth);
-            let HostAuth { login, oci } = &mut *auth;
-            let login = match login {
-                Some(login) => Some(self.login_header(scheme, host, login)?),
-                None => None,
-            };
-            // `ociauth`, below the login token, replaces it only when it has a header of its own.
-            oci.authorization(&self.agent, host, required)?.or(login)
-        };
+        let slot = Arc::clone(lock(&self.hosts).entry(host.to_owned()).or_default());
+        let auth = slot
+            .get_or_init(|| self.load_host(host))
+            .as_ref()
+            .map_err(|e| registry_error(host, None, e.clone()))?;
+        let login = self.login_header(scheme, host, &auth.login)?;
+        // `ociauth`, below the login token, replaces it only when it has a header of its own.
+        let header = lock(&auth.oci)
+            .authorization(&self.agent, host, required)?
+            .or(login);
         let response = send(header.as_deref())?;
         if response.status() != 401 {
             return Ok(response);
@@ -185,9 +179,7 @@ impl RegistryAuth {
             return Ok(response);
         };
         let (header, token_acquired) =
-            lock(&auth)
-                .oci
-                .answer_challenge(&self.agent, host, challenge, required)?;
+            lock(&auth.oci).answer_challenge(&self.agent, host, challenge, required)?;
         let Some(header) = header else {
             return Ok(response);
         };
@@ -203,22 +195,30 @@ impl RegistryAuth {
         Ok(response)
     }
 
-    /// The `cue login` token for `host`, refreshed (and stored) first if it has expired.
+    /// The `cue login` token for `host`, if any, refreshed (and stored) first if it has expired.
     fn login_header(
         &self,
         scheme: &str,
         host: &str,
-        login: &mut RegistryLogin,
-    ) -> Result<String, LoaderError> {
-        if !login.is_valid(Utc::now()) {
-            *login = RegistryOAuth::with_agent(self.agent.clone(), scheme, host)
-                .refresh(&login.refresh_token)?;
-            // `update` rereads the file, keeping changes other processes made meanwhile.
-            if let Ok(Some(path)) = self.sources().map(|s| s.logins_path.as_ref()) {
-                CueLogins::update(path, host, login.clone())?;
-            }
+        login: &Mutex<Option<RegistryLogin>>,
+    ) -> Result<Option<String>, LoaderError> {
+        let mut guard = lock(login);
+        let Some(current) = guard.as_mut() else {
+            return Ok(None);
+        };
+        if current.is_valid(Utc::now()) {
+            return Ok(Some(current.authorization()));
         }
-        Ok(login.authorization())
+        *current = RegistryOAuth::with_agent(self.agent.clone(), scheme, host)
+            .refresh(&current.refresh_token)?;
+        let refreshed = current.clone();
+        // Stored after the lock is released, as Go does: `update` waits on the file lock and
+        // rereads the file, keeping changes other processes made meanwhile.
+        drop(guard);
+        if let Ok(Some(path)) = self.sources().map(|s| s.logins_path.as_ref()) {
+            CueLogins::update(path, host, refreshed.clone())?;
+        }
+        Ok(Some(refreshed.authorization()))
     }
 }
 

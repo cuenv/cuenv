@@ -24,7 +24,7 @@ pub struct RegistryOAuth {
 
 /// A started device authorization: show `user_code` and `verification_uri` to the user, then
 /// call [`RegistryOAuth::device_access_token`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DeviceAuthorization {
     pub device_code: String,
     pub user_code: String,
@@ -33,6 +33,19 @@ pub struct DeviceAuthorization {
     pub expires_at: Option<Instant>,
     /// Seconds between polls.
     pub interval: u64,
+}
+
+impl fmt::Debug for DeviceAuthorization {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceAuthorization")
+            .field("device_code", &"<redacted>")
+            .field("user_code", &self.user_code)
+            .field("verification_uri", &self.verification_uri)
+            .field("verification_uri_complete", &self.verification_uri_complete)
+            .field("expires_at", &self.expires_at)
+            .field("interval", &self.interval)
+            .finish()
+    }
 }
 
 /// A failed token request, displayed like Go's `oauth2.RetrieveError`.
@@ -147,8 +160,11 @@ impl RegistryOAuth {
             device_code: String,
             #[serde(default)]
             user_code: String,
-            #[serde(default, alias = "verification_url")]
+            #[serde(default)]
             verification_uri: String,
+            /// A common misspelling, used only without `verification_uri` (as Go's `oauth2`).
+            #[serde(default)]
+            verification_url: String,
             #[serde(default)]
             verification_uri_complete: String,
             #[serde(default)]
@@ -174,7 +190,11 @@ impl RegistryOAuth {
         Ok(DeviceAuthorization {
             device_code: parsed.device_code,
             user_code: parsed.user_code,
-            verification_uri: parsed.verification_uri,
+            verification_uri: if parsed.verification_uri.is_empty() {
+                parsed.verification_url
+            } else {
+                parsed.verification_uri
+            },
             verification_uri_complete: parsed.verification_uri_complete,
             expires_at: (parsed.expires_in > 0)
                 .then(|| started + Duration::from_secs(parsed.expires_in)),

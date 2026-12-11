@@ -21,10 +21,24 @@ pub use oauth::{DeviceAuthorization, RegistryOAuth};
 use crate::LoaderError;
 
 /// The environment variables auth reads: this process's, or a fixed set (for tests and embedders).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Environment {
     /// `None` means the process environment.
     vars: Option<Arc<HashMap<String, String>>>,
+}
+
+/// Names only: values such as `DOCKER_AUTH_CONFIG` hold credentials.
+impl std::fmt::Debug for Environment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.vars {
+            Some(vars) => {
+                let mut names: Vec<&str> = vars.keys().map(String::as_str).collect();
+                names.sort_unstable();
+                f.debug_tuple("Environment").field(&names).finish()
+            }
+            None => f.write_str("Environment(process)"),
+        }
+    }
 }
 
 impl Environment {

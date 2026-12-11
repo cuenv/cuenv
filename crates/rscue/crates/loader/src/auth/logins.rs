@@ -172,7 +172,8 @@ impl CueLogins {
     /// Sets `host`'s login in the file at `path`, under `path.lock` so concurrent updates (from
     /// `rscue` or Go `cue`) are not lost, and returns the logins now stored.
     pub fn update(path: &Path, host: &str, login: RegistryLogin) -> Result<Self, LoaderError> {
-        if let Some(dir) = path.parent() {
+        // A bare file name has an empty parent: the current directory, which exists.
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
         }
         let lock_path = with_suffix(path, ".lock");
