@@ -1,0 +1,974 @@
+//! `cue.mod/module.cue` parsing and dependency resolution model.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::error::LoaderError;
+use crate::import_path::{compare_semver, semver_major, split_module_version};
+
+/// Parsed representation of `cue.mod/module.cue` (with optional `local-module.cue` overlay).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleFile {
+    /// Raw `module` field value (may include or omit `@vN`, e.g. `"github.com/cuenv/cuenv"` or `"tartan.rawkode.academy/types@v0"`).
+    pub module: String,
+    /// Base module import path without `@vN` suffix.
+    pub base_module: String,
+    /// Explicit major version suffix declared on `module` if present (e.g. `Some("v0")`).
+    pub major_version: Option<String>,
+    /// `language` configuration block.
+    pub language: Option<LanguageConfig>,
+    /// `source` configuration block.
+    pub source: Option<SourceConfig>,
+    /// Optional `description` field.
+    pub description: Option<String>,
+    /// Declared dependencies keyed by `<base_path>@<major>` (e.g. `"github.com/cuenv/cuenv@v0"`).
+    pub deps: BTreeMap<String, ModuleDep>,
+}
+
+/// `language` block inside `cue.mod/module.cue`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LanguageConfig {
+    pub version: String,
+}
+
+/// `source` block inside `cue.mod/module.cue`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceConfig {
+    pub kind: String,
+}
+
+/// Single dependency entry in `deps`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleDep {
+    /// Resolved SemVer string (e.g. `"v0.86.0"`), or `None` when `null`/omitted in `local-module.cue`.
+    pub v: Option<String>,
+    /// Whether this major version is the default when imports omit `@vN`.
+    pub default: bool,
+    /// Optional local replacement directory or module path from `cue.mod/local-module.cue`.
+    pub replace_with: Option<String>,
+}
+
+/// Resolved module dependency match for a concrete import path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedDep {
+    /// Matched dependency key (e.g. `"github.com/cuenv/cuenv@v0"`).
+    pub module_key: String,
+    /// Base module path without `@vN` (e.g. `"github.com/cuenv/cuenv"`).
+    pub base_module: String,
+    /// Major version (e.g. `"v0"`).
+    pub major_version: String,
+    /// Concrete version (e.g. `"v0.86.0"`).
+    pub version: String,
+    /// Sub-path relative to `base_module` (empty if importing the module root itself).
+    pub sub_path: String,
+    /// Optional replacement path.
+    pub replace_with: Option<String>,
+}
+
+impl ModuleFile {
+    /// Returns the module path with major version suffix if declared, otherwise `base_module`.
+    pub fn qualified_module(&self) -> String {
+        match &self.major_version {
+            Some(maj) if !self.base_module.is_empty() => format!("{}@{}", self.base_module, maj),
+            _ => self.base_module.clone(),
+        }
+    }
+
+    /// Returns `Some(sub_path)` if `import_path` belongs to this module (`base_module` or `base_module/...`),
+    /// respecting optional `explicit_major` when this module declares one.
+    pub fn match_self_import<'a>(
+        &self,
+        import_path: &'a str,
+        explicit_major: Option<&str>,
+    ) -> Option<&'a str> {
+        if self.base_module.is_empty() {
+            return None;
+        }
+        if let (Some(want_maj), Some(have_maj)) = (explicit_major, &self.major_version)
+            && want_maj != have_maj
+        {
+            return None;
+        }
+        if import_path == self.base_module {
+            return Some("");
+        }
+        let rest = import_path.strip_prefix(&self.base_module)?;
+        rest.strip_prefix('/')
+    }
+
+    /// Resolves `import_path` against `self.deps`, matching longest module prefix first.
+    ///
+    /// - When `explicit_major` is `Some("v0")`, requires `<prefix>@v0` in `deps`.
+    /// - When `explicit_major` is `None`:
+    ///   - If exactly one major version exists for `<prefix>`, selects it automatically.
+    ///   - If multiple major versions exist for `<prefix>`, selects the unique one with `default: true`.
+    ///   - If multiple exist without a unique `default: true`, returns [`LoaderError::AmbiguousImport`].
+    pub fn resolve_dep(
+        &self,
+        import_path: &str,
+        explicit_major: Option<&str>,
+    ) -> Result<Option<ResolvedDep>, LoaderError> {
+        // Walk prefixes from longest to shortest: a/b/c, a/b, a
+        let mut prefix = import_path;
+        loop {
+            let sub_path = if prefix.len() == import_path.len() {
+                ""
+            } else {
+                &import_path[prefix.len() + 1..]
+            };
+
+            if let Some(maj) = explicit_major {
+                let key = format!("{prefix}@{maj}");
+                if let Some(dep) = self.deps.get(&key) {
+                    let version = dep.v.clone().ok_or_else(|| LoaderError::ModuleNotFound {
+                        module: prefix.to_owned(),
+                        version: maj.to_owned(),
+                        reason: "dependency version is null".to_owned(),
+                    })?;
+                    return Ok(Some(ResolvedDep {
+                        module_key: key,
+                        base_module: prefix.to_owned(),
+                        major_version: maj.to_owned(),
+                        version,
+                        sub_path: sub_path.to_owned(),
+                        replace_with: dep.replace_with.clone(),
+                    }));
+                }
+            } else {
+                let mut candidates: Vec<(&String, &ModuleDep, String)> = Vec::new();
+                for (dep_key, dep) in &self.deps {
+                    let (dep_base, dep_maj) = split_module_version(dep_key);
+                    if dep_base == prefix {
+                        let maj = dep_maj
+                            .map(str::to_owned)
+                            .or_else(|| dep.v.as_deref().and_then(semver_major).map(str::to_owned))
+                            .unwrap_or_else(|| "v0".to_owned());
+                        candidates.push((dep_key, dep, maj));
+                    }
+                }
+                if !candidates.is_empty() {
+                    let selected = if candidates.len() == 1 {
+                        &candidates[0]
+                    } else {
+                        let defaults: Vec<_> =
+                            candidates.iter().filter(|(_, d, _)| d.default).collect();
+                        if defaults.len() == 1 {
+                            defaults[0]
+                        } else {
+                            return Err(LoaderError::AmbiguousImport {
+                                import_path: import_path.to_owned(),
+                                candidates: candidates
+                                    .iter()
+                                    .map(|(k, _, _)| (*k).clone())
+                                    .collect(),
+                            });
+                        }
+                    };
+                    let version =
+                        selected
+                            .1
+                            .v
+                            .clone()
+                            .ok_or_else(|| LoaderError::ModuleNotFound {
+                                module: prefix.to_owned(),
+                                version: selected.2.clone(),
+                                reason: "dependency version is null".to_owned(),
+                            })?;
+                    return Ok(Some(ResolvedDep {
+                        module_key: selected.0.clone(),
+                        base_module: prefix.to_owned(),
+                        major_version: selected.2.clone(),
+                        version,
+                        sub_path: sub_path.to_owned(),
+                        replace_with: selected.1.replace_with.clone(),
+                    }));
+                }
+            }
+
+            match prefix.rfind('/') {
+                Some(idx) => prefix = &prefix[..idx],
+                None => break,
+            }
+        }
+        Ok(None)
+    }
+
+    /// Merges a `cue.mod/local-module.cue` overlay onto `self` per CUE module semantics.
+    pub fn apply_local_overlay(
+        &mut self,
+        local: ModuleFile,
+        local_path: &Path,
+    ) -> Result<(), LoaderError> {
+        if !local.base_module.is_empty() && local.base_module != self.base_module {
+            return Err(LoaderError::InvalidModuleFile {
+                path: local_path.to_path_buf(),
+                message: format!(
+                    "module path '{}' in local-module.cue does not match '{}'",
+                    local.module, self.module
+                ),
+                span: None,
+            });
+        }
+        let mut merged_deps = BTreeMap::new();
+        for (key, mut dep) in local.deps {
+            if let Some(base_dep) = self.deps.get(&key) {
+                if base_dep.default {
+                    dep.default = true;
+                }
+                if dep.v.is_none() {
+                    dep.v = base_dep.v.clone();
+                }
+            }
+            if dep.v.is_none() && dep.replace_with.is_none() {
+                return Err(LoaderError::InvalidModuleFile {
+                    path: local_path.to_path_buf(),
+                    message: format!(
+                        "dependency '{key}' in local-module.cue has no version and is absent from module.cue"
+                    ),
+                    span: None,
+                });
+            }
+            merged_deps.insert(key, dep);
+        }
+        self.deps = merged_deps;
+        Ok(())
+    }
+
+    /// Combines another module's `deps` into an MVS-style version map (choosing the
+    /// maximum version per `<module>@<major>` key).
+    pub fn merge_mvs_versions(acc: &mut BTreeMap<String, String>, deps: &BTreeMap<String, ModuleDep>) {
+        for (key, dep) in deps {
+            let Some(ver) = &dep.v else {
+                continue;
+            };
+            acc.entry(key.clone())
+                .and_modify(|existing| {
+                    if compare_semver(existing, ver).is_lt() {
+                        *existing = ver.clone();
+                    }
+                })
+                .or_insert_with(|| ver.clone());
+        }
+    }
+}
+
+/// Trait for parsing `cue.mod/module.cue` files.
+pub trait ModFileParser: Send + Sync {
+    /// Parses `cue.mod/module.cue` (or `local-module.cue`) source into [`ModuleFile`].
+    fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError>;
+}
+
+impl<P: ModFileParser + ?Sized> ModFileParser for &P {
+    #[inline]
+    fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
+        (**self).parse_mod_file(path, source)
+    }
+}
+
+impl<P: ModFileParser + ?Sized> ModFileParser for std::sync::Arc<P> {
+    #[inline]
+    fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
+        (**self).parse_mod_file(path, source)
+    }
+}
+
+/// Built-in parser for `cue.mod/module.cue` supporting CUE multi-label shorthands,
+/// braced structs, comments, strings, booleans, `null`, lists, and `custom` sections.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct CueModFileParser;
+
+impl ModFileParser for CueModFileParser {
+    fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
+        let mut p = ModParser::new(path, source);
+        let root = p.parse_file_struct()?;
+
+        let mut mf = ModuleFile::default();
+        if let Some(mod_val) = root.get("module") {
+            let raw = mod_val
+                .as_str()
+                .ok_or_else(|| LoaderError::InvalidModuleFile {
+                    path: path.to_path_buf(),
+                    message: "'module' field must be a string".to_owned(),
+                    span: None,
+                })?;
+            let (base, maj) = split_module_version(raw);
+            mf.module = raw.to_owned();
+            mf.base_module = base.to_owned();
+            mf.major_version = maj.map(str::to_owned);
+        }
+
+        if let Some(lang_val) = root.get("language") {
+            let lang_map = lang_val
+                .as_struct()
+                .ok_or_else(|| LoaderError::InvalidModuleFile {
+                    path: path.to_path_buf(),
+                    message: "'language' field must be a struct".to_owned(),
+                    span: None,
+                })?;
+            if let Some(ver_val) = lang_map.get("version") {
+                let version = ver_val
+                    .as_str()
+                    .ok_or_else(|| LoaderError::InvalidModuleFile {
+                        path: path.to_path_buf(),
+                        message: "'language.version' must be a string".to_owned(),
+                        span: None,
+                    })?;
+                mf.language = Some(LanguageConfig {
+                    version: version.to_owned(),
+                });
+            }
+        }
+
+        if let Some(src_val) = root.get("source") {
+            let src_map = src_val
+                .as_struct()
+                .ok_or_else(|| LoaderError::InvalidModuleFile {
+                    path: path.to_path_buf(),
+                    message: "'source' field must be a struct".to_owned(),
+                    span: None,
+                })?;
+            if let Some(kind_val) = src_map.get("kind") {
+                let kind = kind_val
+                    .as_str()
+                    .ok_or_else(|| LoaderError::InvalidModuleFile {
+                        path: path.to_path_buf(),
+                        message: "'source.kind' must be a string".to_owned(),
+                        span: None,
+                    })?;
+                mf.source = Some(SourceConfig {
+                    kind: kind.to_owned(),
+                });
+            }
+        }
+
+        if let Some(desc_val) = root.get("description") {
+            let desc = desc_val
+                .as_str()
+                .ok_or_else(|| LoaderError::InvalidModuleFile {
+                    path: path.to_path_buf(),
+                    message: "'description' must be a string".to_owned(),
+                    span: None,
+                })?;
+            mf.description = Some(desc.to_owned());
+        }
+
+        if let Some(deps_val) = root.get("deps") {
+            let deps_map = deps_val
+                .as_struct()
+                .ok_or_else(|| LoaderError::InvalidModuleFile {
+                    path: path.to_path_buf(),
+                    message: "'deps' field must be a struct".to_owned(),
+                    span: None,
+                })?;
+            for (dep_key, dep_val) in deps_map {
+                let dep_obj = dep_val
+                    .as_struct()
+                    .ok_or_else(|| LoaderError::InvalidModuleFile {
+                        path: path.to_path_buf(),
+                        message: format!("dependency '{dep_key}' must be a struct"),
+                        span: None,
+                    })?;
+                let v = match dep_obj.get("v") {
+                    Some(ModValue::Str(s)) => Some(s.clone()),
+                    Some(ModValue::Null) | None => None,
+                    Some(_) => {
+                        return Err(LoaderError::InvalidModuleFile {
+                            path: path.to_path_buf(),
+                            message: format!("dependency '{dep_key}.v' must be a string or null"),
+                            span: None,
+                        });
+                    }
+                };
+                let default = match dep_obj.get("default") {
+                    Some(ModValue::Bool(b)) => *b,
+                    None => false,
+                    Some(_) => {
+                        return Err(LoaderError::InvalidModuleFile {
+                            path: path.to_path_buf(),
+                            message: format!("dependency '{dep_key}.default' must be a bool"),
+                            span: None,
+                        });
+                    }
+                };
+                let replace_with = match dep_obj.get("replaceWith") {
+                    Some(ModValue::Str(s)) => Some(s.clone()),
+                    None => None,
+                    Some(_) => {
+                        return Err(LoaderError::InvalidModuleFile {
+                            path: path.to_path_buf(),
+                            message: format!(
+                                "dependency '{dep_key}.replaceWith' must be a string"
+                            ),
+                            span: None,
+                        });
+                    }
+                };
+                mf.deps.insert(
+                    dep_key.clone(),
+                    ModuleDep {
+                        v,
+                        default,
+                        replace_with,
+                    },
+                );
+            }
+        }
+
+        Ok(mf)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ModValue {
+    Struct(BTreeMap<String, ModValue>),
+    List(Vec<ModValue>),
+    Str(String),
+    Bool(bool),
+    Null,
+    Other,
+}
+
+impl ModValue {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_struct(&self) -> Option<&BTreeMap<String, ModValue>> {
+        match self {
+            Self::Struct(m) => Some(m),
+            _ => None,
+        }
+    }
+}
+
+fn insert_nested(
+    target: &mut BTreeMap<String, ModValue>,
+    path: &[String],
+    val: ModValue,
+    file_path: &Path,
+) -> Result<(), LoaderError> {
+    if path.is_empty() {
+        return Ok(());
+    }
+    if path.len() == 1 {
+        let key = &path[0];
+        match (target.get_mut(key), val) {
+            (Some(ModValue::Struct(existing)), ModValue::Struct(incoming)) => {
+                merge_struct(existing, incoming, file_path)?;
+            }
+            (Some(existing), incoming) if *existing == incoming => {}
+            (Some(_), _) => {
+                return Err(LoaderError::InvalidModuleFile {
+                    path: file_path.to_path_buf(),
+                    message: format!("conflicting duplicate field '{key}'"),
+                    span: None,
+                });
+            }
+            (None, v) => {
+                target.insert(key.clone(), v);
+            }
+        }
+        return Ok(());
+    }
+    let key = &path[0];
+    let entry = target
+        .entry(key.clone())
+        .or_insert_with(|| ModValue::Struct(BTreeMap::new()));
+    match entry {
+        ModValue::Struct(sub) => insert_nested(sub, &path[1..], val, file_path),
+        _ => Err(LoaderError::InvalidModuleFile {
+            path: file_path.to_path_buf(),
+            message: format!("field '{key}' cannot be unified as both scalar and struct"),
+            span: None,
+        }),
+    }
+}
+
+fn merge_struct(
+    dst: &mut BTreeMap<String, ModValue>,
+    src: BTreeMap<String, ModValue>,
+    file_path: &Path,
+) -> Result<(), LoaderError> {
+    for (k, v) in src {
+        insert_nested(dst, &[k], v, file_path)?;
+    }
+    Ok(())
+}
+
+struct ModParser<'a> {
+    path: &'a Path,
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ModParser<'a> {
+    fn new(path: &'a Path, src: &'a str) -> Self {
+        let mut pos = 0;
+        if src.starts_with('\u{FEFF}') {
+            pos = '\u{FEFF}'.len_utf8();
+        }
+        Self {
+            path,
+            src,
+            bytes: src.as_bytes(),
+            pos,
+        }
+    }
+
+    fn err(&self, message: impl Into<String>) -> LoaderError {
+        LoaderError::InvalidModuleFile {
+            path: self.path.to_path_buf(),
+            message: message.into(),
+            span: None,
+        }
+    }
+
+    fn parse_file_struct(&mut self) -> Result<BTreeMap<String, ModValue>, LoaderError> {
+        let mut map = BTreeMap::new();
+        loop {
+            self.skip_ws_comments_seps();
+            if self.pos >= self.bytes.len() {
+                break;
+            }
+            if self.peek() == Some(b'@') {
+                self.skip_attr()?;
+                continue;
+            }
+            self.parse_field_into(&mut map)?;
+        }
+        Ok(map)
+    }
+
+    fn parse_struct_body(&mut self) -> Result<BTreeMap<String, ModValue>, LoaderError> {
+        self.expect_byte(b'{')?;
+        let mut map = BTreeMap::new();
+        loop {
+            self.skip_ws_comments_seps();
+            if self.peek() == Some(b'}') {
+                self.pos += 1;
+                break;
+            }
+            if self.pos >= self.bytes.len() {
+                return Err(self.err("unterminated '{' in module.cue"));
+            }
+            if self.peek() == Some(b'@') {
+                self.skip_attr()?;
+                continue;
+            }
+            self.parse_field_into(&mut map)?;
+        }
+        Ok(map)
+    }
+
+    fn parse_field_into(&mut self, map: &mut BTreeMap<String, ModValue>) -> Result<(), LoaderError> {
+        let mut labels = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            let label = self.parse_label()?;
+            labels.push(label);
+            self.skip_ws_and_comments();
+            // Accept optional `?` or `!` constraint markers on label
+            if matches!(self.peek(), Some(b'?' | b'!')) {
+                self.pos += 1;
+                self.skip_ws_and_comments();
+            }
+            if self.peek() != Some(b':') {
+                return Err(self.err("expected ':' after field label in module.cue"));
+            }
+            self.pos += 1;
+            self.skip_ws_and_comments();
+            // Look ahead: if next token starts another label followed by `:`, handle multi-label shorthand
+            if self.is_next_label_field() {
+                continue;
+            }
+            break;
+        }
+        let val = self.parse_value()?;
+        // Skip optional trailing field attributes `@foo(...)`
+        loop {
+            self.skip_horizontal_ws();
+            if self.peek() == Some(b'@') {
+                self.skip_attr()?;
+            } else {
+                break;
+            }
+        }
+        insert_nested(map, &labels, val, self.path)
+    }
+
+    fn is_next_label_field(&self) -> bool {
+        let mut probe = ModParser {
+            path: self.path,
+            src: self.src,
+            bytes: self.bytes,
+            pos: self.pos,
+        };
+        if probe.parse_label().is_err() {
+            return false;
+        }
+        probe.skip_ws_and_comments();
+        if matches!(probe.peek(), Some(b'?' | b'!')) {
+            probe.pos += 1;
+            probe.skip_ws_and_comments();
+        }
+        probe.peek() == Some(b':')
+    }
+
+    fn parse_label(&mut self) -> Result<String, LoaderError> {
+        match self.peek() {
+            Some(b'"' | b'\'' | b'#') => self.parse_string(),
+            Some(_) => self.parse_ident(),
+            None => Err(self.err("unexpected EOF while expecting field label")),
+        }
+    }
+
+    fn parse_value(&mut self) -> Result<ModValue, LoaderError> {
+        self.skip_ws_and_comments();
+        match self.peek() {
+            Some(b'{') => Ok(ModValue::Struct(self.parse_struct_body()?)),
+            Some(b'[') => Ok(ModValue::List(self.parse_list()?)),
+            Some(b'"' | b'\'' | b'#') => Ok(ModValue::Str(self.parse_string()?)),
+            Some(b'0'..=b'9' | b'-' | b'+' | b'.') => {
+                self.skip_number();
+                Ok(ModValue::Other)
+            }
+            Some(_) => {
+                let ident = self.parse_ident()?;
+                match ident.as_str() {
+                    "true" => Ok(ModValue::Bool(true)),
+                    "false" => Ok(ModValue::Bool(false)),
+                    "null" => Ok(ModValue::Null),
+                    _ => Ok(ModValue::Other),
+                }
+            }
+            None => Err(self.err("unexpected EOF while expecting value")),
+        }
+    }
+
+    fn parse_list(&mut self) -> Result<Vec<ModValue>, LoaderError> {
+        self.expect_byte(b'[')?;
+        let mut items = Vec::new();
+        loop {
+            self.skip_ws_comments_seps();
+            if self.peek() == Some(b']') {
+                self.pos += 1;
+                break;
+            }
+            if self.pos >= self.bytes.len() {
+                return Err(self.err("unterminated '[' in module.cue"));
+            }
+            items.push(self.parse_value()?);
+        }
+        Ok(items)
+    }
+
+    fn parse_ident(&mut self) -> Result<String, LoaderError> {
+        let start = self.pos;
+        let rest = &self.src[self.pos..];
+        let mut end = 0usize;
+        for (idx, ch) in rest.char_indices() {
+            if idx == 0 {
+                if !(ch == '_' || ch == '$' || ch == '#' || ch.is_alphabetic()) {
+                    break;
+                }
+                end = ch.len_utf8();
+            } else if ch == '_' || ch == '$' || ch.is_alphanumeric() {
+                end = idx + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if end == 0 {
+            return Err(self.err(format!(
+                "unexpected character '{}' in module.cue",
+                rest.chars().next().unwrap_or('?')
+            )));
+        }
+        self.pos += end;
+        Ok(self.src[start..self.pos].to_owned())
+    }
+
+    fn parse_string(&mut self) -> Result<String, LoaderError> {
+        let mut hashes = 0usize;
+        while self.peek() == Some(b'#') {
+            hashes += 1;
+            self.pos += 1;
+        }
+        let quote = match self.peek() {
+            Some(q @ (b'"' | b'\'')) => q,
+            _ => return Err(self.err("expected quote in string literal")),
+        };
+        self.pos += 1;
+        let is_triple = self.bytes.get(self.pos) == Some(&quote)
+            && self.bytes.get(self.pos + 1) == Some(&quote);
+        if is_triple {
+            self.pos += 2;
+        }
+
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'\\' {
+                let mut esc_hashes = 0usize;
+                while self.bytes.get(self.pos + 1 + esc_hashes) == Some(&b'#') {
+                    esc_hashes += 1;
+                }
+                if esc_hashes == hashes {
+                    self.pos += 1 + esc_hashes;
+                    let ch = self.parse_escape()?;
+                    out.push(ch);
+                    continue;
+                }
+                out.push('\\');
+                self.pos += 1;
+                continue;
+            }
+            if b == quote {
+                if is_triple {
+                    if self.bytes.get(self.pos + 1) == Some(&quote)
+                        && self.bytes.get(self.pos + 2) == Some(&quote)
+                        && (0..hashes).all(|i| self.bytes.get(self.pos + 3 + i) == Some(&b'#'))
+                    {
+                        self.pos += 3 + hashes;
+                        return Ok(out);
+                    }
+                } else if (0..hashes).all(|i| self.bytes.get(self.pos + 1 + i) == Some(&b'#')) {
+                    self.pos += 1 + hashes;
+                    return Ok(out);
+                }
+            }
+            let ch = self.src[self.pos..]
+                .chars()
+                .next()
+                .ok_or_else(|| self.err("unexpected EOF in string"))?;
+            out.push(ch);
+            self.pos += ch.len_utf8();
+        }
+        Err(self.err("unterminated string literal in module.cue"))
+    }
+
+    fn parse_escape(&mut self) -> Result<char, LoaderError> {
+        let Some(&esc) = self.bytes.get(self.pos) else {
+            return Err(self.err("unterminated escape"));
+        };
+        self.pos += 1;
+        match esc {
+            b'a' => Ok('\x07'),
+            b'b' => Ok('\x08'),
+            b'f' => Ok('\x0c'),
+            b'n' => Ok('\n'),
+            b'r' => Ok('\r'),
+            b't' => Ok('\t'),
+            b'v' => Ok('\x0b'),
+            b'\\' => Ok('\\'),
+            b'/' => Ok('/'),
+            b'"' => Ok('"'),
+            b'\'' => Ok('\''),
+            b'x' => self.parse_hex(2),
+            b'u' => self.parse_hex(4),
+            b'U' => self.parse_hex(8),
+            _ => Err(self.err(format!("unsupported escape '\\{}'", esc as char))),
+        }
+    }
+
+    fn parse_hex(&mut self, len: usize) -> Result<char, LoaderError> {
+        let slice = self
+            .src
+            .get(self.pos..self.pos + len)
+            .ok_or_else(|| self.err("short hex escape"))?;
+        let code = u32::from_str_radix(slice, 16).map_err(|_| self.err("invalid hex escape"))?;
+        self.pos += len;
+        char::from_u32(code).ok_or_else(|| self.err("invalid unicode scalar"))
+    }
+
+    fn skip_attr(&mut self) -> Result<(), LoaderError> {
+        self.pos += 1; // '@'
+        let _ = self.parse_ident()?;
+        self.expect_byte(b'(')?;
+        let mut depth = 1usize;
+        while self.pos < self.bytes.len() && depth > 0 {
+            match self.bytes[self.pos] {
+                b'(' => {
+                    depth += 1;
+                    self.pos += 1;
+                }
+                b')' => {
+                    depth -= 1;
+                    self.pos += 1;
+                }
+                b'"' | b'\'' | b'#' => {
+                    let _ = self.parse_string()?;
+                }
+                _ => self.pos += 1,
+            }
+        }
+        Ok(())
+    }
+
+    fn skip_number(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn expect_byte(&mut self, want: u8) -> Result<(), LoaderError> {
+        if self.peek() != Some(want) {
+            return Err(self.err(format!("expected '{}'", want as char)));
+        }
+        self.pos += 1;
+        Ok(())
+    }
+
+    #[inline]
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn skip_horizontal_ws(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b == b' ' || b == b'\t' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn skip_ws_and_comments(&mut self) {
+        while let Some(b) = self.peek() {
+            if b.is_ascii_whitespace() {
+                self.pos += 1;
+            } else if b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/') {
+                self.skip_line_comment();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn skip_ws_comments_seps(&mut self) {
+        while let Some(b) = self.peek() {
+            if b.is_ascii_whitespace() || b == b',' || b == b';' {
+                self.pos += 1;
+            } else if b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/') {
+                self.skip_line_comment();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn skip_line_comment(&mut self) {
+        self.pos += 2;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            self.pos += 1;
+            if b == b'\n' {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_real_world_module_files_and_shorthand_syntax() {
+        let ra_src = r#"
+module: "github.com/rawkode-academy/rawkode-academy"
+language: {
+	version: "v0.18.0"
+}
+deps: {
+	"github.com/cuenv/cuenv@v0": {
+		v: "v0.86.0"
+	}
+}
+"#;
+        let mf = CueModFileParser
+            .parse_mod_file(Path::new("cue.mod/module.cue"), ra_src)
+            .unwrap();
+        assert_eq!(mf.module, "github.com/rawkode-academy/rawkode-academy");
+        assert_eq!(mf.base_module, "github.com/rawkode-academy/rawkode-academy");
+        assert_eq!(mf.language.as_ref().unwrap().version, "v0.18.0");
+        assert_eq!(
+            mf.deps["github.com/cuenv/cuenv@v0"].v.as_deref(),
+            Some("v0.86.0")
+        );
+
+        let dep = mf
+            .resolve_dep("github.com/cuenv/cuenv/schema", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(dep.base_module, "github.com/cuenv/cuenv");
+        assert_eq!(dep.version, "v0.86.0");
+        assert_eq!(dep.sub_path, "schema");
+
+        // Shorthand multi-label form used by tartan sub-modules
+        let kanban_src = r#"
+module: "tartan.rawkode.academy/kanban@v0"
+language: version: "v0.14.1"
+source: kind:      "self"
+deps: {
+	"tartan.rawkode.academy/issues@v0": v: "v0.10.0"
+	"tartan.rawkode.academy/types@v0": v:  "v0.2.0"
+}
+"#;
+        let kmf = CueModFileParser
+            .parse_mod_file(Path::new("kanban/cue.mod/module.cue"), kanban_src)
+            .unwrap();
+        assert_eq!(kmf.base_module, "tartan.rawkode.academy/kanban");
+        assert_eq!(kmf.major_version.as_deref(), Some("v0"));
+        assert_eq!(kmf.language.as_ref().unwrap().version, "v0.14.1");
+        assert_eq!(kmf.source.as_ref().unwrap().kind, "self");
+        assert_eq!(
+            kmf.deps["tartan.rawkode.academy/issues@v0"].v.as_deref(),
+            Some("v0.10.0")
+        );
+    }
+
+    #[test]
+    fn resolves_default_major_versions_and_detects_ambiguity() {
+        let src = r#"
+module: "example.com/app@v0"
+language: version: "v0.18.0"
+deps: {
+    "example.com/lib@v0": {
+        v: "v0.4.0"
+    }
+    "example.com/lib@v1": {
+        v: "v1.2.0"
+        default: true
+    }
+    "example.com/ambig@v0": { v: "v0.1.0" }
+    "example.com/ambig@v1": { v: "v1.0.0" }
+}
+"#;
+        let mf = CueModFileParser
+            .parse_mod_file(Path::new("cue.mod/module.cue"), src)
+            .unwrap();
+        let def = mf.resolve_dep("example.com/lib/sub", None).unwrap().unwrap();
+        assert_eq!(def.major_version, "v1");
+        assert_eq!(def.version, "v1.2.0");
+
+        let explicit_v0 = mf
+            .resolve_dep("example.com/lib/sub", Some("v0"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit_v0.version, "v0.4.0");
+
+        assert!(matches!(
+            mf.resolve_dep("example.com/ambig", None),
+            Err(LoaderError::AmbiguousImport { .. })
+        ));
+    }
+}

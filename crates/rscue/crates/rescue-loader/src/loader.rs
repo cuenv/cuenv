@@ -1,0 +1,2107 @@
+//! Trait-driven CUE module registry and package loader with ancestor directory
+//! inheritance, `cue.mod/{pkg,usr,gen}` resolution, local cache + OCI registry
+//! fallback, and optional `rayon` parallel loading.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use rayon::prelude::*;
+use rescue_core::{DiagnosticSink, FileId, FileSystem, OsFileSystem, SourceMap};
+use rustc_hash::FxHashMap;
+
+use crate::cache::CueCacheLayout;
+use crate::error::LoaderError;
+use crate::filter::{
+    BuildDecision, BuildFilter, BuildFilterContext, BuildOptions, DefaultBuildFilter, ExcludeReason,
+};
+use crate::import_path::{
+    ImportPath, clean_path, is_local_relative_path, join_slash_subpath, resolve_path,
+};
+use crate::modfile::{CueModFileParser, ModFileParser, ModuleFile};
+use crate::registry::{OciRegistryClient, OfflineRegistryClient, UreqOciRegistryClient};
+use crate::scanner::{FastHeaderScanner, HeaderScanner, ScannedFileHeader};
+
+/// Options controlling package loading and dependency resolution.
+#[derive(Clone, Debug)]
+pub struct LoadOptions {
+    /// Build tag, test, tool, and `@if` filtering configuration.
+    pub build: BuildOptions,
+    /// Enable parallel file reading and header scanning via `rayon`.
+    pub parallel: bool,
+    /// Skip resolving non-stdlib external imports (useful for header/single-package inspection).
+    pub skip_imports: bool,
+    /// Optional explicit CUE module cache roots (overrides env discovery when non-empty).
+    pub cache_roots: Vec<CueCacheLayout>,
+    /// Optional writable cache root where OCI downloads are extracted.
+    pub writable_cache: Option<CueCacheLayout>,
+}
+
+impl Default for LoadOptions {
+    fn default() -> Self {
+        Self {
+            build: BuildOptions::default(),
+            parallel: true,
+            skip_imports: false,
+            cache_roots: Vec::new(),
+            writable_cache: None,
+        }
+    }
+}
+
+/// Discovered CUE module context (`cue.mod/module.cue` + root directory).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleContext {
+    /// Directory containing `cue.mod`.
+    pub root: PathBuf,
+    /// Parsed `cue.mod/module.cue` (with `local-module.cue` applied if present),
+    /// or `None` if a legacy `cue.mod` exists without `module.cue`.
+    pub mod_file: Option<ModuleFile>,
+    /// Resolved SemVer version when this module is an external dependency (`None` for main module).
+    pub version: Option<String>,
+}
+
+/// Destination resolved by [`ModuleRegistry::resolve_import`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolvedImportTarget {
+    /// Built-in standard library import (handled by `rescue-stdlib`).
+    Stdlib(ImportPath),
+    /// Package located on the filesystem (main module, `cue.mod/{gen,usr,pkg}`, or cached/fetched module).
+    Package {
+        /// `(ancestor_root_bound, target_dir)` pairs.
+        /// For `cue.mod/{gen,usr,pkg}`, multiple pairs may exist; otherwise 1 pair.
+        dirs: Vec<(PathBuf, PathBuf)>,
+        /// Owning module of this target package (used to resolve its transitive imports).
+        module_ctx: Option<ModuleContext>,
+        /// Whether this package belongs to the user's main module.
+        in_main_module: bool,
+        /// Canonical versioned import key if resolved via an external dependency.
+        resolved_module_version: Option<String>,
+    },
+}
+
+/// Trait resolving module boundaries (`cue.mod`) and external/local import paths.
+pub trait ModuleRegistry {
+    /// Walks upward from `start_dir` to find the nearest enclosing `cue.mod`.
+    fn find_module_root(&self, start_dir: &Path) -> Result<Option<ModuleContext>, LoaderError>;
+
+    /// Resolves `import_path` from the perspective of `from_module` (and optional `main_module`).
+    fn resolve_import(
+        &mut self,
+        main_module: Option<&ModuleContext>,
+        from_module: Option<&ModuleContext>,
+        import_path: &ImportPath,
+        options: &LoadOptions,
+    ) -> Result<ResolvedImportTarget, LoaderError>;
+}
+
+/// A single loaded `.cue` file registered in a [`SourceMap`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedFile {
+    pub file_id: FileId,
+    pub path: PathBuf,
+    pub header: ScannedFileHeader,
+}
+
+/// Record of a file skipped/ignored during package loading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IgnoredFile {
+    pub path: PathBuf,
+    pub reason: ExcludeReason,
+}
+
+/// A loaded CUE package instance (including inherited ancestor files).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedPackage {
+    /// Canonical import path (or display path for local/standalone packages).
+    pub import_path: String,
+    /// Declared package name (`None` for anonymous standalone files).
+    pub package_name: Option<String>,
+    /// Primary directory of this package (or working dir for explicit file lists).
+    pub dir: PathBuf,
+    /// Enclosing module root directory, if inside a module.
+    pub module_root: Option<PathBuf>,
+    /// Enclosing module path (`module` field), if declared.
+    pub module_path: Option<String>,
+    /// Resolved concrete module version (e.g. `"v0.86.0"`) for external dependencies.
+    pub module_version: Option<String>,
+    /// Ordered `.cue` files belonging to this package (parent-first, lexical within dir).
+    pub files: Vec<LoadedFile>,
+    /// Files skipped due to `.` / `_` / `_test.cue` / `@if(...)` / `@ignore()`.
+    pub ignored_files: Vec<IgnoredFile>,
+    /// Non-`.cue` files observed in the target directory.
+    pub orphaned_files: Vec<PathBuf>,
+    /// Standard library import paths referenced by files in this package.
+    pub stdlib_imports: Vec<String>,
+    /// Canonical keys of non-stdlib packages imported by this package.
+    pub package_imports: Vec<String>,
+    /// Mapping from raw import path written in source to resolved canonical key.
+    pub resolved_import_map: BTreeMap<String, String>,
+}
+
+/// Complete result of loading one or more root targets plus all transitive dependencies.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoadResult {
+    /// Indices into `packages` identifying the root packages directly requested.
+    pub roots: Vec<usize>,
+    /// All loaded packages (roots + transitive dependencies) in deterministic order.
+    pub packages: Vec<LoadedPackage>,
+    /// Lookup from canonical package key to index in `packages`.
+    pub by_key: BTreeMap<String, usize>,
+}
+
+impl LoadResult {
+    /// Returns the primary root package (first root loaded).
+    pub fn primary(&self) -> Option<&LoadedPackage> {
+        self.roots.first().and_then(|&idx| self.packages.get(idx))
+    }
+
+    /// Looks up a package by its canonical key (`import_path`).
+    pub fn get(&self, key: &str) -> Option<&LoadedPackage> {
+        self.by_key.get(key).and_then(|&idx| self.packages.get(idx))
+    }
+}
+
+/// Trait for loading CUE packages, directories, patterns, and standalone files.
+pub trait PackageLoader {
+    /// Loads CLI-style arguments (`["."]`, `["./projects/rawkode.academy"]`, `[".:cuenv"]`, `["env.cue"]`, `["./..."]`).
+    fn load_args<SM: SourceMap, D: DiagnosticSink>(
+        &mut self,
+        working_dir: &Path,
+        args: &[&str],
+        options: &LoadOptions,
+        source_map: &mut SM,
+        diagnostics: &mut D,
+    ) -> Result<LoadResult, LoaderError>;
+
+    /// Loads a single package target string (directory path, `:pkg` selector, or import path).
+    fn load_package<SM: SourceMap, D: DiagnosticSink>(
+        &mut self,
+        working_dir: &Path,
+        target: &str,
+        options: &LoadOptions,
+        source_map: &mut SM,
+        diagnostics: &mut D,
+    ) -> Result<LoadResult, LoaderError>;
+
+    /// Loads an explicit list of `.cue` files (allowing dotfiles and standalone packageless files).
+    fn load_files<SM: SourceMap, D: DiagnosticSink>(
+        &mut self,
+        working_dir: &Path,
+        files: &[&Path],
+        options: &LoadOptions,
+        source_map: &mut SM,
+        diagnostics: &mut D,
+    ) -> Result<LoadResult, LoaderError>;
+}
+
+/// Default [`ModuleRegistry`] implementation backed by generic `<F: FileSystem, M: ModFileParser, R: OciRegistryClient>`.
+#[derive(Debug)]
+pub struct CueModuleRegistry<F, M, R> {
+    fs: F,
+    mod_parser: M,
+    registry: R,
+    mvs_versions: BTreeMap<String, String>,
+    allow_disk_cache_write: bool,
+}
+
+impl<F: FileSystem> CueModuleRegistry<F, CueModFileParser, OfflineRegistryClient> {
+    /// Creates an offline [`CueModuleRegistry`] over any [`FileSystem`] (ideal for `MemoryFileSystem` tests).
+    pub fn offline(fs: F) -> Self {
+        Self {
+            fs,
+            mod_parser: CueModFileParser,
+            registry: OfflineRegistryClient,
+            mvs_versions: BTreeMap::new(),
+            allow_disk_cache_write: false,
+        }
+    }
+}
+
+impl CueModuleRegistry<OsFileSystem, CueModFileParser, UreqOciRegistryClient> {
+    /// Creates a standard OS + OCI registry [`CueModuleRegistry`].
+    pub fn os_default() -> Self {
+        Self {
+            fs: OsFileSystem,
+            mod_parser: CueModFileParser,
+            registry: UreqOciRegistryClient::default(),
+            mvs_versions: BTreeMap::new(),
+            allow_disk_cache_write: true,
+        }
+    }
+}
+
+impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F, M, R> {
+    /// Constructs a [`CueModuleRegistry`] with explicit components.
+    pub fn new(fs: F, mod_parser: M, registry: R, allow_disk_cache_write: bool) -> Self {
+        Self {
+            fs,
+            mod_parser,
+            registry,
+            mvs_versions: BTreeMap::new(),
+            allow_disk_cache_write,
+        }
+    }
+
+    /// Returns a reference to the underlying [`FileSystem`].
+    #[inline]
+    pub fn fs(&self) -> &F {
+        &self.fs
+    }
+
+    fn effective_cache_roots(&self, options: &LoadOptions) -> Vec<CueCacheLayout> {
+        if !options.cache_roots.is_empty() {
+            return options.cache_roots.clone();
+        }
+        if let Some(discovered) = CueCacheLayout::discover_from_env() {
+            return vec![discovered];
+        }
+        Vec::new()
+    }
+
+    fn read_module_at_root(
+        &self,
+        root: &Path,
+        version: Option<String>,
+    ) -> Result<ModuleContext, LoaderError> {
+        let mod_cue_path = root.join("cue.mod/module.cue");
+        if self.fs.is_file(&mod_cue_path) {
+            let src = self.fs.read_to_string(&mod_cue_path)?;
+            let mut mf = self.mod_parser.parse_mod_file(&mod_cue_path, &src)?;
+            let local_cue_path = root.join("cue.mod/local-module.cue");
+            if self.fs.is_file(&local_cue_path) {
+                let local_src = self.fs.read_to_string(&local_cue_path)?;
+                let local_mf = self.mod_parser.parse_mod_file(&local_cue_path, &local_src)?;
+                mf.apply_local_overlay(local_mf, &local_cue_path)?;
+            }
+            return Ok(ModuleContext {
+                root: root.to_path_buf(),
+                mod_file: Some(mf),
+                version,
+            });
+        }
+        Ok(ModuleContext {
+            root: root.to_path_buf(),
+            mod_file: None,
+            version,
+        })
+    }
+
+    fn has_nested_submodule_between(&self, pkg_dir: &Path, mod_root: &Path) -> bool {
+        let mut cur = clean_path(pkg_dir);
+        let root = clean_path(mod_root);
+        while cur != root {
+            if self.fs.is_file(&cur.join("cue.mod/module.cue")) || self.fs.exists(&cur.join("cue.mod"))
+            {
+                return true;
+            }
+            let Some(parent) = cur.parent() else {
+                break;
+            };
+            if parent == cur {
+                break;
+            }
+            cur = parent.to_path_buf();
+        }
+        false
+    }
+
+    fn dir_has_cue_files(&self, dir: &Path) -> bool {
+        let Ok(entries) = self.fs.read_dir(dir) else {
+            return false;
+        };
+        entries
+            .iter()
+            .any(|e| !e.is_dir && e.file_name.ends_with(".cue"))
+    }
+
+    fn find_local_cue_mod_pkg_dirs(
+        &self,
+        main_root: &Path,
+        sub_path: &str,
+    ) -> Vec<(PathBuf, PathBuf)> {
+        let mut out = Vec::new();
+        for sub in ["gen", "usr", "pkg"] {
+            let bound = clean_path(&main_root.join("cue.mod").join(sub));
+            let dir = join_slash_subpath(&bound, sub_path);
+            if self.fs.is_dir(&dir) && self.dir_has_cue_files(&dir) {
+                out.push((bound, dir));
+            }
+        }
+        out
+    }
+
+    fn resolve_cached_or_fetch(
+        &self,
+        base_module: &str,
+        version: &str,
+        options: &LoadOptions,
+    ) -> Result<PathBuf, LoaderError> {
+        let caches = self.effective_cache_roots(options);
+        for cache in &caches {
+            if let Some(dir) = cache.find_extracted(&self.fs, base_module, version)? {
+                return Ok(dir);
+            }
+        }
+
+        // Cache miss: fetch from OCI registry.
+        let downloaded = self.registry.fetch_module_archive(base_module, version)?;
+        let writable = options
+            .writable_cache
+            .as_ref()
+            .or_else(|| caches.first())
+            .ok_or_else(|| LoaderError::CacheError {
+                path: PathBuf::from("cue/mod"),
+                message: "no writable CUE module cache directory configured".to_owned(),
+            })?;
+
+        if !self.allow_disk_cache_write && options.writable_cache.is_none() {
+            return Err(LoaderError::ModuleNotFound {
+                module: base_module.to_owned(),
+                version: version.to_owned(),
+                reason: "module not in cache and disk cache writes are disabled for VFS".to_owned(),
+            });
+        }
+
+        writable.write_extracted_to_disk(
+            base_module,
+            version,
+            &downloaded.module_file_bytes,
+            &downloaded.zip_bytes,
+        )
+    }
+}
+
+impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
+    for CueModuleRegistry<F, M, R>
+{
+    fn find_module_root(&self, start_dir: &Path) -> Result<Option<ModuleContext>, LoaderError> {
+        let clean = clean_path(start_dir);
+        if is_inside_cue_mod(&clean) {
+            return Err(LoaderError::InvalidPath {
+                path: clean,
+                reason: "cannot load packages inside the cue.mod directory".to_owned(),
+            });
+        }
+
+        let mut cur = clean;
+        loop {
+            let cue_mod = cur.join("cue.mod");
+            if self.fs.exists(&cue_mod) {
+                let ctx = self.read_module_at_root(&cur, None)?;
+                return Ok(Some(ctx));
+            }
+            let Some(parent) = cur.parent() else {
+                break;
+            };
+            if parent.file_name().and_then(|n| n.to_str()) == Some("cue.mod") {
+                // Target was inside `cue.mod/{pkg,usr,gen}`: skip through `cue.mod` to find its owning root.
+                if let Some(mod_root) = parent.parent() {
+                    return Ok(Some(self.read_module_at_root(mod_root, None)?));
+                }
+                break;
+            }
+            if parent == cur {
+                break;
+            }
+            cur = parent.to_path_buf();
+        }
+        Ok(None)
+    }
+
+    fn resolve_import(
+        &mut self,
+        main_module: Option<&ModuleContext>,
+        from_module: Option<&ModuleContext>,
+        import_path: &ImportPath,
+        options: &LoadOptions,
+    ) -> Result<ResolvedImportTarget, LoaderError> {
+        if import_path.is_stdlib() {
+            return Ok(ResolvedImportTarget::Stdlib(import_path.clone()));
+        }
+
+        // Check self-import inside the importing module first.
+        if let Some(ctx) = from_module
+            && let Some(mf) = &ctx.mod_file
+        {
+            if let Some(sub_path) =
+                mf.match_self_import(&import_path.path, import_path.major_version.as_deref())
+            {
+                let pkg_dir = join_slash_subpath(&ctx.root, sub_path);
+                if !self.has_nested_submodule_between(&pkg_dir, &ctx.root)
+                    && self.fs.is_dir(&pkg_dir)
+                    && self.dir_has_cue_files(&pkg_dir)
+                {
+                    let is_main = main_module.is_some_and(|m| m.root == ctx.root && m.version.is_none());
+                    return Ok(ResolvedImportTarget::Package {
+                        dirs: vec![(ctx.root.clone(), pkg_dir)],
+                        module_ctx: Some(ctx.clone()),
+                        in_main_module: is_main,
+                        resolved_module_version: ctx.version.clone(),
+                    });
+                }
+            }
+            ModuleFile::merge_mvs_versions(&mut self.mvs_versions, &mf.deps);
+        }
+
+        // Check main module `cue.mod/{gen,usr,pkg}` local packages.
+        let local_dirs = main_module
+            .map(|m| self.find_local_cue_mod_pkg_dirs(&m.root, &import_path.path))
+            .unwrap_or_default();
+
+        // Check `deps` in `from_module`'s `cue.mod/module.cue`.
+        if let Some(ctx) = from_module
+            && let Some(mf) = &ctx.mod_file
+            && let Some(dep) = mf.resolve_dep(
+                &import_path.path,
+                import_path.major_version.as_deref(),
+            )?
+        {
+            if !local_dirs.is_empty() {
+                let mut candidates = vec![dep.module_key.clone()];
+                for (_, d) in &local_dirs {
+                    candidates.push(d.display().to_string());
+                }
+                return Err(LoaderError::AmbiguousImport {
+                    import_path: import_path.to_string(),
+                    candidates,
+                });
+            }
+
+            if let Some(replace_dir) = &dep.replace_with {
+                let repl_root = resolve_path(&ctx.root, Path::new(replace_dir));
+                let repl_ctx = self.read_module_at_root(&repl_root, Some(dep.version.clone()))?;
+                let pkg_dir = join_slash_subpath(&repl_root, &dep.sub_path);
+                if self.fs.is_dir(&pkg_dir) && self.dir_has_cue_files(&pkg_dir) {
+                    return Ok(ResolvedImportTarget::Package {
+                        dirs: vec![(repl_root, pkg_dir)],
+                        module_ctx: Some(repl_ctx),
+                        in_main_module: false,
+                        resolved_module_version: Some(dep.version),
+                    });
+                }
+                return Err(LoaderError::PackageNotFound {
+                    target: import_path.to_string(),
+                    reason: format!(
+                        "replacement directory '{}' missing package files",
+                        pkg_dir.display()
+                    ),
+                });
+            }
+
+            let effective_ver = self
+                .mvs_versions
+                .get(&dep.module_key)
+                .cloned()
+                .unwrap_or_else(|| dep.version.clone());
+
+            let ext_root = self.resolve_cached_or_fetch(&dep.base_module, &effective_ver, options)?;
+            let ext_ctx = self.read_module_at_root(&ext_root, Some(effective_ver.clone()))?;
+            if let Some(ext_mf) = &ext_ctx.mod_file {
+                ModuleFile::merge_mvs_versions(&mut self.mvs_versions, &ext_mf.deps);
+            }
+            let pkg_dir = join_slash_subpath(&ext_root, &dep.sub_path);
+            if !self.fs.is_dir(&pkg_dir) || !self.dir_has_cue_files(&pkg_dir) {
+                return Err(LoaderError::PackageNotFound {
+                    target: import_path.to_string(),
+                    reason: format!(
+                        "module '{}@{}' does not contain CUE files at '{}'",
+                        dep.base_module,
+                        effective_ver,
+                        pkg_dir.display()
+                    ),
+                });
+            }
+            return Ok(ResolvedImportTarget::Package {
+                dirs: vec![(ext_root, pkg_dir)],
+                module_ctx: Some(ext_ctx),
+                in_main_module: false,
+                resolved_module_version: Some(effective_ver),
+            });
+        }
+
+        if !local_dirs.is_empty() {
+            return Ok(ResolvedImportTarget::Package {
+                dirs: local_dirs,
+                module_ctx: main_module.cloned(),
+                in_main_module: true,
+                resolved_module_version: None,
+            });
+        }
+
+        Err(LoaderError::PackageNotFound {
+            target: import_path.to_string(),
+            reason: "cannot find module providing package".to_owned(),
+        })
+    }
+}
+
+/// High-performance CUE package loader parameterized statically over VFS, scanner,
+/// module parser, build filter, and OCI registry client.
+#[derive(Debug)]
+pub struct CuePackageLoader<F, S, M, B, R> {
+    registry: CueModuleRegistry<F, M, R>,
+    scanner: S,
+    filter: B,
+}
+
+/// Convenient alias for the default production OS + OCI loader.
+pub type DefaultCueLoader = CuePackageLoader<
+    OsFileSystem,
+    FastHeaderScanner,
+    CueModFileParser,
+    DefaultBuildFilter,
+    UreqOciRegistryClient,
+>;
+
+impl Default for DefaultCueLoader {
+    fn default() -> Self {
+        Self::new(
+            CueModuleRegistry::os_default(),
+            FastHeaderScanner,
+            CueModFileParser,
+            DefaultBuildFilter,
+        )
+    }
+}
+
+impl<F: FileSystem>
+    CuePackageLoader<F, FastHeaderScanner, CueModFileParser, DefaultBuildFilter, OfflineRegistryClient>
+{
+    /// Constructs an offline loader backed by `fs` (ideal for `MemoryFileSystem` tests).
+    pub fn with_offline_fs(fs: F) -> Self {
+        Self {
+            registry: CueModuleRegistry::offline(fs),
+            scanner: FastHeaderScanner,
+            filter: DefaultBuildFilter,
+        }
+    }
+}
+
+impl<F, S, M, B, R> CuePackageLoader<F, S, M, B, R>
+where
+    F: FileSystem,
+    S: HeaderScanner,
+    M: ModFileParser,
+    B: BuildFilter,
+    R: OciRegistryClient,
+{
+    /// Constructs a [`CuePackageLoader`] with explicit components.
+    pub fn new(
+        registry: CueModuleRegistry<F, M, R>,
+        scanner: S,
+        _mod_parser: M,
+        filter: B,
+    ) -> Self {
+        Self {
+            registry,
+            scanner,
+            filter,
+        }
+    }
+
+    /// Returns a reference to the underlying [`FileSystem`].
+    #[inline]
+    pub fn fs(&self) -> &F {
+        self.registry.fs()
+    }
+
+    /// Returns a reference to the underlying [`CueModuleRegistry`].
+    #[inline]
+    pub fn registry(&self) -> &CueModuleRegistry<F, M, R> {
+        &self.registry
+    }
+
+    /// Reads and scans a batch of candidate files, using `rayon` when `options.parallel` is true.
+    fn read_and_scan_files(
+        &self,
+        paths: &[PathBuf],
+        options: &LoadOptions,
+    ) -> Result<Vec<(PathBuf, String, ScannedFileHeader)>, LoaderError> {
+        let scan_one = |path: &PathBuf| -> Result<(PathBuf, String, ScannedFileHeader), LoaderError> {
+            let source = self.registry.fs().read_to_string(path)?;
+            let header = self.scanner.scan_header(path, &source)?;
+            Ok((path.clone(), source, header))
+        };
+
+        if options.parallel && paths.len() >= 2 {
+            paths.par_iter().map(scan_one).collect()
+        } else {
+            paths.iter().map(scan_one).collect()
+        }
+    }
+
+    fn load_package_dirs<SM: SourceMap, D: DiagnosticSink>(
+        &mut self,
+        session: &mut LoadSession<'_, SM, D>,
+        spec: PackageDirSpec<'_>,
+    ) -> Result<Vec<usize>, LoaderError> {
+        if spec.dirs.is_empty() {
+            return Err(LoaderError::PackageNotFound {
+                target: spec.display_import_path.to_owned(),
+                reason: "no directories to load".to_owned(),
+            });
+        }
+
+        let primary_dir = spec.dirs[0].1.clone();
+        for (_, d) in spec.dirs {
+            if !self.registry.fs().is_dir(d) {
+                return Err(LoaderError::PackageNotFound {
+                    target: spec.display_import_path.to_owned(),
+                    reason: format!("directory '{}' does not exist", d.display()),
+                });
+            }
+        }
+
+        let dir_ctx = BuildFilterContext {
+            in_main_module: spec.in_main_module,
+            explicit_file_arg: false,
+            options: &session.options.build,
+        };
+
+        // 1. Scan leaf directories (`dirs[..].1`).
+        let mut leaf_candidates = Vec::new();
+        let mut ignored_files = Vec::new();
+        let mut orphaned_files = Vec::new();
+
+        for (_, leaf_dir) in spec.dirs {
+            let entries = self.registry.fs().read_dir(leaf_dir)?;
+            for entry in entries {
+                if entry.is_dir {
+                    continue;
+                }
+                match self.filter.check_filename(&entry.path, &dir_ctx) {
+                    BuildDecision::Include => leaf_candidates.push(entry.path),
+                    BuildDecision::Exclude(ExcludeReason::NotCueFile) => {
+                        orphaned_files.push(entry.path);
+                    }
+                    BuildDecision::Exclude(reason) => {
+                        ignored_files.push(IgnoredFile {
+                            path: entry.path,
+                            reason,
+                        });
+                    }
+                }
+            }
+        }
+
+        let scanned_leaf = self.read_and_scan_files(&leaf_candidates, session.options)?;
+        let all_packages_mode = spec.requested_pkg == Some("*");
+
+        struct Candidate {
+            path: PathBuf,
+            source: String,
+            header: ScannedFileHeader,
+        }
+
+        let mut pkg_buckets: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
+        let mut pkg_first_file: BTreeMap<String, String> = BTreeMap::new();
+
+        for (path, source, header) in scanned_leaf {
+            let file_pkg = header.package.as_deref().unwrap_or("_");
+            if let Some(want) = spec.requested_pkg {
+                if want != "*" && file_pkg != want {
+                    ignored_files.push(IgnoredFile {
+                        path,
+                        reason: if file_pkg == "_" {
+                            ExcludeReason::MissingPackageDecl
+                        } else {
+                            ExcludeReason::PackageMismatch {
+                                found: file_pkg.to_owned(),
+                                expected: want.to_owned(),
+                            }
+                        },
+                    });
+                    continue;
+                }
+            } else if file_pkg == "_" {
+                ignored_files.push(IgnoredFile {
+                    path,
+                    reason: ExcludeReason::MissingPackageDecl,
+                });
+                continue;
+            }
+
+            let base = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_owned();
+            pkg_first_file.entry(file_pkg.to_owned()).or_insert(base);
+
+            match self.filter.check_header(&header, &path, &dir_ctx)? {
+                BuildDecision::Include => {
+                    pkg_buckets
+                        .entry(file_pkg.to_owned())
+                        .or_default()
+                        .push(Candidate {
+                            path,
+                            source,
+                            header,
+                        });
+                }
+                BuildDecision::Exclude(reason) => {
+                    ignored_files.push(IgnoredFile { path, reason });
+                }
+            }
+        }
+
+        if !all_packages_mode && pkg_first_file.len() > 1 && spec.requested_pkg.is_none() {
+            let packages: Vec<String> = pkg_first_file.keys().cloned().collect();
+            let files: Vec<String> = pkg_first_file.values().cloned().collect();
+            return Err(LoaderError::MultiplePackages {
+                dir: primary_dir,
+                packages,
+                files,
+            });
+        }
+
+        if pkg_buckets.is_empty() {
+            return Err(LoaderError::NoCueFiles {
+                target: spec.display_import_path.to_owned(),
+                dir: primary_dir,
+                ignored_count: ignored_files.len(),
+            });
+        }
+
+        let mut loaded_indices = Vec::new();
+        for (pkg_name, mut candidates) in pkg_buckets {
+            let effective_pkg = if pkg_name == "_" {
+                None
+            } else {
+                Some(pkg_name.as_str())
+            };
+
+            let canonical_key = build_canonical_pkg_key(
+                spec.display_import_path,
+                effective_pkg,
+                spec.resolved_module_version.as_deref(),
+            );
+
+            if let Some(&existing_idx) = session.result.by_key.get(&canonical_key) {
+                loaded_indices.push(existing_idx);
+                continue;
+            }
+
+            if session.import_stack.contains(&canonical_key) {
+                let mut cycle = session.import_stack.clone();
+                cycle.push(canonical_key);
+                return Err(LoaderError::ImportCycle { stack: cycle });
+            }
+
+            // 2. Ancestor Directory Inheritance:
+            //    Walk upward from `leaf_dir.parent()` up to and including `bound_root`
+            //    and include all `.cue` files declaring the SAME `pkg_name`.
+            if let Some(target_pkg) = effective_pkg {
+                let mut ancestor_candidates = Vec::new();
+                for (bound_root, leaf_dir) in spec.dirs {
+                    let bound_clean = clean_path(bound_root);
+                    let leaf_clean = clean_path(leaf_dir);
+                    if leaf_clean == bound_clean {
+                        continue;
+                    }
+                    let mut cur = leaf_clean.parent().map(Path::to_path_buf);
+                    while let Some(anc_dir) = cur {
+                        if !anc_dir.starts_with(&bound_clean) {
+                            break;
+                        }
+                        if self.registry.fs().is_dir(&anc_dir) {
+                            let entries = self.registry.fs().read_dir(&anc_dir)?;
+                            for entry in entries {
+                                if entry.is_dir {
+                                    continue;
+                                }
+                                if self
+                                    .filter
+                                    .check_filename(&entry.path, &dir_ctx)
+                                    .is_included()
+                                {
+                                    ancestor_candidates.push(entry.path);
+                                }
+                            }
+                        }
+                        if anc_dir == bound_clean {
+                            break;
+                        }
+                        cur = anc_dir.parent().map(Path::to_path_buf);
+                    }
+                }
+
+                let scanned_anc =
+                    self.read_and_scan_files(&ancestor_candidates, session.options)?;
+                for (path, source, header) in scanned_anc {
+                    if header.package.as_deref() != Some(target_pkg) {
+                        continue;
+                    }
+                    match self.filter.check_header(&header, &path, &dir_ctx)? {
+                        BuildDecision::Include => {
+                            candidates.push(Candidate {
+                                path,
+                                source,
+                                header,
+                            });
+                        }
+                        BuildDecision::Exclude(reason) => {
+                            ignored_files.push(IgnoredFile { path, reason });
+                        }
+                    }
+                }
+            }
+
+            // 3. Deterministic CUE sort order: parent directories before subdirectories, lexical within dir.
+            candidates.sort_by(|a, b| {
+                let da = path_depth(&a.path);
+                let db = path_depth(&b.path);
+                da.cmp(&db).then_with(|| a.path.cmp(&b.path))
+            });
+
+            // 4. Register files into `SourceMap` and collect imports.
+            let mut loaded_files = Vec::with_capacity(candidates.len());
+            let mut raw_imports = BTreeSet::new();
+            for cand in candidates {
+                let path_str = cand.path.to_string_lossy().into_owned();
+                let file_id = match session.source_map.file_by_path(&path_str) {
+                    Some(id) => id,
+                    None => session.source_map.add_file(path_str, cand.source),
+                };
+                for imp in &cand.header.imports {
+                    raw_imports.insert(imp.raw_path.clone());
+                }
+                loaded_files.push(LoadedFile {
+                    file_id,
+                    path: cand.path,
+                    header: cand.header,
+                });
+            }
+
+            let pkg_idx = self.finalize_package_with_imports(
+                session,
+                FinalizedPackageInput {
+                    canonical_key,
+                    package_name: effective_pkg.map(str::to_owned),
+                    dir: primary_dir.clone(),
+                    from_module: spec.from_module,
+                    main_module: spec.main_module,
+                    module_version: spec.resolved_module_version.clone(),
+                    files: loaded_files,
+                    ignored_files: ignored_files.clone(),
+                    orphaned_files: orphaned_files.clone(),
+                    raw_imports,
+                },
+            )?;
+            loaded_indices.push(pkg_idx);
+        }
+
+        Ok(loaded_indices)
+    }
+
+    fn finalize_package_with_imports<SM: SourceMap, D: DiagnosticSink>(
+        &mut self,
+        session: &mut LoadSession<'_, SM, D>,
+        input: FinalizedPackageInput<'_>,
+    ) -> Result<usize, LoaderError> {
+        let mut stdlib_imports = Vec::new();
+        let mut package_imports = Vec::new();
+        let mut resolved_import_map = BTreeMap::new();
+
+        session.import_stack.push(input.canonical_key.clone());
+
+        for raw in input.raw_imports {
+            let parsed = ImportPath::parse(&raw)?;
+            if parsed.is_stdlib() {
+                let canon = parsed.canonical_string();
+                resolved_import_map.insert(raw, canon.clone());
+                stdlib_imports.push(canon);
+                continue;
+            }
+            if session.options.skip_imports {
+                continue;
+            }
+
+            let want_pkg = parsed.effective_package_name().ok_or_else(|| {
+                LoaderError::InvalidImportPath {
+                    path: raw.clone(),
+                    reason: "cannot determine package name from import path; specify ':pkg'"
+                        .to_owned(),
+                }
+            })?;
+
+            let target = self
+                .registry
+                .resolve_import(
+                    input.main_module,
+                    input.from_module,
+                    &parsed,
+                    session.options,
+                )
+                .inspect_err(|e| session.diagnostics.emit(e.to_diagnostic()))?;
+
+            if let ResolvedImportTarget::Package {
+                dirs,
+                module_ctx: dep_mod_ctx,
+                in_main_module: dep_in_main,
+                resolved_module_version,
+            } = target
+            {
+                let dep_display = parsed.unqualified();
+                let dep_indices = self.load_package_dirs(
+                    session,
+                    PackageDirSpec {
+                        main_module: input.main_module,
+                        from_module: dep_mod_ctx.as_ref(),
+                        dirs: &dirs,
+                        display_import_path: &dep_display,
+                        requested_pkg: Some(want_pkg),
+                        in_main_module: dep_in_main,
+                        resolved_module_version,
+                    },
+                )?;
+                if let Some(&dep_idx) = dep_indices.first() {
+                    let dep_key = session.result.packages[dep_idx].import_path.clone();
+                    resolved_import_map.insert(raw, dep_key.clone());
+                    if !package_imports.contains(&dep_key) {
+                        package_imports.push(dep_key);
+                    }
+                }
+            }
+        }
+
+        session.import_stack.pop();
+
+        if let Some(&existing) = session.result.by_key.get(&input.canonical_key) {
+            return Ok(existing);
+        }
+
+        let pkg = LoadedPackage {
+            import_path: input.canonical_key.clone(),
+            package_name: input.package_name,
+            dir: input.dir,
+            module_root: input.from_module.map(|m| m.root.clone()),
+            module_path: input
+                .from_module
+                .and_then(|m| m.mod_file.as_ref())
+                .map(|mf| mf.module.clone())
+                .filter(|s| !s.is_empty()),
+            module_version: input.module_version,
+            files: input.files,
+            ignored_files: input.ignored_files,
+            orphaned_files: input.orphaned_files,
+            stdlib_imports,
+            package_imports,
+            resolved_import_map,
+        };
+        let idx = session.result.packages.len();
+        session.result.packages.push(pkg);
+        session.result.by_key.insert(input.canonical_key, idx);
+        Ok(idx)
+    }
+
+    fn load_wildcard_pattern<SM: SourceMap, D: DiagnosticSink>(
+        &mut self,
+        session: &mut LoadSession<'_, SM, D>,
+        working_dir: &Path,
+        pattern: &str,
+        requested_pkg: Option<&str>,
+    ) -> Result<(), LoaderError> {
+        let before = pattern.split("...").next().unwrap_or("");
+        let base_rel = Path::new(before);
+        let search_root = resolve_path(working_dir, base_rel);
+        let mod_ctx = self.registry.find_module_root(&search_root)?;
+
+        if !self.registry.fs().is_dir(&search_root) {
+            return Err(LoaderError::PackageNotFound {
+                target: pattern.to_owned(),
+                reason: format!("directory '{}' does not exist", search_root.display()),
+            });
+        }
+
+        let mut matched_dirs = Vec::new();
+        self.collect_wildcard_dirs(&search_root, &search_root, &mut matched_dirs)?;
+
+        for dir in matched_dirs {
+            if !self.registry.dir_has_cue_files(&dir) {
+                continue;
+            }
+            let dir_mod_ctx = self.registry.find_module_root(&dir)?;
+            let active_mod = dir_mod_ctx.as_ref().or(mod_ctx.as_ref());
+            let bound = active_mod
+                .map(|m| m.root.clone())
+                .unwrap_or_else(|| dir.clone());
+            let display = compute_display_import_path(active_mod, &dir, requested_pkg);
+
+            match self.load_package_dirs(
+                session,
+                PackageDirSpec {
+                    main_module: active_mod,
+                    from_module: active_mod,
+                    dirs: &[(bound, dir)],
+                    display_import_path: &display,
+                    requested_pkg,
+                    in_main_module: true,
+                    resolved_module_version: None,
+                },
+            ) {
+                Ok(idxs) => {
+                    for idx in idxs {
+                        if !session.result.roots.contains(&idx) {
+                            session.result.roots.push(idx);
+                        }
+                    }
+                }
+                Err(LoaderError::NoCueFiles { .. }) => {
+                    // Wildcard skips directories where requested :pkg / build tags exclude all files.
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_wildcard_dirs(
+        &self,
+        top_root: &Path,
+        cur: &Path,
+        out: &mut Vec<PathBuf>,
+    ) -> Result<(), LoaderError> {
+        out.push(cur.to_path_buf());
+        let entries = self.registry.fs().read_dir(cur)?;
+        for entry in entries {
+            if !entry.is_dir {
+                continue;
+            }
+            let name = entry.file_name.as_str();
+            if name == "cue.mod"
+                || name.starts_with('.')
+                || name.starts_with('_')
+                || (name == "testdata" && cur != top_root)
+            {
+                continue;
+            }
+            if self.registry.fs().exists(&entry.path.join("cue.mod")) {
+                continue;
+            }
+            self.collect_wildcard_dirs(top_root, &entry.path, out)?;
+        }
+        Ok(())
+    }
+}
+
+struct LoadSession<'a, SM, D> {
+    options: &'a LoadOptions,
+    source_map: &'a mut SM,
+    diagnostics: &'a mut D,
+    import_stack: Vec<String>,
+    result: LoadResult,
+}
+
+struct PackageDirSpec<'a> {
+    main_module: Option<&'a ModuleContext>,
+    from_module: Option<&'a ModuleContext>,
+    dirs: &'a [(PathBuf, PathBuf)],
+    display_import_path: &'a str,
+    requested_pkg: Option<&'a str>,
+    in_main_module: bool,
+    resolved_module_version: Option<String>,
+}
+
+struct FinalizedPackageInput<'a> {
+    canonical_key: String,
+    package_name: Option<String>,
+    dir: PathBuf,
+    from_module: Option<&'a ModuleContext>,
+    main_module: Option<&'a ModuleContext>,
+    module_version: Option<String>,
+    files: Vec<LoadedFile>,
+    ignored_files: Vec<IgnoredFile>,
+    orphaned_files: Vec<PathBuf>,
+    raw_imports: BTreeSet<String>,
+}
+
+impl<F, S, M, B, R> PackageLoader for CuePackageLoader<F, S, M, B, R>
+where
+    F: FileSystem,
+    S: HeaderScanner,
+    M: ModFileParser,
+    B: BuildFilter,
+    R: OciRegistryClient,
+{
+    fn load_args<SM: SourceMap, D: DiagnosticSink>(
+        &mut self,
+        working_dir: &Path,
+        args: &[&str],
+        options: &LoadOptions,
+        source_map: &mut SM,
+        diagnostics: &mut D,
+    ) -> Result<LoadResult, LoaderError> {
+        let effective_args: Vec<&str> = if args.is_empty() { vec!["."] } else { args.to_vec() };
+        let mut pkg_targets: Vec<&str> = Vec::new();
+        let mut file_targets: Vec<PathBuf> = Vec::new();
+
+        for &arg in &effective_args {
+            if is_file_arg(self.registry.fs(), working_dir, arg) {
+                file_targets.push(PathBuf::from(arg));
+            } else {
+                pkg_targets.push(arg);
+            }
+        }
+
+        let mut result = LoadResult::default();
+        for target in pkg_targets {
+            let sub = self.load_package(working_dir, target, options, source_map, diagnostics)?;
+            merge_load_results(&mut result, sub);
+        }
+
+        if !file_targets.is_empty() {
+            let refs: Vec<&Path> = file_targets.iter().map(PathBuf::as_path).collect();
+            let sub = self.load_files(working_dir, &refs, options, source_map, diagnostics)?;
+            merge_load_results(&mut result, sub);
+        }
+
+        Ok(result)
+    }
+
+    fn load_package<SM: SourceMap, D: DiagnosticSink>(
+        &mut self,
+        working_dir: &Path,
+        target: &str,
+        options: &LoadOptions,
+        source_map: &mut SM,
+        diagnostics: &mut D,
+    ) -> Result<LoadResult, LoaderError> {
+        let clean_wd = clean_path(working_dir);
+        let (base_target, explicit_pkg) = split_target_qualifier(target);
+
+        let mut session = LoadSession {
+            options,
+            source_map,
+            diagnostics,
+            import_stack: Vec::new(),
+            result: LoadResult::default(),
+        };
+
+        if base_target.contains("...") {
+            self.load_wildcard_pattern(&mut session, &clean_wd, base_target, explicit_pkg)?;
+            return Ok(session.result);
+        }
+
+        let trimmed_dir = base_target.trim_end_matches(['/', '\\']);
+        let resolved_dir = resolve_path(
+            &clean_wd,
+            Path::new(if trimmed_dir.is_empty() {
+                "."
+            } else {
+                trimmed_dir
+            }),
+        );
+        let is_local = is_local_relative_path(base_target)
+            || Path::new(base_target).is_absolute()
+            || base_target.ends_with('/')
+            || self.registry.fs().is_dir(&resolved_dir);
+
+        if is_local {
+            let mod_ctx = self
+                .registry
+                .find_module_root(&resolved_dir)
+                .inspect_err(|e| session.diagnostics.emit(e.to_diagnostic()))?;
+            let bound = mod_ctx
+                .as_ref()
+                .map(|m| m.root.clone())
+                .unwrap_or_else(|| resolved_dir.clone());
+            let display = compute_display_import_path(mod_ctx.as_ref(), &resolved_dir, None);
+
+            let dirs = [(bound, resolved_dir)];
+            let root_indices = self
+                .load_package_dirs(
+                    &mut session,
+                    PackageDirSpec {
+                        main_module: mod_ctx.as_ref(),
+                        from_module: mod_ctx.as_ref(),
+                        dirs: &dirs,
+                        display_import_path: &display,
+                        requested_pkg: explicit_pkg,
+                        in_main_module: true,
+                        resolved_module_version: None,
+                    },
+                )
+                .inspect_err(|e| session.diagnostics.emit(e.to_diagnostic()))?;
+            for idx in root_indices {
+                if !session.result.roots.contains(&idx) {
+                    session.result.roots.push(idx);
+                }
+            }
+            return Ok(session.result);
+        }
+
+        // External / module-qualified import path target (e.g. `github.com/cuenv/cuenv/schema` or `:pkg`).
+        let parsed = ImportPath::parse(target)?;
+        if parsed.is_stdlib() {
+            return Err(LoaderError::PackageNotFound {
+                target: target.to_owned(),
+                reason: "standard library packages have no filesystem directory".to_owned(),
+            });
+        }
+        let main_mod = self.registry.find_module_root(&clean_wd)?;
+        let want_pkg = parsed.effective_package_name().ok_or_else(|| {
+            LoaderError::InvalidImportPath {
+                path: target.to_owned(),
+                reason: "cannot determine package name from import path; specify ':pkg'".to_owned(),
+            }
+        })?;
+        let resolved = self
+            .registry
+            .resolve_import(main_mod.as_ref(), main_mod.as_ref(), &parsed, options)
+            .inspect_err(|e| session.diagnostics.emit(e.to_diagnostic()))?;
+
+        if let ResolvedImportTarget::Package {
+            dirs,
+            module_ctx,
+            in_main_module,
+            resolved_module_version,
+        } = resolved
+        {
+            let dep_display = parsed.unqualified();
+            let root_indices = self
+                .load_package_dirs(
+                    &mut session,
+                    PackageDirSpec {
+                        main_module: main_mod.as_ref(),
+                        from_module: module_ctx.as_ref(),
+                        dirs: &dirs,
+                        display_import_path: &dep_display,
+                        requested_pkg: Some(want_pkg),
+                        in_main_module,
+                        resolved_module_version,
+                    },
+                )
+                .inspect_err(|e| session.diagnostics.emit(e.to_diagnostic()))?;
+            for idx in root_indices {
+                if !session.result.roots.contains(&idx) {
+                    session.result.roots.push(idx);
+                }
+            }
+        }
+        Ok(session.result)
+    }
+
+    fn load_files<SM: SourceMap, D: DiagnosticSink>(
+        &mut self,
+        working_dir: &Path,
+        files: &[&Path],
+        options: &LoadOptions,
+        source_map: &mut SM,
+        diagnostics: &mut D,
+    ) -> Result<LoadResult, LoaderError> {
+        if files.is_empty() {
+            return Err(LoaderError::NoCueFiles {
+                target: String::new(),
+                dir: working_dir.to_path_buf(),
+                ignored_count: 0,
+            });
+        }
+        let clean_wd = clean_path(working_dir);
+        let abs_files: Vec<PathBuf> = files.iter().map(|f| resolve_path(&clean_wd, f)).collect();
+        for f in &abs_files {
+            if !self.registry.fs().is_file(f) {
+                return Err(LoaderError::PackageNotFound {
+                    target: f.display().to_string(),
+                    reason: "file does not exist".to_owned(),
+                });
+            }
+        }
+
+        let probe_dir = abs_files[0].parent().unwrap_or(&clean_wd);
+        let mod_ctx = self.registry.find_module_root(probe_dir)?;
+        let scanned = self.read_and_scan_files(&abs_files, options)?;
+
+        let file_ctx = BuildFilterContext {
+            in_main_module: true,
+            explicit_file_arg: true,
+            options: &options.build,
+        };
+
+        let mut pkg_name: Option<String> = None;
+        let mut first_pkg_file: Option<String> = None;
+        let mut loaded_files = Vec::new();
+        let mut ignored_files = Vec::new();
+        let mut raw_imports = BTreeSet::new();
+
+        for (path, source, header) in scanned {
+            if let Some(p) = &header.package {
+                match &pkg_name {
+                    None => {
+                        pkg_name = Some(p.clone());
+                        first_pkg_file = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(str::to_owned);
+                    }
+                    Some(existing) if existing != p => {
+                        let cur_name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        return Err(LoaderError::MultiplePackages {
+                            dir: probe_dir.to_path_buf(),
+                            packages: vec![existing.clone(), p.clone()],
+                            files: vec![first_pkg_file.unwrap_or_default(), cur_name],
+                        });
+                    }
+                    _ => {}
+                }
+            }
+
+            match self.filter.should_include(&header, &path, &file_ctx)? {
+                BuildDecision::Include => {
+                    let path_str = path.to_string_lossy().into_owned();
+                    let file_id = match source_map.file_by_path(&path_str) {
+                        Some(id) => id,
+                        None => source_map.add_file(path_str, source),
+                    };
+                    for imp in &header.imports {
+                        raw_imports.insert(imp.raw_path.clone());
+                    }
+                    loaded_files.push(LoadedFile {
+                        file_id,
+                        path,
+                        header,
+                    });
+                }
+                BuildDecision::Exclude(reason) => {
+                    ignored_files.push(IgnoredFile { path, reason });
+                }
+            }
+        }
+
+        if loaded_files.is_empty() {
+            return Err(LoaderError::NoCueFiles {
+                target: "command-line-arguments".to_owned(),
+                dir: probe_dir.to_path_buf(),
+                ignored_count: ignored_files.len(),
+            });
+        }
+
+        let mut session = LoadSession {
+            options,
+            source_map,
+            diagnostics,
+            import_stack: Vec::new(),
+            result: LoadResult::default(),
+        };
+        let idx = self.finalize_package_with_imports(
+            &mut session,
+            FinalizedPackageInput {
+                canonical_key: "command-line-arguments".to_owned(),
+                package_name: pkg_name,
+                dir: probe_dir.to_path_buf(),
+                from_module: mod_ctx.as_ref(),
+                main_module: mod_ctx.as_ref(),
+                module_version: None,
+                files: loaded_files,
+                ignored_files,
+                orphaned_files: Vec::new(),
+                raw_imports,
+            },
+        )?;
+        session.result.roots.push(idx);
+        Ok(session.result)
+    }
+}
+
+fn split_target_qualifier(target: &str) -> (&str, Option<&str>) {
+    if let Some(colon_idx) = target.rfind(':') {
+        let left = &target[..colon_idx];
+        let right = &target[colon_idx + 1..];
+        // Avoid splitting Windows drive prefixes like `C:\...`
+        if !(left.len() == 1 && right.starts_with(['\\', '/'])) {
+            let dir_part = if left.is_empty() { "." } else { left };
+            return (dir_part, Some(right));
+        }
+    }
+    (target, None)
+}
+
+fn is_file_arg<F: FileSystem>(fs: &F, working_dir: &Path, arg: &str) -> bool {
+    if arg.contains("...") || arg.contains(':') || arg.ends_with('/') || arg.ends_with('\\') {
+        return false;
+    }
+    let resolved = resolve_path(working_dir, Path::new(arg));
+    if fs.is_dir(&resolved) {
+        return false;
+    }
+    arg.ends_with(".cue") || fs.is_file(&resolved)
+}
+
+fn compute_display_import_path(
+    mod_ctx: Option<&ModuleContext>,
+    dir: &Path,
+    pkg: Option<&str>,
+) -> String {
+    let base = if let Some(ctx) = mod_ctx
+        && let Some(mf) = &ctx.mod_file
+        && !mf.base_module.is_empty()
+    {
+        if let Ok(rel) = dir.strip_prefix(&ctx.root) {
+            let rel_s = rel.to_string_lossy().replace('\\', "/");
+            if rel_s.is_empty() {
+                mf.base_module.clone()
+            } else {
+                format!("{}/{}", mf.base_module, rel_s)
+            }
+        } else {
+            dir.display().to_string()
+        }
+    } else {
+        dir.display().to_string()
+    };
+
+    match pkg {
+        Some(p) if p != "*" && p != "_" => {
+            let last = base.rsplit('/').next().unwrap_or("");
+            if p == last {
+                base
+            } else {
+                format!("{base}:{p}")
+            }
+        }
+        _ => base,
+    }
+}
+
+fn build_canonical_pkg_key(
+    base_import: &str,
+    pkg_name: Option<&str>,
+    module_version: Option<&str>,
+) -> String {
+    let (base_no_qual, _) = split_target_qualifier(base_import);
+    let mut out = if let Some(ver) = module_version
+        && let Some(maj) = crate::import_path::semver_major(ver)
+        && !base_no_qual.contains('@')
+    {
+        format!("{base_no_qual}@{maj}")
+    } else {
+        base_no_qual.to_owned()
+    };
+
+    if let Some(pkg) = pkg_name {
+        let last = base_no_qual
+            .split('@')
+            .next()
+            .unwrap_or(base_no_qual)
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
+        if pkg != last {
+            out.push(':');
+            out.push_str(pkg);
+        }
+    }
+    out
+}
+
+fn merge_load_results(dst: &mut LoadResult, src: LoadResult) {
+    let mut remapped: FxHashMap<usize, usize> = FxHashMap::default();
+    for (old_idx, pkg) in src.packages.into_iter().enumerate() {
+        let new_idx = if let Some(&existing) = dst.by_key.get(&pkg.import_path) {
+            existing
+        } else {
+            let idx = dst.packages.len();
+            dst.by_key.insert(pkg.import_path.clone(), idx);
+            dst.packages.push(pkg);
+            idx
+        };
+        remapped.insert(old_idx, new_idx);
+    }
+    for old_root in src.roots {
+        if let Some(&new_root) = remapped.get(&old_root)
+            && !dst.roots.contains(&new_root)
+        {
+            dst.roots.push(new_root);
+        }
+    }
+}
+
+fn path_depth(p: &Path) -> usize {
+    p.components().count()
+}
+
+fn is_inside_cue_mod(abs_dir: &Path) -> bool {
+    let mut last_part = "";
+    let mut cur = abs_dir;
+    loop {
+        let base = cur.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if base == "cue.mod" {
+            return !matches!(last_part, "pkg" | "usr" | "gen");
+        }
+        let Some(parent) = cur.parent() else {
+            return false;
+        };
+        if parent == cur {
+            return false;
+        }
+        cur = parent;
+        last_part = base;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rescue_core::{InMemorySourceMap, MemoryFileSystem, VecDiagnosticSink};
+    use std::io::Write;
+    use std::sync::Arc;
+
+    #[test]
+    fn memory_fs_ancestor_inheritance_and_submodule_isolation() {
+        let fs = MemoryFileSystem::new()
+            .with_file(
+                "/repo/cue.mod/module.cue",
+                r#"module: "example.com/root"
+language: version: "v0.18.0"
+"#,
+            )
+            .with_file("/repo/env.cue", "package cuenv\nrootVal: 1\n")
+            .with_file("/repo/other.cue", "package other\nignoreMe: 2\n")
+            .with_file("/repo/projects/env.cue", "package cuenv\nprojVal: 3\n")
+            .with_file(
+                "/repo/projects/app/env.cue",
+                "package cuenv\nappVal: 4\n",
+            )
+            .with_file(
+                "/repo/projects/app/env_test.cue",
+                "package cuenv\ntestVal: 5\n",
+            )
+            .with_file(
+                "/repo/projects/app/.rules.cue",
+                "package cuenv\ndotVal: 6\n",
+            )
+            // Nested submodule with its own cue.mod/module.cue
+            .with_file(
+                "/repo/projects/submod/cue.mod/module.cue",
+                r#"module: "example.com/sub@v0"
+language: version: "v0.18.0"
+"#,
+            )
+            .with_file(
+                "/repo/projects/submod/sub.cue",
+                "package cuenv\nsubVal: 7\n",
+            );
+
+        let mut loader = CuePackageLoader::with_offline_fs(&fs);
+        let mut sm = InMemorySourceMap::new();
+        let mut diags = VecDiagnosticSink::new();
+        let opts = LoadOptions::default();
+
+        // Loading /repo/projects/app inherits /repo/env.cue & /repo/projects/env.cue (same package cuenv)
+        // and excludes env_test.cue and .rules.cue and /repo/other.cue!
+        let res = loader
+            .load_package(
+                Path::new("/repo"),
+                "./projects/app",
+                &opts,
+                &mut sm,
+                &mut diags,
+            )
+            .unwrap();
+        assert!(!diags.has_errors());
+        let pkg = res.primary().unwrap();
+        let loaded_paths: Vec<&Path> = pkg.files.iter().map(|f| f.path.as_path()).collect();
+        assert_eq!(
+            loaded_paths,
+            vec![
+                Path::new("/repo/env.cue"),
+                Path::new("/repo/projects/env.cue"),
+                Path::new("/repo/projects/app/env.cue"),
+            ]
+        );
+        assert_eq!(pkg.package_name.as_deref(), Some("cuenv"));
+        assert_eq!(pkg.ignored_files.len(), 2);
+
+        // Loading inside nested submodule stops at submod's cue.mod and does NOT inherit /repo/env.cue!
+        let sub_res = loader
+            .load_package(
+                Path::new("/repo"),
+                "./projects/submod",
+                &opts,
+                &mut sm,
+                &mut diags,
+            )
+            .unwrap();
+        let sub_pkg = sub_res.primary().unwrap();
+        let sub_paths: Vec<&Path> = sub_pkg.files.iter().map(|f| f.path.as_path()).collect();
+        assert_eq!(sub_paths, vec![Path::new("/repo/projects/submod/sub.cue")]);
+        assert_eq!(sub_pkg.module_path.as_deref(), Some("example.com/sub@v0"));
+    }
+
+    #[test]
+    fn memory_fs_pkg_qualifier_build_tags_and_cue_mod_pkg_usr_gen() {
+        let fs = MemoryFileSystem::new()
+            .with_file(
+                "/app/cue.mod/module.cue",
+                "module: \"example.com/app\"\nlanguage: version: \"v0.18.0\"\n",
+            )
+            .with_file(
+                "/app/main.cue",
+                r#"package app
+import (
+    "example.com/vendored/lib"
+    "example.com/localgen/x:custom"
+)
+a: lib.val + x.v
+"#,
+            )
+            .with_file("/app/alt.cue", "package alt\nb: 2\n")
+            .with_file(
+                "/app/prod.cue",
+                "@if(prod && !dryrun)\npackage app\nenv: \"production\"\n",
+            )
+            .with_file("/app/dev.cue", "@if(!prod)\npackage app\nenv: \"dev\"\n")
+            .with_file("/app/.hidden.cue", "package app\nh: 1\n")
+            .with_file("/app/cue.mod/pkg/example.com/vendored/lib/lib.cue", "package lib\nval: 10\n")
+            .with_file("/app/cue.mod/gen/example.com/localgen/x/g.cue", "package custom\nv: 1\n")
+            .with_file("/app/cue.mod/usr/example.com/localgen/x/u.cue", "package custom\nw: 2\n");
+
+        let mut loader = CuePackageLoader::with_offline_fs(&fs);
+        let mut sm = InMemorySourceMap::new();
+        let mut diags = VecDiagnosticSink::new();
+
+        // Without `:pkg` selector, /app has two packages (app and alt) -> MultiplePackages error
+        let err = loader
+            .load_package(
+                Path::new("/app"),
+                ".",
+                &LoadOptions::default(),
+                &mut sm,
+                &mut diags,
+            )
+            .unwrap_err();
+        assert!(matches!(err, LoaderError::MultiplePackages { .. }));
+
+        // With `.:app` and `prod` tag -> loads main.cue, prod.cue, plus vendored + gen/usr deps!
+        let mut opts = LoadOptions::default();
+        opts.build.tags = vec!["prod".to_owned()];
+        diags.clear();
+        let res = loader
+            .load_package(Path::new("/app"), ".:app", &opts, &mut sm, &mut diags)
+            .unwrap();
+        assert!(!diags.has_errors());
+        let root_pkg = res.primary().unwrap();
+        let root_files: Vec<&Path> = root_pkg.files.iter().map(|f| f.path.as_path()).collect();
+        assert_eq!(
+            root_files,
+            vec![Path::new("/app/main.cue"), Path::new("/app/prod.cue")]
+        );
+        assert_eq!(root_pkg.package_imports.len(), 2);
+
+        let gen_pkg = res.get("example.com/localgen/x:custom").unwrap();
+        let gen_files: Vec<&Path> = gen_pkg.files.iter().map(|f| f.path.as_path()).collect();
+        assert_eq!(
+            gen_files,
+            vec![
+                Path::new("/app/cue.mod/gen/example.com/localgen/x/g.cue"),
+                Path::new("/app/cue.mod/usr/example.com/localgen/x/u.cue"),
+            ]
+        );
+
+        // Explicit file mode allows dotfiles and standalone files without package decl
+        let fs_standalone = MemoryFileSystem::new()
+            .with_file("/tmp/standalone.cue", "a: 1\nb: \"hello\"\n")
+            .with_file("/tmp/.rules.cue", "package rules\nx: true\n");
+        let mut s_loader = CuePackageLoader::with_offline_fs(&fs_standalone);
+        let standalone = s_loader
+            .load_files(
+                Path::new("/tmp"),
+                &[Path::new("standalone.cue")],
+                &LoadOptions::default(),
+                &mut sm,
+                &mut diags,
+            )
+            .unwrap();
+        assert_eq!(standalone.primary().unwrap().package_name, None);
+        assert_eq!(standalone.primary().unwrap().files.len(), 1);
+
+        let dot = s_loader
+            .load_args(
+                Path::new("/tmp"),
+                &[".rules.cue"],
+                &LoadOptions::default(),
+                &mut sm,
+                &mut diags,
+            )
+            .unwrap();
+        assert_eq!(dot.primary().unwrap().package_name.as_deref(), Some("rules"));
+    }
+
+    #[test]
+    fn resolves_cached_modules_and_oci_download_into_cache() {
+        let mem = Arc::new(
+            MemoryFileSystem::new()
+                .with_file(
+                    "/work/cue.mod/module.cue",
+                    r#"module: "example.com/consumer"
+language: version: "v0.18.0"
+deps: {
+    "example.com/remote@v0": {
+        v: "v0.3.0"
+    }
+}
+"#,
+                )
+                .with_file(
+                    "/work/app.cue",
+                    "package consumer\nimport \"example.com/remote/schema\"\nx: schema.#Cfg\n",
+                ),
+        );
+
+        // Build module zip and populate MemoryFileSystem cache via CueCacheLayout
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
+            let zopts = zip::write::SimpleFileOptions::default();
+            zw.start_file("cue.mod/module.cue", zopts).unwrap();
+            zw.write_all(b"module: \"example.com/remote@v0\"\nlanguage: version: \"v0.18.0\"\n")
+                .unwrap();
+            zw.start_file("schema/cfg.cue", zopts).unwrap();
+            zw.write_all(b"package schema\nimport \"strings\"\n#Cfg: strings.MinRunes(1)\n")
+                .unwrap();
+            zw.finish().unwrap();
+        }
+        let cache = CueCacheLayout::from_cue_cache_dir("/cuecache");
+        cache
+            .write_extracted_to_memory(
+                &mem,
+                "example.com/remote",
+                "v0.3.0",
+                b"module: \"example.com/remote@v0\"\n",
+                &zip_bytes,
+            )
+            .unwrap();
+
+        let mut loader = CuePackageLoader::with_offline_fs(Arc::clone(&mem));
+        let mut sm = InMemorySourceMap::new();
+        let mut diags = VecDiagnosticSink::new();
+        let opts = LoadOptions {
+            cache_roots: vec![cache],
+            ..Default::default()
+        };
+        let res = loader
+            .load_package(Path::new("/work"), ".", &opts, &mut sm, &mut diags)
+            .unwrap();
+        assert!(!diags.has_errors());
+        let root = res.primary().unwrap();
+        assert_eq!(
+            root.resolved_import_map.get("example.com/remote/schema").map(String::as_str),
+            Some("example.com/remote/schema@v0")
+        );
+        let dep = res.get("example.com/remote/schema@v0").unwrap();
+        assert_eq!(dep.module_version.as_deref(), Some("v0.3.0"));
+        assert_eq!(dep.stdlib_imports, vec!["strings"]);
+        assert_eq!(dep.files.len(), 1);
+    }
+
+    #[test]
+    fn parallel_and_sequential_loading_produce_identical_sourcemap_and_file_order() {
+        let fs = MemoryFileSystem::new()
+            .with_file(
+                "/pkg/cue.mod/module.cue",
+                "module: \"example.com/par\"\nlanguage: version: \"v0.18.0\"\n",
+            )
+            .with_file("/pkg/z.cue", "package par\nz: 1\n")
+            .with_file("/pkg/a.cue", "package par\na: 2\n")
+            .with_file("/pkg/m.cue", "package par\nm: 3\n")
+            .with_file("/pkg/sub/b.cue", "package par\nb: 4\n");
+
+        let mut sm_par = InMemorySourceMap::new();
+        let mut sm_seq = InMemorySourceMap::new();
+        let mut d1 = VecDiagnosticSink::new();
+        let mut d2 = VecDiagnosticSink::new();
+
+        let mut l1 = CuePackageLoader::with_offline_fs(&fs);
+        let mut l2 = CuePackageLoader::with_offline_fs(&fs);
+
+        let r_par = l1
+            .load_package(
+                Path::new("/pkg"),
+                "./sub",
+                &LoadOptions {
+                    parallel: true,
+                    ..Default::default()
+                },
+                &mut sm_par,
+                &mut d1,
+            )
+            .unwrap();
+        let r_seq = l2
+            .load_package(
+                Path::new("/pkg"),
+                "./sub",
+                &LoadOptions {
+                    parallel: false,
+                    ..Default::default()
+                },
+                &mut sm_seq,
+                &mut d2,
+            )
+            .unwrap();
+
+        assert_eq!(r_par, r_seq);
+        assert_eq!(sm_par.len(), sm_seq.len());
+        let paths: Vec<&Path> = r_par
+            .primary()
+            .unwrap()
+            .files
+            .iter()
+            .map(|f| f.path.as_path())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                Path::new("/pkg/a.cue"),
+                Path::new("/pkg/m.cue"),
+                Path::new("/pkg/z.cue"),
+                Path::new("/pkg/sub/b.cue"),
+            ]
+        );
+    }
+
+    #[test]
+    fn detects_import_cycles_and_guards_cue_mod_dir() {
+        let fs = MemoryFileSystem::new()
+            .with_file(
+                "/cyc/cue.mod/module.cue",
+                "module: \"example.com/cyc\"\nlanguage: version: \"v0.18.0\"\n",
+            )
+            .with_file(
+                "/cyc/a/a.cue",
+                "package a\nimport \"example.com/cyc/b\"\nx: b.y\n",
+            )
+            .with_file(
+                "/cyc/b/b.cue",
+                "package b\nimport \"example.com/cyc/a\"\ny: a.x\n",
+            );
+
+        let mut loader = CuePackageLoader::with_offline_fs(&fs);
+        let mut sm = InMemorySourceMap::new();
+        let mut diags = VecDiagnosticSink::new();
+        let err = loader
+            .load_package(
+                Path::new("/cyc"),
+                "./a",
+                &LoadOptions::default(),
+                &mut sm,
+                &mut diags,
+            )
+            .unwrap_err();
+        assert!(matches!(err, LoaderError::ImportCycle { .. }));
+        assert!(diags.has_errors());
+
+        let cue_mod_err = loader
+            .load_package(
+                Path::new("/cyc/cue.mod"),
+                ".",
+                &LoadOptions::default(),
+                &mut sm,
+                &mut diags,
+            )
+            .unwrap_err();
+        assert!(matches!(cue_mod_err, LoaderError::InvalidPath { .. }));
+    }
+
+    #[test]
+    fn wildcard_patterns_test_files_all_cue_files_and_local_replace() {
+        let fs = MemoryFileSystem::new()
+            .with_file(
+                "/ws/cue.mod/module.cue",
+                "module: \"example.com/ws\"\nlanguage: version: \"v0.18.0\"\ndeps: \"example.com/repl@v0\": v: \"v0.1.0\"\n",
+            )
+            .with_file(
+                "/ws/cue.mod/local-module.cue",
+                "deps: \"example.com/repl@v0\": { v: null, replaceWith: \"../repl\" }\n",
+            )
+            .with_file(
+                "/repl/cue.mod/module.cue",
+                "module: \"example.com/repl@v0\"\nlanguage: version: \"v0.18.0\"\n",
+            )
+            .with_file("/repl/api/api.cue", "package api\nok: true\n")
+            .with_file(
+                "/ws/svc/svc.cue",
+                "package svc\nimport \"example.com/repl/api\"\nres: api.ok\n",
+            )
+            .with_file("/ws/svc/svc_test.cue", "package svc\ntestOk: true\n")
+            .with_file("/ws/svc/ignored.cue", "@ignore()\npackage svc\nign: 1\n")
+            .with_file("/ws/submod/cue.mod/module.cue", "module: \"example.com/sub\"\nlanguage: version: \"v0.18.0\"\n")
+            .with_file("/ws/submod/x.cue", "package sub\nx: 1\n");
+
+        let mut loader = CuePackageLoader::with_offline_fs(&fs);
+        let mut sm = InMemorySourceMap::new();
+        let mut diags = VecDiagnosticSink::new();
+
+        // Wildcard `./...` skips `submod`, skips `cue.mod`, loads `/ws/svc` with local replacement `/repl/api`
+        let wild = loader
+            .load_args(
+                Path::new("/ws"),
+                &["./...:svc"],
+                &LoadOptions::default(),
+                &mut sm,
+                &mut diags,
+            )
+            .unwrap();
+        assert_eq!(wild.roots.len(), 1);
+        assert!(wild.get("example.com/repl/api@v0").is_some());
+        assert!(wild.get("example.com/sub").is_none());
+
+        // `include_tests` and `all_cue_files` include test + @ignore files
+        let mut opts = LoadOptions::default();
+        opts.build.include_tests = true;
+        opts.build.all_cue_files = true;
+        let full = loader
+            .load_package(Path::new("/ws"), "./svc", &opts, &mut sm, &mut diags)
+            .unwrap();
+        assert_eq!(full.primary().unwrap().files.len(), 3);
+    }
+
+    #[test]
+    fn oci_cache_miss_downloads_extracts_to_disk_and_hits_cache_on_reload() {
+        use crate::registry::{CueRegistryConfig, UreqOciRegistryClient};
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::thread;
+
+        let temp_base = std::env::temp_dir().join(format!(
+            "rescue_loader_oci_e2e_{}_{}",
+            std::process::id(),
+            0xfeed_u32
+        ));
+        let _ = std::fs::remove_dir_all(&temp_base);
+        let work_dir = temp_base.join("work");
+        let cache_dir = temp_base.join("cache");
+        std::fs::create_dir_all(work_dir.join("cue.mod")).unwrap();
+        std::fs::write(
+            work_dir.join("cue.mod/module.cue"),
+            "module: \"example.com/consumer\"\nlanguage: version: \"v0.18.0\"\ndeps: \"example.com/oci/pkg@v0\": v: \"v0.2.1\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            work_dir.join("main.cue"),
+            "package consumer\nimport \"example.com/oci/pkg/sub\"\nx: sub.val\n",
+        )
+        .unwrap();
+
+        let ext_mod = b"module: \"example.com/oci/pkg@v0\"\nlanguage: version: \"v0.18.0\"\n";
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
+            let zopts = zip::write::SimpleFileOptions::default();
+            zw.start_file("cue.mod/module.cue", zopts).unwrap();
+            zw.write_all(ext_mod).unwrap();
+            zw.start_file("sub/sub.cue", zopts).unwrap();
+            zw.write_all(b"package sub\nval: \"from-oci\"\n").unwrap();
+            zw.finish().unwrap();
+        }
+        let zip_digest = format!("sha256:{}", hex::encode(Sha256::digest(&zip_bytes)));
+        let mod_digest = format!("sha256:{}", hex::encode(Sha256::digest(ext_mod)));
+        let manifest_json = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": {
+                "mediaType": "application/vnd.cue.module.v1+json",
+                "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                "size": 2
+            },
+            "layers": [
+                { "mediaType": "application/zip", "digest": zip_digest, "size": zip_bytes.len() },
+                { "mediaType": "application/vnd.cue.modulefile.v1", "digest": mod_digest, "size": ext_mod.len() }
+            ]
+        })
+        .to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let req_count = Arc::new(AtomicUsize::new(0));
+        let srv_count = Arc::clone(&req_count);
+        let srv_zip = zip_bytes.clone();
+        let srv_mod = ext_mod.to_vec();
+
+        let handle = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                srv_count.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                if first.contains("/manifests/") {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.oci.image.manifest.v1+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        manifest_json.len()
+                    );
+                    stream.write_all(hdr.as_bytes()).unwrap();
+                    stream.write_all(manifest_json.as_bytes()).unwrap();
+                } else if first.contains(&zip_digest) {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        srv_zip.len()
+                    );
+                    stream.write_all(hdr.as_bytes()).unwrap();
+                    stream.write_all(&srv_zip).unwrap();
+                } else if first.contains(&mod_digest) {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.cue.modulefile.v1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        srv_mod.len()
+                    );
+                    stream.write_all(hdr.as_bytes()).unwrap();
+                    stream.write_all(&srv_mod).unwrap();
+                }
+            }
+        });
+
+        let reg_cfg = CueRegistryConfig::parse(&format!("{addr}+insecure")).unwrap();
+        let oci = UreqOciRegistryClient::new(reg_cfg);
+        let reg = CueModuleRegistry::new(OsFileSystem, CueModFileParser, oci, true);
+        let mut loader = CuePackageLoader::new(
+            reg,
+            FastHeaderScanner,
+            CueModFileParser,
+            DefaultBuildFilter,
+        );
+
+        let cache_layout = CueCacheLayout::from_cue_cache_dir(&cache_dir);
+        let opts = LoadOptions {
+            cache_roots: vec![cache_layout.clone()],
+            writable_cache: Some(cache_layout.clone()),
+            ..Default::default()
+        };
+
+        let mut sm = InMemorySourceMap::new();
+        let mut diags = VecDiagnosticSink::new();
+        let res = loader
+            .load_package(&work_dir, ".", &opts, &mut sm, &mut diags)
+            .unwrap();
+        assert!(!diags.has_errors());
+        assert_eq!(req_count.load(Ordering::SeqCst), 3);
+        let dep = res.get("example.com/oci/pkg/sub@v0").unwrap();
+        assert_eq!(dep.module_version.as_deref(), Some("v0.2.1"));
+        assert!(
+            cache_layout
+                .find_extracted(&OsFileSystem, "example.com/oci/pkg", "v0.2.1")
+                .unwrap()
+                .is_some()
+        );
+
+        handle.join().unwrap();
+
+        // Reload using offline loader -> zero network access, hits extracted disk cache!
+        let mut offline_loader = CuePackageLoader::with_offline_fs(OsFileSystem);
+        let res2 = offline_loader
+            .load_package(&work_dir, ".", &opts, &mut sm, &mut diags)
+            .unwrap();
+        assert_eq!(
+            res2.get("example.com/oci/pkg/sub@v0").unwrap().files.len(),
+            1
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_base);
+    }
+}

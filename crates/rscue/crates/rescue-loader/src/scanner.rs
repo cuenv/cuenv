@@ -1,0 +1,886 @@
+//! Fast, decoupled CUE file header and `@if(...)` build-expression scanner.
+//!
+//! [`HeaderScanner`] decouples `rescue-loader` from `rescue-syntax` during
+//! Wave 1 while providing [`FastHeaderScanner`], a zero-allocation-friendly byte
+//! scanner for `package`, `import`, `@if(...)`, and `@ignore(...)` headers.
+
+use std::path::Path;
+
+use crate::error::LoaderError;
+use crate::import_path::{ImportPath, is_valid_cue_package_ident};
+
+/// File-level build attribute appearing before the `package` clause (or first decl).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildAttr {
+    /// `@if(expr)` conditional build tag attribute.
+    If {
+        expr_src: String,
+        byte_range: (u32, u32),
+    },
+    /// `@ignore()` unconditional exclusion attribute.
+    Ignore { byte_range: (u32, u32) },
+}
+
+/// A single `import` specification extracted from a CUE file header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScannedImport {
+    /// Optional local alias (`import c "example.com/pkg"` -> `Some("c")`).
+    pub alias: Option<String>,
+    /// Unquoted import string exactly as written in source.
+    pub raw_path: String,
+    /// Parsed canonical CUE import path (`path`, `@major`, `:qualifier`).
+    pub parsed: ImportPath,
+    /// Byte offsets `[start, end)` of the import path literal in the file.
+    pub byte_range: (u32, u32),
+}
+
+/// Metadata extracted from the top of a `.cue` source file without parsing the full body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScannedFileHeader {
+    /// Package name declared by `package <ident>`, if present.
+    pub package: Option<String>,
+    /// Byte offsets `[start, end)` of the package name identifier, if present.
+    pub package_range: Option<(u32, u32)>,
+    /// All import specifications declared in the file header.
+    pub imports: Vec<ScannedImport>,
+    /// File-level `@if(...)` or `@ignore(...)` attribute found before `package` / first decl.
+    pub build_attr: Option<BuildAttr>,
+}
+
+/// Trait abstracting header extraction from `.cue` source files.
+///
+/// Decoupled from `rescue-syntax` so callers can swap in an AST-backed scanner
+/// or use [`FastHeaderScanner`] directly.
+pub trait HeaderScanner: Send + Sync {
+    /// Scans the file header (`@attr`, `package`, `import`) from `source`.
+    fn scan_header(&self, path: &Path, source: &str) -> Result<ScannedFileHeader, LoaderError>;
+}
+
+impl<S: HeaderScanner + ?Sized> HeaderScanner for &S {
+    #[inline]
+    fn scan_header(&self, path: &Path, source: &str) -> Result<ScannedFileHeader, LoaderError> {
+        (**self).scan_header(path, source)
+    }
+}
+
+impl<S: HeaderScanner + ?Sized> HeaderScanner for std::sync::Arc<S> {
+    #[inline]
+    fn scan_header(&self, path: &Path, source: &str) -> Result<ScannedFileHeader, LoaderError> {
+        (**self).scan_header(path, source)
+    }
+}
+
+/// Fast built-in CUE header scanner stopping at the first non-header declaration.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct FastHeaderScanner;
+
+impl HeaderScanner for FastHeaderScanner {
+    fn scan_header(&self, path: &Path, source: &str) -> Result<ScannedFileHeader, LoaderError> {
+        let mut scanner = Scanner::new(path, source);
+        scanner.scan()
+    }
+}
+
+struct Scanner<'a> {
+    path: &'a Path,
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Scanner<'a> {
+    fn new(path: &'a Path, src: &'a str) -> Self {
+        let mut pos = 0;
+        if src.starts_with('\u{FEFF}') {
+            pos = '\u{FEFF}'.len_utf8();
+        }
+        Self {
+            path,
+            src,
+            bytes: src.as_bytes(),
+            pos,
+        }
+    }
+
+    fn scan(&mut self) -> Result<ScannedFileHeader, LoaderError> {
+        let mut header = ScannedFileHeader::default();
+
+        // Phase 1: pre-package attributes (`@if(...)`, `@ignore()`, `@extern(...)`, etc.)
+        // and optional `package <ident>` clause.
+        loop {
+            self.skip_ws_comments_seps();
+            if self.is_eof() {
+                return Ok(header);
+            }
+
+            if self.peek() == Some(b'@') {
+                let (name, body, range) = self.scan_attr()?;
+                match name.as_str() {
+                    "ignore" => {
+                        header.build_attr = Some(BuildAttr::Ignore { byte_range: range });
+                    }
+                    "if" => {
+                        if let Some(BuildAttr::If { .. }) = header.build_attr {
+                            return Err(LoaderError::InvalidBuildAttr {
+                                path: self.path.to_path_buf(),
+                                message: "multiple @if attributes before package clause".to_owned(),
+                                span: None,
+                            });
+                        }
+                        if header.build_attr.is_none() {
+                            header.build_attr = Some(BuildAttr::If {
+                                expr_src: body,
+                                byte_range: range,
+                            });
+                        }
+                    }
+                    _ => {
+                        // Other file-level attributes like `@extern(embed)` or `@version(...)`.
+                    }
+                }
+                continue;
+            }
+
+            if self.try_keyword("package") {
+                let checkpoint = self.pos;
+                self.skip_ws_and_comments();
+                // Distinguish `package: ...` or `package = ...` (field label) from `package <ident>`.
+                if matches!(self.peek(), Some(b':' | b'=')) {
+                    // Field named `package`: no package clause in this file.
+                    self.pos = checkpoint;
+                    return Ok(header);
+                }
+                let (ident, ident_range) = self.scan_ident().ok_or_else(|| {
+                    LoaderError::SyntaxError {
+                        path: self.path.to_path_buf(),
+                        message: "expected identifier after 'package'".to_owned(),
+                        span: None,
+                    }
+                })?;
+                header.package = Some(ident.to_owned());
+                header.package_range = Some(ident_range);
+                break;
+            }
+
+            // No package clause before `import` or another declaration.
+            break;
+        }
+
+        // Phase 2: `import` declarations (also skips non-build attributes if after `package`).
+        loop {
+            self.skip_ws_comments_seps();
+            if self.is_eof() {
+                break;
+            }
+
+            if self.peek() == Some(b'@') {
+                // Attribute after `package` or at top-level after package: skip without
+                // treating as build tag (per CUE spec).
+                let _ = self.scan_attr()?;
+                continue;
+            }
+
+            if self.try_keyword("import") {
+                let checkpoint = self.pos;
+                self.skip_ws_and_comments();
+                if matches!(self.peek(), Some(b':' | b'=')) {
+                    // Field named `import: ...`, body starts here.
+                    self.pos = checkpoint;
+                    break;
+                }
+                self.scan_import_decl(&mut header.imports)?;
+                continue;
+            }
+
+            // Reached first non-header declaration: stop immediately.
+            break;
+        }
+
+        Ok(header)
+    }
+
+    fn scan_import_decl(&mut self, out: &mut Vec<ScannedImport>) -> Result<(), LoaderError> {
+        self.skip_ws_and_comments();
+        if self.peek() == Some(b'(') {
+            self.pos += 1;
+            loop {
+                self.skip_ws_comments_seps();
+                if self.peek() == Some(b')') {
+                    self.pos += 1;
+                    break;
+                }
+                if self.is_eof() {
+                    return Err(LoaderError::SyntaxError {
+                        path: self.path.to_path_buf(),
+                        message: "unterminated import ( ... ) block".to_owned(),
+                        span: None,
+                    });
+                }
+                let spec = self.scan_import_spec()?;
+                out.push(spec);
+            }
+        } else {
+            let spec = self.scan_import_spec()?;
+            out.push(spec);
+        }
+        Ok(())
+    }
+
+    fn scan_import_spec(&mut self) -> Result<ScannedImport, LoaderError> {
+        self.skip_ws_and_comments();
+        let mut alias = None;
+        if let Some(b) = self.peek()
+            && b != b'"'
+            && b != b'#'
+            && b != b'\''
+        {
+            let (ident, _) = self.scan_ident().ok_or_else(|| LoaderError::SyntaxError {
+                path: self.path.to_path_buf(),
+                message: "expected import alias or string path".to_owned(),
+                span: None,
+            })?;
+            alias = Some(ident.to_owned());
+            self.skip_ws_and_comments();
+        }
+        let (raw_path, byte_range) = self.scan_string_lit()?;
+        let parsed = ImportPath::parse(&raw_path)?;
+        Ok(ScannedImport {
+            alias,
+            raw_path,
+            parsed,
+            byte_range,
+        })
+    }
+
+    fn scan_attr(&mut self) -> Result<(String, String, (u32, u32)), LoaderError> {
+        let start = self.pos;
+        debug_assert_eq!(self.peek(), Some(b'@'));
+        self.pos += 1;
+        let (name, _) = self.scan_ident().ok_or_else(|| LoaderError::SyntaxError {
+            path: self.path.to_path_buf(),
+            message: "expected attribute name after '@'".to_owned(),
+            span: None,
+        })?;
+        let name = name.to_owned();
+        if self.peek() != Some(b'(') {
+            return Err(LoaderError::SyntaxError {
+                path: self.path.to_path_buf(),
+                message: format!("expected '(' after '@{name}'"),
+                span: None,
+            });
+        }
+        self.pos += 1;
+        let body_start = self.pos;
+        let mut depth_paren = 1usize;
+        let mut depth_brace = 0usize;
+        let mut depth_bracket = 0usize;
+
+        while let Some(b) = self.peek() {
+            match b {
+                b'(' => {
+                    depth_paren += 1;
+                    self.pos += 1;
+                }
+                b')' => {
+                    depth_paren -= 1;
+                    if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 {
+                        let body = self.src[body_start..self.pos].to_owned();
+                        self.pos += 1;
+                        return Ok((name, body, (start as u32, self.pos as u32)));
+                    }
+                    self.pos += 1;
+                }
+                b'{' => {
+                    depth_brace += 1;
+                    self.pos += 1;
+                }
+                b'}' => {
+                    depth_brace = depth_brace.saturating_sub(1);
+                    self.pos += 1;
+                }
+                b'[' => {
+                    depth_bracket += 1;
+                    self.pos += 1;
+                }
+                b']' => {
+                    depth_bracket = depth_bracket.saturating_sub(1);
+                    self.pos += 1;
+                }
+                b'/' if self.bytes.get(self.pos + 1) == Some(&b'/') => {
+                    self.skip_line_comment();
+                }
+                b'"' | b'\'' | b'#' => {
+                    self.skip_any_string_or_hash()?;
+                }
+                _ => {
+                    self.pos += 1;
+                }
+            }
+        }
+
+        Err(LoaderError::SyntaxError {
+            path: self.path.to_path_buf(),
+            message: format!("unterminated '@{name}(...)' attribute"),
+            span: None,
+        })
+    }
+
+    fn skip_any_string_or_hash(&mut self) -> Result<(), LoaderError> {
+        let mut hashes = 0usize;
+        while self.peek() == Some(b'#') {
+            hashes += 1;
+            self.pos += 1;
+        }
+        let quote = match self.peek() {
+            Some(q @ (b'"' | b'\'')) => q,
+            _ => {
+                // Standalone `#` (e.g. `#Def` inside attribute)
+                if hashes == 0 {
+                    self.pos += 1;
+                }
+                return Ok(());
+            }
+        };
+        self.pos += 1;
+        let is_triple = self.bytes.get(self.pos) == Some(&quote)
+            && self.bytes.get(self.pos + 1) == Some(&quote);
+        if is_triple {
+            self.pos += 2;
+        }
+
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'\\' {
+                // Check if escape matches exact hash count: `\###`
+                let mut esc_hashes = 0usize;
+                while self.bytes.get(self.pos + 1 + esc_hashes) == Some(&b'#') {
+                    esc_hashes += 1;
+                }
+                if esc_hashes == hashes {
+                    self.pos += 1 + esc_hashes;
+                    if self.bytes.get(self.pos) == Some(&b'(') {
+                        // Interpolation `\(expr)` / `\#(expr)`: skip balanced parens
+                        self.pos += 1;
+                        let mut depth = 1usize;
+                        while self.pos < self.bytes.len() && depth > 0 {
+                            match self.bytes[self.pos] {
+                                b'(' => {
+                                    depth += 1;
+                                    self.pos += 1;
+                                }
+                                b')' => {
+                                    depth -= 1;
+                                    self.pos += 1;
+                                }
+                                b'"' | b'\'' | b'#' => {
+                                    self.skip_any_string_or_hash()?;
+                                }
+                                _ => self.pos += 1,
+                            }
+                        }
+                        continue;
+                    }
+                    if self.pos < self.bytes.len() {
+                        self.pos += 1;
+                    }
+                    continue;
+                }
+                self.pos += 1;
+                continue;
+            }
+            if b == quote {
+                if is_triple {
+                    if self.bytes.get(self.pos + 1) == Some(&quote)
+                        && self.bytes.get(self.pos + 2) == Some(&quote)
+                        && self.has_n_hashes(self.pos + 3, hashes)
+                    {
+                        self.pos += 3 + hashes;
+                        return Ok(());
+                    }
+                } else if self.has_n_hashes(self.pos + 1, hashes) {
+                    self.pos += 1 + hashes;
+                    return Ok(());
+                }
+            }
+            self.pos += 1;
+        }
+        Err(LoaderError::SyntaxError {
+            path: self.path.to_path_buf(),
+            message: "unterminated string literal in attribute".to_owned(),
+            span: None,
+        })
+    }
+
+    fn has_n_hashes(&self, start: usize, n: usize) -> bool {
+        (0..n).all(|i| self.bytes.get(start + i) == Some(&b'#'))
+    }
+
+    fn scan_string_lit(&mut self) -> Result<(String, (u32, u32)), LoaderError> {
+        let start = self.pos;
+        let mut hashes = 0usize;
+        while self.peek() == Some(b'#') {
+            hashes += 1;
+            self.pos += 1;
+        }
+        if self.peek() != Some(b'"') {
+            return Err(LoaderError::SyntaxError {
+                path: self.path.to_path_buf(),
+                message: "expected quoted import path string".to_owned(),
+                span: None,
+            });
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'\n' {
+                return Err(LoaderError::SyntaxError {
+                    path: self.path.to_path_buf(),
+                    message: "newline inside single-line import string".to_owned(),
+                    span: None,
+                });
+            }
+            if b == b'\\' {
+                let mut esc_hashes = 0usize;
+                while self.bytes.get(self.pos + 1 + esc_hashes) == Some(&b'#') {
+                    esc_hashes += 1;
+                }
+                if esc_hashes == hashes {
+                    self.pos += 1 + esc_hashes;
+                    let esc = self.scan_escape()?;
+                    out.push(esc);
+                    continue;
+                }
+                out.push('\\');
+                self.pos += 1;
+                continue;
+            }
+            if b == b'"' && self.has_n_hashes(self.pos + 1, hashes) {
+                self.pos += 1 + hashes;
+                return Ok((out, (start as u32, self.pos as u32)));
+            }
+            let ch = self.src[self.pos..].chars().next().ok_or_else(|| {
+                LoaderError::SyntaxError {
+                    path: self.path.to_path_buf(),
+                    message: "unexpected EOF in string literal".to_owned(),
+                    span: None,
+                }
+            })?;
+            out.push(ch);
+            self.pos += ch.len_utf8();
+        }
+        Err(LoaderError::SyntaxError {
+            path: self.path.to_path_buf(),
+            message: "unterminated import string literal".to_owned(),
+            span: None,
+        })
+    }
+
+    fn scan_escape(&mut self) -> Result<char, LoaderError> {
+        let Some(&esc) = self.bytes.get(self.pos) else {
+            return Err(LoaderError::SyntaxError {
+                path: self.path.to_path_buf(),
+                message: "unterminated escape sequence".to_owned(),
+                span: None,
+            });
+        };
+        self.pos += 1;
+        match esc {
+            b'a' => Ok('\x07'),
+            b'b' => Ok('\x08'),
+            b'f' => Ok('\x0c'),
+            b'n' => Ok('\n'),
+            b'r' => Ok('\r'),
+            b't' => Ok('\t'),
+            b'v' => Ok('\x0b'),
+            b'\\' => Ok('\\'),
+            b'/' => Ok('/'),
+            b'"' => Ok('"'),
+            b'\'' => Ok('\''),
+            b'x' => self.scan_hex_char(2),
+            b'u' => self.scan_hex_char(4),
+            b'U' => self.scan_hex_char(8),
+            b'0'..=b'7' => {
+                let mut val = u32::from(esc - b'0');
+                for _ in 0..2 {
+                    let Some(&d @ b'0'..=b'7') = self.bytes.get(self.pos) else {
+                        return Err(LoaderError::SyntaxError {
+                            path: self.path.to_path_buf(),
+                            message: "invalid octal escape in string".to_owned(),
+                            span: None,
+                        });
+                    };
+                    val = (val << 3) | u32::from(d - b'0');
+                    self.pos += 1;
+                }
+                char::from_u32(val).ok_or_else(|| LoaderError::SyntaxError {
+                    path: self.path.to_path_buf(),
+                    message: "invalid unicode scalar from octal escape".to_owned(),
+                    span: None,
+                })
+            }
+            _ => Err(LoaderError::SyntaxError {
+                path: self.path.to_path_buf(),
+                message: format!("unknown escape '\\{}'", esc as char),
+                span: None,
+            }),
+        }
+    }
+
+    fn scan_hex_char(&mut self, digits: usize) -> Result<char, LoaderError> {
+        let end = self.pos + digits;
+        let Some(slice) = self.src.get(self.pos..end) else {
+            return Err(LoaderError::SyntaxError {
+                path: self.path.to_path_buf(),
+                message: "short hex escape in string".to_owned(),
+                span: None,
+            });
+        };
+        let code = u32::from_str_radix(slice, 16).map_err(|_| LoaderError::SyntaxError {
+            path: self.path.to_path_buf(),
+            message: format!("invalid hex escape '\\{slice}'"),
+            span: None,
+        })?;
+        self.pos = end;
+        char::from_u32(code).ok_or_else(|| LoaderError::SyntaxError {
+            path: self.path.to_path_buf(),
+            message: format!("invalid unicode codepoint U+{code:X}"),
+            span: None,
+        })
+    }
+
+    fn try_keyword(&mut self, kw: &str) -> bool {
+        if !self.src[self.pos..].starts_with(kw) {
+            return false;
+        }
+        let after = self.pos + kw.len();
+        if let Some(ch) = self.src[after..].chars().next()
+            && is_ident_continue(ch)
+        {
+            return false;
+        }
+        self.pos = after;
+        true
+    }
+
+    fn scan_ident(&mut self) -> Option<(&'a str, (u32, u32))> {
+        let start = self.pos;
+        let rest = &self.src[self.pos..];
+        let mut iter = rest.char_indices();
+        let (_, first) = iter.next()?;
+        if !is_ident_start(first) {
+            return None;
+        }
+        let mut end = first.len_utf8();
+        for (idx, ch) in iter {
+            if is_ident_continue(ch) {
+                end = idx + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        self.pos = start + end;
+        Some((&self.src[start..self.pos], (start as u32, self.pos as u32)))
+    }
+
+    #[inline]
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    #[inline]
+    fn is_eof(&self) -> bool {
+        self.pos >= self.bytes.len()
+    }
+
+    fn skip_ws_and_comments(&mut self) {
+        while let Some(b) = self.peek() {
+            if b.is_ascii_whitespace() {
+                self.pos += 1;
+            } else if b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/') {
+                self.skip_line_comment();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn skip_ws_comments_seps(&mut self) {
+        while let Some(b) = self.peek() {
+            if b.is_ascii_whitespace() || b == b',' || b == b';' {
+                self.pos += 1;
+            } else if b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/') {
+                self.skip_line_comment();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn skip_line_comment(&mut self) {
+        self.pos += 2;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            self.pos += 1;
+            if b == b'\n' {
+                break;
+            }
+        }
+    }
+}
+
+#[inline]
+fn is_ident_start(ch: char) -> bool {
+    ch == '_' || ch == '$' || ch.is_alphabetic()
+}
+
+#[inline]
+fn is_ident_continue(ch: char) -> bool {
+    ch == '_' || ch == '$' || ch.is_alphanumeric()
+}
+
+/// Parsed boolean expression inside `@if(...)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildExpr {
+    Tag(String),
+    Not(Box<BuildExpr>),
+    And(Box<BuildExpr>, Box<BuildExpr>),
+    Or(Box<BuildExpr>, Box<BuildExpr>),
+}
+
+/// Parses a CUE `@if(...)` build expression (`tag`, `!expr`, `a && b`, `a || b`, `(expr)`).
+pub fn parse_build_expr(path: &Path, expr_src: &str) -> Result<BuildExpr, LoaderError> {
+    let mut parser = BuildExprParser {
+        path,
+        src: expr_src,
+        bytes: expr_src.as_bytes(),
+        pos: 0,
+    };
+    let expr = parser.parse_or()?;
+    parser.skip_ws();
+    if parser.pos < parser.bytes.len() {
+        return Err(LoaderError::InvalidBuildAttr {
+            path: path.to_path_buf(),
+            message: format!(
+                "unexpected token '{}' in @if(...) attribute",
+                &expr_src[parser.pos..]
+            ),
+            span: None,
+        });
+    }
+    Ok(expr)
+}
+
+/// Evaluates a parsed [`BuildExpr`] against a tag predicate.
+pub fn eval_build_expr(expr: &BuildExpr, tag_is_set: &dyn Fn(&str) -> bool) -> bool {
+    match expr {
+        BuildExpr::Tag(name) => tag_is_set(name),
+        BuildExpr::Not(inner) => !eval_build_expr(inner, tag_is_set),
+        BuildExpr::And(lhs, rhs) => {
+            eval_build_expr(lhs, tag_is_set) && eval_build_expr(rhs, tag_is_set)
+        }
+        BuildExpr::Or(lhs, rhs) => {
+            eval_build_expr(lhs, tag_is_set) || eval_build_expr(rhs, tag_is_set)
+        }
+    }
+}
+
+struct BuildExprParser<'a> {
+    path: &'a Path,
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> BuildExprParser<'a> {
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b.is_ascii_whitespace() {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn parse_or(&mut self) -> Result<BuildExpr, LoaderError> {
+        let mut lhs = self.parse_and()?;
+        loop {
+            self.skip_ws();
+            if self.bytes.get(self.pos..self.pos + 2) == Some(b"||") {
+                self.pos += 2;
+                let rhs = self.parse_and()?;
+                lhs = BuildExpr::Or(Box::new(lhs), Box::new(rhs));
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_and(&mut self) -> Result<BuildExpr, LoaderError> {
+        let mut lhs = self.parse_unary()?;
+        loop {
+            self.skip_ws();
+            if self.bytes.get(self.pos..self.pos + 2) == Some(b"&&") {
+                self.pos += 2;
+                let rhs = self.parse_unary()?;
+                lhs = BuildExpr::And(Box::new(lhs), Box::new(rhs));
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_unary(&mut self) -> Result<BuildExpr, LoaderError> {
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b'!') {
+            self.pos += 1;
+            let inner = self.parse_unary()?;
+            return Ok(BuildExpr::Not(Box::new(inner)));
+        }
+        self.parse_primary()
+    }
+
+    fn parse_primary(&mut self) -> Result<BuildExpr, LoaderError> {
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b'(') {
+            self.pos += 1;
+            let inner = self.parse_or()?;
+            self.skip_ws();
+            if self.bytes.get(self.pos) != Some(&b')') {
+                return Err(LoaderError::InvalidBuildAttr {
+                    path: self.path.to_path_buf(),
+                    message: "unclosed '(' in @if(...) expression".to_owned(),
+                    span: None,
+                });
+            }
+            self.pos += 1;
+            return Ok(inner);
+        }
+
+        let start = self.pos;
+        let rest = &self.src[self.pos..];
+        let mut end = 0usize;
+        for (idx, ch) in rest.char_indices() {
+            if idx == 0 {
+                if !is_ident_start(ch) {
+                    break;
+                }
+                end = ch.len_utf8();
+            } else if is_ident_continue(ch) {
+                end = idx + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if end == 0 {
+            return Err(LoaderError::InvalidBuildAttr {
+                path: self.path.to_path_buf(),
+                message: format!("invalid token in @if(...) near '{}'", rest),
+                span: None,
+            });
+        }
+        let ident = &self.src[start..start + end];
+        if !is_valid_cue_package_ident(ident) {
+            return Err(LoaderError::InvalidBuildAttr {
+                path: self.path.to_path_buf(),
+                message: format!("invalid tag identifier '{ident}' in @if(...)"),
+                span: None,
+            });
+        }
+        self.pos += end;
+        Ok(BuildExpr::Tag(ident.to_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_headers_with_attributes_comments_and_grouped_imports() {
+        let src = r#"
+// Header comment
+@extern(embed)
+@if(linux && (!staging || override))
+
+package cuenv
+
+import (
+    "list"
+    // alias import
+    c "github.com/cuenv/cuenv/contrib/contributors"
+    tf "registry.terraform.io/cloudflare/cloudflare:cloudflare_provider"
+)
+
+#Base: {
+    package: "not a package decl"
+    import: "not an import decl"
+}
+"#;
+        let h = FastHeaderScanner
+            .scan_header(Path::new("env.cue"), src)
+            .unwrap();
+        assert_eq!(h.package.as_deref(), Some("cuenv"));
+        let expected_start = src.find("@if(").unwrap() as u32;
+        let expected_end = expected_start + "@if(linux && (!staging || override))".len() as u32;
+        assert_eq!(
+            h.build_attr,
+            Some(BuildAttr::If {
+                expr_src: "linux && (!staging || override)".to_owned(),
+                byte_range: (expected_start, expected_end),
+            })
+        );
+        assert_eq!(h.imports.len(), 3);
+        assert_eq!(h.imports[0].alias, None);
+        assert_eq!(h.imports[0].raw_path, "list");
+        assert_eq!(h.imports[1].alias.as_deref(), Some("c"));
+        assert_eq!(
+            h.imports[1].raw_path,
+            "github.com/cuenv/cuenv/contrib/contributors"
+        );
+        assert_eq!(h.imports[2].alias.as_deref(), Some("tf"));
+        assert_eq!(
+            h.imports[2].parsed.qualifier.as_deref(),
+            Some("cloudflare_provider")
+        );
+    }
+
+    #[test]
+    fn ignores_if_after_package_and_rejects_multiple_if() {
+        let after_pkg = "package demo\n\n@if(foo)\na: 1\n";
+        let h = FastHeaderScanner
+            .scan_header(Path::new("a.cue"), after_pkg)
+            .unwrap();
+        assert_eq!(h.package.as_deref(), Some("demo"));
+        assert_eq!(h.build_attr, None);
+
+        let multi_if = "@if(a)\n@if(b)\npackage demo\n";
+        assert!(matches!(
+            FastHeaderScanner.scan_header(Path::new("b.cue"), multi_if),
+            Err(LoaderError::InvalidBuildAttr { .. })
+        ));
+    }
+
+    #[test]
+    fn parses_and_evaluates_build_expressions() {
+        let expr = parse_build_expr(Path::new("a.cue"), "prod || (!staging && eu_west)").unwrap();
+        assert!(eval_build_expr(&expr, &|t| t == "prod"));
+        assert!(eval_build_expr(&expr, &|t| t == "eu_west"));
+        assert!(!eval_build_expr(&expr, &|t| t == "staging" || t == "eu_west"));
+        assert!(!eval_build_expr(&expr, &|_| false));
+
+        assert!(parse_build_expr(Path::new("a.cue"), "foo + bar").is_err());
+    }
+
+    #[test]
+    fn handles_field_named_package_without_package_clause() {
+        let src = "package: \"foo\"\nimport: 1\n";
+        let h = FastHeaderScanner
+            .scan_header(Path::new("data.cue"), src)
+            .unwrap();
+        assert_eq!(h.package, None);
+        assert!(h.imports.is_empty());
+    }
+}
