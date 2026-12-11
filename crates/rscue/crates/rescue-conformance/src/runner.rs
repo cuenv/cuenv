@@ -1,7 +1,9 @@
 //! Conformance test runner traits, outcome types, and parallel suite execution.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use rescue_core::diag::Diagnostic;
@@ -320,6 +322,105 @@ impl TestCaseRunner for RescueStubRunner {
     }
 }
 
+/// Result of executing a child CLI process with an optional wall-clock timeout.
+#[derive(Clone, Debug)]
+pub(crate) struct ChildExecResult {
+    pub exit_code: i32,
+    pub passed: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub elapsed_ms: f64,
+    pub timed_out: bool,
+}
+
+/// Executes `cmd`, draining stdout/stderr asynchronously and killing the child if `timeout` elapses.
+pub(crate) fn exec_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Option<Duration>,
+) -> Result<ChildExecResult, ConformanceError> {
+    let Some(limit) = timeout else {
+        let t0 = Instant::now();
+        let output = cmd.output()?;
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        return Ok(ChildExecResult {
+            exit_code: output.status.code().unwrap_or(-1),
+            passed: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            elapsed_ms,
+            timed_out: false,
+        });
+    };
+
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let t0 = Instant::now();
+    let mut child = cmd.spawn()?;
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+
+    std::thread::scope(|scope| {
+        let out_handle = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(ref mut pipe) = stdout_pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let err_handle = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(ref mut pipe) = stderr_pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        });
+
+        let wait_res: Result<(i32, bool, bool, f64), std::io::Error> = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    break Ok((status.code().unwrap_or(-1), status.success(), false, elapsed_ms));
+                }
+                Ok(None) => {
+                    let elapsed = t0.elapsed();
+                    if elapsed >= limit {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        break Ok((-1, false, true, elapsed_ms));
+                    }
+                    let remaining = limit.saturating_sub(elapsed);
+                    let step = if elapsed < Duration::from_millis(20) {
+                        Duration::from_micros(250)
+                    } else if elapsed < Duration::from_millis(100) {
+                        Duration::from_millis(1)
+                    } else {
+                        Duration::from_millis(5)
+                    };
+                    std::thread::sleep(step.min(remaining));
+                }
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(err);
+                }
+            }
+        };
+
+        let out_bytes = out_handle.join().unwrap_or_default();
+        let err_bytes = err_handle.join().unwrap_or_default();
+        let (exit_code, passed, timed_out, elapsed_ms) = wait_res?;
+
+        Ok(ChildExecResult {
+            exit_code,
+            passed,
+            stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
+            stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
+            elapsed_ms,
+            timed_out,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,5 +468,22 @@ mod tests {
         assert_eq!(report.passed, 2);
         assert_eq!(report.failed, 0);
         assert_eq!(report.results[0].outcome.stdout, "files=1");
+    }
+
+    #[test]
+    fn child_exec_respects_timeout_and_captures_fast_output() {
+        let mut fast = Command::new("sh");
+        fast.args(["-c", "printf ok"]);
+        let ok = exec_command_with_timeout(&mut fast, Some(Duration::from_secs(2))).unwrap();
+        assert!(ok.passed);
+        assert!(!ok.timed_out);
+        assert_eq!(ok.stdout, "ok");
+
+        let mut slow = Command::new("sh");
+        slow.args(["-c", "sleep 2"]);
+        let timed = exec_command_with_timeout(&mut slow, Some(Duration::from_millis(60))).unwrap();
+        assert!(!timed.passed);
+        assert!(timed.timed_out);
+        assert!(timed.elapsed_ms >= 50.0);
     }
 }

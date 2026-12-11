@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rescue_core::diag::{Diagnostic, Severity};
 use rescue_core::span::Span;
@@ -17,7 +17,10 @@ use rescue_hir::{Compiler, CueCompiler, HirArena, ParsedFile};
 use rescue_loader::{CuePackageLoader, DefaultCueLoader, PackageLoader};
 use rescue_syntax::parse_file;
 
-use crate::runner::{CaseOutcome, CaseSource, ConformanceError, CueCommand, TestCaseInput, TestCaseRunner};
+use crate::runner::{
+    CaseOutcome, CaseSource, ConformanceError, CueCommand, TestCaseInput, TestCaseRunner,
+    exec_command_with_timeout,
+};
 
 /// Parsed CLI-style options extracted from [`TestCaseInput::extra_args`].
 #[derive(Clone, Debug, Default)]
@@ -600,7 +603,8 @@ impl RescueBinaryRunner {
         command: CueCommand,
         target: &str,
         extra_args: &[String],
-    ) -> Result<CaseOutcome, ConformanceError> {
+        timeout: Option<Duration>,
+    ) -> Result<(CaseOutcome, bool), ConformanceError> {
         let mut cmd = Command::new(&self.rescue_bin);
         cmd.current_dir(work_dir);
         cmd.args(command.cue_cli_args());
@@ -610,35 +614,77 @@ impl RescueBinaryRunner {
         if !target.is_empty() {
             cmd.arg(target);
         }
-        let t0 = Instant::now();
-        let output = cmd.output()?;
-        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let exit_code = output.status.code().unwrap_or(-1);
-        let passed = output.status.success();
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let exec = exec_command_with_timeout(&mut cmd, timeout)?;
         let mut diagnostics = Vec::new();
-        if !passed && !stderr.trim().is_empty() {
-            diagnostics.push(Diagnostic::error(Span::dummy(), stderr.trim().to_string()));
+        if !exec.passed && !exec.stderr.trim().is_empty() {
+            diagnostics.push(Diagnostic::error(Span::dummy(), exec.stderr.trim().to_string()));
         }
-        let failure_reason = (!passed).then(|| {
-            stderr
-                .lines()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("non-zero exit code")
-                .trim()
-                .to_string()
-        });
-        Ok(CaseOutcome {
-            passed,
-            skipped: false,
-            exit_code,
-            stdout,
-            stderr,
-            elapsed_ms,
-            diagnostics,
-            failure_reason,
-        })
+        let failure_reason = if exec.timed_out {
+            let ms = timeout.map_or(exec.elapsed_ms, |d| d.as_secs_f64() * 1000.0);
+            Some(format!("timed out after {ms:.0} ms"))
+        } else {
+            (!exec.passed).then(|| {
+                exec.stderr
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("non-zero exit code")
+                    .trim()
+                    .to_string()
+            })
+        };
+        Ok((
+            CaseOutcome {
+                passed: exec.passed,
+                skipped: false,
+                exit_code: exec.exit_code,
+                stdout: exec.stdout,
+                stderr: exec.stderr,
+                elapsed_ms: exec.elapsed_ms,
+                diagnostics,
+                failure_reason,
+            },
+            exec.timed_out,
+        ))
+    }
+
+    /// Executes `case` in a child `rescue` CLI process bounded by an optional `timeout`.
+    ///
+    /// Returns `(outcome, timed_out)`.
+    pub fn run_case_with_timeout(
+        &self,
+        case: &TestCaseInput,
+        timeout: Option<Duration>,
+    ) -> Result<(CaseOutcome, bool), ConformanceError> {
+        match &case.source {
+            CaseSource::DiskTarget { work_dir, target } => {
+                self.invoke(work_dir, case.command, target, &case.extra_args, timeout)
+            }
+            CaseSource::Txtar { archive, .. } => {
+                if archive.directives.is_skipped_for(self.name())
+                    || archive.cue_files().next().is_none()
+                {
+                    return Ok((
+                        CaseOutcome::skipped("archive skipped or has no .cue files"),
+                        false,
+                    ));
+                }
+                let fs = OsFileSystem;
+                let _ = fs;
+                let temp = TempDirGuard::new("cli-txtar")?;
+                for file in archive.input_files() {
+                    temp.write_file(&file.name, file.data.as_bytes())?;
+                }
+                let target = txtar_target(archive);
+                self.invoke(temp.path(), case.command, &target, &case.extra_args, timeout)
+            }
+            CaseSource::InlineFiles { files, target, .. } => {
+                let temp = TempDirGuard::new("cli-inline")?;
+                for (rel, content) in files {
+                    temp.write_file(rel, content.as_bytes())?;
+                }
+                self.invoke(temp.path(), case.command, target, &case.extra_args, timeout)
+            }
+        }
     }
 }
 
@@ -648,33 +694,7 @@ impl TestCaseRunner for RescueBinaryRunner {
     }
 
     fn run_case(&self, case: &TestCaseInput) -> Result<CaseOutcome, ConformanceError> {
-        match &case.source {
-            CaseSource::DiskTarget { work_dir, target } => {
-                self.invoke(work_dir, case.command, target, &case.extra_args)
-            }
-            CaseSource::Txtar { archive, .. } => {
-                if archive.directives.is_skipped_for(self.name())
-                    || archive.cue_files().next().is_none()
-                {
-                    return Ok(CaseOutcome::skipped("archive skipped or has no .cue files"));
-                }
-                let fs = OsFileSystem;
-                let _ = fs;
-                let temp = TempDirGuard::new("cli-txtar")?;
-                for file in archive.input_files() {
-                    temp.write_file(&file.name, file.data.as_bytes())?;
-                }
-                let target = txtar_target(archive);
-                self.invoke(temp.path(), case.command, &target, &case.extra_args)
-            }
-            CaseSource::InlineFiles { files, target, .. } => {
-                let temp = TempDirGuard::new("cli-inline")?;
-                for (rel, content) in files {
-                    temp.write_file(rel, content.as_bytes())?;
-                }
-                self.invoke(temp.path(), case.command, target, &case.extra_args)
-            }
-        }
+        Ok(self.run_case_with_timeout(case, None)?.0)
     }
 }
 

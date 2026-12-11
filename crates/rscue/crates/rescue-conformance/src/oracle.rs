@@ -3,13 +3,16 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rescue_core::diag::Diagnostic;
 use rescue_core::span::Span;
 use serde_json::Value;
 
-use crate::runner::{CaseOutcome, CaseSource, ConformanceError, CueCommand, TestCaseInput, TestCaseRunner};
+use crate::runner::{
+    CaseOutcome, CaseSource, ConformanceError, CueCommand, TestCaseInput, TestCaseRunner,
+    exec_command_with_timeout,
+};
 
 /// Classification of a differential comparison between candidate and reference runners.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -111,7 +114,8 @@ impl GoCueOracle {
         command: CueCommand,
         target: &str,
         extra_args: &[String],
-    ) -> Result<CaseOutcome, ConformanceError> {
+        timeout: Option<Duration>,
+    ) -> Result<(CaseOutcome, bool), ConformanceError> {
         let mut cmd = Command::new(&self.cue_bin);
         cmd.current_dir(work_dir);
         cmd.args(command.cue_cli_args());
@@ -122,37 +126,84 @@ impl GoCueOracle {
             cmd.arg(target);
         }
 
-        let t0 = Instant::now();
-        let output = cmd.output()?;
-        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-        let exit_code = output.status.code().unwrap_or(-1);
-        let passed = output.status.success();
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let exec = exec_command_with_timeout(&mut cmd, timeout)?;
         let mut diagnostics = Vec::new();
-        if !passed && !stderr.trim().is_empty() {
-            diagnostics.push(Diagnostic::error(Span::dummy(), stderr.trim().to_string()));
+        if !exec.passed && !exec.stderr.trim().is_empty() {
+            diagnostics.push(Diagnostic::error(Span::dummy(), exec.stderr.trim().to_string()));
         }
-        let failure_reason = (!passed).then(|| {
-            stderr
-                .lines()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("non-zero exit code")
-                .trim()
-                .to_string()
-        });
+        let failure_reason = if exec.timed_out {
+            let ms = timeout.map_or(exec.elapsed_ms, |d| d.as_secs_f64() * 1000.0);
+            Some(format!("timed out after {ms:.0} ms"))
+        } else {
+            (!exec.passed).then(|| {
+                exec.stderr
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("non-zero exit code")
+                    .trim()
+                    .to_string()
+            })
+        };
 
-        Ok(CaseOutcome {
-            passed,
-            skipped: false,
-            exit_code,
-            stdout,
-            stderr,
-            elapsed_ms,
-            diagnostics,
-            failure_reason,
-        })
+        Ok((
+            CaseOutcome {
+                passed: exec.passed,
+                skipped: false,
+                exit_code: exec.exit_code,
+                stdout: exec.stdout,
+                stderr: exec.stderr,
+                elapsed_ms: exec.elapsed_ms,
+                diagnostics,
+                failure_reason,
+            },
+            exec.timed_out,
+        ))
+    }
+
+    /// Evaluates `case` with an optional child-process wall-clock `timeout`.
+    ///
+    /// Returns `(outcome, timed_out)`. When `timeout` elapses, the child process
+    /// is killed cleanly and `timed_out` is `true`.
+    pub fn run_reference_with_timeout(
+        &self,
+        case: &TestCaseInput,
+        timeout: Option<Duration>,
+    ) -> Result<(CaseOutcome, bool), ConformanceError> {
+        match &case.source {
+            CaseSource::DiskTarget { work_dir, target } => {
+                self.invoke_cli(work_dir, case.command, target, &case.extra_args, timeout)
+            }
+            CaseSource::Txtar { archive, .. } => {
+                if archive.directives.is_skipped_for(self.name())
+                    || archive.cue_files().next().is_none()
+                {
+                    return Ok((
+                        CaseOutcome::skipped("archive skipped or has no .cue files"),
+                        false,
+                    ));
+                }
+                let temp = TempCaseDir::new("txtar")?;
+                for file in archive.input_files() {
+                    temp.write_file(&file.name, file.data.as_bytes())?;
+                }
+                let target = if archive.cue_files().count() == 1
+                    && !archive.files.iter().any(|f| f.name == "cue.mod/module.cue")
+                {
+                    let only = archive.cue_files().next().expect("count == 1");
+                    format!("./{}", only.name)
+                } else {
+                    ".".to_string()
+                };
+                self.invoke_cli(temp.path(), case.command, &target, &case.extra_args, timeout)
+            }
+            CaseSource::InlineFiles { files, target, .. } => {
+                let temp = TempCaseDir::new("inline")?;
+                for (rel, content) in files {
+                    temp.write_file(rel, content.as_bytes())?;
+                }
+                self.invoke_cli(temp.path(), case.command, target, &case.extra_args, timeout)
+            }
+        }
     }
 }
 
@@ -178,38 +229,7 @@ impl DiffOracle for GoCueOracle {
     }
 
     fn run_reference(&self, case: &TestCaseInput) -> Result<CaseOutcome, ConformanceError> {
-        match &case.source {
-            CaseSource::DiskTarget { work_dir, target } => {
-                self.invoke_cli(work_dir, case.command, target, &case.extra_args)
-            }
-            CaseSource::Txtar { archive, .. } => {
-                if archive.directives.is_skipped_for(self.name())
-                    || archive.cue_files().next().is_none()
-                {
-                    return Ok(CaseOutcome::skipped("archive skipped or has no .cue files"));
-                }
-                let temp = TempCaseDir::new("txtar")?;
-                for file in archive.input_files() {
-                    temp.write_file(&file.name, file.data.as_bytes())?;
-                }
-                let target = if archive.cue_files().count() == 1
-                    && !archive.files.iter().any(|f| f.name == "cue.mod/module.cue")
-                {
-                    let only = archive.cue_files().next().expect("count == 1");
-                    format!("./{}", only.name)
-                } else {
-                    ".".to_string()
-                };
-                self.invoke_cli(temp.path(), case.command, &target, &case.extra_args)
-            }
-            CaseSource::InlineFiles { files, target, .. } => {
-                let temp = TempCaseDir::new("inline")?;
-                for (rel, content) in files {
-                    temp.write_file(rel, content.as_bytes())?;
-                }
-                self.invoke_cli(temp.path(), case.command, target, &case.extra_args)
-            }
-        }
+        Ok(self.run_reference_with_timeout(case, None)?.0)
     }
 
     fn compare_outcomes(

@@ -23,3 +23,7 @@ criterion.workspace = true
 [[bench]]
 name = "cue_baseline"
 harness = false
+
+[[bench]]
+name = "cue_issues_perf"
+harness = false
