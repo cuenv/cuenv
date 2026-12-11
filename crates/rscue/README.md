@@ -148,6 +148,17 @@ Measured via `cue_issues_perf` (`--release`, `vet -c=false` 3-run median in-proc
 
 - **[`cue-lang/cue#4548`](https://github.com/cue-lang/cue/issues/4548) (`let`-conflict suite)**: `rscue` (`rscue-evaluator` and `rscue-cli`) rejects **11 / 11** cases (`compare.cue`, `reversed.cue`, `interpolation.cue`, `number.cue`, `condition.cue`, `clause.cue`, `direct.cue`, `field.cue`, `inline.cue`, `literal.cue`, `letfield.cue`, plus `eval` and `vet -c` on `compare.cue`) with `"conflicting values"`, whereas Go `cue v0.18.0` silently succeeds and drops the conflict on the first **6 / 11** cases.
 
+## Publishing to crates.io
+
+[`.github/workflows/publish.yml`](.github/workflows/publish.yml) publishes the 8 workspace crates (`rscue-core`, `rscue-parser`, `rscue-stdlib`, `rscue-export`, `rscue-hir`, `rscue-loader`, `rscue-evaluator`, and `rscue-cli`) in topological dependency order via `cargo publish --workspace --locked`. `rscue-conformance` is marked `publish = false`.
+
+- **Triggers**:
+  - Publishing a GitHub Release (`vX.Y.Z` must match the workspace `version` in `Cargo.toml`).
+  - Manual `workflow_dispatch` with `dry_run: true` (default) to run `cargo clippy`, `cargo test --workspace`, and `cargo publish --workspace --dry-run --locked` without uploading.
+- **Authentication (`crates-io` GitHub environment)**:
+  - **Initial `0.1.0` publish**: crates.io requires each new crate to exist before OIDC Trusted Publishing can be enabled, so set `CARGO_REGISTRY_TOKEN` in the `crates-io` GitHub environment for the first release.
+  - **Subsequent releases**: after configuring Trusted Publishing (`publish.yml` + environment `crates-io`) on each crate's crates.io settings page, remove `CARGO_REGISTRY_TOKEN` and the workflow automatically authenticates via `rust-lang/crates-io-auth-action@v1` (`id-token: write`).
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0) or [MIT License](http://opensource.org/licenses/MIT), at your option.

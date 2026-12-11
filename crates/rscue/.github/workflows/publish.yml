@@ -1,0 +1,94 @@
+name: Publish to crates.io
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run verification and cargo publish --dry-run without uploading
+        required: true
+        type: boolean
+        default: true
+
+concurrency:
+  group: publish-crates-io
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify & dry-run package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify workspace versions match release tag
+        run: |
+          set -euo pipefail
+          META="$(cargo metadata --no-deps --format-version 1)"
+          VERSIONS="$(printf '%s' "$META" | jq -r '.packages[] | select(.publish == null or (.publish | length) > 0) | "\(.name)=\(.version)"')"
+          echo "$VERSIONS"
+
+          UNIQUE_VERSIONS="$(printf '%s' "$META" | jq -r '[.packages[] | select(.publish == null or (.publish | length) > 0) | .version] | unique | .[]')"
+          COUNT="$(printf '%s\n' "$UNIQUE_VERSIONS" | grep -c .)"
+          if [ "$COUNT" -ne 1 ]; then
+            echo "::error::Publishable workspace crates have mismatched versions: $UNIQUE_VERSIONS"
+            exit 1
+          fi
+
+          WORKSPACE_VERSION="$UNIQUE_VERSIONS"
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            if [ "$WORKSPACE_VERSION" != "$TAG_VERSION" ]; then
+              echo "::error::Workspace version ($WORKSPACE_VERSION) does not match release tag ($TAG_VERSION)"
+              exit 1
+            fi
+          fi
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Dry-run crates.io workspace publish
+        run: cargo publish --workspace --dry-run --locked
+
+  publish:
+    name: Publish workspace to crates.io
+    needs: verify
+    if: github.event_name == 'release' || !inputs.dry_run
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      HAS_STATIC_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Authenticate via crates.io Trusted Publishing (OIDC)
+        id: auth
+        if: env.HAS_STATIC_TOKEN != 'true'
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish crates to crates.io
+        run: cargo publish --workspace --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}
