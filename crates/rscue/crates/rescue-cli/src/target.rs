@@ -1,0 +1,1011 @@
+//! Input target resolution, JSON/YAML data ingestion, schema evaluation, and multi-root batching.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use rescue_core::{
+    Diagnostic, FileSystem, InMemorySourceMap, MaterializedValue, OsFileSystem, Severity,
+    SourceMap, VecDiagnosticSink,
+};
+use rescue_eval::{CueEvaluator, EvalOptions, EvalOutput, EvaluatedValue};
+use rescue_loader::{
+    CuePackageLoader, DefaultCueLoader, LoadResult, LoadedFile, LoadedPackage, PackageLoader,
+    ScannedFileHeader,
+};
+use rescue_stdlib::json_fmt::{unmarshal_json, unmarshal_json_stream};
+use rescue_stdlib::yaml::parse_yaml_documents;
+
+use crate::error::CliError;
+use crate::traits::CliContext;
+
+/// Non-CUE data file formats supported alongside CUE packages/files.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DataFormat {
+    Json,
+    JsonLines,
+    Yaml,
+}
+
+/// A non-CUE data input file discovered from CLI positional arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataFileSpec {
+    pub path: PathBuf,
+    pub format: DataFormat,
+}
+
+/// Parsed single data document produced from a JSON, JSONL, or YAML input file.
+#[derive(Clone, Debug)]
+pub struct DataDocument {
+    pub path: PathBuf,
+    pub doc_index: usize,
+    pub value: MaterializedValue,
+}
+
+impl DataDocument {
+    pub fn display_name(&self) -> String {
+        if self.doc_index == 0 {
+            self.path.to_string_lossy().into_owned()
+        } else {
+            format!("{}#{}", self.path.display(), self.doc_index + 1)
+        }
+    }
+}
+
+/// Partitioned CLI positional inputs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClassifiedInputs {
+    pub cue_targets: Vec<String>,
+    pub data_files: Vec<DataFileSpec>,
+}
+
+/// Output of loading & evaluating one or more CUE targets / expressions / data documents.
+#[derive(Debug)]
+pub struct EvalBatch {
+    /// Each entry is `(label_or_import_path, evaluated_value)`.
+    pub items: Vec<(String, EvaluatedValue)>,
+    /// Diagnostics collected during loading, parsing, lowering, and evaluation.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Source map covering all loaded `.cue` and synthesized data files.
+    pub source_map: InMemorySourceMap,
+}
+
+/// Execution configuration for target resolution and evaluation.
+#[derive(Clone, Debug)]
+pub struct EvalRequest<'a> {
+    pub inputs: &'a [String],
+    pub eval_options: &'a EvalOptions,
+    pub expressions: &'a [String],
+    pub schemas: &'a [String],
+    /// When `true` (`vet`), each non-CUE document is validated independently instead of merging.
+    pub independent_data_docs: bool,
+    /// When `true` (`vet`), reject data files passed without a `.cue` file or `-d` schema.
+    pub require_schema_for_data: bool,
+}
+
+/// Classifies CLI positional args into CUE targets vs non-CUE JSON/YAML data files.
+///
+/// Defaults to `["."]` when `inputs` is empty.
+pub fn classify_inputs<F: FileSystem>(
+    work_dir: &Path,
+    inputs: &[String],
+    fs: &F,
+) -> ClassifiedInputs {
+    if inputs.is_empty() {
+        return ClassifiedInputs {
+            cue_targets: vec![".".to_string()],
+            data_files: Vec::new(),
+        };
+    }
+
+    let mut out = ClassifiedInputs::default();
+    for raw in inputs {
+        if let Some(spec) = detect_data_file(work_dir, raw, fs) {
+            out.data_files.push(spec);
+        } else {
+            out.cue_targets.push(raw.clone());
+        }
+    }
+    out
+}
+
+fn detect_data_file<F: FileSystem>(
+    work_dir: &Path,
+    raw: &str,
+    fs: &F,
+) -> Option<DataFileSpec> {
+    if let Some(rest) = raw.strip_prefix("json:") {
+        return Some(DataFileSpec {
+            path: PathBuf::from(rest),
+            format: DataFormat::Json,
+        });
+    }
+    if let Some(rest) = raw
+        .strip_prefix("jsonl:")
+        .or_else(|| raw.strip_prefix("ndjson:"))
+    {
+        return Some(DataFileSpec {
+            path: PathBuf::from(rest),
+            format: DataFormat::JsonLines,
+        });
+    }
+    if let Some(rest) = raw
+        .strip_prefix("yaml:")
+        .or_else(|| raw.strip_prefix("yml:"))
+    {
+        return Some(DataFileSpec {
+            path: PathBuf::from(rest),
+            format: DataFormat::Yaml,
+        });
+    }
+
+    if raw.contains("...") || raw.contains(':') || raw.ends_with('/') || raw.ends_with('\\') {
+        return None;
+    }
+
+    let p = Path::new(raw);
+    let resolved = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        work_dir.join(p)
+    };
+    if fs.is_dir(&resolved) {
+        return None;
+    }
+
+    let ext = p.extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("json") {
+        Some(DataFileSpec {
+            path: p.to_path_buf(),
+            format: DataFormat::Json,
+        })
+    } else if ext.eq_ignore_ascii_case("jsonl") || ext.eq_ignore_ascii_case("ndjson") {
+        Some(DataFileSpec {
+            path: p.to_path_buf(),
+            format: DataFormat::JsonLines,
+        })
+    } else if ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml") {
+        Some(DataFileSpec {
+            path: p.to_path_buf(),
+            format: DataFormat::Yaml,
+        })
+    } else {
+        None
+    }
+}
+
+/// Parses a JSON, JSONL, or YAML data file into one or more [`DataDocument`] values.
+pub fn parse_data_file<F: FileSystem>(
+    work_dir: &Path,
+    spec: &DataFileSpec,
+    fs: &F,
+) -> Result<Vec<DataDocument>, CliError> {
+    let resolved = if spec.path.is_absolute() {
+        spec.path.clone()
+    } else {
+        work_dir.join(&spec.path)
+    };
+    let bytes = fs.read_bytes(&resolved).map_err(|e| CliError::DataParse {
+        path: spec.path.clone(),
+        message: e.to_string(),
+    })?;
+
+    match spec.format {
+        DataFormat::Json => {
+            let val = unmarshal_json(&bytes).map_err(|e| CliError::DataParse {
+                path: spec.path.clone(),
+                message: e.to_string(),
+            })?;
+            Ok(vec![DataDocument {
+                path: spec.path.clone(),
+                doc_index: 0,
+                value: val,
+            }])
+        }
+        DataFormat::JsonLines => {
+            let val = unmarshal_json_stream(&bytes).map_err(|e| CliError::DataParse {
+                path: spec.path.clone(),
+                message: e.to_string(),
+            })?;
+            match val {
+                MaterializedValue::List(list) => Ok(list
+                    .elements
+                    .into_iter()
+                    .enumerate()
+                    .map(|(doc_index, value)| DataDocument {
+                        path: spec.path.clone(),
+                        doc_index,
+                        value,
+                    })
+                    .collect()),
+                other => Ok(vec![DataDocument {
+                    path: spec.path.clone(),
+                    doc_index: 0,
+                    value: other,
+                }]),
+            }
+        }
+        DataFormat::Yaml => {
+            let docs = parse_yaml_documents(&bytes).map_err(|e| CliError::DataParse {
+                path: spec.path.clone(),
+                message: e.to_string(),
+            })?;
+            Ok(docs
+                .into_iter()
+                .enumerate()
+                .map(|(doc_index, value)| DataDocument {
+                    path: spec.path.clone(),
+                    doc_index,
+                    value,
+                })
+                .collect())
+        }
+    }
+}
+
+/// Converts a [`MaterializedValue`] into a standalone CUE source file string.
+pub fn materialized_to_cue_file(val: &MaterializedValue, package_name: Option<&str>) -> String {
+    let mut out = String::new();
+    if let Some(pkg) = package_name
+        && !pkg.is_empty()
+    {
+        let _ = writeln!(out, "package {pkg}");
+    }
+    match val {
+        MaterializedValue::Struct(st) if !st.fields.is_empty() => {
+            for (label, (_, child)) in &st.fields {
+                write_cue_label_name(label, &mut out);
+                out.push_str(": ");
+                write_cue_expr(child, 0, &mut out);
+                out.push('\n');
+            }
+        }
+        _ => {
+            write_cue_expr(val, 0, &mut out);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Converts a [`MaterializedValue`] into a CUE expression string (structs keep `{ ... }`).
+pub fn materialized_to_cue_expr(val: &MaterializedValue) -> String {
+    let mut out = String::new();
+    write_cue_expr(val, 0, &mut out);
+    out
+}
+
+fn write_cue_expr(val: &MaterializedValue, indent: usize, out: &mut String) {
+    match val {
+        MaterializedValue::Top => out.push('_'),
+        MaterializedValue::Null => out.push_str("null"),
+        MaterializedValue::Bool(Some(true)) => out.push_str("true"),
+        MaterializedValue::Bool(Some(false)) => out.push_str("false"),
+        MaterializedValue::Int(Some(i)) => {
+            let _ = write!(out, "{i}");
+        }
+        MaterializedValue::Float(Some(f)) => {
+            let s = f.as_bigdecimal().to_string();
+            out.push_str(&s);
+            if !s.contains(['.', 'e', 'E']) {
+                out.push_str(".0");
+            }
+        }
+        MaterializedValue::String(Some(s)) => write_cue_quoted_string(s, out),
+        MaterializedValue::Bytes(Some(bytes)) => write_cue_bytes_literal(bytes, out),
+        MaterializedValue::List(list) => {
+            out.push('[');
+            for (idx, elem) in list.elements.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(", ");
+                }
+                write_cue_expr(elem, indent, out);
+            }
+            out.push(']');
+        }
+        MaterializedValue::Struct(st) => {
+            if st.fields.is_empty() {
+                out.push_str("{}");
+                return;
+            }
+            out.push_str("{\n");
+            let child_indent = indent + 4;
+            for (label, (_, child)) in &st.fields {
+                for _ in 0..child_indent {
+                    out.push(' ');
+                }
+                write_cue_label_name(label, out);
+                out.push_str(": ");
+                write_cue_expr(child, child_indent, out);
+                out.push('\n');
+            }
+            for _ in 0..indent {
+                out.push(' ');
+            }
+            out.push('}');
+        }
+        _ => out.push('_'),
+    }
+}
+
+fn write_cue_label_name(label: &str, out: &mut String) {
+    if is_safe_cue_regular_ident(label) {
+        out.push_str(label);
+    } else {
+        write_cue_quoted_string(label, out);
+    }
+}
+
+fn is_safe_cue_regular_ident(s: &str) -> bool {
+    if matches!(
+        s,
+        "package"
+            | "import"
+            | "if"
+            | "for"
+            | "in"
+            | "let"
+            | "try"
+            | "else"
+            | "otherwise"
+            | "fallback"
+            | "true"
+            | "false"
+            | "null"
+            | "bool"
+            | "int"
+            | "float"
+            | "number"
+            | "string"
+            | "bytes"
+            | "div"
+            | "mod"
+            | "quo"
+            | "rem"
+            | "and"
+            | "or"
+            | "_"
+    ) {
+        return false;
+    }
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '$')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+fn write_cue_quoted_string(s: &str, out: &mut String) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x0b' => out.push_str("\\v"),
+            c if c.is_control() || matches!(c, '\u{0085}' | '\u{2028}' | '\u{2029}' | '\u{007f}') => {
+                let code = c as u32;
+                if code <= 0xffff {
+                    let _ = write!(out, "\\u{code:04x}");
+                } else {
+                    let _ = write!(out, "\\U{code:08x}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_cue_bytes_literal(bytes: &[u8], out: &mut String) {
+    out.push('\'');
+    for &b in bytes {
+        match b {
+            b'\'' => out.push_str("\\'"),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x20..=0x7e => out.push(b as char),
+            other => {
+                let _ = write!(out, "\\x{other:02x}");
+            }
+        }
+    }
+    out.push('\'');
+}
+
+/// Evaluates CLI inputs using [`DefaultCueLoader`] on the OS filesystem.
+pub fn execute_eval_request(
+    ctx: &mut CliContext<'_>,
+    req: &EvalRequest<'_>,
+) -> Result<EvalBatch, CliError> {
+    let evaluator = CueEvaluator::new();
+    execute_eval_request_with_fs(ctx, &OsFileSystem, &evaluator, req)
+}
+
+/// Evaluates CLI inputs over an arbitrary [`FileSystem`] (useful for `MemoryFileSystem` unit tests).
+pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
+    ctx: &mut CliContext<'_>,
+    fs: &F,
+    evaluator: &CueEvaluator,
+    req: &EvalRequest<'_>,
+) -> Result<EvalBatch, CliError> {
+    let classified = classify_inputs(&ctx.work_dir, req.inputs, fs);
+
+    let mut data_docs = Vec::new();
+    for spec in &classified.data_files {
+        let docs = parse_data_file(&ctx.work_dir, spec, fs)?;
+        data_docs.extend(docs);
+    }
+
+    if !req.schemas.is_empty() && data_docs.is_empty() {
+        return Err(CliError::Usage(
+            "-d/--schema flag requires non-CUE input files".to_string(),
+        ));
+    }
+    if req.require_schema_for_data
+        && !data_docs.is_empty()
+        && classified.cue_targets.is_empty()
+        && req.schemas.is_empty()
+    {
+        return Err(CliError::Usage(
+            "data files specified without a schema".to_string(),
+        ));
+    }
+
+    let mut source_map = InMemorySourceMap::new();
+    let mut loader_diags = VecDiagnosticSink::new();
+    let base_loaded = if classified.cue_targets.is_empty() {
+        make_empty_loaded_result(req.eval_options.package_name.clone())
+    } else {
+        load_cue_targets_with_fs(
+            fs,
+            &ctx.work_dir,
+            &classified.cue_targets,
+            req.eval_options,
+            &mut source_map,
+            &mut loader_diags,
+        )
+        .map_err(|err| {
+            let mut diags = loader_diags.take();
+            let err_diag = err.to_diagnostic();
+            if !diags.iter().any(|d| d.message == err_diag.message) {
+                diags.push(err_diag);
+            }
+            let count = diags.len().max(1);
+            let _ = ctx.emit_diagnostics(&diags, &source_map);
+            CliError::Reported { count }
+        })?
+    };
+
+    if data_docs.is_empty() {
+        return eval_loaded_cue_only(
+            ctx,
+            evaluator,
+            &base_loaded,
+            source_map,
+            loader_diags.into_diagnostics(),
+            req.eval_options,
+            req.expressions,
+        );
+    }
+
+    if !req.schemas.is_empty() {
+        return eval_data_against_schemas(
+            ctx,
+            evaluator,
+            &base_loaded,
+            source_map,
+            loader_diags.into_diagnostics(),
+            req.eval_options,
+            req.schemas,
+            req.expressions,
+            &data_docs,
+        );
+    }
+
+    // No `-d`: unify data docs into the primary root package.
+    let primary_idx = base_loaded
+        .roots
+        .first()
+        .copied()
+        .ok_or_else(|| CliError::Usage("no CUE package root loaded".to_string()))?;
+    let pkg_name = base_loaded.packages[primary_idx]
+        .package_name
+        .clone()
+        .or_else(|| req.eval_options.package_name.clone());
+
+    if req.independent_data_docs {
+        let mut all_items = Vec::with_capacity(data_docs.len());
+        let mut all_diags = loader_diags.into_diagnostics();
+        let mut final_sm = source_map.clone();
+
+        for doc in &data_docs {
+            let mut doc_loaded = base_loaded.clone();
+            let mut doc_sm = source_map.clone();
+            inject_data_doc(
+                &mut doc_loaded,
+                primary_idx,
+                &mut doc_sm,
+                doc,
+                pkg_name.as_deref(),
+            );
+
+            let out = run_eval_loaded(ctx, evaluator, &doc_loaded, doc_sm, req.eval_options)?;
+            for d in out.diagnostics {
+                if !all_diags.iter().any(|x| x.message == d.message && x.span == d.span) {
+                    all_diags.push(d);
+                }
+            }
+            final_sm = out.source_map;
+            all_items.push((doc.display_name(), out.value));
+        }
+
+        return Ok(EvalBatch {
+            items: all_items,
+            diagnostics: all_diags,
+            source_map: final_sm,
+        });
+    }
+
+    // Merge all data documents into the primary root package.
+    let mut merged_loaded = base_loaded;
+    for doc in &data_docs {
+        inject_data_doc(
+            &mut merged_loaded,
+            primary_idx,
+            &mut source_map,
+            doc,
+            pkg_name.as_deref(),
+        );
+    }
+
+    eval_loaded_cue_only(
+        ctx,
+        evaluator,
+        &merged_loaded,
+        source_map,
+        loader_diags.into_diagnostics(),
+        req.eval_options,
+        req.expressions,
+    )
+}
+
+fn load_cue_targets_with_fs<F: FileSystem + 'static>(
+    fs: &F,
+    work_dir: &Path,
+    targets: &[String],
+    eval_options: &EvalOptions,
+    source_map: &mut InMemorySourceMap,
+    diags: &mut VecDiagnosticSink,
+) -> Result<LoadResult, rescue_loader::LoaderError> {
+    let mut load_opts = eval_options.load_options.clone();
+    load_opts.build.include_tests |= eval_options.include_tests;
+    load_opts.build.include_tools |= eval_options.include_tools;
+    for t in &eval_options.tags {
+        match t {
+            rescue_eval::TagBinding::KeyValue { key, value } => {
+                load_opts.build.tags.push(format!("{key}={value}"));
+            }
+            rescue_eval::TagBinding::Flag { key } => {
+                load_opts.build.tags.push(key.clone());
+            }
+        }
+    }
+
+    let refs: Vec<&str> = targets.iter().map(String::as_str).collect();
+    // Use `DefaultCueLoader` (with OCI registry support) when `OsFileSystem` is used,
+    // or offline VFS loader when testing against `MemoryFileSystem`.
+    if std::any::TypeId::of::<F>() == std::any::TypeId::of::<OsFileSystem>() {
+        let mut loader = DefaultCueLoader::default();
+        loader.load_args(work_dir, &refs, &load_opts, source_map, diags)
+    } else {
+        let mut loader = CuePackageLoader::with_offline_fs(fs);
+        loader.load_args(work_dir, &refs, &load_opts, source_map, diags)
+    }
+}
+
+fn make_empty_loaded_result(package_name: Option<String>) -> LoadResult {
+    let mut by_key = std::collections::BTreeMap::new();
+    let key = "command-line-arguments".to_string();
+    by_key.insert(key.clone(), 0);
+    LoadResult {
+        roots: vec![0],
+        packages: vec![LoadedPackage {
+            import_path: key,
+            package_name,
+            dir: PathBuf::from("."),
+            module_root: None,
+            module_path: None,
+            module_version: None,
+            files: Vec::new(),
+            ignored_files: Vec::new(),
+            orphaned_files: Vec::new(),
+            stdlib_imports: Vec::new(),
+            package_imports: Vec::new(),
+            resolved_import_map: std::collections::BTreeMap::new(),
+        }],
+        by_key,
+    }
+}
+
+fn inject_data_doc(
+    loaded: &mut LoadResult,
+    pkg_idx: usize,
+    source_map: &mut InMemorySourceMap,
+    doc: &DataDocument,
+    pkg_name: Option<&str>,
+) {
+    let cue_src = materialized_to_cue_file(&doc.value, pkg_name);
+    let label = doc.display_name();
+    let file_id = source_map.add_file(label, cue_src);
+    loaded.packages[pkg_idx].files.push(LoadedFile {
+        file_id,
+        path: doc.path.clone(),
+        header: ScannedFileHeader::default(),
+    });
+}
+
+fn is_synthetic_eval_expr_diag(d: &Diagnostic, sm: &InMemorySourceMap) -> bool {
+    use rescue_core::SourceFile as _;
+    d.message == "identifiers starting with '__' are reserved"
+        && sm.get_file(d.span.file).is_some_and(|f| {
+            let lc = f.line_col(d.span.start);
+            f.path() == "<eval-expr>"
+                && lc.col == 1
+                && f.line_slice(lc.line)
+                    .is_some_and(|line| line.starts_with("___rescue_eval_expr__:"))
+        })
+}
+
+fn merge_non_synthetic_diags(
+    dst: &mut Vec<Diagnostic>,
+    src: Vec<Diagnostic>,
+    sm: &InMemorySourceMap,
+) {
+    for d in src {
+        if is_synthetic_eval_expr_diag(&d, sm) {
+            continue;
+        }
+        if !dst.iter().any(|x| x.message == d.message && x.span == d.span) {
+            dst.push(d);
+        }
+    }
+}
+
+fn eval_loaded_cue_only(
+    ctx: &mut CliContext<'_>,
+    evaluator: &CueEvaluator,
+    loaded: &LoadResult,
+    source_map: InMemorySourceMap,
+    mut base_diags: Vec<Diagnostic>,
+    eval_options: &EvalOptions,
+    expressions: &[String],
+) -> Result<EvalBatch, CliError> {
+    if expressions.is_empty() {
+        let out = run_eval_loaded(ctx, evaluator, loaded, source_map, eval_options)?;
+        merge_non_synthetic_diags(&mut base_diags, out.diagnostics, &out.source_map);
+        return Ok(EvalBatch {
+            items: out.roots,
+            diagnostics: base_diags,
+            source_map: out.source_map,
+        });
+    }
+
+    let mut items = Vec::with_capacity(loaded.roots.len() * expressions.len());
+    let mut all_diags = base_diags;
+    let mut final_sm = source_map.clone();
+
+    for &ridx in &loaded.roots {
+        let mut single_loaded = loaded.clone();
+        single_loaded.roots = vec![ridx];
+        for expr in expressions {
+            let opts = eval_options.clone().with_expr(expr.clone());
+            let out = run_eval_loaded(ctx, evaluator, &single_loaded, source_map.clone(), &opts)?;
+            merge_non_synthetic_diags(&mut all_diags, out.diagnostics, &out.source_map);
+            final_sm = out.source_map;
+            items.push((expr.clone(), out.value));
+        }
+    }
+
+    Ok(EvalBatch {
+        items,
+        diagnostics: all_diags,
+        source_map: final_sm,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_data_against_schemas(
+    ctx: &mut CliContext<'_>,
+    evaluator: &CueEvaluator,
+    base_loaded: &LoadResult,
+    source_map: InMemorySourceMap,
+    mut all_diags: Vec<Diagnostic>,
+    eval_options: &EvalOptions,
+    schemas: &[String],
+    expressions: &[String],
+    data_docs: &[DataDocument],
+) -> Result<EvalBatch, CliError> {
+    let schema_expr = if schemas.len() == 1 {
+        format!("({})", schemas[0])
+    } else {
+        schemas
+            .iter()
+            .map(|s| format!("({s})"))
+            .collect::<Vec<_>>()
+            .join(" & ")
+    };
+
+    let mut items = Vec::new();
+    let mut final_sm = source_map.clone();
+
+    for doc in data_docs {
+        let doc_expr = materialized_to_cue_expr(&doc.value);
+        let combined = format!("({schema_expr}) & ({doc_expr})");
+        let doc_opts = eval_options.clone().with_expr(combined);
+        let doc_out = run_eval_loaded(ctx, evaluator, base_loaded, source_map.clone(), &doc_opts)?;
+        merge_non_synthetic_diags(&mut all_diags, doc_out.diagnostics, &doc_out.source_map);
+        final_sm = doc_out.source_map.clone();
+
+        if expressions.is_empty() {
+            items.push((doc.display_name(), doc_out.value));
+        } else {
+            // If the unified schema+doc evaluated to a top-level bottom, propagate it directly
+            // with its original source span.
+            if rescue_core::ValueView::is_bottom(&doc_out.value) {
+                for expr in expressions {
+                    items.push((expr.clone(), doc_out.value.clone()));
+                }
+                continue;
+            }
+            let doc_cue = evaluated_value_to_cue_top_level(&doc_out.value)?;
+            for expr in expressions {
+                let expr_opts = eval_options.clone().with_expr(expr.clone());
+                let expr_out = match evaluator.eval_source(&doc_cue, &expr_opts) {
+                    Ok(out) => out,
+                    Err(err) => {
+                        let diag = err.to_diagnostic();
+                        ctx.emit_diagnostics(&[diag], &final_sm)?;
+                        return Err(CliError::Reported { count: 1 });
+                    }
+                };
+                merge_non_synthetic_diags(&mut all_diags, expr_out.diagnostics, &expr_out.source_map);
+                items.push((expr.clone(), expr_out.value));
+            }
+        }
+    }
+
+    Ok(EvalBatch {
+        items,
+        diagnostics: all_diags,
+        source_map: final_sm,
+    })
+}
+
+fn evaluated_value_to_cue_top_level(val: &EvaluatedValue) -> Result<String, CliError> {
+    use rescue_core::{ValueKind, ValueView};
+    use rescue_export::{CueExporter, CueOptions, Exporter};
+
+    let field_exporter = CueExporter::new(
+        CueOptions::all()
+            .with_top_level_braces(true)
+            .with_bottom_comments(false)
+            .with_trailing_newline(false),
+    );
+    if val.kind() != ValueKind::Struct {
+        return Ok(field_exporter.export_to_string(val)?);
+    }
+
+    let mut out = String::new();
+    for i in 0..val.struct_len() {
+        let Some((info, child)) = val.struct_field(i) else {
+            continue;
+        };
+        if info.label_kind != rescue_core::LabelKind::Regular || info.is_optional {
+            continue;
+        }
+        write_cue_label_name(&info.label, &mut out);
+        out.push_str(": ");
+        let child_cue = field_exporter.export_to_string(child)?;
+        out.push_str(&child_cue);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn run_eval_loaded(
+    ctx: &mut CliContext<'_>,
+    evaluator: &CueEvaluator,
+    loaded: &LoadResult,
+    source_map: InMemorySourceMap,
+    options: &EvalOptions,
+) -> Result<EvalOutput, CliError> {
+    match evaluator.eval_loaded(loaded, source_map.clone(), options) {
+        Ok(out) => Ok(out),
+        Err(err) => {
+            let diag = err.to_diagnostic();
+            ctx.emit_diagnostics(&[diag], &source_map)?;
+            Err(CliError::Reported { count: 1 })
+        }
+    }
+}
+
+/// Checks whether `batch.diagnostics` has any `Severity::Error` diagnostics.
+pub fn has_diagnostic_errors(diags: &[Diagnostic]) -> bool {
+    diags.iter().any(|d| d.severity == Severity::Error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diag::RichDiagnosticRenderer;
+    use crate::output::BufferSink;
+    use rescue_core::{MemoryFileSystem, ValueView};
+
+    #[test]
+    fn classify_inputs_handles_dirs_patterns_qualifiers_and_data_files() {
+        let fs = MemoryFileSystem::new()
+            .with_file("/repo/projects/rawkode.academy/env.cue", "package cuenv\n")
+            .with_file("/repo/data.json", "{}")
+            .with_file("/repo/cfg.yaml", "a: 1\n");
+
+        // Empty defaults to "."
+        let def = classify_inputs(Path::new("/repo"), &[], &fs);
+        assert_eq!(def.cue_targets, vec!["."]);
+        assert!(def.data_files.is_empty());
+
+        // Directory with dot in name is NOT treated as data file
+        let mixed = classify_inputs(
+            Path::new("/repo"),
+            &[
+                "./projects/rawkode.academy".to_string(),
+                "./projects/foo:cuenv".to_string(),
+                "./...".to_string(),
+                "a.cue".to_string(),
+                "data.json".to_string(),
+                "cfg.yaml".to_string(),
+            ],
+            &fs,
+        );
+        assert_eq!(
+            mixed.cue_targets,
+            vec![
+                "./projects/rawkode.academy",
+                "./projects/foo:cuenv",
+                "./...",
+                "a.cue",
+            ]
+        );
+        assert_eq!(
+            mixed.data_files,
+            vec![
+                DataFileSpec {
+                    path: PathBuf::from("data.json"),
+                    format: DataFormat::Json
+                },
+                DataFileSpec {
+                    path: PathBuf::from("cfg.yaml"),
+                    format: DataFormat::Yaml
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn mixed_cue_schema_and_json_yaml_evaluation_in_memory_fs() {
+        let fs = MemoryFileSystem::new()
+            .with_file(
+                "/ws/schema.cue",
+                "package cfg\n#Person: {\n    name: string\n    age: int & >=0\n}\n",
+            )
+            .with_file("/ws/good.json", r#"{"name": "Alice", "age": 30, "package": "ok"}"#)
+            .with_file("/ws/bad.json", r#"{"name": "Bob", "age": -1}"#)
+            .with_file("/ws/multi.yaml", "name: A\nage: 1\n---\nname: B\nage: 2\n");
+
+        let mut stdout = BufferSink::new();
+        let mut stderr = BufferSink::new();
+        let renderer = RichDiagnosticRenderer::new();
+        let mut ctx = CliContext::new(PathBuf::from("/ws"), &mut stdout, &mut stderr, &renderer);
+        let evaluator = CueEvaluator::new();
+        let opts = EvalOptions::default();
+
+        // Valid JSON against closed #Person schema (also checks `"package"` key escaping)
+        let schemas_err = execute_eval_request_with_fs(
+            &mut ctx,
+            &fs,
+            &evaluator,
+            &EvalRequest {
+                inputs: &["schema.cue".into(), "bad.json".into()],
+                eval_options: &opts,
+                expressions: &[],
+                schemas: &["#Person".into()],
+                independent_data_docs: true,
+                require_schema_for_data: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            !schemas_err.items[0].1.collect_errors().is_empty(),
+            "negative age should fail #Person bound"
+        );
+
+        // Multi-document YAML validated against #Person
+        let multi_ok = execute_eval_request_with_fs(
+            &mut ctx,
+            &fs,
+            &evaluator,
+            &EvalRequest {
+                inputs: &["schema.cue".into(), "multi.yaml".into()],
+                eval_options: &opts,
+                expressions: &[],
+                schemas: &["#Person".into()],
+                independent_data_docs: true,
+                require_schema_for_data: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(multi_ok.items.len(), 2);
+        assert_eq!(multi_ok.items[0].1.lookup_field("name").unwrap().as_str(), Some("A"));
+        assert_eq!(multi_ok.items[1].1.lookup_field("name").unwrap().as_str(), Some("B"));
+
+        // `-d` + `-e` expression inside unified schema + json
+        let with_expr = execute_eval_request_with_fs(
+            &mut ctx,
+            &fs,
+            &evaluator,
+            &EvalRequest {
+                inputs: &["schema.cue".into(), "multi.yaml".into()],
+                eval_options: &opts,
+                expressions: &["age + 10".into()],
+                schemas: &["#Person".into()],
+                independent_data_docs: false,
+                require_schema_for_data: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(with_expr.items.len(), 2);
+        assert_eq!(with_expr.items[0].1.as_int().unwrap().to_string(), "11");
+        assert_eq!(with_expr.items[1].1.as_int().unwrap().to_string(), "12");
+    }
+
+    #[test]
+    fn standalone_json_and_yaml_data_to_cue_preserves_keywords_and_types() {
+        let fs = MemoryFileSystem::new().with_file(
+            "/ws/doc.json",
+            r#"{"package": "main", "if": true, "count": 42, "ratio": 2.0, "arr": [1, 2]}"#,
+        );
+        let mut stdout = BufferSink::new();
+        let mut stderr = BufferSink::new();
+        let renderer = RichDiagnosticRenderer::new();
+        let mut ctx = CliContext::new(PathBuf::from("/ws"), &mut stdout, &mut stderr, &renderer);
+        let evaluator = CueEvaluator::new();
+        let opts = EvalOptions::default();
+
+        let batch = execute_eval_request_with_fs(
+            &mut ctx,
+            &fs,
+            &evaluator,
+            &EvalRequest {
+                inputs: &["doc.json".into()],
+                eval_options: &opts,
+                expressions: &[],
+                schemas: &[],
+                independent_data_docs: false,
+                require_schema_for_data: false,
+            },
+        )
+        .unwrap();
+        assert!(!has_diagnostic_errors(&batch.diagnostics));
+        let root = &batch.items[0].1;
+        assert_eq!(root.lookup_field("package").unwrap().as_str(), Some("main"));
+        assert_eq!(root.lookup_field("if").unwrap().as_bool(), Some(true));
+        assert_eq!(root.lookup_field("ratio").unwrap().kind(), rescue_core::ValueKind::Float);
+    }
+}
