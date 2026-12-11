@@ -1029,6 +1029,39 @@ pub fn freeze_vertex(
     interner: &FxInterner,
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
 ) -> Arc<EvalNode> {
+    freeze_vertex_impl(id, arena, interner, memo, false)
+}
+
+/// Like [`freeze_vertex`], but only keeps what data exporters (JSON/YAML/text) and export
+/// validation inspect: optional-field values are replaced with `_` and struct pattern
+/// constraints are dropped. Field metadata (labels, optionality) is preserved.
+///
+/// `memo` must not be shared with [`freeze_vertex`] calls.
+pub fn freeze_vertex_for_export(
+    id: VertexId,
+    arena: &EvalArena,
+    interner: &FxInterner,
+    memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
+) -> Arc<EvalNode> {
+    freeze_vertex_impl(id, arena, interner, memo, true)
+}
+
+pub fn freeze_value(
+    val: &VertexValue,
+    arena: &EvalArena,
+    interner: &FxInterner,
+    memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
+) -> Arc<EvalNode> {
+    freeze_value_impl(val, arena, interner, memo, false)
+}
+
+fn freeze_vertex_impl(
+    id: VertexId,
+    arena: &EvalArena,
+    interner: &FxInterner,
+    memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
+    export_only: bool,
+) -> Arc<EvalNode> {
     if let Some(cached) = memo.get(&id) {
         return Arc::clone(cached);
     }
@@ -1040,17 +1073,18 @@ pub fn freeze_vertex(
     let node = if vertex.state == EvalState::Unstarted && vertex.conjuncts.is_empty() {
         Arc::new(EvalNode::Top)
     } else {
-        freeze_value(&vertex.value, arena, interner, memo)
+        freeze_value_impl(&vertex.value, arena, interner, memo, export_only)
     };
     memo.insert(id, Arc::clone(&node));
     node
 }
 
-pub fn freeze_value(
+fn freeze_value_impl(
     val: &VertexValue,
     arena: &EvalArena,
     interner: &FxInterner,
     memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
+    export_only: bool,
 ) -> Arc<EvalNode> {
     let node = match val {
         VertexValue::Top => EvalNode::Top,
@@ -1204,7 +1238,7 @@ pub fn freeze_value(
                 if let Some(b) = crate::lattice::extract_first_hard_bottom(val, arena) {
                     return Arc::new(EvalNode::Bottom(b.to_bottom_data()));
                 }
-                return freeze_value(scalar, arena, interner, memo);
+                return freeze_value_impl(scalar, arena, interner, memo, export_only);
             }
             let mut fields = Vec::with_capacity(st.fields.len());
             let mut field_index = if st.fields.len() > 8 {
@@ -1241,11 +1275,16 @@ pub fn freeze_value(
                 if let Some(ref mut map) = field_index {
                     map.entry(label_str).or_insert(idx);
                 }
-                let child = freeze_vertex(slot.value, arena, interner, memo);
+                let child = if export_only && info.is_optional {
+                    Arc::new(EvalNode::Top)
+                } else {
+                    freeze_vertex_impl(slot.value, arena, interner, memo, export_only)
+                };
                 fields.push((info, child));
             }
-            let mut patterns = Vec::with_capacity(st.patterns.len());
-            for pat in &st.patterns {
+            let pattern_count = if export_only { 0 } else { st.patterns.len() };
+            let mut patterns = Vec::with_capacity(pattern_count);
+            for pat in &st.patterns[..pattern_count] {
                 let pat_node = freeze_vertex(pat.pattern, arena, interner, memo);
                 let val_node = Arc::new(EvalNode::Top);
                 patterns.push((pat_node, val_node));
@@ -1262,11 +1301,11 @@ pub fn freeze_value(
             let elems = list
                 .elems
                 .iter()
-                .map(|&eid| freeze_vertex(eid, arena, interner, memo))
+                .map(|&eid| freeze_vertex_impl(eid, arena, interner, memo, export_only))
                 .collect();
             let open_elem = list
                 .open_elem
-                .map(|oe| freeze_vertex(oe, arena, interner, memo));
+                .map(|oe| freeze_vertex_impl(oe, arena, interner, memo, export_only));
             EvalNode::List {
                 elems,
                 is_open: list.is_open,
@@ -1302,11 +1341,16 @@ pub fn freeze_value(
             let variants = disj
                 .variants
                 .iter()
-                .map(|b| (b.is_default, freeze_vertex(b.vertex, arena, interner, memo)))
+                .map(|b| {
+                    (
+                        b.is_default,
+                        freeze_vertex_impl(b.vertex, arena, interner, memo, export_only),
+                    )
+                })
                 .collect();
             let default_node = disj
                 .default_vertex
-                .map(|dv| freeze_vertex(dv, arena, interner, memo));
+                .map(|dv| freeze_vertex_impl(dv, arena, interner, memo, export_only));
             EvalNode::Disjunction {
                 variants,
                 default_node,

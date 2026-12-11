@@ -1,7 +1,8 @@
 //! High-level evaluation session and public API for `rscue-cli`, `rscue-conformance`, and callers.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rscue_core::{
     Diagnostic, FileId, FileSystem, InMemorySourceMap, Interner, LabelKind, MemoryFileSystem,
@@ -20,9 +21,19 @@ use crate::engine::{CueEvalEngine, TagBinding};
 use crate::error::EvalError;
 use crate::graph::ResolvedImportEntry;
 use crate::traits::Evaluator;
-use crate::value_view::{EvalNode, EvaluatedValue, freeze_vertex};
+use crate::value_view::{EvalNode, EvaluatedValue, freeze_vertex, freeze_vertex_for_export};
 
 const EXPR_SYNTHETIC_FIELD: &str = "_rscue_eval_expr_";
+
+/// Minimum number of root packages (e.g. from `./...`) before roots are evaluated on
+/// parallel worker engines.
+const PARALLEL_ROOTS_MIN: usize = 4;
+
+/// Stack size for evaluator threads so deep acyclic evaluation chains never overflow.
+const EVAL_STACK_SIZE: usize = 32 * 1024 * 1024;
+
+/// Compiled package tuple: `(loaded index, pkg id, hir package, allow embedding siblings)`.
+type CompiledPkg = (usize, PkgId, rscue_hir::HirPackageId, bool);
 
 /// Configuration controlling package loading, tags, `-e` expression selection, and semantics.
 #[derive(Clone, Debug, Default)]
@@ -49,6 +60,12 @@ pub struct EvalOptions {
     pub language_version_override: Option<String>,
     /// Underlying loader options (`build`, `cache_roots`, `parallel`, etc.).
     pub load_options: LoadOptions,
+    /// Skip freeing evaluator arenas after evaluation. Intended for short-lived processes
+    /// (the CLI), where the OS reclaims memory at exit far faster than recursive drops.
+    pub skip_teardown: bool,
+    /// Freeze root values only as far as data exporters (JSON/YAML/text) need: optional
+    /// field values and pattern constraints are omitted from the result.
+    pub export_data_only: bool,
 }
 
 impl EvalOptions {
@@ -375,6 +392,32 @@ impl CueEvaluator {
             .map(|sf| sf.source().len())
             .sum();
 
+        let workers = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .min(loaded.roots.len());
+        if expr_file_id.is_none() && workers > 1 && loaded.roots.len() >= PARALLEL_ROOTS_MIN {
+            let all_diags = diags.into_diagnostics();
+            let roots = self.eval_roots_parallel(
+                loaded,
+                &hir,
+                &compiled_pkgs,
+                options,
+                &all_diags,
+                workers,
+            )?;
+            if options.skip_teardown {
+                std::mem::forget(hir);
+            }
+            let primary_val = roots[0].1.clone();
+            return Ok(EvalOutput {
+                value: primary_val,
+                roots,
+                diagnostics: all_diags,
+                source_map,
+            });
+        }
+
         let run_eval = || -> Result<EvalOutput, EvalError> {
             let mut engine = CueEvalEngine::new(
                 &mut hir,
@@ -384,30 +427,7 @@ impl CueEvaluator {
                 options.promote_float_bounds,
             );
 
-            for &(idx, pkg_id, hir_pkg, allow_siblings) in &compiled_pkgs {
-                let lpkg = &loaded.packages[idx];
-                let mut import_targets = FxHashMap::default();
-                for (raw, canonical) in &lpkg.resolved_import_map {
-                    if let Some(&target_idx) = loaded.by_key.get(canonical) {
-                        import_targets.insert(raw.clone(), ResolvedImportEntry::Package(target_idx));
-                    } else if self.stdlib.has_package(canonical) {
-                        import_targets
-                            .insert(raw.clone(), ResolvedImportEntry::Stdlib(canonical.clone()));
-                    }
-                }
-                for stdlib_path in &lpkg.stdlib_imports {
-                    import_targets
-                        .entry(stdlib_path.clone())
-                        .or_insert_with(|| ResolvedImportEntry::Stdlib(stdlib_path.clone()));
-                }
-                engine.register_package(
-                    lpkg.import_path.clone(),
-                    pkg_id,
-                    hir_pkg,
-                    allow_siblings,
-                    import_targets,
-                );
-            }
+            register_packages(&mut engine, &self.stdlib, loaded, &compiled_pkgs);
 
             let all_diags: Vec<Diagnostic> = diags.into_diagnostics();
 
@@ -460,7 +480,12 @@ impl CueEvaluator {
             let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
             for &ridx in &loaded.roots {
                 let root_vid = engine.eval_package(ridx);
-                let node = freeze_vertex(
+                let freeze = if options.export_data_only {
+                    freeze_vertex_for_export
+                } else {
+                    freeze_vertex
+                };
+                let node = freeze(
                     root_vid,
                     &engine.state.arena,
                     engine.state.hir.interner(),
@@ -471,6 +496,11 @@ impl CueEvaluator {
                 roots_out.push((key, eval_val));
             }
 
+            if options.skip_teardown {
+                std::mem::forget(engine);
+            } else {
+                drop(engine);
+            }
             let primary_val = roots_out[0].1.clone();
             Ok(EvalOutput {
                 value: primary_val,
@@ -484,7 +514,7 @@ impl CueEvaluator {
             std::thread::scope(|s| {
                 std::thread::Builder::new()
                     .name("rscue-evaluator".to_string())
-                    .stack_size(32 * 1024 * 1024)
+                    .stack_size(EVAL_STACK_SIZE)
                     .spawn_scoped(s, run_eval)
                     .map_err(|e| EvalError::Eval(format!("failed to spawn eval thread: {e}")))?
                     .join()
@@ -493,6 +523,124 @@ impl CueEvaluator {
         } else {
             run_eval()
         }
+    }
+}
+
+impl CueEvaluator {
+    /// Evaluates every root package on `workers` threads. Each worker owns a clone of the
+    /// compiled HIR and an independent engine, pulling roots from a shared queue; results
+    /// are returned in root order.
+    fn eval_roots_parallel(
+        &self,
+        loaded: &LoadResult,
+        hir: &HirArena,
+        compiled_pkgs: &[CompiledPkg],
+        options: &EvalOptions,
+        all_diags: &[Diagnostic],
+        workers: usize,
+    ) -> Result<Vec<(String, EvaluatedValue)>, EvalError> {
+        let n = loaded.roots.len();
+        let next = AtomicUsize::new(0);
+        let results: Mutex<Vec<Option<(String, EvaluatedValue)>>> = Mutex::new(vec![None; n]);
+
+        let freeze = if options.export_data_only {
+            freeze_vertex_for_export
+        } else {
+            freeze_vertex
+        };
+        let worker = || {
+            let mut local_hir = hir.clone();
+            let mut engine = CueEvalEngine::new(
+                &mut local_hir,
+                &self.stdlib,
+                options.tags.clone(),
+                options.inject_vars,
+                options.promote_float_bounds,
+            );
+            register_packages(&mut engine, &self.stdlib, loaded, compiled_pkgs);
+            let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                let ridx = loaded.roots[i];
+                let root_vid = engine.eval_package(ridx);
+                let node = freeze(
+                    root_vid,
+                    &engine.state.arena,
+                    engine.state.hir.interner(),
+                    &mut memo,
+                );
+                let item = (
+                    loaded.packages[ridx].import_path.clone(),
+                    EvaluatedValue::new(node, all_diags.to_vec()),
+                );
+                results.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(item);
+            }
+            if options.skip_teardown {
+                std::mem::forget(memo);
+                std::mem::forget(engine);
+                std::mem::forget(local_hir);
+            }
+        };
+
+        std::thread::scope(|s| -> Result<(), EvalError> {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let handle = std::thread::Builder::new()
+                    .name("rscue-evaluator".to_string())
+                    .stack_size(EVAL_STACK_SIZE)
+                    .spawn_scoped(s, worker)
+                    .map_err(|e| EvalError::Eval(format!("failed to spawn eval thread: {e}")))?;
+                handles.push(handle);
+            }
+            for handle in handles {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+            }
+            Ok(())
+        })?;
+
+        Ok(results
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .into_iter()
+            .map(|item| item.expect("every root evaluated by a worker"))
+            .collect())
+    }
+}
+
+/// Registers every compiled package (with resolved package/stdlib imports) in `engine`.
+fn register_packages(
+    engine: &mut CueEvalEngine<'_, DefaultStdlibRegistry>,
+    stdlib: &DefaultStdlibRegistry,
+    loaded: &LoadResult,
+    compiled_pkgs: &[CompiledPkg],
+) {
+    for &(idx, pkg_id, hir_pkg, allow_siblings) in compiled_pkgs {
+        let lpkg = &loaded.packages[idx];
+        let mut import_targets = FxHashMap::default();
+        for (raw, canonical) in &lpkg.resolved_import_map {
+            if let Some(&target_idx) = loaded.by_key.get(canonical) {
+                import_targets.insert(raw.clone(), ResolvedImportEntry::Package(target_idx));
+            } else if stdlib.has_package(canonical) {
+                import_targets.insert(raw.clone(), ResolvedImportEntry::Stdlib(canonical.clone()));
+            }
+        }
+        for stdlib_path in &lpkg.stdlib_imports {
+            import_targets
+                .entry(stdlib_path.clone())
+                .or_insert_with(|| ResolvedImportEntry::Stdlib(stdlib_path.clone()));
+        }
+        engine.register_package(
+            lpkg.import_path.clone(),
+            pkg_id,
+            hir_pkg,
+            allow_siblings,
+            import_targets,
+        );
     }
 }
 

@@ -168,6 +168,20 @@ impl RegexCache {
         compiled
     }
 
+    /// Checks that `pattern` compiles (caching the result) without cloning the `Regex`.
+    pub fn validate(&mut self, pattern: &str) -> Result<(), String> {
+        if !self.entries.contains_key(pattern) {
+            let translated = translate_re2_pattern(pattern);
+            let compiled = Regex::new(translated.as_ref())
+                .map_err(|e| format!("invalid regex '{pattern}': {e}"));
+            self.entries.insert(pattern.to_string(), compiled);
+        }
+        match &self.entries[pattern] {
+            Ok(_) => Ok(()),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
     pub fn is_match(&mut self, pattern: &str, text: &str) -> Result<bool, String> {
         if let Some(res) = self.entries.get(pattern) {
             return match res {
@@ -480,15 +494,15 @@ pub struct StructData {
     pub fields: Vec<FieldSlot>,
     pub field_index: Option<Box<FxHashMap<LabelId, usize>>>,
     /// Ordered regular field chains per conjunct/comprehension for CUE's topological field merge sort.
-    pub field_chains: SmallVec<[FieldChain; 2]>,
+    pub field_chains: SmallVec<[FieldChain; 1]>,
     /// Optional export permutation of `fields` indices produced by `toposort_fields`
     /// (Go CUE uses insertion order for comprehension iteration and toposort order for export).
     pub export_order: Vec<usize>,
     pub origin_structs: SmallVec<[HirStructId; 2]>,
-    pub patterns: SmallVec<[PatternEntry; 2]>,
-    pub dynamic_fields: SmallVec<[DynamicFieldEntry; 2]>,
+    pub patterns: Vec<PatternEntry>,
+    pub dynamic_fields: Vec<DynamicFieldEntry>,
     pub attrs: Vec<Attr>,
-    pub closed_sets: SmallVec<[ClosedSet; 2]>,
+    pub closed_sets: SmallVec<[ClosedSet; 1]>,
     pub has_ellipsis: bool,
     pub is_closed: bool,
     /// Scalar/list/bound value when struct contains a non-struct embedding alongside definitions/hidden fields.

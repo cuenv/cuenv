@@ -541,7 +541,15 @@ fn attach_parent_groups_inner<R: StdlibRegistry>(
 
     let (v_state, v_val) = {
         let v = state.arena.vertex(vid);
-        (v.state, v.value.clone())
+        // Only containers are rewritten below; avoid deep-cloning scalar payloads.
+        let val = match &v.value {
+            VertexValue::Struct(a) => VertexValue::Struct(Arc::clone(a)),
+            VertexValue::List(a) => VertexValue::List(Arc::clone(a)),
+            VertexValue::Disjunction(a) => VertexValue::Disjunction(Arc::clone(a)),
+            _ if v.state == EvalState::Evaluated => return vid,
+            _ => VertexValue::Top,
+        };
+        (v.state, val)
     };
     if v_state != EvalState::Evaluated {
         let mut merged: SmallVec<[EnvId; 2]> = state
@@ -5024,7 +5032,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             && st.closed_sets.len() > 1
             && st.closed_sets.iter().any(|cs| !cs.patterns.is_empty())
         {
-            let mut merged: SmallVec<[ClosedSet; 2]> = SmallVec::new();
+            let mut merged: SmallVec<[ClosedSet; 1]> = SmallVec::new();
             for cs in st.closed_sets.drain(..) {
                 if !cs.from_enclosing_def
                     && !cs.is_open
@@ -6276,7 +6284,7 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
     if st.closed_sets.is_empty() {
         return;
     }
-    let mut coalesced: SmallVec<[ClosedSet; 2]> = SmallVec::new();
+    let mut coalesced: SmallVec<[ClosedSet; 1]> = SmallVec::new();
     for cs in &st.closed_sets {
         if let Some(existing) = coalesced.iter_mut().find(|other| {
             (cs.definition.is_some()

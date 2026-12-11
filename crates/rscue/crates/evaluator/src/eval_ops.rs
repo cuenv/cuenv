@@ -678,7 +678,10 @@ where
                         span,
                     );
                 }
-                let is_pkg_root = state.arena.env(target_env).kind == ScopeKind::PackageRoot;
+                // Nested definitions are cached per source vertex too, once their enclosing
+                // struct is fully evaluated (its fields can no longer change).
+                let is_pkg_root = state.arena.env(target_env).kind == ScopeKind::PackageRoot
+                    || state.arena.vertex(struct_vid).state == EvalState::Evaluated;
                 let allow_sib = current_allow_siblings(target_env, state);
                 let can_read_def = is_pkg_root
                     && (state.speculative_redirects.is_empty() || state.speculative_hits == 0)
@@ -793,7 +796,10 @@ where
                 && state.arena.vertex(res).state == EvalState::Evaluated
                 && let VertexValue::Disjunction(d) = state.arena.vertex(res).value.clone()
             {
-                let is_pkg_root = state.arena.env(target_env).kind == ScopeKind::PackageRoot;
+                // Nested definitions are cached per source vertex too, once their enclosing
+                // struct is fully evaluated (its fields can no longer change).
+                let is_pkg_root = state.arena.env(target_env).kind == ScopeKind::PackageRoot
+                    || state.arena.vertex(struct_vid).state == EvalState::Evaluated;
                 let allow_sib = current_allow_siblings(target_env, state);
                 let can_read_def = is_pkg_root
                     && (state.speculative_redirects.is_empty() || state.speculative_hits == 0)
@@ -2507,7 +2513,7 @@ where
                     span,
                 );
             };
-            if let Err(e) = bound_checker.compile_regex(pat, &mut state.arena) {
+            if let Err(e) = state.arena.regex_cache.validate(pat) {
                 return state
                     .arena
                     .alloc_val(VertexValue::bottom(BottomKind::EvalError, e, span), span);
@@ -2889,11 +2895,8 @@ where
                         concrete: Some(pat),
                         ..
                     },
-                ) => match bound_checker.compile_regex(pat, &mut state.arena) {
-                    Ok(re) => {
-                        let m = re.is_match(s);
-                        VertexValue::Bool(Some(if want_match { m } else { !m }))
-                    }
+                ) => match state.arena.regex_cache.is_match(pat, s) {
+                    Ok(m) => VertexValue::Bool(Some(if want_match { m } else { !m })),
                     Err(e) => VertexValue::bottom(BottomKind::EvalError, e, span),
                 },
                 _ if is_incomplete_value(&lval) || is_incomplete_value(&rval) => {

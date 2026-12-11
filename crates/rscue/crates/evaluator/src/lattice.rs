@@ -216,7 +216,9 @@ impl BoundChecker for CueBoundChecker {
                 }
                 BoundOp::Match | BoundOp::NotMatch => {
                     if let BoundRhs::String(pat) = &b.rhs {
-                        self.compile_regex(pat, arena)
+                        arena
+                            .regex_cache
+                            .validate(pat)
                             .map_err(|e| BottomPayload::new(BottomKind::EvalError, e, span))?;
                     }
                     if !regex_bounds.iter().any(|prev| {
