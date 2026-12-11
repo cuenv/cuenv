@@ -108,7 +108,7 @@ pub enum ConjunctSource {
     /// Pre-evaluated or pre-constructed vertex handle.
     Vertex(VertexId),
     /// Materialized scalar/validator/list/struct value.
-    Value(Box<VertexValue>),
+    Value(Arc<VertexValue>),
 }
 
 /// A single conjunct attached to a [`Vertex`].
@@ -137,10 +137,34 @@ impl RegexCache {
             return res.clone();
         }
         let translated = translate_re2_pattern(pattern);
-        let compiled = Regex::new(translated.as_ref()).map_err(|e| format!("invalid regex '{pattern}': {e}"));
+        let compiled =
+            Regex::new(translated.as_ref()).map_err(|e| format!("invalid regex '{pattern}': {e}"));
         self.entries.insert(pattern.to_string(), compiled.clone());
         compiled
     }
+
+    pub fn is_match(&mut self, pattern: &str, text: &str) -> Result<bool, String> {
+        if let Some(res) = self.entries.get(pattern) {
+            return match res {
+                Ok(re) => Ok(re.is_match(text)),
+                Err(e) => Err(e.clone()),
+            };
+        }
+        let translated = translate_re2_pattern(pattern);
+        let compiled =
+            Regex::new(translated.as_ref()).map_err(|e| format!("invalid regex '{pattern}': {e}"));
+        let matched = compiled.as_ref().map(|re| re.is_match(text)).map_err(Clone::clone);
+        self.entries.insert(pattern.to_string(), compiled);
+        matched
+    }
+}
+
+pub(crate) fn cached_regex_match(pattern: &str, text: &str) -> Result<bool, String> {
+    use std::cell::RefCell;
+    thread_local! {
+        static TLS_REGEX_CACHE: RefCell<RegexCache> = RefCell::new(RegexCache::new());
+    }
+    TLS_REGEX_CACHE.with(|cache| cache.borrow_mut().is_match(pattern, text))
 }
 
 /// Translates Go RE2 escape sequences (`\v`, `\f`, `\a`, unbraced `\pX`/`\PX`) into Rust `regex` equivalents.
@@ -354,7 +378,7 @@ pub struct DisjunctionData {
 pub struct FieldSlot {
     pub label: LabelId,
     pub constraint: FieldConstraint,
-    pub attrs: SmallVec<[Attr; 2]>,
+    pub attrs: SmallVec<[Arc<Attr>; 2]>,
     pub value: VertexId,
     /// Origin conjunct spans/metadata for closedness & diagnostics.
     pub from_embedding: bool,
@@ -379,7 +403,7 @@ pub struct DynamicFieldEntry {
     pub value_expr: HirExprId,
     pub constraint: FieldConstraint,
     pub env: EnvId,
-    pub attrs: SmallVec<[Attr; 2]>,
+    pub attrs: SmallVec<[Arc<Attr>; 2]>,
     pub key_alias: Option<(u32, LabelId, Span)>,
     pub value_alias: Option<(u32, LabelId, Span)>,
     pub close_mode: CloseMode,
@@ -425,17 +449,16 @@ pub struct FieldChain {
 #[derive(Clone, Debug, Default)]
 pub struct StructData {
     pub fields: Vec<FieldSlot>,
-    pub field_index: FxHashMap<LabelId, usize>,
+    pub field_index: Option<Box<FxHashMap<LabelId, usize>>>,
     /// Ordered regular field chains per conjunct/comprehension for CUE's topological field merge sort.
     pub field_chains: SmallVec<[FieldChain; 2]>,
     /// Optional export permutation of `fields` indices produced by `toposort_fields`
     /// (Go CUE uses insertion order for comprehension iteration and toposort order for export).
     pub export_order: Vec<usize>,
-    pub origin_structs: SmallVec<[HirStructId; 4]>,
+    pub origin_structs: SmallVec<[HirStructId; 2]>,
     pub patterns: SmallVec<[PatternEntry; 2]>,
     pub dynamic_fields: SmallVec<[DynamicFieldEntry; 2]>,
     pub attrs: Vec<Attr>,
-    pub attr_keys: SmallVec<[String; 4]>,
     pub closed_sets: SmallVec<[ClosedSet; 2]>,
     pub has_ellipsis: bool,
     pub is_closed: bool,
@@ -448,16 +471,21 @@ impl StructData {
     /// Computes Go CUE's topological merge order (`internal/core/toposort`) into `export_order`
     /// while leaving `fields` in Arc insertion order (used by comprehension iteration).
     pub fn toposort_fields(&mut self, interner: &rescue_core::FxInterner) {
+        self.export_order = self.compute_export_order(interner);
+    }
+
+    /// Computes Go CUE's topological merge order (`internal/core/toposort`) without mutating `&self`.
+    /// Returns an empty `Vec` when insertion order in `self.fields` already matches export order.
+    pub fn compute_export_order(&self, interner: &rescue_core::FxInterner) -> Vec<usize> {
         use rescue_core::{FileId, Interner};
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
 
         if self.field_chains.len() <= 1 {
-            self.export_order.clear();
-            return;
+            return Vec::new();
         }
-        let mut reg_orig_indices: Vec<usize> = Vec::new();
-        let mut non_reg_orig_indices: Vec<usize> = Vec::new();
+        let mut reg_orig_indices: SmallVec<[usize; 16]> = SmallVec::new();
+        let mut non_reg_orig_indices: SmallVec<[usize; 8]> = SmallVec::new();
         for (orig_idx, f) in self.fields.iter().enumerate() {
             if f.label.is_regular() {
                 reg_orig_indices.push(orig_idx);
@@ -467,16 +495,16 @@ impl StructData {
         }
         let n = reg_orig_indices.len();
         if n <= 1 {
-            self.export_order.clear();
-            return;
+            return Vec::new();
         }
 
-        let mut lbl_to_idx: FxHashMap<LabelId, usize> = FxHashMap::default();
+        let mut lbl_to_idx: FxHashMap<LabelId, usize> =
+            FxHashMap::with_capacity_and_hasher(n, Default::default());
         for (i, &orig_idx) in reg_orig_indices.iter().enumerate() {
             lbl_to_idx.insert(self.fields[orig_idx].label, i);
         }
 
-        let mut chains: Vec<&FieldChain> = self.field_chains.iter().collect();
+        let mut chains: SmallVec<[&FieldChain; 8]> = self.field_chains.iter().collect();
         chains.sort_by_key(|c| (c.is_comp, c.file.raw(), c.pos));
 
         let mut adj: Vec<SmallVec<[usize; 2]>> = vec![SmallVec::new(); n];
@@ -688,20 +716,20 @@ impl StructData {
         }
 
         let mut seen = vec![false; n];
-        self.export_order.clear();
-        self.export_order.reserve(self.fields.len());
+        let mut out = Vec::with_capacity(self.fields.len());
         for u in ordered {
             if !seen[u] {
                 seen[u] = true;
-                self.export_order.push(reg_orig_indices[u]);
+                out.push(reg_orig_indices[u]);
             }
         }
         for (i, &orig_idx) in reg_orig_indices.iter().enumerate() {
             if !seen[i] {
-                self.export_order.push(orig_idx);
+                out.push(orig_idx);
             }
         }
-        self.export_order.extend(non_reg_orig_indices);
+        out.extend(non_reg_orig_indices);
+        out
     }
 
     pub fn iter_export_fields(&self) -> impl Iterator<Item = &FieldSlot> {
@@ -715,11 +743,33 @@ impl StructData {
         })
     }
 
+    pub fn iter_export_fields_with<'a>(&'a self, order: &'a [usize]) -> impl Iterator<Item = &'a FieldSlot> {
+        let use_perm = order.len() == self.fields.len();
+        (0..self.fields.len()).map(move |i| {
+            if use_perm {
+                &self.fields[order[i]]
+            } else {
+                &self.fields[i]
+            }
+        })
+    }
+
     pub fn rebuild_field_index(&mut self) {
-        self.field_index.clear();
-        for (i, f) in self.fields.iter().enumerate() {
-            self.field_index.insert(f.label, i);
+        if self.fields.len() <= 8 {
+            self.field_index = None;
+            return;
         }
+        let mut map = self.field_index.take().unwrap_or_else(|| {
+            Box::new(FxHashMap::with_capacity_and_hasher(
+                self.fields.len(),
+                Default::default(),
+            ))
+        });
+        map.clear();
+        for (i, f) in self.fields.iter().enumerate() {
+            map.insert(f.label, i);
+        }
+        self.field_index = Some(map);
     }
 
     pub fn ensure_field(
@@ -728,13 +778,30 @@ impl StructData {
         constraint: FieldConstraint,
         default_vertex: impl FnOnce() -> VertexId,
     ) -> usize {
-        if let Some(&idx) = self.field_index.get(&label) {
-            let slot = &mut self.fields[idx];
-            slot.constraint = merge_field_constraint(slot.constraint, constraint);
-            idx
+        if let Some(ref mut map) = self.field_index {
+            if let Some(&idx) = map.get(&label) {
+                let slot = &mut self.fields[idx];
+                slot.constraint = merge_field_constraint(slot.constraint, constraint);
+                idx
+            } else {
+                let idx = self.fields.len();
+                map.insert(label, idx);
+                self.fields.push(FieldSlot {
+                    label,
+                    constraint,
+                    attrs: SmallVec::new(),
+                    value: default_vertex(),
+                    from_embedding: false,
+                });
+                idx
+            }
         } else {
+            if let Some(idx) = self.fields.iter().position(|f| f.label == label) {
+                let slot = &mut self.fields[idx];
+                slot.constraint = merge_field_constraint(slot.constraint, constraint);
+                return idx;
+            }
             let idx = self.fields.len();
-            self.field_index.insert(label, idx);
             self.fields.push(FieldSlot {
                 label,
                 constraint,
@@ -742,18 +809,20 @@ impl StructData {
                 value: default_vertex(),
                 from_embedding: false,
             });
+            if self.fields.len() > 8 {
+                self.rebuild_field_index();
+            }
             idx
         }
     }
 
     pub fn push_attr(&mut self, attr: Attr) {
-        if !self.attr_keys.iter().any(|k| k == &attr.raw) {
-            self.attr_keys.push(attr.raw.clone());
+        if !self.attrs.iter().any(|a| a.raw == attr.raw) {
             self.attrs.push(attr);
         }
     }
 
-    pub fn push_field_attr(&mut self, slot_idx: usize, attr: Attr) {
+    pub fn push_field_attr(&mut self, slot_idx: usize, attr: Arc<Attr>) {
         let slot = &mut self.fields[slot_idx];
         if !slot.attrs.iter().any(|a| a.raw == attr.raw) {
             slot.attrs.push(attr);
@@ -762,15 +831,20 @@ impl StructData {
 
     #[inline]
     pub fn get_field(&self, label: LabelId) -> Option<&FieldSlot> {
-        self.field_index.get(&label).map(|&i| &self.fields[i])
+        if let Some(ref map) = self.field_index {
+            map.get(&label).map(|&i| &self.fields[i])
+        } else {
+            self.fields.iter().find(|f| f.label == label)
+        }
     }
 
     #[inline]
     pub fn get_field_mut(&mut self, label: LabelId) -> Option<&mut FieldSlot> {
-        self.field_index
-            .get(&label)
-            .copied()
-            .map(|i| &mut self.fields[i])
+        if let Some(ref map) = self.field_index {
+            map.get(&label).copied().map(|i| &mut self.fields[i])
+        } else {
+            self.fields.iter_mut().find(|f| f.label == label)
+        }
     }
 }
 
@@ -810,7 +884,6 @@ pub enum BuiltinTarget {
 
 /// Evaluated lattice value held inside a [`Vertex`].
 #[derive(Clone, Debug)]
-#[allow(clippy::large_enum_variant)]
 pub enum VertexValue {
     Top,
     Bottom(BottomPayload),
@@ -818,37 +891,67 @@ pub enum VertexValue {
     Bool(Option<bool>),
     Int {
         concrete: Option<CueInt>,
-        bounds: SmallVec<[BoundConstraint; 2]>,
-        validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+        bounds: Vec<BoundConstraint>,
+        validators: Vec<Arc<dyn ValidatorConstraint>>,
     },
     Float {
         concrete: Option<CueFloat>,
-        bounds: SmallVec<[BoundConstraint; 2]>,
-        validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+        bounds: Vec<BoundConstraint>,
+        validators: Vec<Arc<dyn ValidatorConstraint>>,
     },
     Number {
-        bounds: SmallVec<[BoundConstraint; 2]>,
-        validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+        bounds: Vec<BoundConstraint>,
+        validators: Vec<Arc<dyn ValidatorConstraint>>,
     },
     String {
         concrete: Option<String>,
-        bounds: SmallVec<[BoundConstraint; 2]>,
-        validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+        bounds: Vec<BoundConstraint>,
+        validators: Vec<Arc<dyn ValidatorConstraint>>,
     },
     Bytes {
         concrete: Option<Vec<u8>>,
-        bounds: SmallVec<[BoundConstraint; 2]>,
-        validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
+        bounds: Vec<BoundConstraint>,
+        validators: Vec<Arc<dyn ValidatorConstraint>>,
     },
-    Struct(StructData),
-    List(ListData),
-    Bound(BoundData),
-    Disjunction(DisjunctionData),
-    Validator(SmallVec<[Arc<dyn ValidatorConstraint>; 2]>),
+    Struct(Arc<StructData>),
+    List(Arc<ListData>),
+    Bound(Box<BoundData>),
+    Disjunction(Arc<DisjunctionData>),
+    Validator(Vec<Arc<dyn ValidatorConstraint>>),
     Builtin(BuiltinTarget),
 }
 
 impl VertexValue {
+    #[inline]
+    pub fn struct_val(st: StructData) -> Self {
+        Self::Struct(Arc::new(st))
+    }
+
+    #[inline]
+    pub fn list_val(list: ListData) -> Self {
+        Self::List(Arc::new(list))
+    }
+
+    #[inline]
+    pub fn disj_val(disj: DisjunctionData) -> Self {
+        Self::Disjunction(Arc::new(disj))
+    }
+
+    #[inline]
+    pub fn bound_val(bound: BoundData) -> Self {
+        Self::Bound(Box::new(bound))
+    }
+
+    #[inline]
+    pub fn into_struct_owned(arc: Arc<StructData>) -> StructData {
+        Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone())
+    }
+
+    #[inline]
+    pub fn into_disjunction_owned(arc: Arc<DisjunctionData>) -> DisjunctionData {
+        Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone())
+    }
+
     #[inline]
     pub fn bottom(kind: BottomKind, message: impl Into<String>, span: Span) -> Self {
         Self::Bottom(BottomPayload::new(kind, message, span))
@@ -858,8 +961,8 @@ impl VertexValue {
     pub fn int_type() -> Self {
         Self::Int {
             concrete: None,
-            bounds: SmallVec::new(),
-            validators: SmallVec::new(),
+            bounds: Vec::new(),
+            validators: Vec::new(),
         }
     }
 
@@ -867,8 +970,8 @@ impl VertexValue {
     pub fn int(v: CueInt) -> Self {
         Self::Int {
             concrete: Some(v),
-            bounds: SmallVec::new(),
-            validators: SmallVec::new(),
+            bounds: Vec::new(),
+            validators: Vec::new(),
         }
     }
 
@@ -876,8 +979,8 @@ impl VertexValue {
     pub fn float_type() -> Self {
         Self::Float {
             concrete: None,
-            bounds: SmallVec::new(),
-            validators: SmallVec::new(),
+            bounds: Vec::new(),
+            validators: Vec::new(),
         }
     }
 
@@ -885,16 +988,16 @@ impl VertexValue {
     pub fn float(v: CueFloat) -> Self {
         Self::Float {
             concrete: Some(v),
-            bounds: SmallVec::new(),
-            validators: SmallVec::new(),
+            bounds: Vec::new(),
+            validators: Vec::new(),
         }
     }
 
     #[inline]
     pub fn number_type() -> Self {
         Self::Number {
-            bounds: SmallVec::new(),
-            validators: SmallVec::new(),
+            bounds: Vec::new(),
+            validators: Vec::new(),
         }
     }
 
@@ -902,8 +1005,8 @@ impl VertexValue {
     pub fn string_type() -> Self {
         Self::String {
             concrete: None,
-            bounds: SmallVec::new(),
-            validators: SmallVec::new(),
+            bounds: Vec::new(),
+            validators: Vec::new(),
         }
     }
 
@@ -911,8 +1014,8 @@ impl VertexValue {
     pub fn string(v: impl Into<String>) -> Self {
         Self::String {
             concrete: Some(v.into()),
-            bounds: SmallVec::new(),
-            validators: SmallVec::new(),
+            bounds: Vec::new(),
+            validators: Vec::new(),
         }
     }
 
@@ -920,8 +1023,8 @@ impl VertexValue {
     pub fn bytes_type() -> Self {
         Self::Bytes {
             concrete: None,
-            bounds: SmallVec::new(),
-            validators: SmallVec::new(),
+            bounds: Vec::new(),
+            validators: Vec::new(),
         }
     }
 
@@ -929,8 +1032,8 @@ impl VertexValue {
     pub fn bytes(v: impl Into<Vec<u8>>) -> Self {
         Self::Bytes {
             concrete: Some(v.into()),
-            bounds: SmallVec::new(),
-            validators: SmallVec::new(),
+            bounds: Vec::new(),
+            validators: Vec::new(),
         }
     }
 
@@ -976,15 +1079,18 @@ impl VertexValue {
     }
 }
 
+pub const MAT_REGULAR: u8 = 1 << 0;
+pub const MAT_FULL: u8 = 1 << 1;
+
 /// A demand-driven, memoized CUE evaluation node in [`EvalArena`].
 #[derive(Clone, Debug)]
 pub struct Vertex {
-    pub conjuncts: SmallVec<[Conjunct; 4]>,
+    pub conjuncts: SmallVec<[Conjunct; 1]>,
     pub state: EvalState,
     pub value: VertexValue,
     pub span: Span,
     /// Optional HIR struct identity for structural cycle detection across ancestors.
-    pub origin_structs: SmallVec<[HirStructId; 4]>,
+    pub origin_structs: SmallVec<[HirStructId; 2]>,
     /// `true` if this vertex represents an explicitly optional field (`?`).
     pub is_optional_field: bool,
     /// `true` if this vertex represents a required field (`!`) without a concrete/non-required value.
@@ -997,6 +1103,8 @@ pub struct Vertex {
     pub is_explicit_unify: bool,
     /// `true` when this vertex represents a lazily deferred list-element unification `(ea, eb)`.
     pub lazy_list_pair: bool,
+    /// Materialization bitmask (`MAT_REGULAR`, `MAT_FULL`) cleared on reset/mutation.
+    pub mat_flags: u8,
 }
 
 impl Vertex {
@@ -1013,6 +1121,7 @@ impl Vertex {
             ref_span: None,
             is_explicit_unify: false,
             lazy_list_pair: false,
+            mat_flags: 0,
         }
     }
 
@@ -1029,7 +1138,15 @@ impl Vertex {
             ref_span: None,
             is_explicit_unify: false,
             lazy_list_pair: false,
+            mat_flags: 0,
         }
+    }
+
+    #[inline]
+    pub fn reset_unstarted(&mut self) {
+        self.state = EvalState::Unstarted;
+        self.value = VertexValue::Top;
+        self.mat_flags = 0;
     }
 
     /// Appends a conjunct and invalidates memoized evaluation, preserving any standalone
@@ -1040,14 +1157,13 @@ impl Vertex {
                 let prev = std::mem::replace(&mut self.value, VertexValue::Top);
                 self.conjuncts.push(Conjunct {
                     env: c.env,
-                    source: ConjunctSource::Value(Box::new(prev)),
+                    source: ConjunctSource::Value(Arc::new(prev)),
                     close_mode: CloseMode::Open,
                     span: self.span,
                     caller_env: None,
                 });
             }
-            self.state = EvalState::Unstarted;
-            self.value = VertexValue::Top;
+            self.reset_unstarted();
         }
         self.conjuncts.push(c);
     }
@@ -1055,8 +1171,7 @@ impl Vertex {
     /// Invalidates memoized evaluation when a comprehension or pattern appends a new conjunct.
     pub fn reset_for_conjunct(&mut self) {
         if self.state == EvalState::Evaluated {
-            self.state = EvalState::Unstarted;
-            self.value = VertexValue::Top;
+            self.reset_unstarted();
         }
     }
 }

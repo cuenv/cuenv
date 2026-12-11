@@ -277,10 +277,8 @@ fn check_materialized_bound(
             let Some(vs) = val.as_str() else {
                 return Err(ValidatorError::conflict("regex bound requires string target"));
             };
-            let translated = crate::graph::translate_re2_pattern(pat);
-            let re = regex::Regex::new(translated.as_ref())
-                .map_err(|e| ValidatorError::new(BottomKind::EvalError, e.to_string()))?;
-            let m = re.is_match(vs);
+            let m = crate::graph::cached_regex_match(pat, vs)
+                .map_err(|e| ValidatorError::new(BottomKind::EvalError, e))?;
             let ok = if op == BoundOp::Match { m } else { !m };
             if ok {
                 Ok(())
@@ -1159,7 +1157,17 @@ pub fn freeze_value(
             } else {
                 None
             };
-            for (idx, slot) in st.iter_export_fields().enumerate() {
+            let order = if st.field_chains.len() > 1 && st.export_order.len() != st.fields.len() {
+                st.compute_export_order(interner)
+            } else {
+                Vec::new()
+            };
+            let iter_order = if order.is_empty() {
+                &st.export_order
+            } else {
+                &order
+            };
+            for (idx, slot) in st.iter_export_fields_with(iter_order).enumerate() {
                 let label_str = interner.resolve(slot.label).to_string();
                 let kind = slot.label.kind();
                 let info = FieldInfo {
@@ -1170,7 +1178,7 @@ pub fn freeze_value(
                     is_required: slot.constraint == FieldConstraint::Required,
                     is_definition: kind.is_definition(),
                     is_hidden: kind.is_hidden(),
-                    attrs: slot.attrs.to_vec(),
+                    attrs: slot.attrs.iter().map(|a| (**a).clone()).collect(),
                 };
                 if let Some(ref mut map) = field_index {
                     map.entry(label_str).or_insert(idx);
@@ -1427,7 +1435,17 @@ impl<'a> ArenaView<'a> {
                     return Self::from_value(scalar, arena, interner);
                 }
                 let mut fields = Vec::with_capacity(st.fields.len());
-                for slot in st.iter_export_fields() {
+                let order = if st.field_chains.len() > 1 && st.export_order.len() != st.fields.len() {
+                    st.compute_export_order(interner)
+                } else {
+                    Vec::new()
+                };
+                let iter_order = if order.is_empty() {
+                    &st.export_order
+                } else {
+                    &order
+                };
+                for slot in st.iter_export_fields_with(iter_order) {
                     let kind = slot.label.kind();
                     let info = FieldInfo {
                         label: interner.resolve(slot.label).to_string(),
@@ -1437,7 +1455,7 @@ impl<'a> ArenaView<'a> {
                         is_required: slot.constraint == FieldConstraint::Required,
                         is_definition: kind.is_definition(),
                         is_hidden: kind.is_hidden(),
-                        attrs: slot.attrs.to_vec(),
+                        attrs: slot.attrs.iter().map(|a| (**a).clone()).collect(),
                     };
                     fields.push((info, Self::from_vertex(slot.value, arena, interner)));
                 }
@@ -1487,7 +1505,7 @@ impl<'a> ArenaView<'a> {
                 if let Some(zv) = b.zero_arg_validator() {
                     let mut memo = FxHashMap::default();
                     Self::OwnedNode(freeze_value(
-                        &VertexValue::Validator(smallvec::smallvec![zv]),
+                        &VertexValue::Validator(vec![zv]),
                         arena,
                         interner,
                         &mut memo,
@@ -1819,11 +1837,11 @@ pub fn materialized_to_vertex_value(
                 let child_vid = arena.alloc_val(child_val, span);
                 let slot_idx = st.ensure_field(lid, constraint, || child_vid);
                 for a in info.attrs {
-                    st.push_field_attr(slot_idx, a);
+                    st.push_field_attr(slot_idx, Arc::new(a));
                 }
                 let _ = kind == LabelKind::Regular;
             }
-            VertexValue::Struct(st)
+            VertexValue::struct_val(st)
         }
         MaterializedValue::List(ml) => {
             let elems = ml
@@ -1838,7 +1856,7 @@ pub fn materialized_to_vertex_value(
                 let ov = materialized_to_vertex_value(*oe, arena, interner, span);
                 arena.alloc_val(ov, span)
             });
-            VertexValue::List(crate::graph::ListData {
+            VertexValue::list_val(crate::graph::ListData {
                 elems,
                 is_open: ml.is_open,
                 open_elem,
@@ -1854,7 +1872,7 @@ pub fn materialized_to_vertex_value(
                     out.push(BoundConstraint { op, rhs: br, span });
                 }
             }
-            VertexValue::Bound(crate::graph::BoundData {
+            VertexValue::bound_val(crate::graph::BoundData {
                 constraints: out,
                 validators: SmallVec::new(),
             })
@@ -1880,17 +1898,13 @@ pub fn materialized_to_vertex_value(
                     vertex: vid,
                 });
             }
-            VertexValue::Disjunction(DisjunctionData {
+            VertexValue::disj_val(DisjunctionData {
                 variants: branches,
                 default_vertex,
                 has_marked_default: has_marked,
             })
         }
-        MaterializedValue::Validator(v) => {
-            let mut vs = SmallVec::new();
-            vs.push(v);
-            VertexValue::Validator(vs)
-        }
+        MaterializedValue::Validator(v) => VertexValue::Validator(vec![v]),
     }
 }
 

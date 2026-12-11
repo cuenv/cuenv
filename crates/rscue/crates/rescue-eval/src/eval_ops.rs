@@ -231,7 +231,7 @@ where
                     if yields.is_empty() {
                         state
                             .arena
-                            .alloc_val(VertexValue::Struct(StructData::default()), span)
+                            .alloc_val(VertexValue::struct_val(StructData::default()), span)
                     } else if yields.len() == 1 {
                         yields[0]
                     } else {
@@ -322,9 +322,9 @@ where
                 && let VertexValue::Struct(ref st) = state.arena.vertex(res).value
                 && has_inherited_closed_recursive(st, &state.arena)
             {
-                let mut cloned = st.clone();
+                let mut cloned = (**st).clone();
                 strip_inherited_closed_recursive(&mut cloned, &mut state.arena);
-                return state.arena.alloc_val(VertexValue::Struct(cloned), span);
+                return state.arena.alloc_val(VertexValue::struct_val(cloned), span);
             }
             res
         }
@@ -853,33 +853,83 @@ where
         );
     }
 
-    let val_clone = state.arena.vertex(struct_vertex).value.clone();
-    match val_clone {
-        VertexValue::Bottom(b) => state.arena.alloc_val(VertexValue::Bottom(b), span),
+    enum FieldLookupPlan {
+        Bottom(BottomPayload),
+        StructHit {
+            is_optional: bool,
+            value: VertexId,
+        },
+        StructMiss {
+            is_eval_err: bool,
+        },
+        DisjunctionDefault(VertexId),
+        DisjunctionAmbig,
+        StdlibPkg(String),
+        CuePkg(VertexId),
+        IncompleteOther,
+        ConflictOther(&'static str),
+    }
+
+    let plan = match &state.arena.vertex(struct_vertex).value {
+        VertexValue::Bottom(b) => FieldLookupPlan::Bottom(b.clone()),
         VertexValue::Struct(st) => {
             if let Some(slot) = st.get_field(label) {
-                if slot.constraint == FieldConstraint::Optional {
-                    let name = state.hir.label(label);
-                    return state.arena.alloc_val(
-                        VertexValue::Bottom(BottomPayload::optional_miss(
-                            format!("optional field '{name}' is not present"),
-                            span,
-                        )),
-                        span,
-                    );
+                FieldLookupPlan::StructHit {
+                    is_optional: slot.constraint == FieldConstraint::Optional,
+                    value: slot.value,
                 }
-                let child = state.resolve_speculative(slot.value);
-                eval_vertex_with_policies(
-                    child,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
-                return child;
+            } else {
+                let is_eval_err = as_selector
+                    && (!label.is_definition() || st.is_closed)
+                    && !st.has_ellipsis
+                    && st.patterns.is_empty()
+                    && state.arena.vertex(struct_vertex).state == EvalState::Evaluated;
+                FieldLookupPlan::StructMiss { is_eval_err }
             }
+        }
+        VertexValue::Disjunction(disj) => {
+            if let Some(dv) = default_resolver.default_vertex(disj) {
+                FieldLookupPlan::DisjunctionDefault(dv)
+            } else {
+                FieldLookupPlan::DisjunctionAmbig
+            }
+        }
+        VertexValue::Builtin(BuiltinTarget::StdlibPkg { import_path }) => {
+            FieldLookupPlan::StdlibPkg(import_path.clone())
+        }
+        VertexValue::Builtin(BuiltinTarget::CuePackage { root_vertex, .. }) => {
+            FieldLookupPlan::CuePkg(*root_vertex)
+        }
+        other if is_incomplete_value(other) => FieldLookupPlan::IncompleteOther,
+        other => FieldLookupPlan::ConflictOther(kind_label(other)),
+    };
+
+    match plan {
+        FieldLookupPlan::Bottom(b) => state.arena.alloc_val(VertexValue::Bottom(b), span),
+        FieldLookupPlan::StructHit { is_optional, value } => {
+            if is_optional {
+                let name = state.hir.label(label);
+                return state.arena.alloc_val(
+                    VertexValue::Bottom(BottomPayload::optional_miss(
+                        format!("optional field '{name}' is not present"),
+                        span,
+                    )),
+                    span,
+                );
+            }
+            let child = state.resolve_speculative(value);
+            eval_vertex_with_policies(
+                child,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            child
+        }
+        FieldLookupPlan::StructMiss { is_eval_err } => {
             if state.arena.vertex(struct_vertex).state == EvalState::StructExpanding
                 && cycle_detector.is_evaluating(struct_vertex)
             {
@@ -895,33 +945,24 @@ where
                 format!("reference '{name}' not found")
             };
             let mut payload = BottomPayload::optional_miss(msg, span);
-            if as_selector
-                && (!label.is_definition() || st.is_closed)
-                && !st.has_ellipsis
-                && st.patterns.is_empty()
-                && state.arena.vertex(struct_vertex).state == EvalState::Evaluated
-            {
+            if is_eval_err {
                 payload.kind = BottomKind::EvalError;
             }
-            state
-                .arena
-                .alloc_val(VertexValue::Bottom(payload), span)
+            state.arena.alloc_val(VertexValue::Bottom(payload), span)
         }
-        VertexValue::Disjunction(disj) => {
-            if let Some(dv) = default_resolver.default_vertex(&disj) {
-                return eval_struct_field_lookup(
-                    dv,
-                    label,
-                    as_selector,
-                    span,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
-            }
+        FieldLookupPlan::DisjunctionDefault(dv) => eval_struct_field_lookup(
+            dv,
+            label,
+            as_selector,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        FieldLookupPlan::DisjunctionAmbig => {
             let name = state.hir.label(label);
             state.arena.alloc_val(
                 VertexValue::bottom(
@@ -932,7 +973,7 @@ where
                 span,
             )
         }
-        VertexValue::Builtin(BuiltinTarget::StdlibPkg { import_path }) => {
+        FieldLookupPlan::StdlibPkg(import_path) => {
             let sym_name = state.hir.label(label).to_string();
             match state.stdlib.lookup(&import_path, &sym_name) {
                 Some(StdlibMember::Constant(mv)) => {
@@ -961,21 +1002,19 @@ where
                 ),
             }
         }
-        VertexValue::Builtin(BuiltinTarget::CuePackage { root_vertex, .. }) => {
-            eval_struct_field_lookup(
-                root_vertex,
-                label,
-                true,
-                span,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            )
-        }
-        other if is_incomplete_value(&other) => {
+        FieldLookupPlan::CuePkg(root_vertex) => eval_struct_field_lookup(
+            root_vertex,
+            label,
+            true,
+            span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        ),
+        FieldLookupPlan::IncompleteOther => {
             let name = state.hir.label(label);
             state.arena.alloc_val(
                 VertexValue::Bottom(BottomPayload::optional_miss(
@@ -985,12 +1024,12 @@ where
                 span,
             )
         }
-        other => {
+        FieldLookupPlan::ConflictOther(kind_str) => {
             let name = state.hir.label(label);
             state.arena.alloc_val(
                 VertexValue::bottom(
                     BottomKind::Conflict,
-                    format!("cannot select '{name}' on {}", kind_label(&other)),
+                    format!("cannot select '{name}' on {kind_str}"),
                     span,
                 ),
                 span,
@@ -1019,7 +1058,7 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
-    let part_list: Vec<_> = state.hir.interp_parts(parts).to_vec();
+    let part_list: SmallVec<[_; 8]> = state.hir.interp_parts(parts).iter().cloned().collect();
     if is_bytes {
         let mut buf: Vec<u8> = Vec::new();
         for p in part_list {
@@ -1284,7 +1323,7 @@ where
     };
 
     state.arena.alloc_val(
-        VertexValue::List(ListData {
+        VertexValue::list_val(ListData {
             elems: out_elems,
             is_open,
             open_elem,
@@ -1632,7 +1671,7 @@ where
 
     let sliced = list.elems[lo as usize..hi as usize].to_vec();
     state.arena.alloc_val(
-        VertexValue::List(ListData {
+        VertexValue::list_val(ListData {
             elems: sliced,
             is_open: false,
             open_elem: None,
@@ -1674,8 +1713,8 @@ where
         default_resolver,
     );
     let func_val = state.arena.vertex(func_vid).value.clone();
-    let arg_exprs: Vec<_> = state.hir.expr_list(args).to_vec();
-    let mut arg_vids = Vec::with_capacity(arg_exprs.len());
+    let arg_exprs: SmallVec<[HirExprId; 4]> = state.hir.expr_list(args).iter().copied().collect();
+    let mut arg_vids: SmallVec<[VertexId; 4]> = SmallVec::with_capacity(arg_exprs.len());
     for ae in arg_exprs {
         let av = eval_expr_with_policies(
             ae,
@@ -1738,11 +1777,11 @@ where
             }
 
             let call_res = {
-                let views: Vec<ArenaView<'_>> = arg_vids
+                let views: SmallVec<[ArenaView<'_>; 4]> = arg_vids
                     .iter()
                     .map(|&av| ArenaView::from_vertex(av, &state.arena, state.hir.interner()))
                     .collect();
-                let refs: Vec<&dyn rescue_core::ValueView> = views
+                let refs: SmallVec<[&dyn rescue_core::ValueView; 4]> = views
                     .iter()
                     .map(|v| v as &dyn rescue_core::ValueView)
                     .collect();
@@ -1848,7 +1887,7 @@ where
         let vy = state.arena.alloc_val(vb, span);
         pair_st.ensure_field(lx, FieldConstraint::None, || vx);
         pair_st.ensure_field(ly, FieldConstraint::None, || vy);
-        let pair_vid = state.arena.alloc_val(VertexValue::Struct(pair_st), span);
+        let pair_vid = state.arena.alloc_val(VertexValue::struct_val(pair_st), span);
         let unified = unify_vertices_with_policies(
             cmp_vid,
             pair_vid,
@@ -2073,7 +2112,7 @@ where
                 );
             }
             let branches: Vec<(bool, VertexId)> =
-                list.elems.into_iter().map(|v| (false, v)).collect();
+                list.elems.iter().copied().map(|v| (false, v)).collect();
             let norm =
                 default_resolver.normalize_disjunction(branches, false, &mut state.arena, span);
             state.arena.alloc_val(norm, span)
@@ -2297,7 +2336,7 @@ where
             span,
         });
         return state.arena.alloc_val(
-            VertexValue::Bound(BoundData {
+            VertexValue::bound_val(BoundData {
                 constraints,
                 validators: SmallVec::new(),
             }),
@@ -3699,6 +3738,15 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     if depth > 256 {
         return;
     }
+    let can_memo_mat = state.pending_cycle_checks.is_empty()
+        && state.speculative_redirects.is_empty()
+        && state.eval_delegations.is_empty();
+    if can_memo_mat {
+        let v = state.arena.vertex(id);
+        if v.state == EvalState::Evaluated && (v.mat_flags & crate::graph::MAT_FULL) != 0 {
+            return;
+        }
+    }
     eval_vertex_with_policies(
         id,
         state,
@@ -3709,17 +3757,41 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
         default_resolver,
     );
 
+    if !matches!(
+        state.arena.vertex(id).value,
+        VertexValue::Struct(_) | VertexValue::List(_) | VertexValue::Disjunction(_)
+    ) {
+        if can_memo_mat && state.arena.vertex(id).state == EvalState::Evaluated {
+            state.arena.vertex_mut(id).mat_flags |= crate::graph::MAT_FULL | crate::graph::MAT_REGULAR;
+        }
+        return;
+    }
+
     let span = state.arena.vertex(id).span;
     let origin_structs = state.arena.vertex(id).origin_structs.clone();
     let conj_count = state.arena.vertex(id).conjuncts.len();
 
     if let Err(cyc) = cycle_detector.enter_struct_path(id, &origin_structs, conj_count, span) {
-        state.arena.vertex_mut(id).value = VertexValue::Bottom(cyc);
+        let vm = state.arena.vertex_mut(id);
+        vm.value = VertexValue::Bottom(cyc);
+        vm.mat_flags = 0;
         return;
     }
 
-    match state.arena.vertex(id).value.clone() {
-        VertexValue::Struct(st) => {
+    let mut did_full = true;
+    enum MatFullItem {
+        Struct(Arc<StructData>),
+        List(Arc<ListData>),
+        Disj(Option<VertexId>),
+    }
+    let item = match &state.arena.vertex(id).value {
+        VertexValue::Struct(st) => MatFullItem::Struct(Arc::clone(st)),
+        VertexValue::List(list) => MatFullItem::List(Arc::clone(list)),
+        VertexValue::Disjunction(disj) => MatFullItem::Disj(disj.default_vertex),
+        _ => unreachable!(),
+    };
+    match item {
+        MatFullItem::Struct(st) => {
             for slot in &st.fields {
                 if slot.constraint == FieldConstraint::Optional {
                     continue;
@@ -3736,7 +3808,7 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
                 );
             }
         }
-        VertexValue::List(list) => {
+        MatFullItem::List(list) => {
             for &elem in &list.elems {
                 materialize_vertex_with_policies(
                     elem,
@@ -3750,24 +3822,28 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
                 );
             }
         }
-        VertexValue::Disjunction(disj) => {
-            if let Some(dv) = disj.default_vertex {
-                materialize_vertex_with_policies(
-                    dv,
-                    depth + 1,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
-            }
+        MatFullItem::Disj(Some(dv)) => {
+            materialize_vertex_with_policies(
+                dv,
+                depth + 1,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
         }
-        _ => {}
+        MatFullItem::Disj(None) => {}
+    }
+    if depth >= 256 {
+        did_full = false;
     }
 
     cycle_detector.exit_struct_path();
+    if can_memo_mat && did_full && state.arena.vertex(id).state == EvalState::Evaluated {
+        state.arena.vertex_mut(id).mat_flags |= crate::graph::MAT_FULL | crate::graph::MAT_REGULAR;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3790,6 +3866,15 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
     if depth > 64 {
         return;
     }
+    let can_memo_mat = state.pending_cycle_checks.is_empty()
+        && state.speculative_redirects.is_empty()
+        && state.eval_delegations.is_empty();
+    if can_memo_mat {
+        let v = state.arena.vertex(id);
+        if v.state == EvalState::Evaluated && (v.mat_flags & crate::graph::MAT_REGULAR) != 0 {
+            return;
+        }
+    }
     eval_vertex_with_policies(
         id,
         state,
@@ -3800,6 +3885,16 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
         default_resolver,
     );
 
+    if !matches!(
+        state.arena.vertex(id).value,
+        VertexValue::Struct(_) | VertexValue::List(_)
+    ) {
+        if can_memo_mat && state.arena.vertex(id).state == EvalState::Evaluated {
+            state.arena.vertex_mut(id).mat_flags |= crate::graph::MAT_REGULAR;
+        }
+        return;
+    }
+
     let span = state.arena.vertex(id).span;
     let origin_structs = state.arena.vertex(id).origin_structs.clone();
     let conj_count = state.arena.vertex(id).conjuncts.len();
@@ -3807,12 +3902,24 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
         return;
     }
     if let Err(cyc) = cycle_detector.enter_struct_path(id, &origin_structs, conj_count, span) {
-        state.arena.vertex_mut(id).value = VertexValue::Bottom(cyc);
+        let vm = state.arena.vertex_mut(id);
+        vm.value = VertexValue::Bottom(cyc);
+        vm.mat_flags = 0;
         return;
     }
 
-    match state.arena.vertex(id).value.clone() {
-        VertexValue::Struct(st) => {
+    let mut early_break = false;
+    enum MatRegItem {
+        Struct(Arc<StructData>),
+        List(Arc<ListData>),
+    }
+    let item = match &state.arena.vertex(id).value {
+        VertexValue::Struct(st) => MatRegItem::Struct(Arc::clone(st)),
+        VertexValue::List(list) => MatRegItem::List(Arc::clone(list)),
+        _ => unreachable!(),
+    };
+    match item {
+        MatRegItem::Struct(st) => {
             for slot in &st.fields {
                 if !slot.label.is_regular() || slot.constraint == FieldConstraint::Optional {
                     continue;
@@ -3831,11 +3938,12 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
                     &state.arena.vertex(slot.value).value,
                     &state.arena,
                 ) {
+                    early_break = true;
                     break;
                 }
             }
         }
-        VertexValue::List(list) => {
+        MatRegItem::List(list) => {
             for &elem in &list.elems {
                 materialize_regular_for_disjunction(
                     elem,
@@ -3851,14 +3959,17 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
                     &state.arena.vertex(elem).value,
                     &state.arena,
                 ) {
+                    early_break = true;
                     break;
                 }
             }
         }
-        _ => {}
     }
 
     cycle_detector.exit_struct_path();
+    if can_memo_mat && !early_break && depth < 64 && state.arena.vertex(id).state == EvalState::Evaluated {
+        state.arena.vertex_mut(id).mat_flags |= crate::graph::MAT_REGULAR;
+    }
 }
 
 // ============================================================================
@@ -4207,12 +4318,12 @@ fn int_lower_type(lo: &str, span: Span) -> VertexValue {
     let lo_i = parse_cue_int(lo).unwrap_or_else(|_| CueInt::zero());
     VertexValue::Int {
         concrete: None,
-        bounds: smallvec::smallvec![BoundConstraint {
+        bounds: vec![BoundConstraint {
             op: BoundOp::Ge,
             rhs: BoundRhs::Int(lo_i),
             span,
         }],
-        validators: SmallVec::new(),
+        validators: Vec::new(),
     }
 }
 
@@ -4221,7 +4332,7 @@ fn int_range_type(lo: &str, hi: &str, span: Span) -> VertexValue {
     let hi_i = parse_cue_int(hi).unwrap_or_else(|_| CueInt::zero());
     VertexValue::Int {
         concrete: None,
-        bounds: smallvec::smallvec![
+        bounds: vec![
             BoundConstraint {
                 op: BoundOp::Ge,
                 rhs: BoundRhs::Int(lo_i),
@@ -4233,7 +4344,7 @@ fn int_range_type(lo: &str, hi: &str, span: Span) -> VertexValue {
                 span,
             },
         ],
-        validators: SmallVec::new(),
+        validators: Vec::new(),
     }
 }
 
@@ -4242,7 +4353,7 @@ fn float_range_type(lo: &str, hi: &str, span: Span) -> VertexValue {
     let hi_f = parse_cue_float(hi).unwrap_or_else(|_| CueFloat::from_cue_int(&CueInt::zero()));
     VertexValue::Float {
         concrete: None,
-        bounds: smallvec::smallvec![
+        bounds: vec![
             BoundConstraint {
                 op: BoundOp::Ge,
                 rhs: BoundRhs::Float(lo_f),
@@ -4254,7 +4365,7 @@ fn float_range_type(lo: &str, hi: &str, span: Span) -> VertexValue {
                 span,
             },
         ],
-        validators: SmallVec::new(),
+        validators: Vec::new(),
     }
 }
 
@@ -4410,12 +4521,13 @@ fn strip_inherited_closed_recursive(st: &mut StructData, arena: &mut EvalArena) 
         if !f.label.is_regular() {
             continue;
         }
-        if let VertexValue::Struct(ref mut sub) = arena.vertex(f.value).value.clone() {
-            if has_inherited_closed_recursive(sub, arena) {
-                strip_inherited_closed_recursive(sub, arena);
-                let span = arena.vertex(f.value).span;
-                f.value = arena.alloc_val(VertexValue::Struct(sub.clone()), span);
-            }
+        if let VertexValue::Struct(sub_arc) = &arena.vertex(f.value).value
+            && has_inherited_closed_recursive(sub_arc, arena)
+        {
+            let mut sub = (**sub_arc).clone();
+            strip_inherited_closed_recursive(&mut sub, arena);
+            let span = arena.vertex(f.value).span;
+            f.value = arena.alloc_val(VertexValue::struct_val(sub), span);
         }
     }
 }
@@ -4427,8 +4539,14 @@ pub(crate) fn apply_inherited_closed_to_value(
     arena: &mut EvalArena,
 ) {
     match val {
-        VertexValue::Struct(st) => {
-            if !st.has_ellipsis && !st.closed_sets.iter().any(|cs| cs.from_enclosing_def && cs.def_env == Some(env)) {
+        VertexValue::Struct(st_arc) => {
+            if !st_arc.has_ellipsis
+                && !st_arc
+                    .closed_sets
+                    .iter()
+                    .any(|cs| cs.from_enclosing_def && cs.def_env == Some(env))
+            {
+                let st = Arc::make_mut(st_arc);
                 let allowed_fields: SmallVec<[LabelId; 8]> = st
                     .fields
                     .iter()
@@ -4451,10 +4569,13 @@ pub(crate) fn apply_inherited_closed_to_value(
             }
         }
         VertexValue::Disjunction(disj) => {
-            for b in &disj.variants {
+            let variants = disj.variants.clone();
+            for b in &variants {
                 let mut bv = arena.vertex(b.vertex).value.clone();
                 apply_inherited_closed_to_value(&mut bv, env, span, arena);
-                arena.vertex_mut(b.vertex).value = bv;
+                let vm = arena.vertex_mut(b.vertex);
+                vm.value = bv;
+                vm.mat_flags = 0;
             }
         }
         _ => {}
