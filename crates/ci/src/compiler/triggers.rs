@@ -233,7 +233,7 @@ impl Compiler {
     }
 
     /// What the project's instance is built from, when it can be loaded.
-    fn configuration_sources(&self) -> Option<cuengine::InstanceSources> {
+    fn configuration_sources(&self) -> Option<cuenv_core::cue::InstanceSources> {
         const PACKAGE: &str = "cuenv";
         let module_root = self.options.module_root.as_ref()?;
         let directory = match self.options.project_path.as_deref() {
@@ -242,7 +242,7 @@ impl Compiler {
             }
             _ => module_root.clone(),
         };
-        cuengine::instance_sources(module_root, &directory, PACKAGE)
+        cuenv_core::cue::instance_sources(module_root, &directory, PACKAGE)
             .inspect_err(|error| {
                 tracing::debug!(
                     directory = %directory.display(),

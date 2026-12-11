@@ -25,20 +25,20 @@ Read the current release rules before acting:
 
 2. Bump versions:
    - In root `Cargo.toml`, set `[workspace.package].version` to the new bare semver.
-   - In root `Cargo.toml`, set every internal path dependency under `[workspace.dependencies]` (`cuenv-*` and `cuengine`) to the same version.
+   - In root `Cargo.toml`, set every internal path dependency under `[workspace.dependencies]` (`cuenv-*`) to the same version.
    - Do not edit `cue.mod/module.cue` for a release-only version bump unless there is a separate CUE module metadata change.
 
 3. Refresh and verify the lockfiles:
    - Run `cuenv exec -- cargo update --workspace`.
    - Run `cuenv exec -- cargo metadata --locked --format-version 1`.
    - Inspect `git diff -- Cargo.lock`; expected release-only lockfile changes are workspace package version entries matching the new version.
-   - `apps/cuetty` is a separate Cargo workspace with its own `Cargo.lock` that pins the path dependency `cuengine`. Set that entry's `version` to the new version, then run `cuenv exec -- cargo metadata --locked --format-version 1 --manifest-path apps/cuetty/Cargo.toml`. Its diff must be that one line. A stale entry fails the `checks.cuetty` CI job on the release commit, after the tag already exists.
+   - `apps/cuetty` is a separate Cargo workspace with its own `Cargo.lock` (it depends on pinned `rscue-*` git crates and has no workspace path dependencies). Run `cuenv exec -- cargo metadata --locked --format-version 1 --manifest-path apps/cuetty/Cargo.toml` to verify its lockfile stays valid.
 
 4. Write the release notes:
    - Add `docs/releases/<version>.md`, headed `# cuenv <version>`, summarizing the user-visible changes since the previous release with links to their pull requests. Follow the previous notes in `docs/releases/`.
 
 5. Validate before committing or tagging:
-   - For a release-only version bump from an already-green `main`, do not rerun local tests or the full root flake gate. Verify `HEAD` matches `origin/main`, confirm `cuenv-ci`, `cuenv-darwin`, and `cuenv-arm` are all green for that commit (pull requests run neither macOS nor ARM jobs), run the lockfile and metadata checks above, inspect that `Cargo.lock` only updates workspace package versions, verify `Cargo.toml`, `Cargo.lock`, and the `cuengine` entry in `apps/cuetty/Cargo.lock` agree on the target version, and run `git diff --check`.
+   - For a release-only version bump from an already-green `main`, do not rerun local tests or the full root flake gate. Verify `HEAD` matches `origin/main`, confirm `cuenv-ci`, `cuenv-darwin`, and `cuenv-arm` are all green for that commit (pull requests run neither macOS nor ARM jobs), run the lockfile and metadata checks above, inspect that `Cargo.lock` only updates workspace package versions, verify `Cargo.toml` and `Cargo.lock` agree on the target version, and run `git diff --check`.
    - For releases that include code, schema, CI/release workflow, dependency, feature, or behavior changes beyond the version bump, run `cuenv fmt --fix`, `git diff --check`, and `nix flake check -L --accept-flake-config`.
    - If docs, schema, prompts, examples, or `.agents/skills/**` changed, also run `cuenv task ci.schema-docs-check`.
    - Do not tag, create a GitHub release, publish, request review, merge, or release if a required check failed or was skipped.

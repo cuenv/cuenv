@@ -8,8 +8,11 @@ use crate::terminal::config::{
     CursorBlink, MinimumContrast, MotionPreference, Rgb, SystemAppearance, TerminalConfig,
     ThemeChoice, ThemeColors,
 };
-use cuengine::{ModuleEvalOptions, UnifySource};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use rscue_core::{BottomKind, InMemorySourceMap, Severity, VecDiagnosticSink};
+use rscue_evaluator::{CueEvaluator, EvalOptions};
+use rscue_export::{Exporter, JsonExporter, JsonOptions};
+use rscue_loader::{DefaultCueLoader, LoadOptions, LoadResult, LoaderError, PackageLoader};
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -636,79 +639,210 @@ impl ConfigSource {
     /// (`rail: *"#89b4fa" | string`). Without a directory package the
     /// global package applies alone.
     pub fn evaluate(&self) -> Evaluation {
-        let global = self.existing_global_dir();
-        let unify = global
-            .iter()
-            .map(|dir| UnifySource {
-                dir: dir.to_string_lossy().into_owned(),
-                module_root: nearest_module_root(dir)
-                    .map(|root| root.to_string_lossy().into_owned()),
-            })
-            .collect();
-        let local = evaluate_cuetty_instance(&self.target_dir, self.module_root.as_deref(), unify);
-        let value = match (local, &global) {
-            (Ok(None), Some(global)) => {
-                evaluate_cuetty_instance(global, nearest_module_root(global).as_deref(), Vec::new())
-            }
-            (local, _) => local,
+        let mut source_map = InMemorySourceMap::new();
+        let local_target = PackageTarget {
+            target_dir: &self.target_dir,
+            module_root: self.module_root.as_deref(),
+            package: PACKAGE,
         };
-        match value {
-            Ok(Some(value)) => parse_value(value),
+        let local = match load_package_result(&local_target, &mut source_map) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                return Evaluation::Invalid(format!("Cuetty CUE evaluation failed: {error}"));
+            }
+        };
+        let global_dir = self
+            .existing_global_dir()
+            .filter(|dir| *dir != self.target_dir);
+        let global = global_dir.as_deref().map(|dir| {
+            let module_root = nearest_module_root(dir);
+            let target = PackageTarget {
+                target_dir: dir,
+                module_root: module_root.as_deref(),
+                package: PACKAGE,
+            };
+            load_package_result(&target, &mut source_map)
+        });
+        let loaded = match (local, global) {
+            (Some(mut local), Some(Ok(Some(extra)))) => {
+                merge_unify_load(&mut local, extra);
+                Some(local)
+            }
+            (_, Some(Err(error))) => {
+                return Evaluation::Invalid(format!("Cuetty CUE evaluation failed: {error}"));
+            }
+            (Some(local), _) => Some(local),
+            (None, Some(Ok(global))) => global,
+            (None, None) => None,
+        };
+        let Some(loaded) = loaded else {
             // No `package cuetty` in this directory or the global one.
-            Ok(None) => Evaluation::Absent,
-            Err(error) => Evaluation::Invalid(error),
+            return Evaluation::Absent;
+        };
+        match eval_loaded_to_json(&loaded, source_map) {
+            Ok(value) => parse_value(value),
+            Err(error) => Evaluation::Invalid(format!("Cuetty CUE evaluation failed: {error}")),
         }
     }
 
     pub fn evaluate_project(&self) -> ProjectEvaluation {
-        let module_root = self.module_root.as_deref().unwrap_or(&self.target_dir);
-        let options = ModuleEvalOptions {
-            recursive: false,
-            package_name: Some(PROJECT_PACKAGE.into()),
-            target_dir: Some(self.target_dir.to_string_lossy().into_owned()),
-            ..Default::default()
+        let mut source_map = InMemorySourceMap::new();
+        let target = PackageTarget {
+            target_dir: &self.target_dir,
+            module_root: self.module_root.as_deref(),
+            package: PROJECT_PACKAGE,
         };
-        let module = match cuengine::evaluate_module(module_root, PROJECT_PACKAGE, Some(&options)) {
-            Ok(module) => module,
+        let loaded = match load_package_result(&target, &mut source_map) {
+            Ok(Some(loaded)) => loaded,
+            Ok(None) => return ProjectEvaluation::Absent,
             Err(error) => {
                 return ProjectEvaluation::Invalid(format!(
                     "Cuetty task evaluation failed: {error}"
                 ));
             }
         };
-        let Some(value) = module
-            .instances
-            .get(".")
-            .or_else(|| module.instances.values().next())
-        else {
-            return ProjectEvaluation::Absent;
-        };
-        parse_project(value)
+        match eval_loaded_to_json(&loaded, source_map) {
+            Ok(value) => parse_project(&value),
+            Err(error) => {
+                ProjectEvaluation::Invalid(format!("Cuetty task evaluation failed: {error}"))
+            }
+        }
     }
 }
 
-/// Evaluates `package cuetty` in exactly `target_dir`, unified with `unify`.
-/// `Ok(None)` means the directory holds no such package.
-fn evaluate_cuetty_instance(
-    target_dir: &Path,
-    module_root: Option<&Path>,
-    unify: Vec<UnifySource>,
-) -> Result<Option<serde_json::Value>, String> {
-    let options = ModuleEvalOptions {
-        recursive: false,
-        package_name: Some(PACKAGE.into()),
-        target_dir: Some(target_dir.to_string_lossy().into_owned()),
-        unify,
-        ..Default::default()
+struct PackageTarget<'a> {
+    target_dir: &'a Path,
+    module_root: Option<&'a Path>,
+    package: &'a str,
+}
+
+fn load_package_result(
+    target: &PackageTarget<'_>,
+    source_map: &mut InMemorySourceMap,
+) -> Result<Option<LoadResult>, String> {
+    let mut loader = DefaultCueLoader::default();
+    let options = LoadOptions {
+        parallel: false,
+        ..LoadOptions::default()
     };
-    let module =
-        cuengine::evaluate_module(module_root.unwrap_or(target_dir), PACKAGE, Some(&options))
-            .map_err(|error| format!("Cuetty CUE evaluation failed: {error}"))?;
-    Ok(module
-        .instances
-        .get(".")
-        .or_else(|| module.instances.values().next())
-        .cloned())
+    let working_dir = target.module_root.unwrap_or(target.target_dir);
+    let package_target = format!("{}:{}", target.target_dir.display(), target.package);
+    let mut diags = VecDiagnosticSink::new();
+    let loaded = match loader.load_package(
+        working_dir,
+        &package_target,
+        &options,
+        source_map,
+        &mut diags,
+    ) {
+        Ok(loaded) => loaded,
+        Err(LoaderError::NoCueFiles { .. }) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let errors: Vec<String> = diags
+        .diagnostics()
+        .iter()
+        .filter(|diag| diag.severity == Severity::Error)
+        .map(|diag| diag.message.clone())
+        .collect();
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    Ok(Some(loaded))
+}
+
+fn merge_unify_load(base: &mut LoadResult, extra: LoadResult) {
+    let Some(&base_root_idx) = base.roots.first() else {
+        *base = extra;
+        return;
+    };
+    let Some(&extra_root_idx) = extra.roots.first() else {
+        return;
+    };
+    let mut extra_root_pkg = None;
+    for (idx, pkg) in extra.packages.into_iter().enumerate() {
+        if idx == extra_root_idx {
+            extra_root_pkg = Some(pkg);
+            continue;
+        }
+        if !base.by_key.contains_key(&pkg.import_path) {
+            let new_idx = base.packages.len();
+            base.by_key.insert(pkg.import_path.clone(), new_idx);
+            base.packages.push(pkg);
+        }
+    }
+    if let Some(extra_root) = extra_root_pkg {
+        let base_root = &mut base.packages[base_root_idx];
+        for file in extra_root.files {
+            if !base_root
+                .files
+                .iter()
+                .any(|existing| existing.file_id == file.file_id)
+            {
+                base_root.files.push(file);
+            }
+        }
+        for (raw, canonical) in extra_root.resolved_import_map {
+            base_root
+                .resolved_import_map
+                .entry(raw)
+                .or_insert(canonical);
+        }
+        for stdlib_import in extra_root.stdlib_imports {
+            if !base_root.stdlib_imports.contains(&stdlib_import) {
+                base_root.stdlib_imports.push(stdlib_import);
+            }
+        }
+        for pkg_import in extra_root.package_imports {
+            if !base_root.package_imports.contains(&pkg_import) {
+                base_root.package_imports.push(pkg_import);
+            }
+        }
+    }
+}
+
+fn eval_loaded_to_json(
+    loaded: &LoadResult,
+    source_map: InMemorySourceMap,
+) -> Result<serde_json::Value, String> {
+    let output = CueEvaluator::new()
+        .eval_loaded(loaded, source_map, &EvalOptions::new())
+        .map_err(|error| error.to_string())?;
+    if output.has_errors() {
+        let diag_errors: Vec<String> = output
+            .diagnostics
+            .iter()
+            .filter(|diag| diag.severity == Severity::Error)
+            .map(|diag| diag.message.clone())
+            .collect();
+        if !diag_errors.is_empty() {
+            return Err(diag_errors.join("\n"));
+        }
+        let root_errors: Vec<String> = output
+            .value
+            .collect_errors()
+            .into_iter()
+            .map(|info| info.message.into_owned())
+            .collect();
+        if !root_errors.is_empty() {
+            return Err(root_errors.join("\n"));
+        }
+        return Err("CUE evaluation failed".to_owned());
+    }
+    let hard_errors: Vec<String> = output
+        .value
+        .collect_errors()
+        .into_iter()
+        .filter(|info| !info.kind.is_incomplete() && info.kind != BottomKind::Cycle)
+        .map(|info| info.message.into_owned())
+        .collect();
+    if !hard_errors.is_empty() {
+        return Err(hard_errors.join("\n"));
+    }
+    let json = JsonExporter::new(JsonOptions::compact().with_lenient(true))
+        .export_to_string(&output.value)
+        .map_err(|error| error.to_string())?;
+    serde_json::from_str(&json).map_err(|error| error.to_string())
 }
 
 /// `$XDG_CONFIG_HOME/cuetty`, falling back to `~/.config/cuetty`.

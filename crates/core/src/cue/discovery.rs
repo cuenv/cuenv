@@ -241,7 +241,7 @@ fn collect_ancestor_env_files(
 ///
 /// # Returns
 /// The canonical paths of the directories containing matching env.cue files.
-/// The paths are suitable for use with `cuengine::evaluate_module` with `TargetDir` option.
+/// The paths are suitable for use with `crate::cue::evaluate_module` with `TargetDir` option.
 #[must_use]
 pub fn discover_env_cue_directories(module_root: &Path, expected_package: &str) -> Vec<PathBuf> {
     let mut directories = Vec::new();

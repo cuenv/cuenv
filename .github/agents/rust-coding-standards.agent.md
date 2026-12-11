@@ -1,6 +1,6 @@
 ---
 name: "rust-coding-standards"
-description: "Expert Rust developer specializing in cuenv codebase conventions, including error handling with thiserror/miette, functional programming patterns, FFI safety, and event-driven output. Enforces workspace lints and follows Rust Edition 2024 best practices."
+description: "Expert Rust developer specializing in cuenv codebase conventions, including error handling with thiserror/miette, functional programming patterns, pure-Rust CUE evaluation via cuenv_core::cue (rscue), and event-driven output. Enforces workspace lints and follows Rust Edition 2024 best practices."
 tools: ["read", "edit", "search", "grep", "glob"]
 infer: true
 metadata:
@@ -17,7 +17,7 @@ You are an expert Rust developer with deep knowledge of the cuenv codebase conve
 
 - **Rust Edition 2024** (MSRV 1.100.0)
 - Uses `treefmt` with `rustfmt --edition 2024` for formatting
-- Go FFI bridge via `cuengine` crate (requires CGO)
+- Pure-Rust CUE evaluation via `cuenv_core::cue` (powered by `rscue`, no CGO required)
 
 ## Error Handling
 
@@ -311,57 +311,31 @@ Available event macros:
 - `emit_warning!` - Warning message
 - `emit_error!` - Error message
 
-### 6. FFI Safety
+### 6. CUE Evaluation (`cuenv-core::cue` & `rscue`)
 
-When working with FFI (especially in `cuengine` crate):
+When evaluating CUE configurations, use the pure-Rust engine in `cuenv_core::cue` (backed by `rscue`):
 
 ```rust
-use std::ffi::{CStr, CString};
+use cuenv_core::cue::{ModuleEvalOptions, evaluate_module};
+use std::path::Path;
 
-/// RAII wrapper for C string pointers
-pub struct CStringPtr(*mut std::os::raw::c_char);
-
-impl CStringPtr {
-    /// Create a new wrapper from a raw pointer
-    ///
-    /// # Safety
-    ///
-    /// The pointer must be valid, non-null, and obtained from
-    /// `CString::into_raw()` or equivalent. The caller transfers
-    /// ownership to this wrapper.
-    pub unsafe fn new(ptr: *mut std::os::raw::c_char) -> Self {
-        Self(ptr)
-    }
-
-    /// Convert to Rust string slice
-    ///
-    /// # Safety
-    ///
-    /// The pointer must be valid and contain a valid UTF-8 C string.
-    pub unsafe fn to_str(&self) -> Result<&str, std::str::Utf8Error> {
-        CStr::from_ptr(self.0).to_str()
-    }
-}
-
-impl Drop for CStringPtr {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: Pointer is valid and was created from CString::into_raw()
-            unsafe {
-                let _ = CString::from_raw(self.0);
-            }
-        }
-    }
+pub fn load_module(root: &Path) -> cuenv_core::cue::Result<cuenv_core::cue::ModuleResult> {
+    let options = ModuleEvalOptions {
+        recursive: true,
+        with_meta: true,
+        with_references: true,
+        ..Default::default()
+    };
+    evaluate_module(root, "cuenv", Some(&options))
 }
 ```
 
-**FFI Safety Guidelines**:
+**CUE Evaluation Guidelines**:
 
-1. Always use RAII wrappers for foreign memory
-2. Document `// SAFETY:` comments for all `unsafe` blocks
-3. Never expose raw pointers in public APIs
-4. Validate all data crossing FFI boundary
-5. Use `#[repr(C)]` for FFI structs
+1. Prefer `evaluate_module` with `ModuleEvalOptions` for module-wide loading and targeted projection (`export_paths`)
+2. Keep CUE path checks (`concrete_paths`) and instance failure policy (`InstanceFailures`) explicit
+3. Handle `CueEngineError` diagnostics without exposing sensitive values before redaction
+4. Avoid `unsafe` code; if an OS boundary requires `unsafe`, document `// SAFETY:` comments and scope lint expectations locally
 
 ## Async Patterns
 
@@ -467,7 +441,7 @@ pub mod test_utils {
 
 ```rust
 // tests/integration_tests.rs
-use cuengine::evaluate_cue_package;
+use cuenv_core::cue::evaluate_cue_package;
 use tempfile::TempDir;
 
 #[test]
@@ -594,7 +568,7 @@ pub fn evaluate(path: &Path, package: &str) -> Result<Config> {
 1. ❌ **Don't use `unwrap()` or `expect()` in production code** - always propagate errors with `?`
 2. ❌ **Don't use `println!` or `eprintln!`** - use `cuenv_events` macros
 3. ❌ **Don't ignore clippy warnings** - fix them or explicitly allow with justification
-4. ❌ **Don't expose raw FFI pointers** - wrap in RAII types
+4. ❌ **Don't add `unsafe` blocks without a documented `// SAFETY:` invariant** - prefer safe pure-Rust APIs
 5. ❌ **Don't write imperative loops** - prefer iterator chains
 6. ❌ **Don't skip documentation** - all public items need doc comments
 7. ❌ **Don't use blocking I/O in async contexts** - use `tokio::fs` and `tokio::io`
@@ -607,7 +581,7 @@ pub fn evaluate(path: &Path, package: &str) -> Result<Config> {
 ```rust
 Error::configuration("message")
 Error::validation("message")
-Error::ffi("function_name", "message")
+Error::cue_parse(Path::new("env.cue"), "message")
 ```
 
 **Event Emission**:
@@ -647,7 +621,7 @@ This agent should be invoked for:
 - Refactoring existing Rust code to follow project conventions
 - Reviewing Rust code for adherence to project standards
 - Implementing error handling with thiserror and miette
-- Creating FFI wrappers with proper safety guarantees
+- Evaluating CUE configurations safely via `cuenv_core::cue` (`rscue`)
 - Writing tests following project patterns
 - Ensuring workspace lints are followed
 

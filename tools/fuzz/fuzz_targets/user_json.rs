@@ -18,7 +18,11 @@ fuzz_target!(|data: &[u8]| {
     };
     // Whatever reads exactly has numbers that scan: the counts must agree.
     let scanned = tokens.expect("a document that reads must scan").len();
-    assert_eq!(scanned, count_numbers(&value), "a number was lost or invented");
+    assert_eq!(
+        scanned,
+        count_numbers(&value),
+        "a number was lost or invented"
+    );
 
     let written = serde_json::to_string(&value).expect("a value serialises");
     let again = parse_json_preserving_numbers(&written, &[])

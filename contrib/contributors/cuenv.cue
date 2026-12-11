@@ -106,8 +106,7 @@ import "github.com/cuenv/cuenv/schema"
 	}]
 }
 
-// #CuenvNative builds cuenv using native Rust/Go toolchains (no Nix)
-// build.rs automatically compiles the Go CUE bridge via `go build`
+// #CuenvNative builds cuenv using the native Rust toolchain (no Nix)
 #CuenvNative: schema.#Contributor & {
 	id: "cuenv"
 	when: cuenvSource: ["native"]
@@ -119,22 +118,10 @@ import "github.com/cuenv/cuenv/schema"
 			provider: github: uses: "dtolnay/rust-toolchain@stable"
 		},
 		{
-			id:       "cuenv.setup.go"
-			label:    "Setup Go"
-			priority: 6
-			provider: github: {
-				uses: "actions/setup-go@v7"
-				with: {
-					"go-version-file":       "crates/cuengine/go.mod"
-					"cache-dependency-path": "crates/cuengine/go.sum"
-				}
-			}
-		},
-		{
 			id:        "cuenv.setup"
 			label:     "Build cuenv"
 			priority:  10
-			dependsOn: ["cuenv.setup.rust", "cuenv.setup.go"]
+			dependsOn: ["cuenv.setup.rust"]
 			env: GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
 			script: """
 				cargo build --release -p cuenv

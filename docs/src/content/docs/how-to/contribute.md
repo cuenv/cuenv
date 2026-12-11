@@ -12,7 +12,6 @@ We welcome contributions to cuenv! This guide will help you get started with con
 - Rust 1.100.0+ (install via [rustup](https://rustup.rs/))
 - Git for version control
 - Nix (optional, for reproducible development environment)
-- Go 1.26+ (for CUE engine development)
 
 ### Development Setup
 
@@ -70,7 +69,6 @@ git checkout -b feature/my-new-feature
 nix flake check -L --accept-flake-config
 
 # Run specific crate tests
-cuenv exec -- cargo test -p cuengine
 cuenv exec -- cargo test -p cuenv-core
 cuenv exec -- cargo test -p cuenv --lib
 
@@ -215,18 +213,18 @@ use std::path::Path;
 ///
 /// # Errors
 ///
-/// Returns any evaluation or deserialization error emitted by the Go bridge.
+/// Returns any evaluation or deserialization error emitted by the CUE evaluator.
 ///
 /// # Examples
 ///
 /// ```rust
 /// # use std::path::Path;
-/// let json = cuengine::evaluate_cue_package(Path::new("./config"), "cuenv")?;
+/// let json = cuenv_core::cue::evaluate_cue_package(Path::new("./config"), "cuenv")?;
 /// assert!(json.contains("env"));
-/// # Ok::<_, cuengine::CueEngineError>(())
+/// # Ok::<_, cuenv_core::cue::CueEngineError>(())
 /// ```
-pub fn load_manifest(dir: &Path) -> cuengine::Result<Project> {
-    cuengine::evaluate_cue_package_typed(dir, "cuenv")
+pub fn load_manifest(dir: &Path) -> cuenv_core::cue::Result<Project> {
+    cuenv_core::cue::evaluate_cue_package_typed(dir, "cuenv")
 }
 ````
 
@@ -286,7 +284,7 @@ cuenv exec -- cargo test -p cuenv --test nix_flake_hook --test nix_flake_path --
 
 The full flake gate runs the workspace nextest suite, BDD scenarios (including
 failure on undefined or skipped steps), all-feature
-Rustdoc tests, Cuetty's ignored PTY tests, the Go bridge scaling test, and the
+Rustdoc tests, Cuetty's ignored PTY tests, and the
 ignored infrastructure suites against local test services. To run every test,
 also execute these host-only partitions in the Nix development shell:
 
@@ -309,7 +307,7 @@ Write tests using Rust's built-in test framework:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cuengine::evaluate_cue_package;
+    use cuenv_core::cue::evaluate_cue_package;
     use std::path::Path;
 
     #[test]
@@ -325,8 +323,8 @@ mod tests {
 ```
 cuenv/
 ├── crates/
-│   ├── cuengine/          # CUE evaluation engine
-│   ├── cuenv-core/        # Core library
+│   ├── core/              # Core library & pure-Rust CUE evaluation (src/cue/)
+│   ├── manifest/          # Schema DTO types
 │   ├── cuenv/             # CLI application
 │   ├── cuenv-events/      # Event system
 │   ├── cuenv-ci/          # CI support
@@ -348,14 +346,13 @@ When adding new features:
 4. **Document**: Update relevant documentation
 5. **Performance**: Consider performance implications
 
-### Working with FFI
+### Working with the CUE Engine
 
-For changes to the CUE engine FFI:
+For changes to the pure-Rust CUE evaluation engine (`rscue`):
 
-1. **Go Side**: Update `crates/cuengine/bridge.go`
-2. **Rust Side**: Update `crates/cuengine/src/lib.rs`
-3. **Test Both**: Ensure both Go and Rust tests pass
-4. **Memory Safety**: Verify proper memory management
+1. **Evaluation & Loading**: Update modules under `crates/core/src/cue/` (`engine.rs`, `export.rs`, `metadata.rs`, `sources.rs`, `task_names.rs`, `vfs.rs`)
+2. **Error Types**: Keep `crates/core/src/cue/error.rs` and `crates/core/src/error.rs` aligned
+3. **Test Thoroughly**: Run `cuenv exec -- cargo test -p cuenv-core` (including integration and edge-case suites)
 
 ## Documentation Contributions
 

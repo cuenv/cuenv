@@ -28,10 +28,9 @@ updates:
       - dependency-name: "tokio*"
         update-types: ["version-update:semver-patch"]
 
-  # Go dependencies for cuengine bridge
+  # Go dependencies for infrastructure test providers
   - package-ecosystem: "gomod"
     directories:
-      - "/crates/cuengine"
       - "/crates/infrastructure/tests/fake_provider"
     schedule:
       interval: "weekly"

@@ -75,7 +75,6 @@ cuenv-ignore = { workspace = true }
 cuenv-release = { workspace = true }
 cuenv-services = { workspace = true }
 cuenv-infrastructure = { workspace = true }
-cuengine = { workspace = true }
 # The HTTP transport takes its TLS from the workspace's reqwest features.
 gix = { workspace = true, features = ["index", "status", "dirwalk", "worktree-mutation", "blocking-network-client", "blocking-http-transport-reqwest"] }
 glob = { workspace = true }

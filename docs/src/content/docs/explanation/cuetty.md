@@ -427,7 +427,7 @@ Cuetty also evaluates package `cuetty` in `$XDG_CONFIG_HOME/cuetty`, falling
 back to `~/.config/cuetty` when `XDG_CONFIG_HOME` is unset or relative. As with
 directory configuration, any `.cue` filename may provide the package; there is
 no fixed `config.cue`. The global package is CUE-unified with the active
-directory's package by the evaluator (`cuengine`'s `unify` option), not merged
+directory's package by the evaluator (`cuenv_core::cue`'s `unify` option), not merged
 by Cuetty. Unification means a concrete global value conflicts with a
 different directory value, so global values meant to be overridden are written
 as defaults:

@@ -86,7 +86,7 @@ const nimbusConfig = defineNimbusConfig({
           { label: "Cuetty daily-driver roadmap", link: "/explanation/cuetty-daily-driver-roadmap/" },
           { label: "Cuetty M0 capability evidence", link: "/explanation/cuetty-m0-capability-report/" },
           { label: "Cuetty gap analysis", link: "/explanation/cuetty-gap-analysis/" },
-          { label: "cuengine", link: "/explanation/cuengine/" },
+          { label: "CUE evaluation", link: "/explanation/cuengine/" },
           { label: "cuenv-codeowners", link: "/explanation/cuenv-codeowners/" },
           { label: "cuenv-events", link: "/explanation/cuenv-events/" },
           { label: "cuenv-codegen", link: "/explanation/cuenv-codegen/" },

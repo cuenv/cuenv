@@ -14,11 +14,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cuengine::{
+use cuenv_core::ModuleEvaluation;
+use cuenv_core::cue::{
     InstanceFailures, ModuleEvalOptions, PackageScope, SkippedDirectories, SkippedDirectory,
     SkippedReason,
 };
-use cuenv_core::ModuleEvaluation;
 use cuenv_core::error::{CueDiagnosticKind, CueFailure};
 
 use cuenv_core::manifest::Project;
@@ -941,7 +941,7 @@ enum ScanScope<'package> {
 fn module_instances(
     module_root: &Path,
     scope: ScanScope<'_>,
-) -> Result<ModuleInstances, cuengine::CueEngineError> {
+) -> Result<ModuleInstances, cuenv_core::cue::CueEngineError> {
     let (package_scope, package_name) = match scope {
         ScanScope::AllPackages => (PackageScope::All, ""),
         ScanScope::Package(package) => (PackageScope::Named, package),
@@ -958,7 +958,7 @@ fn module_instances(
         ),
         ..Default::default()
     };
-    let evaluation = cuengine::evaluate_module(module_root, package_name, Some(&options))?;
+    let evaluation = cuenv_core::cue::evaluate_module(module_root, package_name, Some(&options))?;
     let instances = evaluation
         .instances
         .iter()
@@ -969,8 +969,9 @@ fn module_instances(
                     .map_or_else(|_| key.clone(), |instance| instance.as_str().to_string()),
             };
             let (directory, package) = normalized.rsplit_once(':').unwrap_or((".", ""));
-            let locator = super::locator::load(&module_root.join(directory))
-                .map_err(|error| cuengine::CueEngineError::configuration(error.to_string()))?;
+            let locator = super::locator::load(&module_root.join(directory)).map_err(|error| {
+                cuenv_core::cue::CueEngineError::configuration(error.to_string())
+            })?;
             let has_infrastructure = evaluation
                 .present
                 .get(key)
@@ -985,7 +986,7 @@ fn module_instances(
             };
             Ok((normalized, summary))
         })
-        .collect::<Result<_, cuengine::CueEngineError>>()?;
+        .collect::<Result<_, cuenv_core::cue::CueEngineError>>()?;
     Ok(ModuleInstances {
         instances,
         skipped: evaluation.skipped_directories,
@@ -1100,10 +1101,10 @@ fn skipped_by_name(target: &ProjectInstance) -> Option<SkippedDirectory> {
 /// infrastructure`.
 fn unevaluable_instances(
     check: &UniquenessCheck<'_>,
-    error: &cuengine::CueEngineError,
+    error: &cuenv_core::cue::CueEngineError,
 ) -> CliError {
     let failures = match error {
-        cuengine::CueEngineError::CueParse { failures, .. } => {
+        cuenv_core::cue::CueEngineError::CueParse { failures, .. } => {
             crate::commands::convert_failures(failures.clone())
         }
         _ => Vec::new(),
@@ -1130,7 +1131,7 @@ fn unevaluable_instances(
         |skipped| skipped_help(&skipped),
     ));
     if check.diagnostics == CueDiagnostics::Shown
-        && let cuengine::CueEngineError::CueParse {
+        && let cuenv_core::cue::CueEngineError::CueParse {
             message: cue_message,
             ..
         } = error

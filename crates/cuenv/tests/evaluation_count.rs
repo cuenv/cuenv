@@ -41,7 +41,7 @@ fn count_evaluate_module_calls_in_repo(args: &[&str]) -> TestResult<usize> {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     // Count occurrences of the module evaluation log message
-    // This message is logged at INFO level in cuengine::evaluate_module
+    // This message is logged at INFO level in cuenv_core::cue::evaluate_module
     Ok(stderr
         .matches("Starting module-wide CUE evaluation")
         .count())

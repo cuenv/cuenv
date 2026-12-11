@@ -2,7 +2,7 @@
 
 **ALWAYS follow these instructions first and fallback to search or bash commands only when you encounter unexpected information that does not match the info here.**
 
-cuenv is a Rust + Go FFI application that provides type-safe environment management and task orchestration using CUE configuration language. It consists of a core CUE evaluation engine (cuengine), shared utilities (cuenv-core), and CLI interface (cuenv-cli).
+cuenv is a pure-Rust application that provides type-safe environment management and task orchestration using the CUE configuration language. It consists of core domain logic and a pure-Rust CUE evaluation engine (`cuenv_core::cue`, powered by `rscue`), manifest DTOs (`cuenv-manifest`), task execution (`cuenv-task-exec`), and the CLI interface (`cuenv`).
 
 ## Working Effectively
 
@@ -37,9 +37,6 @@ cargo fmt --check
 
 # Run clippy linting (takes 15-20 seconds)
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-# Format Go code in cuengine directory
-cd crates/cuengine && gofmt -w .
 ```
 
 ### Development Workflow with Nix Flake
@@ -73,7 +70,7 @@ cargo run -- version
 cargo run -- env print --path examples/env-basic --package examples
 
 # Test JSON output format
-cargo run -- env print --path examples/env-basic --package examples --output-format json
+cargo run -- env print --path examples/env-basic --package examples --output json
 
 # Test error handling with invalid path
 cargo run -- env print --path /nonexistent
@@ -102,20 +99,18 @@ Expected outputs:
 
 - **Debug build**: Downloads dependencies first (~30s), then compiles (~60s)
 - **Release build**: Longer optimization phase, but fewer total dependencies
-- **Tests**: Runs 75+ tests across all crates (cuengine: 25, cuenv-cli: 50+, cuenv-core: 17)
-- **Go FFI tests**: Require CGO and may fail in some CI environments
+- **Tests**: Runs unit and integration tests across all workspace crates (including pure-Rust `rscue` CUE evaluation tests in `cuenv-core`)
 
 ## Repository Structure
 
 ```
 cuenv/
 ├── crates/
-│   ├── cuengine/          # Core CUE evaluation engine (Rust + Go FFI)
-│   │   ├── bridge.go      # Go bridge for CUE language integration
-│   │   ├── build.rs       # Rust build script for Go compilation
-│   │   └── src/           # Rust FFI wrapper and caching
-│   ├── cuenv-core/        # Shared types, errors, validation
-│   └── cuenv-cli/         # CLI interface with TUI support
+│   ├── core/              # Shared types, errors, validation, and pure-Rust CUE evaluation (rscue)
+│   │   └── src/cue/       # CUE evaluation engine, loader, metadata, and export
+│   ├── manifest/          # Schema DTO types (Project, Env, Tasks, CI, lockfile)
+│   ├── task-exec/         # Task execution engine and caching
+│   └── cuenv/             # CLI interface with TUI support
 ├── examples/
 │   └── env-basic/         # Example CUE configuration files
 ├── .github/workflows/     # CI/CD configuration
@@ -142,14 +137,14 @@ cargo run -- env print --path examples/env-basic --package examples
 ### Testing Changes to Core Engine
 
 ```bash
-# Test only the core engine
-cd crates/cuengine && cargo test
+# Test the core crate including the pure-Rust CUE engine
+cargo test -p cuenv-core
 
 # Run integration tests
-cargo test --test integration_tests
+cargo test -p cuenv-core --test integration_tests
 
-# Test FFI edge cases
-cargo test --test ffi_edge_cases
+# Test CUE evaluation edge cases
+cargo test -p cuenv-core --test ffi_edge_cases
 ```
 
 ### Performance Testing
@@ -182,31 +177,29 @@ cargo test --workspace
 ### Common Issues:
 
 1. **Nix not available**: Use standard cargo commands instead
-2. **Go FFI tests fail**: This is expected in some environments without CGO
-3. **cargo-audit/cargo-deny not found**: These are CI-only tools, skip locally
-4. **Build appears frozen**: Builds can take 90+ seconds, especially first run
+2. **cargo-audit/cargo-deny not found**: These are CI-only tools, skip locally
+3. **Build appears frozen**: Builds can take 90+ seconds, especially first run
 
 ### Build Failures:
 
 - Check Rust edition compatibility (requires 2024 edition, MSRV 1.100.0)
-- Ensure Go is available for cuengine FFI bridge compilation
 - Clear target directory: `rm -rf target/` and rebuild
 
-### FFI Bridge Issues:
+### CUE Evaluation Engine:
 
-The Go bridge in `crates/cuengine/` provides CUE language evaluation:
+Pure-Rust CUE evaluation lives in `crates/core/src/cue/` and is powered by `rscue`:
 
-- Requires Go 1.26+ and CGO enabled
-- Uses build.rs to compile Go code into static library
-- Memory management handled via Rust FFI wrappers
+- Uses `rscue-core`, `rscue-parser`, `rscue-hir`, `rscue-loader`, `rscue-evaluator`, `rscue-export`, and `rscue-stdlib`
+- Runs evaluations with a bounded worker thread and timeout (`CUENV_EVAL_TIMEOUT`, default 60s)
+- No Go toolchain or CGO is required
 
 ## Key Files to Monitor
 
 When making changes, always check these files:
 
 - `Cargo.toml` (workspace configuration)
-- `crates/cuengine/bridge.go` (Go FFI implementation)
-- `crates/cuengine/src/lib.rs` (Rust FFI wrapper)
+- `crates/core/src/cue/mod.rs` (CUE evaluation engine public API)
+- `crates/core/src/cue/engine.rs` (pure-Rust `rscue` CUE evaluation implementation)
 - `examples/env-basic/env.cue` (test CUE configuration)
 
 ## Security and Dependencies

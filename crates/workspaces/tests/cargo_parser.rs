@@ -25,7 +25,7 @@ fn test_parse_real_cargo_lock() -> TestResult {
 fn test_identifies_cuenv_workspace_members() -> TestResult {
     let parser = CargoLockfileParser;
     let entries = parse_repo_lockfile(parser)?;
-    let expected = ["cuenv-core", "cuenv", "cuengine", "cuenv-workspaces"];
+    let expected = ["cuenv-core", "cuenv", "cuenv-manifest", "cuenv-workspaces"];
 
     for name in expected {
         let entry = entry_named(&entries, name)?;
@@ -60,7 +60,7 @@ fn test_workspace_member_dependencies() -> TestResult {
 
     let dep_names: Vec<_> = cli.dependencies.iter().map(|d| d.name.as_str()).collect();
     assert!(dep_names.contains(&"cuenv-core"));
-    assert!(dep_names.contains(&"cuengine"));
+    assert!(dep_names.contains(&"cuenv-manifest"));
     Ok(())
 }
 

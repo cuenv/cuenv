@@ -11,55 +11,44 @@ cuenv is built as a layered system with clear separation of concerns:
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                      cuenv-cli                              │
+│                      cuenv (CLI)                            │
 │           (Command-line interface & user interaction)       │
 ├─────────────────────────────────────────────────────────────┤
-│           cuenv-core, cuenv-hooks, cuenv-task-exec         │
+│           cuenv-core, cuenv-hooks, cuenv-task-exec          │
 │       (Shared types, environment, hooks, task execution)    │
 ├─────────────────────────────────────────────────────────────┤
-│                       cuengine                              │
-│              (CUE evaluation via Go FFI)                    │
+│                   cuenv_core::cue                           │
+│           (crates/core/src/cue/ module boundary)            │
 ├─────────────────────────────────────────────────────────────┤
-│                    Go CUE Runtime                           │
-│              (cuelang.org/go/cue)                           │
+│                    rscue Runtime                            │
+│    (Pure-Rust CUE loader, HIR, evaluator, and export)       │
 └─────────────────────────────────────────────────────────────┘
 ```
 
 ## Crate Structure
 
-### cuengine
+### cuenv-core::cue (Pure-Rust CUE Evaluation)
 
-The CUE evaluation engine providing a safe Rust interface to the Go-based CUE evaluator.
+Pure-Rust CUE evaluation lives in `crates/core/src/cue/`, powered by `rscue` (`rscue-core`, `rscue-parser`, `rscue-hir`, `rscue-loader`, `rscue-evaluator`, `rscue-export`, and `rscue-stdlib`) without any Go toolchain or CGO dependency.
 
 **Key responsibilities:**
 
-- FFI bridge between Rust and Go
-- Safe memory management with RAII wrappers
-- CUE expression evaluation
+- Bounded module and package loading (`vfs.rs`, `directories.rs`, `sources.rs`)
+- HIR compilation, lattice evaluation, and sequence task `_name` injection (`engine.rs`, `task_names.rs`)
+- Source metadata and CUE reference extraction (`metadata.rs`)
+- Strict, lenient, and projected JSON export (`export.rs`, `paths.rs`)
 
 **Notable features:**
 
 - `evaluate_module()` - Module-wide CUE evaluation for efficient cross-project operations
 - `evaluate_cue_package()` - Single-directory evaluation
-- `CStringPtr` - RAII wrapper for C strings returned from FFI
-- Response envelope parsing with structured error handling
-
-Cuengine FFI tests keep allocator-backed `CStringPtr` fixtures behind local
-unsafe allowances and explicit safety comments instead of file-level
-`unsafe_code` suppressions, so each raw-pointer boundary stays visible at the
-call site. The production cuengine crate follows the same rule: raw Go bridge
-calls, bridge-owned string wrapping, and string extraction carry local lint
-expectations with reasons instead of crate-wide `unsafe_code`,
-`missing_safety_doc`, or `missing_panics_doc` allowances.
-The Nix `cue-bridge` build must compile every non-test Go source file, not just
-`bridge.go`, because bridge metadata and value conversion helpers live in
-additional Go files beside the exported C archive entrypoints, while
-`bridge_test.go` cannot be part of the c-archive build.
+- `evaluate_cue_file()` - Single-file evaluation
+- `CueEngineError` - Structured evaluation errors and instance diagnostics
 
 ```rust
 use std::path::Path;
 
-let raw = cuengine::evaluate_module(Path::new("./project"), "cuenv", None)?;
+let raw = cuenv_core::cue::evaluate_module(Path::new("./project"), "cuenv", None)?;
 // Access raw.instances and raw.projects
 ```
 
@@ -71,6 +60,7 @@ should be fixed or scoped to the module that actually owns the exceptional code.
 
 **Modules:**
 
+- `cue` - Pure-Rust CUE evaluation engine (`rscue`)
 - `manifest` - Manifest types, including `Project`
 - `tasks` - Task definitions and dependencies
 - `environment` - Environment variable handling and validation
@@ -539,74 +529,23 @@ Cargo lockfile parsing keeps workspace member discovery in
 Workspace error tests keep the crate `Result` alias coverage on a genuinely
 fallible conversion, so they do not need module-level lint suppression.
 
-## FFI Bridge
+## Pure-Rust CUE Evaluation Pipeline
 
-The Go-Rust FFI bridge is a critical component enabling CUE evaluation from Rust.
+`crates/core/src/cue/engine.rs` runs CUE evaluation in pure Rust using the `rscue` crates:
 
-### Go Side (bridge.go)
+1. **Request validation & timeout**: Validates paths, projection/concrete CUE paths, and `CUENV_EVAL_TIMEOUT` (default 60s).
+2. **Bounded worker execution**: Evaluates on a dedicated worker thread with a 32 MiB stack (`EVAL_WORKER_STACK_BYTES`) and timeout enforcement.
+3. **Module loading**: `BoundedOsFileSystem` and `rscue-loader` resolve package files, ancestor `cue.mod` roots, `exclude_directories`, and OCI registry imports.
+4. **Compilation & evaluation**: `rscue-hir` compiles loaded ASTs and `rscue-evaluator` evaluates each instance independently, injecting `_name` for sequence tasks (`task_names.rs`) and unifying `unify` overlays.
+5. **Metadata & export**: `metadata.rs` extracts field locations and reference paths; `export.rs` validates `concrete_paths` and exports lenient, strict, or projected JSON via `rscue-export`.
 
-```go
-// Exported functions callable from Rust
-//export cue_eval_package
-func cue_eval_package(pathPtr *C.char, packagePtr *C.char) *C.char
+### Error Categories
 
-//export cue_free_string
-func cue_free_string(ptr *C.char)
-
-//export cue_bridge_version
-func cue_bridge_version() *C.char
-```
-
-### Rust Side (cuengine)
-
-```rust
-// FFI declarations
-extern "C" {
-    fn cue_eval_package(path: *const c_char, package: *const c_char) -> *mut c_char;
-    fn cue_free_string(ptr: *mut c_char);
-    fn cue_bridge_version() -> *mut c_char;
-}
-```
-
-### Response Envelope
-
-All FFI responses use a structured JSON envelope:
-
-```json
-{
-  "version": "1.0.0",
-  "ok": {
-    /* evaluation result */
-  },
-  "error": null
-}
-```
-
-Or on error:
-
-```json
-{
-  "version": "1.0.0",
-  "ok": null,
-  "error": {
-    "code": "LOAD_INSTANCE",
-    "message": "failed to load CUE instance",
-    "hint": "Check that the package exists"
-  }
-}
-```
-
-### Error Codes
-
-| Code                 | Description                    |
-| -------------------- | ------------------------------ |
-| `INVALID_INPUT`      | Invalid input parameters       |
-| `LOAD_INSTANCE`      | Failed to load CUE instance    |
-| `BUILD_VALUE`        | Failed to build CUE value      |
-| `ORDERED_JSON`       | JSON serialization failed      |
-| `PANIC_RECOVER`      | Recovered from Go panic        |
-| `JSON_MARSHAL_ERROR` | JSON marshaling failed         |
-| `REGISTRY_INIT`      | Registry initialization failed |
+| Variant                            | Description                                                     |
+| ---------------------------------- | --------------------------------------------------------------- |
+| `CueEngineError::Configuration`    | Invalid paths, options, CUE path selectors, or timeout settings |
+| `CueEngineError::FrozenWorker`     | Worker timeout, spawn, capacity, or unexpected stop             |
+| `CueEngineError::CueParse`         | CUE load, syntax, compilation, or evaluation failure            |
 
 ## Caching Architecture
 
@@ -740,7 +679,7 @@ covered without file-level unwrap/expect allowances.
 ### Environment Loading
 
 ```
-env.cue ──► cuengine ──► Cuenv struct ──► Environment vars
+env.cue ──► cuenv_core::cue (rscue) ──► Project struct ──► Environment vars
    │                         │
    └── schema validation ────┘
 ```

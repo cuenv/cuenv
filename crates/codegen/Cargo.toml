@@ -17,7 +17,6 @@ default = []
 
 [dependencies]
 cuenv-core = { workspace = true }
-cuengine = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

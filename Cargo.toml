@@ -13,7 +13,6 @@ members = [
     "crates/task-exec",
     "crates/services",
     "crates/infrastructure",
-    "crates/cuengine",
     "crates/cuenv",
     "crates/workspaces",
     "crates/ci",
@@ -75,7 +74,6 @@ cuenv-release = { path = "crates/release", version = "0.88.1" }
 cuenv-ignore = { path = "crates/ignore", version = "0.88.1" }
 cuenv-editorconfig = { path = "crates/editorconfig", version = "0.88.1" }
 cuenv-codeowners = { path = "crates/codeowners", version = "0.88.1" }
-cuengine = { path = "crates/cuengine", version = "0.88.1" }
 # Platform-specific provider crates
 cuenv-github = { path = "crates/github", version = "0.88.1" }
 cuenv-gitlab = { path = "crates/gitlab", version = "0.88.1" }
@@ -195,6 +193,16 @@ zip = "9"
 
 # GitHub API client
 octocrab = { version = "0.49.9", default-features = false }
+
+# Pure-Rust CUE evaluation engine (rscue)
+rscue-core = { git = "https://github.com/rawkode/rscue", rev = "cee8b4e3a0d1ebc60b065a11f68da90d1340ea1b" }
+rscue-evaluator = { git = "https://github.com/rawkode/rscue", rev = "cee8b4e3a0d1ebc60b065a11f68da90d1340ea1b" }
+rscue-export = { git = "https://github.com/rawkode/rscue", rev = "cee8b4e3a0d1ebc60b065a11f68da90d1340ea1b" }
+rscue-hir = { git = "https://github.com/rawkode/rscue", rev = "cee8b4e3a0d1ebc60b065a11f68da90d1340ea1b" }
+rscue-loader = { git = "https://github.com/rawkode/rscue", rev = "cee8b4e3a0d1ebc60b065a11f68da90d1340ea1b" }
+rscue-parser = { git = "https://github.com/rawkode/rscue", rev = "cee8b4e3a0d1ebc60b065a11f68da90d1340ea1b" }
+rscue-stdlib = { git = "https://github.com/rawkode/rscue", rev = "cee8b4e3a0d1ebc60b065a11f68da90d1340ea1b" }
+rustc-hash = "2"
 
 [workspace.metadata.crane]
 name = "cuenv"

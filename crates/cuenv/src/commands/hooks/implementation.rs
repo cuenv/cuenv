@@ -4,7 +4,7 @@ use super::{recovery, shell, status};
 use crate::cli::StatusFormat;
 use crate::commands::env_file::{self, EnvFileStatus};
 use crate::commands::{CommandExecutor, convert_engine_error};
-use cuengine::ModuleEvalOptions;
+use cuenv_core::cue::ModuleEvalOptions;
 use cuenv_core::manifest::Project;
 use cuenv_core::module::{ModuleEvaluationOptions, TASK_FIELD};
 use cuenv_core::{ModuleEvaluation, Result};
@@ -136,7 +136,7 @@ fn evaluate_config(
         task_field: Some(TASK_FIELD.to_string()),
         ..Default::default()
     };
-    let raw_result = cuengine::evaluate_module(&module_root, package, Some(&options))
+    let raw_result = cuenv_core::cue::evaluate_module(&module_root, package, Some(&options))
         .map_err(convert_engine_error)?;
 
     let module = ModuleEvaluation::from_raw(

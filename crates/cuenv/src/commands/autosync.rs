@@ -467,14 +467,14 @@ pub fn declared_script_dirs(
         }
         RecoveryScope::Module(root) => (root.to_path_buf(), None),
     };
-    let options = cuengine::ModuleEvalOptions {
+    let options = cuenv_core::cue::ModuleEvalOptions {
         recursive: target.is_none(),
         target_dir: target.map(|dir| dir.to_string_lossy().to_string()),
         export_paths: vec!["scriptDirs".to_string()],
         ..Default::default()
     };
-    let evaluated =
-        cuengine::evaluate_module(&module_root, package, Some(&options)).or_else(|_| {
+    let evaluated = cuenv_core::cue::evaluate_module(&module_root, package, Some(&options))
+        .or_else(|_| {
             // A reference to `scripts` needs the generated file to exist, empty at
             // first. Seed it where a project declares `scriptDirs` and has none,
             // and take the seeds back if evaluation still fails.
@@ -485,7 +485,7 @@ pub fn declared_script_dirs(
             if seeded.is_empty() {
                 return Err(());
             }
-            cuengine::evaluate_module(&module_root, package, Some(&options)).map_err(|_| {
+            cuenv_core::cue::evaluate_module(&module_root, package, Some(&options)).map_err(|_| {
                 for file in &seeded {
                     let _ = std::fs::remove_file(file);
                 }

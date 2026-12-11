@@ -432,6 +432,6 @@ cargo test -p cuenv-events --features tokio
 
 ## See Also
 
-- [cuengine](/explanation/cuengine/) - CUE evaluation engine
+- [CUE evaluation](/explanation/cuengine/) - Pure-Rust CUE evaluation engine (`cuenv-core::cue`)
 - [Architecture](/explanation/architecture/) - System architecture overview
 - [API Reference](/reference/rust-api/) - Complete API documentation

@@ -30,7 +30,7 @@ in CUE — a typed configuration language — and cuenv handles the rest:
 - **Runs your tasks** with dependency ordering, parallelism, and optional caching.
 - **Generates CI** workflows from the same task definitions.
 
-It's written in Rust with a Go bridge to the CUE evaluator. The project moves
+It's written in pure Rust using the `rscue` CUE evaluator. The project moves
 fast (see the warning above), but the environment, task, and GitHub CI paths are
 in daily use.
 
@@ -216,7 +216,7 @@ verbosity. Full details live in the [CLI reference](https://cuenv.dev/reference/
 
 | Area                          | Where it stands                                                  |
 | ----------------------------- | ---------------------------------------------------------------- |
-| CUE evaluation engine         | Solid — fast evaluation through the Go bridge                    |
+| CUE evaluation engine         | Solid — pure-Rust evaluation via `rscue` (`cuenv-core::cue`)     |
 | Environments & `exec`         | Solid                                                            |
 | Tasks (`task`)                | Solid for groups, sequences, deps, params, output refs, caching  |
 | Secrets                       | env / exec / 1Password / Infisical / AWS / GCP work; Vault is schema-only |
@@ -269,8 +269,10 @@ See [Develop cuenv](https://cuenv.dev/how-to/develop-cuenv/) and
 ```
 cuenv/
 ├── crates/
-│   ├── cuengine/   # CUE evaluation engine (Go FFI bridge)
-│   ├── core/       # Shared types, task execution, caching
+│   ├── core/       # Shared types, pure-Rust CUE evaluation (rscue), env, contributors
+│   │   └── src/cue/# CUE evaluation engine, loader, metadata, and export
+│   ├── manifest/   # Schema DTOs (Project, Env, Tasks, CI, lockfile)
+│   ├── task-exec/  # Task execution engine and caching
 │   ├── cuenv/      # CLI and TUI
 │   ├── events/     # Event system for UI frontends
 │   ├── workspaces/ # Monorepo and package-manager detection

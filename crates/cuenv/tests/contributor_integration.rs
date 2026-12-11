@@ -25,7 +25,7 @@ fn contributor_tests_dir() -> PathBuf {
 
 /// Load a Project manifest from an example directory.
 fn load_manifest(example_path: &Path) -> Result<Project, String> {
-    cuengine::evaluate_cue_package_typed::<Project>(example_path, "examples").map_err(|e| {
+    cuenv_core::cue::evaluate_cue_package_typed::<Project>(example_path, "examples").map_err(|e| {
         format!(
             "Failed to load manifest from {}: {e}",
             example_path.display()

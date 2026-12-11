@@ -33,7 +33,6 @@ pkgs.mkShell {
       gawk
       gnugrep
       gnused
-      go_1_26
       jq
       pkg-config
       rsync

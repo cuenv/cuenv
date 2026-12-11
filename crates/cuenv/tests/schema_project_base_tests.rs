@@ -1,7 +1,7 @@
 #![allow(missing_docs)]
 
-use cuengine::{ModuleEvalOptions, evaluate_cue_package_typed};
 use cuenv_core::ModuleEvaluation;
+use cuenv_core::cue::{ModuleEvalOptions, evaluate_cue_package_typed};
 use cuenv_core::manifest::{Base, Project};
 use cuenv_core::tasks::TaskDirectoryBase;
 use std::error::Error;
@@ -512,7 +512,7 @@ fn evaluate_project_with_references(root: &Path) -> TestResult<Project> {
         with_references: true,
         ..Default::default()
     };
-    let raw = cuengine::evaluate_module(root, "cuenv", Some(&options))?;
+    let raw = cuenv_core::cue::evaluate_module(root, "cuenv", Some(&options))?;
     let references = raw
         .meta
         .into_iter()

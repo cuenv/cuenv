@@ -150,12 +150,12 @@ impl ConfigError {
     }
 }
 
-/// CUE evaluation domain errors: FFI bridge failures, CUE parsing, and
+/// CUE evaluation domain errors: CUE evaluation bridge failures, CUE parsing, and
 /// schema/config validation.
 #[derive(ThisError, Debug, Diagnostic)]
 #[non_exhaustive]
 pub enum EvalError {
-    /// A call across the Go FFI bridge into the CUE evaluator failed.
+    /// A call across the CUE evaluation bridge failed.
     #[error("FFI operation failed in {function}: {message}")]
     #[diagnostic(code(cuenv::ffi::error))]
     Ffi {
