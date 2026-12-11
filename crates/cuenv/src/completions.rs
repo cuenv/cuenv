@@ -8,8 +8,8 @@
 //! without access to a `CommandExecutor`.
 
 use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
-use cuengine::ModuleEvalOptions;
 use cuenv_core::ModuleEvaluation;
+use cuenv_core::cue::ModuleEvalOptions;
 
 use cuenv_core::module::TASK_FIELD;
 use std::collections::HashMap;
@@ -67,7 +67,8 @@ fn get_available_tasks(path: &str, package: &str) -> Vec<(String, Option<String>
             ..Default::default()
         };
 
-        let Ok(raw) = cuengine::evaluate_module(&module_root, package, Some(&options)) else {
+        let Ok(raw) = cuenv_core::cue::evaluate_module(&module_root, package, Some(&options))
+        else {
             continue;
         };
 

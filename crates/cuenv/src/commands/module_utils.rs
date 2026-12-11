@@ -21,17 +21,17 @@ fn byte_offset_of_line(src: &str, line: usize) -> Option<usize> {
         .map(|(idx, _)| idx + 1)
 }
 
-/// Convert cuengine error to `cuenv_core` error.
+/// Convert `cuenv_core::cue` error to `cuenv_core` error.
 #[must_use]
-pub fn convert_engine_error(err: cuengine::CueEngineError) -> cuenv_core::Error {
+pub fn convert_engine_error(err: cuenv_core::cue::CueEngineError) -> cuenv_core::Error {
     match err {
-        cuengine::CueEngineError::Configuration { message } => {
+        cuenv_core::cue::CueEngineError::Configuration { message } => {
             cuenv_core::Error::configuration(with_input_hints(message))
         }
-        cuengine::CueEngineError::Ffi { function, message } => {
+        cuenv_core::cue::CueEngineError::Ffi { function, message } => {
             cuenv_core::Error::ffi(function, message)
         }
-        cuengine::CueEngineError::CueParse {
+        cuenv_core::cue::CueEngineError::CueParse {
             path,
             message,
             failures,
@@ -46,7 +46,7 @@ pub fn convert_engine_error(err: cuengine::CueEngineError) -> cuenv_core::Error 
 /// The instances the bridge reported as failed, as `cuenv_core` reports them.
 #[must_use]
 pub fn convert_failures(
-    failures: Vec<cuengine::FailedInstance>,
+    failures: Vec<cuenv_core::cue::FailedInstance>,
 ) -> Vec<cuenv_core::error::CueFailure> {
     use cuenv_core::error::{CueDiagnostic, CueDiagnosticKind, CueFailure};
 
@@ -59,8 +59,8 @@ pub fn convert_failures(
                 .into_iter()
                 .map(|diagnostic| CueDiagnostic {
                     kind: match diagnostic.kind {
-                        cuengine::DiagnosticKind::Import => CueDiagnosticKind::Import,
-                        cuengine::DiagnosticKind::Syntax => CueDiagnosticKind::Syntax,
+                        cuenv_core::cue::DiagnosticKind::Import => CueDiagnosticKind::Import,
+                        cuenv_core::cue::DiagnosticKind::Syntax => CueDiagnosticKind::Syntax,
                     },
                     file: diagnostic.file,
                     line: diagnostic.line,
@@ -75,7 +75,7 @@ pub fn convert_failures(
 /// Attach the instances the bridge reported as failed to a CUE parse error.
 fn with_failures(
     error: cuenv_core::Error,
-    failures: Vec<cuengine::FailedInstance>,
+    failures: Vec<cuenv_core::cue::FailedInstance>,
 ) -> cuenv_core::Error {
     if failures.is_empty() {
         return error;
@@ -192,11 +192,16 @@ fn input_node_kind(message: &str) -> Option<InputNode> {
 /// The project's directory is the directory of the first position of the
 /// error in a file of the consuming module: the schema's own files (its
 /// `schema/` directory in this repository, an absolute path in the module
-/// cache) and `cue.mod` are skipped.
+/// cache) and `cue.mod` are skipped. When no such position is present, it
+/// falls back to the enclosing instance header directory (`  <key>: ...`).
 fn leaving_inputs(message: &str) -> Vec<String> {
     let lines: Vec<&str> = message.lines().collect();
     let mut hints = Vec::new();
+    let mut current_instance_dir: Option<PathBuf> = None;
     for (index, line) in lines.iter().enumerate() {
+        if let Some(dir) = instance_directory_from_header(line) {
+            current_instance_dir = Some(dir);
+        }
         let Some((_, rest)) = line.split_once("._cuenvInputCheck.\"") else {
             continue;
         };
@@ -214,7 +219,8 @@ fn leaving_inputs(message: &str) -> Vec<String> {
             .find_map(|position| {
                 let file = position.split(':').next()?;
                 Some(Path::new(file).parent().map_or_default(Path::to_path_buf))
-            });
+            })
+            .or_else(|| current_instance_dir.clone());
         let Some(directory) = directory else {
             continue;
         };
@@ -248,6 +254,28 @@ fn leaving_inputs(message: &str) -> Vec<String> {
         }
     }
     hints
+}
+
+/// Extract the project directory from an instance header line (`  <key>: ...`).
+///
+/// Instance keys come from `format_failures_message` (`"."` for the module
+/// root, `"app"` for a subdirectory, `"apps/api:cuenv"` when qualified with a
+/// package name). Position lines are indented by four spaces and ignored.
+fn instance_directory_from_header(line: &str) -> Option<PathBuf> {
+    let rest = line.strip_prefix("  ")?;
+    if rest.starts_with(' ') {
+        return None;
+    }
+    let (key, _) = rest.split_once(": ")?;
+    let dir_key = key.split(':').next()?;
+    if dir_key.is_empty() || dir_key.contains("._cuenvInputCheck.") {
+        return None;
+    }
+    if dir_key == "." {
+        Some(PathBuf::new())
+    } else {
+        Some(PathBuf::from(dir_key))
+    }
 }
 
 /// Whether a line of a CUE error is the schema rejecting one path of a file
@@ -443,12 +471,62 @@ mod tests {
 
     #[test]
     fn an_engine_error_carries_the_hint() {
-        let error = convert_engine_error(cuengine::CueEngineError::configuration(
+        let error = convert_engine_error(cuenv_core::cue::CueEngineError::configuration(
             "tasks.a.inputs.2.paths.1: invalid value \"/etc\"",
         ));
         assert!(
             error.to_string().contains("for files outside the project"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn leaving_inputs_falls_back_to_instance_header_when_only_schema_position_is_present() {
+        let raw = "No instances could be evaluated:\n  \
+                   app: tasks.build._cuenvInputCheck.\"../content/articles/**\": an input cannot \
+                   leave the project directory:\n    \
+                   ./schema/tasks.cue:324:22";
+
+        let hints = leaving_inputs(raw);
+
+        assert_eq!(
+            hints,
+            vec![
+                "hint: `../content/articles/**` is `content/articles/**` from the module root: \
+                 write `schema.#ModuleFiles & {paths: [\"content/articles/**\"]}`, or import the \
+                 project that holds it and write `<pkg>.#Files & {paths: [...]}` with paths from \
+                 that project's directory"
+            ]
+        );
+
+        let multi_error = "1 instance(s) could not be evaluated:\n  \
+                           apps/api:cuenv: tasks.lint: other error:\n    \
+                           ./schema/tasks.cue:100:1\n\
+                           tasks.site._cuenvInputCheck.\"../../shared/**\": an input cannot \
+                           leave the project directory:\n    \
+                           ./schema/tasks.cue:324:22";
+
+        assert_eq!(
+            leaving_inputs(multi_error),
+            vec![
+                "hint: `../../shared/**` is `shared/**` from the module root: \
+                 write `schema.#ModuleFiles & {paths: [\"shared/**\"]}`, or import the \
+                 project that holds it and write `<pkg>.#Files & {paths: [...]}` with paths from \
+                 that project's directory"
+            ]
+        );
+
+        let root_outside = "No instances could be evaluated:\n  \
+                            .: tasks.build._cuenvInputCheck.\"../outside/**\": an input cannot \
+                            leave the project directory:\n    \
+                            ./schema/tasks.cue:324:22";
+
+        assert_eq!(
+            leaving_inputs(root_outside),
+            vec![
+                "hint: `../outside/**` leaves the CUE module, and nothing above the module root \
+                 can be named"
+            ]
         );
     }
 }

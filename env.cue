@@ -78,6 +78,9 @@ let _schemaDocsInputs = [
 	"readme.md",
 	"llms.txt",
 	"env.cue",
+	"flake.nix",
+	"crates/**",
+	"specs/quint/**",
 	"schema/**",
 	"docs/design/specs/schema-coverage-matrix.md",
 	"docs/src/content/docs/decisions/adrs/adr-0006-library-first-provider-system.mdx",
@@ -91,6 +94,7 @@ let _schemaDocsInputs = [
 	".agents/skills/**",
 	"prompts/**",
 	"scripts/check-schema-docs.sh",
+	"scripts/check-quint-specs.sh",
 ]
 
 schema.#Project & {
@@ -547,10 +551,8 @@ schema.#Project & {
 			bdd: #nixBuild & {_checks: ["cuenv-bdd"]}
 
 			// The parameter-style check enforces the no-bool / at-most-three
-			// parameter rule; it shares the clippy runner. So does the Go
-			// bridge's `go vet` and test suite: no Rust derivation waits for it,
-			// so it runs beside the Rust build instead of in front of it.
-			clippy: #nixBuild & {_checks: ["cuenv-clippy", "cuenv-rust-parameter-style", "cuenv-cue-bridge-test"]}
+			// parameter rule; it shares the clippy runner.
+			clippy: #nixBuild & {_checks: ["cuenv-clippy", "cuenv-rust-parameter-style"]}
 
 			deny: #nixBuild & {_checks: ["cuenv-deny"]}
 
@@ -564,9 +566,8 @@ schema.#Project & {
 			// costs nothing and keeps them covered if that ever changes.
 			"infrastructure-e2e": #nixBuild & {_checks: ["cuenv-infrastructure-e2e", "cuenv-fake-terraform-provider", "cuenv-numeric-interop"]}
 
-			// cuetty is a separate Cargo workspace that links cuengine, so a
-			// release that misses `apps/cuetty/Cargo.lock` fails here. Its four
-			// checks share one job, so a pull request takes one runner, not four.
+			// cuetty is a separate Cargo workspace, so its four checks share one
+			// job, taking one runner instead of four.
 			cuetty: #nixBuild & {_checks: ["cuetty", "cuetty-test", "cuetty-clippy", "cuetty-fmt"]}
 
 			nextest: #nixBuild & {_checks: ["cuenv-nextest"]}
@@ -583,15 +584,14 @@ schema.#Project & {
 
 		// The same flake checks built for aarch64-darwin. They run on the macOS
 		// runner only (see the `darwin` pipeline), so platform-specific code paths
-		// (process handling, file systems, the Go bridge) are compiled and tested
-		// on macOS for every push to main, not only at release time. The Go
-		// bridge's own tests are a separate flake check, built here too.
+		// (process handling, file systems) are compiled and tested on macOS for
+		// every push to main, not only at release time.
 		darwin: {
 			type: "group"
 
 			clippy: #nixBuild & {
 				_system: "aarch64-darwin"
-				_checks: ["cuenv-clippy", "cuenv-cue-bridge-test"]
+				_checks: ["cuenv-clippy"]
 			}
 
 			nextest: #nixBuild & {
@@ -614,7 +614,7 @@ schema.#Project & {
 
 			cuenv: #nixBuild & {
 				_system: "aarch64-linux"
-				_checks: ["cuenv", "cuenv-cue-bridge-test"]
+				_checks: ["cuenv"]
 			}
 		}
 
@@ -756,8 +756,8 @@ schema.#Project & {
 				inputs: _baseInputs
 			}
 
-			// GitHub release binaries use their own toolchain and portable Go
-			// bridge. The public flake package is the Nix-native CLI.
+			// GitHub release binaries use their own portable toolchain.
+			// The public flake package is the Nix-native CLI.
 			build: #host & {
 				// Needs nothing from cuenv, so release jobs don't wait for a build
 				// of it, and the jobs producing release binaries hold no 1Password token.

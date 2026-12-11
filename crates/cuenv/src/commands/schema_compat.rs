@@ -133,7 +133,7 @@ pub fn warn_if_cli_is_older(module_root: &Path) {
 }
 
 fn read_schema_dependency_version(module_root: &Path) -> Result<Option<String>> {
-    cuengine::module_dependency_version(module_root, CUENV_SCHEMA_MODULE)
+    cuenv_core::cue::module_dependency_version(module_root, CUENV_SCHEMA_MODULE)
         .map(|metadata| metadata.version)
         .map_err(super::module_utils::convert_engine_error)
 }

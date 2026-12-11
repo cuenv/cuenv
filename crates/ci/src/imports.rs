@@ -70,10 +70,10 @@ pub fn imported_projects(
     package: &str,
 ) -> Result<ImportedProjects, String> {
     let fields = [NAME_FIELD.to_string()];
-    let sources = cuengine::instance_sources_with(
+    let sources = cuenv_core::cue::instance_sources_with(
         module_root,
         directory,
-        cuengine::SourcesRequest {
+        cuenv_core::cue::SourcesRequest {
             package_name: package,
             fields: &fields,
         },
@@ -91,7 +91,7 @@ pub fn imported_projects(
     })
 }
 
-fn record(imported: cuengine::ImportedInstance) -> ImportRecord {
+fn record(imported: cuenv_core::cue::ImportedInstance) -> ImportRecord {
     let name = |fields: &std::collections::BTreeMap<String, serde_json::Value>| {
         fields
             .get(NAME_FIELD)

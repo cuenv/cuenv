@@ -34,13 +34,13 @@ fn load_example_manifest(example_path: &Path) -> Result<Project, String> {
         .map_err(|error| format!("Example is outside module: {error}"))?;
     let relative_str = relative.to_str().ok_or("Example path is not UTF-8")?;
     let target = directory.to_str().ok_or("Example path is not UTF-8")?;
-    let options = cuengine::ModuleEvalOptions {
+    let options = cuenv_core::cue::ModuleEvalOptions {
         with_references: true,
         target_dir: Some(target.to_string()),
-        instance_failures: cuengine::InstanceFailures::Fail,
+        instance_failures: cuenv_core::cue::InstanceFailures::Fail,
         ..Default::default()
     };
-    let raw = cuengine::evaluate_module(&module_root, "examples", Some(&options))
+    let raw = cuenv_core::cue::evaluate_module(&module_root, "examples", Some(&options))
         .map_err(|error| format!("Failed to evaluate manifest: {error}"))?;
     let references = raw
         .meta

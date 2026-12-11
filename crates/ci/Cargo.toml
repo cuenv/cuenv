@@ -32,7 +32,6 @@ cuenv-tools-github = { workspace = true }
 cuenv-tools-rustup = { workspace = true }
 cuenv-tools-url = { workspace = true }
 cuenv-hooks = { workspace = true }
-cuengine = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }

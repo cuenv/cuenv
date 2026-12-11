@@ -85,7 +85,7 @@
         '';
         cuetty = import ./apps/cuetty/nix.nix {
           pkgs = cuettyPkgs;
-          inherit crane cue-bridge pinDepsVersions pinLockVersions rustfmtOptions rustfmtProbe sourceFilter;
+          inherit crane pinDepsVersions pinLockVersions rustfmtOptions rustfmtProbe sourceFilter;
         };
 
         # Native packages and checks need the compiler and lint/format tools,
@@ -143,101 +143,7 @@
           done < <(find "$out" -name '*.md' -print0)
         '';
 
-        # CUE bridge builder. The sources are the Go files, the module files, the
-        # checked-in header and the one fixture the Go tests read, so an edit to
-        # the crate's Rust code, changelog or benches leaves the bridge alone. The
-        # version is a constant for the same reason: a release must not rebuild it.
-        cueBridgeSource = builtins.path {
-          name = "cue-bridge-source";
-          path = fs.toSource {
-            root = ./crates/cuengine;
-            fileset = fs.intersection targetFreeFileset (fs.unions [
-              (fs.fileFilter (file: file.hasExt "go") ./crates/cuengine)
-              ./crates/cuengine/go.mod
-              ./crates/cuengine/go.sum
-              ./crates/cuengine/testdata
-              (fs.fileFilter (file: file.hasExt "c" || file.hasExt "h" || file.hasExt "s" || file.hasExt "S") ./crates/cuengine)
-            ]);
-          };
-        };
-        cueBridgeArgs = {
-          pname = "libcue-bridge";
-          version = "0.0.0";
-          src = cueBridgeSource;
-          vendorHash = "sha256-5+p21QLVBuir1j5jxHOtE94kzyOBka5kVuXUFhDhOgk=";
-          nativeBuildInputs = pkgs.lib.optionals (!pkgs.stdenv.hostPlatform.isDarwin) [ pkgs.binutils ];
-        };
         buildGoModule126 = pkgs.buildGoModule.override { go = pkgs.go_1_26; };
-
-        # The archives alone. Every Rust derivation depends on this one, so it
-        # runs no tests: they are `cue-bridge-test`, a flake check of its own.
-        cue-bridge = buildGoModule126 (cueBridgeArgs // {
-          # buildGoModule's default buildPhase would not produce a C archive, and
-          # overriding it leaves `getGoDirs` undefined, so the build is explicit
-          # and uses the same native CGO toolchain as the tests.
-          buildPhase = ''
-            runHook preBuild
-
-            export CGO_ENABLED=1
-
-            mkdir -p $out/debug $out/release
-            go_sources=$(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' -print | sort)
-
-            go build -buildmode=c-archive -o $out/debug/libcue_bridge.a $go_sources
-            cp libcue_bridge.h $out/debug/
-
-            CGO_ENABLED=1 go build -ldflags="-s -w" -buildmode=c-archive -o $out/release/libcue_bridge.a $go_sources
-            cp libcue_bridge.h $out/release/
-
-            runHook postBuild
-          '';
-
-          doCheck = false;
-
-          installPhase = ''
-            runHook preInstall
-            runHook postInstall
-          '';
-
-          meta = with pkgs.lib; {
-            description = "Go CUE bridge library for cuenv";
-            license = with licenses; [ mit asl20 ];
-            platforms = platforms.unix ++ platforms.windows;
-          };
-        });
-
-        # `go vet` and the full Go test suite, including the scaling experiment
-        # that is otherwise skipped. Nothing depends on this derivation, so Rust
-        # builds start without waiting for it.
-        cue-bridge-test = cue-bridge.overrideAttrs (_: {
-          # Only the derivation's own name changes: the vendored modules stay
-          # the bridge's, rather than a second download of the same files.
-          name = "libcue-bridge-test-0.0.0";
-          inherit (cue-bridge) goModules;
-          buildPhase = ''
-            runHook preBuild
-            runHook postBuild
-          '';
-
-          doCheck = true;
-          checkPhase = ''
-            runHook preCheck
-
-            export CGO_ENABLED=1
-
-            go vet ./...
-            # Include the scaling experiment instead of silently skipping it.
-            CUENV_FROZEN_SCALING=1 GOMAXPROCS=4 go test -timeout 30m ./...
-
-            runHook postCheck
-          '';
-
-          installPhase = ''
-            runHook preInstall
-            mkdir -p $out
-            runHook postInstall
-          '';
-        });
 
         # The files every Rust derivation builds from, as an explicit fileset.
         # Membership depends only on nix/source-files.json, never on what else
@@ -407,54 +313,34 @@
           + pkgs.lib.concatMapStrings (block: "[[package]]\n" + pinBlock block) (builtins.tail blocks);
         depsCargoLockContents = pinLockVersions { } (builtins.readFile ./Cargo.lock);
 
-        # Bridge setup helper
-        setupBridge = ''
-          mkdir -p target/debug target/release
-
-          rm -f target/debug/libcue_bridge.*
-          rm -f target/release/libcue_bridge.*
-
-          cp -r ${cue-bridge}/debug/* target/debug/
-          cp -r ${cue-bridge}/release/* target/release/
-
-          chmod -R +w target
-        '';
-
-        # The development shell hook runs on every shell entry and every
-        # `cuenv exec`, against a target directory that can hold hundreds of
-        # thousands of files. Copy the bridge only when the built one changed
-        # or a Go source is newer than the copy (the build script would
-        # otherwise judge it stale and rebuild it), and make only the copied
-        # files writable.
-        setupDevBridge = ''
-          __bridgeMarker="target/.cue-bridge-source"
-          if [ "$(cat "$__bridgeMarker" 2>/dev/null)" != "${cue-bridge}" ] \
-            || [ ! -f target/debug/libcue_bridge.a ] \
-            || [ ! -f target/release/libcue_bridge.a ] \
-            || [ -n "$(find crates/cuengine -maxdepth 1 \
-                \( -name '*.go' -o -name go.mod -o -name go.sum \) \
-                -newer target/debug/libcue_bridge.a -print -quit)" ]; then
-            mkdir -p target/debug target/release
-            rm -f target/debug/libcue_bridge.* target/release/libcue_bridge.*
-            cp ${cue-bridge}/debug/* target/debug/
-            cp ${cue-bridge}/release/* target/release/
-            chmod +w target/debug/libcue_bridge.* target/release/libcue_bridge.*
-            printf '%s' "${cue-bridge}" > "$__bridgeMarker"
-          fi
-          unset __bridgeMarker
-        '';
-
+        rscueRevision = cargoToml.workspace.dependencies.rscue-core.rev;
+        gitOutputHashes = {
+          "git+${cargoToml.workspace.dependencies.rscue-core.git}?rev=${rscueRevision}#${rscueRevision}" =
+            "sha256-ct+OPEazexJk4/jxbJVIgxWlpTcNAz0OotrDW/RipFU=";
+        };
+        lockedGitSources = pkgs.lib.unique (
+          map (package: package.source) (
+            builtins.filter (package: pkgs.lib.hasPrefix "git+" (package.source or "")) (
+              (builtins.fromTOML (builtins.readFile ./Cargo.lock)).package
+            )
+          )
+        );
+        missingGitHashes = builtins.filter (source: !(gitOutputHashes ? ${source})) lockedGitSources;
+        vendorDirectory =
+          assert pkgs.lib.assertMsg (missingGitHashes == [ ])
+            "Cargo.lock has git sources without an outputHashes entry in flake.nix: ${pkgs.lib.concatStringsSep ", " missingGitHashes}";
+          craneLib.vendorCargoDeps {
+            cargoLock = ./Cargo.lock;
+            outputHashes = gitOutputHashes;
+          };
 
         # Common build configuration
         commonArgs = {
           inherit src;
           strictDeps = true;
-          nativeBuildInputs = (with pkgs; [ go pkg-config git zig ]) ++ [ cue-cli ];
+          cargoVendorDir = vendorDirectory;
+          nativeBuildInputs = (with pkgs; [ pkg-config git zig ]) ++ [ cue-cli ];
           buildInputs = platformBuildInputs;
-          preBuild = ''
-            ${setupBridge}
-          '';
-          CUE_BRIDGE_PATH = cue-bridge;
           ONEPASSWORD_WASM_PATH = onepassword-wasm;
         };
 
@@ -476,24 +362,24 @@
         # Keep dependency-only derivations aligned with downstream cargo flags.
         # Mixing workspace-wide and package-specific scopes forces Cargo to rebuild.
         #
-        # They also depend on nothing that changes with a release or with the
-        # bridge. Crane replaces every build script with an empty one in the
-        # dummy source (`package.build` points at it), so the Go bridge, the
-        # 1Password SDK and the tools only the bridge's and the CLI's own build
-        # scripts use are not needed to compile dependencies.
+        # They also depend on nothing that changes with a release. Crane
+        # replaces every build script with an empty one in the dummy source
+        # (`package.build` points at it), so the 1Password SDK and the tools
+        # only the CLI's own build script uses are not needed to compile
+        # dependencies.
         # The source leaves out Cargo.lock: Crane copies the file it finds in the
         # source into the dummy one, so the release number would leak back in.
         depsOnlySource = toCraneSource (fs.difference sourceFileset ./Cargo.lock);
         cargoArtifactsArgs = {
           src = depsOnlySource;
           version = depsWorkspaceVersion;
+          cargoVendorDir = vendorDirectory;
           cargoLock = builtins.toFile "Cargo.lock" depsCargoLockContents;
           preBuild = "";
           buildInputs = platformBuildInputs;
           nativeBuildInputs = [ pkgs.pkg-config ];
         };
         depsOnlyCommonArgs = builtins.removeAttrs commonArgs [
-          "CUE_BRIDGE_PATH"
           "ONEPASSWORD_WASM_PATH"
         ];
         buildDepsOnly = depsCraneLib.buildDepsOnly;
@@ -593,8 +479,7 @@
 
         # Fake Terraform provider used by the infrastructure end-to-end suites. It
         # reproduces provider behaviours real providers show only occasionally;
-        # `go vet` runs as its check phase because the source is not part of the
-        # cuengine Go module.
+        # `go vet` runs as its check phase.
         fake-terraform-provider = buildGoModule126 {
           pname = "terraform-provider-fake";
           version = "0.0.0";
@@ -884,6 +769,7 @@
         deny-check = craneLib.cargoDeny {
           inherit src version;
           pname = "cuenv";
+          cargoVendorDir = vendorDirectory;
           cargoDenyChecks = "bans licenses";
         };
 
@@ -1002,12 +888,10 @@
           linux-x64 = {
             rust = "x86_64-unknown-linux-gnu";
             zig = "x86_64-linux-gnu.2.17";
-            goarch = "amd64";
           };
           linux-arm64 = {
             rust = "aarch64-unknown-linux-gnu";
             zig = "aarch64-linux-gnu.2.17";
-            goarch = "arm64";
           };
         };
         releaseBinary = arch: target:
@@ -1026,8 +910,8 @@
             '';
             # Dependencies only, built from the version-pinned stand-in
             # workspace the host build uses, so the derivation (and its Cachix
-            # entry) is the same for every release. The bridge, the 1Password
-            # SDK and the build scripts are not needed to compile them.
+            # entry) is the same for every release. The 1Password SDK and the
+            # build scripts are not needed to compile them.
             releaseCargoArtifacts = releaseDepsCraneLib.buildDepsOnly (cargoArtifactsArgs // {
               pname = "cuenv-release-deps-${arch}";
               strictDeps = true;
@@ -1038,39 +922,17 @@
                 ${releaseCargoCommand}
               '';
             });
-            bridge = buildGoModule126 (cueBridgeArgs // {
-              pname = "libcue-bridge-release-${arch}";
-              nativeBuildInputs = [ pkgs.zig ];
-              buildPhase = ''
-                runHook preBuild
-                export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache" ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local-cache"
-                mkdir -p "$TMPDIR/bin" $out/release
-                printf '#!/bin/sh\nexec zig cc -target ${target.zig} "$@"\n' > "$TMPDIR/bin/zig-cc"
-                printf '#!/bin/sh\nexec zig c++ -target ${target.zig} "$@"\n' > "$TMPDIR/bin/zig-cxx"
-                chmod +x "$TMPDIR/bin/zig-cc" "$TMPDIR/bin/zig-cxx"
-                export CGO_ENABLED=1 GOOS=linux GOARCH=${target.goarch}
-                export CC="$TMPDIR/bin/zig-cc" CXX="$TMPDIR/bin/zig-cxx"
-                go_sources=$(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' -print | sort)
-                go build -ldflags="-s -w" -buildmode=c-archive -o $out/release/libcue_bridge.a $go_sources
-                cp libcue_bridge.h $out/release/
-                runHook postBuild
-              '';
-              doCheck = false;
-              installPhase = "true";
-              # The archive is linked by zig later; keep it exactly as built.
-              dontFixup = true;
-            });
           in
           releaseCraneLib.buildPackage {
             inherit src version;
             pname = "cuenv-release-${arch}";
             strictDeps = true;
+            cargoVendorDir = vendorDirectory;
             nativeBuildInputs = [ pkgs.zig releaseCargoZigbuild ];
             cargoArtifacts = releaseCargoArtifacts;
             doInstallCargoArtifacts = false;
             doCheck = false;
             doNotPostBuildInstallCargoBinaries = true;
-            CUE_BRIDGE_PATH = bridge;
             ONEPASSWORD_WASM_PATH = onepassword-wasm;
             buildPhaseCargoCommand = ''
               ${releaseZigEnv}
@@ -1106,7 +968,6 @@
         releaseDarwinBinary = craneLib.buildPackage (commonArgs // {
           preBuild = ''
             ${releaseDarwinTarget}
-            ${setupBridge}
           '';
           cargoArtifacts = releaseDarwinCargoArtifacts;
           cargoExtraArgs = cuenvPackageCargoExtraArgs;
@@ -1154,7 +1015,6 @@
           inherit (cuetty) cuetty-test cuetty-clippy cuetty-fmt;
           cuenv-audit = audit-check;
           cuenv-bdd = bdd-check;
-          cuenv-cue-bridge-test = cue-bridge-test;
           cuenv-clippy = clippy-check;
           cuenv-deny = deny-check;
           cuenv-doctest = doc-test-check;
@@ -1185,7 +1045,7 @@
 
         packages = {
           default = cuenv;
-          inherit cuenv cue-bridge;
+          inherit cuenv;
           cuetty = cuetty.package;
         } // releasePackages;
 
@@ -1196,11 +1056,8 @@
 
           RUST_BACKTRACE = "1";
           RUST_SRC_PATH = "${rustDevToolchain}/lib/rustlib/src/rust/library";
-          CUE_BRIDGE_PATH = "${cue-bridge}";
 
           shellHook = ''
-            ${setupDevBridge}
-
             # sccache configuration — only set if not already provided (e.g. by CI)
             export RUSTC_WRAPPER="''${RUSTC_WRAPPER:-${pkgs.sccache}/bin/sccache}"
             export SCCACHE_DIR="''${SCCACHE_DIR:-$HOME/.cache/sccache}"
@@ -1231,7 +1088,7 @@
             cd ..
 
             echo "cuenv development environment ready!"
-            echo "Prebuilt CUE bridge available at: ${cue-bridge}"
+            echo "Pure-Rust rscue CUE evaluator active"
             echo "Crane-based build system active"
             echo "sccache enabled (RUSTC_WRAPPER set)"
             echo "Docs dependencies installed${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ", wrangler patched, mold linker available"}"

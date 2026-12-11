@@ -18,7 +18,7 @@
 
 ## Project Overview
 
-cuenv is a CUE-powered environment management and task orchestration system built in Rust with a Go FFI bridge for CUE evaluation. It provides type-safe environments with runtime secret resolution and parallel task execution with content-aware caching.
+cuenv is a CUE-powered environment management and task orchestration system built in pure Rust using `rscue` (`cuenv-core::cue`) for CUE evaluation. It provides type-safe environments with runtime secret resolution and parallel task execution with content-aware caching.
 
 ## Coding Standards
 
@@ -101,9 +101,8 @@ If a change does not match one of the required full-flake triggers, keep the che
 
 | Crate                                       | Path                         | Purpose                                                        |
 | ------------------------------------------- | ---------------------------- | -------------------------------------------------------------- |
-| **cuengine**                                | `crates/cuengine`            | Go-Rust FFI bridge for CUE evaluation                          |
 | **cuenv-manifest**                          | `crates/manifest`            | DTO crate (depends only on cuenv-task-graph): config, env, secret, task, CI, lockfile types  |
-| **cuenv-core**                              | `crates/core`                | Environment resolution, errors, contributors, shared logic     |
+| **cuenv-core**                              | `crates/core`                | Pure-Rust CUE evaluation (`rscue` in `cue`), environment resolution, errors, contributors, shared logic |
 | **cuenv-secrets**                           | `crates/secrets`             | Secret resolver trait, registry, and redaction                 |
 | **cuenv-hooks**                             | `crates/hooks`               | Hook execution, state management, and approval system          |
 | **cuenv-cas**                               | `crates/cas`                 | Content-addressed store and action cache (Bazel REAPI model)   |
@@ -133,7 +132,7 @@ If a change does not match one of the required full-flake triggers, keep the che
 ### Key Data Flow
 
 1. CLI parses args -> loads `env.cue`.
-2. CUE evaluated via Go FFI bridge (cuengine).
+2. CUE evaluated in pure Rust via `rscue` in `cuenv-core::cue`.
 3. Deserialized to Rust types (`Project`, `Env`, `Tasks`).
 4. Task graph built with cuenv-task-graph (petgraph-based dependency resolution).
 5. Tasks executed with hermetic isolation and caching (cuenv-task-exec).
@@ -202,13 +201,13 @@ Per-pipeline `providers` completely overrides global (no merge).
 
 ```bash
 # Specific crate tests
-cuenv exec -- cargo test -p cuengine
+cuenv exec -- cargo test -p cuenv-core
 
 # Integration tests
-cuenv exec -- cargo test --test integration_tests
+cuenv exec -- cargo test -p cuenv-core --test integration_tests
 
-# FFI edge cases
-cuenv exec -- cargo test --test ffi_edge_cases
+# CUE engine edge cases
+cuenv exec -- cargo test -p cuenv-core --test ffi_edge_cases
 
 # Benchmarks (60+ seconds)
 cuenv task bench
@@ -242,14 +241,12 @@ nix flake check -L --accept-flake-config
 ## Requirements
 
 - **Rust**: MSRV 1.100.0 (Edition 2024)
-- **Go**: 1.26+ with CGO enabled (for cuengine FFI; see `crates/cuengine/go.mod`)
 - **Nix**: Optional but recommended for reproducible builds
 
 ## Key Files
 
 - `Cargo.toml` - Workspace configuration
-- `crates/cuengine/bridge.go` - Go FFI implementation
-- `crates/cuengine/src/lib.rs` - Rust FFI wrapper
+- `crates/core/src/cue/` - Pure-Rust CUE evaluation engine (`rscue`)
 - `crates/manifest/src/` - Configuration types (re-exported from `cuenv_core::manifest`)
 - `crates/task-exec/src/` - Task graph and execution engine
 - `examples/env-basic/env.cue` - Test configuration
@@ -277,6 +274,5 @@ Rules the commands enforce or leave to you:
 ## Troubleshooting
 
 - **Build appears frozen**: Expected, builds take 90+ seconds initially.
-- **Go FFI tests fail**: Expected without CGO environment.
 - **cargo-audit/cargo-deny not found**: both ship in the Nix devShell (`nix develop`).
 - **Rust edition errors**: Requires Rust 1.100.0+ (Edition 2024).

@@ -1,6 +1,6 @@
 //! Release and changeset command implementations.
 
-use cuengine::ModuleEvalOptions;
+use cuenv_core::cue::ModuleEvalOptions;
 use cuenv_core::module::TASK_FIELD;
 use cuenv_release::{
     BumpType, CargoManifest, ChangelogGenerator, Changeset, ChangesetManager, CommitAnalyzer,
@@ -52,8 +52,9 @@ pub(super) fn load_release_config(root: &Path) -> cuenv_core::Result<ReleaseConf
         task_field: Some(TASK_FIELD.to_string()),
         ..Default::default()
     };
-    let raw = cuengine::evaluate_module(&module_root, DEFAULT_RELEASE_PACKAGE, Some(&options))
-        .map_err(crate::commands::convert_engine_error)?;
+    let raw =
+        cuenv_core::cue::evaluate_module(&module_root, DEFAULT_RELEASE_PACKAGE, Some(&options))
+            .map_err(crate::commands::convert_engine_error)?;
 
     let value = raw
         .instances

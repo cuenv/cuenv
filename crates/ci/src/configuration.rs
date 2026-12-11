@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cuengine::InstanceSources;
+use cuenv_core::cue::InstanceSources;
 
 /// The package cuenv evaluates in each project directory.
 const PACKAGE: &str = "cuenv";
@@ -59,13 +59,14 @@ impl ConfigurationSources {
     ///
     /// Fails when the instance cannot be loaded.
     pub fn load(project: ProjectInstance<'_>) -> cuenv_core::Result<Self> {
-        let sources = cuengine::instance_sources(project.module_root, project.directory, PACKAGE)
-            .map_err(|error| {
-            cuenv_core::Error::configuration(format!(
-                "Failed to list the CUE files of the project at {}: {error}",
-                project.directory.display()
-            ))
-        })?;
+        let sources =
+            cuenv_core::cue::instance_sources(project.module_root, project.directory, PACKAGE)
+                .map_err(|error| {
+                    cuenv_core::Error::configuration(format!(
+                        "Failed to list the CUE files of the project at {}: {error}",
+                        project.directory.display()
+                    ))
+                })?;
         Ok(Self::placed(project.module_prefix, &sources))
     }
 

@@ -5,9 +5,8 @@
 //! files to generate for a project.
 
 use crate::{CodegenError, Result};
-use cuengine::ModuleEvalOptions;
 use cuenv_core::ModuleEvaluation;
-use cuenv_core::cue::discovery;
+use cuenv_core::cue::{ModuleEvalOptions, discovery};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -194,9 +193,12 @@ impl Codegen {
             target_dir: Some(target.target_path.to_string_lossy().to_string()),
             ..Default::default()
         };
-        let raw_result =
-            cuengine::evaluate_module(&target.module_root, &target.package_name, Some(&options))
-                .map_err(|e| CodegenError::Codegen(e.to_string()))?;
+        let raw_result = cuenv_core::cue::evaluate_module(
+            &target.module_root,
+            &target.package_name,
+            Some(&options),
+        )
+        .map_err(|e| CodegenError::Codegen(e.to_string()))?;
 
         Ok(ModuleEvaluation::from_raw(
             target.module_root.clone(),

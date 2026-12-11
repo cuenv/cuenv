@@ -12,7 +12,7 @@ use cuenv_core::manifest::DirectoryRules;
 /// Returns an error when the file, its imports, or its schema are invalid, or
 /// when its evaluated contents do not match the rules manifest.
 pub fn evaluate_rules_file(file_path: &Path) -> Result<DirectoryRules> {
-    let value = cuengine::evaluate_cue_file(file_path).map_err(|error| {
+    let value = cuenv_core::cue::evaluate_cue_file(file_path).map_err(|error| {
         cuenv_core::Error::configuration(format!(
             "Failed to evaluate .rules.cue at {}: {error}",
             file_path.display()

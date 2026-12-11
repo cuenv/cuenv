@@ -81,21 +81,20 @@ fn infrastructure_configuration(
             project.config.name
         )));
     }
-    let options = cuengine::ModuleEvalOptions {
+    let options = cuenv_core::cue::ModuleEvalOptions {
         target_dir: Some(locator.directory.to_string_lossy().into_owned()),
         export_paths: vec!["infrastructure".to_string()],
-        instance_failures: cuengine::InstanceFailures::Fail,
+        instance_failures: cuenv_core::cue::InstanceFailures::Fail,
         ..Default::default()
     };
     let evaluated =
-        cuengine::evaluate_module(&project.module_root, &locator.package, Some(&options)).map_err(
-            |error| {
+        cuenv_core::cue::evaluate_module(&project.module_root, &locator.package, Some(&options))
+            .map_err(|error| {
                 cuenv_core::Error::configuration(format!(
                     "Failed to read infrastructure workflows for project '{}': {error}",
                     project.config.name
                 ))
-            },
-        )?;
+            })?;
     let value = evaluated.instances.values().next().ok_or_else(|| {
         cuenv_core::Error::configuration(format!(
             "Infrastructure package '{}' was not found in {}",
@@ -286,7 +285,7 @@ pub(super) fn generate_workflows(
 /// as the CUE loader resolves them: the project's own files, same-package
 /// files of ancestor directories, and every in-module package it imports.
 fn configuration_sources(project: &ProjectInfo, package: &str) -> Result<Vec<String>> {
-    let mut sources = cuengine::instance_sources(
+    let mut sources = cuenv_core::cue::instance_sources(
         &project.module_root,
         &project.project_path,
         package,
@@ -301,14 +300,18 @@ fn configuration_sources(project: &ProjectInfo, package: &str) -> Result<Vec<Str
     })?;
     if let Some(locator) = load_locator(project, package)? {
         sources.extend(
-            cuengine::instance_sources(&project.module_root, &locator.directory, &locator.package)
-                .map_err(|error| {
-                    cuenv_core::Error::configuration(format!(
-                        "Failed to list infrastructure CUE files for project '{}': {error}",
-                        project.config.name
-                    ))
-                })?
-                .files,
+            cuenv_core::cue::instance_sources(
+                &project.module_root,
+                &locator.directory,
+                &locator.package,
+            )
+            .map_err(|error| {
+                cuenv_core::Error::configuration(format!(
+                    "Failed to list infrastructure CUE files for project '{}': {error}",
+                    project.config.name
+                ))
+            })?
+            .files,
         );
         let directory = locator
             .directory

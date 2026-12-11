@@ -5,18 +5,17 @@ description: Complete API reference for cuenv
 
 This page documents the public APIs of cuenv's Rust crates. For schema definitions, see [Configuration Schema](/reference/cue-schema/).
 
-## cuengine
+## cuenv_core::cue (CUE Evaluation Engine)
 
-The CUE evaluation engine crate provides the interface to evaluate CUE configurations through the Go FFI bridge.
+The pure-Rust CUE evaluation engine in `crates/core/src/cue/` (`cuenv_core::cue`) evaluates CUE modules, packages, and files via `rscue`.
 
 ### `evaluate_module` (Recommended)
 
 The recommended entry point for CUE evaluation. Evaluates an entire CUE module at once, returning all instances (projects and bases) in a single call. This is more efficient than per-directory evaluation when working with monorepos.
 
 ```rust
-use cuengine::ModuleEvalOptions;
 use cuenv_core::ModuleEvaluation;
-use cuenv_core::cue::discovery;
+use cuenv_core::cue::{self, ModuleEvalOptions, discovery};
 use cuenv_core::manifest::Project;
 use std::path::Path;
 
@@ -26,7 +25,7 @@ let module_root = discovery::find_cue_module_root(project_path).ok_or("no CUE mo
 
 // Evaluate the entire module with a specific package
 let options = ModuleEvalOptions { recursive: true, ..Default::default() };
-let result = cuengine::evaluate_module(&module_root, "cuenv", Some(&options))?;
+let result = cue::evaluate_module(&module_root, "cuenv", Some(&options))?;
 
 // Wrap the directory-keyed instances for easy access
 let module = ModuleEvaluation::from_raw(module_root, result.instances, cuenv_core::module::ModuleEvaluationOptions { project_paths: result.projects, references: None });
@@ -70,7 +69,7 @@ for instance in module.projects() {
 ### `ModuleEvalOptions`
 
 `evaluate_module(module_root, package, Some(&options))` takes
-`cuengine::ModuleEvalOptions`. Every field has a default
+`cuenv_core::cue::ModuleEvalOptions`. Every field has a default
 (`..Default::default()`); the defaults keep the behaviour described above.
 
 | Field                          | Default  | Effect                                                                                  |
@@ -95,8 +94,8 @@ injected, and a projection (`export_paths`) that exports nothing below that
 field skips the injection. `None` keeps the behaviour every existing caller
 relies on (the field is `tasks`); `Some("")` turns the injection off, so a
 caller that evaluates something other than a cuenv project does not depend on
-cuenv's task shape. The injection itself (and the project detection) is still
-cuenv-specific code in the bridge; see the design specification's next steps.
+cuenv's task shape. Sequence task `_name` injection and project detection live in
+`crates/core/src/cue/task_names.rs` and `crates/core/src/cue/engine.rs`.
 
 **Unification.** `unify` takes `UnifySource { dir, module_root }` entries.
 Each directory's instance of the evaluated package is unified into the
@@ -143,7 +142,9 @@ only: every instance is still loaded, built and checked, so
 check that needs a few fields of every instance should use it:
 
 ```rust
-use cuengine::{InstanceFailures, ModuleEvalOptions, PackageScope, SkippedDirectories};
+use cuenv_core::cue::{
+    self, InstanceFailures, ModuleEvalOptions, PackageScope, SkippedDirectories,
+};
 
 let options = ModuleEvalOptions {
     recursive: true,
@@ -154,7 +155,7 @@ let options = ModuleEvalOptions {
     skipped_directories: SkippedDirectories::Report,
     ..Default::default()
 };
-let result = cuengine::evaluate_module(&module_root, "", Some(&options))?;
+let result = cue::evaluate_module(&module_root, "", Some(&options))?;
 for (key, value) in &result.instances {
     let name = value.get("name").and_then(|name| name.as_str());
     let has_infrastructure = result
@@ -182,34 +183,34 @@ one of a tree), with its reason (`Dot`, `Underscore`, `Testdata`,
 `NestedModule`, `Unreadable` or `Excluded`), so a caller that must see every instance can
 refuse to continue. The list is also returned when nothing matched.
 
-**Memory.** Each instance is built in its own CUE context and exported
-before the next one is built, so a large module is not held in memory all
-at once.
+**Memory.** Each instance is evaluated and exported before the next one is built,
+so a large module is not held in memory all at once.
 
 ### `evaluate_cue_package`
 
 Free function for single-directory evaluation. Use `evaluate_module()` for module-wide operations:
 
 ```rust
+use cuenv_core::cue;
 use cuenv_core::manifest::Project;
 use std::path::Path;
 
-let json = cuengine::evaluate_cue_package(Path::new("./project"), "cuenv")?;
-let manifest: Project = cuengine::evaluate_cue_package_typed(Path::new("./project"), "cuenv")?;
+let json = cue::evaluate_cue_package(Path::new("./project"), "cuenv")?;
+let manifest: Project = cue::evaluate_cue_package_typed(Path::new("./project"), "cuenv")?;
 ```
 
 ### `get_bridge_version`
 
-Fetches the Go bridge version string for diagnostics:
+Returns the active pure-Rust evaluator version string (`"bridge/1 (rscue ...)"`) for diagnostics:
 
 ```rust
-let version = cuengine::get_bridge_version()?;
-println!("bridge reports {version}");
+let version = cuenv_core::cue::get_bridge_version()?;
+println!("evaluator reports {version}");
 ```
 
 ## cuenv-core
 
-Core library with types for tasks, environments, hooks, and secrets.
+Core library with types for tasks, environments, hooks, and secrets, as well as the `cue` evaluation module.
 
 ### Project (Manifest)
 
@@ -218,10 +219,11 @@ task injection happen in the task executor; parsing a `Project` does not add
 implicit tasks. Use `TaskExecutor::execute_node` to execute a task node.
 
 ```rust
+use cuenv_core::cue;
 use cuenv_core::manifest::Project;
 use std::path::Path;
 
-let manifest: Project = cuengine::evaluate_cue_package_typed(Path::new("."), "cuenv")?;
+let manifest: Project = cue::evaluate_cue_package_typed(Path::new("."), "cuenv")?;
 ```
 
 **Fields:**
@@ -510,7 +512,7 @@ use std::path::Path;
 fn run() -> Result<()> {
     use miette::IntoDiagnostic;
 
-    let manifest: Project = cuengine::evaluate_cue_package_typed(Path::new("."), "cuenv")
+    let manifest: Project = cuenv_core::cue::evaluate_cue_package_typed(Path::new("."), "cuenv")
         .into_diagnostic()?;
     println!("Loaded project: {:?}", manifest.name);
     Ok(())

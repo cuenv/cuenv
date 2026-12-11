@@ -1,6 +1,6 @@
 use super::{CommandExecutor, convert_engine_error, env_file, schema_compat};
-use cuengine::{InstanceFailures, InstanceText, ModuleEvalOptions};
 use cuenv_ci::discovery::EvaluationMetadataBuilder;
+use cuenv_core::cue::{InstanceFailures, InstanceText, ModuleEvalOptions};
 
 use cuenv_core::module::TASK_FIELD;
 use cuenv_core::{ModuleEvaluation, ModuleEvaluationInput, Result};
@@ -85,7 +85,7 @@ fn evaluate_path_as(
         ..Default::default()
     };
 
-    let raw = cuengine::evaluate_module(&module_root, package, Some(&options))
+    let raw = cuenv_core::cue::evaluate_module(&module_root, package, Some(&options))
         .map_err(convert_engine_error)?;
 
     // The engine deliberately represents an absent package as an empty
@@ -198,7 +198,7 @@ impl CommandExecutor {
         };
 
         tracing::info!("evaluate_workspace_module single recursive evaluation");
-        let raw = cuengine::evaluate_module(module_root, &self.package, Some(&options))
+        let raw = cuenv_core::cue::evaluate_module(module_root, &self.package, Some(&options))
             .map_err(convert_engine_error)?;
 
         // Keep the CLI contract consistent with path-local evaluation: an
@@ -247,7 +247,7 @@ impl CommandExecutor {
         let results: Vec<_> = env_cue_dirs
             .par_iter()
             .map(|dir| {
-                tracing::debug!(dir = %dir.display(), "cuengine::evaluate_module begin");
+                tracing::debug!(dir = %dir.display(), "cuenv_core::cue::evaluate_module begin");
                 let options = ModuleEvalOptions {
                     recursive: false,
                     with_meta: true,
@@ -259,7 +259,7 @@ impl CommandExecutor {
                 let dir_rel_path =
                     cuenv_core::cue::discovery::compute_relative_path(dir, module_root);
 
-                match cuengine::evaluate_module(module_root, package, Some(&options)) {
+                match cuenv_core::cue::evaluate_module(module_root, package, Some(&options)) {
                     Ok(raw) => Ok((dir_rel_path, raw)),
                     Err(e) => {
                         tracing::warn!(

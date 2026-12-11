@@ -2,8 +2,8 @@
 
 use crate::commands::env_file::{self, EnvFileStatus};
 use crate::commands::{CommandExecutor, convert_engine_error};
-use cuengine::ModuleEvalOptions;
 use cuenv_core::context::{Consumer, Selection};
+use cuenv_core::cue::ModuleEvalOptions;
 use cuenv_core::environment::EnvValue;
 use cuenv_core::manifest::Project;
 use cuenv_core::module::{ModuleEvaluationOptions, TASK_FIELD};
@@ -79,7 +79,7 @@ pub(super) fn evaluate_project(
         task_field: Some(TASK_FIELD.to_string()),
         ..Default::default()
     };
-    let raw_result = cuengine::evaluate_module(&module_root, package, Some(&options))
+    let raw_result = cuenv_core::cue::evaluate_module(&module_root, package, Some(&options))
         .map_err(convert_engine_error)?;
 
     let module = ModuleEvaluation::from_raw(

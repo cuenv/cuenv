@@ -8,7 +8,6 @@ This guide covers the development workflow for contributing to cuenv itself.
 ## Prerequisites
 
 - **Rust** 1.100.0+ via [rustup](https://rustup.rs/)
-- **Go** 1.26+ for the CUE evaluation bridge
 - **Nix** (recommended) for reproducible development environment
 - **Git** for version control
 
@@ -33,7 +32,6 @@ direnv allow
 The Nix shell provides:
 
 - Rust toolchain with clippy, rustfmt, and rust-analyzer
-- Go for the CUE bridge
 - All required system dependencies
 - Development tools (treefmt, cargo-nextest, etc.)
 
@@ -46,9 +44,6 @@ If not using Nix:
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup component add clippy rustfmt
 
-# Install Go
-# Download from https://go.dev/dl/
-
 # Clone and build
 jj git clone https://github.com/cuenv/cuenv
 cd cuenv
@@ -60,11 +55,10 @@ cuenv task build
 ```
 cuenv/
 ├── crates/
-│   ├── cuengine/           # CUE evaluation engine (Rust + Go FFI)
-│   │   ├── src/            # Rust source
-│   │   ├── bridge*.go      # Go FFI bridge package
-│   │   └── tests/
-│   ├── cuenv-core/         # Core types and utilities
+│   ├── core/               # Core types, utilities, and pure-Rust CUE evaluation (rscue)
+│   │   ├── src/cue/        # CUE loader, HIR evaluation, metadata, and export
+│   │   └── tests/          # Evaluation and integration tests
+│   ├── manifest/           # Schema DTOs (Project, Env, Tasks, CI, lockfile)
 │   ├── cuenv/              # CLI application
 │   ├── cuenv-workspaces/   # Workspace management
 │   ├── cuenv-events/       # Event system
@@ -145,7 +139,7 @@ cargo run -p cuenv -- env print --path ./examples/env-basic
 You can still work at the Cargo level when you need to:
 
 ```bash
-cargo build -p cuengine
+cargo build -p cuenv-core
 cargo test -p cuenv-core
 ```
 
@@ -201,41 +195,26 @@ does not run it or an invariant the README promises, or when a source file the
 README names no longer exists. Set `QUINT_DRIFT_BASE=origin/main` to also list
 modelled files a branch changed without touching their spec.
 
-## Working with FFI
+## Working with CUE Evaluation (`rscue`)
 
-The cuengine crate uses FFI to call Go from Rust.
+Pure-Rust CUE evaluation lives in `crates/core/src/cue/` (`cuenv_core::cue`), powered by `rscue` without any Go toolchain or FFI bridge.
 
-### Building the Go Bridge
+### Key Modules
 
-The Go bridge is built automatically during `cargo build` via a build script.
+- `crates/core/src/cue/mod.rs` - Public exports (`evaluate_module`, `evaluate_cue_package`, `ModuleEvalOptions`, `CueEngineError`)
+- `crates/core/src/cue/engine.rs` - Worker thread timeout guard, `rscue-loader` / `rscue-hir` / `rscue-evaluator` orchestration
+- `crates/core/src/cue/task_names.rs` - Sequence task `_name` fill discovery and overlays
+- `crates/core/src/cue/metadata.rs` - Source position and reference path extraction
+- `crates/core/src/cue/export.rs` - Strict, lenient, and path-projected JSON export
+- `crates/core/src/cue/sources.rs` - Transitive file and import source inspection
 
-**Manual build:**
+### Modifying the CUE Engine
 
-```bash
-cd crates/cuengine
-go build -buildmode=c-archive -o libcue_bridge.a $(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' | sort)
-```
+When changing CUE evaluation behavior:
 
-### FFI Development Tips
-
-1. **Memory Safety**: All C strings from Go must be freed with `cue_free_string`
-2. **Error Handling**: The bridge uses a JSON envelope for structured errors
-3. **Thread Safety**: `CStringPtr` is intentionally `!Send + !Sync`
-4. **CUE Value Traversal**: Build and post-process values from one `cue.Context`
-   sequentially. `cue.Value` APIs such as `Fields`, `Decode`, and
-   `ReferencePath` can update shared evaluator caches even when the caller only
-   reads data.
-5. **Testing**: Test both Go and Rust sides when modifying the bridge
-
-### Modifying the Bridge
-
-When changing the FFI interface:
-
-1. Update `crates/cuengine/bridge.go`
-2. Keep helper code in sibling `crates/cuengine/*.go` files so the build script includes every non-test Go source
-3. Update `crates/cuengine/src/lib.rs`
-4. Ensure error codes match on both sides
-5. Add tests for new functionality
+1. Update the relevant module under `crates/core/src/cue/`
+2. Keep error variants and diagnostic shapes aligned in `crates/core/src/cue/error.rs` and `crates/core/src/error.rs`
+3. Add or update unit and integration tests in `crates/core/` (`cargo test -p cuenv-core`)
 
 ## Documentation
 
@@ -271,8 +250,8 @@ bun run build
 # Enable debug logging
 RUST_LOG=debug cargo run -- task build
 
-# Trace level for FFI debugging
-RUST_LOG=cuengine=trace cargo run -- env print
+# Trace level for CUE evaluation debugging
+RUST_LOG=cuenv_core=trace cargo run -- env print
 ```
 
 ### GDB/LLDB
@@ -287,22 +266,19 @@ lldb target/debug/cuenv
 
 ### Common Issues
 
-**Go bridge build fails:**
+**Stale build artifacts:**
 
 ```bash
-# Ensure Go is in PATH
-go version
-
 # Clean and rebuild
 cargo clean
 cargo build
 ```
 
-**FFI panics:**
+**Evaluation timeouts:**
 
-- Check that Go code doesn't panic without recovery
-- Verify memory isn't double-freed
-- Enable trace logging to see FFI calls
+- Module evaluation defaults to a 60-second timeout (`CUENV_EVAL_TIMEOUT`)
+- Increase it with `CUENV_EVAL_TIMEOUT=120` when fetching cold OCI registry modules
+- Enable trace logging (`RUST_LOG=cuenv_core=trace`) to inspect evaluation stages
 
 ## Release Process
 
@@ -417,9 +393,9 @@ When applying a manual patch release outside the release tooling, keep the root
 `[workspace.package]` version and every internal `[workspace.dependencies]`
 version in `Cargo.toml` on the same semver value, then refresh `Cargo.lock` so
 all workspace crate package entries match. `apps/cuetty` is a separate Cargo
-workspace whose `Cargo.lock` pins the path dependency `cuengine`; set that
-entry's version to the same value. A stale entry fails the `checks.cuetty` CI
-job on the release commit, after the tag already exists. Add release notes at
+workspace whose `Cargo.lock` depends on pinned `rscue-*` git crates rather than
+`cuengine`; verify it resolves cleanly with `cargo metadata --locked --manifest-path apps/cuetty/Cargo.toml`.
+Add release notes at
 `docs/releases/<version>.md`. Do not edit `cue.mod/module.cue` for a
 release-only version bump unless there is a separate CUE module metadata
 change.

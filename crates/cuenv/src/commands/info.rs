@@ -8,7 +8,7 @@
 //! `./...:package` pattern which can hang when directories contain mixed packages.
 
 use crate::commands::env_file;
-use cuengine::ModuleEvalOptions;
+use cuenv_core::cue::ModuleEvalOptions;
 
 use cuenv_core::module::TASK_FIELD;
 use cuenv_core::{ModuleEvaluation, Result};
@@ -32,7 +32,7 @@ struct MetaOutput {
     module_root: String,
     instances: std::collections::HashMap<String, serde_json::Value>,
     /// Source locations for all fields (key format: "path/field")
-    meta: std::collections::HashMap<String, cuengine::FieldMeta>,
+    meta: std::collections::HashMap<String, cuenv_core::cue::FieldMeta>,
 }
 
 #[derive(Debug, Serialize)]
@@ -64,11 +64,11 @@ struct InfoContext {
 struct DiscoveredModuleResults {
     instances: HashMap<String, serde_json::Value>,
     projects: Vec<String>,
-    meta: HashMap<String, cuengine::FieldMeta>,
+    meta: HashMap<String, cuenv_core::cue::FieldMeta>,
 }
 
 impl DiscoveredModuleResults {
-    fn merge(&mut self, raw: cuengine::ModuleResult, dir_rel_path: &str) {
+    fn merge(&mut self, raw: cuenv_core::cue::ModuleResult, dir_rel_path: &str) {
         for (path_str, value) in raw.instances {
             let rel_path = if path_str == "." {
                 dir_rel_path.to_string()
@@ -96,8 +96,8 @@ impl DiscoveredModuleResults {
         }
     }
 
-    fn into_module_result(self) -> cuengine::ModuleResult {
-        cuengine::ModuleResult {
+    fn into_module_result(self) -> cuenv_core::cue::ModuleResult {
+        cuenv_core::cue::ModuleResult {
             instances: self.instances,
             projects: self.projects,
             meta: self.meta,
@@ -161,7 +161,7 @@ fn resolve_info_context(options: InfoOptions<'_>) -> Result<InfoContext> {
 fn evaluate_info_module(
     context: &InfoContext,
     options: InfoOptions<'_>,
-) -> Result<cuengine::ModuleResult> {
+) -> Result<cuenv_core::cue::ModuleResult> {
     if context.scan_all {
         evaluate_discovered_env_cue_directories(context, options)
     } else {
@@ -172,7 +172,7 @@ fn evaluate_info_module(
 fn evaluate_discovered_env_cue_directories(
     context: &InfoContext,
     options: InfoOptions<'_>,
-) -> Result<cuengine::ModuleResult> {
+) -> Result<cuenv_core::cue::ModuleResult> {
     let env_cue_dirs =
         env_file::discover_env_cue_directories(&context.module_root, options.package);
 
@@ -197,10 +197,12 @@ fn evaluate_discovered_env_cue_directories(
             ..Default::default()
         };
 
-        let Ok(raw) =
-            cuengine::evaluate_module(&context.module_root, options.package, Some(&eval_options))
-                .map_err(crate::commands::convert_engine_error)
-        else {
+        let Ok(raw) = cuenv_core::cue::evaluate_module(
+            &context.module_root,
+            options.package,
+            Some(&eval_options),
+        )
+        .map_err(crate::commands::convert_engine_error) else {
             continue;
         };
 
@@ -219,7 +221,7 @@ fn evaluate_discovered_env_cue_directories(
 fn evaluate_specific_info_path(
     context: &InfoContext,
     options: InfoOptions<'_>,
-) -> Result<cuengine::ModuleResult> {
+) -> Result<cuenv_core::cue::ModuleResult> {
     let eval_options = ModuleEvalOptions {
         with_meta: options.with_meta,
         recursive: false,
@@ -228,11 +230,14 @@ fn evaluate_specific_info_path(
         ..Default::default()
     };
 
-    cuengine::evaluate_module(&context.module_root, options.package, Some(&eval_options))
+    cuenv_core::cue::evaluate_module(&context.module_root, options.package, Some(&eval_options))
         .map_err(crate::commands::convert_engine_error)
 }
 
-fn render_meta_output(module_root: &Path, raw_result: cuengine::ModuleResult) -> Result<String> {
+fn render_meta_output(
+    module_root: &Path,
+    raw_result: cuenv_core::cue::ModuleResult,
+) -> Result<String> {
     let output = MetaOutput {
         module_root: module_root.display().to_string(),
         instances: raw_result.instances,
@@ -244,7 +249,7 @@ fn render_meta_output(module_root: &Path, raw_result: cuengine::ModuleResult) ->
 
 fn render_module_summary(
     module_root: &Path,
-    raw_result: cuengine::ModuleResult,
+    raw_result: cuenv_core::cue::ModuleResult,
     options: InfoOptions<'_>,
 ) -> Result<String> {
     let module = ModuleEvaluation::from_raw(

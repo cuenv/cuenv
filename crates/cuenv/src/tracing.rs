@@ -135,12 +135,7 @@ pub fn correlation_id() -> Uuid {
 }
 
 /// Crates besides `cuenv` whose logs follow the chosen level.
-const LEVELLED_CRATES: [&str; 4] = [
-    "cuenv_cli",
-    "cuenv_core",
-    "cuengine",
-    "cuenv_infrastructure",
-];
+const LEVELLED_CRATES: [&str; 3] = ["cuenv_cli", "cuenv_core", "cuenv_infrastructure"];
 
 const fn level_name(level: Level) -> &'static str {
     match level {
@@ -412,7 +407,7 @@ mod tests {
         let filter = default_filter(Level::INFO, Level::WARN);
         assert_eq!(
             filter,
-            "cuenv=info,cuenv_cli=warn,cuenv_core=warn,cuengine=warn,cuenv_infrastructure=warn"
+            "cuenv=info,cuenv_cli=warn,cuenv_core=warn,cuenv_infrastructure=warn"
         );
         assert!(EnvFilter::try_new(&filter).is_ok());
     }

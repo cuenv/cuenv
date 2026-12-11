@@ -33,7 +33,7 @@ pub fn load(project: &Path) -> Result<Option<Locator>, CliError> {
     if !file.exists() {
         return Ok(None);
     }
-    let value = cuengine::evaluate_cue_file(&file).map_err(|error| {
+    let value = cuenv_core::cue::evaluate_cue_file(&file).map_err(|error| {
         CliError::config(format!("cannot evaluate {}: {error}", file.display()))
     })?;
     let configuration: Configuration = serde_json::from_value(value)

@@ -11,7 +11,7 @@ mod metadata;
 
 pub use metadata::EvaluationMetadataBuilder;
 
-use cuengine::ModuleEvalOptions;
+use cuenv_core::cue::ModuleEvalOptions;
 
 use cuenv_core::{ModuleEvaluation, Result};
 use std::collections::HashMap;
@@ -100,7 +100,7 @@ pub fn evaluate_module_from_cwd() -> Result<ModuleEvaluation> {
             ..Default::default()
         };
 
-        match cuengine::evaluate_module(&module_root, PACKAGE, Some(&options)) {
+        match cuenv_core::cue::evaluate_module(&module_root, PACKAGE, Some(&options)) {
             Ok(raw) => {
                 // Merge instances (key by relative path from module_root)
                 for (path_str, value) in raw.instances {

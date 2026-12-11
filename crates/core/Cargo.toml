@@ -43,6 +43,16 @@ rustls = { workspace = true }
 regex = { workspace = true }
 regex-automata = { workspace = true }
 gix = { workspace = true }
+rscue-core = { workspace = true }
+rscue-evaluator = { workspace = true }
+rscue-export = { workspace = true }
+rscue-hir = { workspace = true }
+rscue-loader = { workspace = true }
+rscue-parser = { workspace = true }
+rscue-stdlib = { workspace = true }
+rustc-hash = { workspace = true }
+uuid = { workspace = true }
+walkdir = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["system"] }
@@ -51,6 +61,11 @@ rustix = { workspace = true, features = ["system"] }
 tempfile = { workspace = true }
 temp-env = { workspace = true }
 proptest = { workspace = true }
+criterion = { workspace = true }
+
+[[bench]]
+name = "evaluation_benchmarks"
+harness = false
 
 [lints]
 workspace = true

@@ -12,7 +12,7 @@ pub struct EvaluationMetadataBuilder {
 
 impl EvaluationMetadataBuilder {
     /// Store a field under its module-relative evaluation key.
-    pub fn insert(&mut self, key: String, meta: cuengine::FieldMeta) {
+    pub fn insert(&mut self, key: String, meta: cuenv_core::cue::FieldMeta) {
         let source = source_location_from_meta(&meta);
         let caller_source = caller_source_location_from_meta(&meta);
 
@@ -66,7 +66,7 @@ fn source_location_from_parts(
     })
 }
 
-fn source_location_from_meta(meta: &cuengine::FieldMeta) -> Option<SourceLocation> {
+fn source_location_from_meta(meta: &cuenv_core::cue::FieldMeta) -> Option<SourceLocation> {
     if !meta.definition_filename.is_empty() {
         return source_location_from_parts(
             &meta.definition_directory,
@@ -78,7 +78,7 @@ fn source_location_from_meta(meta: &cuengine::FieldMeta) -> Option<SourceLocatio
     source_location_from_parts(&meta.directory, &meta.filename, meta.line)
 }
 
-fn caller_source_location_from_meta(meta: &cuengine::FieldMeta) -> Option<SourceLocation> {
+fn caller_source_location_from_meta(meta: &cuenv_core::cue::FieldMeta) -> Option<SourceLocation> {
     source_location_from_parts(&meta.directory, &meta.filename, meta.line)
 }
 

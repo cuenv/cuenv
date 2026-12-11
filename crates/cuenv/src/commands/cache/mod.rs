@@ -31,12 +31,12 @@ fn load_project_cache_config(
 ) -> Option<cuenv_core::manifest::Cache> {
     let target_path = project_dir.canonicalize().ok()?;
     let module_root = crate::commands::env_file::find_cue_module_root(&target_path)?;
-    let options = cuengine::ModuleEvalOptions {
+    let options = cuenv_core::cue::ModuleEvalOptions {
         recursive: false,
         target_dir: Some(target_path.to_string_lossy().to_string()),
         ..Default::default()
     };
-    let raw = cuengine::evaluate_module(&module_root, package, Some(&options)).ok()?;
+    let raw = cuenv_core::cue::evaluate_module(&module_root, package, Some(&options)).ok()?;
     let rel_path = crate::commands::relative_path_from_root(&module_root, &target_path);
     let key = rel_path.to_string_lossy();
     let instance_json = raw

@@ -1,7 +1,6 @@
 {
   pkgs,
   crane,
-  cue-bridge,
   pinDepsVersions,
   pinLockVersions,
   rustfmtOptions,
@@ -32,32 +31,6 @@ let
   appFiles = map toRepoPath (
     lib.subtractLists [ "apps/cuetty/nix.nix" ] sourceFiles.cuettyFiles ++ sourceFiles.cuettyTrees
   );
-  # - cuengine, its only path dependency: manifest, build script, Rust sources
-  #   and the Go files the build script fingerprints (the bridge archive itself
-  #   comes from the cue-bridge derivation). The root manifest supplies the
-  #   workspace keys it inherits, and clippy.toml is found by walking up from
-  #   the app's directory.
-  cuengineDirectory = toRepoPath "crates/cuengine";
-  cuengineFiles =
-    let
-      isBuildInput =
-        name:
-        name == "Cargo.toml"
-        || name == "build.rs"
-        || name == "go.mod"
-        || name == "go.sum"
-        || (lib.hasSuffix ".go" name && !lib.hasSuffix "_test.go" name);
-    in
-    [
-      (toRepoPath "crates/cuengine/src")
-      # Cargo refuses to load the manifest unless the declared benchmark exists.
-      (toRepoPath "crates/cuengine/benches/evaluation_benchmarks.rs")
-    ]
-    ++ lib.mapAttrsToList (name: _: cuengineDirectory + "/${name}") (
-      lib.filterAttrs (name: type: type == "regular" && isBuildInput name) (
-        builtins.readDir cuengineDirectory
-      )
-    );
   workspaceFiles = map toRepoPath [
     "Cargo.toml"
     "clippy.toml"
@@ -96,16 +69,8 @@ let
         );
       };
     };
-  src = sourceOf (appFiles ++ cuengineFiles ++ workspaceFiles ++ repositoryCueFiles);
-  # rustfmt follows path dependencies into cuengine's workspace, so it needs
-  # every root member's manifest and checks all of their Rust.
-  fmtSrc = sourceOf (
-    appFiles
-    ++ workspaceFiles
-    ++ [
-      (fs.fileFilter (file: file.hasExt "rs" || file.name == "Cargo.toml") (toRepoPath "crates"))
-    ]
-  );
+  src = sourceOf (appFiles ++ workspaceFiles ++ repositoryCueFiles);
+  fmtSrc = sourceOf (appFiles ++ workspaceFiles);
   nativeBuildInputs = [ pkgs.pkg-config ];
   buildInputs =
     lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.libiconv ]
@@ -122,14 +87,17 @@ let
       pkgs.libxi
       pkgs.libxrandr
     ];
-  # Rio is fetched as a fixed-output derivation, so it is a binary-cache
-  # substitute rather than a clone made while evaluating the flake. The key is
-  # the lockfile's `source` string for it; the hash covers the checkout the
-  # same way crane fetches it (submodules and LFS included).
+  # Rio and rscue are fetched as fixed-output derivations, so they are
+  # binary-cache substitutes rather than clones made while evaluating the flake.
+  # The key is the lockfile's `source` string for each; the hash covers the
+  # checkout the same way crane fetches it (submodules and LFS included).
   rioRevision = cargoToml.dependencies.rio-vt.rev;
+  rscueRevision = cargoToml.dependencies.rscue-core.rev;
   gitOutputHashes = {
     "git+${cargoToml.dependencies.rio-vt.git}?rev=${rioRevision}#${rioRevision}" =
       "sha256-23Dd4eJ3qTDtzLB2Zd+veci+ETSbUSC+rC9gkoXoD8Y=";
+    "git+${cargoToml.dependencies.rscue-core.git}?rev=${rscueRevision}#${rscueRevision}" =
+      "sha256-ct+OPEazexJk4/jxbJVIgxWlpTcNAz0OotrDW/RipFU=";
   };
   # Crane only warns about a git source without a hash and then clones it while
   # evaluating the flake, so fail instead.
@@ -164,18 +132,16 @@ let
     cargoVendorDir = vendorDirectory;
     CARGO_TARGET_DIR = "target";
     doCheck = false;
-    CUE_BRIDGE_PATH = cue-bridge;
   };
 
   # Third-party crates are compiled once per cargo profile, from a stand-in
-  # workspace: the manifests and lockfile with the workspace version pinned and
-  # every target stubbed. Neither the sources, the release number nor the Go
-  # bridge (their build scripts are stubs) reach these derivations, so a change
-  # to cuetty's or cuengine's code recompiles only those crates. Only
-  # cuengine's version moves with releases: cuetty's own and the stacksafe
-  # adapter's stay, because the adapter must keep satisfying GPUI's `^0.1`.
+  # workspace: the manifests and lockfile with workspace versions stubbed.
+  # Neither cuetty's sources nor the release number reach these derivations,
+  # so a change to cuetty's code recompiles only cuetty. Cuetty's own version
+  # and the stacksafe adapter's stay unpinned because the adapter must keep
+  # satisfying GPUI's `^0.1`.
   pinned = {
-    shouldPin = name: name == "cuengine";
+    shouldPin = _: false;
   };
   depsLib = pinDepsVersions pinned craneLib;
   stacksafeSource = fs.toSource {
@@ -189,7 +155,7 @@ let
     pinLockVersions pinned (builtins.readFile ./Cargo.lock)
   );
   depsArgs =
-    builtins.removeAttrs commonArgs [ "CUE_BRIDGE_PATH" ]
+    commonArgs
     // {
       cargoLock = depsCargoLock;
       # The lockfile belongs next to the manifest it describes. The stacksafe
@@ -398,6 +364,5 @@ in
     ;
   devShell = pkgs.mkShell {
     packages = [ rustToolchain ] ++ nativeBuildInputs ++ buildInputs;
-    CUE_BRIDGE_PATH = cue-bridge;
   };
 }

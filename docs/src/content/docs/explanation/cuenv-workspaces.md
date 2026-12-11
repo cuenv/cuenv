@@ -367,5 +367,5 @@ cargo test -p cuenv-workspaces --all-features
 
 ## See Also
 
-- [cuengine](/explanation/cuengine/) - CUE evaluation engine
+- [CUE evaluation](/explanation/cuengine/) - Pure-Rust CUE evaluation engine (`cuenv-core::cue`)
 - [API Reference](/reference/rust-api/) - Complete API documentation
