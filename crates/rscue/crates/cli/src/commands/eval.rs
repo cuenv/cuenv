@@ -45,6 +45,7 @@ impl CliCommand for EvalCommand {
             all_definitions: self.args.all || self.args.show_hidden,
             expression: None,
             package_name: self.args.package.clone(),
+            skip_teardown: true,
             ..EvalOptions::default()
         };
 

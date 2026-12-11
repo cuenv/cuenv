@@ -65,3 +65,4 @@ chrono = "0.4"
 csv = "1"
 criterion = "0.8"
 tempfile = "3"
+mimalloc = { version = "0.1", default-features = false }

@@ -1,9 +1,12 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use rscue_core::{Diagnostic, Severity};
-use rscue_export::{AnyExporter, ExportFormat};
+use rscue_evaluator::EvaluatedValue;
+use rscue_export::{AnyExporter, ExportError, ExportFormat};
 
-use crate::diag::{collect_value_diagnostics, export_error_to_diagnostic};
+use crate::diag::{CollectedValidation, collect_value_diagnostics, export_error_to_diagnostic};
 use crate::error::CliError;
 use crate::output::write_to_outfile;
 use crate::target::EvalBatch;
@@ -33,6 +36,12 @@ impl BatchRenderPlan<'_> {
     }
 }
 
+/// Per-item work done independently (and in parallel) for every batch item.
+struct RenderedItem {
+    collected: CollectedValidation,
+    exported: Result<Vec<u8>, ExportError>,
+}
+
 pub(super) fn render_batch(
     ctx: &mut CliContext<'_>,
     batch: &EvalBatch,
@@ -47,11 +56,18 @@ pub(super) fn render_batch(
         .cloned()
         .collect();
 
-    for (_, value) in &batch.items {
-        let collected = collect_value_diagnostics(value, all_errors);
-        errors.extend(collected.hard_errors);
+    // Validate and export every item up front (in parallel for multi-package batches such
+    // as `./...`); results are then consumed in item order, exactly as a sequential pass.
+    let rendered = if errors.is_empty() || all_errors {
+        render_items(&batch.items, plan, all_errors)
+    } else {
+        Vec::new()
+    };
+
+    for item in &rendered {
+        errors.extend(item.collected.hard_errors.iter().cloned());
         if plan.require_concrete {
-            errors.extend(collected.incomplete_errors);
+            errors.extend(item.collected.incomplete_errors.iter().cloned());
         }
         if !all_errors && !errors.is_empty() {
             break;
@@ -68,13 +84,17 @@ pub(super) fn render_batch(
         });
     }
 
-    let mut output = Vec::with_capacity(1024);
+    let total: usize = rendered
+        .iter()
+        .map(|item| item.exported.as_ref().map_or(0, Vec::len))
+        .sum();
+    let mut output = Vec::with_capacity(total + 1024);
     if let Some(package) = plan.package_header {
         output.extend_from_slice(b"package ");
         output.extend_from_slice(package.as_bytes());
         output.extend_from_slice(b"\n\n");
     }
-    for (index, (label, value)) in batch.items.iter().enumerate() {
+    for (index, ((label, _), item)) in batch.items.iter().zip(&rendered).enumerate() {
         if plan.expression_headers {
             output.extend_from_slice(b"// ");
             output.extend_from_slice(label.as_bytes());
@@ -82,12 +102,70 @@ pub(super) fn render_batch(
         } else if index > 0 {
             output.extend_from_slice(plan.separator);
         }
-        if let Err(err) = plan.exporter.export_to(value, &mut output) {
-            let diag = export_error_to_diagnostic(&err);
-            ctx.emit_diagnostics(&[diag], &batch.source_map)?;
-            return Err(CliError::Reported { count: 1 });
+        match &item.exported {
+            Ok(bytes) => output.extend_from_slice(bytes),
+            Err(err) => {
+                let diag = export_error_to_diagnostic(err);
+                ctx.emit_diagnostics(&[diag], &batch.source_map)?;
+                return Err(CliError::Reported { count: 1 });
+            }
         }
     }
 
     write_to_outfile(&ctx.work_dir, outfile, ctx.stdout, &output)
+}
+
+fn render_item(
+    value: &EvaluatedValue,
+    plan: &BatchRenderPlan<'_>,
+    all_errors: bool,
+) -> RenderedItem {
+    let collected = collect_value_diagnostics(value, all_errors);
+    let mut bytes = Vec::new();
+    let exported = plan.exporter.export_to(value, &mut bytes).map(|()| bytes);
+    RenderedItem {
+        collected,
+        exported,
+    }
+}
+
+fn render_items(
+    items: &[(String, EvaluatedValue)],
+    plan: &BatchRenderPlan<'_>,
+    all_errors: bool,
+) -> Vec<RenderedItem> {
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(items.len());
+    if workers <= 1 {
+        return items
+            .iter()
+            .map(|(_, value)| render_item(value, plan, all_errors))
+            .collect();
+    }
+
+    let next = AtomicUsize::new(0);
+    let slots: Mutex<Vec<Option<RenderedItem>>> =
+        Mutex::new((0..items.len()).map(|_| None).collect());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((_, value)) = items.get(i) else {
+                        break;
+                    };
+                    let item = render_item(value, plan, all_errors);
+                    slots.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(item);
+                }
+            });
+        }
+    });
+    slots
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .into_iter()
+        .map(|item| item.expect("every batch item rendered"))
+        .collect()
 }

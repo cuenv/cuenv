@@ -43,6 +43,11 @@ impl CliCommand for ExportCommand {
             all_definitions: false,
             expression: None,
             package_name: self.args.package.clone(),
+            skip_teardown: true,
+            export_data_only: matches!(
+                format,
+                ExportFormat::Json | ExportFormat::Yaml | ExportFormat::Text
+            ),
             ..EvalOptions::default()
         };
 
@@ -76,13 +81,16 @@ impl CliCommand for ExportCommand {
             _ => {}
         }
 
-        render_batch(
+        let rendered = render_batch(
             ctx,
             &batch,
             &plan,
             self.all_errors,
             self.args.outfile.as_deref(),
-        )?;
+        );
+        // The process exits right after export; skip recursively dropping the value DAG.
+        std::mem::forget(batch);
+        rendered?;
         Ok(0)
     }
 }

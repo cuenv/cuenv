@@ -43,6 +43,7 @@ impl CliCommand for VetCommand {
             all_definitions: false,
             expression: None,
             package_name: self.args.package.clone(),
+            skip_teardown: true,
             ..EvalOptions::default()
         };
 
