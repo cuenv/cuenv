@@ -21,6 +21,10 @@ thiserror.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 
-# Stub crate: pre-wired workspace dependencies are unused until Wave 1+ implementation.
+[[bench]]
+name = "cue_baseline"
+harness = false
+
+# Pre-wired workspace crates not yet invoked in Wave 1 until Wave 2-4 evaluator lands.
 [lints.cargo]
 unused_dependencies = "allow"

@@ -1,3 +1,17 @@
-//! Conformance test suite and benchmarks comparing `rescue` against Go `cue`.
+//! Conformance test suite, `txtar` archive harness, Go `cue` differential
+//! oracle, and Criterion benchmark drivers for `rescue`.
 
-pub use rescue_core;
+pub mod baseline;
+pub mod oracle;
+pub mod runner;
+pub mod txtar;
+
+pub use baseline::{
+    BaselineError, BaselineReport, BaselineTarget, CommandOutcome, PackageBaseline, RepoBaseline,
+};
+pub use oracle::{DiffKind, DiffOracle, DiffResult, GoCueOracle, json_diff};
+pub use runner::{
+    CaseOutcome, CaseSource, ConformanceError, CueCommand, RescueStubRunner, SuiteCaseResult,
+    SuiteReport, TestCaseInput, TestCaseRunner, run_suite_parallel,
+};
+pub use txtar::{TxtarArchive, TxtarDirectives, TxtarError, TxtarFile, load_txtar_dir};
