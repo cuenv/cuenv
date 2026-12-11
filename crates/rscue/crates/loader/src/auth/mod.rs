@@ -75,6 +75,23 @@ pub(crate) fn http_agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
+/// An `Authorization: Basic` header value.
+pub(crate) fn basic_auth(username: &str, password: &str) -> String {
+    use base64::Engine as _;
+    let credentials =
+        base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+    format!("Basic {credentials}")
+}
+
+/// Reads a token or OAuth response body, capped at 1 MiB like Go's `oauth2`.
+fn read_limited(response: &mut ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, ureq::Error> {
+    response
+        .body_mut()
+        .with_config()
+        .limit(1 << 20)
+        .read_to_vec()
+}
+
 fn auth_error(message: impl Into<String>) -> LoaderError {
     LoaderError::AuthError {
         message: message.into(),

@@ -1,6 +1,5 @@
 //! `rscue login`: stores a CUE registry token in `logins.json`, like Go `cue login`.
 
-use rscue_loader::auth::logins::Expiry;
 use rscue_loader::auth::{CueLogins, Environment, RegistryLogin, RegistryOAuth, logins_path};
 use rscue_loader::{CueRegistryConfig, LoaderError};
 
@@ -38,15 +37,17 @@ fn is_token_format(token: &str) -> bool {
     })
 }
 
-/// An auth error's own message, without the `LoaderError` prefix.
-fn message(err: LoaderError) -> String {
+/// A loader error's own message, without the category prefix `LoaderError` displays, so the
+/// wording matches Go `cue login`.
+fn plain_message(err: LoaderError) -> String {
     match err {
-        LoaderError::AuthError { message } => message,
+        LoaderError::AuthError { message } | LoaderError::RegistryError { message, .. } => message,
         other => other.to_string(),
     }
 }
 
-fn usage(text: String) -> CliError {
+/// A failure reported as a plain message.
+fn failure(text: String) -> CliError {
     CliError::Usage(text)
 }
 
@@ -57,43 +58,46 @@ impl CliCommand for LoginCommand {
 
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
         let config = match &self.args.registry {
-            // An argument is a simple registry spec, as in Go's `ParseCUERegistry`.
-            Some(registry) => CueRegistryConfig::parse(&format!("simple:{registry}"))?,
-            None => CueRegistryConfig::from_env()?,
+            // An argument is a simple registry spec with no catch-all default, as in Go's
+            // `ParseCUERegistry(arg, "")`.
+            Some(registry) => CueRegistryConfig::parse_simple_with_default(registry, None)
+                .map_err(|e| failure(plain_message(e)))?,
+            None => CueRegistryConfig::from_env()
+                .map_err(|e| failure(format!("bad value for registry: {}", plain_message(e))))?,
         };
         let hosts = config.hosts();
         let host = match hosts.as_slice() {
-            [] => return Err(usage("no CUE registry to log into".into())),
+            [] => return Err(failure("no CUE registry to log into".into())),
             [host] => host,
-            _ => return Err(usage("need a single CUE registry to log into".into())),
+            _ => return Err(failure("need a single CUE registry to log into".into())),
         };
         let env = Environment::process();
         let path = logins_path(&env).map_err(|e| {
-            usage(format!(
+            failure(format!(
                 "cannot find the path to store CUE registry logins: {}",
-                message(e)
+                plain_message(e)
             ))
         })?;
 
         let mut login = match self.args.token.as_deref() {
             // `--token=""` is refused: it is an easy mistake via `--token=${UNSET_VAR}`.
-            Some("") => return Err(usage("the --token flag needs a non-empty string".into())),
+            Some("") => return Err(failure("the --token flag needs a non-empty string".into())),
             // Registry-generated tokens carry no expiry, so none is stored.
             Some(token) if is_token_format(token) => RegistryLogin {
                 access_token: token.to_owned(),
                 ..RegistryLogin::default()
             },
             Some(_) => {
-                return Err(usage(
+                return Err(failure(
                     "unknown token format, expected a prefix like appv1_".into(),
                 ));
             }
             None => {
                 let oauth = RegistryOAuth::new(&host.name, host.insecure);
                 let device = oauth.device_authorization().map_err(|e| {
-                    usage(format!(
+                    failure(format!(
                         "cannot start the OAuth2 device flow: {}",
-                        message(e)
+                        plain_message(e)
                     ))
                 })?;
                 ctx.stdout.write_str(&format!(
@@ -101,17 +105,21 @@ impl CliCommand for LoginCommand {
                     device.user_code, device.verification_uri, device.verification_uri_complete
                 ))?;
                 ctx.stdout.flush()?;
-                oauth
-                    .device_access_token(&device)
-                    .map_err(|e| usage(format!("cannot obtain the OAuth2 token: {}", message(e))))?
+                oauth.device_access_token(&device).map_err(|e| {
+                    failure(format!(
+                        "cannot obtain the OAuth2 token: {}",
+                        plain_message(e)
+                    ))
+                })?
             }
         };
-        // OAuth expiry is in whole seconds; anything finer only adds noise to the file.
-        login.expiry = login
-            .expiry
-            .and_then(|t| Expiry::from_timestamp(t.timestamp(), 0));
-        CueLogins::update(&path, &host.name, login)
-            .map_err(|e| usage(format!("cannot store CUE registry logins: {}", message(e))))?;
+        login.truncate_expiry_to_seconds();
+        CueLogins::update(&path, &host.name, login).map_err(|e| {
+            failure(format!(
+                "cannot store CUE registry logins: {}",
+                plain_message(e)
+            ))
+        })?;
         ctx.stdout.write_str(&format!(
             "Login for {} stored in {}\n",
             host.name,

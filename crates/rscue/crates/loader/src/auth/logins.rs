@@ -12,9 +12,6 @@ use super::{Environment, auth_error};
 use crate::LoaderError;
 use crate::cache::{lock_file, robust};
 
-/// When a token expires, in UTC.
-pub type Expiry = DateTime<Utc>;
-
 /// Go's `oauth2` treats a token as expired this long before its expiry.
 const EXPIRY_DELTA: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
 
@@ -61,6 +58,14 @@ impl RegistryLogin {
             && self
                 .expiry
                 .is_none_or(|expiry| expiry - EXPIRY_DELTA >= now)
+    }
+
+    /// Drops sub-second precision from the expiry: OAuth counts lifetimes in whole seconds, so
+    /// finer units only add noise to the stored file (as `cue login` does).
+    pub fn truncate_expiry_to_seconds(&mut self) {
+        self.expiry = self
+            .expiry
+            .and_then(|t| DateTime::from_timestamp(t.timestamp(), 0));
     }
 
     /// The `Authorization` header value (Go `oauth2.Token.SetAuthHeader`).
@@ -147,7 +152,7 @@ impl CueLogins {
         let bytes = match robust(|| std::fs::read(path)) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(auth_error(format!("{}: {e}", path.display()))),
+            Err(e) => return Err(io_error(path, e)),
         };
         let logins: Self = serde_json::from_slice(&bytes)
             .map_err(|e| auth_error(format!("invalid {}: {e}", path.display())))?;
@@ -167,14 +172,10 @@ impl CueLogins {
     /// Sets `host`'s login in the file at `path`, under `path.lock` so concurrent updates (from
     /// `rscue` or Go `cue`) are not lost, and returns the logins now stored.
     pub fn update(path: &Path, host: &str, login: RegistryLogin) -> Result<Self, LoaderError> {
-        let io_error = |p: &Path, e: std::io::Error| auth_error(format!("{}: {e}", p.display()));
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
         }
-        let lock_path = path.with_file_name(format!(
-            "{}.lock",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        ));
+        let lock_path = with_suffix(path, ".lock");
         let _lock = lock_file(&lock_path).map_err(|e| io_error(&lock_path, e))?;
         let mut logins = Self::read(path)?.unwrap_or_default();
         logins.registries.insert(host.to_owned(), login);
@@ -190,11 +191,7 @@ impl CueLogins {
         self.serialize(&mut serializer)
             .map_err(|e| auth_error(e.to_string()))?;
         body.push(b'\n');
-        let tmp = path.with_file_name(format!(
-            "{}.tmp",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        let io_error = |p: &Path, e: std::io::Error| auth_error(format!("{}: {e}", p.display()));
+        let tmp = with_suffix(path, ".tmp");
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
@@ -204,4 +201,15 @@ impl CueLogins {
         drop(file);
         robust(|| std::fs::rename(&tmp, path)).map_err(|e| io_error(path, e))
     }
+}
+
+fn io_error(path: &Path, err: std::io::Error) -> LoaderError {
+    auth_error(format!("{}: {err}", path.display()))
+}
+
+/// `path` with `suffix` appended to its file name (`logins.json` → `logins.json.lock`).
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(suffix);
+    path.with_file_name(name)
 }

@@ -151,7 +151,7 @@ impl MockRegistry {
 
     /// Requires `Authorization: Basic` with these credentials, challenging with `Basic realm`.
     pub fn require_basic_auth(&self, username: &str, password: &str) {
-        self.lock().basic_auth = Some(basic_header(username, password));
+        self.lock().basic_auth = Some(crate::auth::basic_auth(username, password));
     }
 
     /// Accepts this refresh grant at `/login/oauth/token`.
@@ -265,12 +265,6 @@ pub fn module_archive<K: AsRef<str>, V: AsRef<[u8]>>(files: &[(K, V)]) -> Downlo
         module_file_bytes,
         zip_bytes,
     }
-}
-
-fn basic_header(username: &str, password: &str) -> String {
-    use base64::Engine as _;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
-    format!("Basic {encoded}")
 }
 
 /// Decodes an `application/x-www-form-urlencoded` body.
@@ -543,7 +537,7 @@ fn token_endpoint(state: &State, request: &RecordedRequest) -> Response {
     } else {
         match &state.token_credential {
             Some(TokenCredential::Basic { username, password })
-                if request.authorization.as_deref() != Some(basic_header(username, password).as_str()) =>
+                if request.authorization.as_deref() != Some(crate::auth::basic_auth(username, password).as_str()) =>
             {
                 return unauthorized();
             }

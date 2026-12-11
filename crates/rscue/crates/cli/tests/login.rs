@@ -99,6 +99,47 @@ fn login_errors_match_go() {
     assert!(!dir.path().join("logins.json").exists());
 }
 
+/// Registry parse errors print as Go `cue` v0.18.0 prints them: bare for the argument, which has
+/// no catch-all default, and as a bad `CUE_REGISTRY` value otherwise.
+#[test]
+fn registry_errors_match_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases: [(Option<&str>, &[&str], &str); 4] = [
+        (
+            None,
+            &["example.com/x=a.example"],
+            "no default catch-all registry provided",
+        ),
+        (
+            None,
+            &["nodot"],
+            r#"invalid registry "nodot": invalid host name "nodot" in registry"#,
+        ),
+        (
+            None,
+            &["a.example/UPPER"],
+            r#"invalid registry "a.example/UPPER": invalid reference syntax ("a.example/UPPER")"#,
+        ),
+        (
+            Some("nodot"),
+            &[],
+            r#"bad value for registry: invalid registry "nodot": invalid host name "nodot" in registry"#,
+        ),
+    ];
+    for (registry, args, expected) in cases {
+        let mut args = args.to_vec();
+        args.extend(["--token", "appv1_x"]);
+        let out = rscue_login(dir.path(), registry, &args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let err = stderr(&out);
+        let line = err.lines().next().unwrap_or_default();
+        assert!(
+            line.ends_with(expected) && !line.contains("OCI registry error"),
+            "{args:?}: {err}"
+        );
+    }
+}
+
 #[test]
 fn device_flow_stores_the_granted_token() {
     let registry = MockRegistry::start();

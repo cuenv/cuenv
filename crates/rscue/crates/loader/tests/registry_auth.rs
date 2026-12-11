@@ -238,24 +238,106 @@ fn rejected_fresh_token_is_an_error() {
     );
 }
 
-#[test]
-fn cue_login_token_is_used_instead_of_docker_credentials() {
-    let setup = Setup::new();
-    setup.registry.require_bearer_token("login-tok");
+fn write_login(setup: &Setup, access_token: &str) {
     let host = setup.registry.host();
     setup.write_logins(&format!(
-        r#"{{"registries":{{"{host}":{{"access_token":"login-tok","token_type":"bearer"}}}}}}"#
+        r#"{{"registries":{{"{host}":{{"access_token":"{access_token}","token_type":"bearer"}}}}}}"#
     ));
-    let client = setup.client(setup.docker_auths(r#"{"registrytoken":"docker-tok"}"#));
+}
 
-    fetch(&client).unwrap();
+fn authorizations(setup: &Setup) -> Vec<Option<String>> {
+    setup
+        .registry
+        .recorded_requests()
+        .into_iter()
+        .map(|r| r.authorization)
+        .collect()
+}
 
-    let requests = setup.registry.recorded_requests();
+#[test]
+fn cue_login_token_is_sent_up_front() {
+    let setup = Setup::new();
+    setup.registry.require_bearer_token("login-tok");
+    setup.registry.set_issued_token("anonymous");
+    write_login(&setup, "login-tok");
+
+    fetch(&setup.client(setup.env(&[]))).unwrap();
+
     assert!(
-        requests
+        authorizations(&setup)
             .iter()
-            .all(|r| r.authorization.as_deref() == Some("Bearer login-tok")),
-        "{requests:?}"
+            .all(|a| a.as_deref() == Some("Bearer login-tok")),
+        "{:?}",
+        setup.registry.recorded_requests()
+    );
+}
+
+/// Go layers the login token's transport over `ociauth`, which replaces the header whenever it
+/// holds a token of its own, such as a Docker `registrytoken`.
+#[test]
+fn docker_registry_token_replaces_the_login_token() {
+    let setup = Setup::new();
+    setup.registry.require_bearer_token("docker-tok");
+    write_login(&setup, "login-tok");
+
+    fetch(&setup.client(setup.docker_auths(r#"{"registrytoken":"docker-tok"}"#))).unwrap();
+
+    assert!(
+        authorizations(&setup)
+            .iter()
+            .all(|a| a.as_deref() == Some("Bearer docker-tok")),
+        "{:?}",
+        setup.registry.recorded_requests()
+    );
+}
+
+/// A refused login token still gets `ociauth`'s challenge handling.
+#[test]
+fn challenge_on_a_logged_in_host_is_answered() {
+    let setup = Setup::new();
+    setup.registry.require_bearer_token("tok");
+    write_login(&setup, "stale-login");
+
+    fetch(&setup.client(setup.env(&[]))).unwrap();
+
+    let auths = authorizations(&setup);
+    assert_eq!(auths[0].as_deref(), Some("Bearer stale-login"), "{auths:?}");
+    assert_eq!(setup.requests_to("/token").len(), 1);
+}
+
+/// `credsStore` credentials reach the token server: a real `docker-credential-*` program on the
+/// client's `PATH`.
+#[cfg(unix)]
+#[test]
+fn credential_helper_credentials_are_exchanged_for_a_bearer_token() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Setup::new();
+    setup.registry.require_bearer_token("tok");
+    setup
+        .registry
+        .require_token_credentials(TokenCredential::basic("helper-user", "helper-pw"));
+    let bin = setup.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let helper = bin.join("docker-credential-fake");
+    std::fs::write(
+        &helper,
+        "#!/bin/sh
+cat >/dev/null
+printf '{\"Username\":\"helper-user\",\"Secret\":\"helper-pw\"}'
+",
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = setup.env(&[
+        ("DOCKER_AUTH_CONFIG", r#"{"credsStore":"fake"}"#.to_owned()),
+        ("PATH", format!("{}:/usr/bin:/bin", bin.display())),
+    ]);
+
+    fetch(&setup.client(env)).unwrap();
+
+    assert_eq!(
+        setup.requests_to("/token")[0].authorization.as_deref(),
+        Some(basic_header("helper-user", "helper-pw").as_str())
     );
 }
 
@@ -295,7 +377,7 @@ fn expired_login_is_refreshed_and_written_back() {
     assert_eq!(login["access_token"], "new-tok");
     // The server sent no new refresh token, so the old one is kept.
     assert_eq!(login["refresh_token"], "r1");
-    let expiry = chrono_like_year(login["expiry"].as_str().unwrap());
+    let expiry = year_of(login["expiry"].as_str().unwrap());
     assert!(expiry > 2001, "{login}");
     assert_eq!(
         stored["registries"]["other.example"]["access_token"],
@@ -316,7 +398,7 @@ fn expired_login_is_refreshed_and_written_back() {
     assert_eq!(setup.requests_to("/login/oauth/token").len(), 1);
 }
 
-fn chrono_like_year(rfc3339: &str) -> i32 {
+fn year_of(rfc3339: &str) -> i32 {
     rfc3339[..4].parse().unwrap()
 }
 

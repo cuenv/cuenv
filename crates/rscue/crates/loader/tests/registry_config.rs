@@ -329,3 +329,44 @@ fn hash_as_repo_without_a_prefix_is_a_valid_repository() {
         Some(loc("https", "r.example", FOO_BAR_SHA256, "v0.2.0"))
     );
 }
+
+/// Exact messages, checked against Go `cue` v0.18.0 (`CUE_REGISTRY=<spec> cue mod resolve`, and
+/// `cue login <spec>`, which has no catch-all default).
+#[test]
+fn simple_syntax_errors_match_go_wording() {
+    let message =
+        |spec: &str, default: Option<&str>| match CueRegistryConfig::parse_simple_with_default(
+            spec, default,
+        ) {
+            Err(rscue_loader::LoaderError::RegistryError { message, .. }) => message,
+            other => panic!("{spec}: {other:?}"),
+        };
+    let default = Some("registry.cue.works");
+    assert_eq!(
+        message("nodot", default),
+        r#"invalid registry "nodot": invalid host name "nodot" in registry"#
+    );
+    assert_eq!(
+        message("a.example/UPPER", default),
+        r#"invalid registry "a.example/UPPER": invalid reference syntax ("a.example/UPPER")"#
+    );
+    assert_eq!(
+        message("a.example+bogus", default),
+        r#"invalid registry "a.example+bogus": unknown suffix ("+bogus"), need +insecure, +secure or no suffix)"#
+    );
+    assert_eq!(
+        message("a.example/x:tag", default),
+        r#"invalid registry "a.example/x:tag": cannot have an associated tag or digest"#
+    );
+    assert_eq!(
+        message("a.example,b.example", default),
+        "duplicate catch-all registry"
+    );
+    assert_eq!(
+        message("example.com/x=a.example", None),
+        "no default catch-all registry provided"
+    );
+    assert!(
+        CueRegistryConfig::parse_simple_with_default("example.com/x=a.example", default).is_ok()
+    );
+}

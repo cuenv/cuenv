@@ -8,7 +8,7 @@ use chrono::Utc;
 use serde::Deserialize;
 use ureq::Agent;
 
-use super::{RegistryLogin, auth_error, http_agent};
+use super::{RegistryLogin, auth_error, http_agent, read_limited};
 use crate::LoaderError;
 
 /// `Authorization` for an empty client ID and secret, which `oauth2` tries first.
@@ -165,7 +165,7 @@ impl RegistryOAuth {
             .send_form([("client_id", "")])
             .map_err(|e| auth_error(e.to_string()))?;
         let status = response.status().as_u16();
-        let body = read_body(&mut response).map_err(|e| auth_error(e.to_string()))?;
+        let body = read_limited(&mut response).map_err(|e| auth_error(e.to_string()))?;
         if !(200..300).contains(&status) {
             return Err(auth_error(retrieve_error(status, &body).to_string()));
         }
@@ -240,16 +240,14 @@ impl RegistryOAuth {
         if auth_in_header {
             request = request.header("Authorization", EMPTY_CLIENT_BASIC);
         }
-        // With credentials in the form, an empty client ID is left out.
-        let form = form
-            .iter()
-            .filter(|(k, v)| auth_in_header || *k != "client_id" || !v.is_empty())
-            .copied();
+        // An empty client ID stays in the form either way: Go's `oauth2` only adds the client
+        // credentials, never removes fields the request already has.
+        let form = form.iter().copied();
         let mut response = request
             .send_form(form)
             .map_err(|e| TokenError::Other(e.to_string()))?;
         let status = response.status().as_u16();
-        let body = read_body(&mut response)
+        let body = read_limited(&mut response)
             .map_err(|e| TokenError::Other(format!("oauth2: cannot fetch token: {e}")))?;
         let failed = !(200..300).contains(&status);
         let Ok(parsed) = serde_json::from_slice::<TokenJson>(&body) else {
@@ -286,14 +284,6 @@ impl RegistryOAuth {
             }),
         })
     }
-}
-
-fn read_body(response: &mut ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, ureq::Error> {
-    response
-        .body_mut()
-        .with_config()
-        .limit(1 << 20)
-        .read_to_vec()
 }
 
 fn retrieve_error(status: u16, body: &[u8]) -> TokenError {

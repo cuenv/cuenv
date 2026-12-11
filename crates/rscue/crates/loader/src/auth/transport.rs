@@ -1,6 +1,7 @@
 //! Adds credentials to registry requests like Go `cue`'s `cueLoginsTransport`: a host with a
-//! `cue login` token gets it (refreshed and written back when expired); any other host goes
-//! through `ociauth`, answering Basic and Bearer challenges with Docker credentials.
+//! `cue login` token gets it (refreshed and written back when expired), and every request then
+//! goes through `ociauth`, which may replace it with a cached token and answers Basic and Bearer
+//! challenges with Docker credentials.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -8,8 +9,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use chrono::Utc;
 use serde::Deserialize;
 use ureq::Agent;
@@ -19,7 +18,7 @@ use super::challenge::{self, Challenge};
 use super::scope::Scope;
 use super::{
     CueLogins, DockerConfig, Environment, ExecCredentialHelper, RegistryLogin, RegistryOAuth,
-    logins_path,
+    basic_auth, logins_path,
 };
 use crate::LoaderError;
 
@@ -34,10 +33,11 @@ struct Sources {
     logins: Option<CueLogins>,
 }
 
-enum HostAuth {
-    /// A `cue login` token.
-    Login(RegistryLogin),
-    Oci(OciHost),
+/// One host's credentials. Go layers the `cue login` token's transport over `ociauth`'s, so a
+/// logged-in host has both.
+struct HostAuth {
+    login: Option<RegistryLogin>,
+    oci: OciHost,
 }
 
 /// `ociauth`'s per-registry state.
@@ -46,7 +46,8 @@ struct OciHost {
     challenge: Option<Challenge>,
     tokens: Vec<ScopedToken>,
     refresh_token: String,
-    basic: Option<String>,
+    /// A ready `Authorization: Basic` value from Docker credentials.
+    basic_header: Option<String>,
 }
 
 struct ScopedToken {
@@ -122,34 +123,30 @@ impl RegistryAuth {
         let login = sources
             .logins
             .as_ref()
-            .and_then(|logins| logins.registries.get(host));
-        let auth = match login {
-            Some(login) => HostAuth::Login(login.clone()),
-            None => {
-                let entry = sources.docker.entry_for_registry(host).map_err(|e| {
-                    registry_error(
-                        host,
-                        None,
-                        format!("cannot acquire auth info for registry \"{host}\": {e}"),
-                    )
-                })?;
-                let mut oci = OciHost {
-                    refresh_token: entry.refresh_token,
-                    ..OciHost::default()
-                };
-                if !entry.access_token.is_empty() {
-                    oci.tokens.push(ScopedToken {
-                        scope: Scope::unlimited(),
-                        token: entry.access_token,
-                        expires: None,
-                    });
-                }
-                if !entry.username.is_empty() && !entry.password.is_empty() {
-                    oci.basic = Some(basic(&entry.username, &entry.password));
-                }
-                HostAuth::Oci(oci)
-            }
+            .and_then(|logins| logins.registries.get(host))
+            .cloned();
+        let entry = sources.docker.entry_for_registry(host).map_err(|e| {
+            registry_error(
+                host,
+                None,
+                format!("cannot acquire auth info for registry \"{host}\": {e}"),
+            )
+        })?;
+        let mut oci = OciHost {
+            refresh_token: entry.refresh_token,
+            ..OciHost::default()
         };
+        if !entry.access_token.is_empty() {
+            oci.tokens.push(ScopedToken {
+                scope: Scope::unlimited(),
+                token: entry.access_token,
+                expires: None,
+            });
+        }
+        if !entry.username.is_empty() && !entry.password.is_empty() {
+            oci.basic_header = Some(basic_auth(&entry.username, &entry.password));
+        }
+        let auth = HostAuth { login, oci };
         Ok(Arc::clone(
             lock(&self.hosts)
                 .entry(host.to_owned())
@@ -167,13 +164,18 @@ impl RegistryAuth {
         mut send: impl FnMut(Option<&str>) -> Result<Response<ureq::Body>, LoaderError>,
     ) -> Result<Response<ureq::Body>, LoaderError> {
         let auth = self.host_auth(host)?;
-        let (header, is_login) = match &mut *lock(&auth) {
-            HostAuth::Login(login) => (Some(self.login_header(scheme, host, login)?), true),
-            HostAuth::Oci(oci) => (oci.authorization(self, host, required)?, false),
+        let header = {
+            let mut auth = lock(&auth);
+            let HostAuth { login, oci } = &mut *auth;
+            let login = match login {
+                Some(login) => Some(self.login_header(scheme, host, login)?),
+                None => None,
+            };
+            // `ociauth`, below the login token, replaces it only when it has a header of its own.
+            oci.authorization(&self.agent, host, required)?.or(login)
         };
         let response = send(header.as_deref())?;
-        // A `cue login` token is sent as is; there is no challenge handling for it.
-        if is_login || response.status() != 401 {
+        if response.status() != 401 {
             return Ok(response);
         }
         let headers = response.headers().get_all("www-authenticate");
@@ -182,13 +184,10 @@ impl RegistryAuth {
         else {
             return Ok(response);
         };
-        let (header, token_acquired) = {
-            let mut auth = lock(&auth);
-            let HostAuth::Oci(oci) = &mut *auth else {
-                unreachable!("login hosts return above");
-            };
-            oci.answer_challenge(self, host, challenge, required)?
-        };
+        let (header, token_acquired) =
+            lock(&auth)
+                .oci
+                .answer_challenge(&self.agent, host, challenge, required)?;
         let Some(header) = header else {
             return Ok(response);
         };
@@ -212,136 +211,14 @@ impl RegistryAuth {
         login: &mut RegistryLogin,
     ) -> Result<String, LoaderError> {
         if !login.is_valid(Utc::now()) {
-            let refreshed = RegistryOAuth::with_agent(self.agent.clone(), scheme, host)
+            *login = RegistryOAuth::with_agent(self.agent.clone(), scheme, host)
                 .refresh(&login.refresh_token)?;
-            *login = refreshed;
-            // Reload and update the file in case another process changed it meanwhile.
+            // `update` rereads the file, keeping changes other processes made meanwhile.
             if let Ok(Some(path)) = self.sources().map(|s| s.logins_path.as_ref()) {
                 CueLogins::update(path, host, login.clone())?;
             }
         }
         Ok(login.authorization())
-    }
-
-    fn token_request(
-        &self,
-        host: &str,
-        challenge: &Challenge,
-        scope: &Scope,
-        refresh_token: &str,
-        basic: Option<&str>,
-    ) -> Result<WireToken, TokenRequestError> {
-        let realm = challenge
-            .params
-            .get("realm")
-            .filter(|r| !r.is_empty())
-            .ok_or_else(|| {
-                TokenRequestError::Other(registry_error(
-                    host,
-                    None,
-                    "malformed Www-Authenticate header (missing realm)",
-                ))
-            })?;
-        let service = challenge.params.get("service").filter(|s| !s.is_empty());
-        let scope_text = scope.to_string();
-        if !refresh_token.is_empty() {
-            // Form keys sorted, as Go's `url.Values.Encode` writes them.
-            let mut form = vec![
-                ("client_id", OCI_CLIENT_ID),
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh_token),
-                ("scope", scope_text.as_str()),
-            ];
-            if let Some(service) = service {
-                form.push(("service", service));
-            }
-            let response = self.agent.post(realm).send_form(form);
-            match self.read_token(host, response) {
-                Err(TokenRequestError::Status(404, _)) => {}
-                result => return result,
-            }
-        }
-        let mut request = self.agent.get(realm);
-        for scope in scope_text.split(' ').filter(|s| !s.is_empty()) {
-            request = request.query("scope", scope);
-        }
-        if let Some(service) = service {
-            request = request.query("service", service);
-        }
-        if let Some(basic) = basic {
-            request = request.header("Authorization", basic);
-        }
-        self.read_token(host, request.call())
-    }
-
-    fn read_token(
-        &self,
-        host: &str,
-        response: Result<Response<ureq::Body>, ureq::Error>,
-    ) -> Result<WireToken, TokenRequestError> {
-        let mut response = response.map_err(|e| {
-            TokenRequestError::Other(registry_error(
-                host,
-                None,
-                format!("token endpoint error: {e}"),
-            ))
-        })?;
-        let status = response.status().as_u16();
-        let body = response
-            .body_mut()
-            .with_config()
-            .limit(1 << 20)
-            .read_to_vec()
-            .map_err(|e| {
-                TokenRequestError::Other(registry_error(
-                    host,
-                    Some(status),
-                    format!("error reading response body: {e}"),
-                ))
-            })?;
-        if status != 200 {
-            return Err(TokenRequestError::Status(
-                status,
-                String::from_utf8_lossy(&body).into_owned(),
-            ));
-        }
-        serde_json::from_slice(&body).map_err(|e| {
-            TokenRequestError::Other(registry_error(
-                host,
-                Some(status),
-                format!("malformed JSON token in response: {e}"),
-            ))
-        })
-    }
-}
-
-#[derive(Deserialize)]
-struct WireToken {
-    #[serde(default)]
-    token: String,
-    #[serde(default)]
-    access_token: String,
-    #[serde(default)]
-    refresh_token: String,
-    #[serde(default)]
-    expires_in: u64,
-}
-
-enum TokenRequestError {
-    Status(u16, String),
-    Other(LoaderError),
-}
-
-impl TokenRequestError {
-    fn into_loader_error(self, host: &str) -> LoaderError {
-        match self {
-            Self::Status(status, body) => registry_error(
-                host,
-                Some(status),
-                format!("token server returned HTTP {status}: {body}"),
-            ),
-            Self::Other(e) => e,
-        }
     }
 }
 
@@ -349,7 +226,7 @@ impl OciHost {
     /// The header to send up front (Go `setAuthorization`).
     fn authorization(
         &mut self,
-        auth: &RegistryAuth,
+        agent: &Agent,
         host: &str,
         required: &Scope,
     ) -> Result<Option<String>, LoaderError> {
@@ -362,59 +239,57 @@ impl OciHost {
         let Some(challenge) = self.challenge.clone() else {
             return Ok(None);
         };
-        if !self.refresh_token.is_empty() && challenge.scheme == "bearer" {
-            let token =
-                self.acquire_access_token(auth, host, &challenge, required, &Scope::default())?;
-            return Ok(Some(format!("Bearer {token}")));
-        }
         if challenge.scheme != "bearer" {
-            return Ok(self.basic.clone());
+            return Ok(self.basic_header.clone());
         }
-        Ok(None)
+        if self.refresh_token.is_empty() {
+            return Ok(None);
+        }
+        let token =
+            self.acquire_access_token(agent, host, &challenge, required, &Scope::default())?;
+        Ok(Some(format!("Bearer {token}")))
     }
 
     /// The header to retry with after a 401 challenge, and whether a token was acquired for it
     /// (Go `setAuthorizationFromChallenge`).
     fn answer_challenge(
         &mut self,
-        auth: &RegistryAuth,
+        agent: &Agent,
         host: &str,
         challenge: Challenge,
         required: &Scope,
     ) -> Result<(Option<String>, bool), LoaderError> {
         self.challenge = Some(challenge.clone());
-        if challenge.scheme == "bearer" {
-            let scope = Scope::parse(challenge.params.get("scope").map_or("", String::as_str));
-            let token = self.acquire_access_token(auth, host, &challenge, &scope, required)?;
-            return Ok((Some(format!("Bearer {token}")), true));
+        if challenge.scheme != "bearer" {
+            return Ok((self.basic_header.clone(), false));
         }
-        Ok((self.basic.clone(), false))
+        let scope = Scope::parse(challenge.params.get("scope").map_or("", String::as_str));
+        let token = self.acquire_access_token(agent, host, &challenge, &scope, required)?;
+        Ok((Some(format!("Bearer {token}")), true))
     }
 
     /// Gets a token for `required ∪ want`, falling back to just `required` if that is refused
     /// (Go `acquireAccessToken`).
     fn acquire_access_token(
         &mut self,
-        auth: &RegistryAuth,
+        agent: &Agent,
         host: &str,
         challenge: &Challenge,
         required: &Scope,
         want: &Scope,
     ) -> Result<String, LoaderError> {
-        let mut scope = required.union(want);
-        let request = |scope: &Scope, oci: &Self| {
-            auth.token_request(
-                host,
-                challenge,
-                scope,
-                &oci.refresh_token,
-                oci.basic.as_deref(),
-            )
+        let request = |scope: &Scope| {
+            let credentials = TokenCredentials {
+                refresh_token: &self.refresh_token,
+                basic_header: self.basic_header.as_deref(),
+            };
+            token_request(agent, host, challenge, scope, &credentials)
         };
-        let token = match request(&scope, self) {
+        let mut scope = required.union(want);
+        let token = match request(&scope) {
             Err(TokenRequestError::Status(401, _)) => {
                 scope = required.clone();
-                request(&scope, self)
+                request(&scope)
             }
             result => result,
         }
@@ -448,9 +323,113 @@ impl OciHost {
     }
 }
 
-fn basic(username: &str, password: &str) -> String {
-    format!(
-        "Basic {}",
-        STANDARD.encode(format!("{username}:{password}"))
-    )
+/// What a token request authenticates with.
+struct TokenCredentials<'a> {
+    refresh_token: &'a str,
+    basic_header: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct WireToken {
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    access_token: String,
+    #[serde(default)]
+    refresh_token: String,
+    #[serde(default)]
+    expires_in: u64,
+}
+
+enum TokenRequestError {
+    Status(u16, String),
+    Other(LoaderError),
+}
+
+impl TokenRequestError {
+    fn into_loader_error(self, host: &str) -> LoaderError {
+        match self {
+            Self::Status(status, body) => registry_error(
+                host,
+                Some(status),
+                format!("token server returned HTTP {status}: {body}"),
+            ),
+            Self::Other(e) => e,
+        }
+    }
+}
+
+/// Asks the challenge's realm for a token (Go `acquireToken`): a refresh grant when there is a
+/// refresh token (falling back on 404), else a GET, with Basic credentials if any.
+fn token_request(
+    agent: &Agent,
+    host: &str,
+    challenge: &Challenge,
+    scope: &Scope,
+    credentials: &TokenCredentials<'_>,
+) -> Result<WireToken, TokenRequestError> {
+    let realm = challenge
+        .params
+        .get("realm")
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| {
+            TokenRequestError::Other(registry_error(
+                host,
+                None,
+                "malformed Www-Authenticate header (missing realm)",
+            ))
+        })?;
+    let service = challenge.params.get("service").filter(|s| !s.is_empty());
+    let scope_text = scope.to_string();
+    if !credentials.refresh_token.is_empty() {
+        // Form keys sorted, as Go's `url.Values.Encode` writes them.
+        let mut form = vec![
+            ("client_id", OCI_CLIENT_ID),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", credentials.refresh_token),
+            ("scope", scope_text.as_str()),
+        ];
+        if let Some(service) = service {
+            form.push(("service", service));
+        }
+        match read_token(host, agent.post(realm).send_form(form)) {
+            Err(TokenRequestError::Status(404, _)) => {}
+            result => return result,
+        }
+    }
+    let mut request = agent.get(realm);
+    for scope in scope_text.split(' ').filter(|s| !s.is_empty()) {
+        request = request.query("scope", scope);
+    }
+    if let Some(service) = service {
+        request = request.query("service", service);
+    }
+    if let Some(basic_header) = credentials.basic_header {
+        request = request.header("Authorization", basic_header);
+    }
+    read_token(host, request.call())
+}
+
+fn read_token(
+    host: &str,
+    response: Result<Response<ureq::Body>, ureq::Error>,
+) -> Result<WireToken, TokenRequestError> {
+    let other =
+        |status, message: String| TokenRequestError::Other(registry_error(host, status, message));
+    let mut response = response.map_err(|e| other(None, format!("token endpoint error: {e}")))?;
+    let status = response.status().as_u16();
+    let body = super::read_limited(&mut response)
+        .map_err(|e| other(Some(status), format!("error reading response body: {e}")))?;
+    if status != 200 {
+        return Err(TokenRequestError::Status(
+            status,
+            String::from_utf8_lossy(&body).into_owned(),
+        ));
+    }
+    serde_json::from_slice(&body).map_err(|e| {
+        other(
+            Some(status),
+            format!("malformed JSON token in response: {e}"),
+        )
+    })
 }
