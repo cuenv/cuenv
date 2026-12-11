@@ -395,6 +395,17 @@ struct PredeclaredFieldAliases {
     value: Option<HirBinding>,
 }
 
+struct FieldHead<'a> {
+    first: ast::FieldLabel,
+    rest: &'a [ast::FieldLabel],
+    leaf_value: ast::ExprId,
+    leaf_attrs: IdxRange<ast::AttrItemId>,
+    head_attrs_range: IdxRange<HirAttrItemId>,
+    head_attrs_slice: &'a [HirAttrId],
+    full_span: Span,
+    field_aliases: PredeclaredFieldAliases,
+}
+
 struct PredeclaredScopeSlots {
     lets: FxHashMap<ast::DeclId, HirBinding>,
     field_aliases: FxHashMap<ast::DeclId, PredeclaredFieldAliases>,
@@ -941,14 +952,16 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 let attrs_range = hir.alloc_attr_list(field_attrs.iter().copied());
 
                 self.lower_field_head(
-                    first,
-                    rest,
-                    field.value,
-                    field.attrs,
-                    attrs_range,
-                    &field_attrs,
-                    field.span,
-                    field_aliases,
+                    FieldHead {
+                        first,
+                        rest,
+                        leaf_value: field.value,
+                        leaf_attrs: field.attrs,
+                        head_attrs_range: attrs_range,
+                        head_attrs_slice: &field_attrs,
+                        full_span: field.span,
+                        field_aliases,
+                    },
                     ctx,
                     acc,
                     hir,
@@ -1025,217 +1038,56 @@ impl<R: ScopeResolver> CueCompiler<R> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn lower_field_head<D: DiagnosticSink>(
         &mut self,
-        first: ast::FieldLabel,
-        rest: &[ast::FieldLabel],
-        leaf_value: ast::ExprId,
-        leaf_attrs: IdxRange<ast::AttrItemId>,
-        head_attrs_range: IdxRange<HirAttrItemId>,
-        head_attrs_slice: &[HirAttrId],
-        full_span: Span,
-        field_aliases: PredeclaredFieldAliases,
+        head: FieldHead<'_>,
         ctx: &LowerCtx<'_>,
         acc: &mut StructAccumulator,
         hir: &mut HirArena,
         diags: &mut D,
     ) {
-        let conjunct_span = first.span.merge(ctx.ast.expr(leaf_value).span());
-        match first.kind {
+        let (label, binds_in_scope, label_span) = match head.first.kind {
             ast::FieldLabelKind::Ident(ident) => {
-                let name_str = ctx.ast.str(ident.name);
-                if name_str == "_" {
-                    let _ = self.lower_shorthand_or_leaf(rest, leaf_value, leaf_attrs, ctx, hir, diags);
+                let name = ctx.ast.str(ident.name);
+                if name == "_" {
+                    self.lower_shorthand_or_leaf(
+                        head.rest,
+                        head.leaf_value,
+                        head.leaf_attrs,
+                        ctx,
+                        hir,
+                        diags,
+                    );
                     acc.decls.push(PendingDecl::Bad {
-                        span: full_span,
+                        span: head.full_span,
                         module: ctx.module_id,
                     });
                     return;
                 }
-                let label = intern_field_ident_label(name_str, ctx.pkg_id, hir.interner_mut());
-                let field_slot = acc.ensure_field(label, true, ident.span);
-
-                if let Some(k_bind) = field_aliases.prefix_or_label {
-                    let aid = hir.alloc_alias(HirAlias {
-                        binding: k_bind,
-                        target: HirAliasTarget::FieldLabel { label },
-                        module: ctx.module_id,
-                        span: k_bind.span,
-                    });
-                    acc.aliases.push(aid);
-                }
-                if let Some(v_bind) = field_aliases.value {
-                    let aid = hir.alloc_alias(HirAlias {
-                        binding: v_bind,
-                        target: HirAliasTarget::FieldValue { label },
-                        module: ctx.module_id,
-                        span: v_bind.span,
-                    });
-                    acc.aliases.push(aid);
-                }
-
-                let val = self.lower_shorthand_or_leaf(rest, leaf_value, leaf_attrs, ctx, hir, diags);
-                acc.push_conjunct(
-                    field_slot,
-                    HirFieldConjunct {
-                        value: val,
-                        constraint: first.constraint,
-                        attrs: head_attrs_range,
-                        module: ctx.module_id,
-                        span: conjunct_span,
-                    },
-                    head_attrs_slice,
-                    ctx.module_id,
-                    hir,
-                );
+                let label = intern_field_ident_label(name, ctx.pkg_id, hir.interner_mut());
+                (label, true, ident.span)
             }
             ast::FieldLabelKind::String(str_lit) => {
-                let label_str = decode_string_lit(&str_lit, ctx.ast, diags);
+                let name = decode_string_lit(&str_lit, ctx.ast, diags);
                 let label = hir
                     .interner_mut()
-                    .intern_label(&label_str, LabelKind::Regular, None);
-                let field_slot = acc.ensure_field(label, false, str_lit.span);
-
-                if let Some(k_bind) = field_aliases.prefix_or_label {
-                    let aid = hir.alloc_alias(HirAlias {
-                        binding: k_bind,
-                        target: HirAliasTarget::FieldLabel { label },
-                        module: ctx.module_id,
-                        span: k_bind.span,
-                    });
-                    acc.aliases.push(aid);
-                }
-                if let Some(v_bind) = field_aliases.value {
-                    let aid = hir.alloc_alias(HirAlias {
-                        binding: v_bind,
-                        target: HirAliasTarget::FieldValue { label },
-                        module: ctx.module_id,
-                        span: v_bind.span,
-                    });
-                    acc.aliases.push(aid);
-                }
-
-                let val = self.lower_shorthand_or_leaf(rest, leaf_value, leaf_attrs, ctx, hir, diags);
-                acc.push_conjunct(
-                    field_slot,
-                    HirFieldConjunct {
-                        value: val,
-                        constraint: first.constraint,
-                        attrs: head_attrs_range,
-                        module: ctx.module_id,
-                        span: conjunct_span,
-                    },
-                    head_attrs_slice,
-                    ctx.module_id,
-                    hir,
-                );
+                    .intern_label(&name, LabelKind::Regular, None);
+                (label, false, str_lit.span)
             }
-            ast::FieldLabelKind::Interpolation(interp) => {
-                let hidden_k = field_aliases
-                    .prefix_or_label
-                    .map(|b| hir.interner().label_str_id(b.label));
-                let hidden_v = field_aliases
-                    .value
-                    .map(|b| hir.interner().label_str_id(b.label));
-                if hidden_k.is_some() || hidden_v.is_some() {
-                    self.resolver.set_hidden_in_current(hidden_k, hidden_v);
-                }
-                let key = self.lower_interp(&interp, ctx, hir, diags);
-                if hidden_k.is_some() || hidden_v.is_some() {
-                    self.resolver.set_hidden_in_current(None, None);
-                }
-                let val = self.lower_shorthand_or_leaf(rest, leaf_value, leaf_attrs, ctx, hir, diags);
-                let dyn_id = hir.alloc_dynamic_field(HirDynamicField {
-                    key,
-                    value: val,
-                    constraint: first.constraint,
-                    key_alias: field_aliases.prefix_or_label,
-                    value_alias: field_aliases.value,
-                    attrs: head_attrs_range,
-                    module: ctx.module_id,
-                    span: full_span,
-                });
-                if let Some(k_bind) = field_aliases.prefix_or_label {
-                    let aid = hir.alloc_alias(HirAlias {
-                        binding: k_bind,
-                        target: HirAliasTarget::DynamicLabel { dyn_field: dyn_id },
-                        module: ctx.module_id,
-                        span: k_bind.span,
-                    });
-                    acc.aliases.push(aid);
-                }
-                if let Some(v_bind) = field_aliases.value {
-                    let aid = hir.alloc_alias(HirAlias {
-                        binding: v_bind,
-                        target: HirAliasTarget::DynamicValue { dyn_field: dyn_id },
-                        module: ctx.module_id,
-                        span: v_bind.span,
-                    });
-                    acc.aliases.push(aid);
-                }
-                acc.dynamic_fields.push(dyn_id);
-                acc.decls.push(PendingDecl::DynamicField {
-                    id: dyn_id,
-                    module: ctx.module_id,
-                });
-            }
-            ast::FieldLabelKind::Dynamic(dyn_expr) => {
-                let inner_expr = match ctx.ast.expr(dyn_expr) {
-                    ast::Expr::Alias { value, .. } => *value,
-                    _ => dyn_expr,
-                };
-                // Dynamic key cannot reference the aliases introduced on itself.
-                let hidden_k = field_aliases
-                    .prefix_or_label
-                    .map(|b| hir.interner().label_str_id(b.label));
-                let hidden_v = field_aliases
-                    .value
-                    .map(|b| hir.interner().label_str_id(b.label));
-                if hidden_k.is_some() || hidden_v.is_some() {
-                    self.resolver.set_hidden_in_current(hidden_k, hidden_v);
-                }
-                let key = self.lower_expr(inner_expr, ctx, hir, diags);
-                if hidden_k.is_some() || hidden_v.is_some() {
-                    self.resolver.set_hidden_in_current(None, None);
-                }
-
-                let val = self.lower_shorthand_or_leaf(rest, leaf_value, leaf_attrs, ctx, hir, diags);
-                let dyn_id = hir.alloc_dynamic_field(HirDynamicField {
-                    key,
-                    value: val,
-                    constraint: first.constraint,
-                    key_alias: field_aliases.prefix_or_label,
-                    value_alias: field_aliases.value,
-                    attrs: head_attrs_range,
-                    module: ctx.module_id,
-                    span: full_span,
-                });
-                if let Some(k_bind) = field_aliases.prefix_or_label {
-                    let aid = hir.alloc_alias(HirAlias {
-                        binding: k_bind,
-                        target: HirAliasTarget::DynamicLabel { dyn_field: dyn_id },
-                        module: ctx.module_id,
-                        span: k_bind.span,
-                    });
-                    acc.aliases.push(aid);
-                }
-                if let Some(v_bind) = field_aliases.value {
-                    let aid = hir.alloc_alias(HirAlias {
-                        binding: v_bind,
-                        target: HirAliasTarget::DynamicValue { dyn_field: dyn_id },
-                        module: ctx.module_id,
-                        span: v_bind.span,
-                    });
-                    acc.aliases.push(aid);
-                }
-                acc.dynamic_fields.push(dyn_id);
-                acc.decls.push(PendingDecl::DynamicField {
-                    id: dyn_id,
-                    module: ctx.module_id,
-                });
+            ast::FieldLabelKind::Interpolation(_) | ast::FieldLabelKind::Dynamic(_) => {
+                self.lower_dynamic_field(head, ctx, acc, hir, diags);
+                return;
             }
             ast::FieldLabelKind::Pattern(pat_expr) => {
+                let FieldHead {
+                    first,
+                    rest,
+                    leaf_value,
+                    leaf_attrs,
+                    head_attrs_range,
+                    full_span,
+                    ..
+                } = head;
                 let (inner_pat, inner_key_alias) = match ctx.ast.expr(pat_expr) {
                     ast::Expr::Alias { name, value, .. } => (*value, Some(*name)),
                     _ => (pat_expr, None),
@@ -1345,7 +1197,8 @@ impl<R: ScopeResolver> CueCompiler<R> {
                             diags,
                         ) {
                             let lbl =
-                                hir.interner_mut().intern_label(v_str, LabelKind::Alias, None);
+                                hir.interner_mut()
+                                    .intern_label(v_str, LabelKind::Alias, None);
                             value_alias = Some(HirBinding {
                                 label: lbl,
                                 slot,
@@ -1355,7 +1208,8 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     }
                 }
 
-                let val = self.lower_shorthand_or_leaf(rest, leaf_value, leaf_attrs, ctx, hir, diags);
+                let val =
+                    self.lower_shorthand_or_leaf(rest, leaf_value, leaf_attrs, ctx, hir, diags);
                 if has_any_alias {
                     self.resolver.pop_scope();
                 }
@@ -1374,8 +1228,140 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     id: pat_id,
                     module: ctx.module_id,
                 });
+                return;
+            }
+        };
+        let slot = acc.ensure_field(label, binds_in_scope, label_span);
+        self.lower_static_field(head, label, slot, ctx, acc, hir, diags);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_static_field<D: DiagnosticSink>(
+        &mut self,
+        head: FieldHead<'_>,
+        label: LabelId,
+        slot: usize,
+        ctx: &LowerCtx<'_>,
+        acc: &mut StructAccumulator,
+        hir: &mut HirArena,
+        diags: &mut D,
+    ) {
+        for (binding, target) in [
+            (
+                head.field_aliases.prefix_or_label,
+                HirAliasTarget::FieldLabel { label },
+            ),
+            (
+                head.field_aliases.value,
+                HirAliasTarget::FieldValue { label },
+            ),
+        ] {
+            if let Some(binding) = binding {
+                acc.aliases.push(hir.alloc_alias(HirAlias {
+                    binding,
+                    target,
+                    module: ctx.module_id,
+                    span: binding.span,
+                }));
             }
         }
+
+        let span = head.first.span.merge(ctx.ast.expr(head.leaf_value).span());
+        let value = self.lower_shorthand_or_leaf(
+            head.rest,
+            head.leaf_value,
+            head.leaf_attrs,
+            ctx,
+            hir,
+            diags,
+        );
+        acc.push_conjunct(
+            slot,
+            HirFieldConjunct {
+                value,
+                constraint: head.first.constraint,
+                attrs: head.head_attrs_range,
+                module: ctx.module_id,
+                span,
+            },
+            head.head_attrs_slice,
+            ctx.module_id,
+            hir,
+        );
+    }
+
+    fn lower_dynamic_field<D: DiagnosticSink>(
+        &mut self,
+        head: FieldHead<'_>,
+        ctx: &LowerCtx<'_>,
+        acc: &mut StructAccumulator,
+        hir: &mut HirArena,
+        diags: &mut D,
+    ) {
+        let key_alias = head.field_aliases.prefix_or_label;
+        let value_alias = head.field_aliases.value;
+        let hidden_key = key_alias.map(|b| hir.interner().label_str_id(b.label));
+        let hidden_value = value_alias.map(|b| hir.interner().label_str_id(b.label));
+
+        // A dynamic key cannot reference the aliases declared by its field.
+        let has_aliases = hidden_key.is_some() || hidden_value.is_some();
+        if has_aliases {
+            self.resolver
+                .set_hidden_in_current(hidden_key, hidden_value);
+        }
+        let key = match head.first.kind {
+            ast::FieldLabelKind::Interpolation(interp) => {
+                self.lower_interp(&interp, ctx, hir, diags)
+            }
+            ast::FieldLabelKind::Dynamic(expr) => {
+                let inner = match ctx.ast.expr(expr) {
+                    ast::Expr::Alias { value, .. } => *value,
+                    _ => expr,
+                };
+                self.lower_expr(inner, ctx, hir, diags)
+            }
+            _ => unreachable!("dynamic field requires an expression or interpolation"),
+        };
+        if has_aliases {
+            self.resolver.set_hidden_in_current(None, None);
+        }
+
+        let value = self.lower_shorthand_or_leaf(
+            head.rest,
+            head.leaf_value,
+            head.leaf_attrs,
+            ctx,
+            hir,
+            diags,
+        );
+        let dyn_field = hir.alloc_dynamic_field(HirDynamicField {
+            key,
+            value,
+            constraint: head.first.constraint,
+            key_alias,
+            value_alias,
+            attrs: head.head_attrs_range,
+            module: ctx.module_id,
+            span: head.full_span,
+        });
+        for (binding, target) in [
+            (key_alias, HirAliasTarget::DynamicLabel { dyn_field }),
+            (value_alias, HirAliasTarget::DynamicValue { dyn_field }),
+        ] {
+            if let Some(binding) = binding {
+                acc.aliases.push(hir.alloc_alias(HirAlias {
+                    binding,
+                    target,
+                    module: ctx.module_id,
+                    span: binding.span,
+                }));
+            }
+        }
+        acc.dynamic_fields.push(dyn_field);
+        acc.decls.push(PendingDecl::DynamicField {
+            id: dyn_field,
+            module: ctx.module_id,
+        });
     }
 
     fn lower_shorthand_or_leaf<D: DiagnosticSink>(
@@ -1436,14 +1422,16 @@ impl<R: ScopeResolver> CueCompiler<R> {
         let attrs_range = hir.alloc_attr_list(leaf_attr_ids.iter().copied());
 
         self.lower_field_head(
-            first,
-            tail,
-            leaf_value,
-            leaf_attrs,
-            attrs_range,
-            &leaf_attr_ids,
-            chain_span,
-            aliases,
+            FieldHead {
+                first,
+                rest: tail,
+                leaf_value,
+                leaf_attrs,
+                head_attrs_range: attrs_range,
+                head_attrs_slice: &leaf_attr_ids,
+                full_span: chain_span,
+                field_aliases: aliases,
+            },
             ctx,
             &mut acc,
             hir,

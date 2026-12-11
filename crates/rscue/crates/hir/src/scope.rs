@@ -138,6 +138,13 @@ enum ScopeEntry {
     Alias { slot: u32, span: Span },
 }
 
+enum BindingConflict {
+    Import(Span),
+    Let(Span),
+    Alias(Span),
+    Field(Span),
+}
+
 #[derive(Clone, Debug)]
 struct ScopeFrame {
     kind: ScopeKind,
@@ -153,6 +160,31 @@ struct ScopeFrame {
 }
 
 impl ScopeFrame {
+    fn binding_conflict(&self, name: StrId) -> Option<BindingConflict> {
+        if self.kind == ScopeKind::PackageRoot {
+            if let Some(&(_, span)) = self.file_imports.get(&name) {
+                return Some(BindingConflict::Import(span));
+            }
+            if let Some(&(_, span)) = self.file_lets.get(&name) {
+                return Some(BindingConflict::Let(span));
+            }
+            if let Some(&(_, span)) = self.file_aliases.get(&name) {
+                return Some(BindingConflict::Alias(span));
+            }
+            return self
+                .file_fields
+                .get(&name)
+                .copied()
+                .map(BindingConflict::Field);
+        }
+
+        self.bindings.get(&name).map(|entry| match *entry {
+            ScopeEntry::Field { span, .. } => BindingConflict::Field(span),
+            ScopeEntry::Let { span, .. } => BindingConflict::Let(span),
+            ScopeEntry::Alias { span, .. } => BindingConflict::Alias(span),
+        })
+    }
+
     fn new(kind: ScopeKind) -> Self {
         Self {
             kind,
@@ -613,86 +645,47 @@ impl CueScopeResolver {
         diags: &mut D,
     ) -> Option<u32> {
         let frame = self.current_frame_mut();
-        if frame.kind == ScopeKind::PackageRoot {
-            if let Some(&(_, prev_span)) = frame.file_imports.get(&name) {
-                emit_error_with_prev(
-                    diags,
+        let file_scope = frame.kind == ScopeKind::PackageRoot;
+        if let Some(conflict) = frame.binding_conflict(name) {
+            let (code, message, prev_span, note) = match conflict {
+                BindingConflict::Import(prev_span) => (
                     E_DUPLICATE_BINDING,
-                    span,
                     format!("let '{name_str}' conflicts with imported package '{name_str}'"),
                     prev_span,
                     "imported here",
-                );
-                return None;
-            }
-            if let Some(&(_, prev_span)) = frame.file_lets.get(&name) {
-                emit_error_with_prev(
-                    diags,
+                ),
+                BindingConflict::Alias(prev_span) if file_scope => (
                     E_DUPLICATE_BINDING,
-                    span,
-                    format!("let '{name_str}' redeclared in the same scope"),
-                    prev_span,
-                    "previously declared here",
-                );
-                return None;
-            }
-            if let Some(&(_, prev_span)) = frame.file_aliases.get(&name) {
-                emit_error_with_prev(
-                    diags,
-                    E_DUPLICATE_BINDING,
-                    span,
                     format!("let '{name_str}' conflicts with alias '{name_str}' in the same scope"),
                     prev_span,
                     "previous alias here",
-                );
-                return None;
-            }
-            if let Some(&prev_span) = frame.file_fields.get(&name) {
-                emit_error_with_prev(
-                    diags,
+                ),
+                BindingConflict::Let(prev_span) | BindingConflict::Alias(prev_span) => (
+                    E_DUPLICATE_BINDING,
+                    format!("let '{name_str}' redeclared in the same scope"),
+                    prev_span,
+                    "previously declared here",
+                ),
+                BindingConflict::Field(prev_span) => (
                     E_FIELD_ALIAS_CONFLICT,
-                    span,
-                    format!("cannot have both alias/let and field with name '{name_str}' in same scope"),
+                    format!(
+                        "cannot have both alias/let and field with name '{name_str}' in same scope"
+                    ),
                     prev_span,
                     "field declared here",
-                );
-                return None;
-            }
-            let slot = frame.next_let_slot;
-            frame.next_let_slot += 1;
-            frame.file_lets.insert(name, (slot, span));
-            return Some(slot);
-        }
-
-        if let Some(&existing) = frame.bindings.get(&name) {
-            match existing {
-                ScopeEntry::Field { span: prev_span, .. } => {
-                    emit_error_with_prev(
-                        diags,
-                        E_FIELD_ALIAS_CONFLICT,
-                        span,
-                        format!("cannot have both alias/let and field with name '{name_str}' in same scope"),
-                        prev_span,
-                        "field declared here",
-                    );
-                }
-                ScopeEntry::Let { span: prev_span, .. }
-                | ScopeEntry::Alias { span: prev_span, .. } => {
-                    emit_error_with_prev(
-                        diags,
-                        E_DUPLICATE_BINDING,
-                        span,
-                        format!("let '{name_str}' redeclared in the same scope"),
-                        prev_span,
-                        "previously declared here",
-                    );
-                }
-            }
+                ),
+            };
+            emit_error_with_prev(diags, code, span, message, prev_span, note);
             return None;
         }
+
         let slot = frame.next_let_slot;
         frame.next_let_slot += 1;
-        frame.bindings.insert(name, ScopeEntry::Let { slot, span });
+        if file_scope {
+            frame.file_lets.insert(name, (slot, span));
+        } else {
+            frame.bindings.insert(name, ScopeEntry::Let { slot, span });
+        }
         Some(slot)
     }
 
@@ -704,86 +697,55 @@ impl CueScopeResolver {
         diags: &mut D,
     ) -> Option<u32> {
         let frame = self.current_frame_mut();
-        if frame.kind == ScopeKind::PackageRoot {
-            if let Some(&(_, prev_span)) = frame.file_imports.get(&name) {
-                emit_error_with_prev(
-                    diags,
+        let file_scope = frame.kind == ScopeKind::PackageRoot;
+        if let Some(conflict) = frame.binding_conflict(name) {
+            let (code, message, prev_span, note) = match conflict {
+                BindingConflict::Import(prev_span) => (
                     E_DUPLICATE_BINDING,
-                    span,
                     format!("alias '{name_str}' conflicts with imported package '{name_str}'"),
                     prev_span,
                     "imported here",
-                );
-                return None;
-            }
-            if let Some(&(_, prev_span)) = frame.file_lets.get(&name) {
-                emit_error_with_prev(
-                    diags,
+                ),
+                BindingConflict::Let(prev_span) if file_scope => (
                     E_DUPLICATE_BINDING,
-                    span,
                     format!("alias '{name_str}' conflicts with let '{name_str}' in the same scope"),
                     prev_span,
                     "let declared here",
-                );
-                return None;
-            }
-            if let Some(&(_, prev_span)) = frame.file_aliases.get(&name) {
-                emit_error_with_prev(
-                    diags,
+                ),
+                BindingConflict::Alias(prev_span) if file_scope => (
                     E_DUPLICATE_BINDING,
-                    span,
                     format!("alias '{name_str}' redeclared in the same scope"),
                     prev_span,
                     "previous alias here",
-                );
-                return None;
-            }
-            if let Some(&prev_span) = frame.file_fields.get(&name) {
-                emit_error_with_prev(
-                    diags,
+                ),
+                BindingConflict::Let(prev_span) | BindingConflict::Alias(prev_span) => (
+                    E_DUPLICATE_BINDING,
+                    format!("alias '{name_str}' redeclared in the same scope"),
+                    prev_span,
+                    "previously declared here",
+                ),
+                BindingConflict::Field(prev_span) => (
                     E_FIELD_ALIAS_CONFLICT,
-                    span,
-                    format!("cannot have both alias and field with name '{name_str}' in same scope"),
+                    format!(
+                        "cannot have both alias and field with name '{name_str}' in same scope"
+                    ),
                     prev_span,
                     "field declared here",
-                );
-                return None;
-            }
-            let slot = frame.next_alias_slot;
-            frame.next_alias_slot += 1;
-            frame.file_aliases.insert(name, (slot, span));
-            return Some(slot);
-        }
-
-        if let Some(&existing) = frame.bindings.get(&name) {
-            match existing {
-                ScopeEntry::Field { span: prev_span, .. } => {
-                    emit_error_with_prev(
-                        diags,
-                        E_FIELD_ALIAS_CONFLICT,
-                        span,
-                        format!("cannot have both alias and field with name '{name_str}' in same scope"),
-                        prev_span,
-                        "field declared here",
-                    );
-                }
-                ScopeEntry::Let { span: prev_span, .. }
-                | ScopeEntry::Alias { span: prev_span, .. } => {
-                    emit_error_with_prev(
-                        diags,
-                        E_DUPLICATE_BINDING,
-                        span,
-                        format!("alias '{name_str}' redeclared in the same scope"),
-                        prev_span,
-                        "previously declared here",
-                    );
-                }
-            }
+                ),
+            };
+            emit_error_with_prev(diags, code, span, message, prev_span, note);
             return None;
         }
+
         let slot = frame.next_alias_slot;
         frame.next_alias_slot += 1;
-        frame.bindings.insert(name, ScopeEntry::Alias { slot, span });
+        if file_scope {
+            frame.file_aliases.insert(name, (slot, span));
+        } else {
+            frame
+                .bindings
+                .insert(name, ScopeEntry::Alias { slot, span });
+        }
         Some(slot)
     }
 }

@@ -1,17 +1,17 @@
 use rscue_core::{
-    Arena, AttrTarget, BoundOp, CueInt, DiagnosticSink, FileId, Interner, LabelKind, PkgId,
-    VecDiagnosticSink, parse_cue_float,
+    Arena, AttrTarget, BoundOp, CueInt, DiagnosticSink, FileId, FxInterner, Interner, LabelKind,
+    PkgId, Span, VecDiagnosticSink, parse_cue_float,
 };
 use rscue_hir::visit::{HirVisitor, walk_expr, walk_field, walk_struct};
 use rscue_hir::{
     Compiler, CompilerConfig, CueCompiler, CueScopeResolver, E_DUPLICATE_BINDING,
     E_FIELD_ALIAS_CONFLICT, E_INVALID_BINDING, E_MISPLACED_DEFAULT, E_PACKAGE_MISMATCH,
-    E_PATTERN_SELF_REF, E_UNBOUND_IDENT, E_UNKNOWN_RESERVED_IDENT, HirArena, HirBinaryOp,
-    HirClause, HirExpr, HirExprId, HirFieldId, HirInterpPart, HirPackageId, HirStructId,
-    HirUnaryOp, ParsedFile, ResolvedRef, UniverseSymbol, compile_expr, compile_file,
-    compile_package,
+    E_PATTERN_SELF_REF, E_UNBOUND_IDENT, E_UNKNOWN_RESERVED_IDENT, HirAliasTarget, HirArena,
+    HirBinaryOp, HirClause, HirExpr, HirExprId, HirFieldId, HirInterpPart, HirPackageId,
+    HirStructId, HirUnaryOp, ParsedFile, ResolvedRef, ScopeKind, ScopeResolver, UniverseSymbol,
+    compile_expr, compile_file, compile_package,
 };
-use rscue_parser::{AstArena, FieldConstraint, FallbackKind, parse_expr, parse_file};
+use rscue_parser::{AstArena, FallbackKind, FieldConstraint, parse_expr, parse_file};
 
 fn compile_single(src: &str) -> (HirPackageId, HirArena, VecDiagnosticSink) {
     let mut diags = VecDiagnosticSink::new();
@@ -555,6 +555,175 @@ valAlias: foo: V={ a: V.b, b: 1 }
         hir.expr(hir.field_conjunct(foo_f.conjuncts.start).value),
         HirExpr::ValueAlias { .. }
     ));
+}
+
+#[test]
+fn field_alias_targets_visibility_and_spans() {
+    let src = r#"
+regular~(PlainKey, PlainValue): PlainKey
+"_private"~(QuotedKey, QuotedValue): QuotedKey
+_private: 0
+outer: {
+    let Key = "dyn"
+    let Text = "interp"
+    fields: {
+        (Key)~(Key, Value)!: Key @a(dyn)
+        "\(Text)"~(Text, Alias)?: Text @a(interp)
+    }
+}
+"#;
+    let (pkg, hir, diags) = compile_single(src);
+    assert!(!diags.has_errors(), "{:?}", diags.diagnostics());
+    let root = hir.package(pkg).root_struct;
+    let span_text = |span: Span| &src[span.start as usize..span.end as usize];
+
+    for (name, binds, key_alias, value_alias) in [
+        ("regular", true, "PlainKey", "PlainValue"),
+        ("_private", false, "QuotedKey", "QuotedValue"),
+    ] {
+        let field = find_field(&hir, root, name, LabelKind::Regular);
+        assert_eq!(field.binds_in_scope, binds);
+        let conjunct = hir.field_conjunct(field.conjuncts.start);
+        assert!(span_text(conjunct.span).ends_with(key_alias));
+        let HirExpr::Ref {
+            reference: ResolvedRef::Alias { slot, .. },
+            ..
+        } = hir.expr(conjunct.value)
+        else {
+            panic!("field value must resolve to its key alias");
+        };
+        for (alias_name, target) in [
+            (key_alias, HirAliasTarget::FieldLabel { label: field.label }),
+            (
+                value_alias,
+                HirAliasTarget::FieldValue { label: field.label },
+            ),
+        ] {
+            let alias = hir
+                .alias_list(hir.hir_struct(root).aliases)
+                .iter()
+                .map(|&id| hir.alias(id))
+                .find(|alias| alias.target == target)
+                .unwrap();
+            assert_eq!(span_text(alias.span), alias_name);
+            if alias_name == key_alias {
+                assert_eq!(alias.binding.slot, *slot);
+            }
+        }
+    }
+    assert!(find_field(&hir, root, "_private", LabelKind::Hidden).binds_in_scope);
+
+    let child_struct = |parent, name| {
+        let field = find_field(&hir, parent, name, LabelKind::Regular);
+        match hir.expr(hir.field_conjunct(field.conjuncts.start).value) {
+            HirExpr::Struct { struct_id, .. } => *struct_id,
+            other => panic!("expected struct {name}, got {other:?}"),
+        }
+    };
+    let fields = hir.hir_struct(child_struct(child_struct(root, "outer"), "fields"));
+    let dynamic = hir.dynamic_field_list(fields.dynamic_fields);
+    assert_eq!(dynamic.len(), 2);
+    for (&id, (key_alias, value_alias, constraint, prefix)) in dynamic.iter().zip([
+        ("Key", "Value", FieldConstraint::Required, "(Key)"),
+        ("Text", "Alias", FieldConstraint::Optional, r#""\(Text)""#),
+    ]) {
+        let field = hir.dynamic_field(id);
+        assert_eq!(field.constraint, constraint);
+        assert!(span_text(field.span).starts_with(prefix));
+        assert_eq!(hir.attr_list(field.attrs).len(), 1);
+        let key_ref = match hir.expr(field.key) {
+            HirExpr::Interpolate { parts, .. } => {
+                let expr = hir
+                    .interp_parts(*parts)
+                    .iter()
+                    .find_map(|part| match part {
+                        HirInterpPart::Expr { expr, .. } => Some(*expr),
+                        _ => None,
+                    })
+                    .expect("interpolated reference");
+                hir.expr(expr)
+            }
+            key => key,
+        };
+        assert!(matches!(
+            key_ref,
+            HirExpr::Ref {
+                reference: ResolvedRef::Let { .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            hir.expr(field.value),
+            HirExpr::Ref { reference: ResolvedRef::Alias { slot, .. }, .. }
+                if *slot == field.key_alias.unwrap().slot
+        ));
+        for (alias_name, target) in [
+            (key_alias, HirAliasTarget::DynamicLabel { dyn_field: id }),
+            (value_alias, HirAliasTarget::DynamicValue { dyn_field: id }),
+        ] {
+            let alias = hir
+                .alias_list(fields.aliases)
+                .iter()
+                .map(|&alias_id| hir.alias(alias_id))
+                .find(|alias| alias.target == target)
+                .unwrap();
+            assert_eq!(span_text(alias.span), alias_name);
+        }
+    }
+}
+
+#[test]
+fn alias_and_let_collisions_keep_scope_specific_diagnostics() {
+    let mut interner = FxInterner::default();
+    let name = interner.intern_str("x");
+    let file = FileId::new(0);
+    let first = Span::new(file, 0, 1);
+    let field = Span::new(file, 2, 3);
+    let last = Span::new(file, 4, 5);
+    let mut resolver = CueScopeResolver::default();
+    let mut diags = VecDiagnosticSink::new();
+    resolver.begin_package(PkgId::new(1));
+    resolver.begin_file(file);
+
+    assert_eq!(
+        resolver.declare_alias(name, first, &interner, &mut diags),
+        Some(0)
+    );
+    resolver.mark_file_field(name, field, &interner, &mut diags);
+    assert_eq!(
+        resolver.declare_let(name, last, &interner, &mut diags),
+        None
+    );
+
+    resolver.push_scope(ScopeKind::Struct);
+    assert_eq!(
+        resolver.declare_let(name, first, &interner, &mut diags),
+        Some(0)
+    );
+    assert_eq!(
+        resolver.declare_alias(name, last, &interner, &mut diags),
+        None
+    );
+
+    let expected = [
+        (
+            "let 'x' conflicts with alias 'x' in the same scope",
+            "previous alias here",
+        ),
+        (
+            "alias 'x' redeclared in the same scope",
+            "previously declared here",
+        ),
+    ];
+    assert_eq!(diags.diagnostics().len(), expected.len());
+    for (diag, (message, secondary)) in diags.diagnostics().iter().zip(expected) {
+        assert_eq!(diag.code.as_deref(), Some(E_DUPLICATE_BINDING));
+        assert_eq!(diag.message, message);
+        assert_eq!(diag.span, last);
+        assert_eq!(diag.secondary.len(), 1);
+        assert_eq!(diag.secondary[0].span, first);
+        assert_eq!(diag.secondary[0].message.as_deref(), Some(secondary));
+    }
 }
 
 #[test]
