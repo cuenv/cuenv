@@ -432,6 +432,18 @@ where
                     cycle_detector,
                     default_resolver,
                 );
+                if cycle_detector.is_visiting_struct(vid) {
+                    let bot = state.arena.alloc_val(
+                        VertexValue::bottom(
+                            BottomKind::StructuralCycle,
+                            "structural cycle",
+                            span,
+                        ),
+                        span,
+                    );
+                    branches.push((arm.is_default, bot));
+                    continue;
+                }
                 materialize_regular_for_disjunction(
                     vid,
                     0,
@@ -666,6 +678,98 @@ where
                     cycle_detector.exit_struct_path();
                     return closed_v;
                 }
+            } else if label.is_definition()
+                && state.arena.vertex(res).state == EvalState::Evaluated
+                && let VertexValue::Disjunction(d) = state.arena.vertex(res).value.clone()
+            {
+                let allow_sib = current_allow_siblings(target_env, state);
+                let cm = CloseMode::RecursiveClosed {
+                    allow_embedding_siblings: allow_sib,
+                };
+                let mut closed_branches = Vec::with_capacity(d.variants.len());
+                let mut changed = false;
+                for b in &d.variants {
+                    let b_v = state.arena.vertex(b.vertex);
+                    let is_plain_open_lit = matches!(
+                        &b_v.value,
+                        VertexValue::Struct(b_st)
+                            if !b_st.is_closed
+                                && b_st.closed_sets.is_empty()
+                                && b_st.fields.iter().all(|f| !f.label.is_hidden())
+                    ) && b_v.conjuncts.len() == 1
+                        && matches!(
+                            b_v.conjuncts[0].source,
+                            ConjunctSource::Struct(_)
+                                | ConjunctSource::Expr(_) if {
+                                    let opt_sid = match b_v.conjuncts[0].source {
+                                        ConjunctSource::Struct(sid) => Some(sid),
+                                        ConjunctSource::Expr(eid) => match state.hir.expr(eid) {
+                                            HirExpr::Struct { struct_id, .. } => Some(*struct_id),
+                                            _ => None,
+                                        },
+                                        _ => None,
+                                    };
+                                    opt_sid.is_some_and(|sid| {
+                                        let hs = state.hir.hir_struct(sid);
+                                        hs.embeddings.is_empty()
+                                            && hs.comprehensions.is_empty()
+                                            && hs.patterns.is_empty()
+                                            && !hs.has_ellipsis
+                                    })
+                                }
+                        );
+                    if is_plain_open_lit {
+                        let mut recipes = Vec::new();
+                        let mut extra = Vec::new();
+                        if try_unwrap_vertex_recipes(
+                            b.vertex,
+                            cm,
+                            span,
+                            &mut recipes,
+                            &mut extra,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        ) {
+                            let cv = state.arena.alloc_vertex(Vertex::new(span));
+                            let caller_env = state
+                                .arena
+                                .vertex(b.vertex)
+                                .conjuncts
+                                .first()
+                                .map(|c| c.env);
+                            crate::engine::eval_struct_recipes_with_caller_env(
+                                cv,
+                                &recipes,
+                                &extra,
+                                caller_env,
+                                span,
+                                state,
+                                unifier,
+                                bound_checker,
+                                closedness,
+                                cycle_detector,
+                                default_resolver,
+                            );
+                            closed_branches.push((b.is_default, cv));
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    closed_branches.push((b.is_default, b.vertex));
+                }
+                if changed {
+                    let norm = default_resolver.normalize_disjunction(
+                        closed_branches,
+                        d.has_marked_default,
+                        &mut state.arena,
+                        span,
+                    );
+                    return state.arena.alloc_val(norm, span);
+                }
             }
             let _ = close_mode;
             res
@@ -775,6 +879,14 @@ where
                     default_resolver,
                 );
                 return child;
+            }
+            if state.arena.vertex(struct_vertex).state == EvalState::StructExpanding
+                && cycle_detector.is_evaluating(struct_vertex)
+            {
+                return state.arena.alloc_val(
+                    VertexValue::bottom(BottomKind::Cycle, "reference cycle detected", span),
+                    span,
+                );
             }
             let name = state.hir.label(label);
             let msg = if as_selector {
@@ -3691,6 +3803,9 @@ pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
     let span = state.arena.vertex(id).span;
     let origin_structs = state.arena.vertex(id).origin_structs.clone();
     let conj_count = state.arena.vertex(id).conjuncts.len();
+    if cycle_detector.is_visiting_struct(id) {
+        return;
+    }
     if let Err(cyc) = cycle_detector.enter_struct_path(id, &origin_structs, conj_count, span) {
         state.arena.vertex_mut(id).value = VertexValue::Bottom(cyc);
         return;

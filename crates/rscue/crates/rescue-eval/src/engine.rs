@@ -3287,6 +3287,36 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
             return;
         }
+        if !target_is_explicit
+            && target_ref_span.is_none()
+            && extra_struct_vals.is_empty()
+            && st.closed_sets.len() > 1
+            && st.closed_sets.iter().any(|cs| !cs.patterns.is_empty())
+        {
+            let mut merged: SmallVec<[ClosedSet; 2]> = SmallVec::new();
+            for cs in st.closed_sets.drain(..) {
+                if !cs.from_enclosing_def
+                    && !cs.is_open
+                    && let Some(first) = merged
+                        .iter_mut()
+                        .find(|m| !m.from_enclosing_def && !m.is_open)
+                {
+                    for &lbl in &cs.allowed_fields {
+                        if !first.allowed_fields.contains(&lbl) {
+                            first.allowed_fields.push(lbl);
+                        }
+                    }
+                    for &pv in &cs.patterns {
+                        if !first.patterns.contains(&pv) {
+                            first.patterns.push(pv);
+                        }
+                    }
+                } else {
+                    merged.push(cs);
+                }
+            }
+            st.closed_sets = merged;
+        }
         check_struct_closedness_with_policies(
             &mut st,
             span,

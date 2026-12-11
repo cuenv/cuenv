@@ -794,5 +794,135 @@ fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
         export_json(&bad_sel.value).is_err(),
         "expected export_json to fail on #T.out1/#T.vy undefined field 'y'"
     );
+
+    // 9. Disjunction-valued #Definitions closing & identical pattern-bearing arm deduplication
+    let j_036 = eval_json(
+        r#"
+        #d1: { a?: 2, b: 4 } | { a?: 3, c: 5 }
+        v1: #d1 & { a?: 3, b: 4 }
+        "#,
+    );
+    assert_eq!(j_036["v1"], serde_json::json!({"b": 4}));
+
+    let j_493 = eval_json(
+        r#"
+        #Artifact: { body: _, other: [string]: int }
+        #App: #Artifact
+        #Atom: #Artifact
+        #Both: #App | #Atom
+        t1: #Both & { body: 3 }
+        "#,
+    );
+    assert_eq!(j_493["t1"], serde_json::json!({"body": 3, "other": {}}));
+
+    // 10. Structural cycle inside #Definition disjunction arm prunes cleanly (`export/027`, `export/030`)
+    let j_027 = eval_json(
+        r#"
+        {
+            #Foo: {
+                #Bar: #Foo | string
+            }
+        }
+        "#,
+    );
+    assert_eq!(j_027, serde_json::json!({}));
+
+    let j_030 = eval_json(
+        r##"
+        {
+            #Foo: {
+                sgl: #Bar
+                ref: null | #Foo
+                ext: #Bar | null
+                ref: null | #Foo
+                ref2: null | #Foo.sgl
+                ...
+            }
+            #Foo: {
+                "#Foo": 2
+                ...
+            }
+            #Bar: string
+        }
+        "##,
+    );
+    assert_eq!(j_030, serde_json::json!({}));
+
+    // 11. Bottom-testing comprehension chain on pattern-closed #Definition (`comprehensions/issue287`)
+    let j_287 = eval_json(
+        r#"
+        if #E["x"] != _|_ { #E: y: true }
+        if #E["y"] != _|_ { z: true }
+        #E: [_]: bool
+        #E: x: true
+        "#,
+    );
+    assert_eq!(j_287, serde_json::json!({"z": true}));
+
+    // 12. Cyclic comprehension-guarded regexp resolution (`cycle/compbottom` simple.p2 & medium.p2)
+    let j_compbot = eval_json(
+        r##"
+        import "regexp"
+        #message: #"^(message: (?P<message>.*))?$"#
+        p2: {
+            #aux: {
+                if Y.message == _|_ { message: "" }
+                if Y.message != _|_ { message: "message: " + Y.message }
+            }
+            X: "message: hello"
+            Y: regexp.FindNamedSubmatch(#message, X)
+            X: #aux.message
+        }
+        "##,
+    );
+    assert_eq!(
+        j_compbot["p2"]["X"],
+        serde_json::json!("message: hello")
+    );
+
+    // 13. v0.18.0 language_version disallows embedding siblings inside closed #Defs (`export/023`)
+    let v18_emb = CueEvaluator::new()
+        .eval_source(
+            r#"
+            #emb: { a: 1 }
+            #def: { #emb, b: 2 }
+            "#,
+            &EvalOptions::default().with_language_version("v0.18.0"),
+        )
+        .unwrap();
+    assert!(
+        v18_emb
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::NotAllowedField),
+        "expected NotAllowedField under v0.18.0, got {:?}",
+        v18_emb.value.collect_errors()
+    );
+
+    // 14. Mutual-exclusion optional-bottom `#Task` resolves cleanly when `command` is concrete
+    let j_task = eval_json(
+        r#"
+        #Task: {
+            command?: string
+            args?:    [...string]
+            script?:  string
+            ({command!: string, script?: _|_} | {script!: string, command?: _|_})
+        }
+        #TaskGroup: { type: "group" }
+        #TaskSequence: [...(#Task | #TaskGroup | #TaskSequence)]
+        #Project: {
+            tasks?: [n=string]: ((#Task | #TaskGroup) & { _self?: n }) | #TaskSequence
+        }
+        #Script: #Task & {
+            _script: string
+            command: "env"
+            if true { args: ["-u", _script] }
+        }
+        sub: tasks: x: #Script & { _script: "a.sh" }
+        out: #Project & { tasks: sub.tasks }
+        "#,
+    );
+    assert_eq!(j_task["out"]["tasks"]["x"]["command"], serde_json::json!("env"));
 }
 

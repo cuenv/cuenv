@@ -174,6 +174,11 @@ pub trait CycleDetector {
     fn is_visiting_struct(&self, _struct_vertex: VertexId) -> bool {
         false
     }
+
+    /// Returns `true` if `vertex` is currently active on the value evaluation stack.
+    fn is_evaluating(&self, _vertex: VertexId) -> bool {
+        false
+    }
 }
 
 /// Disjunction and default (`*`) resolver implementing CUE spec rules `U0`–`U2`, `D0`–`D2`, `M0`–`M3`.

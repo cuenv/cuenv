@@ -1220,6 +1220,10 @@ impl CycleDetector for CueCycleDetector {
     fn is_visiting_struct(&self, struct_vertex: VertexId) -> bool {
         self.struct_path.iter().any(|e| e.vertex == struct_vertex)
     }
+
+    fn is_evaluating(&self, vertex: VertexId) -> bool {
+        self.eval_stack.contains(&vertex)
+    }
 }
 
 // ============================================================================
@@ -1414,16 +1418,57 @@ fn branches_equivalent(
                 (None, None) => {}
             }
             if sa.fields.len() != sb.fields.len()
-                || !sa.patterns.is_empty()
-                || !sb.patterns.is_empty()
-                || !sa.closed_sets.is_empty()
-                || !sb.closed_sets.is_empty()
+                || sa.patterns.len() != sb.patterns.len()
                 || !sa.dynamic_fields.is_empty()
                 || !sb.dynamic_fields.is_empty()
                 || sa.is_closed != sb.is_closed
                 || sa.has_ellipsis != sb.has_ellipsis
             {
                 return false;
+            }
+            for (pa, pb) in sa.patterns.iter().zip(sb.patterns.iter()) {
+                if !branches_equivalent(
+                    &arena.vertex(pa.pattern).value,
+                    &arena.vertex(pb.pattern).value,
+                    arena,
+                    ops,
+                ) {
+                    return false;
+                }
+            }
+            if sa.closed_sets.len() != sb.closed_sets.len() {
+                if sa.is_closed {
+                    // Check that effective closedness constraints allow the exact same field set.
+                    let all_allowed_match = sa.closed_sets.iter().all(|csa| {
+                        sb.closed_sets.iter().any(|csb| {
+                            csa.is_open == csb.is_open
+                                && csa.allowed_fields.len() == csb.allowed_fields.len()
+                                && csa
+                                    .allowed_fields
+                                    .iter()
+                                    .all(|l| csb.allowed_fields.contains(l))
+                                && csa.patterns.len() == csb.patterns.len()
+                        })
+                    });
+                    if !all_allowed_match {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+            } else {
+                for (csa, csb) in sa.closed_sets.iter().zip(sb.closed_sets.iter()) {
+                    if csa.is_open != csb.is_open
+                        || csa.allowed_fields.len() != csb.allowed_fields.len()
+                        || !csa
+                            .allowed_fields
+                            .iter()
+                            .all(|l| csb.allowed_fields.contains(l))
+                        || csa.patterns.len() != csb.patterns.len()
+                    {
+                        return false;
+                    }
+                }
             }
             for slot_a in &sa.fields {
                 let Some(slot_b) = sb.get_field(slot_a.label) else {
@@ -1462,6 +1507,84 @@ fn branches_equivalent(
                 return branches_equivalent(a, scb, arena, ops);
             }
             false
+        }
+        (VertexValue::Top, VertexValue::Top) => true,
+        (VertexValue::Bool(None), VertexValue::Bool(None)) => true,
+        (
+            VertexValue::String {
+                concrete: None,
+                bounds: ba,
+                validators: va,
+            },
+            VertexValue::String {
+                concrete: None,
+                bounds: bb,
+                validators: vb,
+            },
+        )
+        | (
+            VertexValue::Int {
+                concrete: None,
+                bounds: ba,
+                validators: va,
+            },
+            VertexValue::Int {
+                concrete: None,
+                bounds: bb,
+                validators: vb,
+            },
+        )
+        | (
+            VertexValue::Float {
+                concrete: None,
+                bounds: ba,
+                validators: va,
+            },
+            VertexValue::Float {
+                concrete: None,
+                bounds: bb,
+                validators: vb,
+            },
+        )
+        | (
+            VertexValue::Bytes {
+                concrete: None,
+                bounds: ba,
+                validators: va,
+            },
+            VertexValue::Bytes {
+                concrete: None,
+                bounds: bb,
+                validators: vb,
+            },
+        )
+        | (
+            VertexValue::Number {
+                bounds: ba,
+                validators: va,
+            },
+            VertexValue::Number {
+                bounds: bb,
+                validators: vb,
+            },
+        ) => ba.is_empty() && bb.is_empty() && va.is_empty() && vb.is_empty(),
+        (VertexValue::List(la), VertexValue::List(lb)) => {
+            if la.is_open != lb.is_open || la.elems.len() != lb.elems.len() {
+                return false;
+            }
+            for (&ea, &eb) in la.elems.iter().zip(lb.elems.iter()) {
+                if !branches_equivalent(&arena.vertex(ea).value, &arena.vertex(eb).value, arena, ops)
+                {
+                    return false;
+                }
+            }
+            match (la.open_elem, lb.open_elem) {
+                (Some(oa), Some(ob)) => {
+                    branches_equivalent(&arena.vertex(oa).value, &arena.vertex(ob).value, arena, ops)
+                }
+                (None, None) => true,
+                _ => false,
+            }
         }
         _ => vertex_values_structurally_equal(a, b, arena, ops) == Some(true),
     }
