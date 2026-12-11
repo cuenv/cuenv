@@ -11,7 +11,9 @@ use crate::error::CliError;
 /// Destination for CLI command output (`StdoutSink`, `FileSink`, `BufferSink`).
 pub trait OutputSink {
     /// Writes a UTF-8 string slice to the sink.
-    fn write_str(&mut self, s: &str) -> Result<(), CliError>;
+    fn write_str(&mut self, s: &str) -> Result<(), CliError> {
+        self.write_bytes(s.as_bytes())
+    }
 
     /// Writes raw bytes to the sink.
     fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CliError>;

@@ -1,18 +1,13 @@
 //! `rscue export` subcommand implementation.
 
-use rscue_core::Diagnostic;
 use rscue_evaluator::{EvalOptions, TagBinding};
-use rscue_export::{
-    CueExporter, CueOptions, ExportFormat, Exporter, JsonExporter, JsonOptions, TextExporter,
-    YamlExporter,
-};
+use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat, JsonOptions};
 
+use super::render::{BatchRenderPlan, render_batch};
 use crate::args::ExportArgs;
-use crate::diag::{collect_value_diagnostics, export_error_to_diagnostic};
 use crate::error::CliError;
-use crate::output::{BufferSink, write_to_outfile};
 use crate::target::{EvalRequest, execute_eval_request};
-use crate::traits::{CliCommand, CliContext, OutputSink, SinkFormatWriter};
+use crate::traits::{CliCommand, CliContext};
 
 /// Executes `rscue export`.
 #[derive(Clone, Debug)]
@@ -63,97 +58,30 @@ impl CliCommand for ExportCommand {
             },
         )?;
 
-        let mut errs: Vec<Diagnostic> = batch
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == rscue_core::Severity::Error)
-            .cloned()
-            .collect();
-
-        for (_, val) in &batch.items {
-            let collected = collect_value_diagnostics(val, self.all_errors);
-            errs.extend(collected.hard_errors);
-            errs.extend(collected.incomplete_errors);
-            if !self.all_errors && !errs.is_empty() {
-                break;
-            }
-        }
-
-        if !errs.is_empty() {
-            if !self.all_errors {
-                errs.truncate(1);
-            }
-            let count = errs.len();
-            ctx.emit_diagnostics(&errs, &batch.source_map)?;
-            return Err(CliError::Reported { count });
-        }
-
-        let mut buf = BufferSink::with_capacity(1024);
-
+        let mut plan = BatchRenderPlan::new(format, true);
         match format {
+            ExportFormat::Cue => {
+                plan.exporter = AnyExporter::Cue(CueExporter::new(CueOptions::export()));
+            }
             ExportFormat::Json => {
-                let json_opts = if self.args.compact {
+                let options = if self.args.compact {
                     JsonOptions::compact().with_trailing_newline(true)
                 } else {
                     JsonOptions::pretty()
-                }
-                .with_escape_html(self.args.escape_html());
-                let exporter = JsonExporter::new(json_opts);
-                for (_, val) in &batch.items {
-                    let mut fw = SinkFormatWriter(&mut buf);
-                    if let Err(err) = exporter.export_to(val, &mut fw) {
-                        let diag = export_error_to_diagnostic(&err);
-                        ctx.emit_diagnostics(&[diag], &batch.source_map)?;
-                        return Err(CliError::Reported { count: 1 });
-                    }
-                }
+                };
+                plan.exporter = AnyExporter::Json(rscue_export::JsonExporter::new(
+                    options.with_escape_html(self.args.escape_html()),
+                ));
             }
-            ExportFormat::Yaml => {
-                let exporter = YamlExporter::default();
-                for (idx, (_, val)) in batch.items.iter().enumerate() {
-                    if idx > 0 {
-                        buf.write_str("---\n")?;
-                    }
-                    let mut fw = SinkFormatWriter(&mut buf);
-                    if let Err(err) = exporter.export_to(val, &mut fw) {
-                        let diag = export_error_to_diagnostic(&err);
-                        ctx.emit_diagnostics(&[diag], &batch.source_map)?;
-                        return Err(CliError::Reported { count: 1 });
-                    }
-                }
-            }
-            ExportFormat::Cue => {
-                let exporter = CueExporter::new(CueOptions::export());
-                for (idx, (_, val)) in batch.items.iter().enumerate() {
-                    if idx > 0 {
-                        buf.write_str("// ---\n")?;
-                    }
-                    let mut fw = SinkFormatWriter(&mut buf);
-                    if let Err(err) = exporter.export_to(val, &mut fw) {
-                        let diag = export_error_to_diagnostic(&err);
-                        ctx.emit_diagnostics(&[diag], &batch.source_map)?;
-                        return Err(CliError::Reported { count: 1 });
-                    }
-                }
-            }
-            ExportFormat::Text => {
-                let exporter = TextExporter::default();
-                for (_, val) in &batch.items {
-                    let mut fw = SinkFormatWriter(&mut buf);
-                    if let Err(err) = exporter.export_to(val, &mut fw) {
-                        let diag = export_error_to_diagnostic(&err);
-                        ctx.emit_diagnostics(&[diag], &batch.source_map)?;
-                        return Err(CliError::Reported { count: 1 });
-                    }
-                }
-            }
+            _ => {}
         }
 
-        write_to_outfile(
-            &ctx.work_dir,
+        render_batch(
+            ctx,
+            &batch,
+            &plan,
+            self.all_errors,
             self.args.outfile.as_deref(),
-            ctx.stdout,
-            buf.as_bytes(),
         )?;
         Ok(0)
     }

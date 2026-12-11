@@ -7,6 +7,23 @@ use std::path::{Path, PathBuf};
 use crate::error::CliError;
 use crate::traits::OutputSink;
 
+// The named sinks are part of the CLI library API. They all delegate to std::io::Write.
+macro_rules! impl_writer_sink {
+    ($sink:ty, $writer:ident) => {
+        impl OutputSink for $sink {
+            fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CliError> {
+                self.$writer.write_all(bytes)?;
+                Ok(())
+            }
+
+            fn flush(&mut self) -> Result<(), CliError> {
+                Write::flush(&mut self.$writer)?;
+                Ok(())
+            }
+        }
+    };
+}
+
 /// Buffered [`OutputSink`] writing to standard output.
 #[derive(Debug)]
 pub struct StdoutSink {
@@ -28,22 +45,7 @@ impl Default for StdoutSink {
     }
 }
 
-impl OutputSink for StdoutSink {
-    fn write_str(&mut self, s: &str) -> Result<(), CliError> {
-        self.writer.write_all(s.as_bytes())?;
-        Ok(())
-    }
-
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CliError> {
-        self.writer.write_all(bytes)?;
-        Ok(())
-    }
-
-    fn flush(&mut self) -> Result<(), CliError> {
-        self.writer.flush()?;
-        Ok(())
-    }
-}
+impl_writer_sink!(StdoutSink, writer);
 
 /// Buffered [`OutputSink`] writing to standard error.
 #[derive(Debug)]
@@ -66,22 +68,7 @@ impl Default for StderrSink {
     }
 }
 
-impl OutputSink for StderrSink {
-    fn write_str(&mut self, s: &str) -> Result<(), CliError> {
-        self.writer.write_all(s.as_bytes())?;
-        Ok(())
-    }
-
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CliError> {
-        self.writer.write_all(bytes)?;
-        Ok(())
-    }
-
-    fn flush(&mut self) -> Result<(), CliError> {
-        self.writer.flush()?;
-        Ok(())
-    }
-}
+impl_writer_sink!(StderrSink, writer);
 
 /// Buffered [`OutputSink`] writing to a file on disk.
 #[derive(Debug)]
@@ -107,22 +94,7 @@ impl FileSink {
     }
 }
 
-impl OutputSink for FileSink {
-    fn write_str(&mut self, s: &str) -> Result<(), CliError> {
-        self.writer.write_all(s.as_bytes())?;
-        Ok(())
-    }
-
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CliError> {
-        self.writer.write_all(bytes)?;
-        Ok(())
-    }
-
-    fn flush(&mut self) -> Result<(), CliError> {
-        self.writer.flush()?;
-        Ok(())
-    }
-}
+impl_writer_sink!(FileSink, writer);
 
 /// In-memory [`OutputSink`] capturing output bytes for buffering and tests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -179,49 +151,23 @@ impl BufferSink {
     }
 }
 
-impl OutputSink for BufferSink {
-    fn write_str(&mut self, s: &str) -> Result<(), CliError> {
-        self.buf.extend_from_slice(s.as_bytes());
-        Ok(())
-    }
+impl_writer_sink!(BufferSink, buf);
 
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CliError> {
-        self.buf.extend_from_slice(bytes);
-        Ok(())
-    }
-
-    fn flush(&mut self) -> Result<(), CliError> {
-        Ok(())
-    }
-}
-
-/// Resolves `-o/--outfile` (`None` or `"-"` -> `stdout`, otherwise `FileSink`).
+/// Writes a complete output buffer to stdout or to a file and flushes the destination.
 pub fn write_to_outfile(
     work_dir: &Path,
     outfile: Option<&Path>,
     default_stdout: &mut dyn OutputSink,
     contents: &[u8],
 ) -> Result<(), CliError> {
-    match outfile {
-        None => {
-            default_stdout.write_bytes(contents)?;
-            default_stdout.flush()
-        }
-        Some(path) if path == Path::new("-") => {
-            default_stdout.write_bytes(contents)?;
-            default_stdout.flush()
-        }
-        Some(path) => {
-            let resolved = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                work_dir.join(path)
-            };
-            let mut file_sink = FileSink::create(resolved)?;
-            file_sink.write_bytes(contents)?;
-            file_sink.flush()
-        }
-    }
+    let Some(path) = outfile.filter(|path| *path != Path::new("-")) else {
+        default_stdout.write_bytes(contents)?;
+        return default_stdout.flush();
+    };
+    let mut file = BufWriter::new(File::create(work_dir.join(path))?);
+    file.write_all(contents)?;
+    file.flush()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -251,27 +197,29 @@ mod tests {
 
     #[test]
     fn file_sink_and_outfile_dash_routing() {
-        let tmp = std::env::temp_dir().join(format!(
-            "rscue_cli_output_test_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&tmp).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path();
 
         let out_file = tmp.join("out.json");
         let mut stdout = BufferSink::new();
 
         // `-` routes to default_stdout
-        write_to_outfile(&tmp, Some(Path::new("-")), &mut stdout, b"via-stdout\n").unwrap();
+        write_to_outfile(tmp, Some(Path::new("-")), &mut stdout, b"via-stdout\n").unwrap();
         assert_eq!(stdout.to_string_lossy(), "via-stdout\n");
         assert!(!out_file.exists());
 
         // Relative path routes to FileSink under work_dir
-        write_to_outfile(&tmp, Some(Path::new("out.json")), &mut stdout, b"{\"ok\":true}\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&out_file).unwrap(), "{\"ok\":true}\n");
+        write_to_outfile(
+            tmp,
+            Some(Path::new("out.json")),
+            &mut stdout,
+            b"{\"ok\":true}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&out_file).unwrap(),
+            "{\"ok\":true}\n"
+        );
 
         // Direct FileSink usage
         let direct_path = tmp.join("direct.txt");
@@ -280,7 +228,5 @@ mod tests {
         fsink.write_str("line1\n").unwrap();
         fsink.flush().unwrap();
         assert_eq!(std::fs::read_to_string(&direct_path).unwrap(), "line1\n");
-
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

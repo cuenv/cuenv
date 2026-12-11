@@ -2,6 +2,7 @@
 
 pub mod eval;
 pub mod export;
+mod render;
 pub mod version;
 pub mod vet;
 

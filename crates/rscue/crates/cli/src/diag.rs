@@ -6,6 +6,7 @@ use rscue_core::{
     BottomInfo, Diagnostic, DynSourceMap, Severity, SourceFile, Span, ValueKind, ValueView,
 };
 use rscue_export::ExportError;
+use unicode_width::UnicodeWidthStr;
 
 use crate::traits::DiagnosticRenderer;
 
@@ -97,15 +98,12 @@ impl RichDiagnosticRenderer {
 
         if let Some(line_text) = file.line_slice(lc.line) {
             let line_num = lc.line.to_string();
-            let caret_len = compute_caret_width(file, span, lc.line, line_text);
-            let col_0 = (lc.col as usize).saturating_sub(1);
+            let (prefix, marked) = split_snippet(file, span, lc.line, line_text);
+            let mut column = gutter_w + 3;
 
             if self.use_color {
                 writeln!(out, "{:w$} \x1b[1;34m|\x1b[0m", "", w = gutter_w)?;
-                writeln!(
-                    out,
-                    "\x1b[1;34m{line_num:>gutter_w$} |\x1b[0m {line_text}"
-                )?;
+                writeln!(out, "\x1b[1;34m{line_num:>gutter_w$} |\x1b[0m {line_text}")?;
                 write!(out, "{:w$} \x1b[1;34m|\x1b[0m ", "", w = gutter_w)?;
             } else {
                 writeln!(out, "{:w$} |", "", w = gutter_w)?;
@@ -113,15 +111,30 @@ impl RichDiagnosticRenderer {
                 write!(out, "{:w$} | ", "", w = gutter_w)?;
             }
 
-            for ch in line_text.chars().take(col_0) {
-                if ch == '\t' {
+            // Copy tabs so the source and caret share the terminal's tab stops.
+            for (index, part) in prefix.split('\t').enumerate() {
+                if index > 0 {
                     out.write_char('\t')?;
-                } else {
-                    out.write_char(' ')?;
+                    column = next_tab_stop(column);
                 }
+                let width = part.width();
+                write!(out, "{:width$}", "")?;
+                column += width;
             }
+            let mut end_column = column;
+            for (index, part) in marked.split('\t').enumerate() {
+                if index > 0 {
+                    end_column = next_tab_stop(end_column);
+                }
+                end_column += part.width();
+            }
+            let caret_len = (end_column - column).max(1);
             if self.use_color {
-                let c = if caret_char == '^' { "\x1b[1;31m" } else { "\x1b[1;34m" };
+                let c = if caret_char == '^' {
+                    "\x1b[1;31m"
+                } else {
+                    "\x1b[1;34m"
+                };
                 out.write_str(c)?;
                 for _ in 0..caret_len {
                     out.write_char(caret_char)?;
@@ -143,24 +156,34 @@ impl RichDiagnosticRenderer {
     }
 }
 
-fn compute_caret_width(file: &dyn SourceFile, span: Span, line: u32, line_text: &str) -> usize {
-    let starts = file.line_starts();
-    let idx = (line - 1) as usize;
-    let Some(&line_start_u32) = starts.get(idx) else {
-        return 1;
-    };
-    let line_start = line_start_u32 as usize;
-    let line_end = line_start + line_text.len();
+fn next_tab_stop(column: usize) -> usize {
+    const TAB_WIDTH: usize = 8;
+    column + TAB_WIDTH - column % TAB_WIDTH
+}
 
-    let mut s = (span.start as usize).clamp(line_start, line_end);
-    while s > line_start && !file.source().is_char_boundary(s) {
-        s -= 1;
+fn split_snippet<'a>(
+    file: &dyn SourceFile,
+    span: Span,
+    line: u32,
+    line_text: &'a str,
+) -> (&'a str, &'a str) {
+    let Some(&line_start) = file.line_starts().get(line.saturating_sub(1) as usize) else {
+        return ("", "");
+    };
+    let line_start = line_start as usize;
+    let mut start = (span.start as usize)
+        .saturating_sub(line_start)
+        .min(line_text.len());
+    while !line_text.is_char_boundary(start) {
+        start -= 1;
     }
-    let mut e = (span.end as usize).clamp(s, line_end);
-    while e > s && !file.source().is_char_boundary(e) {
-        e -= 1;
+    let mut end = (span.end as usize)
+        .saturating_sub(line_start)
+        .clamp(start, line_text.len());
+    while !line_text.is_char_boundary(end) {
+        end -= 1;
     }
-    file.source()[s..e].chars().count().max(1)
+    (&line_text[..start], &line_text[start..end])
 }
 
 impl DiagnosticRenderer for RichDiagnosticRenderer {
@@ -485,7 +508,7 @@ mod tests {
         assert!(out.contains("   |        - first value here\n"));
         assert!(out.contains("   = note: ints 1 and 2 cannot unify\n"));
 
-        // UTF-8 multi-byte span before caret aligns by scalar column count
+        // A multibyte character with display width one occupies one column
         let llo_start = src.find("llo").unwrap() as u32;
         let utf8_diag = Diagnostic::warning(Span::new(fid, llo_start, llo_start + 3), "check spelling");
         let mut out2 = String::new();
@@ -500,6 +523,36 @@ mod tests {
         let mut out3 = String::new();
         renderer.render(&dummy_diag, &sm, &mut out3).unwrap();
         assert_eq!(out3, "error: missing package\n");
+    }
+
+    #[test]
+    fn diagnostic_carets_use_terminal_columns() {
+        for (source, prefix, marked, column, carets) in [
+            ("abc", "a", "bc", 2, " ^^"),
+            ("a\tbc", "a\t", "b", 3, " \t^"),
+            ("a\tbc", "a", "\tb", 2, " ^^^"),
+            ("漢字x", "漢", "字", 2, "  ^^"),
+            ("e\u{301}x", "e\u{301}", "x", 3, " ^"),
+            ("xe\u{301}", "x", "e\u{301}", 2, " ^"),
+        ] {
+            let mut sm = InMemorySourceMap::new();
+            let file = sm.add_file("sample.cue", source);
+            let span = Span::new(
+                file,
+                prefix.len() as u32,
+                (prefix.len() + marked.len()) as u32,
+            );
+            let mut out = String::new();
+            RichDiagnosticRenderer::new()
+                .render(&Diagnostic::error(span, "test"), &sm, &mut out)
+                .unwrap();
+            assert_eq!(
+                out,
+                format!(
+                    "error: test\n  --> sample.cue:1:{column}\n   |\n 1 | {source}\n   | {carets}\n"
+                )
+            );
+        }
     }
 
     #[test]
