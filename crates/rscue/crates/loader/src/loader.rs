@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use rayon::prelude::*;
-use rscue_core::{DiagnosticSink, FileId, FileSystem, OsFileSystem, SourceMap};
+use rscue_core::{
+    DiagnosticSink, FileId, FileSystem, OsFileSystem, SourceMap, WildcardScanOptions,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::cache::CueCacheLayout;
@@ -41,6 +43,9 @@ pub struct LoadOptions {
     pub cache_roots: Vec<CueCacheLayout>,
     /// Optional writable cache root where OCI downloads are extracted.
     pub writable_cache: Option<CueCacheLayout>,
+    /// Skip well-known dependency/build directories (`node_modules`, Cargo/Maven `target`,
+    /// Zig `zig-out`/`zig-cache`) during recursive (`...`) wildcard walks.
+    pub prune_build_dirs: bool,
 }
 
 impl Default for LoadOptions {
@@ -51,6 +56,7 @@ impl Default for LoadOptions {
             skip_imports: false,
             cache_roots: Vec::new(),
             writable_cache: None,
+            prune_build_dirs: true,
         }
     }
 }
@@ -1177,7 +1183,11 @@ where
         // Single parallel pass: one `read_dir` per directory detects `.cue` files and nested
         // `cue.mod` boundaries (which are skipped), so every matched directory shares
         // `mod_ctx` and no per-directory module-root walk is needed.
-        let matched_dirs = self.collect_wildcard_dirs(&search_root, &search_root)?;
+        let matched_dirs = self.collect_wildcard_dirs(
+            &search_root,
+            &search_root,
+            session.options.prune_build_dirs,
+        )?;
 
         for dir in matched_dirs {
             let active_mod = mod_ctx.as_ref();
@@ -1221,8 +1231,15 @@ where
         &self,
         _top_root: &Path,
         cur: &Path,
+        prune_build_dirs: bool,
     ) -> Result<Vec<PathBuf>, LoaderError> {
-        let root_scan = self.registry.fs().scan_wildcard_dir(cur, false)?;
+        let root_scan = self.registry.fs().scan_wildcard_dir(
+            cur,
+            WildcardScanOptions {
+                skip_testdata: false,
+                prune_build_dirs,
+            },
+        )?;
         if root_scan.subdirs.is_empty() {
             return Ok(if root_scan.has_cue {
                 vec![cur.to_path_buf()]
@@ -1241,7 +1258,7 @@ where
             }
             for sub in root_scan.subdirs {
                 scope.spawn(|scope| {
-                    self.visit_wildcard_dir(scope, sub, 1, &found, &first_err);
+                    self.visit_wildcard_dir(scope, sub, 1, prune_build_dirs, &found, &first_err);
                 });
             }
         });
@@ -1262,11 +1279,16 @@ where
         scope: &rayon::Scope<'s>,
         mut cur: PathBuf,
         mut depth: usize,
+        prune_build_dirs: bool,
         found: &'s Mutex<Vec<PathBuf>>,
         first_err: &'s Mutex<Option<LoaderError>>,
     ) {
+        let sub_opts = WildcardScanOptions {
+            skip_testdata: true,
+            prune_build_dirs,
+        };
         while depth < PARALLEL_WALK_MAX_DEPTH {
-            let mut scan = match self.registry.fs().scan_wildcard_dir(&cur, true) {
+            let mut scan = match self.registry.fs().scan_wildcard_dir(&cur, sub_opts) {
                 Ok(s) => s,
                 Err(e) => {
                     first_err
@@ -1290,7 +1312,14 @@ where
             };
             for sub in scan.subdirs {
                 scope.spawn(move |scope| {
-                    self.visit_wildcard_dir(scope, sub, depth + 1, found, first_err);
+                    self.visit_wildcard_dir(
+                        scope,
+                        sub,
+                        depth + 1,
+                        prune_build_dirs,
+                        found,
+                        first_err,
+                    );
                 });
             }
             cur = first;
@@ -1300,7 +1329,7 @@ where
         let mut stack = vec![cur];
         let mut local_found = Vec::new();
         while let Some(dir) = stack.pop() {
-            let scan = match self.registry.fs().scan_wildcard_dir(&dir, true) {
+            let scan = match self.registry.fs().scan_wildcard_dir(&dir, sub_opts) {
                 Ok(s) => s,
                 Err(e) => {
                     first_err
@@ -2357,5 +2386,97 @@ deps: {
         );
 
         let _ = std::fs::remove_dir_all(&temp_base);
+    }
+
+    #[test]
+    fn wildcard_prunes_build_and_dep_dirs_safely_and_honors_explicit_paths() {
+        let fs = MemoryFileSystem::new()
+            .with_file(
+                "/ws/cue.mod/module.cue",
+                "module: \"example.com/ws\"\nlanguage: version: \"v0.18.0\"\n",
+            )
+            .with_file("/ws/app/app.cue", "package app\nok: true\n")
+            // Unconditional skip for node_modules under wildcard
+            .with_file("/ws/node_modules/pkg/a.cue", "package pkg\nnm: 1\n")
+            // Cargo.toml + target/ -> target skipped
+            .with_file("/ws/rust_app/Cargo.toml", "[package]\nname = \"x\"\n")
+            .with_file("/ws/rust_app/target/gen/a.cue", "package gen\nr: 1\n")
+            .with_file("/ws/rust_app/cue/r.cue", "package r\nok: true\n")
+            // pom.xml + target/ -> target skipped
+            .with_file("/ws/java_app/pom.xml", "<project/>")
+            .with_file("/ws/java_app/target/gen/j.cue", "package gen\nj: 1\n")
+            // build.zig + zig-out/ + zig-cache/ -> skipped
+            .with_file("/ws/zig_app/build.zig", "pub fn build() void {}")
+            .with_file("/ws/zig_app/zig-out/o.cue", "package o\nz: 1\n")
+            .with_file("/ws/zig_app/zig-cache/c.cue", "package c\nz: 2\n")
+            // User directory named `target/` WITHOUT Cargo.toml/pom.xml -> preserved!
+            .with_file("/ws/target/user.cue", "package target\nkept: true\n");
+
+        let mut loader = CuePackageLoader::with_offline_fs(&fs);
+        let mut sm = InMemorySourceMap::new();
+        let mut diags = VecDiagnosticSink::new();
+        let res = loader
+            .load_package(
+                Path::new("/ws"),
+                "./...",
+                &LoadOptions::default(),
+                &mut sm,
+                &mut diags,
+            )
+            .unwrap();
+        let keys: Vec<&str> = res.packages.iter().map(|p| p.import_path.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "example.com/ws/app",
+                "example.com/ws/rust_app/cue:r",
+                "example.com/ws/target",
+            ]
+        );
+
+        // Explicit direct paths still load even when prune_build_dirs is true.
+        let mut sm_exp = InMemorySourceMap::new();
+        let mut d_exp = VecDiagnosticSink::new();
+        let r_nm = loader
+            .load_package(
+                Path::new("/ws"),
+                "./node_modules/pkg",
+                &LoadOptions::default(),
+                &mut sm_exp,
+                &mut d_exp,
+            )
+            .unwrap();
+        assert_eq!(r_nm.primary().unwrap().package_name.as_deref(), Some("pkg"));
+
+        let r_target = loader
+            .load_package(
+                Path::new("/ws"),
+                "./rust_app/target/gen",
+                &LoadOptions::default(),
+                &mut sm_exp,
+                &mut d_exp,
+            )
+            .unwrap();
+        assert_eq!(
+            r_target.primary().unwrap().package_name.as_deref(),
+            Some("gen")
+        );
+
+        // Disabling `prune_build_dirs` walks everything including node_modules and Cargo target.
+        let mut sm_all = InMemorySourceMap::new();
+        let mut d_all = VecDiagnosticSink::new();
+        let r_all = loader
+            .load_package(
+                Path::new("/ws"),
+                "./...",
+                &LoadOptions {
+                    prune_build_dirs: false,
+                    ..Default::default()
+                },
+                &mut sm_all,
+                &mut d_all,
+            )
+            .unwrap();
+        assert_eq!(r_all.packages.len(), 8);
     }
 }

@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rayon::prelude::*;
 use rscue_core::{
-    Diagnostic, DiagnosticSink, FileId, FileSystem, InMemorySourceMap, Interner, LabelKind,
-    MemoryFileSystem, OsFileSystem, PkgId, SourceFile, SourceMap, VecDiagnosticSink,
+    Diagnostic, DiagnosticSink, FileId, FileSystem, InMemorySourceMap, Interner, LabelId,
+    LabelKind, MemoryFileSystem, OsFileSystem, PkgId, SourceFile, SourceMap, VecDiagnosticSink,
 };
-use rscue_hir::{Compiler, CueCompiler, HirArena, ParsedFile};
+use rscue_hir::{Compiler, CueCompiler, HirArena, HirExpr, HirExprId, ParsedFile, ResolvedRef};
 use rscue_loader::{
     CueModFileParser, CuePackageLoader, DefaultCueLoader, LoadOptions, LoadResult, ModFileParser,
     PackageLoader,
@@ -18,9 +18,9 @@ use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rscue_parser::parse_file;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::engine::{CueEvalEngine, TagBinding};
+use crate::engine::{CueEvalEngine, EngineSnapshot, TagBinding};
 use crate::error::EvalError;
-use crate::graph::ResolvedImportEntry;
+use crate::graph::{ResolvedImportEntry, VertexValue};
 use crate::traits::Evaluator;
 use crate::value_view::{EvalNode, EvaluatedValue, freeze_vertex, freeze_vertex_for_export};
 
@@ -440,7 +440,7 @@ impl CueEvaluator {
             let all_diags = diags.into_diagnostics();
             let roots = self.eval_roots_parallel(
                 loaded,
-                &hir,
+                &mut hir,
                 &compiled_pkgs,
                 options,
                 &all_diags,
@@ -573,12 +573,12 @@ impl CueEvaluator {
 
 impl CueEvaluator {
     /// Evaluates every root package on `workers` threads. Each worker owns a clone of the
-    /// compiled HIR and an independent engine, pulling roots from a shared queue; results
-    /// are returned in root order.
+    /// compiled HIR and an independent engine (optionally seeded with pre-evaluated shared
+    /// non-root dependencies), pulling roots from a shared queue; results are returned in root order.
     fn eval_roots_parallel(
         &self,
         loaded: &LoadResult,
-        hir: &HirArena,
+        hir: &mut HirArena,
         compiled_pkgs: &[CompiledPkg],
         options: &EvalOptions,
         all_diags: &[Diagnostic],
@@ -594,21 +594,43 @@ impl CueEvaluator {
             freeze_vertex
         };
         let import_targets_by_pkg = build_import_targets(self.stdlib, loaded, compiled_pkgs);
+        let base_snapshot = preevaluate_shared_deps(
+            self.stdlib,
+            loaded,
+            hir,
+            compiled_pkgs,
+            &import_targets_by_pkg,
+            options,
+        )?;
+        let shared_hir: &HirArena = &*hir;
         let worker = || {
-            let mut local_hir = hir.clone();
-            let mut engine = CueEvalEngine::new(
-                &mut local_hir,
-                self.stdlib,
-                options.tags.clone(),
-                options.inject_vars,
-                options.promote_float_bounds,
-            );
-            register_packages_with_targets(
-                &mut engine,
-                loaded,
-                compiled_pkgs,
-                &import_targets_by_pkg,
-            );
+            let mut local_hir = shared_hir.clone();
+            let mut engine = match base_snapshot {
+                Some(ref snap) => CueEvalEngine::from_snapshot(
+                    &mut local_hir,
+                    self.stdlib,
+                    snap,
+                    options.tags.clone(),
+                    options.inject_vars,
+                    options.promote_float_bounds,
+                ),
+                None => {
+                    let mut e = CueEvalEngine::new(
+                        &mut local_hir,
+                        self.stdlib,
+                        options.tags.clone(),
+                        options.inject_vars,
+                        options.promote_float_bounds,
+                    );
+                    register_packages_with_targets(
+                        &mut e,
+                        loaded,
+                        compiled_pkgs,
+                        &import_targets_by_pkg,
+                    );
+                    e
+                }
+            };
             let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
@@ -690,6 +712,108 @@ fn build_import_targets(
             import_targets
         })
         .collect()
+}
+
+/// Evaluates non-root dependency packages referenced by 2+ roots once on a base engine and
+/// captures a quiescent snapshot for parallel worker engines.
+fn preevaluate_shared_deps(
+    stdlib: &DefaultStdlibRegistry,
+    loaded: &LoadResult,
+    hir: &mut HirArena,
+    compiled_pkgs: &[CompiledPkg],
+    import_targets_by_pkg: &[FxHashMap<String, ResolvedImportEntry>],
+    options: &EvalOptions,
+) -> Result<Option<EngineSnapshot>, EvalError> {
+    let root_set: FxHashSet<usize> = loaded.roots.iter().copied().collect();
+    let mut dep_ref_counts = vec![0usize; loaded.packages.len()];
+    for &ridx in &loaded.roots {
+        let mut seen: FxHashSet<usize> = FxHashSet::default();
+        let mut stack = vec![ridx];
+        seen.insert(ridx);
+        while let Some(cur) = stack.pop() {
+            for entry in import_targets_by_pkg[cur].values() {
+                if let ResolvedImportEntry::Package(target_idx) = *entry
+                    && seen.insert(target_idx)
+                {
+                    if !root_set.contains(&target_idx) {
+                        dep_ref_counts[target_idx] += 1;
+                    }
+                    stack.push(target_idx);
+                }
+            }
+        }
+    }
+    let shared_deps: Vec<usize> = (0..loaded.packages.len())
+        .filter(|&i| dep_ref_counts[i] >= 2)
+        .collect();
+    if shared_deps.is_empty() {
+        return Ok(None);
+    }
+
+    let mut imported_def_labels: FxHashSet<LabelId> = FxHashSet::default();
+    for raw_idx in 0..hir.expr_count() {
+        if let HirExpr::Selector { base, label, .. } =
+            *hir.expr(HirExprId::from_raw(raw_idx as u32))
+            && label.is_definition()
+            && matches!(
+                hir.expr(base),
+                HirExpr::Ref {
+                    reference: ResolvedRef::Import { .. },
+                    ..
+                }
+            )
+        {
+            imported_def_labels.insert(label);
+        }
+    }
+
+    let snapshot = std::thread::scope(|s| -> Result<EngineSnapshot, EvalError> {
+        let handle = std::thread::Builder::new()
+            .name("rscue-pre-eval".to_string())
+            .stack_size(EVAL_STACK_SIZE)
+            .spawn_scoped(s, || {
+                let mut base_engine = CueEvalEngine::new(
+                    hir,
+                    stdlib,
+                    options.tags.clone(),
+                    options.inject_vars,
+                    options.promote_float_bounds,
+                );
+                register_packages_with_targets(
+                    &mut base_engine,
+                    loaded,
+                    compiled_pkgs,
+                    import_targets_by_pkg,
+                );
+                for &dep_idx in &shared_deps {
+                    let dep_root_vid = base_engine.state.packages[dep_idx].root_vertex;
+                    base_engine.eval_vertex_inner(dep_root_vid);
+                    if !imported_def_labels.is_empty()
+                        && let VertexValue::Struct(ref st) =
+                            base_engine.state.arena.vertex(dep_root_vid).value
+                    {
+                        let def_vids: Vec<_> = st
+                            .fields
+                            .iter()
+                            .filter(|slot| {
+                                slot.label.is_definition()
+                                    && imported_def_labels.contains(&slot.label)
+                            })
+                            .map(|slot| slot.value)
+                            .collect();
+                        for val_vid in def_vids {
+                            base_engine.eval_vertex_inner(val_vid);
+                        }
+                    }
+                }
+                base_engine.snapshot()
+            })
+            .map_err(|e| EvalError::Eval(format!("failed to spawn pre-eval thread: {e}")))?;
+        Ok(handle
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload)))
+    })?;
+    Ok(Some(snapshot))
 }
 
 /// Registers every compiled package (with pre-computed import targets) in `engine`.

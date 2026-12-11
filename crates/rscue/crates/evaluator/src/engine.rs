@@ -67,9 +67,25 @@ impl TagBinding {
 /// Deferred cyclic check entry `(target_vertex, span, deferred_conjunct_vertices)`.
 pub type PendingCycleCheck = (VertexId, Span, SmallVec<[VertexId; 4]>);
 
+#[derive(Copy, Clone)]
 struct ClosedDefEntry {
     value: VertexId,
     epoch: u32,
+}
+
+/// Clonable quiescent snapshot of a partially evaluated engine state (e.g. pre-evaluated shared
+/// dependency packages) used to seed parallel root worker engines without re-evaluating deps.
+pub(crate) struct EngineSnapshot {
+    arena: EvalArena,
+    packages: Vec<EvalPackageEntry>,
+    diagnostics: Vec<Diagnostic>,
+    closed_def_cache: FxHashMap<(VertexId, bool), ClosedDefEntry>,
+    closed_def_origins: FxHashMap<VertexId, VertexId>,
+    unify_memo: FxHashMap<(VertexId, u32, VertexId, u32), VertexId>,
+    applied_def_memo: FxHashMap<(VertexId, u32, VertexId, u32), bool>,
+    vertex_parent_groups: FxHashMap<VertexId, SmallVec<[EnvId; 2]>>,
+    parent_group_tag_cache: FxHashMap<(VertexId, u32, SmallVec<[EnvId; 2]>), VertexId>,
+    embedding_hosts: FxHashMap<EnvId, EnvId>,
 }
 
 /// Core mutable state separated from evaluator policy structs for zero-unsafe static dispatch.
@@ -183,13 +199,14 @@ impl<'hir, R: StdlibRegistry>
         inject_vars: bool,
         promote_float_bounds: bool,
     ) -> Self {
+        let arena = EvalArena::with_capacity_hint(hir.expr_count());
         let bound_checker = CueBoundChecker::with_float_promotion(promote_float_bounds);
         let unifier =
             CueUnifier::with_policies(bound_checker, CueClosednessPolicy, CueDefaultResolver);
         Self {
             state: EngineState {
                 hir,
-                arena: EvalArena::new(),
+                arena,
                 stdlib,
                 packages: Vec::new(),
                 tags,
@@ -214,6 +231,69 @@ impl<'hir, R: StdlibRegistry>
                 vertex_parent_groups: FxHashMap::default(),
                 parent_group_tag_cache: FxHashMap::default(),
                 embedding_hosts: FxHashMap::default(),
+            },
+            unifier,
+            bound_checker,
+            closedness: CueClosednessPolicy,
+            cycle_detector: CueCycleDetector::new(),
+            default_resolver: CueDefaultResolver,
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> EngineSnapshot {
+        EngineSnapshot {
+            arena: self.state.arena.clone(),
+            packages: self.state.packages.clone(),
+            diagnostics: self.state.diagnostics.clone(),
+            closed_def_cache: self.state.closed_def_cache.clone(),
+            closed_def_origins: self.state.closed_def_origins.clone(),
+            unify_memo: self.state.unify_memo.clone(),
+            applied_def_memo: self.state.applied_def_memo.clone(),
+            vertex_parent_groups: self.state.vertex_parent_groups.clone(),
+            parent_group_tag_cache: self.state.parent_group_tag_cache.clone(),
+            embedding_hosts: self.state.embedding_hosts.clone(),
+        }
+    }
+
+    pub(crate) fn from_snapshot(
+        hir: &'hir mut HirArena,
+        stdlib: &'hir R,
+        snapshot: &EngineSnapshot,
+        tags: Vec<TagBinding>,
+        inject_vars: bool,
+        promote_float_bounds: bool,
+    ) -> Self {
+        let bound_checker = CueBoundChecker::with_float_promotion(promote_float_bounds);
+        let unifier =
+            CueUnifier::with_policies(bound_checker, CueClosednessPolicy, CueDefaultResolver);
+        Self {
+            state: EngineState {
+                hir,
+                arena: snapshot.arena.clone(),
+                stdlib,
+                packages: snapshot.packages.clone(),
+                tags,
+                inject_vars,
+                diagnostics: snapshot.diagnostics.clone(),
+                active_expand: SmallVec::new(),
+                eval_depth: 0,
+                expr_depth: 0,
+                current_eval_vertex: None,
+                speculative_redirects: SmallVec::new(),
+                speculative_hits: 0,
+                eval_delegations: SmallVec::new(),
+                transient_cycles: SmallVec::new(),
+                pending_cycle_checks: SmallVec::new(),
+                pending_cycle_dependents: SmallVec::new(),
+                closed_def_cache: snapshot.closed_def_cache.clone(),
+                closed_def_origins: snapshot.closed_def_origins.clone(),
+                active_def_lookups: SmallVec::new(),
+                unify_memo: snapshot.unify_memo.clone(),
+                applied_def_memo: snapshot.applied_def_memo.clone(),
+                active_parent_groups: SmallVec::new(),
+                vertex_parent_groups: snapshot.vertex_parent_groups.clone(),
+                parent_group_tag_cache: snapshot.parent_group_tag_cache.clone(),
+                embedding_hosts: snapshot.embedding_hosts.clone(),
             },
             unifier,
             bound_checker,
@@ -1987,22 +2067,24 @@ where
         return lhs;
     }
 
-    let lhs_conjs = state.arena.vertex(lhs).conjuncts.clone();
-    let rhs_conjs = state.arena.vertex(rhs).conjuncts.clone();
-
     let eval_if_unstarted_ref = |vid: VertexId,
-                                 conjs: &[Conjunct],
                                  state: &mut EngineState<'_, R>,
                                  cycle_detector: &mut CD| {
-        if state.arena.vertex(vid).state == EvalState::Unstarted
-            && conjs.len() == 1
-            && !state.active_expand.contains(&vid)
-            && let ConjunctSource::Expr(eid) = conjs[0].source
-            && (matches!(
-                state.hir.expr(eid),
-                HirExpr::Ref { .. } | HirExpr::Selector { .. }
-            ) || is_pure_def_disj_expr(eid, state.hir))
-        {
+        let should_eval = {
+            let v = state.arena.vertex(vid);
+            v.state == EvalState::Unstarted
+                && v.conjuncts.len() == 1
+                && !state.active_expand.contains(&vid)
+                && matches!(
+                    v.conjuncts[0].source,
+                    ConjunctSource::Expr(eid)
+                        if matches!(
+                            state.hir.expr(eid),
+                            HirExpr::Ref { .. } | HirExpr::Selector { .. }
+                        ) || is_pure_def_disj_expr(eid, state.hir)
+                )
+        };
+        if should_eval {
             eval_vertex_with_policies(
                 vid,
                 state,
@@ -2014,8 +2096,8 @@ where
             );
         }
     };
-    eval_if_unstarted_ref(lhs, &lhs_conjs, state, cycle_detector);
-    eval_if_unstarted_ref(rhs, &rhs_conjs, state, cycle_detector);
+    eval_if_unstarted_ref(lhs, state, cycle_detector);
+    eval_if_unstarted_ref(rhs, state, cycle_detector);
 
     let can_memo_unify = state.speculative_redirects.is_empty()
         && state.transient_cycles.is_empty()
@@ -2171,6 +2253,7 @@ where
     let skip_return_rhs = !state.active_parent_groups.is_empty()
         || state.vertex_parent_groups.contains_key(&lhs)
         || struct_has_matching_pg(rhs, lhs);
+    let rhs_conjs = &state.arena.vertex(rhs).conjuncts;
     if !skip_return_lhs
         && lhs_was_eval
         && matches!(&state.arena.vertex(lhs).value, VertexValue::Struct(_))
@@ -2185,6 +2268,7 @@ where
     {
         return lhs;
     }
+    let lhs_conjs = &state.arena.vertex(lhs).conjuncts;
     if !skip_return_rhs
         && rhs_was_eval
         && matches!(&state.arena.vertex(rhs).value, VertexValue::Struct(_))
@@ -2213,7 +2297,6 @@ where
         return reused;
     }
 
-    let combined = state.arena.alloc_vertex(Vertex::new(span));
     let both_eval_non_struct = lhs_was_eval
         && rhs_was_eval
         && !matches!(
@@ -2225,23 +2308,34 @@ where
             VertexValue::Struct(_) | VertexValue::Bottom(_)
         );
     let has_struct_hint = !both_eval_non_struct
-        && lhs_conjs.iter().chain(rhs_conjs.iter()).any(|c| {
-            matches!(c.source, ConjunctSource::Struct(_))
-                || matches!(c.source, ConjunctSource::Expr(_))
-        });
+        && state
+            .arena
+            .vertex(lhs)
+            .conjuncts
+            .iter()
+            .chain(state.arena.vertex(rhs).conjuncts.iter())
+            .any(|c| {
+                matches!(
+                    c.source,
+                    ConjunctSource::Struct(_) | ConjunctSource::Expr(_)
+                )
+            });
+    let combined = state.arena.alloc_vertex(Vertex::new(span));
     if has_struct_hint {
         let lhs_has_pg =
             !state.vertex_parent_groups.is_empty() && state.vertex_parent_groups.contains_key(&lhs);
         let rhs_has_pg =
             !state.vertex_parent_groups.is_empty() && state.vertex_parent_groups.contains_key(&rhs);
-        if lhs_conjs.is_empty() || lhs_has_pg {
+        let lhs_conjs_empty = state.arena.vertex(lhs).conjuncts.is_empty();
+        let rhs_conjs_empty = state.arena.vertex(rhs).conjuncts.is_empty();
+        if lhs_conjs_empty || lhs_has_pg {
             let lhs_env = state
                 .arena
                 .vertex(lhs)
                 .conjuncts
                 .first()
                 .map(|c| c.env)
-                .unwrap_or_else(|| rhs_conjs[0].env);
+                .unwrap_or_else(|| state.arena.vertex(rhs).conjuncts[0].env);
             state.arena.vertex_mut(combined).conjuncts.push(Conjunct {
                 env: lhs_env,
                 source: ConjunctSource::Vertex(lhs),
@@ -2250,9 +2344,10 @@ where
                 caller_env: None,
             });
         } else {
-            state.arena.vertex_mut(combined).conjuncts.extend(lhs_conjs);
+            let conjs = state.arena.vertex(lhs).conjuncts.clone();
+            state.arena.vertex_mut(combined).conjuncts.extend(conjs);
         }
-        if rhs_conjs.is_empty() || rhs_has_pg {
+        if rhs_conjs_empty || rhs_has_pg {
             let fallback_env = state.arena.vertex(combined).conjuncts[0].env;
             state.arena.vertex_mut(combined).conjuncts.push(Conjunct {
                 env: fallback_env,
@@ -2262,7 +2357,8 @@ where
                 caller_env: None,
             });
         } else {
-            state.arena.vertex_mut(combined).conjuncts.extend(rhs_conjs);
+            let conjs = state.arena.vertex(rhs).conjuncts.clone();
+            state.arena.vertex_mut(combined).conjuncts.extend(conjs);
         }
         let pushed_del = if let Some(cur) = state.current_eval_vertex {
             state.eval_delegations.push((combined, cur));

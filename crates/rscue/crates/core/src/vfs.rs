@@ -69,6 +69,16 @@ pub struct WildcardDirScan {
     pub subdirs: Vec<PathBuf>,
 }
 
+/// Controls directory filtering during recursive (`...`) wildcard walks.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct WildcardScanOptions {
+    /// Skip `testdata` directories and abort early on nested `cue.mod`.
+    pub skip_testdata: bool,
+    /// Skip well-known dependency/build directories (`node_modules`, Cargo/Maven `target`,
+    /// Zig `zig-out`/`zig-cache`) when their project markers are present.
+    pub prune_build_dirs: bool,
+}
+
 /// Thread-safe filesystem abstraction used by the CUE loader and stdlib tooling.
 pub trait FileSystem: Send + Sync {
     fn read_to_string(&self, path: &Path) -> Result<String, VfsError>;
@@ -87,15 +97,19 @@ pub trait FileSystem: Send + Sync {
     fn scan_wildcard_dir(
         &self,
         path: &Path,
-        skip_testdata: bool,
+        options: WildcardScanOptions,
     ) -> Result<WildcardDirScan, VfsError> {
         let entries = self.read_dir(path)?;
         let mut scan = WildcardDirScan::default();
+        let mut has_target_marker = false;
+        let mut has_zig_marker = false;
+        let mut saw_target_dir = false;
+        let mut saw_zig_dir = false;
         for entry in entries {
             let name = entry.file_name.as_str();
             if name == "cue.mod" {
                 scan.has_cue_mod = true;
-                if skip_testdata {
+                if options.skip_testdata {
                     return Ok(WildcardDirScan {
                         has_cue: false,
                         has_cue_mod: true,
@@ -105,16 +119,44 @@ pub trait FileSystem: Send + Sync {
                 continue;
             }
             if !entry.is_dir {
-                scan.has_cue |= name.ends_with(".cue");
+                if name.ends_with(".cue") {
+                    scan.has_cue = true;
+                } else if options.prune_build_dirs {
+                    match name {
+                        "Cargo.toml" | "pom.xml" => has_target_marker = true,
+                        "build.zig" => has_zig_marker = true,
+                        _ => {}
+                    }
+                }
                 continue;
             }
             if name.starts_with('.')
                 || name.starts_with('_')
-                || (skip_testdata && name == "testdata")
+                || (options.skip_testdata && name == "testdata")
+                || (options.prune_build_dirs && name == "node_modules")
             {
                 continue;
             }
+            if options.prune_build_dirs {
+                match name {
+                    "target" => saw_target_dir = true,
+                    "zig-out" | "zig-cache" => saw_zig_dir = true,
+                    _ => {}
+                }
+            }
             scan.subdirs.push(entry.path);
+        }
+        if has_target_marker && saw_target_dir {
+            scan.subdirs
+                .retain(|p| p.file_name().and_then(|n| n.to_str()) != Some("target"));
+        }
+        if has_zig_marker && saw_zig_dir {
+            scan.subdirs.retain(|p| {
+                !matches!(
+                    p.file_name().and_then(|n| n.to_str()),
+                    Some("zig-out" | "zig-cache")
+                )
+            });
         }
         Ok(scan)
     }
@@ -160,9 +202,9 @@ impl<F: FileSystem + ?Sized> FileSystem for &F {
     fn scan_wildcard_dir(
         &self,
         path: &Path,
-        skip_testdata: bool,
+        options: WildcardScanOptions,
     ) -> Result<WildcardDirScan, VfsError> {
-        (**self).scan_wildcard_dir(path, skip_testdata)
+        (**self).scan_wildcard_dir(path, options)
     }
 }
 
@@ -206,9 +248,9 @@ impl<F: FileSystem + ?Sized> FileSystem for Arc<F> {
     fn scan_wildcard_dir(
         &self,
         path: &Path,
-        skip_testdata: bool,
+        options: WildcardScanOptions,
     ) -> Result<WildcardDirScan, VfsError> {
-        (**self).scan_wildcard_dir(path, skip_testdata)
+        (**self).scan_wildcard_dir(path, options)
     }
 }
 
@@ -261,17 +303,21 @@ impl FileSystem for OsFileSystem {
     fn scan_wildcard_dir(
         &self,
         path: &Path,
-        skip_testdata: bool,
+        options: WildcardScanOptions,
     ) -> Result<WildcardDirScan, VfsError> {
         let read_dir = std::fs::read_dir(path).map_err(|e| VfsError::from_io(path, e))?;
         let mut scan = WildcardDirScan::default();
+        let mut has_target_marker = false;
+        let mut has_zig_marker = false;
+        let mut saw_target_dir = false;
+        let mut saw_zig_dir = false;
         for item in read_dir {
             let entry = item.map_err(|e| VfsError::from_io(path, e))?;
             let os_name = entry.file_name();
             let bytes = os_name.as_encoded_bytes();
             if bytes == b"cue.mod" {
                 scan.has_cue_mod = true;
-                if skip_testdata {
+                if options.skip_testdata {
                     return Ok(WildcardDirScan {
                         has_cue: false,
                         has_cue_mod: true,
@@ -286,16 +332,40 @@ impl FileSystem for OsFileSystem {
             if !file_type.is_dir() {
                 if bytes.ends_with(b".cue") {
                     scan.has_cue = true;
+                } else if options.prune_build_dirs {
+                    match bytes {
+                        b"Cargo.toml" | b"pom.xml" => has_target_marker = true,
+                        b"build.zig" => has_zig_marker = true,
+                        _ => {}
+                    }
                 }
                 continue;
             }
             if bytes.starts_with(b".")
                 || bytes.starts_with(b"_")
-                || (skip_testdata && bytes == b"testdata")
+                || (options.skip_testdata && bytes == b"testdata")
+                || (options.prune_build_dirs && bytes == b"node_modules")
             {
                 continue;
             }
+            if options.prune_build_dirs {
+                match bytes {
+                    b"target" => saw_target_dir = true,
+                    b"zig-out" | b"zig-cache" => saw_zig_dir = true,
+                    _ => {}
+                }
+            }
             scan.subdirs.push(entry.path());
+        }
+        if has_target_marker && saw_target_dir {
+            scan.subdirs
+                .retain(|p| p.file_name().is_none_or(|n| n.as_encoded_bytes() != b"target"));
+        }
+        if has_zig_marker && saw_zig_dir {
+            scan.subdirs.retain(|p| {
+                p.file_name()
+                    .is_none_or(|n| !matches!(n.as_encoded_bytes(), b"zig-out" | b"zig-cache"))
+            });
         }
         Ok(scan)
     }

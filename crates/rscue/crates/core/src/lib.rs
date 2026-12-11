@@ -33,4 +33,5 @@ pub use value::{
 };
 pub use vfs::{
     DirEntry, FileSystem, MemoryFileSystem, OsFileSystem, VfsError, VfsErrorKind, WildcardDirScan,
+    WildcardScanOptions,
 };

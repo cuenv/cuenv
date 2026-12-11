@@ -1241,7 +1241,7 @@ fn freeze_value_impl(
                 return freeze_value_impl(scalar, arena, interner, memo, export_only);
             }
             let mut fields = Vec::with_capacity(st.fields.len());
-            let mut field_index = if st.fields.len() > 8 {
+            let mut field_index = if !export_only && st.fields.len() > 8 {
                 Some(FxHashMap::with_capacity_and_hasher(
                     st.fields.len(),
                     Default::default(),
@@ -1259,24 +1259,38 @@ fn freeze_value_impl(
             } else {
                 &order
             };
+            let top_node = export_only.then(|| Arc::new(EvalNode::Top));
             for (idx, slot) in st.iter_export_fields_with(iter_order).enumerate() {
                 let label_str = interner.resolve(slot.label).to_string();
                 let kind = slot.label.kind();
+                let is_optional = slot.constraint == FieldConstraint::Optional;
+                let is_definition = kind.is_definition();
+                let is_hidden = kind.is_hidden();
+                if let Some(ref mut map) = field_index {
+                    map.entry(label_str.clone()).or_insert(idx);
+                }
                 let info = FieldInfo {
-                    label: label_str.clone(),
+                    label: label_str,
                     label_id: Some(slot.label),
                     label_kind: kind,
-                    is_optional: slot.constraint == FieldConstraint::Optional,
+                    is_optional,
                     is_required: slot.constraint == FieldConstraint::Required,
-                    is_definition: kind.is_definition(),
-                    is_hidden: kind.is_hidden(),
-                    attrs: slot.attrs.iter().map(|a| (**a).clone()).collect(),
+                    is_definition,
+                    is_hidden,
+                    attrs: if export_only {
+                        Vec::new()
+                    } else {
+                        slot.attrs.iter().map(|a| (**a).clone()).collect()
+                    },
                 };
-                if let Some(ref mut map) = field_index {
-                    map.entry(label_str).or_insert(idx);
-                }
-                let child = if export_only && info.is_optional {
-                    Arc::new(EvalNode::Top)
+                let child = if let Some(ref top) = top_node
+                    && (info.is_optional
+                        || ((is_definition || is_hidden)
+                            && (arena.vertex(slot.value).mat_flags
+                                & crate::graph::MAT_NO_HARD_BOTTOM)
+                                != 0))
+                {
+                    Arc::clone(top)
                 } else {
                     freeze_vertex_impl(slot.value, arena, interner, memo, export_only)
                 };
@@ -1293,7 +1307,11 @@ fn freeze_value_impl(
                 fields,
                 field_index,
                 patterns,
-                attrs: st.attrs.clone(),
+                attrs: if export_only {
+                    Vec::new()
+                } else {
+                    st.attrs.clone()
+                },
                 is_closed: st.is_closed && !st.has_ellipsis,
             }
         }

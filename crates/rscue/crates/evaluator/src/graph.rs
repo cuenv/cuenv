@@ -1273,11 +1273,29 @@ pub struct EvalArena {
     pub regex_cache: RegexCache,
 }
 
+impl Clone for EvalArena {
+    fn clone(&self) -> Self {
+        Self {
+            vertices: self.vertices.clone(),
+            envs: self.envs.clone(),
+            regex_cache: RegexCache::new(),
+        }
+    }
+}
+
 impl EvalArena {
     pub fn new() -> Self {
         Self {
             vertices: VecArena::with_capacity(256),
             envs: VecArena::with_capacity(128),
+            regex_cache: RegexCache::new(),
+        }
+    }
+
+    pub fn with_capacity_hint(hir_expr_count: usize) -> Self {
+        Self {
+            vertices: VecArena::with_capacity(hir_expr_count.clamp(256, 4096)),
+            envs: VecArena::with_capacity((hir_expr_count / 2).clamp(128, 2048)),
             regex_cache: RegexCache::new(),
         }
     }

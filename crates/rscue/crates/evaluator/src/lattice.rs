@@ -2817,10 +2817,11 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             }
             out.closed_sets.push(cs.clone());
         }
-        if out
-            .closed_sets
-            .iter()
-            .any(|cs| cs.from_enclosing_def && cs.closed_group.is_some())
+        if out.closed_sets.len() > 1
+            && out
+                .closed_sets
+                .iter()
+                .any(|cs| cs.from_enclosing_def && cs.closed_group.is_some())
         {
             let snap = out.closed_sets.clone();
             for cs in &mut out.closed_sets {
@@ -2851,8 +2852,9 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let need_iso_sa = !sb.patterns.is_empty();
         let need_iso_sb = !sa.patterns.is_empty();
 
+        out.fields.reserve(sa.fields.len() + sb.fields.len());
         for fa in &sa.fields {
-            if let Some(fb) = sb.get_field(fa.label) {
+            let (constraint, value, fb_attrs) = if let Some(fb) = sb.get_field(fa.label) {
                 let fa_v = if sa_groups.is_empty() {
                     fa.value
                 } else {
@@ -2864,14 +2866,11 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     ctx.propagate_parent_groups(fb.value, &sb_groups, span)
                 };
                 let unified_val = ctx.unify_vertices(fa_v, fb_v, span);
-                let constraint = merge_field_constraint(fa.constraint, fb.constraint);
-                let slot_idx = out.ensure_field(fa.label, constraint, || unified_val);
-                for a in &fa.attrs {
-                    out.push_field_attr(slot_idx, a.clone());
-                }
-                for a in &fb.attrs {
-                    out.push_field_attr(slot_idx, a.clone());
-                }
+                (
+                    merge_field_constraint(fa.constraint, fb.constraint),
+                    unified_val,
+                    Some(&fb.attrs),
+                )
             } else {
                 let fv = if !sa_groups.is_empty() {
                     ctx.propagate_parent_groups(fa.value, &sa_groups, span)
@@ -2880,10 +2879,22 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 } else {
                     fa.value
                 };
-                let slot_idx = out.ensure_field(fa.label, fa.constraint, || fv);
-                for a in &fa.attrs {
+                (fa.constraint, fv, None)
+            };
+            let slot_idx = out.fields.len();
+            out.fields.push(crate::graph::FieldSlot {
+                label: fa.label,
+                constraint,
+                attrs: fa.attrs.clone(),
+                value,
+                from_embedding: false,
+            });
+            if let Some(fb_attrs) = fb_attrs {
+                for a in fb_attrs {
                     out.push_field_attr(slot_idx, a.clone());
                 }
+            }
+            if fb_attrs.is_none() {
                 sa_only_indices.push(slot_idx);
             }
         }
@@ -2896,13 +2907,18 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 } else {
                     fb.value
                 };
-                let slot_idx = out.ensure_field(fb.label, fb.constraint, || fv);
-                for a in &fb.attrs {
-                    out.push_field_attr(slot_idx, a.clone());
-                }
+                let slot_idx = out.fields.len();
+                out.fields.push(crate::graph::FieldSlot {
+                    label: fb.label,
+                    constraint: fb.constraint,
+                    attrs: fb.attrs.clone(),
+                    value: fv,
+                    from_embedding: false,
+                });
                 sb_only_indices.push(slot_idx);
             }
         }
+        out.rebuild_field_index();
 
         if !sb.patterns.is_empty() && !sa_only_indices.is_empty() {
             let mut tmp: SmallVec<[FieldSlot; 4]> = sa_only_indices
