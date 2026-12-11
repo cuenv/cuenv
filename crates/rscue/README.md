@@ -23,8 +23,8 @@ cargo install rscue-cli
 Or build from source (requires Rust `1.85+`):
 
 ```bash
-git clone https://github.com/rawkode/rescue.git
-cd rescue
+git clone https://github.com/rawkode/rscue.git
+cd rscue
 cargo build --release -p rscue-cli
 # Binary is at target/release/rscue
 ```
