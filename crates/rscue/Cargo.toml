@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.18.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
@@ -29,13 +29,13 @@ codegen-units = 1
 
 [workspace.dependencies]
 # Internal workspace crates
-rscue-core = { version = "0.1.0", path = "crates/core" }
-rscue-parser = { version = "0.1.0", path = "crates/parser" }
-rscue-loader = { version = "0.1.0", path = "crates/loader" }
-rscue-stdlib = { version = "0.1.0", path = "crates/stdlib" }
-rscue-export = { version = "0.1.0", path = "crates/export" }
-rscue-hir = { version = "0.1.0", path = "crates/hir" }
-rscue-evaluator = { version = "0.1.0", path = "crates/evaluator" }
+rscue-core = { version = "0.18.0", path = "crates/core" }
+rscue-parser = { version = "0.18.0", path = "crates/parser" }
+rscue-loader = { version = "0.18.0", path = "crates/loader" }
+rscue-stdlib = { version = "0.18.0", path = "crates/stdlib" }
+rscue-export = { version = "0.18.0", path = "crates/export" }
+rscue-hir = { version = "0.18.0", path = "crates/hir" }
+rscue-evaluator = { version = "0.18.0", path = "crates/evaluator" }
 
 # Shared external dependencies
 rustc-hash = "2"

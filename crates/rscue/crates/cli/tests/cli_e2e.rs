@@ -61,7 +61,10 @@ fn e2e_version_command() {
     let out = run_rscue(&dir.path, &["version"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("rscue version 0.1.0"), "stdout: {stdout}");
+    assert!(
+        stdout.contains(concat!("rscue version ", env!("CARGO_PKG_VERSION"))),
+        "stdout: {stdout}"
+    );
     assert!(stdout.contains("CUE language version v0.18.0"), "stdout: {stdout}");
     assert!(stdout.contains("Rust version"), "stdout: {stdout}");
     assert!(stdout.contains("TARGET"), "stdout: {stdout}");

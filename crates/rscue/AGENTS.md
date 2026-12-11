@@ -135,6 +135,6 @@ All conformance baselines compare against `/go/bin/cue` (`v0.18.0`) using fixtur
   - `workflow_dispatch`: `dry_run: true` (default) runs `verify` (`cargo clippy`, `cargo test --workspace`, `cargo publish --workspace --dry-run --locked`) without uploading.
 - **Version bumps**: update `[workspace.package].version` and all 7 internal entries under `[workspace.dependencies]` in root `Cargo.toml`, refresh `Cargo.lock` (`cargo check --workspace`), and validate with `cargo publish --workspace --dry-run --locked -j 1`.
 - **OIDC Trusted Publishing**:
-  1. Initial `0.1.0` crates must be published once locally (`cargo publish --workspace --locked`) so crates.io entries exist.
+  1. Initial `0.18.0` crates (aligned with targeted CUE `v0.18.0`) must be published once locally (`cargo publish --workspace --locked`) so crates.io entries exist.
   2. Configure Trusted Publishing on each of the 8 crates on crates.io (`rawkode/rscue`, workflow `publish.yml`, environment `crates-io`) and create GitHub environment `crates-io`.
   3. `publish.yml` uses `rust-lang/crates-io-auth-action@v1` (`id-token: write`) with no static `CARGO_REGISTRY_TOKEN` secret.

@@ -51,7 +51,7 @@ mod tests {
         let code = VersionCommand.execute(&mut ctx).unwrap();
         assert_eq!(code, 0);
         let out = stdout.into_string().unwrap();
-        assert!(out.contains("rscue version 0.1.0"));
+        assert!(out.contains(concat!("rscue version ", env!("CARGO_PKG_VERSION"))));
         assert!(out.contains("CUE language version v0.18.0"));
         assert!(out.contains("Rust version"));
         assert!(out.contains("TARGET"));
