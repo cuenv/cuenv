@@ -16,7 +16,7 @@ members = [
 version = "0.18.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-rust-version = "1.85"
+rust-version = "1.89"
 repository = "https://github.com/rawkode/rscue"
 readme = "README.md"
 keywords = ["cue", "config", "configuration", "evaluator", "parser"]
@@ -55,6 +55,8 @@ ureq = "3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 base64 = "0.22"
+semver = "1.0.26"
+unicode-width = "0.2"
 hex = "0.4"
 sha2 = "0.11"
 md-5 = "0.11"
@@ -62,3 +64,4 @@ uuid = { version = "1", features = ["v3", "v4", "v5"] }
 chrono = "0.4"
 csv = "1"
 criterion = "0.8"
+tempfile = "3"

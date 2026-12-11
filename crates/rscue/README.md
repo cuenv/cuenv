@@ -20,7 +20,7 @@ Install the CLI from crates.io (once published):
 cargo install rscue-cli
 ```
 
-Or build from source (requires Rust `1.85+`):
+Or build from source (requires Rust `1.89+`):
 
 ```bash
 git clone https://github.com/rawkode/rscue.git

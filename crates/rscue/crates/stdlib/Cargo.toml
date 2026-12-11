@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 base64.workspace = true
+htmlize = { version = "1.1", features = ["entities"] }
 bigdecimal.workspace = true
 chrono.workspace = true
 csv.workspace = true

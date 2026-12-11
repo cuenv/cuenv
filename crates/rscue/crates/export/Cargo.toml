@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+base64.workspace = true
 indexmap.workspace = true
 rscue-core.workspace = true
 serde.workspace = true
