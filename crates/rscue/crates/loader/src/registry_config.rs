@@ -6,6 +6,7 @@
 //! - `inline:<cue>`: the same configuration given inline (CUE or JSON)
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
 use rustc_hash::FxHashMap;
@@ -68,7 +69,7 @@ impl CueRegistryConfig {
     /// Discovers configuration from `$CUE_REGISTRY`, falling back to `registry.cue.works`.
     pub fn from_env() -> Result<Self, LoaderError> {
         match std::env::var("CUE_REGISTRY") {
-            Ok(val) if !val.trim().is_empty() => Self::parse(&val),
+            Ok(val) if !val.is_empty() => Self::parse(&val),
             _ => Ok(Self::default()),
         }
     }
@@ -320,10 +321,7 @@ fn parse_registry(raw: &str) -> Result<RegistryTarget, LoaderError> {
         Some(i) if i > 0 => (&raw[..i], Some(&raw[i..])),
         _ => (raw, None),
     };
-    let (host, repository) = match addr.split_once('/') {
-        Some((h, r)) => (h, r),
-        None => (addr, ""),
-    };
+    let (host, repository) = addr.split_once('/').unwrap_or((addr, ""));
     if !is_valid_host(host) {
         return Err(config_error(format!(
             "invalid host name {host:?} in registry {raw:?}"
@@ -332,7 +330,7 @@ fn parse_registry(raw: &str) -> Result<RegistryTarget, LoaderError> {
     if repository.contains([':', '@']) {
         return Err(config_error("cannot have an associated tag or digest"));
     }
-    if !repository.is_empty() && !is_valid_repository(repository) {
+    if addr.contains('/') && !is_valid_repository(repository) {
         return Err(config_error(format!("invalid reference syntax ({addr:?})")));
     }
     let insecure = match suffix {
@@ -353,29 +351,32 @@ fn parse_registry(raw: &str) -> Result<RegistryTarget, LoaderError> {
     })
 }
 
-fn split_host_port(host_port: &str) -> (&str, Option<&str>) {
+/// Splits `host[:port]` / `[ipv6][:port]`; `None` if anything follows `]` other than `:port`.
+fn split_host_port(host_port: &str) -> Option<(&str, Option<&str>)> {
     if let Some(rest) = host_port.strip_prefix('[') {
-        return match rest.split_once(']') {
-            Some((host, after)) => (host, after.strip_prefix(':')),
-            None => (host_port, None),
+        let (host, after) = rest.split_once(']')?;
+        return match after {
+            "" => Some((host, None)),
+            _ => Some((host, Some(after.strip_prefix(':')?))),
         };
     }
-    match host_port.split_once(':') {
+    Some(match host_port.split_once(':') {
         Some((host, port)) => (host, Some(port)),
         None => (host_port, None),
-    }
+    })
 }
 
+/// Go `ociref.IsValidHost`: a dotted domain or `[ipv6]`, optionally with `:port`; a
+/// single-label name (e.g. `localhost`) needs a port.
 fn is_valid_host(host_port: &str) -> bool {
-    let (host, port) = split_host_port(host_port);
+    let Some((host, port)) = split_host_port(host_port) else {
+        return false;
+    };
     let port_ok = port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
     let host_ok = if host_port.starts_with('[') {
-        !host.is_empty()
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        !host.is_empty() && host.bytes().all(|b| b.is_ascii_hexdigit() || b == b':')
     } else {
-        !host.is_empty()
+        (host.contains('.') || port.is_some())
             && host.split('.').all(|label| {
                 !label.is_empty()
                     && !label.starts_with('-')
@@ -389,10 +390,12 @@ fn is_valid_host(host_port: &str) -> bool {
 }
 
 fn is_default_insecure_host(host_port: &str) -> bool {
-    matches!(
-        split_host_port(host_port).0,
-        "localhost" | "127.0.0.1" | "::1"
-    )
+    split_host_port(host_port).is_some_and(|(host, _)| {
+        host == "localhost"
+            || host
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip == Ipv4Addr::LOCALHOST || ip == Ipv6Addr::LOCALHOST)
+    })
 }
 
 /// OCI tag grammar: `[A-Za-z0-9_][A-Za-z0-9._-]{0,127}`.
@@ -425,7 +428,12 @@ fn is_valid_repository(path: &str) -> bool {
 /// an OCI repository name whose first element is a dotted domain.
 fn check_module_prefix(prefix: &str) -> Result<(), LoaderError> {
     let first = prefix.split('/').next().unwrap_or_default();
-    if !is_valid_repository(prefix) || !first.contains('.') {
+    let first_ok = first.contains('.')
+        && !first.starts_with('-')
+        && first
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'));
+    if !first_ok || !is_valid_repository(prefix) {
         return Err(config_error(format!("invalid module path {prefix:?}")));
     }
     Ok(())

@@ -9,16 +9,20 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 use crate::registry::{CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, ZIP_MEDIA_TYPE};
 
 const MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Default)]
 struct State {
-    blobs: HashMap<String, Vec<u8>>,
+    /// `(repository, digest)` → blob bytes.
+    blobs: HashMap<(String, String), Vec<u8>>,
     /// `(repository, tag or digest)` → manifest JSON.
     manifests: HashMap<(String, String), Vec<u8>>,
     bearer_token: Option<String>,
@@ -101,7 +105,9 @@ impl MockRegistry {
         let mut descriptor = |media_type: &str, bytes: Vec<u8>| {
             let digest = sha256_digest(&bytes);
             let size = bytes.len();
-            state.blobs.insert(digest.clone(), bytes);
+            state
+                .blobs
+                .insert((repository.to_owned(), digest.clone()), bytes);
             serde_json::json!({ "mediaType": media_type, "digest": digest, "size": size })
         };
         let manifest = serde_json::json!({
@@ -173,16 +179,20 @@ impl Response {
 }
 
 fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
+    if reader.read_line(&mut request_line)? == 0 {
+        return Ok(());
+    }
     let mut parts = request_line.split_whitespace();
     let (method, target) = (
         parts.next().unwrap_or_default().to_owned(),
         parts.next().unwrap_or_default().to_owned(),
     );
     let mut authorization = None;
-    let mut content_length = 0usize;
+    let mut content_length = 0u64;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" {
@@ -197,8 +207,11 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
             }
         }
     }
-    let mut body = vec![0; content_length];
-    reader.read_exact(&mut body)?;
+    // Request bodies are not used yet; drain (bounded) so the client sees a clean response.
+    std::io::copy(
+        &mut reader.by_ref().take(content_length.min(MAX_BODY_BYTES)),
+        &mut std::io::sink(),
+    )?;
 
     let response = {
         let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -266,8 +279,8 @@ fn route(state: &State, addr: SocketAddr, target: &str, authorization: Option<&s
             None => Response::not_found(),
         };
     }
-    if let Some((_, digest)) = rest.rsplit_once("/blobs/") {
-        return match state.blobs.get(digest) {
+    if let Some((repository, digest)) = rest.rsplit_once("/blobs/") {
+        return match state.blobs.get(&(repository.to_owned(), digest.to_owned())) {
             Some(blob) => Response::new("200 OK", "application/octet-stream", blob.clone()),
             None => Response::not_found(),
         };

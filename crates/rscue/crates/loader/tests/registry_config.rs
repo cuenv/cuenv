@@ -208,6 +208,15 @@ defaultRegistry: registry: "ok.com""#,
         ("example=r.example", "invalid module path"),
         ("example.com/a_=r.example", "invalid module path"),
         (" r.example", "invalid host name"),
+        ("   ", "invalid host name"),
+        ("a.com/", "invalid reference syntax"),
+        ("a.com/+insecure", "invalid reference syntax"),
+        ("none+insecure", "invalid host name"),
+        ("localhost", "invalid host name"),
+        ("localhost/repo", "invalid host name"),
+        ("myreg", "invalid host name"),
+        ("[::1]foo", "invalid host name"),
+        ("my_org.example/foo=r.example", "invalid module path"),
     ];
     for (spec, want) in cases {
         let err = CueRegistryConfig::parse(spec).expect_err(spec).to_string();
@@ -229,5 +238,52 @@ fn accepts_empty_tag_prefix_and_oci_repository_separators() {
             "a__b-c.d/e--f/example.com/x",
             "v0.1.0"
         ))
+    );
+}
+
+#[test]
+fn simple_specs_match_go_host_and_prefix_forms() {
+    let resolve = |spec: &str, module: &str| {
+        CueRegistryConfig::parse(spec)
+            .unwrap()
+            .resolve(module, "v0.1.0")
+    };
+
+    assert_eq!(
+        resolve("simple:", "example.com/x"),
+        Some(loc(
+            "https",
+            "registry.cue.works",
+            "example.com/x",
+            "v0.1.0"
+        ))
+    );
+    assert_eq!(
+        resolve("simple:r.example", "example.com/x"),
+        Some(loc("https", "r.example", "example.com/x", "v0.1.0"))
+    );
+    assert_eq!(
+        resolve("myreg:5000", "example.com/x"),
+        Some(loc("https", "myreg:5000", "example.com/x", "v0.1.0"))
+    );
+    assert_eq!(
+        resolve("[::1]", "example.com/x"),
+        Some(loc("http", "[::1]", "example.com/x", "v0.1.0"))
+    );
+    assert_eq!(
+        resolve("[0:0:0:0:0:0:0:1]:5000", "example.com/x"),
+        Some(loc(
+            "http",
+            "[0:0:0:0:0:0:0:1]:5000",
+            "example.com/x",
+            "v0.1.0"
+        ))
+    );
+    assert_eq!(
+        resolve(
+            r#"inline:moduleRegistries: "example.com/x": {registry: "r.example/repo", stripPrefix: true}"#,
+            "example.com/x",
+        ),
+        Some(loc("https", "r.example", "repo", "v0.1.0"))
     );
 }
