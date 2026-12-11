@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use rayon::prelude::*;
 use rscue_core::{DiagnosticSink, FileId, FileSystem, OsFileSystem, SourceMap};
@@ -202,6 +203,9 @@ pub struct CueModuleRegistry<F, M, R> {
     registry: R,
     mvs_versions: BTreeMap<String, String>,
     allow_disk_cache_write: bool,
+    /// Parsed `cue.mod/module.cue` contexts keyed by `(root, version)`; module files are
+    /// consulted once per import, so caching avoids re-reading and re-parsing them.
+    module_cache: Mutex<FxHashMap<(PathBuf, Option<String>), ModuleContext>>,
 }
 
 impl<F: FileSystem> CueModuleRegistry<F, CueModFileParser, OfflineRegistryClient> {
@@ -213,6 +217,7 @@ impl<F: FileSystem> CueModuleRegistry<F, CueModFileParser, OfflineRegistryClient
             registry: OfflineRegistryClient,
             mvs_versions: BTreeMap::new(),
             allow_disk_cache_write: false,
+            module_cache: Mutex::default(),
         }
     }
 }
@@ -226,6 +231,7 @@ impl CueModuleRegistry<OsFileSystem, CueModFileParser, UreqOciRegistryClient> {
             registry: UreqOciRegistryClient::default(),
             mvs_versions: BTreeMap::new(),
             allow_disk_cache_write: true,
+            module_cache: Mutex::default(),
         }
     }
 }
@@ -239,6 +245,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             registry,
             mvs_versions: BTreeMap::new(),
             allow_disk_cache_write,
+            module_cache: Mutex::default(),
         }
     }
 
@@ -259,6 +266,28 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
     }
 
     fn read_module_at_root(
+        &self,
+        root: &Path,
+        version: Option<String>,
+    ) -> Result<ModuleContext, LoaderError> {
+        let key = (root.to_path_buf(), version);
+        if let Some(ctx) = self
+            .module_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+        {
+            return Ok(ctx.clone());
+        }
+        let ctx = self.read_module_at_root_uncached(root, key.1.clone())?;
+        self.module_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, ctx.clone());
+        Ok(ctx)
+    }
+
+    fn read_module_at_root_uncached(
         &self,
         root: &Path,
         version: Option<String>,
@@ -642,6 +671,19 @@ where
             });
         }
 
+        // Imported packages are requested by name, so their canonical key is known before
+        // reading any files: reuse an already-loaded package instead of re-scanning it.
+        if let Some(want) = spec.requested_pkg.filter(|p| *p != "*" && *p != "_") {
+            let key = build_canonical_pkg_key(
+                spec.display_import_path,
+                Some(want),
+                spec.resolved_module_version.as_deref(),
+            );
+            if let Some(&existing_idx) = session.result.by_key.get(&key) {
+                return Ok(vec![existing_idx]);
+            }
+        }
+
         let primary_dir = spec.dirs[0].1.clone();
         for (_, d) in spec.dirs {
             if !self.registry.fs().is_dir(d) {
@@ -1014,15 +1056,13 @@ where
             });
         }
 
-        let mut matched_dirs = Vec::new();
-        self.collect_wildcard_dirs(&search_root, &search_root, &mut matched_dirs)?;
+        // Single parallel pass: one `read_dir` per directory detects `.cue` files and nested
+        // `cue.mod` boundaries (which are skipped), so every matched directory shares
+        // `mod_ctx` and no per-directory module-root walk is needed.
+        let matched_dirs = self.collect_wildcard_dirs(&search_root, &search_root)?;
 
         for dir in matched_dirs {
-            if !self.registry.dir_has_cue_files(&dir) {
-                continue;
-            }
-            let dir_mod_ctx = self.registry.find_module_root(&dir)?;
-            let active_mod = dir_mod_ctx.as_ref().or(mod_ctx.as_ref());
+            let active_mod = mod_ctx.as_ref();
             let bound = active_mod
                 .map(|m| m.root.clone())
                 .unwrap_or_else(|| dir.clone());
@@ -1056,16 +1096,52 @@ where
         Ok(())
     }
 
+    /// Collects directories under `top_root` containing `.cue` files, in sorted depth-first
+    /// order. Subdirectories holding their own `cue.mod` are skipped, as are `.`/`_`-prefixed
+    /// directories and nested `testdata`. Directories are read in parallel; each is read once.
     fn collect_wildcard_dirs(
         &self,
         top_root: &Path,
         cur: &Path,
-        out: &mut Vec<PathBuf>,
-    ) -> Result<(), LoaderError> {
-        out.push(cur.to_path_buf());
+    ) -> Result<Vec<PathBuf>, LoaderError> {
         let entries = self.registry.fs().read_dir(cur)?;
+        let found: Mutex<Vec<PathBuf>> = Mutex::default();
+        let first_err: Mutex<Option<LoaderError>> = Mutex::default();
+        rayon::scope(|scope| {
+            self.visit_wildcard_dir(
+                scope,
+                top_root,
+                cur.to_path_buf(),
+                entries,
+                &found,
+                &first_err,
+            );
+        });
+        if let Some(err) = first_err
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            return Err(err);
+        }
+        let mut dirs = found.into_inner().unwrap_or_else(PoisonError::into_inner);
+        // Component-wise path order equals a depth-first walk with name-sorted children.
+        dirs.sort_unstable();
+        Ok(dirs)
+    }
+
+    fn visit_wildcard_dir<'s>(
+        &'s self,
+        scope: &rayon::Scope<'s>,
+        top_root: &'s Path,
+        cur: PathBuf,
+        entries: Vec<rscue_core::DirEntry>,
+        found: &'s Mutex<Vec<PathBuf>>,
+        first_err: &'s Mutex<Option<LoaderError>>,
+    ) {
+        let mut has_cue = false;
         for entry in entries {
             if !entry.is_dir {
+                has_cue |= entry.file_name.ends_with(".cue");
                 continue;
             }
             let name = entry.file_name.as_str();
@@ -1076,12 +1152,28 @@ where
             {
                 continue;
             }
-            if self.registry.fs().exists(&entry.path.join("cue.mod")) {
-                continue;
-            }
-            self.collect_wildcard_dirs(top_root, &entry.path, out)?;
+            let dir = entry.path;
+            scope.spawn(move |scope| match self.registry.fs().read_dir(&dir) {
+                Ok(child) => {
+                    if child.iter().any(|e| e.file_name == "cue.mod") {
+                        return;
+                    }
+                    self.visit_wildcard_dir(scope, top_root, dir, child, found, first_err);
+                }
+                Err(e) => {
+                    first_err
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_or_insert(e.into());
+                }
+            });
         }
-        Ok(())
+        if has_cue {
+            found
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(cur);
+        }
     }
 }
 
