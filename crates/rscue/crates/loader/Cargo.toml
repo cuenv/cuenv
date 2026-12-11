@@ -27,6 +27,13 @@ thiserror.workspace = true
 ureq.workspace = true
 zip.workspace = true
 
+[features]
+# Exposes `rscue_loader::testing` (in-process mock OCI registry) for integration tests.
+test-support = []
+
+[dev-dependencies]
+rscue-loader = { path = ".", features = ["test-support"] }
+
 # rscue-parser stays pre-wired while Wave 1 HeaderScanner decouples syntax parsing.
 [lints.cargo]
 unused_dependencies = "allow"

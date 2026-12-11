@@ -419,8 +419,27 @@ impl ModFileParser for CueModFileParser {
     }
 }
 
+/// Parses a static CUE data file (field/struct/list/string/bool literals, with
+/// `a: b: c` shorthand and an optional enclosing `{ ... }`, so JSON is accepted too).
+pub(crate) fn parse_static_cue(
+    path: &Path,
+    source: &str,
+) -> Result<BTreeMap<String, ModValue>, LoaderError> {
+    let mut p = ModParser::new(path, source);
+    p.cursor.skip_trivia(true);
+    if p.cursor.peek() != Some(b'{') {
+        return p.parse_file_struct();
+    }
+    let root = p.parse_struct_body()?;
+    p.cursor.skip_trivia(true);
+    if p.cursor.pos < p.cursor.bytes.len() {
+        return Err(p.err("unexpected content after top-level struct"));
+    }
+    Ok(root)
+}
+
 #[derive(Clone, Debug, PartialEq)]
-enum ModValue {
+pub(crate) enum ModValue {
     Struct(BTreeMap<String, ModValue>),
     List(Vec<ModValue>),
     Str(String),
@@ -430,14 +449,14 @@ enum ModValue {
 }
 
 impl ModValue {
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
-    fn as_struct(&self) -> Option<&BTreeMap<String, ModValue>> {
+    pub(crate) fn as_struct(&self) -> Option<&BTreeMap<String, ModValue>> {
         match self {
             Self::Struct(m) => Some(m),
             _ => None,
@@ -546,7 +565,7 @@ impl<'a> ModParser<'a> {
                 break;
             }
             if self.cursor.pos >= self.cursor.bytes.len() {
-                return Err(self.err("unterminated '{' in module.cue"));
+                return Err(self.err("unterminated '{'"));
             }
             if self.cursor.peek() == Some(b'@') {
                 self.skip_attr()?;
@@ -570,7 +589,7 @@ impl<'a> ModParser<'a> {
                 self.cursor.skip_trivia(false);
             }
             if self.cursor.peek() != Some(b':') {
-                return Err(self.err("expected ':' after field label in module.cue"));
+                return Err(self.err("expected ':' after field label"));
             }
             self.cursor.pos += 1;
             self.cursor.skip_trivia(false);
@@ -650,7 +669,7 @@ impl<'a> ModParser<'a> {
                 break;
             }
             if self.cursor.pos >= self.cursor.bytes.len() {
-                return Err(self.err("unterminated '[' in module.cue"));
+                return Err(self.err("unterminated '['"));
             }
             items.push(self.parse_value()?);
         }
@@ -675,7 +694,7 @@ impl<'a> ModParser<'a> {
         }
         if end == 0 {
             return Err(self.err(format!(
-                "unexpected character '{}' in module.cue",
+                "unexpected character '{}'",
                 rest.chars().next().unwrap_or('?')
             )));
         }
@@ -721,7 +740,7 @@ impl<'a> ModParser<'a> {
             out.push(ch);
             self.cursor.pos += ch.len_utf8();
         }
-        Err(self.err("unterminated string literal in module.cue"))
+        Err(self.err("unterminated string literal"))
     }
 
     fn parse_escape(&mut self) -> Result<char, LoaderError> {

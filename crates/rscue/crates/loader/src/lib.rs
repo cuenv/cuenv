@@ -15,8 +15,11 @@ pub mod import_path;
 pub mod loader;
 pub mod modfile;
 pub mod registry;
+pub mod registry_config;
 mod scan_cursor;
 pub mod scanner;
+#[cfg(feature = "test-support")]
+pub mod testing;
 
 pub use cache::{CueCacheLayout, escape_cue_path, escape_cue_version, read_validated_zip_entries};
 pub use error::LoaderError;

@@ -14,13 +14,11 @@ use ureq::config::RedirectAuthHeaders;
 
 use crate::error::LoaderError;
 use crate::import_path::{compare_semver, is_valid_semver};
+pub use crate::registry_config::{CueRegistryConfig, DEFAULT_CUE_REGISTRY, RegistryLocation};
 
-/// Default CUE OCI registry host.
-pub const DEFAULT_CUE_REGISTRY: &str = "registry.cue.works";
-
-const CUE_MODULE_ARTIFACT_TYPE: &str = "application/vnd.cue.module.v1+json";
-const CUE_MODULE_FILE_MEDIA_TYPE: &str = "application/vnd.cue.modulefile.v1";
-const ZIP_MEDIA_TYPE: &str = "application/zip";
+pub(crate) const CUE_MODULE_ARTIFACT_TYPE: &str = "application/vnd.cue.module.v1+json";
+pub(crate) const CUE_MODULE_FILE_MEDIA_TYPE: &str = "application/vnd.cue.modulefile.v1";
+pub(crate) const ZIP_MEDIA_TYPE: &str = "application/zip";
 const MAX_MODULE_BLOB_BYTES: u64 = 500 * 1024 * 1024;
 
 /// OCI descriptor inside an image/artifact manifest.
@@ -247,184 +245,6 @@ impl OciRegistryClient for OfflineRegistryClient {
     fn list_module_versions(&self, _base_module: &str) -> Result<Vec<String>, LoaderError> {
         Ok(Vec::new())
     }
-}
-
-/// Resolved OCI registry location for a CUE module.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RegistryLocation {
-    pub scheme: &'static str,
-    pub host: String,
-    pub repository: String,
-    pub tag: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct RegistryTarget {
-    none: bool,
-    host: String,
-    repo_prefix: String,
-    insecure: bool,
-}
-
-/// Parsed `CUE_REGISTRY` routing configuration.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CueRegistryConfig {
-    prefix_routes: Vec<(String, RegistryTarget)>,
-    default_route: RegistryTarget,
-}
-
-impl Default for CueRegistryConfig {
-    fn default() -> Self {
-        Self::parse(DEFAULT_CUE_REGISTRY).expect("default registry valid")
-    }
-}
-
-impl CueRegistryConfig {
-    /// Discovers configuration from `$CUE_REGISTRY`, falling back to `registry.cue.works`.
-    pub fn from_env() -> Result<Self, LoaderError> {
-        match std::env::var("CUE_REGISTRY") {
-            Ok(val) if !val.trim().is_empty() => Self::parse(&val),
-            _ => Ok(Self::default()),
-        }
-    }
-
-    /// Parses a `CUE_REGISTRY` specification string (`prefix=reg,catchall`, `+secure`, `+insecure`, `none`).
-    pub fn parse(spec: &str) -> Result<Self, LoaderError> {
-        let trimmed = spec.trim();
-        let effective = if trimmed.is_empty() {
-            DEFAULT_CUE_REGISTRY
-        } else if let Some(rest) = trimmed.strip_prefix("simple:") {
-            rest
-        } else {
-            trimmed
-        };
-
-        let mut prefix_routes = Vec::new();
-        let mut default_route: Option<RegistryTarget> = None;
-
-        for part in effective.split(',') {
-            let part = part.trim();
-            if part.is_empty() {
-                return Err(LoaderError::RegistryError {
-                    host: String::new(),
-                    status: None,
-                    message: format!("empty entry in CUE_REGISTRY '{spec}'"),
-                });
-            }
-            if let Some((prefix, reg_str)) = part.split_once('=') {
-                let prefix = prefix.trim().trim_end_matches('/');
-                if prefix.is_empty() || reg_str.trim().is_empty() {
-                    return Err(LoaderError::RegistryError {
-                        host: String::new(),
-                        status: None,
-                        message: format!("invalid prefix route '{part}' in CUE_REGISTRY"),
-                    });
-                }
-                let target = parse_registry_target(reg_str.trim())?;
-                prefix_routes.push((prefix.to_owned(), target));
-            } else {
-                if default_route.is_some() {
-                    return Err(LoaderError::RegistryError {
-                        host: String::new(),
-                        status: None,
-                        message: "duplicate catch-all registry in CUE_REGISTRY".to_owned(),
-                    });
-                }
-                default_route = Some(parse_registry_target(part)?);
-            }
-        }
-
-        // Longest prefixes first for deterministic matching.
-        prefix_routes.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
-
-        let default_route = match default_route {
-            Some(r) => r,
-            None => parse_registry_target(DEFAULT_CUE_REGISTRY)?,
-        };
-
-        Ok(Self {
-            prefix_routes,
-            default_route,
-        })
-    }
-
-    /// Resolves `(base_module, version)` to an OCI registry location, returning `None` if `none` matched.
-    pub fn resolve(&self, base_module: &str, version: &str) -> Option<RegistryLocation> {
-        let mut matched_target = &self.default_route;
-        for (prefix, target) in &self.prefix_routes {
-            if base_module == prefix
-                || (base_module.starts_with(prefix)
-                    && base_module.as_bytes().get(prefix.len()) == Some(&b'/'))
-            {
-                matched_target = target;
-                break;
-            }
-        }
-        if matched_target.none {
-            return None;
-        }
-        let repository = if matched_target.repo_prefix.is_empty() {
-            base_module.to_owned()
-        } else {
-            format!("{}/{}", matched_target.repo_prefix, base_module)
-        };
-        Some(RegistryLocation {
-            scheme: if matched_target.insecure {
-                "http"
-            } else {
-                "https"
-            },
-            host: matched_target.host.clone(),
-            repository,
-            tag: version.to_owned(),
-        })
-    }
-}
-
-fn parse_registry_target(raw: &str) -> Result<RegistryTarget, LoaderError> {
-    if raw == "none" {
-        return Ok(RegistryTarget {
-            none: true,
-            host: String::new(),
-            repo_prefix: String::new(),
-            insecure: false,
-        });
-    }
-    let (addr, explicit_insecure) = if let Some(stripped) = raw.strip_suffix("+insecure") {
-        (stripped, Some(true))
-    } else if let Some(stripped) = raw.strip_suffix("+secure") {
-        (stripped, Some(false))
-    } else {
-        (raw, None)
-    };
-
-    let (host, repo_prefix) = match addr.split_once('/') {
-        Some((h, r)) => (h.to_owned(), r.trim_matches('/').to_owned()),
-        None => (addr.to_owned(), String::new()),
-    };
-    if host.is_empty() {
-        return Err(LoaderError::RegistryError {
-            host: String::new(),
-            status: None,
-            message: format!("empty registry host in '{raw}'"),
-        });
-    }
-    let insecure = explicit_insecure.unwrap_or_else(|| is_default_insecure_host(&host));
-    Ok(RegistryTarget {
-        none: false,
-        host,
-        repo_prefix,
-        insecure,
-    })
-}
-
-fn is_default_insecure_host(host_port: &str) -> bool {
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split(']').next().unwrap_or(host_port)
-    } else {
-        host_port.split(':').next().unwrap_or(host_port)
-    };
-    matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
 #[derive(Clone, Debug)]
@@ -822,6 +642,8 @@ impl OciRegistryClient for UreqOciRegistryClient {
             .tags
             .unwrap_or_default()
             .into_iter()
+            // An empty version resolves to the tag prefix shared by all of this module's versions.
+            .filter_map(|t| t.strip_prefix(loc.tag.as_str()).map(str::to_owned))
             .filter(|t| is_valid_semver(t))
             .collect();
         versions.sort_by(|a, b| compare_semver(a, b));
