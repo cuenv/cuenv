@@ -22,7 +22,7 @@ use crate::graph::ResolvedImportEntry;
 use crate::traits::Evaluator;
 use crate::value_view::{EvalNode, EvaluatedValue, freeze_vertex};
 
-const EXPR_SYNTHETIC_FIELD: &str = "___rescue_eval_expr__";
+const EXPR_SYNTHETIC_FIELD: &str = "_rescue_eval_expr_";
 
 /// Configuration controlling package loading, tags, `-e` expression selection, and semantics.
 #[derive(Clone, Debug, Default)]
@@ -371,20 +371,16 @@ impl CueEvaluator {
                 let lpkg = &loaded.packages[idx];
                 let mut import_targets = FxHashMap::default();
                 for (raw, canonical) in &lpkg.resolved_import_map {
-                    let raw_sid = engine.state.hir.intern_str(raw);
                     if let Some(&target_idx) = loaded.by_key.get(canonical) {
-                        import_targets.insert(raw_sid, ResolvedImportEntry::Package(target_idx));
+                        import_targets.insert(raw.clone(), ResolvedImportEntry::Package(target_idx));
                     } else if self.stdlib.has_package(canonical) {
-                        import_targets.insert(
-                            raw_sid,
-                            ResolvedImportEntry::Stdlib(canonical.clone()),
-                        );
+                        import_targets
+                            .insert(raw.clone(), ResolvedImportEntry::Stdlib(canonical.clone()));
                     }
                 }
                 for stdlib_path in &lpkg.stdlib_imports {
-                    let sid = engine.state.hir.intern_str(stdlib_path);
                     import_targets
-                        .entry(sid)
+                        .entry(stdlib_path.clone())
                         .or_insert_with(|| ResolvedImportEntry::Stdlib(stdlib_path.clone()));
                 }
                 engine.register_package(

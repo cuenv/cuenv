@@ -145,8 +145,9 @@ pub trait ClosednessPolicy {
     /// Shallowly closes the outermost struct of `val` (for `close(x)`).
     fn apply_close(&self, val: &mut VertexValue, arena: &EvalArena, span: Span);
 
-    /// Shallowly opens the outermost struct of `val` (for `expr...` / `PostfixOpen`).
-    fn apply_postfix_open(&self, val: &mut VertexValue);
+    /// Shallowly opens the outermost struct of `val` (for `expr...` / `PostfixOpen`),
+    /// stripping closedness inherited solely from the opened struct's own `#Definition`.
+    fn apply_postfix_open(&self, val: &mut VertexValue, arena: &mut EvalArena);
 }
 
 /// Reference and structural cycle detector (`BottomKind::Cycle` vs `BottomKind::StructuralCycle`).
@@ -168,6 +169,11 @@ pub trait CycleDetector {
 
     /// Exits the descendant field path.
     fn exit_struct_path(&mut self);
+
+    /// Returns `true` if `struct_vertex` is currently active on the structural cycle path.
+    fn is_visiting_struct(&self, _struct_vertex: VertexId) -> bool {
+        false
+    }
 }
 
 /// Disjunction and default (`*`) resolver implementing CUE spec rules `U0`–`U2`, `D0`–`D2`, `M0`–`M3`.

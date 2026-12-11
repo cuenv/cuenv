@@ -68,6 +68,52 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
+    if state.expr_depth > 90 {
+        let span = state.hir.expr(expr_id).span();
+        return state.arena.alloc_val(
+            VertexValue::bottom(
+                BottomKind::StructuralCycle,
+                "expression recursion depth exceeded",
+                span,
+            ),
+            span,
+        );
+    }
+    state.expr_depth += 1;
+    let out = eval_expr_with_policies_inner(
+        expr_id,
+        env,
+        close_mode,
+        state,
+        unifier,
+        bound_checker,
+        closedness,
+        cycle_detector,
+        default_resolver,
+    );
+    state.expr_depth -= 1;
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_expr_with_policies_inner<R, B, C, CD, DR>(
+    expr_id: HirExprId,
+    env: EnvId,
+    close_mode: CloseMode,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexId
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
     let expr = state.hir.expr(expr_id).clone();
     match expr {
         HirExpr::Ref { reference, span } => eval_ref(
@@ -419,7 +465,7 @@ where
                 default_resolver,
             );
             let mut val = state.arena.vertex(inner).value.clone();
-            closedness.apply_postfix_open(&mut val);
+            closedness.apply_postfix_open(&mut val, &mut state.arena);
             let out_vid = state.arena.alloc_val(val, span);
             state.arena.vertex_mut(out_vid).postfix_opened = true;
             out_vid
@@ -537,8 +583,45 @@ where
                 cycle_detector,
                 default_resolver,
             );
-            if label.is_definition() && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
+            let has_evaluating_field = match &state.arena.vertex(res).value {
+                VertexValue::Struct(st) => st.fields.iter().any(|f| {
+                    state.arena.vertex(f.value).state == EvalState::Evaluating
+                        || state
+                            .speculative_redirects
+                            .iter()
+                            .any(|&(from, _)| from == f.value)
+                }),
+                _ => false,
+            };
+            if label.is_definition()
+                && state.arena.vertex(res).state == EvalState::Evaluated
+                && !has_evaluating_field
+                && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
             {
+                if state.eval_depth > 28 {
+                    return state.arena.alloc_val(
+                        VertexValue::bottom(
+                            BottomKind::StructuralCycle,
+                            "structural evaluation depth exceeded",
+                            span,
+                        ),
+                        span,
+                    );
+                }
+                if !cycle_detector.is_visiting_struct(res) && !state.active_expand.contains(&res) {
+                    materialize_vertex_with_policies(
+                        res,
+                        1,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                }
+                let res_origins = state.arena.vertex(res).origin_structs.clone();
+                let res_conjs = state.arena.vertex(res).conjuncts.len();
                 let mut recipes = Vec::new();
                 let mut extra = Vec::new();
                 let allow_sib = current_allow_siblings(target_env, state);
@@ -559,7 +642,13 @@ where
                     default_resolver,
                 ) {
                     let closed_v = state.arena.alloc_vertex(Vertex::new(span));
+                    if let Err(cyc) =
+                        cycle_detector.enter_struct_path(closed_v, &res_origins, res_conjs, span)
+                    {
+                        return state.arena.alloc_val(VertexValue::Bottom(cyc), span);
+                    }
                     let caller_env = state.arena.vertex(res).conjuncts.first().map(|c| c.env);
+                    state.eval_depth += 1;
                     crate::engine::eval_struct_recipes_with_caller_env(
                         closed_v,
                         &recipes,
@@ -573,6 +662,8 @@ where
                         cycle_detector,
                         default_resolver,
                     );
+                    state.eval_depth -= 1;
+                    cycle_detector.exit_struct_path();
                     return closed_v;
                 }
             }
@@ -691,10 +782,18 @@ where
             } else {
                 format!("reference '{name}' not found")
             };
-            state.arena.alloc_val(
-                VertexValue::Bottom(BottomPayload::optional_miss(msg, span)),
-                span,
-            )
+            let mut payload = BottomPayload::optional_miss(msg, span);
+            if as_selector
+                && (!label.is_definition() || st.is_closed)
+                && !st.has_ellipsis
+                && st.patterns.is_empty()
+                && state.arena.vertex(struct_vertex).state == EvalState::Evaluated
+            {
+                payload.kind = BottomKind::EvalError;
+            }
+            state
+                .arena
+                .alloc_val(VertexValue::Bottom(payload), span)
         }
         VertexValue::Disjunction(disj) => {
             if let Some(dv) = default_resolver.default_vertex(&disj) {
@@ -881,23 +980,12 @@ where
         state.arena.alloc_val(VertexValue::bytes(buf), span)
     } else {
         let mut buf = String::new();
+        let mut first_incomplete: Option<(BottomPayload, Span)> = None;
         for p in part_list {
             match p {
                 HirInterpPart::Str { value, .. } => buf.push_str(state.hir.str(value)),
-                HirInterpPart::Bytes { value, span: pspan } => {
-                    match std::str::from_utf8(state.hir.bytes(value)) {
-                        Ok(s) => buf.push_str(s),
-                        Err(_) => {
-                            return state.arena.alloc_val(
-                                VertexValue::bottom(
-                                    BottomKind::EvalError,
-                                    "invalid UTF-8 bytes in string interpolation",
-                                    pspan,
-                                ),
-                                pspan,
-                            );
-                        }
-                    }
+                HirInterpPart::Bytes { value, .. } => {
+                    push_valid_utf8_or_replacement(&mut buf, state.hir.bytes(value));
                 }
                 HirInterpPart::Expr { expr, span: pspan } => {
                     let vid = eval_expr_with_policies(
@@ -920,45 +1008,40 @@ where
                         }
                     }
                     match val {
-                        VertexValue::Bottom(b) => {
+                        VertexValue::Bottom(b) if !b.kind.is_incomplete() => {
                             return state.arena.alloc_val(VertexValue::Bottom(b.clone()), pspan);
+                        }
+                        VertexValue::Bottom(b) => {
+                            if first_incomplete.is_none() {
+                                first_incomplete = Some((b.clone(), pspan));
+                            }
                         }
                         VertexValue::String {
                             concrete: Some(s), ..
                         } => buf.push_str(s),
                         VertexValue::Bytes {
                             concrete: Some(b), ..
-                        } => match std::str::from_utf8(b) {
-                            Ok(s) => buf.push_str(s),
-                            Err(_) => {
-                                return state.arena.alloc_val(
-                                    VertexValue::bottom(
-                                        BottomKind::EvalError,
-                                        "invalid UTF-8 bytes in string interpolation",
-                                        pspan,
-                                    ),
-                                    pspan,
-                                );
-                            }
-                        },
+                        } => push_valid_utf8_or_replacement(&mut buf, b),
                         VertexValue::Int {
                             concrete: Some(i), ..
                         } => buf.push_str(&i.to_string()),
                         VertexValue::Float {
                             concrete: Some(f), ..
-                        } => buf.push_str(&f.to_string()),
+                        } => buf.push_str(&format_cue_float_interp(f)),
                         VertexValue::Bool(Some(b)) => {
                             buf.push_str(if *b { "true" } else { "false" });
                         }
                         other if is_incomplete_value(other) => {
-                            return state.arena.alloc_val(
-                                VertexValue::bottom(
-                                    BottomKind::Incomplete,
-                                    "incomplete interpolation argument",
+                            if first_incomplete.is_none() {
+                                first_incomplete = Some((
+                                    BottomPayload::new(
+                                        BottomKind::Incomplete,
+                                        "incomplete interpolation argument",
+                                        pspan,
+                                    ),
                                     pspan,
-                                ),
-                                pspan,
-                            );
+                                ));
+                            }
                         }
                         other => {
                             return state.arena.alloc_val(
@@ -977,7 +1060,47 @@ where
                 }
             }
         }
+        if let Some((b, pspan)) = first_incomplete {
+            return state.arena.alloc_val(VertexValue::Bottom(b), pspan);
+        }
         state.arena.alloc_val(VertexValue::string(buf), span)
+    }
+}
+
+fn push_valid_utf8_or_replacement(out: &mut String, bytes: &[u8]) {
+    let mut prev_invalid = false;
+    for chunk in bytes.utf8_chunks() {
+        if !chunk.valid().is_empty() {
+            out.push_str(chunk.valid());
+            prev_invalid = false;
+        }
+        if !chunk.invalid().is_empty() && !prev_invalid {
+            out.push('\u{FFFD}');
+            prev_invalid = true;
+        }
+    }
+}
+
+fn format_cue_float_interp(f: &rescue_core::CueFloat) -> String {
+    let (mant, scale) = f.as_bigdecimal().as_bigint_and_exponent();
+    if scale < 0 {
+        let neg = mant.sign() == num_bigint::Sign::Minus;
+        let digits = mant.magnitude().to_string();
+        let exp = (-scale) + (digits.len() as i64) - 1;
+        let mut s = if neg { "-".to_string() } else { String::new() };
+        let mut chars = digits.chars();
+        if let Some(first) = chars.next() {
+            s.push(first);
+        }
+        let rest: String = chars.collect();
+        if !rest.is_empty() {
+            s.push('.');
+            s.push_str(&rest);
+        }
+        s.push_str(&format!("E+{exp}"));
+        s
+    } else {
+        f.to_string()
     }
 }
 
@@ -1028,15 +1151,6 @@ where
                 span: state.hir.expr(eid).span(),
                 caller_env: None,
             });
-            eval_vertex_with_policies(
-                item_vid,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            );
             out_elems.push(item_vid);
         }
     }
@@ -1088,7 +1202,7 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
-    let base_vid = eval_expr_with_policies(
+    let base_raw = eval_expr_with_policies(
         base,
         env,
         CloseMode::Open,
@@ -1099,6 +1213,7 @@ where
         cycle_detector,
         default_resolver,
     );
+    let base_vid = state.resolve_speculative(base_raw);
     let idx_vid = eval_expr_with_policies(
         index,
         env,
@@ -1158,8 +1273,9 @@ where
                         span,
                     );
                 }
+                let child = state.resolve_speculative(slot.value);
                 eval_vertex_with_policies(
-                    slot.value,
+                    child,
                     state,
                     unifier,
                     bound_checker,
@@ -1167,7 +1283,7 @@ where
                     cycle_detector,
                     default_resolver,
                 );
-                return slot.value;
+                return child;
             }
             state.arena.alloc_val(
                 VertexValue::Bottom(BottomPayload::optional_miss(
@@ -1217,6 +1333,7 @@ where
             }
             let uidx = i as usize;
             if let Some(&elem) = list.elems.get(uidx) {
+                let elem = state.resolve_speculative(elem);
                 eval_vertex_with_policies(
                     elem,
                     state,
@@ -1319,6 +1436,14 @@ where
                 VertexValue::Int {
                     concrete: Some(i), ..
                 } => i.to_i64().unwrap_or(-1),
+                VertexValue::Bottom(b)
+                    if matches!(
+                        b.kind,
+                        BottomKind::Cycle | BottomKind::Incomplete | BottomKind::StructuralCycle
+                    ) =>
+                {
+                    return state.arena.alloc_val(VertexValue::Bottom(b.clone()), span);
+                }
                 _ => {
                     return state.arena.alloc_val(
                         VertexValue::bottom(BottomKind::EvalError, "invalid slice low bound", span),
@@ -1347,6 +1472,14 @@ where
                 VertexValue::Int {
                     concrete: Some(i), ..
                 } => i.to_i64().unwrap_or(-1),
+                VertexValue::Bottom(b)
+                    if matches!(
+                        b.kind,
+                        BottomKind::Cycle | BottomKind::Incomplete | BottomKind::StructuralCycle
+                    ) =>
+                {
+                    return state.arena.alloc_val(VertexValue::Bottom(b.clone()), span);
+                }
                 _ => {
                     return state.arena.alloc_val(
                         VertexValue::bottom(
@@ -1769,6 +1902,16 @@ where
                     default_resolver,
                 );
             }
+            materialize_vertex_with_policies(
+                acc,
+                0,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
             acc
         }
         UniverseSymbol::Or => {
@@ -1803,6 +1946,18 @@ where
                 return state.arena.alloc_val(
                     VertexValue::bottom(BottomKind::Incomplete, "empty list in call to or", span),
                     span,
+                );
+            }
+            for &v in &list.elems {
+                materialize_regular_for_disjunction(
+                    v,
+                    0,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
                 );
             }
             let branches: Vec<(bool, VertexId)> =
@@ -2137,7 +2292,7 @@ where
         let child_and_cm = match close_mode {
             CloseMode::InheritedClosed {
                 allow_embedding_siblings,
-            } => CloseMode::PostfixOpened {
+            } => CloseMode::InheritedChildren {
                 allow_embedding_siblings,
             },
             other => other,
@@ -2215,7 +2370,13 @@ where
             cycle_detector,
             default_resolver,
         );
-        let is_bot = is_bottom_for_eq(&state.arena.vertex(tv).value, &state.arena);
+        if state.eval_depth > 1
+            && let Some(cyc) = extract_first_cycle_bottom(&state.arena.vertex(tv).value, &state.arena)
+        {
+            return state.arena.alloc_val(VertexValue::Bottom(cyc), span);
+        }
+        let is_bot = state.arena.vertex(tv).is_required_field
+            || is_bottom_for_eq(&state.arena.vertex(tv).value, &state.arena);
         let res = if op == HirBinaryOp::Eq {
             is_bot
         } else {
@@ -2309,7 +2470,7 @@ where
             ),
         },
         HirBinaryOp::Eq | HirBinaryOp::Ne => {
-            if matches!(lval, VertexValue::Struct(_)) {
+            if matches!(lval, VertexValue::Struct(_) | VertexValue::List(_)) {
                 materialize_vertex_with_policies(
                     lv,
                     0,
@@ -2321,7 +2482,7 @@ where
                     default_resolver,
                 );
             }
-            if matches!(rval, VertexValue::Struct(_)) {
+            if matches!(rval, VertexValue::Struct(_) | VertexValue::List(_)) {
                 materialize_vertex_with_policies(
                     rv,
                     0,
@@ -2411,6 +2572,32 @@ fn is_bottom_for_eq(val: &VertexValue, arena: &EvalArena) -> bool {
         }
         v if is_incomplete_value(v) => true,
         _ => false,
+    }
+}
+
+fn extract_first_cycle_bottom(val: &VertexValue, arena: &EvalArena) -> Option<BottomPayload> {
+    match val {
+        VertexValue::Bottom(b) if b.kind == BottomKind::Cycle => Some(b.clone()),
+        VertexValue::Struct(st) => {
+            if let Some(sc) = &st.embedded_scalar
+                && let Some(b) = extract_first_cycle_bottom(sc, arena)
+            {
+                return Some(b);
+            }
+            for f in &st.fields {
+                if f.constraint == FieldConstraint::Optional {
+                    continue;
+                }
+                if let Some(b) = extract_first_cycle_bottom(&arena.vertex(f.value).value, arena) {
+                    return Some(b);
+                }
+            }
+            None
+        }
+        VertexValue::Disjunction(d) => d
+            .default_vertex
+            .and_then(|dv| extract_first_cycle_bottom(&arena.vertex(dv).value, arena)),
+        _ => None,
     }
 }
 
@@ -3852,14 +4039,21 @@ fn eval_import<R: StdlibRegistry>(
     state: &EngineState<'_, R>,
 ) -> VertexValue {
     let imp = *state.hir.import_by_raw(import_id);
-    let raw_path_id = imp.import_path;
-    let raw_path_str = state.hir.str(raw_path_id).to_string();
+    let base_path = state.hir.str(imp.import_path);
+    let lookup_key = match imp.pkg_qualifier {
+        Some(q) => format!("{base_path}:{}", state.hir.str(q)),
+        None => base_path.to_string(),
+    };
 
     let mut cur = env;
     loop {
         let frame = state.arena.env(cur);
         if let Some(pkg_idx) = frame.eval_pkg {
-            if let Some(entry) = state.packages[pkg_idx].import_targets.get(&raw_path_id) {
+            if let Some(entry) = state.packages[pkg_idx]
+                .import_targets
+                .get(&lookup_key)
+                .or_else(|| state.packages[pkg_idx].import_targets.get(base_path))
+            {
                 match entry {
                     crate::graph::ResolvedImportEntry::Stdlib(path) => {
                         return VertexValue::Builtin(BuiltinTarget::StdlibPkg {
@@ -3881,15 +4075,15 @@ fn eval_import<R: StdlibRegistry>(
         cur = p;
     }
 
-    if state.stdlib.has_package(&raw_path_str) {
+    if state.stdlib.has_package(base_path) {
         return VertexValue::Builtin(BuiltinTarget::StdlibPkg {
-            import_path: raw_path_str,
+            import_path: base_path.to_string(),
         });
     }
 
     VertexValue::bottom(
         BottomKind::EvalError,
-        format!("imported package '{raw_path_str}' not found"),
+        format!("imported package '{lookup_key}' not found"),
         span,
     )
 }
@@ -4111,7 +4305,7 @@ fn strip_inherited_closed_recursive(st: &mut StructData, arena: &mut EvalArena) 
     }
 }
 
-fn apply_inherited_closed_to_value(
+pub(crate) fn apply_inherited_closed_to_value(
     val: &mut VertexValue,
     env: EnvId,
     span: Span,

@@ -1067,10 +1067,56 @@ impl ClosednessPolicy for CueClosednessPolicy {
         }
     }
 
-    fn apply_postfix_open(&self, val: &mut VertexValue) {
+    fn apply_postfix_open(&self, val: &mut VertexValue, arena: &mut EvalArena) {
+        fn open_inherited(st: &mut StructData, arena: &mut EvalArena, is_root: bool) {
+            if is_root {
+                st.is_closed = false;
+                st.closed_sets.clear();
+            } else {
+                let has_intrinsic = st.closed_sets.iter().any(|cs| !cs.from_enclosing_def);
+                st.closed_sets.retain(|cs| !cs.from_enclosing_def);
+                st.is_closed = !st.closed_sets.is_empty();
+                if has_intrinsic {
+                    // Explicit `#SubDef` inside the opened struct preserves its own subtree closedness.
+                    return;
+                }
+            }
+            for f in &mut st.fields {
+                if f.label.is_definition() {
+                    continue;
+                }
+                let fv = f.value;
+                let fv_state = arena.vertex(fv).state;
+                if fv_state == crate::graph::EvalState::Unstarted {
+                    let has_inh_conj = arena
+                        .vertex(fv)
+                        .conjuncts
+                        .iter()
+                        .any(|c| c.close_mode.is_inherited_closed());
+                    if has_inh_conj {
+                        let mut orig = arena.vertex(fv).clone();
+                        for c in &mut orig.conjuncts {
+                            if c.close_mode.is_inherited_closed() {
+                                c.close_mode = crate::graph::CloseMode::Open;
+                            }
+                        }
+                        let new_vid = arena.alloc_vertex(orig);
+                        f.value = new_vid;
+                    }
+                } else if let VertexValue::Struct(ref mut sub) = arena.vertex(fv).value.clone() {
+                    let sub_has_closed = !sub.closed_sets.is_empty() || sub.is_closed;
+                    if sub_has_closed {
+                        open_inherited(sub, arena, false);
+                        let mut orig = arena.vertex(fv).clone();
+                        orig.value = VertexValue::Struct(sub.clone());
+                        let new_vid = arena.alloc_vertex(orig);
+                        f.value = new_vid;
+                    }
+                }
+            }
+        }
         if let VertexValue::Struct(st) = val {
-            st.is_closed = false;
-            st.closed_sets.clear();
+            open_inherited(st, arena, true);
         }
     }
 }
@@ -1144,7 +1190,7 @@ impl CycleDetector for CueCycleDetector {
                     same_count += 1;
                 }
             }
-            if same_count >= 16 {
+            if same_count >= 2 {
                 return Err(BottomPayload::new(
                     BottomKind::StructuralCycle,
                     "structural cycle",
@@ -1169,6 +1215,10 @@ impl CycleDetector for CueCycleDetector {
 
     fn exit_struct_path(&mut self) {
         self.struct_path.pop();
+    }
+
+    fn is_visiting_struct(&self, struct_vertex: VertexId) -> bool {
+        self.struct_path.iter().any(|e| e.vertex == struct_vertex)
     }
 }
 
@@ -2620,6 +2670,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     pos: span.start,
                     is_explicit: true,
                     is_comp: false,
+                    is_for: false,
                     labels,
                 });
             }
@@ -2639,6 +2690,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     pos: span.start,
                     is_explicit: true,
                     is_comp: false,
+                    is_for: false,
                     labels,
                 });
             }
@@ -2693,7 +2745,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     .elems
                     .iter()
                     .zip(lb.elems.iter())
-                    .map(|(&ea, &eb)| ctx.unify_vertices(ea, eb, span))
+                    .map(|(&ea, &eb)| lazy_unify_list_elem(ea, eb, span, ctx))
                     .collect();
                 VertexValue::List(ListData {
                     elems,
@@ -2716,7 +2768,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 for i in 0..max_len {
                     let ea = la.elems.get(i).copied().unwrap_or(tail_a);
                     let eb = lb.elems.get(i).copied().unwrap_or(tail_b);
-                    elems.push(ctx.unify_vertices(ea, eb, span));
+                    elems.push(lazy_unify_list_elem(ea, eb, span, ctx));
                 }
                 let combined_tail = if tail_a == tail_b {
                     tail_a
@@ -2842,7 +2894,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut elems = Vec::with_capacity(closed.elems.len());
         for (i, &ec) in closed.elems.iter().enumerate() {
             let eo = open.elems.get(i).copied().unwrap_or(tail);
-            elems.push(ctx.unify_vertices(ec, eo, span));
+            elems.push(lazy_unify_list_elem(ec, eo, span, ctx));
         }
         VertexValue::List(ListData {
             elems,
@@ -2851,6 +2903,56 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             validators: SmallVec::new(),
         })
     }
+}
+
+fn lazy_unify_list_elem(
+    ea: VertexId,
+    eb: VertexId,
+    span: Span,
+    ctx: &mut dyn UnifyHelper,
+) -> VertexId {
+    if ea == eb {
+        return ea;
+    }
+    if matches!(ctx.arena().vertex(ea).value, VertexValue::Top)
+        && ctx.arena().vertex(ea).conjuncts.is_empty()
+        && ctx.arena().vertex(ea).state == crate::graph::EvalState::Evaluated
+    {
+        return eb;
+    }
+    if matches!(ctx.arena().vertex(eb).value, VertexValue::Top)
+        && ctx.arena().vertex(eb).conjuncts.is_empty()
+        && ctx.arena().vertex(eb).state == crate::graph::EvalState::Evaluated
+    {
+        return ea;
+    }
+    let env = ctx
+        .arena()
+        .vertex(ea)
+        .conjuncts
+        .first()
+        .or_else(|| ctx.arena().vertex(eb).conjuncts.first())
+        .map(|c| c.env)
+        .unwrap_or_else(|| crate::graph::EnvId::from_raw(0));
+    let mut conjs = smallvec::SmallVec::new();
+    conjs.push(crate::graph::Conjunct {
+        env,
+        source: crate::graph::ConjunctSource::Vertex(ea),
+        close_mode: crate::graph::CloseMode::Open,
+        span,
+        caller_env: None,
+    });
+    conjs.push(crate::graph::Conjunct {
+        env,
+        source: crate::graph::ConjunctSource::Vertex(eb),
+        close_mode: crate::graph::CloseMode::Open,
+        span,
+        caller_env: None,
+    });
+    let mut v = crate::graph::Vertex::new(span);
+    v.lazy_list_pair = true;
+    v.conjuncts = conjs;
+    ctx.arena_mut().alloc_vertex(v)
 }
 
 // ============================================================================
@@ -2930,7 +3032,12 @@ pub fn vertex_values_structurally_equal(
             },
         ) => Some(ba == bb),
         (VertexValue::List(la), VertexValue::List(lb)) => {
-            if la.is_open || lb.is_open {
+            let open_untyped = |l: &ListData| {
+                !l.is_open
+                    || l.open_elem
+                        .is_none_or(|oe| arena.vertex(oe).value.is_top())
+            };
+            if !open_untyped(la) || !open_untyped(lb) {
                 return None;
             }
             if la.elems.len() != lb.elems.len() {

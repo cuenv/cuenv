@@ -1145,6 +1145,9 @@ pub fn freeze_value(
         }
         VertexValue::Struct(st) => {
             if let Some(scalar) = &st.embedded_scalar {
+                if let Some(b) = crate::lattice::extract_first_hard_bottom(val, arena) {
+                    return Arc::new(EvalNode::Bottom(b.to_bottom_data()));
+                }
                 return freeze_value(scalar, arena, interner, memo);
             }
             let mut fields = Vec::with_capacity(st.fields.len());
@@ -1418,6 +1421,9 @@ impl<'a> ArenaView<'a> {
             }
             VertexValue::Struct(st) => {
                 if let Some(scalar) = &st.embedded_scalar {
+                    if let Some(b) = crate::lattice::extract_first_hard_bottom(val, arena) {
+                        return Self::OwnedNode(Arc::new(EvalNode::Bottom(b.to_bottom_data())));
+                    }
                     return Self::from_value(scalar, arena, interner);
                 }
                 let mut fields = Vec::with_capacity(st.fields.len());

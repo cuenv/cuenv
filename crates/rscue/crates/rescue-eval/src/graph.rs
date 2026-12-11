@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use regex::Regex;
 use rescue_core::{
-    Arena, Attr, BottomKind, BoundOp, CueFloat, CueInt, LabelId, PkgId, Span, StrId,
+    Arena, Attr, BottomKind, BoundOp, CueFloat, CueInt, LabelId, PkgId, Span,
     ValidatorConstraint, VecArena, define_idx,
 };
 use rescue_hir::{HirExprId, HirPackageId, HirStructId, ScopeKind, UniverseSymbol};
@@ -52,9 +52,14 @@ pub enum CloseMode {
     },
     /// Explicit `close(expr)` closes only the outermost struct (`from_enclosing_def = false`).
     ShallowClosed,
-    /// Explicit `expr...` (`PostfixOpen`): shallowly opens the outermost struct while preserving
-    /// closedness of nested sub-structs from the opened definition.
+    /// Explicit `expr...` (`PostfixOpen`): opens the outermost struct and inherited closedness
+    /// from its own definition, while explicit nested `#SubDef`s stay closed.
     PostfixOpened {
+        allow_embedding_siblings: bool,
+    },
+    /// Structural wrapper that avoids closing this struct literal itself while propagating
+    /// `InheritedClosed` to its children (used for comprehension yields and `&` under `#Def`).
+    InheritedChildren {
         allow_embedding_siblings: bool,
     },
 }
@@ -83,12 +88,12 @@ impl CloseMode {
             | Self::InheritedClosed {
                 allow_embedding_siblings,
             }
-            | Self::PostfixOpened {
+            | Self::InheritedChildren {
                 allow_embedding_siblings,
             } => Self::InheritedClosed {
                 allow_embedding_siblings,
             },
-            Self::Open | Self::ShallowClosed => Self::Open,
+            Self::Open | Self::ShallowClosed | Self::PostfixOpened { .. } => Self::Open,
         }
     }
 }
@@ -380,6 +385,7 @@ pub struct DynamicFieldEntry {
     pub close_mode: CloseMode,
     pub span: Span,
     pub comp_root_span: Option<Span>,
+    pub owner_cs: Option<usize>,
     pub resolved_key: Option<String>,
     pub resolved_vertex: Option<VertexId>,
 }
@@ -411,6 +417,7 @@ pub struct FieldChain {
     pub pos: u32,
     pub is_explicit: bool,
     pub is_comp: bool,
+    pub is_for: bool,
     pub labels: SmallVec<[LabelId; 8]>,
 }
 
@@ -482,6 +489,8 @@ impl StructData {
         let mut node_file: Vec<Option<FileId>> = vec![None; n];
         let mut previous: SmallVec<[usize; 4]> = SmallVec::new();
         let mut prev_file: Option<FileId> = None;
+        let mut comp_tails: SmallVec<[(FileId, u32, usize); 8]> = SmallVec::new();
+        let mut for_heads: SmallVec<[(FileId, u32, usize); 8]> = SmallVec::new();
 
         let mut idx = 0usize;
         while idx < chains.len() {
@@ -510,6 +519,7 @@ impl StructData {
             let mut next_prev: SmallVec<[usize; 4]> = SmallVec::new();
             for chain in batch {
                 let mut seen_in_chain: SmallVec<[usize; 8]> = SmallVec::new();
+                let mut first_in_chain: Option<usize> = None;
                 let mut last: Option<usize> = None;
                 for &lbl in &chain.labels {
                     let Some(&cur) = lbl_to_idx.get(&lbl) else {
@@ -523,6 +533,9 @@ impl StructData {
                     }
                     seen_in_chain.push(cur);
                     node_file[cur] = Some(chain.file);
+                    if first_in_chain.is_none() {
+                        first_in_chain = Some(cur);
+                    }
                     if let Some(p) = last {
                         add_edge(p, cur);
                     } else {
@@ -532,7 +545,15 @@ impl StructData {
                     }
                     last = Some(cur);
                 }
+                if chain.is_for
+                    && let Some(fh) = first_in_chain
+                {
+                    for_heads.push((chain.file, chain.pos, fh));
+                }
                 if let Some(l) = last {
+                    if chain.is_comp && !chain.is_for {
+                        comp_tails.push((chain.file, chain.pos, l));
+                    }
                     if !next_prev.contains(&l) {
                         next_prev.push(l);
                     }
@@ -546,6 +567,13 @@ impl StructData {
             }
             previous = next_prev;
             prev_file = if head.is_comp { None } else { Some(head.file) };
+        }
+        for &(ff, fpos, fhead) in &for_heads {
+            for &(cf, cpos, ctail) in &comp_tails {
+                if cf == ff && cpos <= fpos {
+                    add_edge(ctail, fhead);
+                }
+            }
         }
 
         // Tarjan's Strongly Connected Components (matches Go CUE `toposort/scc.go` + `graph.go`)
@@ -959,12 +987,16 @@ pub struct Vertex {
     pub origin_structs: SmallVec<[HirStructId; 4]>,
     /// `true` if this vertex represents an explicitly optional field (`?`).
     pub is_optional_field: bool,
+    /// `true` if this vertex represents a required field (`!`) without a concrete/non-required value.
+    pub is_required_field: bool,
     /// `true` if a `PostfixOpen` (`expr...`) opened this vertex's top-level struct.
     pub postfix_opened: bool,
     /// Outermost reference-site span propagated from a cross-file struct reference (for CUE toposort).
     pub ref_span: Option<Span>,
     /// `true` when this vertex directly evaluates an explicit `&` conjunction (`A & B`).
     pub is_explicit_unify: bool,
+    /// `true` when this vertex represents a lazily deferred list-element unification `(ea, eb)`.
+    pub lazy_list_pair: bool,
 }
 
 impl Vertex {
@@ -976,9 +1008,11 @@ impl Vertex {
             span,
             origin_structs: SmallVec::new(),
             is_optional_field: false,
+            is_required_field: false,
             postfix_opened: false,
             ref_span: None,
             is_explicit_unify: false,
+            lazy_list_pair: false,
         }
     }
 
@@ -990,9 +1024,11 @@ impl Vertex {
             span,
             origin_structs: SmallVec::new(),
             is_optional_field: false,
+            is_required_field: false,
             postfix_opened: false,
             ref_span: None,
             is_explicit_unify: false,
+            lazy_list_pair: false,
         }
     }
 
@@ -1034,8 +1070,8 @@ pub struct EvalPackageEntry {
     pub root_vertex: VertexId,
     pub root_env: EnvId,
     pub allow_embedding_siblings: bool,
-    /// Mapping from raw import string in `ImportRef` to either stdlib import path or target `eval_pkg` idx.
-    pub import_targets: FxHashMap<StrId, ResolvedImportEntry>,
+    /// Mapping from raw import string in `ImportRef` (including `:pkg` qualifier) to target.
+    pub import_targets: FxHashMap<String, ResolvedImportEntry>,
 }
 
 /// Resolved import target for an [`rescue_hir::ImportRef`].
