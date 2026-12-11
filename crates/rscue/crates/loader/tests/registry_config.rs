@@ -160,7 +160,7 @@ fn invalid_configurations_are_rejected_like_go_cue() {
             "invalid host name",
         ),
         (
-            r#"inline:defaultRegistry: {registry: "ok.com/A", pathEncoding: "bogus"}"#,
+            r#"inline:defaultRegistry: {registry: "ok.com/a", pathEncoding: "bogus"}"#,
             "invalid pathEncoding",
         ),
         (
@@ -189,9 +189,45 @@ defaultRegistry: registry: "ok.com""#,
             "duplicate module prefix",
         ),
         ("r1.example+bogus", "unknown suffix"),
+        (
+            r#"inline:defaultRegistry: {registry: "none", stripPrefix: true}"#,
+            "requires a non-empty repository",
+        ),
+        (
+            r#"inline:defaultRegistry: registry: "ok.com/A""#,
+            "invalid reference syntax",
+        ),
+        (
+            r#"inline:defaultRegistry: registry: "ok.com/foo:tag""#,
+            "cannot have an associated tag or digest",
+        ),
+        ("ok.com/a/", "invalid reference syntax"),
+        ("ok.com/a//b", "invalid reference syntax"),
+        ("example.com/=r.example", "invalid module path"),
+        ("Example.com=r.example", "invalid module path"),
+        ("example=r.example", "invalid module path"),
+        ("example.com/a_=r.example", "invalid module path"),
+        (" r.example", "invalid host name"),
     ];
     for (spec, want) in cases {
         let err = CueRegistryConfig::parse(spec).expect_err(spec).to_string();
         assert!(err.contains(want), "{spec}: got {err:?}, want {want:?}");
     }
+}
+
+#[test]
+fn accepts_empty_tag_prefix_and_oci_repository_separators() {
+    let cfg = CueRegistryConfig::parse(
+        r#"inline:defaultRegistry: {registry: "ok.com/a__b-c.d/e--f", prefixForTags: ""}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.resolve("example.com/x", "v0.1.0"),
+        Some(loc(
+            "https",
+            "ok.com",
+            "a__b-c.d/e--f/example.com/x",
+            "v0.1.0"
+        ))
+    );
 }

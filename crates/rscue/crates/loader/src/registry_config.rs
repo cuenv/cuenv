@@ -89,6 +89,10 @@ impl CueRegistryConfig {
     }
 
     /// Parses a registry configuration file body (CUE or JSON) as accepted by `file:` / `inline:`.
+    ///
+    /// Unlike Go `cue`, which evaluates the file as CUE, this accepts static data only (fields,
+    /// structs, strings, bools, `a: b: c` shorthand): `rscue-loader` sits below the evaluator, and
+    /// registry configs are plain data in practice. References, `let`, expressions and defaults are rejected.
     pub fn parse_config(source: &str, filename: &str) -> Result<Self, LoaderError> {
         let root = parse_static_cue(Path::new(filename), source).map_err(|e| match e {
             LoaderError::InvalidModuleFile { message, .. } => config_error(format!(
@@ -127,13 +131,14 @@ impl CueRegistryConfig {
     }
 
     fn parse_simple(spec: &str) -> Result<Self, LoaderError> {
-        let spec = match spec.trim() {
-            "" => DEFAULT_CUE_REGISTRY,
-            s => s,
+        let spec = if spec.is_empty() {
+            DEFAULT_CUE_REGISTRY
+        } else {
+            spec
         };
         let mut module_registries: Vec<(String, RegistryTarget)> = Vec::new();
         let mut default_registry = None;
-        for part in spec.split(',').map(str::trim) {
+        for part in spec.split(',') {
             if part.is_empty() {
                 return Err(config_error(format!(
                     "empty entry in CUE_REGISTRY '{spec}'"
@@ -141,8 +146,6 @@ impl CueRegistryConfig {
             }
             match part.split_once('=') {
                 Some((prefix, reg)) => {
-                    let prefix = prefix.trim().trim_end_matches('/');
-                    let reg = reg.trim();
                     if prefix.is_empty() || reg.is_empty() {
                         return Err(config_error(format!(
                             "invalid prefix route '{part}' in CUE_REGISTRY"
@@ -239,6 +242,8 @@ impl CueRegistryConfig {
     }
 }
 
+/// Joins repository path parts, skipping empty ones (Go's `hashAsRepo` would yield `/<hash>`
+/// for an empty repository prefix, which is not a valid OCI repository name).
 fn join_repo(prefix: &str, path: &str) -> String {
     match (prefix.is_empty(), path.is_empty()) {
         (true, _) => path.to_owned(),
@@ -267,7 +272,7 @@ fn parse_registry_object(value: &ModValue, field: &str) -> Result<RegistryTarget
                 }
             }
             ("prefixForTags", ModValue::Str(s)) => {
-                if !is_valid_tag(s) {
+                if !s.is_empty() && !is_valid_tag(s) {
                     return Err(config_error(format!("invalid tag prefix {s:?}")));
                 }
                 prefix_for_tags.clone_from(s);
@@ -283,10 +288,8 @@ fn parse_registry_object(value: &ModValue, field: &str) -> Result<RegistryTarget
     }
     let registry =
         registry.ok_or_else(|| config_error(format!("{field}.registry: field is required")))?;
+    // Like Go, these invariants also apply to `none` (whose repository is empty).
     let mut target = parse_registry(registry)?;
-    if target.none {
-        return Ok(target);
-    }
     if strip_prefix {
         if path_encoding != PathEncoding::Path {
             return Err(config_error(
@@ -318,13 +321,19 @@ fn parse_registry(raw: &str) -> Result<RegistryTarget, LoaderError> {
         _ => (raw, None),
     };
     let (host, repository) = match addr.split_once('/') {
-        Some((h, r)) => (h, r.trim_matches('/')),
+        Some((h, r)) => (h, r),
         None => (addr, ""),
     };
     if !is_valid_host(host) {
         return Err(config_error(format!(
             "invalid host name {host:?} in registry {raw:?}"
         )));
+    }
+    if repository.contains([':', '@']) {
+        return Err(config_error("cannot have an associated tag or digest"));
+    }
+    if !repository.is_empty() && !is_valid_repository(repository) {
+        return Err(config_error(format!("invalid reference syntax ({addr:?})")));
     }
     let insecure = match suffix {
         Some("+insecure") => true,
@@ -397,9 +406,26 @@ fn is_valid_tag(tag: &str) -> bool {
             .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
+/// OCI repository name: `/`-separated `[a-z0-9]+((.|_|__|-+)[a-z0-9]+)*` components.
+fn is_valid_repository(path: &str) -> bool {
+    let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    path.split('/').all(|component| {
+        let bytes = component.as_bytes();
+        if !bytes.first().is_some_and(|&b| alnum(b)) || !bytes.last().is_some_and(|&b| alnum(b)) {
+            return false;
+        }
+        bytes
+            .split(|&b| alnum(b))
+            .filter(|sep| !sep.is_empty())
+            .all(|sep| matches!(sep, b"." | b"_" | b"__") || sep.iter().all(|&b| b == b'-'))
+    })
+}
+
+/// Module path prefix without a version (Go `module.CheckPathWithoutVersion`):
+/// an OCI repository name whose first element is a dotted domain.
 fn check_module_prefix(prefix: &str) -> Result<(), LoaderError> {
-    if prefix.is_empty() || prefix.contains('@') || prefix.starts_with('/') || prefix.ends_with('/')
-    {
+    let first = prefix.split('/').next().unwrap_or_default();
+    if !is_valid_repository(prefix) || !first.contains('.') {
         return Err(config_error(format!("invalid module path {prefix:?}")));
     }
     Ok(())
