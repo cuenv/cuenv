@@ -299,8 +299,7 @@ where
                     && !state.active_expand.contains(&res);
                 let res_epoch = state.arena.vertex(res).epoch;
                 if can_cache_def
-                    && let Some(&cached) = state.closed_def_cache.get(&(res, allow_sib))
-                    && state.closed_def_epochs.get(&(res, allow_sib)).copied() == Some(res_epoch)
+                    && let Some(cached) = state.cached_closed_def(res, allow_sib)
                     && !cycle_detector.is_visiting_struct(cached)
                     && !cycle_detector.is_evaluating(cached)
                 {
@@ -357,8 +356,7 @@ where
                             &state.arena,
                         )
                     {
-                        state.closed_def_cache.insert((res, allow_sib), closed_v);
-                        state.closed_def_epochs.insert((res, allow_sib), res_epoch);
+                        state.cache_closed_def(res, allow_sib, res_epoch, closed_v);
                     }
                     let pgroups = crate::engine::collect_parent_groups(env, state);
                     return crate::engine::attach_parent_groups_to_vertex(
@@ -693,8 +691,7 @@ where
                     && state.active_parent_groups.is_empty();
                 let res_epoch = state.arena.vertex(res).epoch;
                 if can_read_def
-                    && let Some(&cached) = state.closed_def_cache.get(&(res, allow_sib))
-                    && state.closed_def_epochs.get(&(res, allow_sib)).copied() == Some(res_epoch)
+                    && let Some(cached) = state.cached_closed_def(res, allow_sib)
                     && !cycle_detector.is_visiting_struct(cached)
                     && !cycle_detector.is_evaluating(cached)
                 {
@@ -781,8 +778,7 @@ where
                             &state.arena,
                         )
                     {
-                        state.closed_def_cache.insert((res, allow_sib), closed_v);
-                        state.closed_def_epochs.insert((res, allow_sib), res_epoch);
+                        state.cache_closed_def(res, allow_sib, res_epoch, closed_v);
                     }
                     let pgroups = crate::engine::collect_parent_groups(env, state);
                     return crate::engine::attach_parent_groups_to_vertex(
@@ -810,8 +806,7 @@ where
                     && state.active_parent_groups.is_empty();
                 let res_epoch = state.arena.vertex(res).epoch;
                 if can_read_def
-                    && let Some(&cached) = state.closed_def_cache.get(&(res, allow_sib))
-                    && state.closed_def_epochs.get(&(res, allow_sib)).copied() == Some(res_epoch)
+                    && let Some(cached) = state.cached_closed_def(res, allow_sib)
                     && !cycle_detector.is_visiting_struct(cached)
                     && !cycle_detector.is_evaluating(cached)
                 {
@@ -917,8 +912,7 @@ where
                         && state.pending_cycle_checks.is_empty()
                         && !matches!(state.arena.vertex(out_vid).value, VertexValue::Bottom(_))
                     {
-                        state.closed_def_cache.insert((res, allow_sib), out_vid);
-                        state.closed_def_epochs.insert((res, allow_sib), res_epoch);
+                        state.cache_closed_def(res, allow_sib, res_epoch, out_vid);
                     }
                     let pgroups = crate::engine::collect_parent_groups(env, state);
                     return crate::engine::attach_parent_groups_to_vertex(

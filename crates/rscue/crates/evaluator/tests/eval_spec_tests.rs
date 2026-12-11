@@ -234,6 +234,148 @@ fn structs_late_binding_mutual_refs_and_closedness() {
 }
 
 #[test]
+fn resolved_dynamic_fields_merge_constraints_and_keep_metadata() {
+    let out = eval_src(
+        r#"
+        _many: {
+            for k in ["a", "b"] { (k)!: 123 }
+        }
+        _single: {
+            for k in ["a"] { (k)!: 123 }
+        }
+        _ordinary: {
+            ("a")!: 123
+        }
+        _manyWithValue: {
+            a: 123
+            for k in ["a", "b"] { (k)!: 123 }
+        }
+        _ordinaryWithValue: {
+            a: 123
+            ("a")!: 123
+        }
+        _manyRequiredWithOptional: {
+            a!: 123
+            for k in ["a", "b"] { (k)?: 123 }
+        }
+        _ordinaryRequiredWithOptional: {
+            a!: 123
+            ("a")?: 123
+        }
+        #closed: {
+            {
+                for k in ["a", "b"] { (k): 123 @example(generated) }
+            }
+        }
+        closed: #closed & {a: 123}
+        result: {
+            many: _many.a == _|_
+            single: _single.a == _|_
+            ordinary: _ordinary.a == _|_
+            manyWithValue: _manyWithValue.a == _|_
+            ordinaryWithValue: _ordinaryWithValue.a == _|_
+            manyRequiredWithOptional: _manyRequiredWithOptional.a == _|_
+            ordinaryRequiredWithOptional: _ordinaryRequiredWithOptional.a == _|_
+            closedRejected: (closed & {c: 1}) == _|_
+        }
+        "#,
+    );
+    let json = export_json(&out.value).expect("export_json failed");
+    let json: serde_json::Value = serde_json::from_str(&json).expect("invalid json");
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "closed": {"a": 123, "b": 123},
+            "result": {
+                "many": true,
+                "single": true,
+                "ordinary": true,
+                "manyWithValue": false,
+                "ordinaryWithValue": false,
+                "manyRequiredWithOptional": true,
+                "ordinaryRequiredWithOptional": true,
+                "closedRejected": true,
+            },
+        })
+    );
+    let closed = out.value.lookup_field("closed").unwrap();
+    for index in 0..closed.struct_len() {
+        let (field, _) = closed.struct_field(index).unwrap();
+        assert_eq!(field.attrs.len(), 1, "field {}", field.label);
+        assert_eq!(field.attrs[0].dedup_key(), "@example(generated)");
+    }
+}
+
+#[test]
+fn closed_definition_lookup_observes_a_new_conjunct() {
+    use rscue_core::{FileId, Interner, LabelKind, PkgId, VecDiagnosticSink};
+    use rscue_evaluator::{
+        ArenaView, CloseMode, Conjunct, ConjunctSource, CueEvalEngine, Evaluator,
+    };
+    use rscue_hir::compile_file;
+    use rscue_parser::parse_file;
+    use rscue_stdlib::DefaultStdlibRegistry;
+
+    let source = "#Def: {x: *1 | int}\n_read: #Def\n_update: {x: 2}\n";
+    let mut diagnostics = VecDiagnosticSink::new();
+    let (file, ast) = parse_file(FileId::new(0), source, &mut diagnostics);
+    let pkg_id = PkgId::new(0);
+    let (package, mut hir) = compile_file(&file, &ast, pkg_id, &mut diagnostics);
+    assert!(diagnostics.diagnostics().is_empty());
+
+    let root = hir.hir_struct(hir.package(package).root_struct);
+    let conjunct_for = |label| {
+        let field = hir
+            .field_list(root.fields)
+            .iter()
+            .map(|&field| hir.field(field))
+            .find(|field| hir.label(field.label) == label)
+            .unwrap();
+        hir.field_conjuncts(field.conjuncts)[0]
+    };
+    let read = conjunct_for("_read");
+    let update = conjunct_for("_update");
+    let def = hir
+        .interner_mut()
+        .intern_label("#Def", LabelKind::Definition, None);
+    let stdlib = DefaultStdlibRegistry::new();
+    let mut engine = CueEvalEngine::new(&mut hir, &stdlib, Vec::new(), false, false);
+    let index = engine.register_package("test".into(), pkg_id, package, false, Default::default());
+    let pkg = &engine.state.packages[index];
+    let (root, env) = (pkg.root_vertex, pkg.root_env);
+    engine.eval_vertex(root);
+    let VertexValue::Struct(root_value) = &engine.state.arena.vertex(root).value else {
+        panic!("expected package struct");
+    };
+    let def_vertex = root_value.get_field(def).unwrap().value;
+
+    let read_definition = |engine: &mut CueEvalEngine<'_>| {
+        let value = engine.eval_expr(read.value, env, CloseMode::Open);
+        engine.materialize_recursive(value);
+        let view = ArenaView::from_vertex(value, &engine.state.arena, engine.state.hir.interner());
+        serde_json::from_str::<serde_json::Value>(&export_json(&view).unwrap()).unwrap()
+    };
+    assert_eq!(read_definition(&mut engine), serde_json::json!({"x": 1}));
+
+    // Refine the source definition while keeping the same package and reference.
+    engine
+        .state
+        .arena
+        .vertex_mut(def_vertex)
+        .push_conjunct(Conjunct {
+            env,
+            source: ConjunctSource::Expr(update.value),
+            close_mode: CloseMode::Open,
+            span: update.span,
+            caller_env: None,
+        });
+
+    let fresh = eval_json(&format!("{source}\n#Def: {{x: 2}}\nresult: #Def\n"));
+    assert_eq!(fresh["result"], serde_json::json!({"x": 2}));
+    assert_eq!(read_definition(&mut engine), fresh["result"]);
+}
+
+#[test]
 fn comprehensions_for_if_let_try_fallback_and_patterns() {
     let j = eval_json(
         r#"
