@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::registry::{CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, ZIP_MEDIA_TYPE};
+use crate::registry::{
+    CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, DownloadedModuleArchive, ZIP_MEDIA_TYPE,
+};
 
 const MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -26,6 +28,7 @@ struct State {
     /// `(repository, tag or digest)` → manifest JSON.
     manifests: HashMap<(String, String), Vec<u8>>,
     bearer_token: Option<String>,
+    response_delay: Duration,
     requests: Vec<String>,
 }
 
@@ -78,6 +81,11 @@ impl MockRegistry {
         self.lock().bearer_token = Some(token.to_owned());
     }
 
+    /// Delays every response, widening race windows in concurrency tests.
+    pub fn set_response_delay(&self, delay: Duration) {
+        self.lock().response_delay = delay;
+    }
+
     /// Stores a CUE module artifact at `repository:tag`. `files` must contain `cue.mod/module.cue`.
     pub fn push_module<K: AsRef<str>, V: AsRef<[u8]>>(
         &self,
@@ -85,21 +93,10 @@ impl MockRegistry {
         tag: &str,
         files: &[(K, V)],
     ) {
-        let module_file = files
-            .iter()
-            .find(|(name, _)| name.as_ref() == "cue.mod/module.cue")
-            .map(|(_, bytes)| bytes.as_ref().to_vec())
-            .expect("module files must include cue.mod/module.cue");
-        let mut zip_bytes = Vec::new();
-        {
-            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
-            for (name, bytes) in files {
-                zip.start_file(name.as_ref(), zip::write::SimpleFileOptions::default())
-                    .expect("zip entry");
-                zip.write_all(bytes.as_ref()).expect("zip write");
-            }
-            zip.finish().expect("zip finish");
-        }
+        let DownloadedModuleArchive {
+            module_file_bytes: module_file,
+            zip_bytes,
+        } = module_archive(files);
         let config = b"{}".to_vec();
         let mut state = self.lock();
         let mut descriptor = |media_type: &str, bytes: Vec<u8>| {
@@ -147,6 +144,29 @@ impl Drop for MockRegistry {
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
         }
+    }
+}
+
+/// Builds a module archive (zip of `files` plus the `cue.mod/module.cue` bytes, which `files` must contain).
+pub fn module_archive<K: AsRef<str>, V: AsRef<[u8]>>(files: &[(K, V)]) -> DownloadedModuleArchive {
+    let module_file_bytes = files
+        .iter()
+        .find(|(name, _)| name.as_ref() == "cue.mod/module.cue")
+        .map(|(_, bytes)| bytes.as_ref().to_vec())
+        .expect("module files must include cue.mod/module.cue");
+    let mut zip_bytes = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
+        for (name, bytes) in files {
+            zip.start_file(name.as_ref(), zip::write::SimpleFileOptions::default())
+                .expect("zip entry");
+            zip.write_all(bytes.as_ref()).expect("zip write");
+        }
+        zip.finish().expect("zip finish");
+    }
+    DownloadedModuleArchive {
+        module_file_bytes,
+        zip_bytes,
     }
 }
 
@@ -213,11 +233,13 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
         &mut std::io::sink(),
     )?;
 
-    let response = {
+    let (response, delay) = {
         let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
         state.requests.push(format!("{method} {target}"));
-        route(&state, addr, &target, authorization.as_deref())
+        let response = route(&state, addr, &target, authorization.as_deref());
+        (response, state.response_delay)
     };
+    std::thread::sleep(delay);
     let mut stream = stream;
     write!(
         stream,

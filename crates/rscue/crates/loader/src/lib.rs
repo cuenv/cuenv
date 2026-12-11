@@ -21,7 +21,9 @@ pub mod scanner;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
-pub use cache::{CueCacheLayout, escape_cue_path, escape_cue_version, read_validated_zip_entries};
+pub use cache::{
+    CueCacheLayout, escape_cue_path, escape_cue_version, read_validated_zip_entries, remove_cache_dir,
+};
 pub use error::LoaderError;
 pub use filter::{
     BuildDecision, BuildFilter, BuildFilterContext, BuildOptions, DefaultBuildFilter, ExcludeReason,

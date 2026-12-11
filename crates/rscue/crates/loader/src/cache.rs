@@ -1,5 +1,6 @@
 //! Local CUE module cache discovery, Go-compatible case escaping, and zip extraction.
 
+use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -8,6 +9,7 @@ use zip::ZipArchive;
 
 use crate::error::LoaderError;
 use crate::import_path::join_slash_subpath;
+use crate::registry::DownloadedModuleArchive;
 
 /// Resolves and manages the CUE module cache directory layout (`mod/extract` and `mod/download`).
 ///
@@ -108,8 +110,65 @@ impl CueCacheLayout {
         Ok(Some(dir))
     }
 
-    /// Extracts a downloaded module `.zip` and `.mod` archive into the OS disk cache
-    /// atomically using a `.partial` marker matching Go `cue`'s `modcache`.
+    /// Ensures `base_module@version` is extracted on disk, calling `download` only when neither
+    /// the extracted directory nor a cached `.zip` / `.mod` pair exists. Mirrors Go `cue`'s
+    /// `modcache.Fetch`:
+    ///
+    /// - `download/<module>/@v/<version>.lock` is held (an OS advisory lock, the same kind Go
+    ///   `cue` takes) while downloading and extracting, so concurrent `rscue` and `cue`
+    ///   processes never race; the cache is re-checked after acquiring it.
+    /// - A `.partial` marker exists while extracting; a directory left with one by a crashed
+    ///   writer is removed and extracted again.
+    /// - Extracted directories are made read-only; use [`remove_cache_dir`] to delete them.
+    pub fn ensure_extracted<D>(
+        &self,
+        base_module: &str,
+        version: &str,
+        download: D,
+    ) -> Result<PathBuf, LoaderError>
+    where
+        D: FnOnce() -> Result<DownloadedModuleArchive, LoaderError>,
+    {
+        let dir = self.extract_dir(base_module, version)?;
+        let partial_path = self.download_file(base_module, version, "partial")?;
+        let is_extracted = || dir.is_dir() && !partial_path.exists();
+        if is_extracted() {
+            return Ok(dir);
+        }
+        let _lock = self.lock_version(base_module, version)?;
+        if is_extracted() {
+            return Ok(dir);
+        }
+
+        let zip_path = self.download_file(base_module, version, "zip")?;
+        let mod_path = self.download_file(base_module, version, "mod")?;
+        let entries = if zip_path.is_file() && mod_path.is_file() {
+            let zip_bytes = std::fs::read(&zip_path).map_err(|e| cache_error(&zip_path, e))?;
+            read_validated_zip_entries(&zip_bytes)?
+        } else {
+            let archive = download()?;
+            // Validate before caching so a corrupt archive is never reused.
+            let entries = read_validated_zip_entries(&archive.zip_bytes)?;
+            write_atomic(&mod_path, &archive.module_file_bytes)?;
+            write_atomic(&zip_path, &archive.zip_bytes)?;
+            entries
+        };
+
+        // Safe under the lock: any existing directory was left by a writer that is gone.
+        remove_cache_dir(&dir).map_err(|e| cache_error(&dir, e))?;
+        std::fs::write(&partial_path, b"").map_err(|e| cache_error(&partial_path, e))?;
+        if let Err(err) = write_entries_to_disk(&dir, entries) {
+            if remove_cache_dir(&dir).is_ok() {
+                let _ = std::fs::remove_file(&partial_path);
+            }
+            return Err(err);
+        }
+        std::fs::remove_file(&partial_path).map_err(|e| cache_error(&partial_path, e))?;
+        make_dirs_read_only(&dir);
+        Ok(dir)
+    }
+
+    /// Extracts an already downloaded module archive into the disk cache (see [`Self::ensure_extracted`]).
     pub fn write_extracted_to_disk(
         &self,
         base_module: &str,
@@ -117,57 +176,29 @@ impl CueCacheLayout {
         mod_file_bytes: &[u8],
         zip_bytes: &[u8],
     ) -> Result<PathBuf, LoaderError> {
-        let extract_dir = self.extract_dir(base_module, version)?;
-        let partial_path = self.download_file(base_module, version, "partial")?;
-        let mod_path = self.download_file(base_module, version, "mod")?;
-        let zip_path = self.download_file(base_module, version, "zip")?;
+        self.ensure_extracted(base_module, version, || {
+            Ok(DownloadedModuleArchive {
+                module_file_bytes: mod_file_bytes.to_vec(),
+                zip_bytes: zip_bytes.to_vec(),
+            })
+        })
+    }
 
-        if let Some(parent) = partial_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| LoaderError::CacheError {
-                path: parent.to_path_buf(),
-                message: e.to_string(),
-            })?;
+    /// Takes the exclusive per-version lock file; released when the returned file is dropped.
+    fn lock_version(&self, base_module: &str, version: &str) -> Result<File, LoaderError> {
+        let path = self.download_file(base_module, version, "lock")?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| cache_error(parent, e))?;
         }
-
-        // If a stale partial extraction exists, remove it before re-extracting.
-        if partial_path.exists() && extract_dir.exists() {
-            let _ = std::fs::remove_dir_all(&extract_dir);
-        }
-
-        // Write .partial marker.
-        std::fs::write(&partial_path, b"").map_err(|e| LoaderError::CacheError {
-            path: partial_path.clone(),
-            message: e.to_string(),
-        })?;
-
-        if let Some(parent) = extract_dir.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| LoaderError::CacheError {
-                path: parent.to_path_buf(),
-                message: e.to_string(),
-            })?;
-        }
-        std::fs::create_dir_all(&extract_dir).map_err(|e| LoaderError::CacheError {
-            path: extract_dir.clone(),
-            message: e.to_string(),
-        })?;
-
-        if let Err(err) = extract_zip_entries_to_disk(&extract_dir, zip_bytes) {
-            let _ = std::fs::remove_dir_all(&extract_dir);
-            let _ = std::fs::remove_file(&partial_path);
-            return Err(err);
-        }
-
-        write_atomic(&mod_path, mod_file_bytes)?;
-        write_atomic(&zip_path, zip_bytes)?;
-
-        if let Err(err) = std::fs::remove_file(&partial_path) {
-            return Err(LoaderError::CacheError {
-                path: partial_path,
-                message: format!("failed to remove .partial marker: {err}"),
-            });
-        }
-
-        Ok(extract_dir)
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| cache_error(&path, e))?;
+        file.lock().map_err(|e| cache_error(&path, e))?;
+        Ok(file)
     }
 
     /// Extracts a downloaded module `.zip` archive directly into a [`MemoryFileSystem`]
@@ -195,37 +226,93 @@ impl CueCacheLayout {
     }
 }
 
+fn cache_error(path: &Path, err: std::io::Error) -> LoaderError {
+    LoaderError::CacheError {
+        path: path.to_path_buf(),
+        message: err.to_string(),
+    }
+}
+
+/// Writes via a process-unique temporary file and a rename, so readers never see partial data.
 fn write_atomic(path: &Path, data: &[u8]) -> Result<(), LoaderError> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data).map_err(|e| LoaderError::CacheError {
-        path: tmp.clone(),
-        message: e.to_string(),
-    })?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| cache_error(parent, e))?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, data).map_err(|e| cache_error(&tmp, e))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        LoaderError::CacheError {
-            path: path.to_path_buf(),
-            message: e.to_string(),
-        }
+        cache_error(path, e)
     })
 }
 
-fn extract_zip_entries_to_disk(extract_dir: &Path, zip_bytes: &[u8]) -> Result<(), LoaderError> {
-    let entries = read_validated_zip_entries(zip_bytes)?;
+fn write_entries_to_disk(dir: &Path, entries: Vec<(PathBuf, Vec<u8>)>) -> Result<(), LoaderError> {
+    std::fs::create_dir_all(dir).map_err(|e| cache_error(dir, e))?;
     for (rel_path, contents) in entries {
-        let dest = extract_dir.join(rel_path);
+        let dest = dir.join(rel_path);
         if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| LoaderError::CacheError {
-                path: parent.to_path_buf(),
-                message: e.to_string(),
-            })?;
+            std::fs::create_dir_all(parent).map_err(|e| cache_error(parent, e))?;
         }
-        std::fs::write(&dest, contents).map_err(|e| LoaderError::CacheError {
-            path: dest,
-            message: e.to_string(),
-        })?;
+        std::fs::write(&dest, contents).map_err(|e| cache_error(&dest, e))?;
     }
     Ok(())
+}
+
+/// Directories under `dir` (including `dir`), parents before children; symlinks are not followed.
+fn collect_dirs(dir: &Path, out: &mut Vec<PathBuf>) {
+    out.push(dir.to_path_buf());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            collect_dirs(&entry.path(), out);
+        }
+    }
+}
+
+/// Best-effort removal of write permission from `dir` and its subdirectories, like Go `cue`.
+fn make_dirs_read_only(dir: &Path) {
+    let mut dirs = Vec::new();
+    collect_dirs(dir, &mut dirs);
+    for dir in dirs.iter().rev() {
+        if let Ok(meta) = std::fs::metadata(dir) {
+            let mut perms = meta.permissions();
+            perms.set_readonly(true);
+            let _ = std::fs::set_permissions(dir, perms);
+        }
+    }
+}
+
+/// Removes a directory written by the module cache (whose directories are read-only), like
+/// Go `cue`'s `modcache.RemoveAll`. A missing directory is not an error.
+pub fn remove_cache_dir(dir: &Path) -> std::io::Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let mut dirs = Vec::new();
+    collect_dirs(dir, &mut dirs);
+    for dir in &dirs {
+        if let Ok(meta) = std::fs::metadata(dir) {
+            let _ = std::fs::set_permissions(dir, owner_writable(meta.permissions()));
+        }
+    }
+    std::fs::remove_dir_all(dir)
+}
+
+#[cfg(unix)]
+fn owner_writable(perms: std::fs::Permissions) -> std::fs::Permissions {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::Permissions::from_mode(perms.mode() | 0o700)
+}
+
+#[cfg(not(unix))]
+fn owner_writable(mut perms: std::fs::Permissions) -> std::fs::Permissions {
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    perms
 }
 
 /// Validates and reads all regular file entries from a CUE module zip archive.
