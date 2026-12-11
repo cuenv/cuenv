@@ -235,134 +235,13 @@ pub fn is_valid_semver(v: &str) -> bool {
 /// Falls back to lexical ordering if either string is not valid SemVer.
 pub fn compare_semver(a: &str, b: &str) -> Ordering {
     match (parse_semver(a), parse_semver(b)) {
-        (Some(pa), Some(pb)) => pa.cmp(&pb),
+        (Some(pa), Some(pb)) => pa.cmp_precedence(&pb),
         _ => a.cmp(b),
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ParsedSemver<'a> {
-    major: u64,
-    minor: u64,
-    patch: u64,
-    prerelease: Vec<PreIdent<'a>>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum PreIdent<'a> {
-    Numeric(u64),
-    Alpha(&'a str),
-}
-
-impl Ord for PreIdent<'_> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
-            (Self::Numeric(_), Self::Alpha(_)) => Ordering::Less,
-            (Self::Alpha(_), Self::Numeric(_)) => Ordering::Greater,
-            (Self::Alpha(a), Self::Alpha(b)) => a.cmp(b),
-        }
-    }
-}
-
-impl PartialOrd for PreIdent<'_> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for ParsedSemver<'_> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.major
-            .cmp(&other.major)
-            .then_with(|| self.minor.cmp(&other.minor))
-            .then_with(|| self.patch.cmp(&other.patch))
-            .then_with(|| match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
-                (true, true) => Ordering::Equal,
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => self.prerelease.cmp(&other.prerelease),
-            })
-    }
-}
-
-impl PartialOrd for ParsedSemver<'_> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-fn parse_semver(v: &str) -> Option<ParsedSemver<'_>> {
-    let rest = v.strip_prefix('v')?;
-    // Strip optional +buildmetadata
-    let core_pre = match rest.find('+') {
-        Some(idx) => {
-            let build = &rest[idx + 1..];
-            if build.is_empty()
-                || !build
-                    .split('.')
-                    .all(|seg| !seg.is_empty() && seg.bytes().all(is_pre_char))
-            {
-                return None;
-            }
-            &rest[..idx]
-        }
-        None => rest,
-    };
-
-    let (core, pre_str) = match core_pre.find('-') {
-        Some(idx) => (&core_pre[..idx], Some(&core_pre[idx + 1..])),
-        None => (core_pre, None),
-    };
-
-    let mut nums = core.split('.');
-    let maj_s = nums.next()?;
-    let min_s = nums.next()?;
-    let pat_s = nums.next()?;
-    if nums.next().is_some() {
-        return None;
-    }
-    let major = parse_semver_num(maj_s)?;
-    let minor = parse_semver_num(min_s)?;
-    let patch = parse_semver_num(pat_s)?;
-
-    let mut prerelease = Vec::new();
-    if let Some(pre) = pre_str {
-        if pre.is_empty() {
-            return None;
-        }
-        for seg in pre.split('.') {
-            if seg.is_empty() || !seg.bytes().all(is_pre_char) {
-                return None;
-            }
-            if seg.bytes().all(|b| b.is_ascii_digit()) {
-                let n = parse_semver_num(seg)?;
-                prerelease.push(PreIdent::Numeric(n));
-            } else {
-                prerelease.push(PreIdent::Alpha(seg));
-            }
-        }
-    }
-
-    Some(ParsedSemver {
-        major,
-        minor,
-        patch,
-        prerelease,
-    })
-}
-
-fn parse_semver_num(s: &str) -> Option<u64> {
-    if s.is_empty() || (s.len() > 1 && s.starts_with('0')) || !s.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    s.parse::<u64>().ok()
-}
-
-#[inline]
-fn is_pre_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'-'
+fn parse_semver(v: &str) -> Option<semver::Version> {
+    semver::Version::parse(v.strip_prefix('v')?).ok()
 }
 
 /// Checks if `s` is a valid CUE package identifier (`[_$a-zA-Z][_$a-zA-Z0-9]*` or unicode letter/digit).
@@ -491,6 +370,15 @@ mod tests {
 
         assert_eq!(compare_semver("v0.57.3", "v0.86.0"), Ordering::Less);
         assert_eq!(compare_semver("v1.0.0-alpha.1", "v1.0.0"), Ordering::Less);
+        assert!(is_valid_semver("v1.2.3-18446744073709551616"));
+        assert_eq!(
+            compare_semver("v1.2.3-18446744073709551615", "v1.2.3-18446744073709551616"),
+            Ordering::Less
+        );
+        assert_eq!(compare_semver("v1.2.3+z", "v1.2.3+a"), Ordering::Equal);
+        for invalid in ["1.2.3", "v1.2", "v1.2.3-01", "v1.2.3+", "v1.2.3+two..parts"] {
+            assert!(!is_valid_semver(invalid), "{invalid}");
+        }
         assert_eq!(
             compare_semver("v1.0.0-alpha.1", "v1.0.0-alpha.beta"),
             Ordering::Less

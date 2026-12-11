@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::error::LoaderError;
 use crate::import_path::{compare_semver, semver_major, split_module_version};
+use crate::scan_cursor::{ByteCursor, EscapeError};
 
 /// Parsed representation of `cue.mod/module.cue` (with optional `local-module.cue` overlay).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -500,22 +501,14 @@ fn merge_struct(
 
 struct ModParser<'a> {
     path: &'a Path,
-    src: &'a str,
-    bytes: &'a [u8],
-    pos: usize,
+    cursor: ByteCursor<'a>,
 }
 
 impl<'a> ModParser<'a> {
     fn new(path: &'a Path, src: &'a str) -> Self {
-        let mut pos = 0;
-        if src.starts_with('\u{FEFF}') {
-            pos = '\u{FEFF}'.len_utf8();
-        }
         Self {
             path,
-            src,
-            bytes: src.as_bytes(),
-            pos,
+            cursor: ByteCursor::new(src),
         }
     }
 
@@ -530,11 +523,11 @@ impl<'a> ModParser<'a> {
     fn parse_file_struct(&mut self) -> Result<BTreeMap<String, ModValue>, LoaderError> {
         let mut map = BTreeMap::new();
         loop {
-            self.skip_ws_comments_seps();
-            if self.pos >= self.bytes.len() {
+            self.cursor.skip_trivia(true);
+            if self.cursor.pos >= self.cursor.bytes.len() {
                 break;
             }
-            if self.peek() == Some(b'@') {
+            if self.cursor.peek() == Some(b'@') {
                 self.skip_attr()?;
                 continue;
             }
@@ -547,15 +540,15 @@ impl<'a> ModParser<'a> {
         self.expect_byte(b'{')?;
         let mut map = BTreeMap::new();
         loop {
-            self.skip_ws_comments_seps();
-            if self.peek() == Some(b'}') {
-                self.pos += 1;
+            self.cursor.skip_trivia(true);
+            if self.cursor.peek() == Some(b'}') {
+                self.cursor.pos += 1;
                 break;
             }
-            if self.pos >= self.bytes.len() {
+            if self.cursor.pos >= self.cursor.bytes.len() {
                 return Err(self.err("unterminated '{' in module.cue"));
             }
-            if self.peek() == Some(b'@') {
+            if self.cursor.peek() == Some(b'@') {
                 self.skip_attr()?;
                 continue;
             }
@@ -567,20 +560,20 @@ impl<'a> ModParser<'a> {
     fn parse_field_into(&mut self, map: &mut BTreeMap<String, ModValue>) -> Result<(), LoaderError> {
         let mut labels = Vec::new();
         loop {
-            self.skip_ws_and_comments();
+            self.cursor.skip_trivia(false);
             let label = self.parse_label()?;
             labels.push(label);
-            self.skip_ws_and_comments();
+            self.cursor.skip_trivia(false);
             // Accept optional `?` or `!` constraint markers on label
-            if matches!(self.peek(), Some(b'?' | b'!')) {
-                self.pos += 1;
-                self.skip_ws_and_comments();
+            if matches!(self.cursor.peek(), Some(b'?' | b'!')) {
+                self.cursor.pos += 1;
+                self.cursor.skip_trivia(false);
             }
-            if self.peek() != Some(b':') {
+            if self.cursor.peek() != Some(b':') {
                 return Err(self.err("expected ':' after field label in module.cue"));
             }
-            self.pos += 1;
-            self.skip_ws_and_comments();
+            self.cursor.pos += 1;
+            self.cursor.skip_trivia(false);
             // Look ahead: if next token starts another label followed by `:`, handle multi-label shorthand
             if self.is_next_label_field() {
                 continue;
@@ -591,7 +584,7 @@ impl<'a> ModParser<'a> {
         // Skip optional trailing field attributes `@foo(...)`
         loop {
             self.skip_horizontal_ws();
-            if self.peek() == Some(b'@') {
+            if self.cursor.peek() == Some(b'@') {
                 self.skip_attr()?;
             } else {
                 break;
@@ -603,23 +596,21 @@ impl<'a> ModParser<'a> {
     fn is_next_label_field(&self) -> bool {
         let mut probe = ModParser {
             path: self.path,
-            src: self.src,
-            bytes: self.bytes,
-            pos: self.pos,
+            cursor: self.cursor,
         };
         if probe.parse_label().is_err() {
             return false;
         }
-        probe.skip_ws_and_comments();
-        if matches!(probe.peek(), Some(b'?' | b'!')) {
-            probe.pos += 1;
-            probe.skip_ws_and_comments();
+        probe.cursor.skip_trivia(false);
+        if matches!(probe.cursor.peek(), Some(b'?' | b'!')) {
+            probe.cursor.pos += 1;
+            probe.cursor.skip_trivia(false);
         }
-        probe.peek() == Some(b':')
+        probe.cursor.peek() == Some(b':')
     }
 
     fn parse_label(&mut self) -> Result<String, LoaderError> {
-        match self.peek() {
+        match self.cursor.peek() {
             Some(b'"' | b'\'' | b'#') => self.parse_string(),
             Some(_) => self.parse_ident(),
             None => Err(self.err("unexpected EOF while expecting field label")),
@@ -627,8 +618,8 @@ impl<'a> ModParser<'a> {
     }
 
     fn parse_value(&mut self) -> Result<ModValue, LoaderError> {
-        self.skip_ws_and_comments();
-        match self.peek() {
+        self.cursor.skip_trivia(false);
+        match self.cursor.peek() {
             Some(b'{') => Ok(ModValue::Struct(self.parse_struct_body()?)),
             Some(b'[') => Ok(ModValue::List(self.parse_list()?)),
             Some(b'"' | b'\'' | b'#') => Ok(ModValue::Str(self.parse_string()?)),
@@ -653,12 +644,12 @@ impl<'a> ModParser<'a> {
         self.expect_byte(b'[')?;
         let mut items = Vec::new();
         loop {
-            self.skip_ws_comments_seps();
-            if self.peek() == Some(b']') {
-                self.pos += 1;
+            self.cursor.skip_trivia(true);
+            if self.cursor.peek() == Some(b']') {
+                self.cursor.pos += 1;
                 break;
             }
-            if self.pos >= self.bytes.len() {
+            if self.cursor.pos >= self.cursor.bytes.len() {
                 return Err(self.err("unterminated '[' in module.cue"));
             }
             items.push(self.parse_value()?);
@@ -667,8 +658,8 @@ impl<'a> ModParser<'a> {
     }
 
     fn parse_ident(&mut self) -> Result<String, LoaderError> {
-        let start = self.pos;
-        let rest = &self.src[self.pos..];
+        let start = self.cursor.pos;
+        let rest = &self.cursor.src[self.cursor.pos..];
         let mut end = 0usize;
         for (idx, ch) in rest.char_indices() {
             if idx == 0 {
@@ -688,131 +679,92 @@ impl<'a> ModParser<'a> {
                 rest.chars().next().unwrap_or('?')
             )));
         }
-        self.pos += end;
-        Ok(self.src[start..self.pos].to_owned())
+        self.cursor.pos += end;
+        Ok(self.cursor.src[start..self.cursor.pos].to_owned())
     }
 
     fn parse_string(&mut self) -> Result<String, LoaderError> {
-        let mut hashes = 0usize;
-        while self.peek() == Some(b'#') {
-            hashes += 1;
-            self.pos += 1;
-        }
-        let quote = match self.peek() {
+        let hashes = self.cursor.take_hashes();
+        let quote = match self.cursor.peek() {
             Some(q @ (b'"' | b'\'')) => q,
             _ => return Err(self.err("expected quote in string literal")),
         };
-        self.pos += 1;
-        let is_triple = self.bytes.get(self.pos) == Some(&quote)
-            && self.bytes.get(self.pos + 1) == Some(&quote);
-        if is_triple {
-            self.pos += 2;
-        }
+        let quotes = if self.cursor.take_delimiter(quote, 3, 0) {
+            3
+        } else {
+            self.cursor.pos += 1;
+            1
+        };
 
         let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
+        while self.cursor.pos < self.cursor.bytes.len() {
+            let b = self.cursor.bytes[self.cursor.pos];
             if b == b'\\' {
-                let mut esc_hashes = 0usize;
-                while self.bytes.get(self.pos + 1 + esc_hashes) == Some(&b'#') {
-                    esc_hashes += 1;
-                }
+                let esc_hashes = self.cursor.count_hashes(self.cursor.pos + 1);
                 if esc_hashes == hashes {
-                    self.pos += 1 + esc_hashes;
+                    self.cursor.pos += 1 + esc_hashes;
                     let ch = self.parse_escape()?;
                     out.push(ch);
                     continue;
                 }
                 out.push('\\');
-                self.pos += 1;
+                self.cursor.pos += 1;
                 continue;
             }
-            if b == quote {
-                if is_triple {
-                    if self.bytes.get(self.pos + 1) == Some(&quote)
-                        && self.bytes.get(self.pos + 2) == Some(&quote)
-                        && (0..hashes).all(|i| self.bytes.get(self.pos + 3 + i) == Some(&b'#'))
-                    {
-                        self.pos += 3 + hashes;
-                        return Ok(out);
-                    }
-                } else if (0..hashes).all(|i| self.bytes.get(self.pos + 1 + i) == Some(&b'#')) {
-                    self.pos += 1 + hashes;
-                    return Ok(out);
-                }
+            if b == quote && self.cursor.take_delimiter(quote, quotes, hashes) {
+                return Ok(out);
             }
-            let ch = self.src[self.pos..]
+            let ch = self.cursor.src[self.cursor.pos..]
                 .chars()
                 .next()
                 .ok_or_else(|| self.err("unexpected EOF in string"))?;
             out.push(ch);
-            self.pos += ch.len_utf8();
+            self.cursor.pos += ch.len_utf8();
         }
         Err(self.err("unterminated string literal in module.cue"))
     }
 
     fn parse_escape(&mut self) -> Result<char, LoaderError> {
-        let Some(&esc) = self.bytes.get(self.pos) else {
-            return Err(self.err("unterminated escape"));
-        };
-        self.pos += 1;
-        match esc {
-            b'a' => Ok('\x07'),
-            b'b' => Ok('\x08'),
-            b'f' => Ok('\x0c'),
-            b'n' => Ok('\n'),
-            b'r' => Ok('\r'),
-            b't' => Ok('\t'),
-            b'v' => Ok('\x0b'),
-            b'\\' => Ok('\\'),
-            b'/' => Ok('/'),
-            b'"' => Ok('"'),
-            b'\'' => Ok('\''),
-            b'x' => self.parse_hex(2),
-            b'u' => self.parse_hex(4),
-            b'U' => self.parse_hex(8),
-            _ => Err(self.err(format!("unsupported escape '\\{}'", esc as char))),
-        }
-    }
-
-    fn parse_hex(&mut self, len: usize) -> Result<char, LoaderError> {
-        let slice = self
-            .src
-            .get(self.pos..self.pos + len)
-            .ok_or_else(|| self.err("short hex escape"))?;
-        let code = u32::from_str_radix(slice, 16).map_err(|_| self.err("invalid hex escape"))?;
-        self.pos += len;
-        char::from_u32(code).ok_or_else(|| self.err("invalid unicode scalar"))
+        self.cursor.read_escape(false).map_err(|err| match err {
+            EscapeError::Unterminated => self.err("unterminated escape"),
+            EscapeError::Unknown(esc) => {
+                self.err(format!("unsupported escape '\\{}'", char::from(esc)))
+            }
+            EscapeError::ShortHex => self.err("short hex escape"),
+            EscapeError::InvalidHex(_) => self.err("invalid hex escape"),
+            EscapeError::InvalidScalar(_) => self.err("invalid unicode scalar"),
+            EscapeError::InvalidOctal => unreachable!("octal escapes are disabled"),
+        })
     }
 
     fn skip_attr(&mut self) -> Result<(), LoaderError> {
-        self.pos += 1; // '@'
+        self.cursor.pos += 1; // '@'
         let _ = self.parse_ident()?;
         self.expect_byte(b'(')?;
         let mut depth = 1usize;
-        while self.pos < self.bytes.len() && depth > 0 {
-            match self.bytes[self.pos] {
+        while self.cursor.pos < self.cursor.bytes.len() && depth > 0 {
+            match self.cursor.bytes[self.cursor.pos] {
                 b'(' => {
                     depth += 1;
-                    self.pos += 1;
+                    self.cursor.pos += 1;
                 }
                 b')' => {
                     depth -= 1;
-                    self.pos += 1;
+                    self.cursor.pos += 1;
                 }
                 b'"' | b'\'' | b'#' => {
                     let _ = self.parse_string()?;
                 }
-                _ => self.pos += 1,
+                _ => self.cursor.pos += 1,
             }
         }
         Ok(())
     }
 
     fn skip_number(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
+        while let Some(&b) = self.cursor.bytes.get(self.cursor.pos) {
             if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-') {
-                self.pos += 1;
+                self.cursor.pos += 1;
             } else {
                 break;
             }
@@ -820,57 +772,18 @@ impl<'a> ModParser<'a> {
     }
 
     fn expect_byte(&mut self, want: u8) -> Result<(), LoaderError> {
-        if self.peek() != Some(want) {
+        if self.cursor.peek() != Some(want) {
             return Err(self.err(format!("expected '{}'", want as char)));
         }
-        self.pos += 1;
+        self.cursor.pos += 1;
         Ok(())
     }
 
-    #[inline]
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
     fn skip_horizontal_ws(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
+        while let Some(&b) = self.cursor.bytes.get(self.cursor.pos) {
             if b == b' ' || b == b'\t' {
-                self.pos += 1;
+                self.cursor.pos += 1;
             } else {
-                break;
-            }
-        }
-    }
-
-    fn skip_ws_and_comments(&mut self) {
-        while let Some(b) = self.peek() {
-            if b.is_ascii_whitespace() {
-                self.pos += 1;
-            } else if b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/') {
-                self.skip_line_comment();
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn skip_ws_comments_seps(&mut self) {
-        while let Some(b) = self.peek() {
-            if b.is_ascii_whitespace() || b == b',' || b == b';' {
-                self.pos += 1;
-            } else if b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/') {
-                self.skip_line_comment();
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn skip_line_comment(&mut self) {
-        self.pos += 2;
-        while let Some(&b) = self.bytes.get(self.pos) {
-            self.pos += 1;
-            if b == b'\n' {
                 break;
             }
         }
@@ -970,5 +883,22 @@ deps: {
             mf.resolve_dep("example.com/ambig", None),
             Err(LoaderError::AmbiguousImport { .. })
         ));
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[test]
+    fn module_strings_preserve_raw_multiline_and_byte_delimiters() {
+        let path = Path::new("cue.mod/module.cue");
+        let raw = r##"#"""é \n \#u0061
+text"""#"##;
+        let mut parser = ModParser::new(path, raw);
+        assert_eq!(parser.parse_string().unwrap(), "é \\n a\ntext");
+        assert_eq!(parser.cursor.pos, raw.len());
+        assert_eq!(ModParser::new(path, r"'\x41'").parse_string().unwrap(), "A");
+        assert!(ModParser::new(path, r"'\101'").parse_string().is_err());
     }
 }

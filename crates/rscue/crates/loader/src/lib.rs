@@ -15,6 +15,7 @@ pub mod import_path;
 pub mod loader;
 pub mod modfile;
 pub mod registry;
+mod scan_cursor;
 pub mod scanner;
 
 pub use cache::{CueCacheLayout, escape_cue_path, escape_cue_version, read_validated_zip_entries};

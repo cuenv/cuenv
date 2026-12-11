@@ -2,13 +2,11 @@
 
 use std::fmt;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rscue_core::{BottomKind, CueFloat, CueInt, Span, ValueKind, ValueView};
 
 use crate::error::{ExportError, PathNode, format_path};
 use crate::writer::FormatWriter;
-
-const BASE64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Writes a [`CueInt`] directly into `w` with zero heap allocation for `i128` values.
 #[inline]
@@ -117,38 +115,12 @@ pub(crate) fn write_base64<W: FormatWriter + ?Sized>(
     w: &mut W,
     data: &[u8],
 ) -> Result<(), ExportError> {
-    if data.is_empty() {
-        return Ok(());
-    }
     let mut buf = [0u8; 64];
-    let mut out_len = 0usize;
-
-    for chunk in data.chunks(3) {
-        if out_len + 4 > buf.len() {
-            w.write_bytes_raw(&buf[..out_len])?;
-            out_len = 0;
-        }
-        let b0 = chunk[0] as usize;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
-
-        buf[out_len] = BASE64_ALPHABET[b0 >> 2];
-        buf[out_len + 1] = BASE64_ALPHABET[((b0 & 0x03) << 4) | (b1 >> 4)];
-        buf[out_len + 2] = if chunk.len() > 1 {
-            BASE64_ALPHABET[((b1 & 0x0f) << 2) | (b2 >> 6)]
-        } else {
-            b'='
-        };
-        buf[out_len + 3] = if chunk.len() > 2 {
-            BASE64_ALPHABET[b2 & 0x3f]
-        } else {
-            b'='
-        };
-        out_len += 4;
-    }
-
-    if out_len > 0 {
-        w.write_bytes_raw(&buf[..out_len])?;
+    for chunk in data.chunks(48) {
+        let written = STANDARD
+            .encode_slice(chunk, &mut buf)
+            .expect("48 input bytes fit in 64 Base64 bytes");
+        w.write_bytes_raw(&buf[..written])?;
     }
     Ok(())
 }
@@ -399,6 +371,21 @@ mod tests {
             let mut out = String::new();
             write_base64(&mut out, input).unwrap();
             assert_eq!(out, *expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod base64_tests {
+    use super::*;
+
+    #[test]
+    fn streams_standard_padded_base64() {
+        let input: Vec<_> = (0..=255).cycle().take(4097).collect();
+        for len in [0, 1, 2, 47, 48, 49, 4097] {
+            let mut output = Vec::new();
+            write_base64(&mut output, &input[..len]).unwrap();
+            assert_eq!(output, STANDARD.encode(&input[..len]).as_bytes());
         }
     }
 }

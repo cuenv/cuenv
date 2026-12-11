@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::error::LoaderError;
 use crate::import_path::{ImportPath, is_valid_cue_package_ident};
+use crate::scan_cursor::{ByteCursor, EscapeError};
 
 /// File-level build attribute appearing before the `package` clause (or first decl).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,22 +84,14 @@ impl HeaderScanner for FastHeaderScanner {
 
 struct Scanner<'a> {
     path: &'a Path,
-    src: &'a str,
-    bytes: &'a [u8],
-    pos: usize,
+    cursor: ByteCursor<'a>,
 }
 
 impl<'a> Scanner<'a> {
     fn new(path: &'a Path, src: &'a str) -> Self {
-        let mut pos = 0;
-        if src.starts_with('\u{FEFF}') {
-            pos = '\u{FEFF}'.len_utf8();
-        }
         Self {
             path,
-            src,
-            bytes: src.as_bytes(),
-            pos,
+            cursor: ByteCursor::new(src),
         }
     }
 
@@ -108,12 +101,12 @@ impl<'a> Scanner<'a> {
         // Phase 1: pre-package attributes (`@if(...)`, `@ignore()`, `@extern(...)`, etc.)
         // and optional `package <ident>` clause.
         loop {
-            self.skip_ws_comments_seps();
+            self.cursor.skip_trivia(true);
             if self.is_eof() {
                 return Ok(header);
             }
 
-            if self.peek() == Some(b'@') {
+            if self.cursor.peek() == Some(b'@') {
                 let (name, body, range) = self.scan_attr()?;
                 match name.as_str() {
                     "ignore" => {
@@ -142,12 +135,12 @@ impl<'a> Scanner<'a> {
             }
 
             if self.try_keyword("package") {
-                let checkpoint = self.pos;
-                self.skip_ws_and_comments();
+                let checkpoint = self.cursor.pos;
+                self.cursor.skip_trivia(false);
                 // Distinguish `package: ...` or `package = ...` (field label) from `package <ident>`.
-                if matches!(self.peek(), Some(b':' | b'=')) {
+                if matches!(self.cursor.peek(), Some(b':' | b'=')) {
                     // Field named `package`: no package clause in this file.
-                    self.pos = checkpoint;
+                    self.cursor.pos = checkpoint;
                     return Ok(header);
                 }
                 let (ident, ident_range) = self.scan_ident().ok_or_else(|| {
@@ -168,12 +161,12 @@ impl<'a> Scanner<'a> {
 
         // Phase 2: `import` declarations (also skips non-build attributes if after `package`).
         loop {
-            self.skip_ws_comments_seps();
+            self.cursor.skip_trivia(true);
             if self.is_eof() {
                 break;
             }
 
-            if self.peek() == Some(b'@') {
+            if self.cursor.peek() == Some(b'@') {
                 // Attribute after `package` or at top-level after package: skip without
                 // treating as build tag (per CUE spec).
                 let _ = self.scan_attr()?;
@@ -181,11 +174,11 @@ impl<'a> Scanner<'a> {
             }
 
             if self.try_keyword("import") {
-                let checkpoint = self.pos;
-                self.skip_ws_and_comments();
-                if matches!(self.peek(), Some(b':' | b'=')) {
+                let checkpoint = self.cursor.pos;
+                self.cursor.skip_trivia(false);
+                if matches!(self.cursor.peek(), Some(b':' | b'=')) {
                     // Field named `import: ...`, body starts here.
-                    self.pos = checkpoint;
+                    self.cursor.pos = checkpoint;
                     break;
                 }
                 self.scan_import_decl(&mut header.imports)?;
@@ -200,13 +193,13 @@ impl<'a> Scanner<'a> {
     }
 
     fn scan_import_decl(&mut self, out: &mut Vec<ScannedImport>) -> Result<(), LoaderError> {
-        self.skip_ws_and_comments();
-        if self.peek() == Some(b'(') {
-            self.pos += 1;
+        self.cursor.skip_trivia(false);
+        if self.cursor.peek() == Some(b'(') {
+            self.cursor.pos += 1;
             loop {
-                self.skip_ws_comments_seps();
-                if self.peek() == Some(b')') {
-                    self.pos += 1;
+                self.cursor.skip_trivia(true);
+                if self.cursor.peek() == Some(b')') {
+                    self.cursor.pos += 1;
                     break;
                 }
                 if self.is_eof() {
@@ -227,9 +220,9 @@ impl<'a> Scanner<'a> {
     }
 
     fn scan_import_spec(&mut self) -> Result<ScannedImport, LoaderError> {
-        self.skip_ws_and_comments();
+        self.cursor.skip_trivia(false);
         let mut alias = None;
-        if let Some(b) = self.peek()
+        if let Some(b) = self.cursor.peek()
             && b != b'"'
             && b != b'#'
             && b != b'\''
@@ -240,7 +233,7 @@ impl<'a> Scanner<'a> {
                 span: None,
             })?;
             alias = Some(ident.to_owned());
-            self.skip_ws_and_comments();
+            self.cursor.skip_trivia(false);
         }
         let (raw_path, byte_range) = self.scan_string_lit()?;
         let parsed = ImportPath::parse(&raw_path)?;
@@ -253,67 +246,67 @@ impl<'a> Scanner<'a> {
     }
 
     fn scan_attr(&mut self) -> Result<(String, String, (u32, u32)), LoaderError> {
-        let start = self.pos;
-        debug_assert_eq!(self.peek(), Some(b'@'));
-        self.pos += 1;
+        let start = self.cursor.pos;
+        debug_assert_eq!(self.cursor.peek(), Some(b'@'));
+        self.cursor.pos += 1;
         let (name, _) = self.scan_ident().ok_or_else(|| LoaderError::SyntaxError {
             path: self.path.to_path_buf(),
             message: "expected attribute name after '@'".to_owned(),
             span: None,
         })?;
         let name = name.to_owned();
-        if self.peek() != Some(b'(') {
+        if self.cursor.peek() != Some(b'(') {
             return Err(LoaderError::SyntaxError {
                 path: self.path.to_path_buf(),
                 message: format!("expected '(' after '@{name}'"),
                 span: None,
             });
         }
-        self.pos += 1;
-        let body_start = self.pos;
+        self.cursor.pos += 1;
+        let body_start = self.cursor.pos;
         let mut depth_paren = 1usize;
         let mut depth_brace = 0usize;
         let mut depth_bracket = 0usize;
 
-        while let Some(b) = self.peek() {
+        while let Some(b) = self.cursor.peek() {
             match b {
                 b'(' => {
                     depth_paren += 1;
-                    self.pos += 1;
+                    self.cursor.pos += 1;
                 }
                 b')' => {
                     depth_paren -= 1;
                     if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 {
-                        let body = self.src[body_start..self.pos].to_owned();
-                        self.pos += 1;
-                        return Ok((name, body, (start as u32, self.pos as u32)));
+                        let body = self.cursor.src[body_start..self.cursor.pos].to_owned();
+                        self.cursor.pos += 1;
+                        return Ok((name, body, (start as u32, self.cursor.pos as u32)));
                     }
-                    self.pos += 1;
+                    self.cursor.pos += 1;
                 }
                 b'{' => {
                     depth_brace += 1;
-                    self.pos += 1;
+                    self.cursor.pos += 1;
                 }
                 b'}' => {
                     depth_brace = depth_brace.saturating_sub(1);
-                    self.pos += 1;
+                    self.cursor.pos += 1;
                 }
                 b'[' => {
                     depth_bracket += 1;
-                    self.pos += 1;
+                    self.cursor.pos += 1;
                 }
                 b']' => {
                     depth_bracket = depth_bracket.saturating_sub(1);
-                    self.pos += 1;
+                    self.cursor.pos += 1;
                 }
-                b'/' if self.bytes.get(self.pos + 1) == Some(&b'/') => {
-                    self.skip_line_comment();
+                b'/' if self.cursor.bytes.get(self.cursor.pos + 1) == Some(&b'/') => {
+                    self.cursor.skip_line_comment();
                 }
                 b'"' | b'\'' | b'#' => {
                     self.skip_any_string_or_hash()?;
                 }
                 _ => {
-                    self.pos += 1;
+                    self.cursor.pos += 1;
                 }
             }
         }
@@ -326,83 +319,65 @@ impl<'a> Scanner<'a> {
     }
 
     fn skip_any_string_or_hash(&mut self) -> Result<(), LoaderError> {
-        let mut hashes = 0usize;
-        while self.peek() == Some(b'#') {
-            hashes += 1;
-            self.pos += 1;
-        }
-        let quote = match self.peek() {
+        let hashes = self.cursor.take_hashes();
+        let quote = match self.cursor.peek() {
             Some(q @ (b'"' | b'\'')) => q,
             _ => {
                 // Standalone `#` (e.g. `#Def` inside attribute)
                 if hashes == 0 {
-                    self.pos += 1;
+                    self.cursor.pos += 1;
                 }
                 return Ok(());
             }
         };
-        self.pos += 1;
-        let is_triple = self.bytes.get(self.pos) == Some(&quote)
-            && self.bytes.get(self.pos + 1) == Some(&quote);
-        if is_triple {
-            self.pos += 2;
-        }
+        let quotes = if self.cursor.take_delimiter(quote, 3, 0) {
+            3
+        } else {
+            self.cursor.pos += 1;
+            1
+        };
 
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
+        while self.cursor.pos < self.cursor.bytes.len() {
+            let b = self.cursor.bytes[self.cursor.pos];
             if b == b'\\' {
                 // Check if escape matches exact hash count: `\###`
-                let mut esc_hashes = 0usize;
-                while self.bytes.get(self.pos + 1 + esc_hashes) == Some(&b'#') {
-                    esc_hashes += 1;
-                }
+                let esc_hashes = self.cursor.count_hashes(self.cursor.pos + 1);
                 if esc_hashes == hashes {
-                    self.pos += 1 + esc_hashes;
-                    if self.bytes.get(self.pos) == Some(&b'(') {
+                    self.cursor.pos += 1 + esc_hashes;
+                    if self.cursor.bytes.get(self.cursor.pos) == Some(&b'(') {
                         // Interpolation `\(expr)` / `\#(expr)`: skip balanced parens
-                        self.pos += 1;
+                        self.cursor.pos += 1;
                         let mut depth = 1usize;
-                        while self.pos < self.bytes.len() && depth > 0 {
-                            match self.bytes[self.pos] {
+                        while self.cursor.pos < self.cursor.bytes.len() && depth > 0 {
+                            match self.cursor.bytes[self.cursor.pos] {
                                 b'(' => {
                                     depth += 1;
-                                    self.pos += 1;
+                                    self.cursor.pos += 1;
                                 }
                                 b')' => {
                                     depth -= 1;
-                                    self.pos += 1;
+                                    self.cursor.pos += 1;
                                 }
                                 b'"' | b'\'' | b'#' => {
                                     self.skip_any_string_or_hash()?;
                                 }
-                                _ => self.pos += 1,
+                                _ => self.cursor.pos += 1,
                             }
                         }
                         continue;
                     }
-                    if self.pos < self.bytes.len() {
-                        self.pos += 1;
+                    if self.cursor.pos < self.cursor.bytes.len() {
+                        self.cursor.pos += 1;
                     }
                     continue;
                 }
-                self.pos += 1;
+                self.cursor.pos += 1;
                 continue;
             }
-            if b == quote {
-                if is_triple {
-                    if self.bytes.get(self.pos + 1) == Some(&quote)
-                        && self.bytes.get(self.pos + 2) == Some(&quote)
-                        && self.has_n_hashes(self.pos + 3, hashes)
-                    {
-                        self.pos += 3 + hashes;
-                        return Ok(());
-                    }
-                } else if self.has_n_hashes(self.pos + 1, hashes) {
-                    self.pos += 1 + hashes;
-                    return Ok(());
-                }
+            if b == quote && self.cursor.take_delimiter(quote, quotes, hashes) {
+                return Ok(());
             }
-            self.pos += 1;
+            self.cursor.pos += 1;
         }
         Err(LoaderError::SyntaxError {
             path: self.path.to_path_buf(),
@@ -411,28 +386,20 @@ impl<'a> Scanner<'a> {
         })
     }
 
-    fn has_n_hashes(&self, start: usize, n: usize) -> bool {
-        (0..n).all(|i| self.bytes.get(start + i) == Some(&b'#'))
-    }
-
     fn scan_string_lit(&mut self) -> Result<(String, (u32, u32)), LoaderError> {
-        let start = self.pos;
-        let mut hashes = 0usize;
-        while self.peek() == Some(b'#') {
-            hashes += 1;
-            self.pos += 1;
-        }
-        if self.peek() != Some(b'"') {
+        let start = self.cursor.pos;
+        let hashes = self.cursor.take_hashes();
+        if self.cursor.peek() != Some(b'"') {
             return Err(LoaderError::SyntaxError {
                 path: self.path.to_path_buf(),
                 message: "expected quoted import path string".to_owned(),
                 span: None,
             });
         }
-        self.pos += 1;
+        self.cursor.pos += 1;
         let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
+        while self.cursor.pos < self.cursor.bytes.len() {
+            let b = self.cursor.bytes[self.cursor.pos];
             if b == b'\n' {
                 return Err(LoaderError::SyntaxError {
                     path: self.path.to_path_buf(),
@@ -441,33 +408,30 @@ impl<'a> Scanner<'a> {
                 });
             }
             if b == b'\\' {
-                let mut esc_hashes = 0usize;
-                while self.bytes.get(self.pos + 1 + esc_hashes) == Some(&b'#') {
-                    esc_hashes += 1;
-                }
+                let esc_hashes = self.cursor.count_hashes(self.cursor.pos + 1);
                 if esc_hashes == hashes {
-                    self.pos += 1 + esc_hashes;
+                    self.cursor.pos += 1 + esc_hashes;
                     let esc = self.scan_escape()?;
                     out.push(esc);
                     continue;
                 }
                 out.push('\\');
-                self.pos += 1;
+                self.cursor.pos += 1;
                 continue;
             }
-            if b == b'"' && self.has_n_hashes(self.pos + 1, hashes) {
-                self.pos += 1 + hashes;
-                return Ok((out, (start as u32, self.pos as u32)));
+            if b == b'"' && self.cursor.take_delimiter(b'"', 1, hashes) {
+                return Ok((out, (start as u32, self.cursor.pos as u32)));
             }
-            let ch = self.src[self.pos..].chars().next().ok_or_else(|| {
-                LoaderError::SyntaxError {
+            let ch = self.cursor.src[self.cursor.pos..]
+                .chars()
+                .next()
+                .ok_or_else(|| LoaderError::SyntaxError {
                     path: self.path.to_path_buf(),
                     message: "unexpected EOF in string literal".to_owned(),
                     span: None,
-                }
-            })?;
+                })?;
             out.push(ch);
-            self.pos += ch.len_utf8();
+            self.cursor.pos += ch.len_utf8();
         }
         Err(LoaderError::SyntaxError {
             path: self.path.to_path_buf(),
@@ -477,95 +441,41 @@ impl<'a> Scanner<'a> {
     }
 
     fn scan_escape(&mut self) -> Result<char, LoaderError> {
-        let Some(&esc) = self.bytes.get(self.pos) else {
-            return Err(LoaderError::SyntaxError {
+        self.cursor
+            .read_escape(true)
+            .map_err(|err| LoaderError::SyntaxError {
                 path: self.path.to_path_buf(),
-                message: "unterminated escape sequence".to_owned(),
+                message: match err {
+                    EscapeError::Unterminated => "unterminated escape sequence".into(),
+                    EscapeError::Unknown(esc) => format!("unknown escape '\\{}'", char::from(esc)),
+                    EscapeError::ShortHex => "short hex escape in string".into(),
+                    EscapeError::InvalidHex(slice) => format!("invalid hex escape '\\{slice}'"),
+                    EscapeError::InvalidScalar(code) => {
+                        format!("invalid unicode codepoint U+{code:X}")
+                    }
+                    EscapeError::InvalidOctal => "invalid octal escape in string".into(),
+                },
                 span: None,
-            });
-        };
-        self.pos += 1;
-        match esc {
-            b'a' => Ok('\x07'),
-            b'b' => Ok('\x08'),
-            b'f' => Ok('\x0c'),
-            b'n' => Ok('\n'),
-            b'r' => Ok('\r'),
-            b't' => Ok('\t'),
-            b'v' => Ok('\x0b'),
-            b'\\' => Ok('\\'),
-            b'/' => Ok('/'),
-            b'"' => Ok('"'),
-            b'\'' => Ok('\''),
-            b'x' => self.scan_hex_char(2),
-            b'u' => self.scan_hex_char(4),
-            b'U' => self.scan_hex_char(8),
-            b'0'..=b'7' => {
-                let mut val = u32::from(esc - b'0');
-                for _ in 0..2 {
-                    let Some(&d @ b'0'..=b'7') = self.bytes.get(self.pos) else {
-                        return Err(LoaderError::SyntaxError {
-                            path: self.path.to_path_buf(),
-                            message: "invalid octal escape in string".to_owned(),
-                            span: None,
-                        });
-                    };
-                    val = (val << 3) | u32::from(d - b'0');
-                    self.pos += 1;
-                }
-                char::from_u32(val).ok_or_else(|| LoaderError::SyntaxError {
-                    path: self.path.to_path_buf(),
-                    message: "invalid unicode scalar from octal escape".to_owned(),
-                    span: None,
-                })
-            }
-            _ => Err(LoaderError::SyntaxError {
-                path: self.path.to_path_buf(),
-                message: format!("unknown escape '\\{}'", esc as char),
-                span: None,
-            }),
-        }
-    }
-
-    fn scan_hex_char(&mut self, digits: usize) -> Result<char, LoaderError> {
-        let end = self.pos + digits;
-        let Some(slice) = self.src.get(self.pos..end) else {
-            return Err(LoaderError::SyntaxError {
-                path: self.path.to_path_buf(),
-                message: "short hex escape in string".to_owned(),
-                span: None,
-            });
-        };
-        let code = u32::from_str_radix(slice, 16).map_err(|_| LoaderError::SyntaxError {
-            path: self.path.to_path_buf(),
-            message: format!("invalid hex escape '\\{slice}'"),
-            span: None,
-        })?;
-        self.pos = end;
-        char::from_u32(code).ok_or_else(|| LoaderError::SyntaxError {
-            path: self.path.to_path_buf(),
-            message: format!("invalid unicode codepoint U+{code:X}"),
-            span: None,
-        })
+            })
     }
 
     fn try_keyword(&mut self, kw: &str) -> bool {
-        if !self.src[self.pos..].starts_with(kw) {
+        if !self.cursor.src[self.cursor.pos..].starts_with(kw) {
             return false;
         }
-        let after = self.pos + kw.len();
-        if let Some(ch) = self.src[after..].chars().next()
+        let after = self.cursor.pos + kw.len();
+        if let Some(ch) = self.cursor.src[after..].chars().next()
             && is_ident_continue(ch)
         {
             return false;
         }
-        self.pos = after;
+        self.cursor.pos = after;
         true
     }
 
     fn scan_ident(&mut self) -> Option<(&'a str, (u32, u32))> {
-        let start = self.pos;
-        let rest = &self.src[self.pos..];
+        let start = self.cursor.pos;
+        let rest = &self.cursor.src[self.cursor.pos..];
         let mut iter = rest.char_indices();
         let (_, first) = iter.next()?;
         if !is_ident_start(first) {
@@ -579,52 +489,16 @@ impl<'a> Scanner<'a> {
                 break;
             }
         }
-        self.pos = start + end;
-        Some((&self.src[start..self.pos], (start as u32, self.pos as u32)))
-    }
-
-    #[inline]
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+        self.cursor.pos = start + end;
+        Some((
+            &self.cursor.src[start..self.cursor.pos],
+            (start as u32, self.cursor.pos as u32),
+        ))
     }
 
     #[inline]
     fn is_eof(&self) -> bool {
-        self.pos >= self.bytes.len()
-    }
-
-    fn skip_ws_and_comments(&mut self) {
-        while let Some(b) = self.peek() {
-            if b.is_ascii_whitespace() {
-                self.pos += 1;
-            } else if b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/') {
-                self.skip_line_comment();
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn skip_ws_comments_seps(&mut self) {
-        while let Some(b) = self.peek() {
-            if b.is_ascii_whitespace() || b == b',' || b == b';' {
-                self.pos += 1;
-            } else if b == b'/' && self.bytes.get(self.pos + 1) == Some(&b'/') {
-                self.skip_line_comment();
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn skip_line_comment(&mut self) {
-        self.pos += 2;
-        while let Some(&b) = self.bytes.get(self.pos) {
-            self.pos += 1;
-            if b == b'\n' {
-                break;
-            }
-        }
+        self.cursor.pos >= self.cursor.bytes.len()
     }
 }
 
@@ -882,5 +756,29 @@ import (
             .unwrap();
         assert_eq!(h.package, None);
         assert!(h.imports.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[test]
+    fn import_string_preserves_byte_range_and_single_line_restriction() {
+        let input = r##"// é
+#"x/é\#u0061\#142"#"##;
+        let mut scanner = Scanner::new(Path::new("test.cue"), input);
+        scanner.cursor.skip_trivia(false);
+        let (decoded, (start, end)) = scanner.scan_string_lit().unwrap();
+        assert_eq!(decoded, "x/éab");
+        assert_eq!(
+            &input[start as usize..end as usize],
+            &input[input.find('#').unwrap()..]
+        );
+        assert!(
+            Scanner::new(Path::new("test.cue"), "\"a\nb\"")
+                .scan_string_lit()
+                .is_err()
+        );
     }
 }

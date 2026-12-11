@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -641,21 +642,14 @@ impl UreqOciRegistryClient {
 
         // Prefer OAuth2 refresh_token exchange if logged in; otherwise anonymous/Basic token GET.
         let login = self.logins.registries.get(host);
-        let mut token_url = String::from(realm);
-        let mut sep = if realm.contains('?') { '&' } else { '?' };
+        let mut req = self.agent.get(realm);
         if !service.is_empty() {
-            token_url.push(sep);
-            token_url.push_str("service=");
-            token_url.push_str(&percent_encode_query(service));
-            sep = '&';
+            req = req.query("service", service);
         }
         if !scope.is_empty() {
-            token_url.push(sep);
-            token_url.push_str("scope=");
-            token_url.push_str(&percent_encode_query(scope));
+            req = req.query("scope", scope);
         }
 
-        let mut req = self.agent.get(&token_url);
         if let Some(entry) = login
             && !entry.username.is_empty()
             && !entry.password.is_empty()
@@ -663,7 +657,7 @@ impl UreqOciRegistryClient {
             use std::fmt::Write as _;
             let mut creds = String::new();
             let _ = write!(creds, "{}:{}", entry.username, entry.password);
-            let encoded = base64_encode(creds.as_bytes());
+            let encoded = STANDARD.encode(creds.as_bytes());
             req = req.header("Authorization", &format!("Basic {encoded}"));
         }
 
@@ -689,17 +683,16 @@ impl UreqOciRegistryClient {
             if let Some(entry) = login
                 && !entry.refresh_token.is_empty()
             {
-                let form = format!(
-                    "scope={}&service={}&client_id=rscue-loader&grant_type=refresh_token&refresh_token={}",
-                    percent_encode_query(scope),
-                    percent_encode_query(service),
-                    percent_encode_query(&entry.refresh_token),
-                );
                 let mut post_resp = self
                     .agent
                     .post(realm)
-                    .header("Content-Type", "application/x-www-form-urlencoded")
-                    .send(form.as_bytes())
+                    .send_form([
+                        ("scope", scope),
+                        ("service", service),
+                        ("client_id", "rscue-loader"),
+                        ("grant_type", "refresh_token"),
+                        ("refresh_token", entry.refresh_token.as_str()),
+                    ])
                     .map_err(|e| LoaderError::RegistryError {
                         host: host.to_owned(),
                         status: None,
@@ -878,43 +871,6 @@ fn parse_bearer_challenge(header: &str) -> HashMap<String, String> {
     out
 }
 
-fn percent_encode_query(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
-}
-
-fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = chunk.get(1).copied().unwrap_or(0);
-        let b2 = chunk.get(2).copied().unwrap_or(0);
-        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
 fn load_cue_logins() -> CueLoginsFile {
     let candidates = [
         std::env::var("CUE_CONFIG_DIR")
@@ -943,7 +899,7 @@ fn load_cue_logins() -> CueLoginsFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::thread;
 
@@ -972,6 +928,92 @@ mod tests {
 
         let none_cfg = CueRegistryConfig::parse("none").unwrap();
         assert_eq!(none_cfg.resolve("github.com/cuenv/cuenv", "v0.86.0"), None);
+    }
+
+    #[test]
+    fn token_exchange_encodes_query_and_refresh_form() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, response) in [
+                ("401 Unauthorized", ""),
+                ("200 OK", r#"{"access_token":"new-token"}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut headers = String::new();
+                let mut content_len = 0;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_len = value.trim().parse().unwrap();
+                    }
+                    headers.push_str(&line);
+                }
+                let mut body = vec![0; content_len];
+                reader.read_exact(&mut body).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )
+                .unwrap();
+                requests.push((headers, body));
+            }
+            requests
+        });
+
+        let mut client = UreqOciRegistryClient::new(CueRegistryConfig::default());
+        client.logins.registries.insert(
+            addr.to_string(),
+            CueLoginEntry {
+                username: "u".into(),
+                password: "p".into(),
+                refresh_token: "a+b &é".into(),
+                ..Default::default()
+            },
+        );
+        let challenge = format!(
+            r#"Bearer realm="http://{addr}/token?keep=already%20encoded",service="s &+",scope="repository:x/y:pull""#
+        );
+        assert_eq!(
+            client
+                .exchange_challenge(&addr.to_string(), &challenge)
+                .unwrap()
+                .as_deref(),
+            Some("new-token")
+        );
+        let requests = server.join().unwrap();
+        assert!(requests[0].0.starts_with(
+            "GET /token?keep=already%20encoded&service=s%20%26%2B&scope=repository%3Ax%2Fy%3Apull HTTP/1.1\r\n"
+        ));
+        assert!(
+            requests[0]
+                .0
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case("authorization: Basic dTpw"))
+        );
+        assert!(requests[0].1.is_empty());
+        assert!(
+            requests[1]
+                .0
+                .starts_with("POST /token?keep=already%20encoded HTTP/1.1\r\n")
+        );
+        assert!(requests[1].0.lines().any(|line| {
+            line.eq_ignore_ascii_case("content-type: application/x-www-form-urlencoded")
+        }));
+        assert_eq!(
+            requests[1].1,
+            b"scope=repository%3Ax%2Fy%3Apull&service=s+%26%2B&client_id=rscue-loader&grant_type=refresh_token&refresh_token=a%2Bb+%26%C3%A9"
+        );
     }
 
     #[test]
