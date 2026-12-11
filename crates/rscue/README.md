@@ -105,6 +105,7 @@ CLI wall-clock medians (`rscue export` vs Go `cue export --out json` `v0.18.0` o
 
 ## Compatibility & Status
 
+- **CUE version tracking**: `rscue 0.18.x` tracks CUE `v0.18`, using patch bumps (`0.18.1`, `0.18.2`, ...) for `rscue` fixes and upstream CUE `v0.18.x` parity updates, and minor bumps (`0.19.0`) when targeting new CUE language versions.
 - **Tested against real projects**: Produces matching export/validation results across `rawkode-academy`, `cuenv`, `intar-dev`, and upstream `cuelang/cue` evaluation test suites (299/303 passing under CUE language compatibility mode, with zero hangs or stack overflows).
 - **What is not implemented yet**: Formatting and tooling commands (`fmt`, `def`, `trim`, `fix`, `import`, `cmd` / `tool/*` workflows, `mod`, `lsp`), `encoding/{toml,jsonschema,openapi,protobuf}`, and strict rejection of legacy pre-v0.18 `X=expr` prefix aliases when `language.version >= v0.18.0`.
 

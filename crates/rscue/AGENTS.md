@@ -133,6 +133,7 @@ All conformance baselines compare against `/go/bin/cue` (`v0.18.0`) using fixtur
 - **Triggers**:
   - `release: types: [published]`: tag `vX.Y.Z` must match `[workspace.package].version` in `Cargo.toml`.
   - `workflow_dispatch`: `dry_run: true` (default) runs `verify` (`cargo clippy`, `cargo test --workspace`, `cargo publish --workspace --dry-run --locked`) without uploading.
+- **Versioning policy**: `0.<cue-minor>.<rscue-patch>` tracks CUE's minor language line (`0.18.x` tracks CUE `v0.18`). Patch releases (`0.18.1`, `0.18.2`, ...) increment monotonically for both `rscue` fixes and upstream CUE `v0.18.y` parity updates (updating the `CUE language version` string in [`crates/cli/src/commands/version.rs`](crates/cli/src/commands/version.rs) when targeting a new upstream patch), and minor bumps (`0.19.0`) align with targeting CUE `v0.19`.
 - **Version bumps**: update `[workspace.package].version` and all 7 internal entries under `[workspace.dependencies]` in root `Cargo.toml`, refresh `Cargo.lock` (`cargo check --workspace`), and validate with `cargo publish --workspace --dry-run --locked -j 1`.
 - **OIDC Trusted Publishing**:
   1. Initial `0.18.0` crates (aligned with targeted CUE `v0.18.0`) must be published once locally (`cargo publish --workspace --locked`) so crates.io entries exist.
