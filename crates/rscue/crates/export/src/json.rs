@@ -62,6 +62,19 @@ impl JsonExporter {
         Self::new(JsonOptions::compact())
     }
 
+    #[inline]
+    fn lenient_null_or_err<W: FormatWriter + ?Sized>(
+        &self,
+        w: &mut W,
+        err: impl FnOnce() -> ExportError,
+    ) -> Result<(), ExportError> {
+        if self.options.lenient {
+            w.write_str("null")
+        } else {
+            Err(err())
+        }
+    }
+
     fn write_value<V, W>(
         &self,
         value: &V,
@@ -73,24 +86,27 @@ impl JsonExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
+        if self.options.lenient && depth > 256 {
+            return w.write_str("null");
+        }
         match value.kind() {
             ValueKind::Null => w.write_str("null"),
             ValueKind::Bool => match value.as_bool() {
                 Some(true) => w.write_str("true"),
                 Some(false) => w.write_str("false"),
-                None => Err(incomplete_error(value, path)),
+                None => self.lenient_null_or_err(w, || incomplete_error(value, path)),
             },
             ValueKind::Int => match value.as_int() {
                 Some(n) => write_cue_int(w, n),
-                None => Err(incomplete_error(value, path)),
+                None => self.lenient_null_or_err(w, || incomplete_error(value, path)),
             },
             ValueKind::Float => match value.as_float() {
                 Some(f) => write_cue_float(w, f, true),
-                None => Err(incomplete_error(value, path)),
+                None => self.lenient_null_or_err(w, || incomplete_error(value, path)),
             },
             ValueKind::String => match value.as_str() {
                 Some(s) => write_json_string(w, s, self.options.escape_html),
-                None => Err(incomplete_error(value, path)),
+                None => self.lenient_null_or_err(w, || incomplete_error(value, path)),
             },
             ValueKind::Bytes => match value.as_bytes() {
                 Some(bytes) => {
@@ -98,22 +114,33 @@ impl JsonExporter {
                     write_base64(w, bytes)?;
                     w.write_byte(b'"')
                 }
-                None => Err(incomplete_error(value, path)),
+                None => self.lenient_null_or_err(w, || incomplete_error(value, path)),
             },
             ValueKind::Struct => self.write_struct(value, w, depth, path),
             ValueKind::List => self.write_list(value, w, depth, path),
             ValueKind::Disjunction => match value.default_view() {
+                Some(def) if self.options.lenient => self.write_value(def, w, depth, path),
                 Some(def) => {
                     let resolved = resolve_concrete_view(def, path)?;
                     self.write_value(resolved, w, depth, path)
                 }
-                None => Err(ExportError::AmbiguousDisjunction {
+                None => self.lenient_null_or_err(w, || ExportError::AmbiguousDisjunction {
                     path: format_path(path),
                 }),
             },
-            ValueKind::Bottom => Err(bottom_error(value, path)),
+            ValueKind::Bottom => {
+                if self.options.lenient
+                    && value
+                        .bottom_info()
+                        .is_some_and(|info| info.kind.is_incomplete() || info.kind.is_cycle())
+                {
+                    w.write_str("null")
+                } else {
+                    Err(bottom_error(value, path))
+                }
+            }
             ValueKind::Top | ValueKind::Number | ValueKind::Bound | ValueKind::Validator => {
-                Err(incomplete_error(value, path))
+                self.lenient_null_or_err(w, || incomplete_error(value, path))
             }
         }
     }
@@ -141,12 +168,12 @@ impl JsonExporter {
             };
             let field_path = PathNode::field(path, &info.label);
             if !info.is_exported_data() {
-                if !info.is_optional {
+                if !self.options.lenient && !info.is_optional {
                     check_non_optional_bottoms(child, Some(&field_path))?;
                 }
                 continue;
             }
-            if info.is_required {
+            if info.is_required && !self.options.lenient {
                 return Err(ExportError::RequiredField {
                     path: format_path(Some(&field_path)),
                 });
@@ -173,7 +200,11 @@ impl JsonExporter {
                 w.write_byte(b':')?;
             }
 
-            self.write_value(child, w, depth + 1, Some(&field_path))?;
+            if info.is_required {
+                w.write_str("null")?;
+            } else {
+                self.write_value(child, w, depth + 1, Some(&field_path))?;
+            }
         }
 
         if wrote_any && pretty {
@@ -353,5 +384,76 @@ mod tests {
             .export_to_string(&obj)
             .unwrap();
         assert_eq!(out, "{\n  \"k\": 1\n}");
+    }
+
+    #[test]
+    fn json_lenient_mode_emits_null_for_incomplete_and_cycle_and_errors_on_conflict() {
+        use rscue_core::{BottomData, BottomKind, DisjunctionVariant, FieldInfo};
+
+        let root = MaterializedStruct::new()
+            .with_field(
+                "incomplete",
+                MaterializedValue::Bottom(BottomData::new(
+                    BottomKind::Incomplete,
+                    "incomplete int",
+                )),
+            )
+            .with_field(
+                "cycle",
+                MaterializedValue::Bottom(BottomData::new(BottomKind::Cycle, "cycle")),
+            )
+            .with_field("top", MaterializedValue::Top)
+            .with_field("non_concrete_int", MaterializedValue::Int(None))
+            .with_field(
+                "ambiguous",
+                MaterializedValue::Disjunction {
+                    variants: vec![
+                        DisjunctionVariant {
+                            is_default: false,
+                            value: MaterializedValue::int(1),
+                        },
+                        DisjunctionVariant {
+                            is_default: false,
+                            value: MaterializedValue::int(2),
+                        },
+                    ],
+                    default_index: None,
+                },
+            )
+            .with_field(
+                "def_incomplete",
+                MaterializedValue::Disjunction {
+                    variants: vec![DisjunctionVariant {
+                        is_default: true,
+                        value: MaterializedValue::Int(None),
+                    }],
+                    default_index: Some(0),
+                },
+            )
+            .with_field("num", MaterializedValue::int(42))
+            .with_field_info(
+                FieldInfo::regular("req").required(true),
+                MaterializedValue::String(None),
+            );
+        let root_val = MaterializedValue::Struct(root);
+
+        assert!(JsonExporter::compact().export_to_string(&root_val).is_err());
+        let out = JsonExporter::new(JsonOptions::compact().with_lenient(true))
+            .export_to_string(&root_val)
+            .unwrap();
+        assert_eq!(
+            out,
+            r#"{"incomplete":null,"cycle":null,"top":null,"non_concrete_int":null,"ambiguous":null,"def_incomplete":null,"num":42,"req":null}"#
+        );
+
+        let hard = MaterializedValue::Struct(MaterializedStruct::new().with_field(
+            "bad",
+            MaterializedValue::Bottom(BottomData::new(BottomKind::Conflict, "1 != 2")),
+        ));
+        assert!(
+            JsonExporter::new(JsonOptions::compact().with_lenient(true))
+                .export_to_string(&hard)
+                .is_err()
+        );
     }
 }

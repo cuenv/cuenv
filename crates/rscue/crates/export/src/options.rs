@@ -84,6 +84,10 @@ pub struct JsonOptions {
     pub escape_html: bool,
     /// Append a trailing newline `\n` after the root value (default: `true`).
     pub trailing_newline: bool,
+    /// Emit `null` instead of failing on incomplete, required, ambiguous-disjunction,
+    /// or cycle/incomplete-bottom values, and cap cyclic nesting at depth 256 (default: `false`).
+    #[serde(default)]
+    pub lenient: bool,
 }
 
 impl JsonOptions {
@@ -95,6 +99,7 @@ impl JsonOptions {
             pretty: true,
             escape_html: false,
             trailing_newline: true,
+            lenient: false,
         }
     }
 
@@ -106,6 +111,7 @@ impl JsonOptions {
             pretty: false,
             escape_html: false,
             trailing_newline: false,
+            lenient: false,
         }
     }
 
@@ -135,6 +141,13 @@ impl JsonOptions {
     #[inline]
     pub const fn with_trailing_newline(mut self, trailing_newline: bool) -> Self {
         self.trailing_newline = trailing_newline;
+        self
+    }
+
+    /// Enables or disables lenient mode (`null` for incomplete values and cycles).
+    #[inline]
+    pub const fn with_lenient(mut self, lenient: bool) -> Self {
+        self.lenient = lenient;
         self
     }
 }
