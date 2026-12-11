@@ -12,7 +12,6 @@ rescue-eval.workspace = true
 rescue-export.workspace = true
 rescue-hir.workspace = true
 rescue-loader.workspace = true
-rescue-stdlib.workspace = true
 rescue-syntax.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -24,7 +23,3 @@ criterion.workspace = true
 [[bench]]
 name = "cue_baseline"
 harness = false
-
-# Pre-wired workspace crates not yet invoked in Wave 1 until Wave 2-4 evaluator lands.
-[lints.cargo]
-unused_dependencies = "allow"

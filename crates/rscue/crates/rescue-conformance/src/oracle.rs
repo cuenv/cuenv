@@ -183,6 +183,11 @@ impl DiffOracle for GoCueOracle {
                 self.invoke_cli(work_dir, case.command, target, &case.extra_args)
             }
             CaseSource::Txtar { archive, .. } => {
+                if archive.directives.is_skipped_for(self.name())
+                    || archive.cue_files().next().is_none()
+                {
+                    return Ok(CaseOutcome::skipped("archive skipped or has no .cue files"));
+                }
                 let temp = TempCaseDir::new("txtar")?;
                 for file in archive.input_files() {
                     temp.write_file(&file.name, file.data.as_bytes())?;

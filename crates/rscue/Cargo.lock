@@ -935,10 +935,8 @@ dependencies = [
  "rescue-core",
  "rescue-eval",
  "rescue-export",
- "rescue-hir",
  "rescue-loader",
  "rescue-stdlib",
- "rescue-syntax",
  "serde_json",
  "thiserror",
 ]
@@ -954,7 +952,6 @@ dependencies = [
  "rescue-export",
  "rescue-hir",
  "rescue-loader",
- "rescue-stdlib",
  "rescue-syntax",
  "serde",
  "serde_json",
