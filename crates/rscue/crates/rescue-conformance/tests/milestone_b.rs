@@ -3,8 +3,8 @@ use std::path::Path;
 
 use rayon::prelude::*;
 use rescue_conformance::{
-    CaseOutcome, CueCommand, DiffKind, DiffOracle, DiffResult, GoCueOracle, RescueEvalRunner,
-    TestCaseInput, load_txtar_dir,
+    CueCommand, DiffKind, DiffOracle, GoCueOracle, RescueEvalRunner, TestCaseInput,
+    load_txtar_dir,
 };
 
 const MILESTONE_B_DIRS: &[&str] = &[
@@ -27,21 +27,10 @@ const MILESTONE_B_DIRS: &[&str] = &[
     "compile",
 ];
 
-/// Known upstream `cue/testdata` cases that currently trigger unbounded recursion / stack overflow
-/// in `rescue-eval` (reported as categorized reproducers for `eval` follow-up).
-const KNOWN_RECURSION_HANGS: &[(&str, &str)] = &[
-    ("eval/issue494.txtar", "pattern self-slice recursion a[rn] -> len(a[rn])"),
-    ("cycle/issue494.txtar", "pattern self-slice recursion a[rn] -> len(a[rn])"),
-    ("cycle/structural.txtar", "list structural cycle f: [f] / a: [a|int]"),
-    ("comprehensions/errors.txtar", "recursive disjunction #list { tail: #list | *null, if tail != null {} }"),
-    ("export/030.txtar", "recursive disjunction #Foo { ref: null | #Foo }"),
-];
-
 #[derive(Default)]
 struct DirSweepStats {
     total: usize,
     skipped: usize,
-    recursion_bug: usize,
     export_match: usize,
     export_exit_mismatch: usize,
     export_output_mismatch: usize,
@@ -90,7 +79,6 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
     }
 
     let filter_dir = std::env::var("MILESTONE_B_DIR").ok();
-    let include_hangs = std::env::var("MILESTONE_B_INCLUDE_HANGS").is_ok();
     let trace = std::env::var("MILESTONE_B_TRACE").is_ok();
     let runner = RescueEvalRunner::new();
     let mut all_cases = Vec::new();
@@ -119,29 +107,6 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
     let run_one = |(dir, rel, archive): &(String, String, rescue_conformance::TxtarArchive)| {
         if trace {
             eprintln!("TRACE START: {rel}");
-        }
-        if !include_hangs
-            && let Some((_, reason)) = KNOWN_RECURSION_HANGS.iter().find(|(p, _)| p == &rel.as_str())
-        {
-            let stub_fail = DiffResult {
-                case_id: rel.clone(),
-                kind: DiffKind::ExitStatusMismatch,
-                matches: false,
-                candidate: CaseOutcome {
-                    passed: false,
-                    skipped: false,
-                    exit_code: -1,
-                    stdout: String::new(),
-                    stderr: (*reason).to_string(),
-                    elapsed_ms: 0.0,
-                    diagnostics: Vec::new(),
-                    failure_reason: Some((*reason).to_string()),
-                },
-                reference: CaseOutcome::ok("", 0.0),
-                diff_summary: Some(format!("known recursion/stack overflow bug: {reason}")),
-                speedup_ratio: None,
-            };
-            return (dir.clone(), rel.clone(), Some(*reason), stub_fail.clone(), stub_fail, None);
         }
 
         let export_case = TestCaseInput::txtar(
@@ -173,7 +138,7 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
             None
         };
 
-        (dir.clone(), rel.clone(), None, exp_diff, eval_diff, parse_ok)
+        (dir.clone(), rel.clone(), exp_diff, eval_diff, parse_ok)
     };
 
     let outcomes: Vec<_> = if trace {
@@ -193,20 +158,9 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
     }
     let mut mismatch_buckets: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
 
-    for (dir, rel, recursion_reason, exp_diff, eval_diff, parse_ok) in &outcomes {
+    for (dir, rel, exp_diff, eval_diff, parse_ok) in &outcomes {
         let st = by_dir.entry(dir.clone()).or_default();
         st.total += 1;
-        if let Some(reason) = recursion_reason {
-            st.recursion_bug += 1;
-            mismatch_buckets
-                .entry("recursion_or_stack_overflow")
-                .or_default()
-                .push(format!("{rel}: {reason}"));
-            if st.samples.len() < 4 {
-                st.samples.push(format!("[recursion:{rel}] {reason}"));
-            }
-            continue;
-        }
 
         if exp_diff.kind == DiffKind::Skipped {
             st.skipped += 1;
@@ -284,14 +238,13 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
         sum_exp_match += st.export_match;
         sum_eval_match += st.eval_status_match;
         eprintln!(
-            "  {dir:15}: total={:3}, active={:3}, export_parity={:3}/{:3} (exit_diff={}, out_diff={}, rec_hang={}), eval_status_parity={:3}/{:3}{}",
+            "  {dir:15}: total={:3}, active={:3}, export_parity={:3}/{:3} (exit_diff={}, out_diff={}), eval_status_parity={:3}/{:3}{}",
             st.total,
             active,
             st.export_match,
             active,
             st.export_exit_mismatch,
             st.export_output_mismatch,
-            st.recursion_bug,
             st.eval_status_match,
             active,
             if *dir == "compile" {
@@ -316,8 +269,12 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
     if filter_dir.is_none() {
         assert_eq!(sum_total, 306, "expected all 306 Milestone B archives");
         assert!(
-            sum_exp_match >= 220,
-            "expected >= 220 export parity across active Milestone B archives, got {sum_exp_match}/{sum_active}"
+            sum_exp_match >= 267,
+            "expected >= 267 export parity across active Milestone B archives, got {sum_exp_match}/{sum_active}"
+        );
+        assert!(
+            sum_eval_match >= 244,
+            "expected >= 244 eval status parity across active Milestone B archives, got {sum_eval_match}/{sum_active}"
         );
     }
 }

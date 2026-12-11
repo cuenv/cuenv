@@ -163,8 +163,8 @@ fn milestone_a_baseline_differential_sweep() {
 
     assert_eq!(results.len(), 155, "expected 155 baseline targets");
     assert!(
-        total_matches >= 125,
-        "Milestone A export parity regressed below 125/155: got {total_matches}/155"
+        total_matches >= 154,
+        "Milestone A export parity regressed below 154/155: got {total_matches}/155"
     );
     assert!(
         !mismatch_buckets.contains_key("other"),
@@ -341,8 +341,8 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
         let total = checks.len();
         eprintln!("  baseline eval status parity: {eval_match}/{total}, vet status parity: {vet_match}/{total}");
         assert_eq!(total, 155);
-        assert!(eval_match >= 127, "eval status parity regressed below 127/155: {eval_match}/{total}");
-        assert!(vet_match >= 126, "vet status parity regressed below 126/155: {vet_match}/{total}");
+        assert!(eval_match >= 154, "eval status parity regressed below 154/155: {eval_match}/{total}");
+        assert!(vet_match >= 154, "vet status parity regressed below 154/155: {vet_match}/{total}");
     }
 
     // 4. Compiled `rescue` CLI binary differential parity check
