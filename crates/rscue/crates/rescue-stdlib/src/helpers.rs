@@ -246,17 +246,12 @@ pub fn require_list_raw<'a>(
     ))
 }
 
-/// Extracts elements from a closed list (errors with `Incomplete` if the list is open).
+/// Extracts the fixed prefix elements of a list (open lists like `[...string]` evaluate to their prefix).
 pub fn require_closed_list<'a>(
     v: &'a dyn ValueView,
     arg_desc: &str,
 ) -> Result<Vec<&'a dyn ValueView>, ValidatorError> {
-    let (elems, is_open) = require_list_raw(v, arg_desc)?;
-    if is_open {
-        return Err(ValidatorError::incomplete(format!(
-            "non-concrete open list for {arg_desc}"
-        )));
-    }
+    let (elems, _is_open) = require_list_raw(v, arg_desc)?;
     Ok(elems)
 }
 
@@ -328,11 +323,6 @@ pub fn require_concrete(v: &dyn ValueView, ctx: &str) -> Result<(), ValidatorErr
             }
         }
         ValueKind::List => {
-            if v.list_is_open() {
-                return Err(ValidatorError::incomplete(format!(
-                    "non-concrete open list in {ctx}"
-                )));
-            }
             for elem in v.iter_list() {
                 require_concrete(elem, ctx)?;
             }
@@ -398,9 +388,6 @@ pub fn cue_values_equal(a: &dyn ValueView, b: &dyn ValueView) -> Result<bool, Va
         (ValueKind::String, ValueKind::String) => Ok(a.as_str() == b.as_str()),
         (ValueKind::Bytes, ValueKind::Bytes) => Ok(a.as_bytes() == b.as_bytes()),
         (ValueKind::List, ValueKind::List) => {
-            if a.list_is_open() || b.list_is_open() {
-                return Err(ValidatorError::incomplete("cannot compare open lists"));
-            }
             if a.list_len() != b.list_len() {
                 return Ok(false);
             }

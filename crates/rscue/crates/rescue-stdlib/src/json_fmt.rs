@@ -81,11 +81,6 @@ pub fn marshal_json_stream(v: &dyn ValueView) -> Result<String, ValidatorError> 
             format!("json.MarshalStream requires a list, got {:?}", v.kind()),
         ));
     }
-    if v.list_is_open() {
-        return Err(ValidatorError::incomplete(
-            "non-concrete open list in json.MarshalStream",
-        ));
-    }
     let mut out = String::new();
     for elem in v.iter_list() {
         write_value_json(elem, &mut out)?;
@@ -170,11 +165,6 @@ fn write_value_json(v: &dyn ValueView, out: &mut String) -> Result<(), Validator
             out.push('"');
         }
         ValueKind::List => {
-            if v.list_is_open() {
-                return Err(ValidatorError::incomplete(
-                    "non-concrete open list in json.Marshal",
-                ));
-            }
             out.push('[');
             for (idx, elem) in v.iter_list().enumerate() {
                 if idx > 0 {

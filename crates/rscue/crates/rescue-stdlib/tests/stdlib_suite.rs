@@ -1186,3 +1186,138 @@ fn advanced_schema_and_template_edge_cases() {
         str_v("<li>&lt;b&gt;</li><li>ok</li>")
     );
 }
+
+#[test]
+fn open_list_and_yaml_plain_scalar_parity() {
+    let reg = DefaultStdlibRegistry::new();
+
+    let open_empty = MaterializedValue::List(MaterializedList::open(
+        Vec::new(),
+        Some(MaterializedValue::String(None)),
+    ));
+    let open_one = MaterializedValue::List(MaterializedList::open(
+        vec![int_v(1)],
+        Some(MaterializedValue::Int(None)),
+    ));
+    let open_two = MaterializedValue::List(MaterializedList::open(
+        vec![int_v(1), int_v(2)],
+        Some(MaterializedValue::Int(None)),
+    ));
+    let open_dup = MaterializedValue::List(MaterializedList::open(
+        vec![int_v(1), int_v(1)],
+        Some(MaterializedValue::Int(None)),
+    ));
+
+    // list.* operations on open lists use fixed prefix elements matching Go CUE
+    assert_eq!(
+        call_pkg(
+            &reg,
+            "list",
+            "Concat",
+            &[&list_v(vec![list_v(vec![str_v("hi")]), open_empty.clone()])]
+        ),
+        list_v(vec![str_v("hi")])
+    );
+    assert_eq!(
+        call_pkg(&reg, "list", "UniqueItems", &[&open_two]),
+        MaterializedValue::bool(true)
+    );
+    assert_eq!(
+        call_pkg(&reg, "list", "UniqueItems", &[&open_dup]),
+        MaterializedValue::bool(false)
+    );
+    assert_eq!(
+        call_pkg(
+            &reg,
+            "list",
+            "Contains",
+            &[&list_v(vec![open_one.clone()]), &list_v(vec![int_v(1)])]
+        ),
+        MaterializedValue::bool(true)
+    );
+    assert_eq!(
+        call_pkg(&reg, "list", "Reverse", &[&open_two]),
+        list_v(vec![int_v(2), int_v(1)])
+    );
+
+    // json.Marshal / json.MarshalStream with open lists
+    let obj_empty =
+        MaterializedValue::Struct(MaterializedStruct::new().with_field("k", open_empty));
+    let obj_one = MaterializedValue::Struct(MaterializedStruct::new().with_field("k", open_one));
+    assert_eq!(
+        call_pkg(&reg, "encoding/json", "Marshal", &[&obj_empty]),
+        str_v(r#"{"k":[]}"#)
+    );
+    assert_eq!(
+        call_pkg(&reg, "encoding/json", "Marshal", &[&obj_one]),
+        str_v(r#"{"k":[1]}"#)
+    );
+    assert_eq!(
+        call_pkg(
+            &reg,
+            "encoding/json",
+            "MarshalStream",
+            &[&list_v(vec![obj_empty.clone()])]
+        ),
+        str_v("{\"k\":[]}\n")
+    );
+
+    // yaml.Marshal / yaml.MarshalStream with open lists
+    assert_eq!(
+        call_pkg(&reg, "encoding/yaml", "Marshal", &[&obj_empty]),
+        str_v("k: []\n")
+    );
+    assert_eq!(
+        call_pkg(&reg, "encoding/yaml", "Marshal", &[&obj_one]),
+        str_v("k:\n  - 1\n")
+    );
+    assert_eq!(
+        call_pkg(
+            &reg,
+            "encoding/yaml",
+            "MarshalStream",
+            &[&list_v(vec![obj_empty])]
+        ),
+        str_v("k: []\n")
+    );
+
+    // YAML 1.2 plain-scalar rule for -, ?, :
+    let plain_obj = MaterializedValue::Struct(
+        MaterializedStruct::new()
+            .with_field("opt", str_v("--ipc=host"))
+            .with_field("a", str_v("-foo"))
+            .with_field("b", str_v("?foo"))
+            .with_field("c", str_v(":foo"))
+            .with_field("d", str_v("- bar"))
+            .with_field("e", str_v("-"))
+            .with_field("f", str_v("-123"))
+            .with_field("g", str_v(": bar"))
+            .with_field("h", str_v("? bar")),
+    );
+    let yaml_out = call_pkg(&reg, "encoding/yaml", "Marshal", &[&plain_obj]);
+    assert_eq!(
+        yaml_out,
+        str_v(
+            "opt: --ipc=host\n\
+             a: -foo\n\
+             b: ?foo\n\
+             c: :foo\n\
+             d: \"- bar\"\n\
+             e: \"-\"\n\
+             f: \"-123\"\n\
+             g: \": bar\"\n\
+             h: \"? bar\"\n"
+        )
+    );
+    let roundtrip = call_pkg(&reg, "encoding/yaml", "Unmarshal", &[&yaml_out]);
+    assert_eq!(field(&roundtrip, "opt"), str_v("--ipc=host"));
+    assert_eq!(field(&roundtrip, "a"), str_v("-foo"));
+    assert_eq!(field(&roundtrip, "b"), str_v("?foo"));
+    assert_eq!(field(&roundtrip, "c"), str_v(":foo"));
+    assert_eq!(field(&roundtrip, "d"), str_v("- bar"));
+    assert_eq!(field(&roundtrip, "e"), str_v("-"));
+    assert_eq!(field(&roundtrip, "f"), str_v("-123"));
+    assert_eq!(field(&roundtrip, "g"), str_v(": bar"));
+    assert_eq!(field(&roundtrip, "h"), str_v("? bar"));
+}
+

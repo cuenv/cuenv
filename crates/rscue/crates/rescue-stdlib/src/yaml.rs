@@ -47,11 +47,6 @@ pub fn marshal_yaml_stream(v: &dyn ValueView) -> Result<String, ValidatorError> 
             format!("yaml.MarshalStream requires a list, got {:?}", v.kind()),
         ));
     }
-    if v.list_is_open() {
-        return Err(ValidatorError::incomplete(
-            "non-concrete open list in yaml.MarshalStream",
-        ));
-    }
     let mut out = String::new();
     for (idx, elem) in v.iter_list().enumerate() {
         if idx > 0 {
@@ -146,11 +141,6 @@ fn emit_yaml_value(
             emit_yaml_string(s, indent, is_root_or_after_newline, out);
         }
         ValueKind::List => {
-            if v.list_is_open() {
-                return Err(ValidatorError::incomplete(
-                    "non-concrete open list in yaml.Marshal",
-                ));
-            }
             if v.list_len() == 0 {
                 out.push_str("[]");
                 return Ok(());
@@ -226,7 +216,7 @@ fn emit_yaml_value(
                         }
                     }
                     ValueKind::List => {
-                        if fv.list_len() == 0 && !fv.list_is_open() {
+                        if fv.list_len() == 0 {
                             out.push_str(": []");
                         } else {
                             out.push_str(":\n");
@@ -362,8 +352,13 @@ fn is_safe_plain_yaml_scalar(s: &str, is_key: bool) -> bool {
     let first = s.chars().next().expect("non-empty");
     if matches!(
         first,
-        '-' | '?' | ':' | ',' | '[' | ']' | '{' | '}' | '#' | '&' | '*' | '!' | '|' | '>' | '\'' | '"' | '%' | '@' | '`'
+        ',' | '[' | ']' | '{' | '}' | '#' | '&' | '*' | '!' | '|' | '>' | '\'' | '"' | '%' | '@' | '`'
     ) {
+        return false;
+    }
+    if matches!(first, '-' | '?' | ':')
+        && (s.len() == 1 || matches!(s.as_bytes()[1], b' ' | b'\t'))
+    {
         return false;
     }
     if s.contains(": ") || s.contains(" #") || s.ends_with(':') {
