@@ -1,0 +1,222 @@
+--- a/crates/evaluator/src/lib.rs
++++ b/crates/evaluator/src/lib.rs
+@@ -31,3 +31,5 @@
+     EvalContext, Evaluator, PackageTable, Subsumer, Unifier, UnifyHelper,
+ };
+ pub use value_view::{ArenaView, EvalNode, EvalValueView, EvaluatedValue};
++
++pub mod view_profile;
+--- a/crates/evaluator/src/value_view.rs
++++ b/crates/evaluator/src/value_view.rs
+@@ -1408,6 +1408,18 @@
+         arena: &'a EvalArena,
+         interner: &'a FxInterner,
+     ) -> Self {
++        if matches!(val, VertexValue::Struct(_) | VertexValue::List(_)) {
++            crate::view_profile::measure(|| Self::from_value_unmeasured(val, arena, interner))
++        } else {
++            Self::from_value_unmeasured(val, arena, interner)
++        }
++    }
++
++    fn from_value_unmeasured(
++        val: &'a VertexValue,
++        arena: &'a EvalArena,
++        interner: &'a FxInterner,
++    ) -> Self {
+         match val {
+             VertexValue::Top => Self::Top,
+             VertexValue::Bottom(b) => Self::Bottom {
+@@ -1490,7 +1502,7 @@
+                     if let Some(b) = crate::lattice::extract_first_hard_bottom(val, arena) {
+                         return Self::OwnedNode(Arc::new(EvalNode::Bottom(b.to_bottom_data())));
+                     }
+-                    return Self::from_value(scalar, arena, interner);
++                    return Self::from_value_unmeasured(scalar, arena, interner);
+                 }
+                 let mut fields = Vec::with_capacity(st.fields.len());
+                 let order = if st.field_chains.len() > 1 && st.export_order.len() != st.fields.len() {
+@@ -1515,7 +1527,7 @@
+                         is_hidden: kind.is_hidden(),
+                         attrs: slot.attrs.iter().map(|a| (**a).clone()).collect(),
+                     };
+-                    fields.push((info, Self::from_vertex(slot.value, arena, interner)));
++                    fields.push((info, Self::from_value_unmeasured(&arena.vertex(slot.value).value, arena, interner)));
+                 }
+                 Self::Struct {
+                     fields,
+@@ -1527,11 +1539,11 @@
+                 let elems = list
+                     .elems
+                     .iter()
+-                    .map(|&eid| Self::from_vertex(eid, arena, interner))
++                    .map(|&eid| Self::from_value_unmeasured(&arena.vertex(eid).value, arena, interner))
+                     .collect();
+                 let open_elem = list
+                     .open_elem
+-                    .map(|oe| Box::new(Self::from_vertex(oe, arena, interner)));
++                    .map(|oe| Box::new(Self::from_value_unmeasured(&arena.vertex(oe).value, arena, interner)));
+                 Self::List {
+                     elems,
+                     is_open: list.is_open,
+--- /dev/null
++++ b/crates/evaluator/src/view_profile.rs
+@@ -0,0 +1,62 @@
++use std::cell::Cell;
++use std::os::raw::{c_int, c_long};
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++
++const CLOCK_PROCESS_CPUTIME_ID: c_int = 2;
++const CLOCK_THREAD_CPUTIME_ID: c_int = 3;
++
++pub static MODE: AtomicU64 = AtomicU64::new(0);
++pub static TOTAL_ALLOCS: AtomicU64 = AtomicU64::new(0);
++pub static TOTAL_BYTES: AtomicU64 = AtomicU64::new(0);
++pub static VIEW_ALLOCS: AtomicU64 = AtomicU64::new(0);
++pub static VIEW_BYTES: AtomicU64 = AtomicU64::new(0);
++pub static VIEW_CPU_NS: AtomicU64 = AtomicU64::new(0);
++pub static CALLS: AtomicU64 = AtomicU64::new(0);
++thread_local! { static IN_VIEW: Cell<bool> = const { Cell::new(false) }; }
++
++#[repr(C)]
++struct Timespec {
++    sec: c_long,
++    nsec: c_long,
++}
++unsafe extern "C" {
++    fn clock_gettime(clock: c_int, ts: *mut Timespec) -> c_int;
++}
++fn cpu_ns(clock: c_int) -> u64 {
++    let mut ts = Timespec { sec: 0, nsec: 0 };
++    assert_eq!(unsafe { clock_gettime(clock, &mut ts) }, 0);
++    (ts.sec as u64) * 1_000_000_000 + ts.nsec as u64
++}
++pub fn process_cpu_ns() -> u64 {
++    cpu_ns(CLOCK_PROCESS_CPUTIME_ID)
++}
++
++pub fn record_allocation(bytes: usize) {
++    if MODE.load(Relaxed) == 1 {
++        TOTAL_ALLOCS.fetch_add(1, Relaxed);
++        TOTAL_BYTES.fetch_add(bytes as u64, Relaxed);
++        if IN_VIEW.get() {
++            VIEW_ALLOCS.fetch_add(1, Relaxed);
++            VIEW_BYTES.fetch_add(bytes as u64, Relaxed);
++        }
++    }
++}
++
++pub fn measure<T>(make: impl FnOnce() -> T) -> T {
++    let mode = MODE.load(Relaxed);
++    if mode == 0 || IN_VIEW.replace(true) {
++        return make();
++    }
++    CALLS.fetch_add(1, Relaxed);
++    let start = if mode == 2 {
++        cpu_ns(CLOCK_THREAD_CPUTIME_ID)
++    } else {
++        0
++    };
++    let result = make();
++    if mode == 2 {
++        VIEW_CPU_NS.fetch_add(cpu_ns(CLOCK_THREAD_CPUTIME_ID) - start, Relaxed);
++    }
++    IN_VIEW.set(false);
++    result
++}
+--- /dev/null
++++ b/crates/evaluator/examples/arena_view_profile.rs
+@@ -0,0 +1,93 @@
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::fmt::Write as _;
++use std::hint::black_box;
++use std::sync::atomic::Ordering::Relaxed;
++
++use rscue_core::ValueView;
++use rscue_evaluator::{CueEvaluator, EvalOptions, view_profile as profile};
++
++struct Allocator;
++
++unsafe impl GlobalAlloc for Allocator {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        profile::record_allocation(layout.size());
++        unsafe { System.alloc(layout) }
++    }
++
++    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
++        profile::record_allocation(layout.size());
++        unsafe { System.alloc_zeroed(layout) }
++    }
++
++    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
++        profile::record_allocation(size);
++        unsafe { System.realloc(ptr, layout, size) }
++    }
++
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        unsafe { System.dealloc(ptr, layout) }
++    }
++}
++
++#[global_allocator]
++static ALLOCATOR: Allocator = Allocator;
++
++fn source(workload: &str, records: usize, items: usize) -> String {
++    let mut src = match workload {
++        "stdlib" => String::from("import \"encoding/json\"\nresult: json.Marshal({\n"),
++        "validator" => format!("import \"struct\"\nresult: struct.MinFields({records}) & {{\n"),
++        _ => panic!("unknown workload"),
++    };
++    for i in 0..records {
++        write!(src, "rec{i}: {{items: [").unwrap();
++        for j in 0..items {
++            write!(src, "{{ id: {j}, enabled: true, label: \"name\" }},").unwrap();
++        }
++        src.push_str("]}\n");
++    }
++    src.push('}');
++    if workload == "stdlib" {
++        src.push(')');
++    }
++    src.push('\n');
++    src
++}
++
++fn main() {
++    let args: Vec<_> = std::env::args().collect();
++    let workload = &args[1];
++    let records = args[2].parse::<usize>().unwrap();
++    let items = args[3].parse::<usize>().unwrap();
++    let iterations = args[4].parse::<usize>().unwrap();
++    let mode = match args[5].as_str() {
++        "alloc" => 1,
++        "cpu" => 2,
++        "control" => 0,
++        _ => panic!(),
++    };
++    let source = source(workload, records, items);
++    let evaluator = CueEvaluator::new();
++    let options = EvalOptions::default();
++    for _ in 0..3 {
++        let result = evaluator.eval_source(&source, &options).unwrap();
++        let value = result.value.lookup_field("result").unwrap();
++        assert!(value.is_concrete(), "{:?}", value.bottom_info());
++    }
++    let start = profile::process_cpu_ns();
++    profile::MODE.store(mode, Relaxed);
++    for _ in 0..iterations {
++        black_box(evaluator.eval_source(&source, &options).unwrap());
++    }
++    profile::MODE.store(0, Relaxed);
++    let cpu = profile::process_cpu_ns() - start;
++    println!(
++        "{workload},{records},{items},{iterations},{},{cpu},{},{},{},{},{},{}",
++        args[5],
++        profile::VIEW_CPU_NS.load(Relaxed),
++        profile::CALLS.load(Relaxed),
++        profile::TOTAL_ALLOCS.load(Relaxed),
++        profile::VIEW_ALLOCS.load(Relaxed),
++        profile::TOTAL_BYTES.load(Relaxed),
++        profile::VIEW_BYTES.load(Relaxed)
++    );
++}

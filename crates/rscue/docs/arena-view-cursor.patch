@@ -1,0 +1,456 @@
+--- a/crates/evaluator/src/view_profile.rs
++++ b/crates/evaluator/src/view_profile.rs
+@@ -1,10 +1,11 @@
+ use std::cell::Cell;
+ use std::os::raw::{c_int, c_long};
+-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
+ const CLOCK_PROCESS_CPUTIME_ID: c_int = 2;
+ const CLOCK_THREAD_CPUTIME_ID: c_int = 3;
+
++pub static USE_CURSOR: AtomicBool = AtomicBool::new(false);
+ pub static MODE: AtomicU64 = AtomicU64::new(0);
+ pub static TOTAL_ALLOCS: AtomicU64 = AtomicU64::new(0);
+ pub static TOTAL_BYTES: AtomicU64 = AtomicU64::new(0);
+--- a/crates/evaluator/src/value_view.rs
++++ b/crates/evaluator/src/value_view.rs
+@@ -6,6 +6,8 @@
+ //! - [`EvalNode`]: memoized DAG node preserving shared subgraphs without duplication.
+ //! - [`EvaluatedValue`] / [`EvalValueView`]: owned evaluation output implementing [`ValueView`].
+
++pub(crate) mod cursor;
++
+ use std::cmp::Ordering;
+ use std::fmt;
+ use std::sync::Arc;
+--- a/crates/evaluator/src/eval_ops.rs
++++ b/crates/evaluator/src/eval_ops.rs
+@@ -1942,7 +1942,17 @@
+                 );
+             }
+
+-            let call_res = {
++            let call_res = if qname == "encoding/json.Marshal"
++                && arg_vids.len() == 1
++                && crate::view_profile::USE_CURSOR.load(std::sync::atomic::Ordering::Relaxed)
++            {
++                let view = crate::value_view::cursor::ArenaCursor::from_vertex(
++                    arg_vids[0],
++                    &state.arena,
++                    state.hir.interner(),
++                );
++                builtin.call(&[&view])
++            } else {
+                 let views: SmallVec<[ArenaView<'_>; 4]> = arg_vids
+                     .iter()
+                     .map(|&av| ArenaView::from_vertex(av, &state.arena, state.hir.interner()))
+--- a/crates/evaluator/examples/arena_view_profile.rs
++++ b/crates/evaluator/examples/arena_view_profile.rs
+@@ -68,6 +68,39 @@
+     let source = source(workload, records, items);
+     let evaluator = CueEvaluator::new();
+     let options = EvalOptions::default();
++    if workload == "stdlib" {
++        for fixture in [
++            source.as_str(),
++            r#"
++            import "encoding/json"
++            result: json.Marshal(close({
++                b: [1, {"_hidden-looking": "shown", _hidden: "hidden"}, 3]
++                a: 2 @tag(data)
++                skipped?: "optional"
++                _private: "hidden"
++                #def: "definition"
++            }))
++            "#,
++            r#"
++            import "encoding/json"
++            result: json.Marshal({b: 2, a!: int})
++            "#,
++        ] {
++            profile::USE_CURSOR.store(false, Relaxed);
++            let eager = evaluator.eval_source(fixture, &options).unwrap();
++            profile::USE_CURSOR.store(true, Relaxed);
++            let lazy = evaluator.eval_source(fixture, &options).unwrap();
++            let value = |o: &rscue_evaluator::EvalOutput| {
++                let result = o.value.lookup_field("result").unwrap();
++                (
++                    result.as_str().map(str::to_owned),
++                    format!("{:?}", result.bottom_info()),
++                )
++            };
++            assert_eq!(value(&eager), value(&lazy));
++        }
++    }
++    profile::USE_CURSOR.store(args.get(6).is_some_and(|a| a == "cursor"), Relaxed);
+     for _ in 0..3 {
+         let result = evaluator.eval_source(&source, &options).unwrap();
+         let value = result.value.lookup_field("result").unwrap();
+--- /dev/null
++++ b/crates/evaluator/src/value_view/cursor.rs
+@@ -0,0 +1,364 @@
++use super::ArenaView;
++use crate::graph::{EvalArena, FieldSlot, ListData, StructData, VertexId, VertexValue};
++use rscue_core::{
++    Attr, BottomInfo, BoundOp, CueFloat, CueInt, FieldInfo, FxInterner, Interner,
++    ValidatorConstraint, ValueKind, ValueView,
++};
++use rscue_parser::FieldConstraint;
++use std::cell::OnceCell;
++
++struct ListChildren<'a> {
++    elems: Vec<ArenaCursor<'a>>,
++    open_elem: Option<Box<ArenaCursor<'a>>>,
++}
++
++enum Children<'a> {
++    Struct(Vec<(&'a FieldSlot, ArenaCursor<'a>)>),
++    List(ListChildren<'a>),
++}
++
++pub(crate) struct ArenaCursor<'a> {
++    val: &'a VertexValue,
++    arena: &'a EvalArena,
++    interner: &'a FxInterner,
++    children: OnceCell<Children<'a>>,
++    fallback: OnceCell<Box<ArenaView<'a>>>,
++}
++
++impl<'a> ArenaCursor<'a> {
++    pub(crate) fn from_vertex(
++        id: VertexId,
++        arena: &'a EvalArena,
++        interner: &'a FxInterner,
++    ) -> Self {
++        Self {
++            val: &arena.vertex(id).value,
++            arena,
++            interner,
++            children: OnceCell::new(),
++            fallback: OnceCell::new(),
++        }
++    }
++
++    fn child(&self, id: VertexId) -> Self {
++        Self::from_vertex(id, self.arena, self.interner)
++    }
++
++    fn fallback(&self) -> &ArenaView<'a> {
++        self.fallback
++            .get_or_init(|| Box::new(ArenaView::from_value(self.val, self.arena, self.interner)))
++    }
++
++    fn plain_struct(&self) -> Option<&'a StructData> {
++        match self.val {
++            VertexValue::Struct(st) if st.embedded_scalar.is_none() => Some(st),
++            _ => None,
++        }
++    }
++
++    fn struct_children(&self, st: &'a StructData) -> &[(&'a FieldSlot, ArenaCursor<'a>)] {
++        let Children::Struct(fields) = self.children.get_or_init(|| {
++            crate::view_profile::measure(|| {
++                let computed_order;
++                let order = if st.field_chains.len() > 1 && st.export_order.len() != st.fields.len()
++                {
++                    computed_order = st.compute_export_order(self.interner);
++                    &computed_order
++                } else {
++                    &st.export_order
++                };
++                let ordered = order.len() == st.fields.len();
++                let fields = (0..st.fields.len()).map(|i| {
++                    let slot = &st.fields[if ordered { order[i] } else { i }];
++                    (slot, self.child(slot.value))
++                });
++                Children::Struct(fields.collect())
++            })
++        }) else {
++            unreachable!()
++        };
++        fields
++    }
++
++    fn list_children(&self, list: &'a ListData) -> &ListChildren<'a> {
++        let Children::List(children) = self.children.get_or_init(|| {
++            crate::view_profile::measure(|| {
++                Children::List(ListChildren {
++                    elems: list.elems.iter().map(|&id| self.child(id)).collect(),
++                    open_elem: list.open_elem.map(|id| Box::new(self.child(id))),
++                })
++            })
++        }) else {
++            unreachable!()
++        };
++        children
++    }
++
++    fn has_special_semantics(&self) -> bool {
++        match self.val {
++            VertexValue::Struct(st) => st.embedded_scalar.is_some(),
++            VertexValue::Int {
++                concrete: None,
++                bounds,
++                validators,
++            }
++            | VertexValue::Float {
++                concrete: None,
++                bounds,
++                validators,
++            }
++            | VertexValue::String {
++                concrete: None,
++                bounds,
++                validators,
++            }
++            | VertexValue::Bytes {
++                concrete: None,
++                bounds,
++                validators,
++            }
++            | VertexValue::Number { bounds, validators } => {
++                !(bounds.is_empty() && validators.is_empty())
++            }
++            VertexValue::Bound(_)
++            | VertexValue::Disjunction(_)
++            | VertexValue::Validator(_)
++            | VertexValue::Builtin(_) => true,
++            _ => false,
++        }
++    }
++}
++
++impl ValueView for ArenaCursor<'_> {
++    fn kind(&self) -> ValueKind {
++        match self.val {
++            VertexValue::Top => ValueKind::Top,
++            VertexValue::Bottom(_) => ValueKind::Bottom,
++            VertexValue::Null => ValueKind::Null,
++            VertexValue::Bool(_) => ValueKind::Bool,
++            VertexValue::Int { .. } => ValueKind::Int,
++            VertexValue::Float { .. } => ValueKind::Float,
++            VertexValue::Number { .. } => ValueKind::Number,
++            VertexValue::String { .. } => ValueKind::String,
++            VertexValue::Bytes { .. } => ValueKind::Bytes,
++            VertexValue::Struct(st) if st.embedded_scalar.is_none() => ValueKind::Struct,
++            VertexValue::List(_) => ValueKind::List,
++            _ => self.fallback().kind(),
++        }
++    }
++
++    fn is_concrete(&self) -> bool {
++        match self.val {
++            VertexValue::Struct(st) if st.embedded_scalar.is_none() => {
++                self.struct_children(st).iter().all(|(slot, cursor)| {
++                    !slot.label.kind().is_regular()
++                        || slot.constraint == FieldConstraint::Optional
++                        || (slot.constraint != FieldConstraint::Required && cursor.is_concrete())
++                })
++            }
++            VertexValue::List(list) => {
++                !list.is_open
++                    && self
++                        .list_children(list)
++                        .elems
++                        .iter()
++                        .all(ValueView::is_concrete)
++            }
++            _ if self.has_special_semantics() => self.fallback().is_concrete(),
++            _ => self.val.is_concrete_scalar(),
++        }
++    }
++
++    fn as_bool(&self) -> Option<bool> {
++        match self.val {
++            VertexValue::Bool(v) => *v,
++            _ if self.has_special_semantics() => self.fallback().as_bool(),
++            _ => None,
++        }
++    }
++
++    fn as_int(&self) -> Option<&CueInt> {
++        match self.val {
++            VertexValue::Int {
++                concrete: Some(v), ..
++            } => Some(v),
++            _ if self.has_special_semantics() => self.fallback().as_int(),
++            _ => None,
++        }
++    }
++
++    fn as_float(&self) -> Option<&CueFloat> {
++        match self.val {
++            VertexValue::Float {
++                concrete: Some(v), ..
++            } => Some(v),
++            _ if self.has_special_semantics() => self.fallback().as_float(),
++            _ => None,
++        }
++    }
++
++    fn as_str(&self) -> Option<&str> {
++        match self.val {
++            VertexValue::String {
++                concrete: Some(v), ..
++            } => Some(v),
++            _ if self.has_special_semantics() => self.fallback().as_str(),
++            _ => None,
++        }
++    }
++
++    fn as_bytes(&self) -> Option<&[u8]> {
++        match self.val {
++            VertexValue::Bytes {
++                concrete: Some(v), ..
++            } => Some(v),
++            _ if self.has_special_semantics() => self.fallback().as_bytes(),
++            _ => None,
++        }
++    }
++
++    fn bottom_info(&self) -> Option<BottomInfo<'_>> {
++        match self.val {
++            VertexValue::Bottom(b) => Some(BottomInfo {
++                kind: b.kind,
++                message: (&*b.message).into(),
++                span: b.span,
++                code: None,
++            }),
++            _ if self.has_special_semantics() => self.fallback().bottom_info(),
++            _ => None,
++        }
++    }
++
++    fn struct_len(&self) -> usize {
++        self.plain_struct().map_or_else(
++            || {
++                if self.has_special_semantics() {
++                    self.fallback().struct_len()
++                } else {
++                    0
++                }
++            },
++            |st| st.fields.len(),
++        )
++    }
++
++    fn struct_field(&self, index: usize) -> Option<(FieldInfo, &dyn ValueView)> {
++        if let Some(st) = self.plain_struct() {
++            let (slot, child) = self.struct_children(st).get(index)?;
++            let kind = slot.label.kind();
++            let info = FieldInfo {
++                label: self.interner.resolve(slot.label).to_string(),
++                label_id: Some(slot.label),
++                label_kind: kind,
++                is_optional: slot.constraint == FieldConstraint::Optional,
++                is_required: slot.constraint == FieldConstraint::Required,
++                is_definition: kind.is_definition(),
++                is_hidden: kind.is_hidden(),
++                attrs: slot.attrs.iter().map(|a| (**a).clone()).collect(),
++            };
++            Some((info, child))
++        } else if self.has_special_semantics() {
++            self.fallback().struct_field(index)
++        } else {
++            None
++        }
++    }
++
++    fn struct_attrs(&self) -> &[Attr] {
++        if let Some(st) = self.plain_struct() {
++            &st.attrs
++        } else if self.has_special_semantics() {
++            self.fallback().struct_attrs()
++        } else {
++            &[]
++        }
++    }
++
++    fn struct_is_closed(&self) -> bool {
++        if let Some(st) = self.plain_struct() {
++            st.is_closed && !st.has_ellipsis
++        } else {
++            self.has_special_semantics() && self.fallback().struct_is_closed()
++        }
++    }
++
++    fn list_len(&self) -> usize {
++        match self.val {
++            VertexValue::List(list) => list.elems.len(),
++            _ if self.has_special_semantics() => self.fallback().list_len(),
++            _ => 0,
++        }
++    }
++
++    fn list_elem(&self, index: usize) -> Option<&dyn ValueView> {
++        match self.val {
++            VertexValue::List(list) => self
++                .list_children(list)
++                .elems
++                .get(index)
++                .map(|child| child as &dyn ValueView),
++            _ if self.has_special_semantics() => self.fallback().list_elem(index),
++            _ => None,
++        }
++    }
++
++    fn list_is_open(&self) -> bool {
++        match self.val {
++            VertexValue::List(list) => list.is_open,
++            _ => self.has_special_semantics() && self.fallback().list_is_open(),
++        }
++    }
++
++    fn list_open_elem(&self) -> Option<&dyn ValueView> {
++        match self.val {
++            VertexValue::List(list) => self
++                .list_children(list)
++                .open_elem
++                .as_deref()
++                .map(|child| child as &dyn ValueView),
++            _ if self.has_special_semantics() => self.fallback().list_open_elem(),
++            _ => None,
++        }
++    }
++
++    fn bound_len(&self) -> usize {
++        if self.has_special_semantics() {
++            self.fallback().bound_len()
++        } else {
++            0
++        }
++    }
++
++    fn bound_at(&self, index: usize) -> Option<(BoundOp, &dyn ValueView)> {
++        self.has_special_semantics()
++            .then(|| self.fallback().bound_at(index))
++            .flatten()
++    }
++
++    fn disjunction_len(&self) -> usize {
++        if self.has_special_semantics() {
++            self.fallback().disjunction_len()
++        } else {
++            0
++        }
++    }
++
++    fn disjunction_variant(&self, index: usize) -> Option<(bool, &dyn ValueView)> {
++        self.has_special_semantics()
++            .then(|| self.fallback().disjunction_variant(index))
++            .flatten()
++    }
++
++    fn default_view(&self) -> Option<&dyn ValueView> {
++        self.has_special_semantics()
++            .then(|| self.fallback().default_view())
++            .flatten()
++    }
++
++    fn validator(&self) -> Option<&dyn ValidatorConstraint> {
++        self.has_special_semantics()
++            .then(|| self.fallback().validator())
++            .flatten()
++    }
++}
