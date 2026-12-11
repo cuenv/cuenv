@@ -1,0 +1,23 @@
+[package]
+name = "rscue-evaluator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bigdecimal.workspace = true
+num-bigint.workspace = true
+regex.workspace = true
+rscue-core.workspace = true
+rscue-hir.workspace = true
+rscue-loader.workspace = true
+rscue-stdlib.workspace = true
+rscue-parser.workspace = true
+rustc-hash.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rscue-export.workspace = true
+serde_json.workspace = true

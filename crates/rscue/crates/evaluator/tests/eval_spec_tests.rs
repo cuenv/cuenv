@@ -1,0 +1,1108 @@
+use rscue_core::{BottomKind, MemoryFileSystem, ValueKind, ValueView};
+use rscue_evaluator::{
+    CueEvaluator, CueSubsumer, EvalArena, EvalOptions, Subsumer, VertexValue, translate_re2_pattern,
+};
+use rscue_export::{export_cue, export_json, export_yaml};
+use std::path::Path;
+
+fn eval_src(src: &str) -> rscue_evaluator::EvalOutput {
+    CueEvaluator::new()
+        .eval_source(src, &EvalOptions::default())
+        .expect("eval_source failed")
+}
+
+fn eval_json(src: &str) -> serde_json::Value {
+    let out = eval_src(src);
+    let json = export_json(&out.value).expect("export_json failed");
+    serde_json::from_str(&json).expect("invalid json")
+}
+
+#[test]
+fn lattice_scalars_and_numeric_disjointness() {
+    let j = eval_json(
+        r#"
+        n: null
+        b: true
+        i: 42
+        f: 2.75
+        s: "hello"
+        bs: 'abc'
+        sum_i: 10 + 32
+        sum_f: 10 + 2.5
+        div_exact: 4 / 2
+        div_frac: 1 / 2
+        eq_num: 1 == 1.0
+        "#,
+    );
+    assert_eq!(j["n"], serde_json::json!(null));
+    assert_eq!(j["b"], serde_json::json!(true));
+    assert_eq!(j["i"], serde_json::json!(42));
+    assert_eq!(j["f"], serde_json::json!(2.75));
+    assert_eq!(j["s"], serde_json::json!("hello"));
+    assert_eq!(j["bs"], serde_json::json!("YWJj"));
+    assert_eq!(j["sum_i"], serde_json::json!(42));
+    assert_eq!(j["sum_f"], serde_json::json!(12.5));
+    assert_eq!(j["div_exact"], serde_json::json!(2));
+    assert_eq!(j["div_frac"], serde_json::json!(0.5));
+    assert_eq!(j["eq_num"], serde_json::json!(true));
+
+    // int & float are disjoint!
+    let conflict = eval_src("x: 1 & 1.0");
+    let x = conflict.value.lookup_field("x").unwrap();
+    assert_eq!(x.kind(), ValueKind::Bottom);
+    assert_eq!(x.bottom_info().unwrap().kind, BottomKind::Conflict);
+
+    // int & number == int, float & number == float
+    let num_ok = eval_json("a: 1 & number, b: 1.0 & number");
+    assert_eq!(num_ok["a"], serde_json::json!(1));
+    assert_eq!(num_ok["b"], serde_json::json!(1.0));
+}
+
+#[test]
+fn bounds_simplification_and_float_promotion() {
+    let j = eval_json(
+        r#"
+        a1: >=1 & <=5 & 3
+        a2: >=0 & <=7 & >=3 & <=10 & 5
+        s1: >="d" & <="z" & "e"
+        n1: !=null & 1
+        r1: =~"^[a-z]+$" & "hello"
+        r2: !~"bad" & "good"
+        re2_v: !~"^[\\s\\v\\pZ\\x{85}]|[\\s\\v\\pZ\\x{85}]$" & "clean"
+        "#,
+    );
+    assert_eq!(j["a1"], serde_json::json!(3));
+    assert_eq!(j["a2"], serde_json::json!(5));
+    assert_eq!(j["s1"], serde_json::json!("e"));
+    assert_eq!(j["n1"], serde_json::json!(1));
+    assert_eq!(j["r1"], serde_json::json!("hello"));
+    assert_eq!(j["r2"], serde_json::json!("good"));
+    assert_eq!(j["re2_v"], serde_json::json!("clean"));
+
+    // RE2 translator check
+    assert_eq!(
+        translate_re2_pattern(r"^[\s\v\pZ\x{85}]$").as_ref(),
+        r"^[\s\x0B\p{Z}\x{85}]$"
+    );
+
+    // Conflicting bounds
+    for bad in [
+        "x: >3 & <3",
+        "x: >=3 & <3",
+        "x: int & >=1.1 & <=1.3",
+        "x: !=3 & \"hi\"",
+        "x: =~\"a\" & 'a'",
+        "x: !=null & null",
+        "x: >=1 & <=5 & 6",
+    ] {
+        let out = eval_src(bad);
+        let x = out.value.lookup_field("x").unwrap();
+        assert_eq!(x.kind(), ValueKind::Bottom, "expected bottom for {bad}");
+    }
+
+    // Default Go CUE v0.18.0 mode: 2 & >1.0 & <3.0 -> 2 (int)
+    let out_v18 = eval_src("x: 2 & >1.0 & <3.0");
+    let x18 = out_v18.value.lookup_field("x").unwrap();
+    assert_eq!(x18.kind(), ValueKind::Int);
+
+    // Spec float promotion mode: 2 & >1.0 & <3.0 -> 2.0 (float)
+    let out_spec = CueEvaluator::new()
+        .eval_source(
+            "x: 2 & >1.0 & <3.0",
+            &EvalOptions::default().with_promote_float_bounds(true),
+        )
+        .unwrap();
+    let x_spec = out_spec.value.lookup_field("x").unwrap();
+    assert_eq!(x_spec.kind(), ValueKind::Float);
+}
+
+#[test]
+fn disjunctions_defaults_and_rules_u0_to_m3() {
+    let j = eval_json(
+        r#"
+        d2: (*1 | 2) & int
+        d3: (*1 | 2) & (*2 | 3)
+        d5: (*1 | 2) | *3
+        d6: (*1 | 2) & (*1 | 3)
+        d7: (*{a: 1} | {a: 2}) & {a: int}
+        d8: (*{a: 1, b: *10 | 20} | {a: 2})
+        arith: (*1 | 2) + (2 | *3)
+        sel: (*{ y: 1 } | { y: 2 }).y
+        prune_incomp: (_x + 1) | 2
+        _x: int
+        "#,
+    );
+    assert_eq!(j["d2"], serde_json::json!(1));
+    assert_eq!(j["d3"], serde_json::json!(2));
+    assert_eq!(j["d5"], serde_json::json!(3));
+    assert_eq!(j["d6"], serde_json::json!(1));
+    assert_eq!(j["d7"], serde_json::json!({"a": 1}));
+    assert_eq!(j["d8"], serde_json::json!({"a": 1, "b": 10}));
+    assert_eq!(j["arith"], serde_json::json!(4));
+    assert_eq!(j["sel"], serde_json::json!(1));
+    assert_eq!(j["prune_incomp"], serde_json::json!(2));
+
+    // Conflicting defaults (*1 | 2) & (1 | *2) -> ambiguous (no default)
+    let ambig = eval_src("d1: (*1 | 2) & (1 | *2)");
+    let d1 = ambig.value.lookup_field("d1").unwrap();
+    assert_eq!(d1.kind(), ValueKind::Disjunction);
+    assert!(d1.default_view().is_none());
+
+    // Multiple marked defaults (*1 | *2) -> ambiguous (no default)
+    let multi = eval_src("d4: (*1 | *2)");
+    let d4 = multi.value.lookup_field("d4").unwrap();
+    assert_eq!(d4.kind(), ValueKind::Disjunction);
+    assert!(d4.default_view().is_none());
+}
+
+#[test]
+fn structs_late_binding_mutual_refs_and_closedness() {
+    let j = eval_json(
+        r#"
+        a: b + 1
+        b: 2
+        mutA: { x: 1, y: mutB.x + 1 }
+        mutB: { x: mutA.x + 10, y: 2 }
+
+        #Schema: {
+            name!: string
+            let upper = name + "_ok"
+            nested: {
+                tag: upper
+            }
+        }
+        inst: #Schema & { name: "svc" }
+
+        // Pre-v0.18 embedding bypasses closedness for sibling in same literal, stays closed to external `&`
+        #A: { a: int }
+        emb: { #A, b: 1 } & { a: 10, b: 1 }
+
+        // Scalar embedding with definitions
+        sc: { int, #D: 1 } & 42
+        sc_def: sc.#D
+
+        // PostfixOpen shallowly opens top-level closed struct while keeping nested closed
+        #Base: {
+            a: int
+            sub: { x: int }
+        }
+        opened: { #Base..., extra: 99, a: 1, sub: { x: 2 } }
+        "#,
+    );
+    assert_eq!(j["a"], serde_json::json!(3));
+    assert_eq!(j["mutA"], serde_json::json!({"x": 1, "y": 12}));
+    assert_eq!(j["mutB"], serde_json::json!({"x": 11, "y": 2}));
+    assert_eq!(
+        j["inst"],
+        serde_json::json!({"name": "svc", "nested": {"tag": "svc_ok"}})
+    );
+    assert_eq!(j["emb"], serde_json::json!({"a": 10, "b": 1}));
+    assert_eq!(j["sc"], serde_json::json!(42));
+    assert_eq!(j["sc_def"], serde_json::json!(1));
+    assert_eq!(
+        j["opened"],
+        serde_json::json!({"a": 1, "extra": 99, "sub": {"x": 2}})
+    );
+
+    // PostfixOpen opens inherited sub-structs; re-embedding inside a new #Definition closes them again.
+    let opened_sub = eval_json(
+        "#Base: { a: int, sub: { x: int } }, ok: { #Base..., a: 1, sub: { x: 2, extra: 3 } }",
+    );
+    assert_eq!(
+        opened_sub["ok"],
+        serde_json::json!({"a": 1, "sub": {"x": 2, "extra": 3}})
+    );
+
+    // Closedness errors
+    for bad in [
+        "#A: { a: int }, x: #A & { a: 1, extra: 2 }",
+        "x: close({ a: int }) & { a: 1, extra: 2 }",
+        "#A: { a: int }, emb: { #A, b: 1 }, bad: emb & { extra: 2 }",
+        "#Base: { a: int, sub: { x: int } }, #Outer: { #Base..., a: 1 }, bad: #Outer & { sub: { x: 2, extra: 3 } }",
+    ] {
+        let out = eval_src(bad);
+        assert!(
+            out.value.collect_errors().iter().any(|e| e.kind == BottomKind::NotAllowedField),
+            "expected NotAllowedField for {bad}, got {:?}",
+            out.value.collect_errors()
+        );
+    }
+
+    // Hidden fields exempt from closedness
+    let hid_ok = eval_json("#A: { a: int }, x: #A & { a: 1, _h: 99 }");
+    assert_eq!(hid_ok["x"], serde_json::json!({"a": 1}));
+}
+
+#[test]
+fn comprehensions_for_if_let_try_fallback_and_patterns() {
+    let j = eval_json(
+        r#"
+        @experiment(try)
+
+        items: [1, 2, 3]
+        doubled: [for i, v in items if v > 1 { i * 10 + v }]
+        obj: {
+            for k, v in { x: 1, y: 2 } {
+                "\(k)_out": v + 10
+            }
+        }
+        cond_chain: {
+            a?: int
+            if a != _|_ {
+                b: a + 1
+            }
+            if true {
+                a: 5
+            }
+        }
+        try_opt: {
+            s: { b: 1, opt?: string }
+            hit: {
+                try x = s.b? { val: x } else { val: 99 }
+            }
+            miss: {
+                try x = s.opt? { val: x } else { val: "fallback" }
+            }
+            empty_for: {
+                for z in [] { val: z } otherwise { val: "empty" }
+            }
+        }
+        pat: {
+            [=~"^num_"]: int
+            [~(K, _)]: _
+            num_a: 10
+            num_b: 20
+        }
+        alias_pat: {
+            options: ["red", "blue"]
+            labels?: [or(options)]: string
+            pick: or(options)
+        } & {
+            labels: { red: "Crimson" }
+            pick: "blue"
+        }
+        "#,
+    );
+    assert_eq!(j["doubled"], serde_json::json!([12, 23]));
+    assert_eq!(j["obj"], serde_json::json!({"x_out": 11, "y_out": 12}));
+    assert_eq!(j["cond_chain"], serde_json::json!({"a": 5, "b": 6}));
+    assert_eq!(j["try_opt"]["hit"], serde_json::json!({"val": 1}));
+    assert_eq!(j["try_opt"]["miss"], serde_json::json!({"val": "fallback"}));
+    assert_eq!(j["try_opt"]["empty_for"], serde_json::json!({"val": "empty"}));
+    assert_eq!(j["pat"], serde_json::json!({"num_a": 10, "num_b": 20}));
+    assert_eq!(
+        j["alias_pat"],
+        serde_json::json!({"options": ["red", "blue"], "labels": {"red": "Crimson"}, "pick": "blue"})
+    );
+}
+
+#[test]
+fn cycles_and_recursive_optional_schemas() {
+    let ref_cyc = eval_src("a: b, b: a");
+    assert_eq!(
+        ref_cyc.value.lookup_field("a").unwrap().bottom_info().unwrap().kind,
+        BottomKind::Cycle
+    );
+
+    let struct_cyc = eval_src("a: { b: a }");
+    let errs = struct_cyc.value.collect_errors();
+    assert!(
+        errs.iter().any(|e| e.kind == BottomKind::StructuralCycle),
+        "expected StructuralCycle, got {errs:?}"
+    );
+
+    let list_ok = eval_json(
+        r#"
+        #List: { head: int, tail?: #List }
+        x: #List & { head: 1, tail: { head: 2, tail: { head: 3 } } }
+        "#,
+    );
+    assert_eq!(
+        list_ok["x"],
+        serde_json::json!({"head": 1, "tail": {"head": 2, "tail": {"head": 3}}})
+    );
+}
+
+#[test]
+fn stdlib_universe_and_custom_comparator_sort() {
+    let j = eval_json(
+        r#"
+        import "strings"
+        import "list"
+        import "encoding/json"
+        import "net"
+        import "math"
+
+        title: strings.ToTitle("hello")
+        joined: strings.Join(["a", "b"], "-")
+        sorted_asc: list.Sort([3, 1, 2], list.Ascending)
+        sorted_custom: list.Sort(
+            [{name: "b", p: 2}, {name: "a", p: 1}],
+            {x: _, y: _, less: x.p < y.p}
+        )
+        uniq: [1, 2, 3] & list.UniqueItems()
+        ip_ok: "127.0.0.1" & net.IP
+        jstr: json.Marshal({a: 1})
+        e_div: div(7, 2)
+        e_mod: mod(-7, 2)
+        pi_check: math.Pi > 3.14
+        u_and: and([{a: 1}, {b: 2}])
+        u_or: or(["x", "y"]) & "y"
+        "#,
+    );
+    assert_eq!(j["title"], serde_json::json!("Hello"));
+    assert_eq!(j["joined"], serde_json::json!("a-b"));
+    assert_eq!(j["sorted_asc"], serde_json::json!([1, 2, 3]));
+    assert_eq!(
+        j["sorted_custom"],
+        serde_json::json!([{"name": "a", "p": 1}, {"name": "b", "p": 2}])
+    );
+    assert_eq!(j["uniq"], serde_json::json!([1, 2, 3]));
+    assert_eq!(j["ip_ok"], serde_json::json!("127.0.0.1"));
+    assert_eq!(j["jstr"], serde_json::json!("{\"a\":1}"));
+    assert_eq!(j["e_div"], serde_json::json!(3));
+    assert_eq!(j["e_mod"], serde_json::json!(1));
+    assert_eq!(j["pi_check"], serde_json::json!(true));
+    assert_eq!(j["u_and"], serde_json::json!({"a": 1, "b": 2}));
+    assert_eq!(j["u_or"], serde_json::json!("y"));
+}
+
+#[test]
+fn tags_build_filtering_expr_selection_and_exporters() {
+    let root = Path::new("/proj");
+    let make_fs = || {
+        let fs = MemoryFileSystem::new();
+        fs.add_dir(root);
+        fs.add_file(
+            root.join("base.cue"),
+            br#"
+            package app
+            env: string @tag(env,short=prod|staging)
+            port: int @tag(port,type=int)
+            debug: bool @tag(debug,type=bool)
+            cfg: {
+                environment: env
+                listen: port
+                isDebug: debug
+            }
+            "#,
+        );
+        fs.add_file(
+            root.join("prod.cue"),
+            br#"
+            @if(prod)
+            package app
+            extra: "prod-only"
+            "#,
+        );
+        fs
+    };
+
+    let opts = EvalOptions::new()
+        .with_tag("prod")
+        .with_tag("port=8080")
+        .with_tag("debug");
+
+    let out = CueEvaluator::new().eval_fs(make_fs(), root, &["."], &opts).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&export_json(&out.value).unwrap()).unwrap();
+    assert_eq!(
+        json["cfg"],
+        serde_json::json!({"environment": "prod", "listen": 8080, "isDebug": true})
+    );
+    assert_eq!(json["extra"], serde_json::json!("prod-only"));
+
+    // Export YAML and CUE through ValueView with zero cloning
+    let yaml = export_yaml(&out.value).unwrap();
+    assert!(yaml.contains("listen: 8080"));
+    let cue_txt = export_cue(&out.value).unwrap();
+    assert!(cue_txt.contains("8080"));
+
+    // `-e` expression selection (must produce zero diagnostics)
+    let expr_opts = opts.clone().with_expr("cfg.listen");
+    let expr_out = CueEvaluator::new().eval_fs(make_fs(), root, &["."], &expr_opts).unwrap();
+    assert!(
+        expr_out.diagnostics.is_empty(),
+        "unexpected diagnostics on -e expr eval: {:?}",
+        expr_out.diagnostics
+    );
+    let expr_json: serde_json::Value =
+        serde_json::from_str(&export_json(&expr_out.value).unwrap()).unwrap();
+    assert_eq!(expr_json, serde_json::json!(8080));
+}
+
+#[test]
+fn subsumption_lattice_relations() {
+    let arena = EvalArena::new();
+    let sub = CueSubsumer;
+
+    assert!(sub.subsumes(&VertexValue::int(1i64.into()), &VertexValue::int_type(), &arena));
+    assert!(sub.subsumes(&VertexValue::int_type(), &VertexValue::number_type(), &arena));
+    assert!(sub.subsumes(&VertexValue::float_type(), &VertexValue::number_type(), &arena));
+    assert!(!sub.subsumes(&VertexValue::int_type(), &VertexValue::float_type(), &arena));
+    assert!(!sub.subsumes(&VertexValue::number_type(), &VertexValue::int_type(), &arena));
+    assert!(sub.subsumes(&VertexValue::Top, &VertexValue::Top, &arena));
+    assert!(!sub.subsumes(&VertexValue::Top, &VertexValue::int_type(), &arena));
+}
+
+#[test]
+fn task_sequences_repro() {
+    let j = eval_json(
+        r#"
+        #Task: {
+            type?: _|_
+            command?: string
+            _cuenvSelf: string | *""
+        }
+        #TaskGroup: {
+            type: "group"
+            _cuenvSelf: string | *""
+        }
+        #TaskSequence: [...(#Task | #TaskGroup | #TaskSequence)]
+        #Project: {
+            tasks?: [string]~(k,_): ((#Task | #TaskGroup) & { _cuenvSelf: k }) | (#TaskSequence & [...({_cuenvSelf?: string, ...} | [...])])
+        }
+        #Project
+        let _t = tasks
+        tasks: {
+            build: #Task & { command: "echo" }
+            checks: [_t.build, _t.build]
+            release: [_t.checks, _t.build]
+        }
+        "#,
+    );
+    assert_eq!(j["tasks"]["build"]["command"], serde_json::json!("echo"));
+}
+
+#[test]
+fn milestone_a_closedness_comprehensions_lists_and_imports() {
+    // 1. Nested `for` comprehensions inside a closed `#Def` (including dynamic keys inside `#Def`)
+    let j1 = eval_json(
+        r#"
+        #Base: {
+            items: [...{ name: string, val: int }]
+            if true {
+                for it in items {
+                    (it.name): it.val
+                }
+            }
+        }
+        out: #Base & {
+            items: [{ name: "a", val: 1 }, { name: "b", val: 2 }]
+        }
+        "#,
+    );
+    assert_eq!(j1["out"]["a"], serde_json::json!(1));
+    assert_eq!(j1["out"]["b"], serde_json::json!(2));
+
+    // 2. PostfixOpen (`#Base...`) inside a `#Def` with sibling comprehension + external rejection
+    let j2 = eval_json(
+        r#"
+        #Base: { a: int, sub: { x: int } }
+        #Outer: {
+            #Base...
+            a: int
+            if a > 0 {
+                sub: extra: 3
+            }
+        }
+        ok: #Outer & { a: 1, sub: x: 2 }
+        "#,
+    );
+    assert_eq!(j2["ok"]["sub"]["extra"], serde_json::json!(3));
+    let bad2 = eval_src(
+        r#"
+        #Base: { a: int, sub: { x: int } }
+        #Outer: { #Base..., a: int }
+        bad: #Outer & { a: 1, sub: { x: 2, bogus: 4 } }
+        "#,
+    );
+    assert!(
+        bad2.value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::NotAllowedField),
+        "expected NotAllowedField on re-closed PostfixOpen child, got {:?}",
+        bad2.value.collect_errors()
+    );
+
+    // 3. Required field (`!`) tested against `!= _|_`
+    let cfg_def = eval_src(
+        r#"
+        #Cfg: {
+            state!: { backend?: string }
+            if state != _|_ {
+                _bad: error("should not trigger when state is omitted")
+            }
+        }
+        "#,
+    );
+    assert!(
+        cfg_def.value.collect_errors().is_empty(),
+        "unexpected error on #Cfg: {:?}",
+        cfg_def.value.collect_errors()
+    );
+    let j3 = eval_json(
+        r#"
+        #Cfg: {
+            state!: { backend?: string }
+            if state != _|_ {
+                ok: true
+            }
+        }
+        hasState: (#Cfg & { state: { backend: "s3" } }).state.backend
+        "#,
+    );
+    assert_eq!(j3["hasState"], serde_json::json!("s3"));
+
+    // 4. Self-referencing task sequence pipeline + TaskSequence project stamping
+    let j4 = eval_json(
+        r#"
+        #Task: {
+            _cuenvProject: string | *""
+            _cuenvSelf: string | *""
+            cmd: string
+            args?: [...string]
+            cuenvRef: {
+                kind: "task"
+                project: _cuenvProject
+            }
+            stdout: {
+                project: _cuenvProject
+                from: _cuenvSelf
+            }
+        }
+        #TaskSequence: [...(#Task | #TaskSequence)]
+        #Project: {
+            name!: string
+            tasks?: [string]~(k,_): (#Task & { _cuenvProject: name, _cuenvSelf: k }) | (#TaskSequence & [...({_cuenvProject: name, _cuenvSelf: k, ...} | [...])])
+        }
+        #Project
+        name: "demo"
+        tasks: {
+            pipeline: #TaskSequence & [
+                #Task & { cmd: "echo" },
+                #Task & { cmd: "cat", args: [pipeline[0].stdout.project] },
+            ]
+        }
+        "#,
+    );
+    assert_eq!(
+        j4["tasks"]["pipeline"][0]["cuenvRef"]["project"],
+        serde_json::json!("demo")
+    );
+    assert_eq!(
+        j4["tasks"]["pipeline"][1]["args"],
+        serde_json::json!(["demo"])
+    );
+
+    // 5. `for`-comprehension dynamic fields export after static and `if` fields
+    let j5 = eval_json(
+        r#"
+        import "encoding/json"
+        #S: {
+            x?: int
+            deps: {
+                if true { "@p": 1, "z": 2 }
+                if true { "@a": 3, "g": 4 }
+                for k, v in { "@r": 5 } { (k): v }
+            }
+            devs: {
+                "@b": 1
+                "w": 2
+                for k, v in { "m": 3 } { (k): v }
+            }
+        }
+        s: #S & { x: 1 }
+        out_deps: json.Marshal(s.deps)
+        out_devs: json.Marshal(s.devs)
+        "#,
+    );
+    assert_eq!(
+        j5["out_deps"],
+        serde_json::json!(r#"{"@a":3,"@p":1,"g":4,"z":2,"@r":5}"#)
+    );
+    assert_eq!(
+        j5["out_devs"],
+        serde_json::json!(r#"{"@b":1,"w":2,"m":3}"#)
+    );
+
+    // 6. Qualified package import (`import "example.com/mod/sub:custompkg"`)
+    let root = Path::new("/qualified_import_test");
+    let fs = MemoryFileSystem::new();
+    fs.add_dir(root);
+    fs.add_dir(root.join("cue.mod"));
+    fs.add_dir(root.join("sub"));
+    fs.add_file(
+        root.join("cue.mod/module.cue"),
+        b"module: \"example.com/mod\"\nlanguage: version: \"v0.9.0\"\n",
+    );
+    fs.add_file(
+        root.join("sub/defs.cue"),
+        b"package custompkg\n#Val: 42\n",
+    );
+    fs.add_file(
+        root.join("main.cue"),
+        b"package main\nimport \"example.com/mod/sub:custompkg\"\nout: custompkg.#Val\n",
+    );
+    let out6 = CueEvaluator::new()
+        .eval_fs(fs, root, &["."], &EvalOptions::default())
+        .unwrap();
+    let j6: serde_json::Value =
+        serde_json::from_str(&export_json(&out6.value).unwrap()).unwrap();
+    assert_eq!(j6["out"], serde_json::json!(42));
+}
+
+#[test]
+fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
+    // 1. Structural self-embedding cycle (`e2`) & recursive list cycle (`a1`) terminate cleanly without hanging
+    let cyc_e2 = eval_src(
+        r#"
+        e2: {
+            a: { a }
+            a: { c: a }
+        }
+        "#,
+    );
+    assert!(!cyc_e2.value.collect_errors().is_empty());
+
+    let cyc_list = eval_src(
+        r#"
+        a1: { f: [f] }
+        "#,
+    );
+    assert!(
+        cyc_list
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::StructuralCycle)
+    );
+
+    // 2. Partial-value self-referential slice (`issue494` `a.ben`) converges cleanly
+    let j_494 = eval_json(
+        r#"
+        _Q: [{pos: 0}, {pos: 1}]
+        a: [rn=string]: _Q[0:len(a[rn])]
+        a: ben: [{}]
+        "#,
+    );
+    assert_eq!(j_494["a"]["ben"], serde_json::json!([{"pos": 0}]));
+
+    // 3. Resolved mutual reference cycles (`eval/cycles_ref`, `basicrewrite/019`, `cycle/builtins`)
+    let j_cyc = eval_json(
+        r#"
+        a: b + 100
+        b: a - 100
+        a: 200
+        c: d & { b: 2 }
+        d: e
+        e: { a: 1 }
+        e: c
+        s1: s2 & { a: 1 }
+        s2: s3 & { b: 2 }
+        s3: s1 & { c: 3 }
+        "#,
+    );
+    assert_eq!(j_cyc["a"], serde_json::json!(200));
+    assert_eq!(j_cyc["b"], serde_json::json!(100));
+    assert_eq!(j_cyc["c"], serde_json::json!({"a": 1, "b": 2}));
+    assert_eq!(j_cyc["d"], serde_json::json!({"a": 1, "b": 2}));
+    assert_eq!(j_cyc["e"], serde_json::json!({"a": 1, "b": 2}));
+    assert_eq!(j_cyc["s1"], serde_json::json!({"a": 1, "b": 2, "c": 3}));
+    assert_eq!(j_cyc["s2"], serde_json::json!({"a": 1, "b": 2, "c": 3}));
+    assert_eq!(j_cyc["s3"], serde_json::json!({"a": 1, "b": 2, "c": 3}));
+
+    let j_builtin_cyc = eval_json(
+        r##"
+        import "regexp"
+        Y: {
+            #components: regexp.FindNamedSubmatch(#"^(?P<host>[[:alnum:].]+)$"#, X)
+            host: #components.host
+        }
+        X: Y.host
+        X: "example.com"
+        "##,
+    );
+    assert_eq!(j_builtin_cyc["X"], serde_json::json!("example.com"));
+    assert_eq!(
+        j_builtin_cyc["Y"]["host"],
+        serde_json::json!("example.com")
+    );
+
+    // 4. Embedded disjunction defaults preserved in comprehension yields (`fulleval/053_issue312`)
+    let j_53 = eval_json(
+        r#"
+        for x in [1] {
+            *close({}) | {[_]: null}
+        }
+        "#,
+    );
+    assert_eq!(j_53, serde_json::json!({}));
+
+    // 5. Open untyped list equality (`lists/021_list_equality`)
+    let j_eq = eval_json(
+        r#"
+        eq1: [...] == []
+        eq5: [1, ...] == [1]
+        feq1: [...] == [1]
+        ne1: [...] != []
+        "#,
+    );
+    assert_eq!(j_eq["eq1"], serde_json::json!(true));
+    assert_eq!(j_eq["eq5"], serde_json::json!(true));
+    assert_eq!(j_eq["feq1"], serde_json::json!(false));
+    assert_eq!(j_eq["ne1"], serde_json::json!(false));
+
+    // 6. String interpolation: contiguous invalid UTF-8 run replacement + scientific float (`interpolation/scalars`)
+    let j_interp = eval_json(
+        r#"
+        b1: 'a\xED\x95a'
+        b2: 'a\x80\x95a'
+        s1: "\(b1)"
+        s2: "\(b2)"
+        n2: "\(1e2)"
+        "#,
+    );
+    assert_eq!(j_interp["s1"], serde_json::json!("a\u{FFFD}a"));
+    assert_eq!(j_interp["s2"], serde_json::json!("a\u{FFFD}a"));
+    assert_eq!(j_interp["n2"], serde_json::json!("1E+2"));
+
+    // 7. `and([...])` surfaces `#Def` conflict on embedded scalar structs (`builtins/and`)
+    let and_conflict = eval_src("embed: and([{2, #x: 1}, {2, #x: 2}])");
+    assert!(
+        and_conflict
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::Conflict),
+        "expected Conflict inside embedded scalar #x, got {:?}",
+        and_conflict.value.collect_errors()
+    );
+
+    // 8. Undefined regular selector field inside interpolation & closed structs (`fulleval/055_issue318`)
+    let bad_sel = eval_src(
+        r#"
+        #T: {
+            arg: x: string
+            out1: "\(arg.x) \(arg.y)"
+            out2: "\(arg.y)"
+            vy: arg.y
+        }
+        "#,
+    );
+    assert!(
+        export_json(&bad_sel.value).is_err(),
+        "expected export_json to fail on #T.out1/#T.vy undefined field 'y'"
+    );
+
+    // 9. Disjunction-valued #Definitions closing & identical pattern-bearing arm deduplication
+    let j_036 = eval_json(
+        r#"
+        #d1: { a?: 2, b: 4 } | { a?: 3, c: 5 }
+        v1: #d1 & { a?: 3, b: 4 }
+        "#,
+    );
+    assert_eq!(j_036["v1"], serde_json::json!({"b": 4}));
+
+    let j_493 = eval_json(
+        r#"
+        #Artifact: { body: _, other: [string]: int }
+        #App: #Artifact
+        #Atom: #Artifact
+        #Both: #App | #Atom
+        t1: #Both & { body: 3 }
+        "#,
+    );
+    assert_eq!(j_493["t1"], serde_json::json!({"body": 3, "other": {}}));
+
+    // 10. Structural cycle inside #Definition disjunction arm prunes cleanly (`export/027`, `export/030`)
+    let j_027 = eval_json(
+        r#"
+        {
+            #Foo: {
+                #Bar: #Foo | string
+            }
+        }
+        "#,
+    );
+    assert_eq!(j_027, serde_json::json!({}));
+
+    let j_030 = eval_json(
+        r##"
+        {
+            #Foo: {
+                sgl: #Bar
+                ref: null | #Foo
+                ext: #Bar | null
+                ref: null | #Foo
+                ref2: null | #Foo.sgl
+                ...
+            }
+            #Foo: {
+                "#Foo": 2
+                ...
+            }
+            #Bar: string
+        }
+        "##,
+    );
+    assert_eq!(j_030, serde_json::json!({}));
+
+    // 11. Bottom-testing comprehension chain on pattern-closed #Definition (`comprehensions/issue287`)
+    let j_287 = eval_json(
+        r#"
+        if #E["x"] != _|_ { #E: y: true }
+        if #E["y"] != _|_ { z: true }
+        #E: [_]: bool
+        #E: x: true
+        "#,
+    );
+    assert_eq!(j_287, serde_json::json!({"z": true}));
+
+    // 12. Cyclic comprehension-guarded regexp resolution (`cycle/compbottom` simple.p2 & medium.p2)
+    let j_compbot = eval_json(
+        r##"
+        import "regexp"
+        #message: #"^(message: (?P<message>.*))?$"#
+        p2: {
+            #aux: {
+                if Y.message == _|_ { message: "" }
+                if Y.message != _|_ { message: "message: " + Y.message }
+            }
+            X: "message: hello"
+            Y: regexp.FindNamedSubmatch(#message, X)
+            X: #aux.message
+        }
+        "##,
+    );
+    assert_eq!(
+        j_compbot["p2"]["X"],
+        serde_json::json!("message: hello")
+    );
+
+    // 13. v0.18.0 language_version disallows embedding siblings inside closed #Defs (`export/023`)
+    let v18_emb = CueEvaluator::new()
+        .eval_source(
+            r#"
+            #emb: { a: 1 }
+            #def: { #emb, b: 2 }
+            "#,
+            &EvalOptions::default().with_language_version("v0.18.0"),
+        )
+        .unwrap();
+    assert!(
+        v18_emb
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::NotAllowedField),
+        "expected NotAllowedField under v0.18.0, got {:?}",
+        v18_emb.value.collect_errors()
+    );
+
+    // 14. Mutual-exclusion optional-bottom `#Task` resolves cleanly when `command` is concrete
+    let j_task = eval_json(
+        r#"
+        #Task: {
+            command?: string
+            args?:    [...string]
+            script?:  string
+            ({command!: string, script?: _|_} | {script!: string, command?: _|_})
+        }
+        #TaskGroup: { type: "group" }
+        #TaskSequence: [...(#Task | #TaskGroup | #TaskSequence)]
+        #Project: {
+            tasks?: [n=string]: ((#Task | #TaskGroup) & { _self?: n }) | #TaskSequence
+        }
+        #Script: #Task & {
+            _script: string
+            command: "env"
+            if true { args: ["-u", _script] }
+        }
+        sub: tasks: x: #Script & { _script: "a.sh" }
+        out: #Project & { tasks: sub.tasks }
+        "#,
+    );
+    assert_eq!(j_task["out"]["tasks"]["x"]["command"], serde_json::json!("env"));
+}
+
+#[test]
+fn deep_acyclic_chains_and_true_cycle_separation() {
+    use std::fmt::Write as _;
+
+    // #4512 fan-in DAG (d=40): 2^40 paths if not shared
+    let mut fanin = String::from("#T: {cmd: string, deps?: [...#T]}\ntasks: [string]: #T\ntasks: {\n\ta0: {cmd: \"x\"}\n\tb0: {cmd: \"x\"}\n");
+    for i in 1..=40 {
+        let prev = i - 1;
+        let _ = writeln!(fanin, "\ta{i}: {{cmd: \"x\", deps: [a{prev}, b{prev}]}}");
+        let _ = writeln!(fanin, "\tb{i}: {{cmd: \"x\", deps: [a{prev}, b{prev}]}}");
+    }
+    fanin.push_str("}\n");
+    let out_fanin = eval_src(&fanin);
+    assert!(out_fanin.value.collect_errors().is_empty());
+    assert!(out_fanin.value.is_concrete());
+
+    // #4512 embedded disjunction chain (d=40)
+    let mut embedded = String::from(
+        "#T: {\n\tcmd?: string\n\tscript?: string\n\t({cmd!: string, script?: _|_} | {script!: string, cmd?: _|_})\n\tdeps?: [...#T]\n}\ntasks: [string]: #T\ntasks: {\n\tn0: {cmd: \"x\"}\n",
+    );
+    for i in 1..=40 {
+        let prev = i - 1;
+        let _ = writeln!(embedded, "\tn{i}: {{cmd: \"x\", deps: [n{prev}]}}");
+    }
+    embedded.push_str("}\n");
+    let out_embedded = eval_src(&embedded);
+    assert!(out_embedded.value.collect_errors().is_empty());
+
+    // #4512 union chain (d=30) + invalid negative rejections
+    let mut union_src = String::from(
+        "#Task: {\n\ttype?: _|_\n\tcmd?: string\n\tscript?: string\n\t({cmd!: string, script?: _|_} | {script!: string, cmd?: _|_})\n\tenv?: [string]: string | {secret: string}\n\tdeps?: [...#Node]\n}\n#Group: {\n\ttype: \"group\"\n\tdeps?: [...#Node]\n\t[!~\"^(type|deps)$\"]: #Task | #Group\n}\n#Sequence: [...#Node]\n#Node: #Task | #Group | #Sequence\ntasks: [string]: ((#Task | #Group) & {_kind: \"task\"}) | #Sequence\ntasks: {\n\tn0: {cmd: \"x\"}\n",
+    );
+    for i in 1..=30 {
+        let prev = i - 1;
+        let _ = writeln!(union_src, "\tn{i}: {{cmd: \"x\", deps: [n{prev}]}}");
+    }
+    union_src.push_str("}\n");
+    let out_union = eval_src(&union_src);
+    assert!(out_union.value.collect_errors().is_empty());
+
+    let bad_dep = eval_src(
+        r#"
+        #Task: {
+            type?: _|_
+            cmd?: string
+            script?: string
+            ({cmd!: string, script?: _|_} | {script!: string, cmd?: _|_})
+            deps?: [...#Node]
+        }
+        #Group: { type: "group", deps?: [...#Node] }
+        #Sequence: [...#Node]
+        #Node: #Task | #Group | #Sequence
+        tasks: [string]: ((#Task | #Group) & {_kind: "task"}) | #Sequence
+        tasks: {
+            n0: {cmd: "x"}
+            n1: {cmd: "x", deps: [n0, {bad: 1}]}
+        }
+        "#,
+    );
+    assert!(export_json(&bad_dep.value).is_err());
+
+    let bad_conflict = eval_src(
+        r#"
+        #Task: {
+            type?: _|_
+            cmd?: string
+            script?: string
+            ({cmd!: string, script?: _|_} | {script!: string, cmd?: _|_})
+            deps?: [...#Node]
+        }
+        #Group: { type: "group", deps?: [...#Node] }
+        #Sequence: [...#Node]
+        #Node: #Task | #Group | #Sequence
+        tasks: [string]: ((#Task | #Group) & {_kind: "task"}) | #Sequence
+        tasks: {
+            n0: {cmd: "x"}
+            n1: {cmd: "x", deps: [n0, {cmd: "x", script: "y"}]}
+        }
+        "#,
+    );
+    assert!(!bad_conflict.value.collect_errors().is_empty());
+
+    let bad_group_field = eval_src(
+        r#"
+        #Task: {
+            type?: _|_
+            cmd?: string
+            script?: string
+            ({cmd!: string, script?: _|_} | {script!: string, cmd?: _|_})
+            deps?: [...#Node]
+        }
+        #Group: { type: "group", deps?: [...#Node] }
+        #Sequence: [...#Node]
+        #Node: #Task | #Group | #Sequence
+        tasks: [string]: ((#Task | #Group) & {_kind: "task"}) | #Sequence
+        tasks: {
+            n0: {cmd: "x"}
+            n1: {cmd: "x", deps: [n0, {type: "group", bad: 1}]}
+        }
+        "#,
+    );
+    assert!(!bad_group_field.value.collect_errors().is_empty());
+
+    // #4513 forward order at d=50 and d=100
+    for d in [50usize, 100] {
+        let mut s4513 = format!(
+            "#Task: {{\n\tcmd?: string\n\tscript?: string\n\t({{cmd!: string, script?: _|_}} | {{script!: string, cmd?: _|_}})\n\tdeps?: [...]\n}}\n#Group: {{type: \"group\", deps?: [...]}}\n#Project: close({{\n\tpipelines?: [string]: close({{tasks?: [...]}})\n\ttasks?: [string]: #Task | #Group\n}})\np: #Project & {{\n\tpipelines: main: \"tasks\": [tasks.n{d}]\n\ttasks: {{\n\t\tn0: {{cmd: \"x\"}}\n"
+        );
+        for i in 1..=d {
+            let prev = i - 1;
+            let _ = writeln!(s4513, "\t\tn{i}: {{cmd: \"x\", deps: [n{prev}]}}");
+        }
+        s4513.push_str("\t}\n}\n");
+        let out = eval_src(&s4513);
+        assert!(out.value.collect_errors().is_empty());
+    }
+
+    // #4540 inline-rev at d=100
+    let mut s4540 = String::from(
+        "package cuenv\n#Task: {cmd: string, deps?: [...#Node]}\n#Group: {type: \"group\"}\n#Node: #Task | #Group\ntasks: [string]: (#Task | #Group)\ntasks: {\n",
+    );
+    for i in (1..=100).rev() {
+        let prev = i - 1;
+        let _ = writeln!(s4540, "\tn{i}: {{cmd: \"x\", deps: [n{prev}]}}");
+    }
+    s4540.push_str("\tn0: {cmd: \"x\"}\n}\n");
+    let out_4540 = eval_src(&s4540);
+    assert!(out_4540.value.collect_errors().is_empty());
+
+    // True structural cycles still detected promptly
+    let cyc_out = eval_src(
+        r#"
+        #list: {
+            tail: #list
+            if tail != null {
+                sum: tail.sum
+            }
+        }
+        list1: #list
+        list1: {
+            tail: {
+                tail: {}
+            }
+        }
+        "#,
+    );
+    assert!(
+        cyc_out
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::StructuralCycle)
+    );
+
+    let same_def_unroll_out = eval_src(
+        r#"
+        _Q: [{pos: 0}, {pos: 1}]
+        #d: [rn=string]: [...{pos: uint}] & _Q[0:len(#d[rn])]
+        #d: ben: [{}]
+        d: #d
+        "#,
+    );
+    assert!(
+        same_def_unroll_out
+            .value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::StructuralCycle)
+    );
+
+    // Mutual cyclic disjunction terminates rapidly without overflowing stack
+    let mutual_disj_out = eval_src(
+        r#"
+        b1: (*0 | 1) & b2
+        b2: (0 | *1) & b1
+        "#,
+    );
+    assert!(export_json(&mutual_disj_out.value).is_err());
+}
+

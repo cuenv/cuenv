@@ -1,0 +1,427 @@
+//! Clap-derived CLI argument definitions matching Go `cue` CLI conventions.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use rscue_export::ExportFormat;
+
+/// Output encoding accepted by `--out`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormatArg {
+    Cue,
+    Json,
+    #[value(alias = "yml")]
+    Yaml,
+    #[value(alias = "txt")]
+    Text,
+}
+
+impl From<OutputFormatArg> for ExportFormat {
+    #[inline]
+    fn from(arg: OutputFormatArg) -> Self {
+        match arg {
+            OutputFormatArg::Cue => ExportFormat::Cue,
+            OutputFormatArg::Json => ExportFormat::Json,
+            OutputFormatArg::Yaml => ExportFormat::Yaml,
+            OutputFormatArg::Text => ExportFormat::Text,
+        }
+    }
+}
+
+/// Top-level `rscue` CLI parser.
+#[derive(Clone, Debug, Parser, PartialEq, Eq)]
+#[command(
+    name = "rscue",
+    version = env!("CARGO_PKG_VERSION"),
+    about = "Fast CUE evaluator, exporter, and validator in Rust",
+    disable_version_flag = true
+)]
+pub struct Cli {
+    /// Print all available errors instead of stopping early.
+    #[arg(short = 'E', long = "all-errors", global = true)]
+    pub all_errors: bool,
+
+    /// Change working directory before running command.
+    #[arg(short = 'C', long = "chdir", global = true, value_name = "DIR")]
+    pub chdir: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Supported CLI subcommands.
+#[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
+pub enum Command {
+    /// Evaluate, validate, and print a CUE configuration.
+    Eval(EvalArgs),
+    /// Evaluate a configuration and export concrete data (JSON by default).
+    Export(ExportArgs),
+    /// Validate CUE configurations and data files.
+    Vet(VetArgs),
+    /// Print `rscue` version and build metadata.
+    Version(VersionArgs),
+}
+
+/// Arguments for `rscue eval`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct EvalArgs {
+    /// Evaluate only these CUE expressions (repeatable).
+    #[arg(short = 'e', long = "expression", value_name = "EXPR")]
+    pub expressions: Vec<String>,
+
+    /// Set the value of a `@tag(...)` field (`key=val` or `key`).
+    #[arg(short = 't', long = "inject", value_name = "TAG")]
+    pub inject: Vec<String>,
+
+    /// Inject system variables (`os`, `arch`, `cwd`, `username`, `hostname`, `rand`) in tags.
+    #[arg(short = 'T', long = "inject-vars")]
+    pub inject_vars: bool,
+
+    /// Output format (`cue`, `json`, `yaml`, `text`).
+    #[arg(long = "out", value_name = "FMT", default_value = "cue", ignore_case = true)]
+    pub out: Option<OutputFormatArg>,
+
+    /// Show optional and hidden fields as well as definitions.
+    #[arg(short = 'a', long = "all")]
+    pub all: bool,
+
+    /// Require the evaluation to be concrete.
+    #[arg(
+        short = 'c',
+        long = "concrete",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    pub concrete: Option<bool>,
+
+    /// Expression to select schema for evaluating values in non-CUE files.
+    #[arg(short = 'd', long = "schema", value_name = "SCHEMA")]
+    pub schemas: Vec<String>,
+
+    /// Display hidden fields (`_foo`).
+    #[arg(short = 'H', long = "show-hidden")]
+    pub show_hidden: bool,
+
+    /// Display optional fields (`foo?`).
+    #[arg(short = 'O', long = "show-optional")]
+    pub show_optional: bool,
+
+    /// Display field and struct attributes (`@attr(...)`).
+    #[arg(short = 'A', long = "show-attributes")]
+    pub show_attributes: bool,
+
+    /// Output file path or `-` for stdout.
+    #[arg(short = 'o', long = "outfile", value_name = "PATH")]
+    pub outfile: Option<PathBuf>,
+
+    /// Package name for non-CUE files and CUE output.
+    #[arg(short = 'p', long = "package", value_name = "PKG")]
+    pub package: Option<String>,
+
+    /// Include `*_test.cue` files when loading packages.
+    #[arg(long = "tests")]
+    pub tests: bool,
+
+    /// Include `*_tool.cue` files when loading packages.
+    #[arg(long = "tools")]
+    pub tools: bool,
+
+    /// Input targets (packages, directories, `.cue`, `.json`, `.yaml` files; defaults to `.`).
+    #[arg(value_name = "INPUTS")]
+    pub inputs: Vec<String>,
+}
+
+impl EvalArgs {
+    /// Returns the resolved output format (`cue` by default).
+    #[inline]
+    pub fn output_format(&self) -> ExportFormat {
+        self.out.map_or(ExportFormat::Cue, ExportFormat::from)
+    }
+
+    /// Returns whether `-c` / `--concrete` is enabled.
+    #[inline]
+    pub fn is_concrete(&self) -> bool {
+        self.concrete.unwrap_or(false)
+    }
+}
+
+/// Arguments for `rscue export`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ExportArgs {
+    /// Output format (`json` default, `yaml`, `cue`, `text`).
+    #[arg(long = "out", value_name = "FMT", default_value = "json", ignore_case = true)]
+    pub out: Option<OutputFormatArg>,
+
+    /// Use Go-style HTML escaping (`<`, `>`, `&`, `\u2028`, `\u2029`) in JSON output.
+    #[arg(
+        long = "escape",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    pub escape: Option<bool>,
+
+    /// Emit compact single-line JSON instead of 4-space pretty-printed JSON.
+    #[arg(long = "compact")]
+    pub compact: bool,
+
+    /// Export only these CUE expressions (repeatable).
+    #[arg(short = 'e', long = "expression", value_name = "EXPR")]
+    pub expressions: Vec<String>,
+
+    /// Set the value of a `@tag(...)` field (`key=val` or `key`).
+    #[arg(short = 't', long = "inject", value_name = "TAG")]
+    pub inject: Vec<String>,
+
+    /// Inject system variables in tags.
+    #[arg(short = 'T', long = "inject-vars")]
+    pub inject_vars: bool,
+
+    /// Output file path or `-` for stdout.
+    #[arg(short = 'o', long = "outfile", value_name = "PATH")]
+    pub outfile: Option<PathBuf>,
+
+    /// Package name for non-CUE files.
+    #[arg(short = 'p', long = "package", value_name = "PKG")]
+    pub package: Option<String>,
+
+    /// Expression to select schema for evaluating values in non-CUE files.
+    #[arg(short = 'd', long = "schema", value_name = "SCHEMA")]
+    pub schemas: Vec<String>,
+
+    /// Include `*_test.cue` files when loading packages.
+    #[arg(long = "tests")]
+    pub tests: bool,
+
+    /// Include `*_tool.cue` files when loading packages.
+    #[arg(long = "tools")]
+    pub tools: bool,
+
+    /// Input targets (defaults to `.`).
+    #[arg(value_name = "INPUTS")]
+    pub inputs: Vec<String>,
+}
+
+impl ExportArgs {
+    /// Returns the resolved output format (`json` by default).
+    #[inline]
+    pub fn output_format(&self) -> ExportFormat {
+        self.out.map_or(ExportFormat::Json, ExportFormat::from)
+    }
+
+    /// Returns whether `--escape` is enabled.
+    #[inline]
+    pub fn escape_html(&self) -> bool {
+        self.escape.unwrap_or(false)
+    }
+}
+
+/// Arguments for `rscue vet`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct VetArgs {
+    /// Require the evaluation to be concrete (`-c=false` allows incomplete instances).
+    #[arg(
+        short = 'c',
+        long = "concrete",
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    pub concrete: Option<bool>,
+
+    /// Expression to select schema for validating non-CUE data files (repeatable).
+    #[arg(short = 'd', long = "schema", value_name = "SCHEMA")]
+    pub schemas: Vec<String>,
+
+    /// Set the value of a `@tag(...)` field (`key=val` or `key`).
+    #[arg(short = 't', long = "inject", value_name = "TAG")]
+    pub inject: Vec<String>,
+
+    /// Inject system variables in tags.
+    #[arg(short = 'T', long = "inject-vars")]
+    pub inject_vars: bool,
+
+    /// Package name for non-CUE files.
+    #[arg(short = 'p', long = "package", value_name = "PKG")]
+    pub package: Option<String>,
+
+    /// Include `*_test.cue` files when loading packages.
+    #[arg(long = "tests")]
+    pub tests: bool,
+
+    /// Include `*_tool.cue` files when loading packages.
+    #[arg(long = "tools")]
+    pub tools: bool,
+
+    /// Input targets (defaults to `.`).
+    #[arg(value_name = "INPUTS")]
+    pub inputs: Vec<String>,
+}
+
+/// Arguments for `rscue version`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct VersionArgs {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_eval_flags_and_defaults() {
+        let cli = Cli::try_parse_from(["rscue", "eval"]).unwrap();
+        assert!(!cli.all_errors);
+        assert_eq!(cli.chdir, None);
+        let Command::Eval(args) = cli.command else {
+            panic!("expected eval");
+        };
+        assert_eq!(args.output_format(), ExportFormat::Cue);
+        assert!(!args.is_concrete());
+        assert!(args.inputs.is_empty());
+
+        let cli_full = Cli::try_parse_from([
+            "rscue",
+            "eval",
+            "-e",
+            "a",
+            "--expression",
+            "b.c",
+            "-t",
+            "env=prod",
+            "-t",
+            "debug",
+            "-T",
+            "--out",
+            "json",
+            "-a",
+            "-c",
+            "-d",
+            "#Schema",
+            "-H",
+            "-O",
+            "-A",
+            "-E",
+            "-o",
+            "out.json",
+            "-p",
+            "cuenv",
+            "--tests",
+            "--tools",
+            "./projects/rawkode.academy",
+            "data.yaml",
+        ])
+        .unwrap();
+        assert!(cli_full.all_errors);
+        let Command::Eval(a) = cli_full.command else {
+            panic!("expected eval");
+        };
+        assert_eq!(a.expressions, vec!["a", "b.c"]);
+        assert_eq!(a.inject, vec!["env=prod", "debug"]);
+        assert!(a.inject_vars);
+        assert_eq!(a.output_format(), ExportFormat::Json);
+        assert!(a.all);
+        assert!(a.is_concrete());
+        assert_eq!(a.schemas, vec!["#Schema"]);
+        assert!(a.show_hidden);
+        assert!(a.show_optional);
+        assert!(a.show_attributes);
+        assert_eq!(a.outfile, Some(PathBuf::from("out.json")));
+        assert_eq!(a.package.as_deref(), Some("cuenv"));
+        assert!(a.tests);
+        assert!(a.tools);
+        assert_eq!(a.inputs, vec!["./projects/rawkode.academy", "data.yaml"]);
+    }
+
+    #[test]
+    fn parse_export_flags() {
+        let cli = Cli::try_parse_from(["rscue", "export"]).unwrap();
+        let Command::Export(args) = cli.command else {
+            panic!("expected export");
+        };
+        assert_eq!(args.output_format(), ExportFormat::Json);
+        assert!(!args.escape_html());
+        assert!(!args.compact);
+
+        let cli2 = Cli::try_parse_from([
+            "rscue",
+            "-E",
+            "export",
+            "--out",
+            "yaml",
+            "--escape",
+            "--compact",
+            "-e",
+            "config",
+            "-t",
+            "k=v",
+            "-T",
+            "-o",
+            "-",
+            "-p",
+            "app",
+            "./...",
+        ])
+        .unwrap();
+        assert!(cli2.all_errors);
+        let Command::Export(e) = cli2.command else {
+            panic!("expected export");
+        };
+        assert_eq!(e.output_format(), ExportFormat::Yaml);
+        assert!(e.escape_html());
+        assert!(e.compact);
+        assert_eq!(e.expressions, vec!["config"]);
+        assert_eq!(e.inject, vec!["k=v"]);
+        assert!(e.inject_vars);
+        assert_eq!(e.outfile, Some(PathBuf::from("-")));
+        assert_eq!(e.package.as_deref(), Some("app"));
+        assert_eq!(e.inputs, vec!["./..."]);
+    }
+
+    #[test]
+    fn parse_vet_concrete_tristate_and_schema() {
+        let cli_default = Cli::try_parse_from(["rscue", "vet", "a.cue"]).unwrap();
+        let Command::Vet(v0) = cli_default.command else {
+            panic!("expected vet");
+        };
+        assert_eq!(v0.concrete, None);
+        assert_eq!(v0.inputs, vec!["a.cue"]);
+
+        let cli_true = Cli::try_parse_from(["rscue", "vet", "-c", "a.cue"]).unwrap();
+        let Command::Vet(v1) = cli_true.command else {
+            panic!("expected vet");
+        };
+        assert_eq!(v1.concrete, Some(true));
+        assert_eq!(v1.inputs, vec!["a.cue"]);
+
+        let cli_false = Cli::try_parse_from([
+            "rscue",
+            "vet",
+            "-c=false",
+            "-d",
+            "#User",
+            "-d",
+            "#Base",
+            "-E",
+            "schema.cue",
+            "data.json",
+        ])
+        .unwrap();
+        assert!(cli_false.all_errors);
+        let Command::Vet(v2) = cli_false.command else {
+            panic!("expected vet");
+        };
+        assert_eq!(v2.concrete, Some(false));
+        assert_eq!(v2.schemas, vec!["#User", "#Base"]);
+        assert_eq!(v2.inputs, vec!["schema.cue", "data.json"]);
+    }
+
+    #[test]
+    fn parse_version_and_chdir() {
+        let cli = Cli::try_parse_from(["rscue", "-C", "/tmp", "version"]).unwrap();
+        assert_eq!(cli.chdir, Some(PathBuf::from("/tmp")));
+        assert!(matches!(cli.command, Command::Version(_)));
+    }
+}

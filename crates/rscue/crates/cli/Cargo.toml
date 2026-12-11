@@ -1,0 +1,22 @@
+[package]
+name = "rscue-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rscue"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+rscue-core.workspace = true
+rscue-evaluator.workspace = true
+rscue-export.workspace = true
+rscue-loader.workspace = true
+rscue-stdlib.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

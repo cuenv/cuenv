@@ -1,8 +1,8 @@
-# Rescue
+# Rscue
 
 High-performance, trait-first Rust reimplementation of the [CUE language specification](https://cuelang.org/docs/reference/spec/) evaluator, exporter, validator, and CLI.
 
-Built in Rust (2024 edition, MSRV 1.85), `rescue` uses arena-allocated AST/HIR/evaluation graphs, static dispatch on hot evaluation/encoding loops, zero-copy `ValueView` adapters, and native CUE module & OCI registry resolution (`cue.mod`).
+Built in Rust (2024 edition, MSRV 1.85), `rscue` uses arena-allocated AST/HIR/evaluation graphs, static dispatch on hot evaluation/encoding loops, zero-copy `ValueView` adapters, and native CUE module & OCI registry resolution (`cue.mod`).
 
 ## Workspace Architecture
 
@@ -10,64 +10,64 @@ The workspace is organized into 9 crates, favoring static dispatch (`<T: Trait>`
 
 | Crate | Responsibility | Key Traits & Types |
 | --- | --- | --- |
-| [`rescue-core`](crates/rescue-core) | Arenas, interning, spans, diagnostics, arbitrary-precision numbers, VFS, and `ValueView` | `Arena`, `Interner` (`FxInterner`), `SourceMap` (`InMemorySourceMap`, `DynSourceMap`), `DiagnosticSink`, `FileSystem` (`OsFileSystem`, `MemoryFileSystem`), `NumericOps` (`CueNumericOps`, `CueInt`, `CueFloat`), `ValueView`, `ValidatorFn`, `ValidatorConstraint` |
-| [`rescue-syntax`](crates/rescue-syntax) | UTF-8 lexer with auto-comma insertion, recursive-descent/Pratt parser, arena AST | `Lexer` (`CueLexer`), `TokenStream` (`CueTokenStream`), `Parser` (`CueParser`), `AstArena`, `AstVisitor` |
-| [`rescue-loader`](crates/rescue-loader) | Package discovery, ancestor inheritance, `@if(...)` build tags, `cue.mod`, and OCI registry fetch/cache | `HeaderScanner` (`FastHeaderScanner`), `ModFileParser` (`CueModFileParser`), `BuildFilter` (`DefaultBuildFilter`), `OciRegistryClient` (`UreqOciRegistryClient`, `OfflineRegistryClient`), `ModuleRegistry` (`CueModuleRegistry`), `PackageLoader` (`CuePackageLoader`, `DefaultCueLoader`) |
-| [`rescue-stdlib`](crates/rescue-stdlib) | Universe builtins (`and`, `or`, `div`, `mod`, `quo`, `rem`, `len`, `close`, `error`) and 21 standard library packages | `BuiltinFn`, `StdlibPackage`, `StdlibRegistry` (`DefaultStdlibRegistry`) |
-| [`rescue-export`](crates/rescue-export) | Zero-copy streaming JSON, YAML 1.2, canonical CUE, and raw text encoders | `Exporter`, `DynExporter`, `AnyExporter`, `FormatWriter` (`IoFormatWriter`, `FmtFormatWriter`), `JsonExporter`, `YamlExporter`, `CueExporter`, `TextExporter` |
-| [`rescue-hir`](crates/rescue-hir) | Lexical/package/universe scope resolution and arena HIR lowering | `ScopeResolver` (`CueScopeResolver`), `Compiler` (`CueCompiler`), `HirArena`, `HirVisitor` |
-| [`rescue-eval`](crates/rescue-eval) | Demand-driven lattice unification, closedness, cycles, bounds, defaults, comprehensions | `EvalContext`, `Evaluator`, `Unifier` (`CueUnifier`), `Subsumer` (`CueSubsumer`), `BoundChecker` (`CueBoundChecker`), `ClosednessPolicy` (`CueClosednessPolicy`), `CycleDetector` (`CueCycleDetector`), `DefaultResolver` (`CueDefaultResolver`), `ComprehensionEngine`, `CueEvalEngine`, `CueEvaluator`, `EvaluatedValue`, `ArenaView` |
-| [`rescue-cli`](crates/rescue-cli) | Native `rescue` CLI binary supporting CUE packages plus JSON/JSONL/YAML data ingestion | `CliCommand` (`EvalCommand`, `ExportCommand`, `VetCommand`, `VersionCommand`), `OutputSink` (`StdoutSink`, `StderrSink`, `FileSink`, `BufferSink`, `SinkFormatWriter`), `DiagnosticRenderer` (`RichDiagnosticRenderer`) |
-| [`rescue-conformance`](crates/rescue-conformance) | Differential Go `cue` oracle, upstream `txtar` runner, scaling regression harness, and Criterion benchmarks | `TestCaseRunner` (`RescueEvalRunner`, `RescueBinaryRunner`, `RescueStubRunner`), `DiffOracle` (`GoCueOracle`), `PerfScenario`, `ScalingRunner`, `TxtarArchive`, `BaselineReport`, `cue_baseline`, `cue_issues_perf` |
+| [`rscue-core`](crates/core) | Arenas, interning, spans, diagnostics, arbitrary-precision numbers, VFS, and `ValueView` | `Arena`, `Interner` (`FxInterner`), `SourceMap` (`InMemorySourceMap`, `DynSourceMap`), `DiagnosticSink`, `FileSystem` (`OsFileSystem`, `MemoryFileSystem`), `NumericOps` (`CueNumericOps`, `CueInt`, `CueFloat`), `ValueView`, `ValidatorFn`, `ValidatorConstraint` |
+| [`rscue-parser`](crates/parser) | UTF-8 lexer with auto-comma insertion, recursive-descent/Pratt parser, arena AST | `Lexer` (`CueLexer`), `TokenStream` (`CueTokenStream`), `Parser` (`CueParser`), `AstArena`, `AstVisitor` |
+| [`rscue-loader`](crates/loader) | Package discovery, ancestor inheritance, `@if(...)` build tags, `cue.mod`, and OCI registry fetch/cache | `HeaderScanner` (`FastHeaderScanner`), `ModFileParser` (`CueModFileParser`), `BuildFilter` (`DefaultBuildFilter`), `OciRegistryClient` (`UreqOciRegistryClient`, `OfflineRegistryClient`), `ModuleRegistry` (`CueModuleRegistry`), `PackageLoader` (`CuePackageLoader`, `DefaultCueLoader`) |
+| [`rscue-stdlib`](crates/stdlib) | Universe builtins (`and`, `or`, `div`, `mod`, `quo`, `rem`, `len`, `close`, `error`) and 21 standard library packages | `BuiltinFn`, `StdlibPackage`, `StdlibRegistry` (`DefaultStdlibRegistry`) |
+| [`rscue-export`](crates/export) | Zero-copy streaming JSON, YAML 1.2, canonical CUE, and raw text encoders | `Exporter`, `DynExporter`, `AnyExporter`, `FormatWriter` (`IoFormatWriter`, `FmtFormatWriter`), `JsonExporter`, `YamlExporter`, `CueExporter`, `TextExporter` |
+| [`rscue-hir`](crates/hir) | Lexical/package/universe scope resolution and arena HIR lowering | `ScopeResolver` (`CueScopeResolver`), `Compiler` (`CueCompiler`), `HirArena`, `HirVisitor` |
+| [`rscue-evaluator`](crates/evaluator) | Demand-driven lattice unification, closedness, cycles, bounds, defaults, comprehensions | `EvalContext`, `Evaluator`, `Unifier` (`CueUnifier`), `Subsumer` (`CueSubsumer`), `BoundChecker` (`CueBoundChecker`), `ClosednessPolicy` (`CueClosednessPolicy`), `CycleDetector` (`CueCycleDetector`), `DefaultResolver` (`CueDefaultResolver`), `ComprehensionEngine`, `CueEvalEngine`, `CueEvaluator`, `EvaluatedValue`, `ArenaView` |
+| [`rscue-cli`](crates/cli) | Native `rscue` CLI binary supporting CUE packages plus JSON/JSONL/YAML data ingestion | `CliCommand` (`EvalCommand`, `ExportCommand`, `VetCommand`, `VersionCommand`), `OutputSink` (`StdoutSink`, `StderrSink`, `FileSink`, `BufferSink`, `SinkFormatWriter`), `DiagnosticRenderer` (`RichDiagnosticRenderer`) |
+| [`rscue-conformance`](crates/conformance) | Differential Go `cue` oracle, upstream `txtar` runner, scaling regression harness, and Criterion benchmarks | `TestCaseRunner` (`RscueEvalRunner`, `RscueBinaryRunner`, `RscueStubRunner`), `DiffOracle` (`GoCueOracle`), `PerfScenario`, `ScalingRunner`, `TxtarArchive`, `BaselineReport`, `cue_baseline`, `cue_issues_perf` |
 
 ## Build, Test, and CLI Usage
 
 ### Build & Test
 
 ```bash
-# Build the optimized release binary (target/release/rescue)
-cargo build --release -p rescue-cli
+# Build the optimized release binary (target/release/rscue)
+cargo build --release -p rscue-cli
 
 # Run the full workspace test suite and lint checks
 cargo test --workspace -j 1
 cargo clippy --workspace --all-targets -- -D warnings
 
 # Run release conformance sweeps, upstream scaling checks, and Criterion benchmarks
-cargo test -p rescue-conformance --release -j 1 -- --nocapture
-cargo test -p rescue-conformance --release --test cue_issues_perf -j 1 -- --nocapture --test-threads=1
-cargo bench -p rescue-conformance --bench cue_baseline -j 1 -- --noplot
-cargo bench -p rescue-conformance --bench cue_issues_perf -j 1 -- --noplot
+cargo test -p rscue-conformance --release -j 1 -- --nocapture
+cargo test -p rscue-conformance --release --test cue_issues_perf -j 1 -- --nocapture --test-threads=1
+cargo bench -p rscue-conformance --bench cue_baseline -j 1 -- --noplot
+cargo bench -p rscue-conformance --bench cue_issues_perf -j 1 -- --noplot
 ```
 
 ### CLI Commands
 
 ```text
-Usage: rescue [OPTIONS] <COMMAND>
+Usage: rscue [OPTIONS] <COMMAND>
 
 Commands:
   eval     Evaluate, validate, and print a CUE configuration
   export   Evaluate a configuration and export concrete data (JSON by default)
   vet      Validate CUE configurations and data files
-  version  Print `rescue` version and build metadata
+  version  Print `rscue` version and build metadata
 ```
 
 Global flags: `-E, --all-errors`, `-C, --chdir <DIR>`.
 
-* **`rescue eval [OPTIONS] [INPUTS]...`**
+* **`rscue eval [OPTIONS] [INPUTS]...`**
   * Defaults to `.`; supports directories, `./...` patterns, `:pkg` qualifiers, `.cue`, `.json`, `.jsonl`/`.ndjson`, and `.yaml`/`.yml` inputs.
   * Flags: `-e, --expression <EXPR>` (repeatable), `-t, --inject <TAG>`, `-T, --inject-vars`, `--out <cue|json|yaml|text>` (default `cue`), `-a, --all`, `-c, --concrete[=true|false]`, `-d, --schema <SCHEMA>`, `-H, --show-hidden`, `-O, --show-optional`, `-A, --show-attributes`, `-o, --outfile <PATH>`, `-p, --package <PKG>`, `--tests`, `--tools`.
-* **`rescue export [OPTIONS] [INPUTS]...`**
+* **`rscue export [OPTIONS] [INPUTS]...`**
   * Defaults to `--out json` (4-space pretty JSON).
   * Flags: `--out <json|yaml|cue|text>`, `--compact`, `--escape[=true|false]`, `-e, --expression <EXPR>`, `-t, --inject <TAG>`, `-T, --inject-vars`, `-o, --outfile <PATH>`, `-p, --package <PKG>`, `-d, --schema <SCHEMA>`, `--tests`, `--tools`.
-* **`rescue vet [OPTIONS] [INPUTS]...`**
+* **`rscue vet [OPTIONS] [INPUTS]...`**
   * Validates CUE packages/files as well as independent JSON/JSONL/YAML documents against CUE schemas or `-d <SCHEMA>`.
   * Flags: `-c, --concrete[=true|false]`, `-d, --schema <SCHEMA>` (repeatable), `-t, --inject <TAG>`, `-T, --inject-vars`, `-p, --package <PKG>`, `--tests`, `--tools`.
-* **`rescue version`**
-  * Prints `rescue version 0.1.0`, `CUE language version v0.18.0`, and Rust/target metadata.
+* **`rscue version`**
+  * Prints `rscue version 0.1.0`, `CUE language version v0.18.0`, and Rust/target metadata.
 
 ## Differential Conformance Results
 
-All conformance suites compare `rescue` directly against official Go `/go/bin/cue` (`v0.18.0`).
+All conformance suites compare `rscue` directly against official Go `/go/bin/cue` (`v0.18.0`).
 
 ### Milestone A: Real-World Corpus & Validation Suites
 
@@ -75,7 +75,7 @@ All conformance suites compare `rescue` directly against official Go `/go/bin/cu
 | --- | --- | --- |
 | `rawkode-academy` (`baseline.json`) | **87 / 87 (100%)** | 75/75 passing + 12/12 failing exports match Go `cue` structurally |
 | `cuenv` (`baseline.json`) | **64 / 64 (100%)** | 58/58 passing + 6/6 failing exports match Go `cue` structurally |
-| `intar-dev` (`baseline.json`) | **3 / 4** | 3/3 passing exports match; sole diff is `intar-dev:./ci/` (`tasks."ci-release-plan"`), where Go `cue` (`evalv2` & `evalv3`) drops `#Task`'s `command?: _|_` on `#Script`, whereas `rescue` enforces `"env" & _|_ = _|_` per spec |
+| `intar-dev` (`baseline.json`) | **3 / 4** | 3/3 passing exports match; sole diff is `intar-dev:./ci/` (`tasks."ci-release-plan"`), where Go `cue` (`evalv2` & `evalv3`) drops `#Task`'s `command?: _|_` on `#Script`, whereas `rscue` enforces `"env" & _|_ = _|_` per spec |
 | **Milestone A Total (`export` / `eval` / `vet`)** | **154 / 155 (99.4%)** | Export JSON parity **154/155**, `eval` status parity **154/155**, `vet` status parity **154/155** |
 | `tartan/cue/types` | **13 / 13** valid, **52 / 52** invalid | 13/13 JSON parity vs Go `cue`; 52/52 invalid cases rejected (`cue` v0.18.0 itself only rejects 51/52) |
 | `cuenv/schema-compat` | **14 / 14** accept, **39 / 39** reject | 14/14 JSON parity vs Go `cue`; 39/39 reject schemas rejected |
@@ -95,9 +95,9 @@ Remaining 4 non-legacy export diffs: `closedness_or_optional_set` (3 pre-`v0.18`
 
 Measured on Linux `x86_64` against `/go/bin/cue v0.18.0`.
 
-### CLI 5-Run Median (`target/release/rescue export` vs `/go/bin/cue export --out json`)
+### CLI 5-Run Median (`target/release/rscue export` vs `/go/bin/cue export --out json`)
 
-| Target | Pre-Opt `rescue` | Optimized `rescue` | Go `cue v0.18.0` | Speedup vs Go |
+| Target | Pre-Opt `rscue` | Optimized `rscue` | Go `cue v0.18.0` | Speedup vs Go |
 | --- | --- | --- | --- | --- |
 | `intar-dev .` | 560.31 ms | **166.68 ms** | 422.80 ms | **2.54x faster** |
 | `rawkode-academy .` | 24.33 ms | **19.43 ms** | 56.95 ms | **2.93x faster** |
@@ -110,7 +110,7 @@ Measured on Linux `x86_64` against `/go/bin/cue v0.18.0`.
 
 ### Criterion `cue_baseline` (`--bench` profile)
 
-| Target | `rescue_eval` (in-process) | `rescue_cli` (binary) | Go `cue v0.18.0` | Speedup (`eval` / `cli`) |
+| Target | `rscue_eval` (in-process) | `rscue_cli` (binary) | Go `cue v0.18.0` | Speedup (`eval` / `cli`) |
 | --- | --- | --- | --- | --- |
 | `intar-dev:.` | **113.73 ms** | **160.02 ms** | 415.12 ms | **3.65x** / **2.59x** |
 | `rawkode-academy:.` | **8.81 ms** | **18.34 ms** | 55.33 ms | **6.28x** / **3.02x** |
@@ -119,13 +119,13 @@ Measured on Linux `x86_64` against `/go/bin/cue v0.18.0`.
 
 ### 155-Target Parallel Milestone A Export Sweep
 
-- **`RescueEvalRunner` vs `GoCueOracle`**: **3.66 s** vs **29.29 s** (**7.99x faster** aggregate eval time across all 155 baseline targets; down from 17.62 s pre-optimization).
+- **`RscueEvalRunner` vs `GoCueOracle`**: **3.66 s** vs **29.29 s** (**7.99x faster** aggregate eval time across all 155 baseline targets; down from 17.62 s pre-optimization).
 
 ### Upstream `cue-lang/cue` Scaling & Regression Suites (`#4512`, `#4513`, `#4540`, `#4548`)
 
 Measured via `cue_issues_perf` (`--release`, `vet -c=false` 3-run median in-process / 5-run median CLI vs `/go/bin/cue v0.18.0`):
 
-| Issue / Scenario | Depth | `rescue-eval` | `rescue-cli` | Go `cue v0.18.0` | Speedup (`eval` / `cli`) |
+| Issue / Scenario | Depth | `rscue-evaluator` | `rscue-cli` | Go `cue v0.18.0` | Speedup (`eval` / `cli`) |
 | --- | ---: | ---: | ---: | ---: | --- |
 | [`#4512` `fanin`](https://github.com/cue-lang/cue/issues/4512) | 4 | **0.23 ms** | **5.15 ms** | 9.80 ms | **42.6x** / **1.90x** |
 | [`#4512` `fanin`](https://github.com/cue-lang/cue/issues/4512) | 40 | **1.62 ms** | **7.53 ms** | 12.96 ms | **8.00x** / **1.72x** |
@@ -146,7 +146,7 @@ Measured via `cue_issues_perf` (`--release`, `vet -c=false` 3-run median in-proc
 | [`#4540` `named`](https://github.com/cue-lang/cue/issues/4540) | 4 | **0.18 ms** | **5.01 ms** | 10.09 ms | **56.1x** / **2.01x** |
 | [`#4540` `named`](https://github.com/cue-lang/cue/issues/4540) | 100 | **2.28 ms** | **8.64 ms** | 16.65 ms | **7.30x** / **1.93x** |
 
-- **[`cue-lang/cue#4548`](https://github.com/cue-lang/cue/issues/4548) (`let`-conflict suite)**: `rescue` (`rescue-eval` and `rescue-cli`) rejects **11 / 11** cases (`compare.cue`, `reversed.cue`, `interpolation.cue`, `number.cue`, `condition.cue`, `clause.cue`, `direct.cue`, `field.cue`, `inline.cue`, `literal.cue`, `letfield.cue`, plus `eval` and `vet -c` on `compare.cue`) with `"conflicting values"`, whereas Go `cue v0.18.0` silently succeeds and drops the conflict on the first **6 / 11** cases.
+- **[`cue-lang/cue#4548`](https://github.com/cue-lang/cue/issues/4548) (`let`-conflict suite)**: `rscue` (`rscue-evaluator` and `rscue-cli`) rejects **11 / 11** cases (`compare.cue`, `reversed.cue`, `interpolation.cue`, `number.cue`, `condition.cue`, `clause.cue`, `direct.cue`, `field.cue`, `inline.cue`, `literal.cue`, `letfield.cue`, plus `eval` and `vet -c` on `compare.cue`) with `"conflicting values"`, whereas Go `cue v0.18.0` silently succeeds and drops the conflict on the first **6 / 11** cases.
 
 ## License
 

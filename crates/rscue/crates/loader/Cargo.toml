@@ -1,0 +1,25 @@
+[package]
+name = "rscue-loader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+flate2.workspace = true
+hex.workspace = true
+rayon.workspace = true
+rscue-core.workspace = true
+rscue-parser.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+zip.workspace = true
+
+# rscue-parser stays pre-wired while Wave 1 HeaderScanner decouples syntax parsing.
+[lints.cargo]
+unused_dependencies = "allow"

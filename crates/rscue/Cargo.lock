@@ -928,38 +928,52 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
-name = "rescue-cli"
+name = "ring"
+version = "0.17.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "getrandom 0.2.17",
+ "libc",
+ "untrusted",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rscue-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "rescue-core",
- "rescue-eval",
- "rescue-export",
- "rescue-loader",
- "rescue-stdlib",
+ "rscue-core",
+ "rscue-evaluator",
+ "rscue-export",
+ "rscue-loader",
+ "rscue-stdlib",
  "serde_json",
  "thiserror",
 ]
 
 [[package]]
-name = "rescue-conformance"
+name = "rscue-conformance"
 version = "0.1.0"
 dependencies = [
  "criterion",
  "rayon",
- "rescue-core",
- "rescue-eval",
- "rescue-export",
- "rescue-hir",
- "rescue-loader",
- "rescue-syntax",
+ "rscue-core",
+ "rscue-evaluator",
+ "rscue-export",
+ "rscue-hir",
+ "rscue-loader",
+ "rscue-parser",
  "serde",
  "serde_json",
  "thiserror",
 ]
 
 [[package]]
-name = "rescue-core"
+name = "rscue-core"
 version = "0.1.0"
 dependencies = [
  "bigdecimal",
@@ -972,18 +986,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "rescue-eval"
+name = "rscue-evaluator"
 version = "0.1.0"
 dependencies = [
  "bigdecimal",
  "num-bigint",
  "regex",
- "rescue-core",
- "rescue-export",
- "rescue-hir",
- "rescue-loader",
- "rescue-stdlib",
- "rescue-syntax",
+ "rscue-core",
+ "rscue-export",
+ "rscue-hir",
+ "rscue-loader",
+ "rscue-parser",
+ "rscue-stdlib",
  "rustc-hash",
  "serde_json",
  "smallvec",
@@ -991,36 +1005,36 @@ dependencies = [
 ]
 
 [[package]]
-name = "rescue-export"
+name = "rscue-export"
 version = "0.1.0"
 dependencies = [
  "indexmap",
- "rescue-core",
+ "rscue-core",
  "serde",
  "serde_json",
  "thiserror",
 ]
 
 [[package]]
-name = "rescue-hir"
+name = "rscue-hir"
 version = "0.1.0"
 dependencies = [
- "rescue-core",
- "rescue-syntax",
+ "rscue-core",
+ "rscue-parser",
  "rustc-hash",
  "smallvec",
  "thiserror",
 ]
 
 [[package]]
-name = "rescue-loader"
+name = "rscue-loader"
 version = "0.1.0"
 dependencies = [
  "flate2",
  "hex",
  "rayon",
- "rescue-core",
- "rescue-syntax",
+ "rscue-core",
+ "rscue-parser",
  "rustc-hash",
  "serde",
  "serde_json",
@@ -1032,7 +1046,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "rescue-stdlib"
+name = "rscue-parser"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "rscue-core",
+ "rustc-hash",
+ "smallvec",
+ "thiserror",
+]
+
+[[package]]
+name = "rscue-stdlib"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
@@ -1045,38 +1070,13 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "regex",
- "rescue-core",
+ "rscue-core",
  "rustc-hash",
  "serde",
  "serde_json",
  "sha2",
  "thiserror",
  "uuid",
-]
-
-[[package]]
-name = "rescue-syntax"
-version = "0.1.0"
-dependencies = [
- "memchr",
- "rescue-core",
- "rustc-hash",
- "smallvec",
- "thiserror",
-]
-
-[[package]]
-name = "ring"
-version = "0.17.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
-dependencies = [
- "cc",
- "cfg-if",
- "getrandom 0.2.17",
- "libc",
- "untrusted",
- "windows-sys 0.52.0",
 ]
 
 [[package]]

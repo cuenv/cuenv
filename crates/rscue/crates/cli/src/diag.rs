@@ -1,0 +1,552 @@
+//! Rich source-snippet diagnostic rendering and value validation collectors.
+
+use std::fmt;
+
+use rscue_core::{
+    BottomInfo, Diagnostic, DynSourceMap, Severity, SourceFile, Span, ValueKind, ValueView,
+};
+use rscue_export::ExportError;
+
+use crate::traits::DiagnosticRenderer;
+
+/// Renders [`Diagnostic`] messages with `file:line:col`, source snippets, carets,
+/// secondary spans, and notes using a [`DynSourceMap`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct RichDiagnosticRenderer {
+    use_color: bool,
+}
+
+impl RichDiagnosticRenderer {
+    /// Creates a plain-text [`RichDiagnosticRenderer`].
+    pub const fn new() -> Self {
+        Self { use_color: false }
+    }
+
+    /// Enables or disables ANSI color escapes in rendered output.
+    pub const fn with_color(mut self, use_color: bool) -> Self {
+        self.use_color = use_color;
+        self
+    }
+
+    fn write_header(
+        &self,
+        diag: &Diagnostic,
+        out: &mut dyn fmt::Write,
+    ) -> fmt::Result {
+        let (color_start, label, color_end) = match (self.use_color, diag.severity) {
+            (true, Severity::Error) => ("\x1b[1;31m", "error", "\x1b[0m"),
+            (true, Severity::Warning) => ("\x1b[1;33m", "warning", "\x1b[0m"),
+            (true, Severity::Note) => ("\x1b[1;36m", "note", "\x1b[0m"),
+            (false, Severity::Error) => ("", "error", ""),
+            (false, Severity::Warning) => ("", "warning", ""),
+            (false, Severity::Note) => ("", "note", ""),
+        };
+
+        if let Some(code) = &diag.code {
+            write!(out, "{color_start}{label}[{code}]{color_end}")?;
+        } else {
+            write!(out, "{color_start}{label}{color_end}")?;
+        }
+        if self.use_color {
+            writeln!(out, "\x1b[1m: {}\x1b[0m", diag.message)
+        } else {
+            writeln!(out, ": {}", diag.message)
+        }
+    }
+
+    fn write_snippet(
+        &self,
+        span: Span,
+        arrow: &str,
+        caret_char: char,
+        label: Option<&str>,
+        source_map: &dyn DynSourceMap,
+        out: &mut dyn fmt::Write,
+    ) -> fmt::Result {
+        if span.is_dummy() {
+            return Ok(());
+        }
+        let Some(file) = source_map.dyn_file(span.file) else {
+            return Ok(());
+        };
+
+        let lc = file.line_col(span.start);
+        let gutter_w = lc.line.to_string().len().max(2);
+
+        if self.use_color {
+            writeln!(
+                out,
+                "{:w$}\x1b[1;34m{arrow}\x1b[0m {}:{}:{}",
+                "",
+                file.path(),
+                lc.line,
+                lc.col,
+                w = gutter_w
+            )?;
+        } else {
+            writeln!(
+                out,
+                "{:w$}{arrow} {}:{}:{}",
+                "",
+                file.path(),
+                lc.line,
+                lc.col,
+                w = gutter_w
+            )?;
+        }
+
+        if let Some(line_text) = file.line_slice(lc.line) {
+            let line_num = lc.line.to_string();
+            let caret_len = compute_caret_width(file, span, lc.line, line_text);
+            let col_0 = (lc.col as usize).saturating_sub(1);
+
+            if self.use_color {
+                writeln!(out, "{:w$} \x1b[1;34m|\x1b[0m", "", w = gutter_w)?;
+                writeln!(
+                    out,
+                    "\x1b[1;34m{line_num:>gutter_w$} |\x1b[0m {line_text}"
+                )?;
+                write!(out, "{:w$} \x1b[1;34m|\x1b[0m ", "", w = gutter_w)?;
+            } else {
+                writeln!(out, "{:w$} |", "", w = gutter_w)?;
+                writeln!(out, "{line_num:>gutter_w$} | {line_text}")?;
+                write!(out, "{:w$} | ", "", w = gutter_w)?;
+            }
+
+            for ch in line_text.chars().take(col_0) {
+                if ch == '\t' {
+                    out.write_char('\t')?;
+                } else {
+                    out.write_char(' ')?;
+                }
+            }
+            if self.use_color {
+                let c = if caret_char == '^' { "\x1b[1;31m" } else { "\x1b[1;34m" };
+                out.write_str(c)?;
+                for _ in 0..caret_len {
+                    out.write_char(caret_char)?;
+                }
+                out.write_str("\x1b[0m")?;
+            } else {
+                for _ in 0..caret_len {
+                    out.write_char(caret_char)?;
+                }
+            }
+            if let Some(msg) = label
+                && !msg.is_empty()
+            {
+                write!(out, " {msg}")?;
+            }
+            out.write_char('\n')?;
+        }
+        Ok(())
+    }
+}
+
+fn compute_caret_width(file: &dyn SourceFile, span: Span, line: u32, line_text: &str) -> usize {
+    let starts = file.line_starts();
+    let idx = (line - 1) as usize;
+    let Some(&line_start_u32) = starts.get(idx) else {
+        return 1;
+    };
+    let line_start = line_start_u32 as usize;
+    let line_end = line_start + line_text.len();
+
+    let mut s = (span.start as usize).clamp(line_start, line_end);
+    while s > line_start && !file.source().is_char_boundary(s) {
+        s -= 1;
+    }
+    let mut e = (span.end as usize).clamp(s, line_end);
+    while e > s && !file.source().is_char_boundary(e) {
+        e -= 1;
+    }
+    file.source()[s..e].chars().count().max(1)
+}
+
+impl DiagnosticRenderer for RichDiagnosticRenderer {
+    fn render(
+        &self,
+        diag: &Diagnostic,
+        source_map: &dyn DynSourceMap,
+        out: &mut dyn fmt::Write,
+    ) -> fmt::Result {
+        self.write_header(diag, out)?;
+        self.write_snippet(diag.span, "-->", '^', None, source_map, out)?;
+        for sec in &diag.secondary {
+            self.write_snippet(
+                sec.span,
+                ":::",
+                '-',
+                sec.message.as_deref(),
+                source_map,
+                out,
+            )?;
+        }
+        for note in &diag.notes {
+            writeln!(out, "   = note: {note}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Converts an [`ExportError`] into a [`Diagnostic`], preserving path and span when available.
+pub fn export_error_to_diagnostic(err: &ExportError) -> Diagnostic {
+    let span = err.span().unwrap_or_else(Span::dummy);
+    let msg = match err {
+        ExportError::Bottom { path, message, .. } => format_path_message(path, message),
+        _ => err.to_string(),
+    };
+    Diagnostic::error(span, msg)
+}
+
+/// Converts a [`BottomInfo`] at `path` into a [`Diagnostic`].
+pub fn bottom_info_to_diagnostic(path: &str, info: &BottomInfo<'_>) -> Diagnostic {
+    let mut diag = Diagnostic::error(info.span, format_path_message(path, &info.message));
+    if let Some(code) = &info.code {
+        diag = diag.with_code(code.as_ref().to_string());
+    }
+    diag
+}
+
+fn format_path_message(path: &str, message: &str) -> String {
+    if path.is_empty() {
+        message.to_string()
+    } else {
+        format!("{path}: {message}")
+    }
+}
+
+/// Collected validation errors separated into hard errors and incomplete-value errors.
+#[derive(Clone, Debug, Default)]
+pub struct CollectedValidation {
+    pub hard_errors: Vec<Diagnostic>,
+    pub incomplete_errors: Vec<Diagnostic>,
+}
+
+impl CollectedValidation {
+    pub fn is_clean(&self) -> bool {
+        self.hard_errors.is_empty() && self.incomplete_errors.is_empty()
+    }
+
+    pub fn has_hard_errors(&self) -> bool {
+        !self.hard_errors.is_empty()
+    }
+
+    pub fn has_incomplete_errors(&self) -> bool {
+        !self.incomplete_errors.is_empty()
+    }
+}
+
+/// Walks an evaluated `ValueView` collecting hard bottom errors and incomplete-value diagnostics.
+pub fn collect_value_diagnostics(
+    root: &dyn ValueView,
+    all_errors: bool,
+) -> CollectedValidation {
+    let mut out = CollectedValidation::default();
+    let mut path = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    collect_rec(root, true, all_errors, &mut path, &mut visited, &mut out);
+    out
+}
+
+fn collect_rec(
+    val: &dyn ValueView,
+    in_exported_data: bool,
+    all_errors: bool,
+    path: &mut Vec<PathSeg>,
+    visited: &mut std::collections::HashSet<(usize, bool)>,
+    out: &mut CollectedValidation,
+) {
+    if !all_errors && !out.hard_errors.is_empty() {
+        return;
+    }
+
+    match val.kind() {
+        ValueKind::Bottom => {
+            if let Some(info) = val.bottom_info() {
+                if info.kind.is_incomplete() {
+                    if in_exported_data {
+                        let p = format_segments(path);
+                        out.incomplete_errors
+                            .push(bottom_info_to_diagnostic(&p, &info));
+                    }
+                } else {
+                    let p = format_segments(path);
+                    out.hard_errors.push(bottom_info_to_diagnostic(&p, &info));
+                }
+            } else {
+                let p = format_segments(path);
+                out.hard_errors
+                    .push(Diagnostic::error(Span::dummy(), format_path_message(&p, "_|_")));
+            }
+        }
+        ValueKind::Struct => {
+            let ptr = (val as *const dyn ValueView).cast::<()>() as usize;
+            if !visited.insert((ptr, in_exported_data)) {
+                return;
+            }
+            for i in 0..val.struct_len() {
+                let Some((info, child)) = val.struct_field(i) else {
+                    continue;
+                };
+                if info.is_optional {
+                    continue;
+                }
+                path.push(PathSeg::Field(info.label.clone()));
+                if info.is_exported_data() {
+                    if info.is_required {
+                        if in_exported_data {
+                            let p = format_segments(path);
+                            out.incomplete_errors.push(Diagnostic::error(
+                                Span::dummy(),
+                                format!("{p}: field is required but not present"),
+                            ));
+                        }
+                    } else {
+                        collect_rec(child, in_exported_data, all_errors, path, visited, out);
+                    }
+                } else {
+                    // Definitions and hidden fields must still reject hard bottom errors,
+                    // while allowing incomplete types/constraints.
+                    collect_rec(child, false, all_errors, path, visited, out);
+                }
+                path.pop();
+                if !all_errors && !out.hard_errors.is_empty() {
+                    return;
+                }
+            }
+        }
+        ValueKind::List => {
+            let ptr = (val as *const dyn ValueView).cast::<()>() as usize;
+            if !visited.insert((ptr, in_exported_data)) {
+                return;
+            }
+            if in_exported_data && val.list_is_open() {
+                let p = format_segments(path);
+                out.incomplete_errors.push(Diagnostic::error(
+                    Span::dummy(),
+                    format_path_message(&p, "incomplete value: open list"),
+                ));
+            }
+            for i in 0..val.list_len() {
+                if let Some(elem) = val.list_elem(i) {
+                    path.push(PathSeg::Index(i));
+                    collect_rec(elem, in_exported_data, all_errors, path, visited, out);
+                    path.pop();
+                    if !all_errors && !out.hard_errors.is_empty() {
+                        return;
+                    }
+                }
+            }
+        }
+        ValueKind::Disjunction => {
+            if let Some(def) = val.default_view() {
+                collect_rec(def, in_exported_data, all_errors, path, visited, out);
+            } else if in_exported_data {
+                let p = format_segments(path);
+                out.incomplete_errors.push(Diagnostic::error(
+                    Span::dummy(),
+                    format_path_message(&p, "incomplete value: disjunction has no unique default"),
+                ));
+            }
+        }
+        ValueKind::Top | ValueKind::Number | ValueKind::Bound | ValueKind::Validator => {
+            if in_exported_data {
+                let desc = match val.kind() {
+                    ValueKind::Top => "_".to_string(),
+                    ValueKind::Number => "number".to_string(),
+                    ValueKind::Validator => val
+                        .validator()
+                        .map(|v| v.describe())
+                        .unwrap_or_else(|| "validator".to_string()),
+                    ValueKind::Bound => "bound".to_string(),
+                    _ => unreachable!(),
+                };
+                let p = format_segments(path);
+                out.incomplete_errors.push(Diagnostic::error(
+                    Span::dummy(),
+                    format_path_message(&p, &format!("incomplete value {desc}")),
+                ));
+            }
+        }
+        ValueKind::Bool if val.as_bool().is_none() => {
+            push_incomplete_scalar(in_exported_data, path, "bool", out);
+        }
+        ValueKind::Int if val.as_int().is_none() => {
+            push_incomplete_scalar(in_exported_data, path, "int", out);
+        }
+        ValueKind::Float if val.as_float().is_none() => {
+            push_incomplete_scalar(in_exported_data, path, "float", out);
+        }
+        ValueKind::String if val.as_str().is_none() => {
+            push_incomplete_scalar(in_exported_data, path, "string", out);
+        }
+        ValueKind::Bytes if val.as_bytes().is_none() => {
+            push_incomplete_scalar(in_exported_data, path, "bytes", out);
+        }
+        _ => {}
+    }
+}
+
+fn push_incomplete_scalar(
+    in_exported_data: bool,
+    path: &[PathSeg],
+    ty_name: &str,
+    out: &mut CollectedValidation,
+) {
+    if in_exported_data {
+        let p = format_segments(path);
+        out.incomplete_errors.push(Diagnostic::error(
+            Span::dummy(),
+            format_path_message(&p, &format!("incomplete value {ty_name}")),
+        ));
+    }
+}
+
+enum PathSeg {
+    Field(String),
+    Index(usize),
+}
+
+fn format_segments(segs: &[PathSeg]) -> String {
+    let mut out = String::new();
+    for seg in segs {
+        match seg {
+            PathSeg::Field(name) => {
+                if is_plain_ident(name) {
+                    if !out.is_empty() {
+                        out.push('.');
+                    }
+                    out.push_str(name);
+                } else {
+                    if !out.is_empty() {
+                        out.push('.');
+                    }
+                    out.push('"');
+                    for ch in name.chars() {
+                        match ch {
+                            '"' => out.push_str("\\\""),
+                            '\\' => out.push_str("\\\\"),
+                            c => out.push(c),
+                        }
+                    }
+                    out.push('"');
+                }
+            }
+            PathSeg::Index(idx) => {
+                use std::fmt::Write;
+                let _ = write!(out, "[{idx}]");
+            }
+        }
+    }
+    out
+}
+
+fn is_plain_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_alphabetic() || first == '$' || first == '_' || first == '#')
+        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rscue_core::{
+        BottomKind, DisjunctionVariant, FieldInfo, InMemorySourceMap, MaterializedList,
+        MaterializedStruct, MaterializedValue, SourceMap,
+    };
+
+    #[test]
+    fn rich_diagnostic_renderer_renders_line_col_utf8_and_secondary() {
+        let mut sm = InMemorySourceMap::new();
+        let src = "package demo\nname: \"héllo\"\ncount: 1 & 2\n";
+        let fid = sm.add_file("demo.cue", src);
+
+        let one_start = src.find('1').unwrap() as u32;
+        let two_start = src.find('2').unwrap() as u32;
+
+        let diag = Diagnostic::error(Span::new(fid, two_start, two_start + 1), "conflicting values 2 and 1")
+            .with_code("E002")
+            .with_secondary(Span::new(fid, one_start, one_start + 1), "first value here")
+            .with_note("ints 1 and 2 cannot unify");
+
+        let renderer = RichDiagnosticRenderer::new();
+        let mut out = String::new();
+        renderer.render(&diag, &sm, &mut out).unwrap();
+
+        assert!(out.contains("error[E002]: conflicting values 2 and 1\n"));
+        assert!(out.contains("--> demo.cue:3:12\n"));
+        assert!(out.contains(" 3 | count: 1 & 2\n"));
+        assert!(out.contains("   |            ^\n"));
+        assert!(out.contains("::: demo.cue:3:8\n"));
+        assert!(out.contains("   |        - first value here\n"));
+        assert!(out.contains("   = note: ints 1 and 2 cannot unify\n"));
+
+        // UTF-8 multi-byte span before caret aligns by scalar column count
+        let llo_start = src.find("llo").unwrap() as u32;
+        let utf8_diag = Diagnostic::warning(Span::new(fid, llo_start, llo_start + 3), "check spelling");
+        let mut out2 = String::new();
+        renderer.render(&utf8_diag, &sm, &mut out2).unwrap();
+        assert!(out2.contains("warning: check spelling\n"));
+        assert!(out2.contains("--> demo.cue:2:10\n"));
+        assert!(out2.contains(" 2 | name: \"héllo\"\n"));
+        assert!(out2.contains("   |          ^^^\n"));
+
+        // Dummy span renders cleanly without snippet
+        let dummy_diag = Diagnostic::error(Span::dummy(), "missing package");
+        let mut out3 = String::new();
+        renderer.render(&dummy_diag, &sm, &mut out3).unwrap();
+        assert_eq!(out3, "error: missing package\n");
+    }
+
+    #[test]
+    fn collect_value_diagnostics_separates_hard_and_incomplete() {
+        let val = MaterializedValue::Struct(
+            MaterializedStruct::new()
+                .with_field("ok", MaterializedValue::int(1))
+                .with_field("inc", MaterializedValue::String(None))
+                .with_field(
+                    "def_ok",
+                    MaterializedValue::disjunction(vec![
+                        DisjunctionVariant {
+                            is_default: true,
+                            value: MaterializedValue::string("prod"),
+                        },
+                        DisjunctionVariant {
+                            is_default: false,
+                            value: MaterializedValue::String(None),
+                        },
+                    ]),
+                )
+                .with_field_info(
+                    FieldInfo::definition("#Schema"),
+                    MaterializedValue::Struct(
+                        MaterializedStruct::new()
+                            .with_field("tmpl", MaterializedValue::Int(None))
+                            .with_field("bad", MaterializedValue::bottom(BottomKind::Conflict, "conflict")),
+                    ),
+                )
+                .with_field_info(
+                    FieldInfo::regular("opt").optional(true),
+                    MaterializedValue::bottom(BottomKind::Conflict, "ignored optional"),
+                )
+                .with_field(
+                    "items",
+                    MaterializedValue::List(MaterializedList::open(
+                        vec![MaterializedValue::int(1)],
+                        None,
+                    )),
+                ),
+        );
+
+        let collected = collect_value_diagnostics(&val, true);
+        assert_eq!(collected.hard_errors.len(), 1);
+        assert!(collected.hard_errors[0].message.contains("#Schema.bad: conflict"));
+        assert_eq!(collected.incomplete_errors.len(), 2);
+        assert!(collected.incomplete_errors.iter().any(|d| d.message.contains("inc: incomplete value string")));
+        assert!(collected.incomplete_errors.iter().any(|d| d.message.contains("items: incomplete value: open list")));
+    }
+}

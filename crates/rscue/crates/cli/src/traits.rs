@@ -1,0 +1,116 @@
+//! Cold-boundary traits for CLI command dispatch, output sinks, and diagnostic rendering.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use rscue_core::{Diagnostic, DynSourceMap};
+use rscue_export::{ExportError, FormatWriter};
+
+use crate::error::CliError;
+
+/// Destination for CLI command output (`StdoutSink`, `FileSink`, `BufferSink`).
+pub trait OutputSink {
+    /// Writes a UTF-8 string slice to the sink.
+    fn write_str(&mut self, s: &str) -> Result<(), CliError>;
+
+    /// Writes raw bytes to the sink.
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CliError>;
+
+    /// Flushes any buffered data to the underlying stream or file.
+    fn flush(&mut self) -> Result<(), CliError>;
+}
+
+/// Adapter bridging any [`OutputSink`] into [`rscue_export::FormatWriter`] for streaming export.
+pub struct SinkFormatWriter<'a>(pub &'a mut dyn OutputSink);
+
+impl FormatWriter for SinkFormatWriter<'_> {
+    #[inline]
+    fn write_str(&mut self, s: &str) -> Result<(), ExportError> {
+        self.0
+            .write_str(s)
+            .map_err(|e| ExportError::Io(e.to_string()))
+    }
+
+    #[inline]
+    fn write_bytes_raw(&mut self, bytes: &[u8]) -> Result<(), ExportError> {
+        self.0
+            .write_bytes(bytes)
+            .map_err(|e| ExportError::Io(e.to_string()))
+    }
+}
+
+/// Renderer formatting [`Diagnostic`] messages with source file/line/column snippets.
+pub trait DiagnosticRenderer: Send + Sync {
+    /// Renders a single diagnostic into `out` using `source_map` for span resolution.
+    fn render(
+        &self,
+        diag: &Diagnostic,
+        source_map: &dyn DynSourceMap,
+        out: &mut dyn fmt::Write,
+    ) -> fmt::Result;
+
+    /// Renders a slice of diagnostics into `out`.
+    fn render_all(
+        &self,
+        diags: &[Diagnostic],
+        source_map: &dyn DynSourceMap,
+        out: &mut dyn fmt::Write,
+    ) -> fmt::Result {
+        for diag in diags {
+            self.render(diag, source_map, out)?;
+        }
+        Ok(())
+    }
+}
+
+/// Shared execution environment provided to every [`CliCommand`].
+pub struct CliContext<'a> {
+    pub work_dir: PathBuf,
+    pub stdout: &'a mut dyn OutputSink,
+    pub stderr: &'a mut dyn OutputSink,
+    pub diag_renderer: &'a dyn DiagnosticRenderer,
+}
+
+impl<'a> CliContext<'a> {
+    /// Creates a new [`CliContext`].
+    pub fn new(
+        work_dir: PathBuf,
+        stdout: &'a mut dyn OutputSink,
+        stderr: &'a mut dyn OutputSink,
+        diag_renderer: &'a dyn DiagnosticRenderer,
+    ) -> Self {
+        Self {
+            work_dir,
+            stdout,
+            stderr,
+            diag_renderer,
+        }
+    }
+
+    /// Formats and writes diagnostics to `stderr`.
+    pub fn emit_diagnostics(
+        &mut self,
+        diags: &[Diagnostic],
+        source_map: &dyn DynSourceMap,
+    ) -> Result<(), CliError> {
+        if diags.is_empty() {
+            return Ok(());
+        }
+        let mut buf = String::new();
+        let _ = self.diag_renderer.render_all(diags, source_map, &mut buf);
+        if !buf.is_empty() {
+            self.stderr.write_str(&buf)?;
+            self.stderr.flush()?;
+        }
+        Ok(())
+    }
+}
+
+/// Cold-boundary dispatch trait implemented by each `rscue` CLI subcommand.
+pub trait CliCommand: Send + Sync {
+    /// Canonical subcommand name (`"eval"`, `"export"`, `"vet"`, `"version"`).
+    fn name(&self) -> &'static str;
+
+    /// Executes the subcommand and returns the process exit code (`0` on success).
+    fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError>;
+}

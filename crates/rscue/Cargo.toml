@@ -1,15 +1,15 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/rescue-core",
-    "crates/rescue-syntax",
-    "crates/rescue-loader",
-    "crates/rescue-stdlib",
-    "crates/rescue-export",
-    "crates/rescue-hir",
-    "crates/rescue-eval",
-    "crates/rescue-cli",
-    "crates/rescue-conformance",
+    "crates/core",
+    "crates/parser",
+    "crates/loader",
+    "crates/stdlib",
+    "crates/export",
+    "crates/hir",
+    "crates/evaluator",
+    "crates/cli",
+    "crates/conformance",
 ]
 
 [workspace.package]
@@ -25,13 +25,13 @@ codegen-units = 1
 
 [workspace.dependencies]
 # Internal workspace crates
-rescue-core = { path = "crates/rescue-core" }
-rescue-syntax = { path = "crates/rescue-syntax" }
-rescue-loader = { path = "crates/rescue-loader" }
-rescue-stdlib = { path = "crates/rescue-stdlib" }
-rescue-export = { path = "crates/rescue-export" }
-rescue-hir = { path = "crates/rescue-hir" }
-rescue-eval = { path = "crates/rescue-eval" }
+rscue-core = { path = "crates/core" }
+rscue-parser = { path = "crates/parser" }
+rscue-loader = { path = "crates/loader" }
+rscue-stdlib = { path = "crates/stdlib" }
+rscue-export = { path = "crates/export" }
+rscue-hir = { path = "crates/hir" }
+rscue-evaluator = { path = "crates/evaluator" }
 
 # Shared external dependencies
 rustc-hash = "2"
