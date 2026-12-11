@@ -12,6 +12,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
-# Stub crate: pre-wired workspace dependencies are unused until Wave 1+ implementation.
+# Keep pre-wired workspace dependencies untouched (`serde_json` is used in integration tests).
 [lints.cargo]
 unused_dependencies = "allow"
