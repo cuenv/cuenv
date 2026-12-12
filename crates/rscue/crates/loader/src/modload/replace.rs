@@ -6,8 +6,8 @@ use rscue_core::FileSystem;
 use crate::modfile::{MODULE_FILE, ModFileParser, init_non_strict};
 use crate::module::{self, Version, go_quote};
 use crate::replacement::{
-    Replacement, Target, default_majors, directive, replace_target, resolve_replacement_with_defaults,
-    version,
+    Replacement, Target, canonical_import_path, default_majors, directive, replace_target,
+    resolve_replacement_with_defaults, version,
 };
 use crate::{ModuleDep, ModuleFile, semver};
 
@@ -275,19 +275,7 @@ impl<F, P, R> PackageReplacements for ReplacingRegistry<'_, F, P, R> {
         if !self.forward.contains_key(provider.path()) {
             return path.to_owned();
         }
-        let mut import = module::parse_import_path(path);
-        let mut prefix = import.path;
-        loop {
-            if let Some(original) = self.reverse.get(prefix) {
-                let rewritten = format!("{original}{}", &import.path[prefix.len()..]);
-                import.path = &rewritten;
-                return import.canonical().to_string();
-            }
-            let Some((parent, _)) = prefix.rsplit_once('/') else {
-                break;
-            };
-            prefix = parent;
-        }
-        path.to_owned()
+        canonical_import_path(&self.reverse, module::parse_import_path(path))
+            .unwrap_or_else(|| path.to_owned())
     }
 }

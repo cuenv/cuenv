@@ -59,6 +59,24 @@ pub(crate) enum Replacement {
     Module(Version),
 }
 
+/// Ports Replacements.CanonicalImportPath using the reverse module replacement map.
+pub(crate) fn canonical_import_path(
+    reverse: &BTreeMap<String, String>,
+    import: module::ImportPath<'_>,
+) -> Option<String> {
+    let prefixes = std::iter::successors(Some(import.path), |path| {
+        path.rsplit_once('/').map(|(parent, _)| parent)
+    });
+    for prefix in prefixes {
+        if let Some(original) = reverse.get(prefix) {
+            let rewritten = format!("{original}{}", &import.path[prefix.len()..]);
+            let rewritten = module::ImportPath { path: &rewritten, ..import };
+            return Some(rewritten.canonical().to_string());
+        }
+    }
+    None
+}
+
 pub(crate) enum Target<'a> {
     Directory(&'a str),
     Module { base: &'a str, version: &'a str },

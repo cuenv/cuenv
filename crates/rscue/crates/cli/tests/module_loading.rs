@@ -14,10 +14,14 @@ fn write(root: &Path, file: &str, contents: &str) {
 
 fn run(root: &Path, registry: &str, args: &[&str]) -> Output {
     let cache = tempfile::tempdir_in(root).unwrap();
+    run_with_cache(root, registry, cache.path(), args)
+}
+
+fn run_with_cache(root: &Path, registry: &str, cache: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rscue"))
         .current_dir(root)
         .env("CUE_REGISTRY", registry)
-        .env("CUE_CACHE_DIR", cache.path())
+        .env("CUE_CACHE_DIR", cache)
         .args(args)
         .output()
         .unwrap()
@@ -126,6 +130,64 @@ fn unused_replacement_directory_is_checked_when_its_module_file_parses() {
     assert_load_error(
         &root,
         "replacement directory ../dep3 has module path \"example.com/dep@v1\", want \"example.com/dep@v0\"\n",
+    );
+}
+
+#[test]
+fn used_replacement_directory_requires_a_valid_module_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("main");
+    module(&root, "main", "");
+    write(
+        &root,
+        "cue.mod/local-module.cue",
+        "deps: \"example.com/repl@v0\": replaceWith: \"../repl\"\n",
+    );
+    write(&base, "repl/repl.cue", "package repl\nv: 1\n");
+    write(&root, "main.cue", "package main\nimport \"example.com/repl@v0\"\nresult: repl.v\n");
+    let missing = format!(
+        "open {}: no such file or directory",
+        base.join("repl/cue.mod/module.cue").display()
+    );
+    assert_load_error(&root, &format!("import failed: {missing}:\n    ./main.cue:2:8\n"));
+
+    write(&base, "repl/cue.mod/module.cue", "module: \"example.com/repl@v0\"\n");
+    assert_load_error(
+        &root,
+        "import failed: example.com/repl@v0: no language version declared in module.cue:\n    ./main.cue:2:8\n",
+    );
+
+    module(&base.join("repl"), "repl", "deps: \"example.com/sub\": v: \"v0.1.0\"\n");
+    assert_load_error(
+        &root,
+        "import failed: example.com/repl@v0: invalid module file cue.mod/module.cue: no major version in \"example.com/sub\":\n    ./main.cue:2:8\n",
+    );
+}
+
+#[test]
+fn module_graph_expansion_requires_replacement_module_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("main");
+    module(&root, "main", "");
+    write(
+        &root,
+        "cue.mod/local-module.cue",
+        "deps: \"example.com/repl@v0\": replaceWith: \"../repl\"\n",
+    );
+    write(&base, "repl/repl.cue", "package repl\nv: 1\n");
+    write(&root, "main.cue", "package main\nimport \"example.com/missing@v0\"\nresult: missing.v\n");
+    let prefix = "example.com/main@v0: import failed: cannot find package \"example.com/missing@v0\": cannot expand module graph: replacement directory \"../repl\"";
+    assert_load_error(
+        &root,
+        &format!("{prefix}: open {}: no such file or directory:\n    ./main.cue:2:8\n", base.join("repl/cue.mod/module.cue").display()),
+    );
+
+    write(&base, "repl/cue.mod/module.cue", "module: \"example.com/repl@v0\"\n");
+    assert_load_error(
+        &root,
+        &format!("{prefix}: no language version declared in module.cue:\n    ./main.cue:2:8\n"),
     );
 }
 
@@ -258,6 +320,35 @@ fn main_replacement_applies_to_transitive_import() {
     );
     write(root, "b/pkg.cue", "package b\nvalue: 42\n");
     assert_result(root, "none", "42\n");
+}
+
+#[test]
+fn module_replacement_resolves_imports_in_the_replacement_namespace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("main");
+    let cache = tmp.path().join("cache");
+    let target = cache.join("mod/extract/example.com/b@v0.1.0");
+    let modfile = "module: \"example.com/b@v0\"\nlanguage: version: \"v0.18.0\"\n";
+    write(&cache, "mod/download/example.com/b/@v/v0.1.0.mod", modfile);
+    write(&target, "cue.mod/module.cue", modfile);
+    write(&target, "b.cue", "package b\nimport \"example.com/b/sub\"\nval: sub.v\n");
+    write(&target, "sub/sub.cue", "package sub\nv: \"from-b-sub\"\n");
+    module(&root, "main", "");
+    write(
+        &root,
+        "cue.mod/local-module.cue",
+        "deps: \"example.com/a@v0\": {v: \"v0.1.0\", replaceWith: \"example.com/b@v0.1.0\"}\n",
+    );
+    write(&root, "main.cue", "package main\nimport \"example.com/a@v0:b\"\nx: b.val\n");
+    for (command, expected) in [
+        ("export", "{\n    \"x\": \"from-b-sub\"\n}\n"),
+        ("eval", "x: \"from-b-sub\"\n"),
+    ] {
+        let output = run_with_cache(&root, "none", &cache, &[command]);
+        assert_eq!(output.status.code(), Some(0), "{command}: {output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+        assert!(output.stderr.is_empty());
+    }
 }
 
 #[test]

@@ -2,9 +2,10 @@
 //! inheritance, `cue.mod/{pkg,usr,gen}` resolution, local cache + OCI registry
 //! fallback, and optional `rayon` parallel loading.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rayon::prelude::*;
 use rscue_core::{
@@ -23,13 +24,14 @@ use crate::import_path::{
 use crate::mod_registry::{CacheRegistry, Registry};
 use crate::modfile::{
     CueModFileParser, LOCAL_MODULE_FILE, MODULE_FILE, ModFileParser, ModuleFile, tidy_module_path,
+    validate_strict,
 };
-use crate::modload_error::read_error;
-use crate::module::{Version, go_quote, new_version};
+use crate::modload_error::{TidyError, concise, read_error};
+use crate::module::{Version, go_quote, new_version, parse_import_path};
 use crate::registry::{OciRegistryClient, OfflineRegistryClient, UreqOciRegistryClient};
 use crate::replacement::{
-    Replacement, default_majors, directive, resolve_replacement, resolve_replacement_with_defaults,
-    version as dependency_version,
+    Replacement, canonical_import_path, default_majors, directive, resolve_replacement,
+    resolve_replacement_with_defaults, version as dependency_version,
 };
 use crate::scanner::{FastHeaderScanner, HeaderScanner, ScannedFileHeader};
 
@@ -81,6 +83,24 @@ pub struct ModuleContext {
     /// Selected version for an external dependency, empty for replace-only dependencies.
     /// `None` identifies the main module.
     pub version: Option<String>,
+    /// Reverse replacement paths, shared by the main module and replaced dependencies.
+    pub replacement_imports: Option<Arc<BTreeMap<String, String>>>,
+}
+
+fn canonicalize_replaced_import<'a>(
+    from_module: Option<&ModuleContext>,
+    path: &'a ImportPath,
+) -> Result<Cow<'a, ImportPath>, LoaderError> {
+    let Some(reverse) = from_module
+        .filter(|ctx| ctx.version.is_some())
+        .and_then(|ctx| ctx.replacement_imports.as_deref())
+    else {
+        return Ok(Cow::Borrowed(path));
+    };
+    match canonical_import_path(reverse, parse_import_path(&path.to_string())) {
+        Some(rewritten) => ImportPath::parse(&rewritten).map(Cow::Owned),
+        None => Ok(Cow::Borrowed(path)),
+    }
 }
 
 /// Destination resolved by [`ModuleRegistry::resolve_import`].
@@ -227,6 +247,8 @@ pub struct CueModuleRegistry<F, M, R> {
     /// Parsed `cue.mod/module.cue` contexts keyed by `(root, version)`; module files are
     /// consulted once per import, so caching avoids re-reading and re-parsing them.
     module_cache: Mutex<FxHashMap<(PathBuf, Option<String>), ModuleContext>>,
+    /// Validated directory replacements, shared by graph expansion and package loading.
+    replacement_files: Mutex<FxHashMap<PathBuf, ModuleFile>>,
     /// Expanded build lists keyed by main-module root, computed at most once per load.
     build_lists: Mutex<FxHashMap<PathBuf, BTreeMap<String, String>>>,
 }
@@ -240,6 +262,7 @@ impl<F: FileSystem> CueModuleRegistry<F, CueModFileParser, OfflineRegistryClient
             registry: OfflineRegistryClient,
             allow_disk_cache_write: false,
             module_cache: Mutex::default(),
+            replacement_files: Mutex::default(),
             build_lists: Mutex::default(),
         }
     }
@@ -254,6 +277,7 @@ impl CueModuleRegistry<OsFileSystem, CueModFileParser, UreqOciRegistryClient> {
             registry: UreqOciRegistryClient::default(),
             allow_disk_cache_write: true,
             module_cache: Mutex::default(),
+            replacement_files: Mutex::default(),
             build_lists: Mutex::default(),
         }
     }
@@ -268,6 +292,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             registry,
             allow_disk_cache_write,
             module_cache: Mutex::default(),
+            replacement_files: Mutex::default(),
             build_lists: Mutex::default(),
         }
     }
@@ -318,24 +343,50 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         let mod_cue_path = root.join(MODULE_FILE);
         if self.fs.is_file(&mod_cue_path) {
             let src = self.fs.read_to_string(&mod_cue_path)?;
-            let mut mf = self.mod_parser.parse_mod_file(&mod_cue_path, &src)?;
-            if version.is_none() && !mf.module.is_empty() {
-                mf = self.load_main_module(root, mf)?;
-            }
-            return Ok(ModuleContext {
+            let mf = self.mod_parser.parse_mod_file(&mod_cue_path, &src)?;
+            let mut context = ModuleContext {
                 root: root.to_path_buf(),
                 mod_file: Some(mf),
                 version,
-            });
+                replacement_imports: None,
+            };
+            if context.version.is_none() {
+                self.load_main_module(&mut context)?;
+            }
+            return Ok(context);
         }
         Ok(ModuleContext {
             root: root.to_path_buf(),
             mod_file: None,
             version,
+            replacement_imports: None,
         })
     }
 
-    fn load_main_module(&self, root: &Path, mut file: ModuleFile) -> Result<ModuleFile, LoaderError> {
+    fn read_replacement_file(&self, root: &Path, parse_path: &Path) -> Result<ModuleFile, TidyError> {
+        if let Some(file) = self
+            .replacement_files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(root)
+        {
+            return Ok(file.clone());
+        }
+        let path = root.join(MODULE_FILE);
+        let source = self.fs.read_to_string(&path)
+            .map_err(|error| read_error(&path.to_string_lossy(), error))?;
+        let file = self.mod_parser.parse_non_strict(parse_path, &source)?;
+        self.replacement_files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(root.to_path_buf(), file.clone());
+        Ok(file)
+    }
+
+    fn load_main_module(&self, context: &mut ModuleContext) -> Result<(), LoaderError> {
+        let Some(file) = context.mod_file.as_mut().filter(|file| !file.module.is_empty()) else {
+            return Ok(());
+        };
         if let Some((path, _)) = file.deps.iter().find(|(_, dep)| directive(dep).is_some()) {
             return Err(LoaderError::PlainDiagnostic(format!(
                 "module replace for {} is not allowed in module.cue; move it to {LOCAL_MODULE_FILE}",
@@ -343,14 +394,17 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             )));
         }
 
-        let local = root.join(LOCAL_MODULE_FILE);
+        let local = context.root.join(LOCAL_MODULE_FILE);
         match self.fs.read_to_string(&local) {
             Ok(source) => {
-                file = self
+                *file = self
                     .mod_parser
-                    .parse_local(&local, &source, &file)
+                    .parse_local(&local, &source, file)
                     .map_err(|error| LoaderError::PlainDiagnostic(error.to_string()))?;
-                self.check_replacement_directories(root, &file)?;
+                let reverse = self.check_replacements(&context.root, file)?;
+                if !reverse.is_empty() {
+                    context.replacement_imports = Some(Arc::new(reverse));
+                }
             }
             Err(error) if error.kind == VfsErrorKind::NotFound => {}
             Err(error) => {
@@ -362,12 +416,17 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
                 return Err(LoaderError::PlainDiagnostic(message));
             }
         }
-        Ok(file)
+        Ok(())
     }
 
-    fn check_replacement_directories(&self, root: &Path, file: &ModuleFile) -> Result<(), LoaderError> {
+    fn check_replacements(
+        &self,
+        root: &Path,
+        file: &ModuleFile,
+    ) -> Result<BTreeMap<String, String>, LoaderError> {
         let defaults = default_majors(file);
         let mut directories = Vec::new();
+        let mut reverse = BTreeMap::new();
         for (path, dep) in &file.deps {
             let Some(value) = directive(dep) else { continue };
             let version = dependency_version(dep).unwrap_or_default();
@@ -380,18 +439,19 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             })?;
             let replacement = resolve_replacement_with_defaults(file, &defaults, value)
                 .map_err(|error| LoaderError::PlainDiagnostic(error.for_directive(path).to_string()))?;
-            if let Replacement::Directory(dir) = replacement {
-                directories.push((original, dir));
+            match replacement {
+                Replacement::Directory(dir) => directories.push((original, dir)),
+                Replacement::Module(target) => {
+                    reverse.insert(target.base_path().to_owned(), original.base_path().to_owned());
+                }
             }
         }
 
         // Check every directory replacement, including unused ones. Read and parse failures
         // are deferred until the replacement is loaded.
         for (original, dir) in directories {
-            let path = resolve_path(root, &dir).join(MODULE_FILE);
-            if let Ok(source) = self.fs.read_to_string(&path)
-                && let Ok(replacement) = self.mod_parser.parse_non_strict(&path, &source)
-            {
+            let root = resolve_path(root, &dir);
+            if let Ok(replacement) = self.read_replacement_file(&root, &root.join(MODULE_FILE)) {
                 let got = tidy_module_path(&replacement);
                 if !got.is_empty() && got != original.path() {
                     return Err(LoaderError::PlainDiagnostic(format!(
@@ -403,7 +463,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
                 }
             }
         }
-        Ok(())
+        Ok(reverse)
     }
 
     fn has_nested_submodule_between(&self, pkg_dir: &Path, mod_root: &Path) -> bool {
@@ -541,9 +601,18 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             }
             let module = new_version(&path, &version).expect("validated root module version");
             let file = match self.replacement(main, &module)? {
-                Some(Replacement::Directory(dir)) => self
-                    .read_module_at_root(&resolve_path(&main.root, &dir), Some(version))?
-                    .mod_file,
+                Some(Replacement::Directory(dir)) => {
+                    let root = resolve_path(&main.root, &dir);
+                    let file = self.read_replacement_file(&root, &dir.join(MODULE_FILE))
+                        .map_err(|error| {
+                            let context = TidyError::ReplacementDirectory {
+                                directory: dir,
+                                source: Box::new(error),
+                            };
+                            LoaderError::ModuleGraph(context.to_string())
+                        })?;
+                    Some(file)
+                }
                 Some(Replacement::Module(target)) => {
                     self.registry_module_file(&target, &caches, options)?
                 }
@@ -674,11 +743,36 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
                 continue;
             }
 
-            let context = if is_main {
-                main.clone()
-            } else {
-                self.read_module_at_root(&root, Some(version.to_owned()))?
+            let mut context = match &replacement {
+                _ if is_main => main.clone(),
+                Some(Replacement::Directory(_)) => {
+                    let path = Path::new(MODULE_FILE);
+                    let file = self.read_replacement_file(&root, path)
+                        .and_then(|file| {
+                            // Go's build instance checks published dependency paths after
+                            // the replacement registry has read the file non-strictly.
+                            validate_strict(path, &file)?;
+                            Ok(file)
+                        })
+                        .map_err(|error| {
+                            let message = match error {
+                                TidyError::ModFile(error) => format!("{module}: {}", concise(&error)),
+                                _ => error.to_string(),
+                            };
+                            LoaderError::ImportFailed(message)
+                        })?;
+                    ModuleContext {
+                        root: root.clone(),
+                        mod_file: Some(file),
+                        version: Some(version.to_owned()),
+                        replacement_imports: None,
+                    }
+                }
+                _ => self.read_module_at_root(&root, Some(version.to_owned()))?,
             };
+            if !is_main && replacement.is_some() {
+                context.replacement_imports.clone_from(&main.replacement_imports);
+            }
             found = Some(ResolvedImportTarget::Package {
                 dirs: vec![(root, dir)],
                 module_ctx: Some(Box::new(context)),
@@ -760,6 +854,19 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
 
     fn resolve_import(
         &mut self,
+        main_module: Option<&ModuleContext>,
+        from_module: Option<&ModuleContext>,
+        import_path: &ImportPath,
+        options: &LoadOptions,
+    ) -> Result<ResolvedImportTarget, LoaderError> {
+        let import_path = canonicalize_replaced_import(from_module, import_path)?;
+        self.resolve_canonical_import(main_module, from_module, &import_path, options)
+    }
+}
+
+impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F, M, R> {
+    fn resolve_canonical_import(
+        &self,
         main_module: Option<&ModuleContext>,
         from_module: Option<&ModuleContext>,
         import_path: &ImportPath,
@@ -1288,6 +1395,7 @@ where
             if session.options.skip_imports {
                 continue;
             }
+            let parsed = canonicalize_replaced_import(input.from_module, &parsed)?;
 
             let want_pkg = parsed.effective_package_name().ok_or_else(|| {
                 LoaderError::InvalidImportPath {
@@ -1309,47 +1417,55 @@ where
 
             let target = self
                 .registry
-                .resolve_import(
+                .resolve_canonical_import(
                     input.main_module,
                     input.from_module,
                     &parsed,
                     session.options,
                 )
                 .map_err(|error| {
-                    if let LoaderError::PackageNotFound { reason, .. } = &error {
-                        let omitted = self.registry.omitted_local_dependency(input.main_module, &parsed);
-                        let in_main_module = input.from_module.is_some_and(|ctx| {
-                            ctx.version.is_none() && ctx.mod_file.is_some()
-                        });
-                        if omitted.is_none()
-                            && (!in_main_module || reason != "cannot find module providing package")
-                        {
-                            session.diagnostics.emit(error.to_diagnostic());
-                            return error;
-                        }
-                        let pkg = compute_display_import_path(input.from_module, &input.dir, None);
-                        let major = input
-                            .from_module
-                            .and_then(|ctx| ctx.mod_file.as_ref())
-                            .and_then(|mf| mf.major_version.as_deref())
-                            .unwrap_or("v0");
-                        let quoted = go_quote(&raw, '"');
-                        let mut message = format!(
-                            "{pkg}@{major}: import failed: cannot find package {quoted}: cannot find module providing package {raw}"
-                        );
-                        if let Some(module) = omitted {
-                            use std::fmt::Write;
-                            let _ = write!(message, " (module {module} is declared in cue.mod/module.cue but missing from cue.mod/local-module.cue; try running \"cue mod tidy\")");
-                        }
+                    let at_import = |mut message: String| {
                         let locations = import_locations(session, &input.files, &raw);
                         if !locations.is_empty() {
                             message.push(':');
                             message.push_str(&locations);
                         }
-                        return LoaderError::PlainDiagnostic(message);
-                    }
-                    session.diagnostics.emit(error.to_diagnostic());
-                    error
+                        LoaderError::PlainDiagnostic(message)
+                    };
+                    let reason = match &error {
+                        LoaderError::ImportFailed(_) => return at_import(error.to_string()),
+                        LoaderError::ModuleGraph(_) => error.to_string(),
+                        LoaderError::PackageNotFound { reason, .. } => {
+                            let omitted = self.registry.omitted_local_dependency(input.main_module, &parsed);
+                            let in_main_module = input.from_module.is_some_and(|ctx| {
+                                ctx.version.is_none() && ctx.mod_file.is_some()
+                            });
+                            if omitted.is_none()
+                                && (!in_main_module || reason != "cannot find module providing package")
+                            {
+                                session.diagnostics.emit(error.to_diagnostic());
+                                return error;
+                            }
+                            let mut reason = format!("cannot find module providing package {raw}");
+                            if let Some(module) = omitted {
+                                use std::fmt::Write;
+                                let _ = write!(reason, " (module {module} is declared in cue.mod/module.cue but missing from cue.mod/local-module.cue; try running \"cue mod tidy\")");
+                            }
+                            reason
+                        }
+                        _ => {
+                            session.diagnostics.emit(error.to_diagnostic());
+                            return error;
+                        }
+                    };
+                    let pkg = compute_display_import_path(input.from_module, &input.dir, None);
+                    let major = input
+                        .from_module
+                        .and_then(|ctx| ctx.mod_file.as_ref())
+                        .and_then(|mf| mf.major_version.as_deref())
+                        .unwrap_or("v0");
+                    let quoted = go_quote(&raw, '"');
+                    at_import(format!("{pkg}@{major}: import failed: cannot find package {quoted}: {reason}"))
                 })?;
 
             if let ResolvedImportTarget::Package {

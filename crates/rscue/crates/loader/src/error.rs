@@ -58,6 +58,12 @@ pub enum LoaderError {
     #[error("cannot find package '{target}': {reason}")]
     PackageNotFound { target: String, reason: String },
 
+    #[error("import failed: {0}")]
+    ImportFailed(String),
+
+    #[error("cannot expand module graph: {0}")]
+    ModuleGraph(String),
+
     #[error("cannot find module '{module}@{version}': {reason}")]
     ModuleNotFound {
         module: String,
@@ -116,6 +122,7 @@ impl LoaderError {
             Self::MultiplePackages { .. } => "L006",
             Self::NoCueFiles { .. } => "L007",
             Self::PackageNotFound { .. } => "L008",
+            Self::ImportFailed(_) | Self::ModuleGraph(_) => "L002",
             Self::ModuleNotFound { .. } => "L009",
             Self::ImportCycle { .. } => "L010",
             Self::AmbiguousImport { .. } => "L011",

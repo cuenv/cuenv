@@ -119,6 +119,44 @@ fn init_errors_match_go() {
 }
 
 #[test]
+fn module_command_errors_quote_arguments_like_go() {
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &["mod", "init", "--source", "a\"b\x01c"],
+            "unrecognized source kind \"a\\\"b\\x01c\"\n",
+        ),
+        (
+            &["mod", "a\"b\x01c"],
+            "mod must be run as one of its subcommands: unknown subcommand \"a\\\"b\\x01c\"\nRun 'cue help mod' for known subcommands.\n",
+        ),
+        (
+            &["mod", "tidy", "--check=a\"b\x01c"],
+            "invalid argument \"a\\\"b\\x01c\" for \"--check\" flag: must be true or false\n",
+        ),
+        (
+            &["mod", "init", "--force=a\"b\x01c"],
+            "invalid argument \"a\\\"b\\x01c\" for \"-f, --force\" flag: must be true or false\n",
+        ),
+        (
+            &["mod", "init", "-\x01"],
+            "unknown shorthand flag: '\\x01' in -\x01\n",
+        ),
+        (
+            &["mod", "init", "-é"],
+            "unknown shorthand flag: 'Ã' in -é\n",
+        ),
+    ];
+    for (args, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let out = rscue(dir.path(), Some("none"), args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(stderr(&out), *expected, "{args:?}");
+        assert!(!dir.path().join("cue.mod").exists(), "{args:?}");
+    }
+}
+
+#[test]
 fn init_refuses_an_existing_cue_mod() {
     for legacy_file in [false, true] {
         let dir = tempfile::tempdir().unwrap();

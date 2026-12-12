@@ -131,7 +131,7 @@ pub(crate) const LOCAL_ONLY_HINT: &str =
     "\n\t(if a replaced module is not available in a registry, use 'cue mod tidy --local-only')";
 
 /// Go uses the short CUE error when an enclosing module error supplies its own context.
-fn concise(error: &impl Display) -> String {
+pub(crate) fn concise(error: &impl Display) -> String {
     let message = error.to_string();
     let Some((first, details)) = message.split_once('\n') else {
         return message;

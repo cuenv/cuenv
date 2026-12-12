@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use rscue_loader::module::go_quote;
+
 use super::{Cli, Command, ModArgs, ModCommand, ModInitArgs, ModResolveArgs, ModTidyArgs};
 
 pub(crate) struct ModInvocation {
@@ -98,7 +100,8 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
         _ => {
             let mut message = "mod must be run as one of its subcommands".to_owned();
             if let Some(arg) = positional.first() {
-                message.push_str(&format!(": unknown subcommand {arg:?}"));
+                message.push_str(": unknown subcommand ");
+                message.push_str(&go_quote(arg, '"'));
             }
             message.push_str("\nRun 'cue help mod' for known subcommands.\n");
             return Err((1, message));
@@ -234,7 +237,12 @@ impl<'a> ParsedFlags<'a> {
                     let attached = rest.strip_prefix('=').filter(|s| !s.is_empty());
                     let Some(flag) = lookup().find(|flag| flag.short == Some(short)) else {
                         if !group {
-                            return Err(format!("unknown shorthand flag: {short:?} in -{shorts}"));
+                            // pflag quotes the first byte as a rune.
+                            let shorthand = char::from(shorts.as_bytes()[0]).to_string();
+                            return Err(format!(
+                                "unknown shorthand flag: {} in -{shorts}",
+                                go_quote(&shorthand, '\'')
+                            ));
                         }
                         if attached.is_some() {
                             break;
@@ -254,7 +262,10 @@ impl<'a> ParsedFlags<'a> {
                     }
                     let value = if rest.is_empty() {
                         let Some((&value, remaining)) = args.split_first() else {
-                            return Err(format!("flag needs an argument: {short:?} in -{shorts}"));
+                            return Err(format!(
+                                "flag needs an argument: {} in -{shorts}",
+                                go_quote(&short.to_string(), '\'')
+                            ));
                         };
                         args = remaining;
                         value
@@ -278,7 +289,11 @@ impl<'a> ParsedFlags<'a> {
     fn set(&mut self, flag: &Flag, value: &'a str) -> Result<(), String> {
         let invalid = |reason| {
             let name = flag.display_name();
-            format!("invalid argument {value:?} for {name:?} flag: {reason}")
+            format!(
+                "invalid argument {} for {} flag: {reason}",
+                go_quote(value, '"'),
+                go_quote(&name, '"')
+            )
         };
         let value = if flag.name == "chdir" {
             return Err(invalid("must be the first argument"));

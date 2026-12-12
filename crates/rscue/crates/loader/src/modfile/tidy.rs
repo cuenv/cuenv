@@ -15,7 +15,7 @@ use crate::semver;
 impl ModFileParser for CueModFileParser {
     fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
         let (parsed, arena) = data::validate(path, source)?;
-        let root = data::decode(path, &parsed, &arena)?;
+        let root = data::decode(path, source, &parsed, &arena)?;
         ModuleSource::new(path, source, &parsed, &arena)
             .validate_custom(&root)
             .map_err(|err| LoaderError::PlainDiagnostic(err.to_string()))?;
@@ -100,6 +100,11 @@ pub(crate) fn init_non_strict(file: &ModuleFile) -> Result<(), ModFileError> {
     init(file, false).map_err(Into::into)
 }
 
+/// Validates a decoded module file for loading a published package.
+pub(crate) fn validate_strict(path: &Path, file: &ModuleFile) -> Result<(), ModFileError> {
+    init_with_path(path, file, true)
+}
+
 /// Go's modfile.Format parses its output before initializing it without a path prefix.
 pub(super) fn validate_formatted(source: &str) -> Result<(), ModFileError> {
     let file = parse(Path::new("-"), source, "")?;
@@ -109,7 +114,7 @@ pub(super) fn validate_formatted(source: &str) -> Result<(), ModFileError> {
 /// Ports language-version selection and validation from modfile.parse.
 fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile, ModFileError> {
     let (parsed, arena) = data::validate(path, source)?;
-    let fields = data::decode(path, &parsed, &arena)?;
+    let fields = data::decode(path, source, &parsed, &arena)?;
     let doc = ModuleSource::new(path, source, &parsed, &arena);
     let mut declared_version = None;
     if let Some(language) = fields.get("language") {
@@ -393,7 +398,7 @@ fn display_path(path: &[&str]) -> String {
         .join(".")
 }
 
-fn value_for_diagnostic(value: &ModValue) -> (String, &'static str) {
+pub(super) fn value_for_diagnostic(value: &ModValue) -> (String, &'static str) {
     match value {
         ModValue::Str(text) => (go_quote(text, '"'), "string"),
         ModValue::Bytes(bytes) => (literal::bytes(bytes), "bytes"),

@@ -43,3 +43,29 @@ fn format_matches_go_cue() {
         failures[0]
     );
 }
+
+#[test]
+fn embedded_value_conflicts_match_go_cue() {
+    let path = Path::new("cue.mod/module.cue");
+    for (value, field, conflict, first, second) in [
+        ("{ 1, b: 2 }", "a", "1 and {1,b:2} (mismatched types int and struct)", 17, 19),
+        ("{ b: 2, 1 }", "a", "{b:2,1} and 1 (mismatched types struct and int)", 17, 25),
+        ("{ 1, 2 }", "a", "2 and 1", 19, 22),
+        ("{ 1, {} }", "a", "1 and {} (mismatched types int and struct)", 19, 22),
+        ("{ {}, 1 }", "a", "{} and 1 (mismatched types struct and int)", 19, 23),
+        ("{ [1], [2] }", "a.0", "2 and 1", 20, 25),
+        ("{ 1, 1.0 }", "a", "1 and 1.0 (mismatched types int and float)", 19, 22),
+    ] {
+        let source = format!(
+            "module: \"example.com/a@v0\"\nlanguage: version: \"v0.18.0\"\ncustom: x: {{ a: {value} }}\n"
+        );
+        let error = CueModFileParser.parse_non_strict(path, &source).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "custom.x.{field}: invalid module file syntax: conflicting values {conflict}:\n    cue.mod/module.cue:3:{first}\n    cue.mod/module.cue:3:{second}"
+            ),
+            "{value}"
+        );
+    }
+}

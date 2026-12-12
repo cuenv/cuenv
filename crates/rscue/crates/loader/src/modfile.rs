@@ -100,7 +100,7 @@ mod format;
 mod literal;
 mod tidy;
 
-pub(crate) use tidy::{init_non_strict, tidy_module_path};
+pub(crate) use tidy::{init_non_strict, tidy_module_path, validate_strict};
 
 impl ModuleDep {
     pub(crate) fn import_version(&self) -> Option<&str> {
@@ -543,7 +543,7 @@ pub(crate) fn parse_static_cue(
     source: &str,
 ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
     let (parsed, arena) = data::validate(path, source)?;
-    data::decode(path, &parsed, &arena)
+    data::decode(path, source, &parsed, &arena)
 }
 
 /// A data value read from a static CUE file such as `cue.mod/module.cue`.

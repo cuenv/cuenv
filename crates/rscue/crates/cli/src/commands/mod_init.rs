@@ -38,7 +38,8 @@ impl ModInitCommand {
             kind @ ("git" | "self") => Some(SourceConfig { kind: kind.into() }),
             kind => {
                 return Err(CliError::Plain(format!(
-                    "unrecognized source kind {kind:?}"
+                    "unrecognized source kind {}",
+                    module::go_quote(kind, '"')
                 )));
             }
         };

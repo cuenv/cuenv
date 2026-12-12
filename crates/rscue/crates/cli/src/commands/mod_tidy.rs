@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use rscue_core::{FileSystem, OsFileSystem, VfsErrorKind};
 use rscue_loader::modload::{self, CacheRegistry, Registry, TidyError, TidyOptions};
-use rscue_loader::module::Version;
+use rscue_loader::module::{Version, go_quote};
 use rscue_loader::{
     CueCacheLayout, CueModFileParser, CueRegistryConfig, LOCAL_MODULE_FILE, MODULE_FILE,
     ModFileError, ModFileParser, ModuleFile, UreqOciRegistryClient,
@@ -103,7 +103,9 @@ fn parse_bool_flag(flag: &str, value: Option<&str>) -> Result<bool, CliError> {
     let value = value.unwrap_or("false");
     pflag_bool(value).map_err(|reason| {
         CliError::Plain(format!(
-            "invalid argument {value:?} for {flag:?} flag: {reason}"
+            "invalid argument {} for {} flag: {reason}",
+            go_quote(value, '"'),
+            go_quote(flag, '"')
         ))
     })
 }
