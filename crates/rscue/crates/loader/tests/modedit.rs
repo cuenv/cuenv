@@ -246,3 +246,16 @@ fn reports_a_module_file_that_does_not_parse() {
 
     assert!(error.to_string().contains("module.cue"), "{error}");
 }
+
+#[test]
+fn reports_no_local_change_when_no_local_module_file_exists_or_remains() {
+    let module = "module: \"example.com/m@v0\"\nlanguage: version: \"v0.17.0\"\n";
+    let cancelling = [
+        ModuleEdit::replace("example.com/a@v0=./a").unwrap(),
+        ModuleEdit::drop_replace("example.com/a@v0").unwrap(),
+    ];
+
+    for edits in [&cancelling[1..], &cancelling[..]] {
+        assert_eq!(edit(module, None, edits).local, LocalChange::Unchanged);
+    }
+}

@@ -100,8 +100,11 @@ pub struct EditedFiles {
 /// The effect of the edits on `local-module.cue`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LocalChange {
+    /// Leave `local-module.cue` as it is, or absent.
     Unchanged,
+    /// Write `local-module.cue` with this content.
     Write(String),
+    /// Remove the existing `local-module.cue`: no replacement remains.
     Remove,
 }
 
@@ -183,7 +186,9 @@ pub fn edit_local_module_file(
     }
     if local.deps.values().any(|dep| directive(dep).is_some()) {
         local.format_local(base, &parser).map(LocalChange::Write)
-    } else {
+    } else if local_source.is_some() {
         Ok(LocalChange::Remove)
+    } else {
+        Ok(LocalChange::Unchanged)
     }
 }
