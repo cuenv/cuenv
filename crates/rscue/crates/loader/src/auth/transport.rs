@@ -465,7 +465,8 @@ fn read_token(
     if status != 200 {
         return Err(TokenRequestError::Status(
             status,
-            crate::registry::http_error_message(response.status(), &body, response.headers()),
+            // Like Go's ociauth, token endpoint errors keep their raw body.
+            crate::registry::http_error_raw_message(response.status(), &body, response.headers()),
         ));
     }
     serde_json::from_slice(&body).map_err(|e| {

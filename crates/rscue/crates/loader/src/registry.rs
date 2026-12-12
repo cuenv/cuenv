@@ -1145,6 +1145,12 @@ pub(crate) fn http_error_message(status: StatusCode, body: &[u8], headers: &Head
     http_error_message_with_oci(status, body, oci.as_ref(), headers)
 }
 
+/// Formats an HTTP error from its raw body, without OCI error parsing, as Go's
+/// `ociregistry.NewHTTPError(nil, ...)` does for token endpoint responses.
+pub(crate) fn http_error_raw_message(status: StatusCode, body: &[u8], headers: &HeaderMap) -> String {
+    http_error_message_with_oci(status, body, None, headers)
+}
+
 fn first_wire_error(body: &[u8]) -> Option<WireError> {
     serde_json::from_slice::<WireErrors>(body)
         .ok()

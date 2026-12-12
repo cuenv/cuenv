@@ -453,6 +453,26 @@ fn publish_reports_a_forbidden_token_response_as_an_http_error() {
 }
 
 #[test]
+fn publish_reports_an_oci_error_body_from_the_token_server_verbatim() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    write_module(dir.path(), "self");
+    registry.require_bearer_token("required");
+    let body = r#"{"errors": [{"code": "UNAUTHORIZED", "message": "bad creds"}]}"#;
+    registry.deny_token_requests(body);
+
+    assert_output(
+        run(dir.path(), &registry, &["mod", "publish", VERSION]),
+        1,
+        "",
+        &format!(
+            "cannot put module \"{MODULE}@{VERSION}\" to registry \"{}\": 403 Forbidden: {body}\n",
+            registry.host()
+        ),
+    );
+}
+
+#[test]
 fn publish_reports_a_freshly_issued_token_rejection_as_forbidden() {
     let dir = tempfile::tempdir().unwrap();
     let registry = MockRegistry::start();
