@@ -448,8 +448,8 @@
   },
   "engine": {
     "package": "rio-vt",
-    "repository": "https://github.com/rawkode/rio",
-    "revision": "2d3da2dabe066a8b7aff590cd2d7bcbf79ec5778",
+    "repository": "https://github.com/raphamorim/rio",
+    "revision": "56f1477eaa820f33d9fae853ff417fc5a1f58805",
     "rust_toolchain": "1.98.1"
   },
   "executions": [

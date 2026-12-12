@@ -63,10 +63,13 @@ the earlier fork's fix. That revision gives
 the PTY owner an idempotent shutdown operation, retires reaped PIDs before any
 signal, escalates from SIGHUP after a bounded grace period, and waits to reap.
 
-The pin has since moved to `200e78994355481c7e06cd840fbcaeb8a1e6b519` of the
-[rawkode/rio](https://github.com/rawkode/rio) fork: that upstream revision plus
-one `rio-vt` commit that keeps the OSC 133 marks around a command's output and
-its exit status. The PTY and teardown code is unchanged from upstream.
+The pin passed through two `rawkode/rio` fork revisions that kept the OSC 133
+marks around a command's output and its exit status, and now sits on upstream
+`56f1477eaa820f33d9fae853ff417fc5a1f58805`, the merge of
+[Rio PR #2126](https://github.com/raphamorim/rio/pull/2126). The PTY and teardown
+code is unchanged from upstream. Upstream exposes the output's position
+(`Crosswords::last_command_output`) but does not keep the exit status the fork
+kept, which Cuetty did not read.
 Cuetty requests shutdown and joins the returned machine off the GPUI thread.
 The `real_session_close_eventually_reaps_the_child` fixture observes that the
 owned child disappears within its five-second test bound on the previous fork

@@ -310,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn hiding_the_cursor_marks_no_damage_so_only_its_state_shows_the_change() {
+    fn hiding_the_cursor_is_damage_and_changes_its_state() {
         let mut terminal = terminal();
         let mut parser = Processor::default();
         parser.advance(&mut terminal, b"text");
@@ -320,7 +320,7 @@ mod tests {
 
         parser.advance(&mut terminal, b"\x1b[?25l");
 
-        assert!(terminal.peek_damage_event().is_none());
+        assert!(terminal.peek_damage_event().is_some());
         assert_ne!(cursor_state(&terminal), shown);
         assert_eq!(cursor_state(&terminal).visible, Known::Known(false));
     }

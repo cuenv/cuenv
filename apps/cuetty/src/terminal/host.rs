@@ -20,7 +20,7 @@ use rio_vt::config::colors::{ColorRgb, NamedColor};
 use rio_vt::corcovado::channel::Sender;
 use rio_vt::crosswords::grid::Scroll;
 use rio_vt::crosswords::{Crosswords, CrosswordsSize, Mode};
-use rio_vt::event::sync::FairMutex;
+use rio_vt::event::sync::TerminalLock;
 use rio_vt::event::{EventListener, Msg, RioEvent, WindowId, WindowSize};
 use rio_vt::performer::{Machine, State};
 use rio_vt::teletypewriter::{self, Pty};
@@ -376,7 +376,7 @@ fn grid_size(size: WindowSize) -> CrosswordsSize {
 type IoThread = JoinHandle<(Machine<Pty, Listener>, State)>;
 
 pub struct RioTerminalSession {
-    terminal: Arc<FairMutex<Crosswords<Listener>>>,
+    terminal: Arc<TerminalLock<Crosswords<Listener>>>,
     listener: Listener,
     io_thread: Option<IoThread>,
     next_sampling_token: u64,
@@ -416,7 +416,7 @@ impl RioTerminalSession {
             size: Arc::new(Mutex::new(size)),
             palette: Arc::new(Mutex::new(options.palette)),
         };
-        let terminal = Arc::new(FairMutex::new(Crosswords::new(
+        let terminal = Arc::new(TerminalLock::new(Crosswords::new(
             grid_size(size),
             CursorShape::Block,
             listener.clone(),
@@ -829,7 +829,7 @@ mod tests {
             size: Arc::new(Mutex::new(size)),
             palette: Arc::new(Mutex::new(ThemeColors::default())),
         };
-        let terminal = Arc::new(FairMutex::new(Crosswords::new(
+        let terminal = Arc::new(TerminalLock::new(Crosswords::new(
             grid_size(size),
             CursorShape::Block,
             listener.clone(),
@@ -994,6 +994,20 @@ mod tests {
         assert!(thread.join().is_err());
     }
 
+    /// Whether another thread holds the terminal. Its lock has no non-blocking
+    /// attempt, so ask for it from a thread and see whether it is granted promptly.
+    fn terminal_is_held(terminal: &Arc<TerminalLock<Crosswords<Listener>>>) -> bool {
+        let (granted, reply) = std::sync::mpsc::channel();
+        let probe = Arc::clone(terminal);
+        std::thread::spawn(move || {
+            drop(probe.lock());
+            let _ = granted.send(());
+        });
+        reply
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err()
+    }
+
     #[test]
     fn a_size_poisoned_while_resize_waits_leaves_the_grid_unchanged() {
         let mut session = session_without_pty();
@@ -1030,7 +1044,7 @@ mod tests {
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            if terminal.try_lock_unfair().is_none() {
+            if terminal_is_held(&terminal) {
                 break;
             }
             assert!(

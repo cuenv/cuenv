@@ -5,11 +5,11 @@ description: Gap analysis between Termy, Okena, and Cuetty
 
 This analysis compares Cuetty with the Termy and Okena reference projects.
 They are learning references, not vendored code. Cuetty's terminal engine is
-the pinned Rio revision `2d3da2dabe066a8b7aff590cd2d7bcbf79ec5778` of the
-[rawkode/rio](https://github.com/rawkode/rio) fork, which is upstream
-`fb582f066a2df7f95055eedb513752adc8c5f6b8` from
-[Rio PR #1930](https://github.com/raphamorim/rio/pull/1930) plus commits that
-keep OSC 133 command-output marks and preserve OSC 8 destination semicolons, hosted in a Rust/GPUI application.
+the pinned Rio revision `56f1477eaa820f33d9fae853ff417fc5a1f58805` of
+[raphamorim/rio](https://github.com/raphamorim/rio), the merge of
+[Rio PR #2126](https://github.com/raphamorim/rio/pull/2126), which exposes OSC 133
+command output boundaries and includes the PTY teardown and OSC 8 fixes
+Cuetty needs, hosted in a Rust/GPUI application.
 
 For the deliberately narrower macOS path from a vanilla terminal workflow to
 Cuetty as a daily driver, see the [Cuetty daily-driver roadmap](/explanation/cuetty-daily-driver-roadmap/).

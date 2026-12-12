@@ -11,11 +11,12 @@ ledger, not a generated claim that source code passes terminal conformance.
 The report retains the original Linux qualification failures against
 `7ae087500bcde5c0c9f09cb9c50382e9220b3360` as historical executions and records
 evidence against fork revision `b0694c0707a90dc93fdf01cbf8a658424be285ee`
-separately. The current pin is `2d3da2dabe066a8b7aff590cd2d7bcbf79ec5778` of the
-[rawkode/rio](https://github.com/rawkode/rio) fork: upstream commit
-`fb582f066a2df7f95055eedb513752adc8c5f6b8`, which incorporates the earlier fork's
-fixes via [Rio PR #1930](https://github.com/raphamorim/rio/pull/1930), plus
-`rio-vt` commits that keep OSC 133 command-output marks and preserve semicolons in OSC 8 destinations.
+separately. The current pin is `56f1477eaa820f33d9fae853ff417fc5a1f58805` of
+[raphamorim/rio](https://github.com/raphamorim/rio), the merge of
+[Rio PR #2126](https://github.com/raphamorim/rio/pull/2126): it exposes OSC 133
+command output boundaries and includes the earlier fork's PTY fixes via
+[Rio PR #1930](https://github.com/raphamorim/rio/pull/1930) and complete OSC 8
+destinations via [Rio PR #1983](https://github.com/raphamorim/rio/pull/1983).
 Previous passes are historical until repeated against this pin. Every capability
 has a decision outcome of `pass`, `fail`, or `unobservable`; a pass must cite a
 successful execution against the current engine revision.
