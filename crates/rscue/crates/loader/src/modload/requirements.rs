@@ -23,7 +23,10 @@ pub fn dep_versions(file: &ModuleFile) -> Result<Vec<Version>, TidyError> {
     Ok(versions)
 }
 
-/// Ports Go's modfile.ModuleForImportPath, including its explicit major defaults.
+/// Ports Go's modfile.ModuleForImportPath for commands selecting a module from the module file.
+///
+/// Includes the main module and uses explicit major defaults. Package loading's
+/// `ModuleFile::resolve_dep` also infers a unique dependency major or reports ambiguity.
 pub fn module_for_import_path(
     file: &ModuleFile,
     import: &str,
@@ -34,8 +37,9 @@ pub fn module_for_import_path(
     let defaults = default_majors(file);
     let mut versions = dep_versions(file)?;
     versions.push(module::new_version(&crate::modfile::tidy_module_path(file), "")?);
-    let mut path = import.path.as_str();
-    while !path.is_empty() && path != "." {
+    for path in module::path_ancestors(&import.path)
+        .take_while(|&path| !path.is_empty() && path != ".")
+    {
         if let Some(major) = import.major_version.as_deref().or_else(|| {
             defaults.get(path).map(String::as_str)
         }) {
@@ -44,7 +48,6 @@ pub fn module_for_import_path(
                 return Ok(Some(version.clone()));
             }
         }
-        path = path.rsplit_once('/').map_or("", |(parent, _)| parent);
     }
     Ok(None)
 }

@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use crate::error::LoaderError;
 use crate::import_path::{compare_semver, semver_major, split_module_version};
-use crate::module::go_quote;
+use crate::module::{go_quote, path_ancestors};
 
 /// Path to the published module file, relative to the module root.
 pub const MODULE_FILE: &str = "cue.mod/module.cue";
@@ -210,9 +210,7 @@ impl ModuleFile {
         import_path: &str,
         explicit_major: Option<&str>,
     ) -> Result<Option<ResolvedDep>, LoaderError> {
-        // Walk prefixes from longest to shortest: a/b/c, a/b, a
-        let mut prefix = import_path;
-        loop {
+        for prefix in path_ancestors(import_path) {
             let sub_path = if prefix.len() == import_path.len() {
                 ""
             } else {
@@ -249,11 +247,6 @@ impl ModuleFile {
                     sub_path: sub_path.to_owned(),
                     replace_with: dep.replace_with.clone(),
                 }));
-            }
-
-            match prefix.rfind('/') {
-                Some(idx) => prefix = &prefix[..idx],
-                None => break,
             }
         }
         Ok(None)

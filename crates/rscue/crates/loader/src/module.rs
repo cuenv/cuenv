@@ -177,6 +177,13 @@ pub fn check_path_without_version(path: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Yields slash-separated path prefixes from longest to shortest.
+pub(crate) fn path_ancestors(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(path), |path| {
+        path.rsplit_once('/').map(|(parent, _)| parent)
+    })
+}
+
 /// Ports Go's CheckImportPath, validating the path and its optional major version.
 pub fn check_import_path(path: &str) -> Result<(), InvalidPathError> {
     let (base, version, qualifier) = split_import_components(path);

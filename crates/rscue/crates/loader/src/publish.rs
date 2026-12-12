@@ -43,12 +43,7 @@ impl PublishedModule {
 
     /// The OCI reference without the manifest digest.
     pub fn short_reference(&self) -> String {
-        let loc = &self.location;
-        if loc.host.is_empty() {
-            format!("{}:{}", loc.repository, loc.tag)
-        } else {
-            format!("{}/{}:{}", loc.host, loc.repository, loc.tag)
-        }
+        self.location.reference(Some(&self.location.tag))
     }
 }
 

@@ -7,7 +7,10 @@ use crate::error::LoaderError;
 use crate::modfile::{MODULE_FILE, ModFileParser, ModuleFile};
 use crate::modload_error::TidyError;
 use crate::module::{Version, check_path_without_version, go_quote, split_package_version};
-use crate::registry::{CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, OciRegistryClient};
+use crate::registry::{
+    CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, IMAGE_MANIFEST_MEDIA_TYPE,
+    OciRegistryClient,
+};
 use crate::semver;
 
 /// Ports Go's `modload.Registry`, for loading module source and requirements.
@@ -44,22 +47,17 @@ impl<R: OciRegistryClient, P: ModFileParser> CacheRegistry<R, P> {
         let manifest = self
             .client
             .fetch_module_manifest(m.base_path(), m.version())?;
-        let invalid = |message| LoaderError::RegistryError {
-            host: String::new(),
-            status: None,
-            message,
-        };
         let media_type = manifest
             .media_type
             .as_deref()
-            .unwrap_or("application/vnd.oci.image.manifest.v1+json");
+            .unwrap_or(IMAGE_MANIFEST_MEDIA_TYPE);
         validate_module_manifest(m, &manifest, media_type)?;
         self.client
             .download_blob(m.base_path(), m.version(), &manifest.layers[index].digest)
             .map_err(|error| match error {
                 // Go's Module.GetZip and Module.ModuleFile return the blob
                 // error directly. It acquires module context at the caller.
-                LoaderError::RegistryError { message, .. } => invalid(message),
+                LoaderError::RegistryError { message, .. } => LoaderError::registry_error(message),
                 error => error,
             })
     }
@@ -149,11 +147,7 @@ pub(crate) fn validate_module_manifest(
     manifest: &crate::OciModuleManifest,
     media_type: &str,
 ) -> Result<(), LoaderError> {
-    let invalid = |message| LoaderError::RegistryError {
-        host: String::new(),
-        status: None,
-        message,
-    };
+    let invalid = LoaderError::registry_error;
     if manifest.config.media_type != CUE_MODULE_ARTIFACT_TYPE {
         return Err(invalid(format!(
             "{m} does not resolve to a manifest (media type is {})",

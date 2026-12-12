@@ -185,7 +185,7 @@ struct Script {
 impl Script {
     fn run(name: &str, text: &str) -> Result<(), String> {
         let (commands, files) = parse_txtar(text);
-        let mut script = Self::setup(name, &files);
+        let mut script = Self::setup(&files);
         for (index, line) in commands.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -233,7 +233,7 @@ impl Script {
         Ok(())
     }
 
-    fn setup(name: &str, files: &[(String, String)]) -> Self {
+    fn setup(files: &[(String, String)]) -> Self {
         let root = tempfile::tempdir().unwrap();
         // Go makes the work directory's parent a module so a lookup never walks further up.
         std::fs::create_dir(root.path().join("cue.mod")).unwrap();
@@ -277,14 +277,11 @@ impl Script {
             } else {
                 format!("{}/{prefix}", registry.host())
             };
-            // The initial mirror script compares digests of its seeded fixtures.
-            let publisher = (name == "modmirror_initial").then(|| {
-                UreqOciRegistryClient::with_environment(
-                    CueRegistryConfig::parse(&format!("{location}+insecure")).unwrap(),
-                    Environment::from_vars(env.clone()),
-                )
-            });
-            push_modules(&registry, &dir, prefix, publisher.as_ref());
+            let publisher = UreqOciRegistryClient::with_environment(
+                CueRegistryConfig::parse(&format!("{location}+insecure")).unwrap(),
+                Environment::from_vars(env.clone()),
+            );
+            push_modules(&publisher, &dir);
             let auth_config = dir.join("auth.json");
             if auth_config.is_file() {
                 configure_auth(&registry, &auth_config);
@@ -665,53 +662,28 @@ fn registry_ids(work: &Path) -> Vec<String> {
     ids
 }
 
-/// Pushes each `<path with _ for />_<version>` module directory, as Go's `modregistrytest` reads them.
-fn push_modules(
-    registry: &MockRegistry,
-    dir: &Path,
-    prefix: &str,
-    publisher: Option<&UreqOciRegistryClient>,
-) {
+/// Publishes each `<path with _ for />_<version>` module directory like Go's `modregistrytest`.
+fn push_modules(publisher: &UreqOciRegistryClient, dir: &Path) {
     let module_line = Regex::new(r#"(?m)^module:\s*"([^"]+)""#).unwrap();
     for entry in std::fs::read_dir(dir).unwrap() {
         let module_dir = entry.unwrap().path();
         if !module_dir.is_dir() {
             continue;
         }
-        let files: Vec<(String, Vec<u8>)> = files_under(&module_dir)
-            .into_iter()
-            .map(|file| {
-                let rel = file.strip_prefix(&module_dir).unwrap();
-                (
-                    rel.to_string_lossy().replace('\\', "/"),
-                    std::fs::read(&file).unwrap(),
-                )
-            })
-            .collect();
-        let module_file = files
-            .iter()
-            .find(|(name, _)| name == "cue.mod/module.cue")
-            .map(|(_, data)| String::from_utf8_lossy(data).into_owned())
-            .unwrap_or_else(|| panic!("no module.cue in {}", module_dir.display()));
+        let module_file = std::fs::read_to_string(module_dir.join("cue.mod/module.cue"))
+            .unwrap_or_else(|error| panic!("reading module.cue in {}: {error}", module_dir.display()));
         let module = &module_line.captures(&module_file).unwrap()[1];
         let base = module.split_once('@').map_or(module, |(base, _)| base);
         let dir_name = module_dir.file_name().unwrap().to_string_lossy();
         let version = dir_name
             .strip_prefix(&format!("{}_", base.replace('/', "_")))
             .unwrap_or_else(|| panic!("{dir_name} does not match module {module}"));
-        if let Some(publisher) = publisher {
-            let version = module::new_version(module, version).unwrap();
-            let mut zip = Vec::new();
-            modzip::create_from_dir(&mut zip, &OsFileSystem, &module_dir).unwrap();
-            publish::put_module(publisher, &version, &zip, None).unwrap();
-            continue;
-        }
-        let repository = if prefix.is_empty() {
-            base.to_owned()
-        } else {
-            format!("{prefix}/{base}")
-        };
-        registry.push_module(&repository, version, &files);
+        let version = module::new_version(module, version).unwrap();
+        let mut zip = Vec::new();
+        modzip::create_from_dir(&mut zip, &OsFileSystem, &module_dir)
+            .unwrap_or_else(|error| panic!("creating archive for {version}: {error}"));
+        publish::put_module(publisher, &version, &zip, None)
+            .unwrap_or_else(|error| panic!("seeding {version}: {error}"));
     }
 }
 

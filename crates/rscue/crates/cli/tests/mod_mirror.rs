@@ -186,3 +186,52 @@ fn mirror_mod_mode_reports_an_unversioned_main_module() {
         "cannot fetch self.example@v0: module self.example@v0 unexpectedly resolved to empty tag\n",
     );
 }
+
+#[test]
+fn mirror_rejects_invalid_oci_repository_names_for_canonical_versions() {
+    let source = MockRegistry::start();
+    let destination = MockRegistry::start();
+
+    for module in ["Example.COM/c", "example.com/Foo", "example.com/c_", "example.com/-c"] {
+        let version = format!("{module}@v0.0.1");
+        let output = mirror(&source.host(), &["-n", "--to", &destination.host(), &version]);
+        assert_output(
+            output,
+            1,
+            "",
+            &format!(
+                "module {version} in registry {:?}: invalid OCI request: name invalid: invalid repository name\n",
+                source.host()
+            ),
+        );
+    }
+    assert!(source.requests().is_empty());
+}
+
+#[test]
+fn mirror_reports_an_empty_module_path_as_not_found() {
+    let source = MockRegistry::start();
+    let destination = MockRegistry::start();
+    let output = mirror(&source.host(), &["-n", "--to", &destination.host(), "@v0.0.1"]);
+    assert_output(output, 1, "", "module @v0.0.1 not found\n");
+}
+
+#[test]
+fn mirror_reports_http_response_from_an_https_destination() {
+    let source = MockRegistry::start();
+    seed(&source, "v0.1.0", "one");
+    let destination = MockRegistry::start();
+    let host = destination.host();
+    let output = mirror(
+        &source.host(),
+        &["--to", &format!("{host}+secure"), "mirror.test/demo@v0.1.0"],
+    );
+    assert_output(
+        output,
+        1,
+        "mirroring mirror.test/demo@v0.1.0\n",
+        &format!(
+            "cannot mirror mirror.test/demo@v0.1.0: cannot do HTTP request: Post \"https://{host}/v2/mirror.test/demo/blobs/uploads/\": http: server gave HTTP response to HTTPS client\n"
+        ),
+    );
+}

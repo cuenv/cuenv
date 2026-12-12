@@ -34,6 +34,8 @@ struct State {
     manifests: HashMap<(String, String), Manifest>,
     /// Exact request target, including the query, → scripted tags page.
     tag_pages: HashMap<String, (Vec<String>, Option<String>)>,
+    /// Path without its query → method → scripted OCI response.
+    oci_responses: HashMap<String, HashMap<String, Response>>,
     bearer_token: Option<String>,
     unscoped_push_challenge: bool,
     push_tokens: HashMap<String, Scope>,
@@ -243,6 +245,28 @@ impl MockRegistry {
         }
         let response = json_response(status, serde_json::json!({ "errors": [error] }));
         self.lock().oci_error = Some(response);
+    }
+
+    /// Scripts the response to an OCI operation after direct authentication.
+    pub fn respond_to_oci_request(
+        &self,
+        method: &str,
+        path: &str,
+        status: &'static str,
+        headers: &[(&'static str, &str)],
+        body: &[u8],
+    ) {
+        self.lock().oci_responses.entry(path.to_owned()).or_default().insert(
+            method.to_owned(),
+            Response {
+                status,
+                headers: headers
+                    .iter()
+                    .map(|&(name, value)| (name, value.to_owned()))
+                    .collect(),
+                body: body.to_vec(),
+            },
+        );
     }
 
     /// Sends gzip responses without Content-Length when the client accepts gzip.
@@ -519,6 +543,12 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
+    if reader.fill_buf()?.first() == Some(&0x16) {
+        // Reply to a TLS handshake on this plain HTTP listener as Go's net/http does.
+        return stream.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        );
+    }
     let mut request_line = String::new();
     if reader.read_line(&mut request_line)? == 0 {
         return Ok(());
@@ -586,12 +616,16 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::
     };
     std::thread::sleep(delay);
     write!(stream, "HTTP/1.1 {}\r\nConnection: close\r\n", response.status)?;
-    if compress && accepts_gzip && method != "HEAD" {
+    let has_content_length = response
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("Content-Length"));
+    if compress && accepts_gzip && method != "HEAD" && !has_content_length {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(&response.body)?;
         response.body = encoder.finish()?;
         write!(stream, "Content-Encoding: gzip\r\n")?;
-    } else {
+    } else if !has_content_length {
         write!(stream, "Content-Length: {}\r\n", response.body.len())?;
     }
     for (name, value) in &response.headers {
@@ -690,6 +724,13 @@ fn route(
     let Some(resource) = path.strip_prefix("/v2/") else {
         return Response::not_found();
     };
+    if let Some(response) = state
+        .oci_responses
+        .get(path)
+        .and_then(|methods| methods.get(&request.method))
+    {
+        return response.clone();
+    }
     if !resource.is_empty() && let Some(error) = &state.oci_error {
         return error.clone();
     }

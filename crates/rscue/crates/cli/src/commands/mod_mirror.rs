@@ -1,5 +1,7 @@
 //! `rscue mod mirror`: copies modules and their dependencies between OCI registries.
 
+use std::borrow::Cow;
+
 use rscue_core::OsFileSystem;
 use rscue_loader::mirror::{MirrorOptions, mirror};
 use rscue_loader::modload::{
@@ -36,7 +38,7 @@ impl CliCommand for ModMirrorCommand {
 
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
         let args = &self.args;
-        if args.args.is_empty() && !args.use_mod {
+        if args.modules.is_empty() && !args.use_mod {
             return Err(plain("nothing to do; provide arguments or --mod"));
         }
         let source = registry(args.from.as_deref())?;
@@ -45,11 +47,10 @@ impl CliCommand for ModMirrorCommand {
             .use_mod
             .then(|| read_module_file(&OsFileSystem, &CueModFileParser, &ctx.work_dir))
             .transpose()?;
-        let implicit;
-        let modules = if let Some(file) = &module_file
-            && args.args.is_empty()
+        let modules: Cow<'_, [String]> = if let Some(file) = &module_file
+            && args.modules.is_empty()
         {
-            implicit = dep_versions(file)
+            let implicit = dep_versions(file)
                 .map_err(plain)?
                 .into_iter()
                 .map(|version| {
@@ -59,12 +60,12 @@ impl CliCommand for ModMirrorCommand {
                         version.to_string()
                     }
                 })
-                .collect::<Vec<_>>();
-            &implicit
+                .collect();
+            Cow::Owned(implicit)
         } else {
-            &args.args
+            Cow::Borrowed(&args.modules)
         };
-        let versions = expand_modules(&source, modules, module_file.as_ref(), args.all_versions)?;
+        let versions = expand_modules(&source, &modules, module_file.as_ref(), args.all_versions)?;
 
         mirror(
             &source,
@@ -119,6 +120,7 @@ fn expand_modules(
             );
         } else {
             let versions = module_versions(source, module).map_err(plain)?;
+            // Check availability before the all-versions branch to match Go's error order.
             let latest = latest_version(&versions)
                 .ok_or_else(|| plain(format!("no versions found for module {module}")))?;
             if all_versions {

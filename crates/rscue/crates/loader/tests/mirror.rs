@@ -9,6 +9,25 @@ fn client(host: &str) -> UreqOciRegistryClient {
 }
 
 #[test]
+fn copies_one_version_without_parsing_its_module_file() {
+    let source = MockRegistry::start();
+    let destination = MockRegistry::start();
+    let repository = "example.com/broken";
+    let version = parse_version("example.com/broken@v0.1.0").unwrap();
+    source.push_module(repository, version.version(), &[("cue.mod/module.cue", "module: {")]);
+
+    rscue_loader::mirror::mirror_version(
+        &client(&source.host()),
+        &client(&destination.host()),
+        &version,
+    )
+    .unwrap();
+
+    let manifest = source.manifest_bytes(repository, version.version()).unwrap();
+    assert_eq!(destination.manifest_bytes(repository, version.version()), Some(manifest));
+}
+
+#[test]
 fn copies_the_go_manifest_and_blobs_unchanged_to_a_different_location() {
     let source = MockRegistry::start();
     let destination = MockRegistry::start();
@@ -23,7 +42,7 @@ fn copies_the_go_manifest_and_blobs_unchanged_to_a_different_location() {
         &source_client,
         &destination_client,
         &[version],
-        MirrorOptions::default(),
+        MirrorOptions { follow_dependencies: true, dry_run: false },
         |line| {
             output.push_str(line);
             Ok(())
@@ -73,7 +92,7 @@ fn copies_dependencies_depth_first_before_the_requested_version() {
         &client(&source.host()),
         &client(&destination.host()),
         &[parse_version("example.com@v0.5.0").unwrap()],
-        MirrorOptions::default(),
+        MirrorOptions { follow_dependencies: true, dry_run: false },
         |line| {
             output.push_str(line);
             Ok(())
@@ -131,7 +150,7 @@ fn copies_referrers_by_digest_even_when_the_module_is_already_present() {
         &source_client,
         &destination_client,
         &[version],
-        MirrorOptions::default(),
+        MirrorOptions { follow_dependencies: true, dry_run: false },
         |_| Ok(()),
     )
     .unwrap();
@@ -139,5 +158,304 @@ fn copies_referrers_by_digest_even_when_the_module_is_already_present() {
     assert_eq!(
         destination.manifest_bytes("example.com/publish", &reference),
         Some(referrer),
+    );
+}
+
+#[test]
+fn reports_a_mismatched_destination_blob_size() {
+    use rscue_loader::OciPushClient as _;
+
+    let source = MockRegistry::start();
+    let destination = MockRegistry::start();
+    let source_client = client(&source.host());
+    let destination_client = client(&destination.host());
+    let version = parse_version("example.com/publish@v0.1.0").unwrap();
+    let zip = include_bytes!("fixtures/publish/module.zip");
+    let mut location = put_module(&source_client, &version, zip, None).unwrap().location;
+    put_module(&destination_client, &version, zip, None).unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(include_bytes!("fixtures/publish/manifest.json")).unwrap();
+    manifest["config"]["size"] = 3.into();
+    location.tag = "v0.1.1".to_owned();
+    source_client
+        .push_manifest(&location, &serde_json::to_vec(&manifest).unwrap())
+        .unwrap();
+
+    let error = mirror(
+        &source_client,
+        &destination_client,
+        &[parse_version("example.com/publish@v0.1.1").unwrap()],
+        MirrorOptions { follow_dependencies: true, dry_run: false },
+        |_| Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        concat!(
+            "cannot mirror example.com/publish@v0.1.1: ",
+            "destination size (2) does not agree with source size (3) in blob ",
+            "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        )
+    );
+}
+
+#[test]
+fn reports_a_tag_conflict_at_the_destination() {
+    let source = MockRegistry::start();
+    let destination = MockRegistry::start();
+    for (registry, value) in [(&source, "1"), (&destination, "2")] {
+        registry.push_module(
+            "example.com/publish",
+            "v0.1.0",
+            &[
+                ("cue.mod/module.cue", include_str!("fixtures/publish/module.cue")),
+                ("publish.cue", &format!("package publish\nvalue: {value}\n")),
+            ],
+        );
+    }
+
+    assert_eq!(
+        mirror_error(&source, &destination.host()),
+        concat!(
+            "cannot mirror example.com/publish@v0.1.0: cannot tag example.com/publish@v0.1.0: ",
+            "403 Forbidden: requested access to the resource is denied: cannot overwrite tag"
+        )
+    );
+}
+
+#[test]
+fn reports_that_a_module_cannot_be_resolved_at_the_destination() {
+    let source = MockRegistry::start();
+    let version = parse_version("example.com/publish@v0.1.0").unwrap();
+    put_module(
+        &client(&source.host()),
+        &version,
+        include_bytes!("fixtures/publish/module.zip"),
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(
+        mirror_error(&source, "none"),
+        concat!(
+            "cannot mirror example.com/publish@v0.1.0: cannot resolve module in destination: ",
+            "cannot resolve example.com/publish (version \"v0.1.0\") to registry: ",
+            "no registry configured for module"
+        )
+    );
+}
+
+fn mirror_error(source: &MockRegistry, destination: &str) -> String {
+    mirror(
+        &client(&source.host()),
+        &client(destination),
+        &[parse_version("example.com/publish@v0.1.0").unwrap()],
+        MirrorOptions { follow_dependencies: true, dry_run: false },
+        |_| Ok(()),
+    )
+    .unwrap_err()
+    .to_string()
+}
+
+const REPOSITORY_API: &str = "/v2/example.com/publish";
+const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
+const OCI_INDEX: &str = "application/vnd.oci.image.index.v1+json";
+
+struct ReferrerFixture {
+    source: MockRegistry,
+    destination: MockRegistry,
+    module_digest: String,
+}
+
+impl ReferrerFixture {
+    fn new() -> Self {
+        let source = MockRegistry::start();
+        let destination = MockRegistry::start();
+        let version = parse_version("example.com/publish@v0.1.0").unwrap();
+        let zip = include_bytes!("fixtures/publish/module.zip");
+        let published = put_module(&client(&source.host()), &version, zip, None).unwrap();
+        put_module(&client(&destination.host()), &version, zip, None).unwrap();
+        Self { source, destination, module_digest: published.manifest_digest }
+    }
+
+    fn list_path(&self) -> String {
+        format!("{REPOSITORY_API}/referrers/{}", self.module_digest)
+    }
+
+    fn list(&self, digest: &str, size: usize) {
+        let index = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": OCI_INDEX,
+            "manifests": [{ "mediaType": OCI_MANIFEST, "digest": digest, "size": size }],
+        });
+        self.source.respond_to_oci_request(
+            "GET",
+            &self.list_path(),
+            "200 OK",
+            &[("Content-Type", OCI_INDEX)],
+            &serde_json::to_vec(&index).unwrap(),
+        );
+    }
+
+    fn error(&self) -> String {
+        mirror_error(&self.source, &self.destination.host())
+    }
+}
+
+fn referrer_manifest() -> String {
+    include_str!("fixtures/publish/manifest.json").replacen(
+        "\"schemaVersion\":2",
+        "\"schemaVersion\":2,\"artifactType\":\"fixture\"",
+        1,
+    )
+}
+
+const REFERRER_DIGEST: &str =
+    "sha256:a685ae26465fcc30f17dff682d744ea862f0e4c26c45097c90626a0d950f8516";
+
+#[test]
+fn reports_a_truncated_referrer_manifest_body() {
+    let fixture = ReferrerFixture::new();
+    let manifest = referrer_manifest();
+    fixture.list(REFERRER_DIGEST, manifest.len());
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}"),
+        "200 OK",
+        &[
+            ("Content-Type", OCI_MANIFEST),
+            ("Docker-Content-Digest", REFERRER_DIGEST),
+            ("Content-Length", &(manifest.len() + 10).to_string()),
+        ],
+        manifest.as_bytes(),
+    );
+
+    assert_eq!(
+        fixture.error(),
+        format!(
+            "cannot mirror example.com/publish@v0.1.0: failed to read referrer manifest {REFERRER_DIGEST}: unexpected EOF"
+        )
+    );
+}
+
+#[test]
+fn reports_a_referrers_list_error() {
+    let fixture = ReferrerFixture::new();
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &fixture.list_path(),
+        "400 Bad Request",
+        &[("Content-Type", "application/json")],
+        br#"{"errors":[{"code":"UNSUPPORTED","message":"referrer listing disabled"}]}"#,
+    );
+
+    assert_eq!(
+        fixture.error(),
+        "cannot mirror example.com/publish@v0.1.0: failed to get referrers: 400 Bad Request: referrer listing disabled"
+    );
+}
+
+#[test]
+fn reports_a_missing_referrer_manifest() {
+    let fixture = ReferrerFixture::new();
+    let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    fixture.list(digest, referrer_manifest().len());
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/manifests/{digest}"),
+        "404 Not Found",
+        &[("Content-Type", "application/json")],
+        br#"{"errors":[{"code":"MANIFEST_UNKNOWN"}]}"#,
+    );
+
+    assert_eq!(
+        fixture.error(),
+        format!(
+            "cannot mirror example.com/publish@v0.1.0: failed to get referrer manifest {digest}: 404 Not Found: manifest unknown"
+        )
+    );
+}
+
+#[test]
+fn reports_a_non_json_referrer_manifest() {
+    let fixture = ReferrerFixture::new();
+    let manifest = referrer_manifest();
+    fixture.list(REFERRER_DIGEST, manifest.len());
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}"),
+        "200 OK",
+        &[("Content-Type", "application/octet-stream"), ("Docker-Content-Digest", REFERRER_DIGEST)],
+        manifest.as_bytes(),
+    );
+
+    assert_eq!(
+        fixture.error(),
+        format!(
+            "cannot mirror example.com/publish@v0.1.0: failed to parse referrer manifest {REFERRER_DIGEST}: expected JSON media type but \"application/octet-stream\" does not look like JSON"
+        )
+    );
+}
+
+#[test]
+fn reports_a_missing_blob_referenced_by_a_referrer() {
+    let fixture = ReferrerFixture::new();
+    let blob_digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let manifest = referrer_manifest().replacen(
+        "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        blob_digest,
+        1,
+    );
+    let digest = "sha256:c8d403c40fdb6e3460849c6ac5bc229fba82edacc12ad6e0da9da456e07ef643";
+    fixture.list(digest, manifest.len());
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/manifests/{digest}"),
+        "200 OK",
+        &[("Content-Type", OCI_MANIFEST), ("Docker-Content-Digest", digest)],
+        manifest.as_bytes(),
+    );
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/blobs/{blob_digest}"),
+        "404 Not Found",
+        &[("Content-Type", "application/json")],
+        br#"{"errors":[{"code":"BLOB_UNKNOWN"}]}"#,
+    );
+
+    assert_eq!(
+        fixture.error(),
+        format!(
+            "cannot mirror example.com/publish@v0.1.0: failed to mirror blobs for referrer {digest}: 404 Not Found: blob unknown"
+        )
+    );
+}
+
+#[test]
+fn reports_a_referrer_manifest_push_error() {
+    let fixture = ReferrerFixture::new();
+    let manifest = referrer_manifest();
+    let path = format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}");
+    fixture.list(REFERRER_DIGEST, manifest.len());
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &path,
+        "200 OK",
+        &[("Content-Type", OCI_MANIFEST), ("Docker-Content-Digest", REFERRER_DIGEST)],
+        manifest.as_bytes(),
+    );
+    fixture.destination.respond_to_oci_request(
+        "PUT",
+        &path,
+        "403 Forbidden",
+        &[("Content-Type", "application/json")],
+        br#"{"errors":[{"code":"DENIED","message":"referrer push disabled"}]}"#,
+    );
+
+    assert_eq!(
+        fixture.error(),
+        format!(
+            "cannot mirror example.com/publish@v0.1.0: failed to push referrer manifest {REFERRER_DIGEST}: 403 Forbidden: referrer push disabled"
+        )
     );
 }

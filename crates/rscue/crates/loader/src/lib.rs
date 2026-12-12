@@ -54,9 +54,10 @@ pub use modfile::{
     ModValue, ModuleDep, ModuleFile, ResolvedDep, SourceConfig, SourceKind,
 };
 pub use registry::{
-    CueRegistryConfig, DEFAULT_CUE_REGISTRY, DownloadedModuleArchive, OciDescriptor,
-    OciModuleManifest, OciPushClient, OciRegistryClient, OfflineRegistryClient, RegistryHost,
-    RegistryLocation, UreqOciRegistryClient,
+    CueRegistryConfig, DEFAULT_CUE_REGISTRY, DownloadedModuleArchive, ManifestFetchError,
+    OciDescriptor, OciMirrorDestination, OciMirrorSource, OciModuleManifest, OciPushClient,
+    OciRegistryClient, OfflineRegistryClient, RawManifest, RegistryHost, RegistryLocation,
+    UreqOciRegistryClient,
 };
 pub use replacement::ReplacementError;
 pub use scanner::{

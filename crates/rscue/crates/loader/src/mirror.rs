@@ -9,8 +9,8 @@ use crate::modload_error::registry_message;
 use crate::module::{Version, go_quote};
 use crate::registry::{IMAGE_MANIFEST_MEDIA_TYPE, check_module_location, sha256_digest};
 use crate::{
-    CueModFileParser, ModFileParser, OciDescriptor, OciModuleManifest, OciPushClient,
-    OciRegistryClient, RegistryLocation,
+    CueModFileParser, ManifestFetchError, ModFileParser, OciDescriptor, OciMirrorDestination,
+    OciMirrorSource, OciModuleManifest, RawManifest, RegistryLocation,
 };
 
 /// Controls a module mirror operation.
@@ -20,19 +20,26 @@ pub struct MirrorOptions {
     pub dry_run: bool,
 }
 
-impl Default for MirrorOptions {
-    fn default() -> Self {
-        Self {
-            follow_dependencies: true,
-            dry_run: false,
-        }
+/// Copies one module version and its referrers without parsing its module file.
+pub fn mirror_version(
+    source: &impl OciMirrorSource,
+    destination: &impl OciMirrorDestination,
+    version: &Version,
+) -> Result<(), TidyError> {
+    let module = fetch_module(source, version)?;
+    Mirror {
+        source,
+        destination,
+        dry_run: false,
+        report: |_: &str| Ok(()),
     }
+    .copy_module(&module)
 }
 
 /// Mirrors the requested module versions, reporting each copy and any simulated writes.
 pub fn mirror(
-    source: &impl OciRegistryClient,
-    destination: &impl OciPushClient,
+    source: &impl OciMirrorSource,
+    destination: &impl OciMirrorDestination,
     versions: &[Version],
     options: MirrorOptions,
     report: impl FnMut(&str) -> Result<(), TidyError>,
@@ -40,55 +47,55 @@ pub fn mirror(
     let mut mirror = Mirror {
         source,
         destination,
-        options,
+        dry_run: options.dry_run,
         report,
-        visited: HashSet::new(),
     };
+    let mut visited = HashSet::new();
     for version in versions {
-        mirror.visit(version)?;
+        mirror.fetch_and_copy(version, options.follow_dependencies, &mut visited)?;
     }
     Ok(())
+}
+
+struct FetchedModule<'a> {
+    version: &'a Version,
+    manifest: OciModuleManifest,
+    raw: RawManifest,
+}
+
+struct CopyTarget<'a> {
+    version: &'a Version,
+    location: RegistryLocation,
 }
 
 struct Mirror<'a, R, P, F> {
     source: &'a R,
     destination: &'a P,
-    options: MirrorOptions,
+    dry_run: bool,
     report: F,
-    visited: HashSet<Version>,
 }
 
-impl<R: OciRegistryClient, P: OciPushClient, F: FnMut(&str) -> Result<(), TidyError>>
+impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), TidyError>>
     Mirror<'_, R, P, F>
 {
-    fn visit(&mut self, version: &Version) -> Result<(), TidyError> {
-        self.visited.insert(version.clone());
-        let (bytes, media_type) =
-            self.source
-                .fetch_manifest_bytes(version, None)
-                .map_err(|error| {
-                    wrap_module_error(
-                        "cannot fetch",
-                        version,
-                        registry_error(&version.to_string(), error),
-                    )
-                })?;
-        let manifest = parse_manifest(&bytes, &media_type)
-            .map_err(|error| format!("cannot fetch {version}: module {version}: {error}"))?;
-        validate_module_manifest(version, &manifest, &media_type)
-            .map_err(|error| format!("cannot fetch {version}: {}", registry_message(&error)))?;
-        // Go reads and parses the module file even when dependency traversal is disabled.
-        let fetch_error = |error: crate::LoaderError| {
-            wrap_module_error("cannot fetch", version, registry_message(&error).into())
-        };
+    fn fetch_and_copy(
+        &mut self,
+        version: &Version,
+        follow_dependencies: bool,
+        visited: &mut HashSet<Version>,
+    ) -> Result<(), TidyError> {
+        visited.insert(version.clone());
+        let fetch_error = |error| wrap_module_error("cannot fetch", version, error);
+        let module = fetch_module(self.source, version).map_err(fetch_error)?;
+        // Go's CLI parses the module file even when dependency traversal is disabled.
         let module_file = self
             .source
             .download_blob(
                 version.base_path(),
                 version.version(),
-                &manifest.layers[1].digest,
+                &module.manifest.layers[1].digest,
             )
-            .map_err(fetch_error)?;
+            .map_err(|error| fetch_error(registry_message(&error).into()))?;
         let module_file =
             std::str::from_utf8(&module_file).map_err(|source| TidyError::RegistryEncoding {
                 module: version.clone(),
@@ -96,24 +103,20 @@ impl<R: OciRegistryClient, P: OciPushClient, F: FnMut(&str) -> Result<(), TidyEr
             })?;
         let path = format!("{version}/cue.mod/module.cue");
         let file = CueModFileParser.parse_strict(Path::new(&path), module_file)?;
-        if self.options.follow_dependencies {
+        if follow_dependencies {
             for dep in dep_versions(&file)? {
-                if !self.visited.contains(&dep) {
-                    self.visit(&dep)?;
+                if !visited.contains(&dep) {
+                    self.fetch_and_copy(&dep, follow_dependencies, visited)?;
                 }
             }
         }
         (self.report)(&format!("mirroring {version}\n"))?;
-        self.copy_module(version, &manifest, &bytes)
+        self.copy_module(&module)
             .map_err(|error| format!("cannot mirror {version}: {error}").into())
     }
 
-    fn copy_module(
-        &mut self,
-        version: &Version,
-        manifest: &OciModuleManifest,
-        bytes: &[u8],
-    ) -> Result<(), TidyError> {
+    fn copy_module(&mut self, module: &FetchedModule<'_>) -> Result<(), TidyError> {
+        let version = module.version;
         let location = self
             .destination
             .resolve_publish_location(version.base_path(), version.version())
@@ -125,21 +128,17 @@ impl<R: OciRegistryClient, P: OciPushClient, F: FnMut(&str) -> Result<(), TidyEr
             })?;
         check_module_location(&location, version)
             .map_err(|error| format!("cannot resolve module in destination: {error}"))?;
-        for descriptor in manifest_blobs(manifest).chain(&manifest.subject) {
-            self.copy_blob(version, &location, descriptor)?;
+        let target = CopyTarget { version, location };
+        for descriptor in manifest_blobs(&module.manifest).chain(&module.manifest.subject) {
+            self.copy_blob(&target, descriptor)?;
         }
-        let digest = sha256_digest(bytes);
-        if !self
-            .destination
-            .manifest_exists(&location, &digest)
-            .unwrap_or(false)
-        {
+        let digest = sha256_digest(&module.raw.bytes);
+        if !self.manifest_exists(&target.location, &digest) {
             self.write_manifest(
-                &location,
-                &location.tag,
+                &target.location,
+                Some(&target.location.tag),
                 &digest,
-                bytes,
-                IMAGE_MANIFEST_MEDIA_TYPE,
+                &module.raw,
             )
             .map_err(|error| format!("cannot tag {version}: {error}"))?;
         }
@@ -149,50 +148,48 @@ impl<R: OciRegistryClient, P: OciPushClient, F: FnMut(&str) -> Result<(), TidyEr
             .list_referrers(version, &digest)
             .map_err(|error| format!("failed to get referrers: {}", registry_message(&error)))?;
         for descriptor in referrers {
-            self.copy_referrer(version, &location, &descriptor.digest)?;
+            self.copy_referrer(&target, &descriptor.digest)?;
         }
         Ok(())
     }
 
-    fn copy_referrer(
-        &mut self,
-        version: &Version,
-        location: &RegistryLocation,
-        digest: &str,
-    ) -> Result<(), TidyError> {
-        if self
-            .destination
-            .manifest_exists(location, digest)
-            .unwrap_or(false)
-        {
+    fn copy_referrer(&mut self, target: &CopyTarget<'_>, digest: &str) -> Result<(), TidyError> {
+        if self.manifest_exists(&target.location, digest) {
             return Ok(());
         }
-        let (bytes, media_type) = self
+        let raw = self
             .source
-            .fetch_manifest_bytes(version, Some(digest))
-            .map_err(|error| {
-                format!(
+            .fetch_manifest_bytes(target.version, Some(digest))
+            .map_err(|error| match error {
+                ManifestFetchError::Request(error) => format!(
                     "failed to get referrer manifest {digest}: {}",
                     registry_message(&error)
-                )
+                ),
+                ManifestFetchError::Read(message) => {
+                    format!("failed to read referrer manifest {digest}: {message}")
+                }
             })?;
-        let manifest = parse_manifest(&bytes, &media_type)
+        let manifest = parse_manifest(&raw)
             .map_err(|error| format!("failed to parse referrer manifest {digest}: {error}"))?;
         for blob in manifest_blobs(&manifest) {
-            self.copy_blob(version, location, blob).map_err(|error| {
+            self.copy_blob(target, blob).map_err(|error| {
                 format!("failed to mirror blobs for referrer {digest}: {error}")
             })?;
         }
-        self.write_manifest(location, "", &sha256_digest(&bytes), &bytes, &media_type)
+        self.write_manifest(&target.location, None, &sha256_digest(&raw.bytes), &raw)
             .map_err(|error| format!("failed to push referrer manifest {digest}: {error}").into())
+    }
+
+    fn manifest_exists(&self, location: &RegistryLocation, digest: &str) -> bool {
+        self.destination.manifest_exists(location, digest).unwrap_or(false)
     }
 
     fn copy_blob(
         &mut self,
-        version: &Version,
-        location: &RegistryLocation,
+        target: &CopyTarget<'_>,
         descriptor: &OciDescriptor,
     ) -> Result<(), TidyError> {
+        let CopyTarget { version, location } = target;
         let digest = &descriptor.digest;
         if let Ok(Some(size)) = self.destination.blob_size(location, digest) {
             if size != descriptor.size {
@@ -208,51 +205,70 @@ impl<R: OciRegistryClient, P: OciPushClient, F: FnMut(&str) -> Result<(), TidyEr
             .source
             .download_blob(version.base_path(), version.version(), digest)
             .map_err(|error| registry_message(&error))?;
-        if self.options.dry_run {
-            (self.report)(&format!(
-                "push {}/{}@{digest} [{} bytes]\n",
-                location.host, location.repository, descriptor.size
-            ))
-        } else {
-            self.destination
-                .push_blob(location, descriptor, &data)
-                .map_err(|error| registry_message(&error).into())
-        }
+        self.write_or_report(
+            || format!(
+                "push {}@{digest} [{} bytes]\n",
+                location.reference(None), descriptor.size,
+            ),
+            |destination| destination.push_blob(location, descriptor, &data),
+        )
     }
 
     fn write_manifest(
         &mut self,
         location: &RegistryLocation,
-        tag: &str,
+        tag: Option<&str>,
         digest: &str,
-        bytes: &[u8],
-        media_type: &str,
+        raw: &RawManifest,
     ) -> Result<(), TidyError> {
-        if self.options.dry_run {
-            let tag = if tag.is_empty() {
-                String::new()
-            } else {
-                format!(":{tag}")
-            };
-            (self.report)(&format!(
-                "tag {}/{}{tag}@{digest}\n",
-                location.host, location.repository
-            ))
+        self.write_or_report(
+            || format!("tag {}@{digest}\n", location.reference(tag)),
+            |destination| {
+                let mut location = location.clone();
+                location.tag = tag.unwrap_or(digest).to_owned();
+                destination.push_manifest_with_media_type(&location, &raw.bytes, &raw.media_type)
+            },
+        )
+    }
+
+    fn write_or_report(
+        &mut self,
+        description: impl FnOnce() -> String,
+        write: impl FnOnce(&P) -> Result<(), crate::LoaderError>,
+    ) -> Result<(), TidyError> {
+        if self.dry_run {
+            (self.report)(&description())
         } else {
-            let mut location = location.clone();
-            location.tag = if tag.is_empty() { digest } else { tag }.to_owned();
-            self.destination
-                .push_manifest_with_media_type(&location, bytes, media_type)
-                .map_err(|error| registry_message(&error).into())
+            write(self.destination).map_err(|error| registry_message(&error).into())
         }
     }
+}
+
+fn fetch_module<'a>(
+    source: &impl OciMirrorSource,
+    version: &'a Version,
+) -> Result<FetchedModule<'a>, TidyError> {
+    let mut raw = source
+        .fetch_manifest_bytes(version, None)
+        .map_err(|error| match error {
+            ManifestFetchError::Request(error) => registry_error(&version.to_string(), error),
+            ManifestFetchError::Read(message) => message.into(),
+        })?;
+    let manifest = parse_manifest(&raw)
+        .map_err(|error| format!("module {version}: {error}"))?;
+    validate_module_manifest(version, &manifest, &raw.media_type)
+        .map_err(|error| registry_message(&error))?;
+    // Go tags the top-level module with the OCI image manifest media type.
+    raw.media_type = IMAGE_MANIFEST_MEDIA_TYPE.to_owned();
+    Ok(FetchedModule { version, manifest, raw })
 }
 
 fn manifest_blobs(manifest: &OciModuleManifest) -> impl Iterator<Item = &OciDescriptor> {
     std::iter::once(&manifest.config).chain(&manifest.layers)
 }
 
-fn parse_manifest(bytes: &[u8], media_type: &str) -> Result<OciModuleManifest, String> {
+fn parse_manifest(raw: &RawManifest) -> Result<OciModuleManifest, String> {
+    let RawManifest { bytes, media_type } = raw;
     if !media_type.ends_with("+json") && !media_type.ends_with("/json") {
         return Err(format!(
             "expected JSON media type but {} does not look like JSON",

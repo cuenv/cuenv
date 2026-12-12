@@ -347,8 +347,13 @@ impl<'a> ModuleSource<'a> {
         value: &ModValue,
         constraints: &[(&str, &str, &[&str])],
     ) -> ModFileError {
+        const SCHEMA_PATH: &str = "cuelang.org/go/mod/modfile/schema.cue";
+
         let field = display_path(path);
-        let position = self.location(path, true);
+        let position = format!("\n    {}", self.location(path, true));
+        // Go sorts input positions by filename, with absolute paths first.
+        let schema_first =
+            !self.path.is_absolute() && self.path.to_string_lossy().as_ref() > SCHEMA_PATH;
         let (repr, kind) = value_for_diagnostic(value);
         let mut error = String::new();
         if constraints.len() > 1 {
@@ -359,11 +364,19 @@ impl<'a> ModuleSource<'a> {
                 error.push('\n');
             }
             error.push_str(&format!(
-                "{field}: conflicting values {repr} and {expected_value} (mismatched types {kind} and {expected_kind}):\n    {position}"
+                "{field}: conflicting values {repr} and {expected_value} (mismatched types {kind} and {expected_kind}):"
             ));
+            if !schema_first {
+                error.push_str(&position);
+            }
             for schema_pos in schema_positions {
-                error.push_str("\n    cuelang.org/go/mod/modfile/schema.cue:");
+                error.push_str("\n    ");
+                error.push_str(SCHEMA_PATH);
+                error.push(':');
                 error.push_str(schema_pos);
+            }
+            if schema_first {
+                error.push_str(&position);
             }
         }
         error.into()

@@ -102,7 +102,7 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
                 .to_owned(),
         }),
         "mirror" => ModCommand::Mirror(ModMirrorArgs {
-            args: positional,
+            modules: positional,
             all_versions: flags.enabled("all-versions"),
             dry_run: flags.enabled("dry-run"),
             from: flags.values.get("from").map(|value| (*value).to_owned()),

@@ -126,6 +126,15 @@ pub enum LoaderError {
 }
 
 impl LoaderError {
+    /// Creates a registry error without HTTP or host context.
+    pub(crate) fn registry_error(message: impl Into<String>) -> Self {
+        Self::RegistryError {
+            host: String::new(),
+            status: None,
+            message: message.into(),
+        }
+    }
+
     /// Returns whether this error already includes its diagnostic presentation.
     pub fn is_plain(&self) -> bool {
         self.diagnostic_code().is_none()

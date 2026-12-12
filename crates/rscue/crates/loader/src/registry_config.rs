@@ -6,6 +6,7 @@
 //! - `inline:<cue>`: the same configuration given inline (CUE or JSON)
 
 use std::collections::BTreeMap;
+use std::fmt::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
@@ -31,6 +32,21 @@ pub struct RegistryLocation {
     pub repository: String,
     /// Tag for the requested version; for an empty version, the prefix shared by all version tags.
     pub tag: String,
+}
+
+impl RegistryLocation {
+    /// Formats the OCI repository reference with an optional tag.
+    pub fn reference(&self, tag: Option<&str>) -> String {
+        let mut reference = if self.host.is_empty() {
+            self.repository.clone()
+        } else {
+            format!("{}/{}", self.host, self.repository)
+        };
+        if let Some(tag) = tag {
+            let _ = write!(reference, ":{tag}");
+        }
+        reference
+    }
 }
 
 /// A registry host a configuration routes to.
@@ -256,8 +272,9 @@ impl CueRegistryConfig {
         hosts
     }
 
-    /// Resolves `(base_module, version)` to an OCI registry location, returning `None` if `none` matched.
+    /// Resolves `(base_module, version)` to an OCI registry location.
     ///
+    /// Returns `None` for an empty module path or a matching `none` rule.
     /// With an empty `version`, the returned tag is the prefix shared by all of the module's version tags.
     pub fn resolve(&self, base_module: &str, version: &str) -> Option<RegistryLocation> {
         self.resolve_inner(base_module, version, false)
@@ -275,6 +292,9 @@ impl CueRegistryConfig {
         version: &str,
         for_display: bool,
     ) -> Option<RegistryLocation> {
+        if base_module.is_empty() {
+            return None;
+        }
         let (prefix, reg) = self
             .module_registries
             .iter()
@@ -550,9 +570,5 @@ fn prefixed(err: LoaderError, context: &str) -> LoaderError {
 }
 
 fn config_error(message: impl Into<String>) -> LoaderError {
-    LoaderError::RegistryError {
-        host: String::new(),
-        status: None,
-        message: message.into(),
-    }
+    LoaderError::registry_error(message)
 }

@@ -518,6 +518,25 @@ language: version: "v0.19.0"
 }
 
 #[test]
+fn orders_mirrored_module_conflict_positions_by_filename() {
+    let source = r#"module: "example.com/bad14@v0"
+language: version: "v0.9.0"
+custom: foo: 1
+source: kind: "git"
+"#;
+    let path = Path::new("example.com/bad14@v0.0.1/cue.mod/module.cue");
+    let error = CueModFileParser.parse_strict(path, source).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        concat!(
+            "custom.foo: conflicting values 1 and {[_]:_} (mismatched types int and struct):\n",
+            "    cuelang.org/go/mod/modfile/schema.cue:95:34\n",
+            "    example.com/bad14@v0.0.1/cue.mod/module.cue:3:14",
+        )
+    );
+}
+
+#[test]
 fn package_loader_reader_rejects_invalid_custom_data() {
     let path = Path::new("cue.mod/module.cue");
     let header = "module: \"test.example/root\"\nlanguage: version: \"v0.18.0\"\n";

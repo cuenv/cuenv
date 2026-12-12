@@ -108,7 +108,7 @@ pub struct ModGetArgs {
 /// Arguments for `rscue mod mirror [module...]`.
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
 pub struct ModMirrorArgs {
-    pub args: Vec<String>,
+    pub modules: Vec<String>,
 
     #[arg(
         short = 'a',
