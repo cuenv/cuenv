@@ -539,3 +539,24 @@ fn data_files_require_a_single_package_root() {
     assert!(run_rscue(dir.path(), &["vet", "./tree/a", "row.json"]).status.success());
     assert!(run_rscue(dir.path(), &["vet", "-c=false", "./tree/..."]).status.success());
 }
+
+#[test]
+fn yaml_document_markers_round_trip_as_strings() {
+    use rscue_core::{MaterializedValue, ValueView};
+    use rscue_export::{Exporter, YamlExporter};
+    use rscue_stdlib::yaml::{marshal_yaml, unmarshal_yaml};
+
+    for s in ["---", "...", "--- hello", "... end", "---flag", "...suffix"] {
+        let value = MaterializedValue::string(s);
+        for yaml in [
+            YamlExporter::default().export_to_string(&value).unwrap(),
+            marshal_yaml(&value).unwrap(),
+        ] {
+            let parsed = unmarshal_yaml(yaml.as_bytes()).unwrap();
+            assert_eq!(parsed.as_str(), Some(s), "{yaml:?}");
+            if s.ends_with("flag") || s.ends_with("suffix") {
+                assert_eq!(yaml.trim_end(), s);
+            }
+        }
+    }
+}

@@ -16,6 +16,13 @@ pub fn yaml_needs_quotes(s: &str, is_key: bool, style: YamlScalarStyle) -> bool 
         return true;
     }
     let bytes = s.as_bytes();
+    // At column zero these introduce or terminate a document. Keep ordinary
+    // prefixes like "---flag" plain.
+    if (s.starts_with("---") || s.starts_with("..."))
+        && matches!(bytes.get(3), None | Some(b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        return true;
+    }
     let first = bytes[0];
     let export = style == YamlScalarStyle::Export;
     match style {
