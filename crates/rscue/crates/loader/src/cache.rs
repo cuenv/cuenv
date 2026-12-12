@@ -463,6 +463,21 @@ struct CollisionChecker(FxHashMap<String, (String, bool)>);
 
 impl CollisionChecker {
     fn check(&mut self, path: &str, is_dir: bool) -> Result<(), String> {
+        // Each ancestor retains its full name and its folded key. Bound that work before
+        // allocating any of them, including for directory entries that are never extracted.
+        const MAX_PATH_BYTES: usize = 4096;
+        const MAX_COMPONENTS: usize = 256;
+        if path.len() > MAX_PATH_BYTES || path.split('/').count() > MAX_COMPONENTS {
+            return Err("module zip path is too long or too deeply nested".to_owned());
+        }
+        self.check_entry(path, is_dir)?;
+        for (end, _) in path.rmatch_indices('/') {
+            self.check_entry(&path[..end], true)?;
+        }
+        Ok(())
+    }
+
+    fn check_entry(&mut self, path: &str, is_dir: bool) -> Result<(), String> {
         let folded = fold_case(path);
         match self.0.get(&folded) {
             Some((other, _)) if other != path => {
@@ -479,10 +494,7 @@ impl CollisionChecker {
                 self.0.insert(folded, (path.to_owned(), is_dir));
             }
         }
-        match path.rsplit_once('/') {
-            Some((parent, _)) => self.check(parent, true),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -777,6 +789,25 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn rejects_excessive_zip_paths_before_collision_checks() {
+        for name in [
+            format!("{}x.cue", "a/".repeat(256)),
+            "a/".repeat(20_000),
+            format!("{}x.cue", "long-directory-name/".repeat(210)),
+        ] {
+            let mut buf = Vec::new();
+            let mut zw = zip::ZipWriter::new(Cursor::new(&mut buf));
+            zw.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zw.finish().unwrap();
+            assert!(matches!(
+                read_validated_zip_entries(&buf),
+                Err(LoaderError::ZipError { .. })
+            ));
+        }
     }
 
     #[test]
