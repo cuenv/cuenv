@@ -1,4 +1,4 @@
-//! Runs Go `cue`'s own testscript files for module commands, publishing, and registry auth
+//! Runs Go `cue`'s own testscript files for module commands, publishing, mirroring, and registry auth
 //! (`tests/testdata/go_scripts`) against `rscue`.
 //!
 //! Each `_registry<id>` directory is served by a [`MockRegistry`], with `CUE_REGISTRY<id>`
@@ -11,7 +11,10 @@ use std::process::Command;
 
 use clap::CommandFactory;
 use regex::Regex;
+use rscue_core::OsFileSystem;
+use rscue_loader::auth::Environment;
 use rscue_loader::testing::{MockRegistry, TokenCredential};
+use rscue_loader::{CueRegistryConfig, UreqOciRegistryClient, module, modzip, publish};
 
 const LANGUAGE_VERSION: &str = "v0.18.0";
 const EVAL_FIELD_ALIGNMENT: &str =
@@ -182,7 +185,7 @@ struct Script {
 impl Script {
     fn run(name: &str, text: &str) -> Result<(), String> {
         let (commands, files) = parse_txtar(text);
-        let mut script = Self::setup(&files);
+        let mut script = Self::setup(name, &files);
         for (index, line) in commands.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -230,7 +233,7 @@ impl Script {
         Ok(())
     }
 
-    fn setup(files: &[(String, String)]) -> Self {
+    fn setup(name: &str, files: &[(String, String)]) -> Self {
         let root = tempfile::tempdir().unwrap();
         // Go makes the work directory's parent a module so a lookup never walks further up.
         std::fs::create_dir(root.path().join("cue.mod")).unwrap();
@@ -269,7 +272,19 @@ impl Script {
             let prefix = std::fs::read_to_string(work.join(format!("_registry{id}_prefix")))
                 .unwrap_or_default();
             let prefix = prefix.trim();
-            push_modules(&registry, &dir, prefix);
+            let location = if prefix.is_empty() {
+                registry.host()
+            } else {
+                format!("{}/{prefix}", registry.host())
+            };
+            // The initial mirror script compares digests of its seeded fixtures.
+            let publisher = (name == "modmirror_initial").then(|| {
+                UreqOciRegistryClient::with_environment(
+                    CueRegistryConfig::parse(&format!("{location}+insecure")).unwrap(),
+                    Environment::from_vars(env.clone()),
+                )
+            });
+            push_modules(&registry, &dir, prefix, publisher.as_ref());
             let auth_config = dir.join("auth.json");
             if auth_config.is_file() {
                 configure_auth(&registry, &auth_config);
@@ -277,11 +292,6 @@ impl Script {
             if work.join(format!("_registry{id}_gzip")).is_file() {
                 registry.compress_responses();
             }
-            let location = if prefix.is_empty() {
-                registry.host()
-            } else {
-                format!("{}/{prefix}", registry.host())
-            };
             env.insert(format!("CUE_REGISTRY{id}"), format!("{location}+insecure"));
             env.insert(format!("DEBUG_REGISTRY{id}_HOST"), registry.host());
             registries.push(registry);
@@ -599,6 +609,8 @@ fn conditional_command(mut line: &str) -> Result<Option<&str>, String> {
         let matches = match condition {
             "windows" => cfg!(windows),
             "exec:git" => Command::new("git").arg("--version").output().is_ok(),
+            // The module ZIP writer matches Go 1.27's compress/flate output.
+            "go1.27" => true,
             _ => return Err(format!("unsupported condition {condition:?}")),
         };
         if matches == negated {
@@ -654,7 +666,12 @@ fn registry_ids(work: &Path) -> Vec<String> {
 }
 
 /// Pushes each `<path with _ for />_<version>` module directory, as Go's `modregistrytest` reads them.
-fn push_modules(registry: &MockRegistry, dir: &Path, prefix: &str) {
+fn push_modules(
+    registry: &MockRegistry,
+    dir: &Path,
+    prefix: &str,
+    publisher: Option<&UreqOciRegistryClient>,
+) {
     let module_line = Regex::new(r#"(?m)^module:\s*"([^"]+)""#).unwrap();
     for entry in std::fs::read_dir(dir).unwrap() {
         let module_dir = entry.unwrap().path();
@@ -682,6 +699,13 @@ fn push_modules(registry: &MockRegistry, dir: &Path, prefix: &str) {
         let version = dir_name
             .strip_prefix(&format!("{}_", base.replace('/', "_")))
             .unwrap_or_else(|| panic!("{dir_name} does not match module {module}"));
+        if let Some(publisher) = publisher {
+            let version = module::new_version(module, version).unwrap();
+            let mut zip = Vec::new();
+            modzip::create_from_dir(&mut zip, &OsFileSystem, &module_dir).unwrap();
+            publish::put_module(publisher, &version, &zip, None).unwrap();
+            continue;
+        }
         let repository = if prefix.is_empty() {
             base.to_owned()
         } else {

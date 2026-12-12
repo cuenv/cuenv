@@ -49,30 +49,11 @@ impl<R: OciRegistryClient, P: ModFileParser> CacheRegistry<R, P> {
             status: None,
             message,
         };
-        if manifest.config.media_type != CUE_MODULE_ARTIFACT_TYPE {
-            let media_type = manifest
-                .media_type
-                .as_deref()
-                .unwrap_or("application/vnd.oci.image.manifest.v1+json");
-            return Err(invalid(format!(
-                "{m} does not resolve to a manifest (media type is {})",
-                go_quote(media_type, '"')
-            )));
-        }
-        let [_, mod_file] = manifest.layers.as_slice() else {
-            return Err(invalid(format!(
-                "module manifest should refer to exactly two blobs, but got {}",
-                manifest.layers.len()
-            )));
-        };
-        if mod_file.media_type != CUE_MODULE_FILE_MEDIA_TYPE
-            && mod_file.artifact_type.as_deref() != Some(CUE_MODULE_FILE_MEDIA_TYPE)
-        {
-            return Err(invalid(format!(
-                "unexpected media type {} for module file blob",
-                go_quote(&mod_file.media_type, '"')
-            )));
-        }
+        let media_type = manifest
+            .media_type
+            .as_deref()
+            .unwrap_or("application/vnd.oci.image.manifest.v1+json");
+        validate_module_manifest(m, &manifest, media_type)?;
         self.client
             .download_blob(m.base_path(), m.version(), &manifest.layers[index].digest)
             .map_err(|error| match error {
@@ -111,19 +92,27 @@ impl<R: OciRegistryClient, P: ModFileParser> Registry for CacheRegistry<R, P> {
     }
 
     fn module_versions(&self, path: &str) -> Result<Vec<String>, TidyError> {
-        let (base, major, has_major) = split_package_version(path);
-        let mut versions = match self.client.list_module_versions(base) {
-            Ok(versions) => versions,
-            Err(LoaderError::ModuleNotFound { .. }) => return Ok(Vec::new()),
-            Err(LoaderError::RegistryError {
-                status: Some(403), ..
-            }) => return Ok(Vec::new()),
-            Err(error) => return Err(registry_error(path, error)),
-        };
-        versions.retain(|v| semver::is_canonical(v) && (!has_major || semver::major(v) == major));
-        semver::sort(&mut versions);
-        Ok(versions)
+        module_versions(&self.client, path)
     }
+}
+
+/// Lists module versions in semver order, filtering by a major suffix if present.
+pub fn module_versions(
+    client: &(impl OciRegistryClient + ?Sized),
+    path: &str,
+) -> Result<Vec<String>, TidyError> {
+    let (base, major, has_major) = split_package_version(path);
+    let mut versions = match client.list_module_versions(base) {
+        Ok(versions) => versions,
+        Err(LoaderError::ModuleNotFound { .. }) => return Ok(Vec::new()),
+        Err(LoaderError::RegistryError {
+            status: Some(403), ..
+        }) => return Ok(Vec::new()),
+        Err(error) => return Err(registry_error(path, error)),
+    };
+    versions.retain(|v| semver::is_canonical(v) && (!has_major || semver::major(v) == major));
+    semver::sort(&mut versions);
+    Ok(versions)
 }
 
 /// Ports the version checks made by Go's `modcache.downloadDir` and `cachePath`.
@@ -138,7 +127,7 @@ fn check_cache_version(m: &Version, invalid: &str) -> Result<(), TidyError> {
 }
 
 /// Ports Go's `modregistry.ModuleError` formatting.
-fn registry_error(module: &str, source: LoaderError) -> TidyError {
+pub(crate) fn registry_error(module: &str, source: LoaderError) -> TidyError {
     TidyError::RegistryFailure {
         module: module.to_owned(),
         source,
@@ -152,4 +141,38 @@ pub(crate) fn wrap_module_error(action: &str, module: &Version, error: TidyError
     } else {
         error.module_context(format!("{action} {module}: "))
     }
+}
+
+/// Validates the OCI manifest conventions shared by fetch and mirror.
+pub(crate) fn validate_module_manifest(
+    m: &Version,
+    manifest: &crate::OciModuleManifest,
+    media_type: &str,
+) -> Result<(), LoaderError> {
+    let invalid = |message| LoaderError::RegistryError {
+        host: String::new(),
+        status: None,
+        message,
+    };
+    if manifest.config.media_type != CUE_MODULE_ARTIFACT_TYPE {
+        return Err(invalid(format!(
+            "{m} does not resolve to a manifest (media type is {})",
+            go_quote(media_type, '"')
+        )));
+    }
+    let [_, mod_file] = manifest.layers.as_slice() else {
+        return Err(invalid(format!(
+            "module manifest should refer to exactly two blobs, but got {}",
+            manifest.layers.len()
+        )));
+    };
+    if mod_file.media_type != CUE_MODULE_FILE_MEDIA_TYPE
+        && mod_file.artifact_type.as_deref() != Some(CUE_MODULE_FILE_MEDIA_TYPE)
+    {
+        return Err(invalid(format!(
+            "unexpected media type {} for module file blob",
+            go_quote(&mod_file.media_type, '"')
+        )));
+    }
+    Ok(())
 }

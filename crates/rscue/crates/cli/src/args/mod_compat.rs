@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use rscue_loader::module::go_quote;
 
 use super::{
-    Cli, Command, ModArgs, ModCommand, ModGetArgs, ModInitArgs, ModPublishArgs, ModResolveArgs,
-    ModTidyArgs,
+    Cli, Command, ModArgs, ModCommand, ModGetArgs, ModInitArgs, ModMirrorArgs, ModPublishArgs,
+    ModResolveArgs, ModTidyArgs,
 };
 
 pub(crate) struct ModInvocation {
@@ -57,6 +57,7 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     let local_flags: Option<&[Flag]> = match command {
         "get" => Some(&[]),
         "init" => Some(INIT_FLAGS),
+        "mirror" => Some(MIRROR_FLAGS),
         "publish" => Some(PUBLISH_FLAGS),
         "resolve" => Some(RESOLVE_FLAGS),
         "tidy" => Some(TIDY_FLAGS),
@@ -99,6 +100,15 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
                 .copied()
                 .unwrap_or("current")
                 .to_owned(),
+        }),
+        "mirror" => ModCommand::Mirror(ModMirrorArgs {
+            args: positional,
+            all_versions: flags.enabled("all-versions"),
+            dry_run: flags.enabled("dry-run"),
+            from: flags.values.get("from").map(|value| (*value).to_owned()),
+            to: flags.values.get("to").map(|value| (*value).to_owned()),
+            use_mod: flags.enabled("mod"),
+            no_deps: flags.enabled("no-deps"),
         }),
         "publish" => ModCommand::Publish(ModPublishArgs {
             version: flags.positional[0].to_owned(),
@@ -198,6 +208,14 @@ const INIT_FLAGS: &[Flag] = &[
     Flag::new("force", Some('f'), true),
     Flag::new("language-version", None, false),
     Flag::new("source", None, false),
+];
+const MIRROR_FLAGS: &[Flag] = &[
+    Flag::new("all-versions", Some('a'), true),
+    Flag::new("dry-run", Some('n'), true),
+    Flag::new("from", None, false),
+    Flag::new("mod", Some('m'), true),
+    Flag::new("no-deps", None, true),
+    Flag::new("to", None, false),
 ];
 const PUBLISH_FLAGS: &[Flag] = &[
     Flag::new("dry-run", Some('n'), true),
@@ -402,6 +420,50 @@ Flags:
   -h, --help[=true|false]         help for init
       --language-version string   set the language version ('current' means current language version) (default "current")
       --source string             set the source field
+"#,
+            "",
+        ),
+        "mirror" => (
+            r#"This commmand ensures that a set of modules and their dependencies
+are available ("mirrored") in a registry.
+
+For each module specified on the command line, it ensures that the module and
+all the modules it depends on are present in both the "from" registry and the
+"to" registry, and that the contents are the same in each. If --no-deps is
+specified then the module will be mirrored without its dependencies.
+
+A module may be specified as <module>@<version>, in which case the
+specified version will be mirrored. If the version is canonical (for example v1.2.3), then
+exactly that version will be mirrored, otherwise (for example v1) the latest
+corresponding version will be mirrored (or all corresponding versions if --all-versions
+is specified).
+
+For example:
+
+	# Copy from $CUE_REGISTRY (usually the Central Registry) to my.registry.example
+	cue mod mirror --to my.registry.example foo.com/m1@v1.2.3 bar.org@v2
+
+will copy the exact module foo.com/m1@v1.2.3 but the latest version
+of bar.org@2, or all v2.x.y versions if --all-versions is given.
+If no major version is specified, the latest major version will be chosen.
+
+By default the latest version is chosen by consulting the source registry,
+unless the --mod flag is specified, in which case the current module's
+dependencies will be used. When --mod is given and no modules
+are specified on the command line, all the current module's dependencies will
+be mirrored.
+
+Usage:
+  cue mod mirror [module...] [flags]
+
+Flags:
+  -a, --all-versions[=true|false]   copy all available versions of the specified modules
+  -n, --dry-run[=true|false]        only run simulation
+      --from string                 source registry (defaults to $CUE_REGISTRY)
+  -h, --help[=true|false]           help for mirror
+  -m, --mod[=true|false]            mirror the current main module's dependency modules by default
+      --no-deps[=true|false]        do not copy module dependencies
+      --to string                   destination registry (defaults to $CUE_REGISTRY)
 "#,
             "",
         ),

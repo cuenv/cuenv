@@ -21,7 +21,8 @@ use crate::module::{Version, go_quote, split_package_version};
 use crate::modzip::{MAX_ZIP_FILE, check_special_size, check_zip_path};
 use crate::registry::{
     CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, IMAGE_MANIFEST_MEDIA_TYPE, OciDescriptor,
-    OciPushClient, OciRegistryClient, RegistryLocation, ZIP_MEDIA_TYPE, sha256_digest,
+    OciPushClient, OciRegistryClient, RegistryLocation, ZIP_MEDIA_TYPE, check_module_location,
+    sha256_digest,
 };
 use crate::semver;
 
@@ -231,16 +232,7 @@ fn resolve_location(
     let location = client
         .resolve_publish_location(module.base_path(), module.version())
         .map_err(|error| registry_message(&error))?;
-    if location.repository.is_empty() {
-        return Err(format!(
-            "module {module} unexpectedly resolved to empty location"
-        ));
-    }
-    if location.tag.is_empty() {
-        return Err(format!(
-            "module {module} unexpectedly resolved to empty tag"
-        ));
-    }
+    check_module_location(&location, module)?;
     Ok(location)
 }
 

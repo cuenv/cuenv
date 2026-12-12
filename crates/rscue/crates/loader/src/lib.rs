@@ -15,6 +15,7 @@ pub mod error;
 pub mod filter;
 pub mod import_path;
 pub mod loader;
+pub mod mirror;
 pub mod modfile;
 mod mod_registry;
 pub mod modload;

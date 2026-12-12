@@ -84,6 +84,9 @@ pub enum ModCommand {
     /// Initialize a new module in the current directory.
     #[command(args_override_self = true)]
     Init(ModInitArgs),
+    /// Mirror module content between registries.
+    #[command(args_override_self = true)]
+    Mirror(ModMirrorArgs),
     /// Publish the current module to a registry.
     #[command(args_override_self = true)]
     Publish(ModPublishArgs),
@@ -100,6 +103,65 @@ pub enum ModCommand {
 pub struct ModGetArgs {
     #[arg(required = true)]
     pub args: Vec<String>,
+}
+
+/// Arguments for `rscue mod mirror [module...]`.
+#[derive(Clone, Debug, Args, PartialEq, Eq)]
+pub struct ModMirrorArgs {
+    pub args: Vec<String>,
+
+    #[arg(
+        short = 'a',
+        long = "all-versions",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = pflag_bool
+    )]
+    pub all_versions: bool,
+
+    #[arg(
+        short = 'n',
+        long = "dry-run",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = pflag_bool
+    )]
+    pub dry_run: bool,
+
+    #[arg(
+        short = 'm',
+        long = "mod",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = pflag_bool
+    )]
+    pub use_mod: bool,
+
+    #[arg(
+        long = "no-deps",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = pflag_bool
+    )]
+    pub no_deps: bool,
+
+    #[arg(long)]
+    pub from: Option<String>,
+
+    #[arg(long)]
+    pub to: Option<String>,
 }
 
 /// Arguments for `rscue mod publish <version>`.
