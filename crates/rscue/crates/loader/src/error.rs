@@ -92,6 +92,10 @@ pub enum LoaderError {
 
     #[error("registry authentication error: {message}")]
     AuthError { message: String },
+
+    /// A diagnostic with source location and presentation already included.
+    #[error("{0}")]
+    PlainDiagnostic(String),
 }
 
 impl LoaderError {
@@ -120,6 +124,7 @@ impl LoaderError {
             Self::CacheError { .. } => "L014",
             Self::ZipError { .. } => "L015",
             Self::AuthError { .. } => "L016",
+            Self::PlainDiagnostic(_) => return Diagnostic::error(span, self.to_string()),
         };
         Diagnostic::error(span, self.to_string()).with_code(code)
     }

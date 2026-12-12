@@ -134,6 +134,28 @@ impl CueCacheLayout {
     where
         D: FnOnce() -> Result<DownloadedModuleArchive, LoaderError>,
     {
+        self.ensure_extracted_with(base_module, version, || {
+            let archive = download()?;
+            Ok((Some(archive.module_file_bytes), archive.zip_bytes))
+        })
+    }
+
+    /// Ports Go's `modcache.Fetch`, downloading just the zip when locating a package.
+    pub(crate) fn ensure_extracted_zip(
+        &self,
+        base_module: &str,
+        version: &str,
+        download: impl FnOnce() -> Result<Vec<u8>, LoaderError>,
+    ) -> Result<PathBuf, LoaderError> {
+        self.ensure_extracted_with(base_module, version, || Ok((None, download()?)))
+    }
+
+    fn ensure_extracted_with(
+        &self,
+        base_module: &str,
+        version: &str,
+        download: impl FnOnce() -> Result<(Option<Vec<u8>>, Vec<u8>), LoaderError>,
+    ) -> Result<PathBuf, LoaderError> {
         let dir = self.extract_dir(base_module, version)?;
         let partial_path = self.download_file(base_module, version, "partial")?;
         if is_extracted(&dir, &partial_path)? {
@@ -156,11 +178,13 @@ impl CueCacheLayout {
         let entries = match cached {
             Some(entries) => entries,
             None => {
-                let archive = download()?;
+                let (mod_bytes, zip_bytes) = download()?;
                 // Validate before caching so a corrupt archive is never reused.
-                let entries = read_validated_zip_entries(&archive.zip_bytes)?;
-                write_atomic(&mod_path, &archive.module_file_bytes)?;
-                write_atomic(&zip_path, &archive.zip_bytes)?;
+                let entries = read_validated_zip_entries(&zip_bytes)?;
+                if let Some(mod_bytes) = mod_bytes {
+                    write_atomic(&mod_path, &mod_bytes)?;
+                }
+                write_atomic(&zip_path, &zip_bytes)?;
                 entries
             }
         };
@@ -177,6 +201,28 @@ impl CueCacheLayout {
         robust(|| std::fs::remove_file(&partial_path)).map_err(|e| cache_error(&partial_path, e))?;
         make_dirs_read_only(&dir);
         Ok(dir)
+    }
+
+    /// Ports Go's `modcache.fetchModFileData`: ensure the module file is cached
+    /// independently of the source zip, under the same per-version lock.
+    pub fn ensure_mod_file(
+        &self,
+        base_module: &str,
+        version: &str,
+        download: impl FnOnce() -> Result<Vec<u8>, LoaderError>,
+    ) -> Result<Vec<u8>, LoaderError> {
+        let path = self.download_file(base_module, version, "mod")?;
+        let read = || robust(|| std::fs::read(&path));
+        if let Ok(bytes) = read() {
+            return Ok(bytes);
+        }
+        let _lock = self.lock_version(base_module, version)?;
+        if let Ok(bytes) = read() {
+            return Ok(bytes);
+        }
+        let bytes = download()?;
+        write_atomic(&path, &bytes)?;
+        Ok(bytes)
     }
 
     /// Extracts an already downloaded module archive into the disk cache (see

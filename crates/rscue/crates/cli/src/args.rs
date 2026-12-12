@@ -80,6 +80,9 @@ pub enum ModCommand {
     Init(ModInitArgs),
     /// Show how module paths resolve to registry references.
     Resolve(ModResolveArgs),
+    /// Download and tidy module dependencies.
+    #[command(args_override_self = true)]
+    Tidy(ModTidyArgs),
 }
 
 /// Arguments for `rscue mod init [module]`.
@@ -110,6 +113,22 @@ pub struct ModResolveArgs {
     /// Resolve every dependency of the current module.
     #[arg(long)]
     pub deps: bool,
+}
+
+/// Arguments for `rscue mod tidy`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ModTidyArgs {
+    /// Check for tidiness after fetching dependencies.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_name = "BOOL")]
+    pub check: Option<String>,
+
+    /// Update only cue.mod/local-module.cue.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_name = "BOOL")]
+    pub local_only: Option<String>,
+
+    /// Count unexpected arguments in the command to match Go's error.
+    #[arg(hide = true)]
+    pub args: Vec<String>,
 }
 
 /// Arguments for `rscue login`.

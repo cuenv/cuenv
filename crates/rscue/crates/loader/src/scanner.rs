@@ -82,9 +82,37 @@ impl HeaderScanner for FastHeaderScanner {
     }
 }
 
+/// The partial header used by Go's modimports ImportsOnly pass.
+pub(crate) struct TidyHeader {
+    pub(crate) header: ScannedFileHeader,
+    pub(crate) duplicate_if: bool,
+    pub(crate) invalid_import: Option<String>,
+    pub(crate) unexpected_nul: bool,
+}
+
+impl FastHeaderScanner {
+    /// Scan imports for modimports, leaving import path validation to modpkgload.
+    pub(crate) fn scan_tidy_header(&self, path: &Path, source: &str) -> TidyHeader {
+        let mut scanner = Scanner::new(path, source);
+        scanner.tidy = true;
+        let mut header = ScannedFileHeader::default();
+        let _ = scanner.scan_into(&mut header);
+        let end = (scanner.cursor.pos + 1).min(source.len());
+        TidyHeader {
+            header,
+            duplicate_if: scanner.duplicate_if,
+            invalid_import: scanner.invalid_import,
+            unexpected_nul: source.as_bytes()[..end].contains(&0),
+        }
+    }
+}
+
 struct Scanner<'a> {
     path: &'a Path,
     cursor: ByteCursor<'a>,
+    tidy: bool,
+    duplicate_if: bool,
+    invalid_import: Option<String>,
 }
 
 impl<'a> Scanner<'a> {
@@ -92,28 +120,42 @@ impl<'a> Scanner<'a> {
         Self {
             path,
             cursor: ByteCursor::new(src),
+            tidy: false,
+            duplicate_if: false,
+            invalid_import: None,
         }
     }
 
     fn scan(&mut self) -> Result<ScannedFileHeader, LoaderError> {
         let mut header = ScannedFileHeader::default();
+        self.scan_into(&mut header)?;
+        Ok(header)
+    }
 
+    fn scan_into(&mut self, header: &mut ScannedFileHeader) -> Result<(), LoaderError> {
         // Phase 1: pre-package attributes (`@if(...)`, `@ignore()`, `@extern(...)`, etc.)
         // and optional `package <ident>` clause.
         loop {
             self.cursor.skip_trivia(true);
             if self.is_eof() {
-                return Ok(header);
+                return Ok(());
             }
 
             if self.cursor.peek() == Some(b'@') {
                 let (name, body, range) = self.scan_attr()?;
+                if self.duplicate_if {
+                    continue;
+                }
                 match name.as_str() {
                     "ignore" => {
                         header.build_attr = Some(BuildAttr::Ignore { byte_range: range });
                     }
                     "if" => {
                         if let Some(BuildAttr::If { .. }) = header.build_attr {
+                            if self.tidy {
+                                self.duplicate_if = true;
+                                continue;
+                            }
                             return Err(LoaderError::InvalidBuildAttr {
                                 path: self.path.to_path_buf(),
                                 message: "multiple @if attributes before package clause".to_owned(),
@@ -141,7 +183,7 @@ impl<'a> Scanner<'a> {
                 if matches!(self.cursor.peek(), Some(b':' | b'=')) {
                     // Field named `package`: no package clause in this file.
                     self.cursor.pos = checkpoint;
-                    return Ok(header);
+                    return Ok(());
                 }
                 let (ident, ident_range) = self.scan_ident().ok_or_else(|| {
                     LoaderError::SyntaxError {
@@ -189,7 +231,7 @@ impl<'a> Scanner<'a> {
             break;
         }
 
-        Ok(header)
+        Ok(())
     }
 
     fn scan_import_decl(&mut self, out: &mut Vec<ScannedImport>) -> Result<(), LoaderError> {
@@ -227,22 +269,73 @@ impl<'a> Scanner<'a> {
             && b != b'#'
             && b != b'\''
         {
-            let (ident, _) = self.scan_ident().ok_or_else(|| LoaderError::SyntaxError {
-                path: self.path.to_path_buf(),
-                message: "expected import alias or string path".to_owned(),
-                span: None,
-            })?;
+            let (ident, _) = self
+                .scan_ident()
+                .ok_or_else(|| LoaderError::SyntaxError {
+                    path: self.path.to_path_buf(),
+                    message: "expected import alias or string path".to_owned(),
+                    span: None,
+                })
+                .inspect_err(|_| {
+                    if self.tidy {
+                        self.invalid_import.get_or_insert_with(String::new);
+                    }
+                })?;
             alias = Some(ident.to_owned());
             self.cursor.skip_trivia(false);
         }
-        let (raw_path, byte_range) = self.scan_string_lit()?;
-        let parsed = ImportPath::parse(&raw_path)?;
+        let start = self.cursor.pos;
+        let (mut raw_path, byte_range) = self.scan_string_lit().inspect_err(|_| {
+            if self.tidy {
+                let token = self.tidy_import_token(start).to_owned();
+                self.invalid_import.get_or_insert(token);
+            }
+        })?;
+        let parsed = if self.tidy {
+            let token = &self.cursor.src[start..self.cursor.pos];
+            if let Some(unquoted) = unquote_go_import(token) {
+                raw_path = unquoted;
+            } else {
+                self.invalid_import.get_or_insert_with(|| token.to_owned());
+            }
+            let go_path = crate::module::parse_import_path(&raw_path);
+            ImportPath {
+                path: go_path.path.to_owned(),
+                major_version: (!go_path.version.is_empty()).then(|| go_path.version.to_owned()),
+                qualifier: go_path.explicit_qualifier.then(|| go_path.qualifier.to_owned()),
+                explicit_qualifier: go_path.explicit_qualifier,
+            }
+        } else {
+            ImportPath::parse(&raw_path)?
+        };
         Ok(ScannedImport {
             alias,
             raw_path,
             parsed,
             byte_range,
         })
+    }
+
+    fn tidy_import_token(&self, start: usize) -> &str {
+        let rest = self.cursor.src[start..].split('\n').next().unwrap_or("");
+        let hashes = rest.bytes().take_while(|&byte| byte == b'#').count();
+        let Some(&quote @ (b'"' | b'\'')) = rest.as_bytes().get(hashes) else {
+            return "";
+        };
+        if rest[hashes..].starts_with("\"\"\"") {
+            return "";
+        }
+        let mut escaped = false;
+        for (i, byte) in rest.bytes().enumerate().skip(hashes + 1) {
+            match byte {
+                b'(' if escaped => return "",
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                _ if byte == quote => return &rest[..(i + 1 + hashes).min(rest.len())],
+                _ => {}
+            }
+        }
+        rest
     }
 
     fn scan_attr(&mut self) -> Result<(String, String, (u32, u32)), LoaderError> {
@@ -500,6 +593,35 @@ impl<'a> Scanner<'a> {
     fn is_eof(&self) -> bool {
         self.cursor.pos >= self.cursor.bytes.len()
     }
+}
+
+/// Ports the strconv.Unquote step in modimports.AllImports.
+fn unquote_go_import(token: &str) -> Option<String> {
+    let body = token.strip_prefix('"')?.strip_suffix('"')?;
+    if !body.contains('\\') {
+        return Some(body.to_owned());
+    }
+    let mut bytes = Vec::with_capacity(body.len());
+    let mut cursor = ByteCursor::new(body);
+    cursor.pos = 0;
+    while let Some(byte) = cursor.peek() {
+        cursor.pos += 1;
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
+        }
+        let escape = cursor.peek()?;
+        if matches!(escape, b'/' | b'\'') {
+            return None;
+        }
+        let ch = cursor.read_escape(true).ok()?;
+        if matches!(escape, b'x' | b'0'..=b'7') {
+            bytes.push(u8::try_from(u32::from(ch)).ok()?);
+        } else {
+            bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[inline]

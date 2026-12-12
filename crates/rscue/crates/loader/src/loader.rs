@@ -21,6 +21,8 @@ use crate::import_path::{
     ImportPath, clean_path, is_local_relative_path, join_slash_subpath, resolve_path,
 };
 use crate::modfile::{CueModFileParser, ModFileParser, ModuleFile};
+use crate::modload::replace::{Replacement, resolve_replacement};
+use crate::module::go_quote;
 use crate::registry::{OciRegistryClient, OfflineRegistryClient, UreqOciRegistryClient};
 use crate::scanner::{FastHeaderScanner, HeaderScanner, ScannedFileHeader};
 
@@ -429,6 +431,29 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             self.registry.fetch_module_archive(base_module, version)
         })
     }
+
+    /// Go `cue/load.Config.localModuleHint` looks at the published file after a failed import.
+    fn omitted_local_dependency(
+        &self,
+        context: Option<&ModuleContext>,
+        import: &ImportPath,
+    ) -> Option<String> {
+        let context = context?;
+        if !self.fs.is_file(&context.root.join("cue.mod/local-module.cue")) {
+            return None;
+        }
+        let path = context.root.join("cue.mod/module.cue");
+        let source = self.fs.read_to_string(&path).ok()?;
+        let published = self.mod_parser.parse_mod_file(&path, &source).ok()?;
+        let major = import.major_version.as_deref();
+        let declared = published.resolve_dep(&import.path, major).ok()??;
+        context
+            .mod_file.as_ref()?
+            .resolve_dep(&import.path, major)
+            .ok()?
+            .is_none()
+            .then_some(declared.module_key)
+    }
 }
 
 impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
@@ -508,14 +533,18 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
             .map(|m| self.find_local_cue_mod_pkg_dirs(&m.root, &import_path.path))
             .unwrap_or_default();
 
-        // Check `deps` in `from_module`'s `cue.mod/module.cue`.
-        if let Some(ctx) = from_module
-            && let Some(mf) = &ctx.mod_file
-            && let Some(dep) = mf.resolve_dep(
-                &import_path.path,
-                import_path.major_version.as_deref(),
-            )?
-        {
+        // A dependency can refer to a module selected in the main module's graph.
+        let mut dependency = None;
+        for ctx in [from_module, main_module].into_iter().flatten() {
+            if let Some(mf) = &ctx.mod_file
+                && let Some(dep) =
+                    mf.resolve_dep(&import_path.path, import_path.major_version.as_deref())?
+            {
+                dependency = Some((ctx, mf, dep));
+                break;
+            }
+        }
+        if let Some((ctx, mf, dep)) = dependency {
             if !local_dirs.is_empty() {
                 let mut candidates = vec![dep.module_key.clone()];
                 for (_, d) in &local_dirs {
@@ -527,8 +556,18 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
                 });
             }
 
-            if let Some(replace_dir) = &dep.replace_with {
-                let repl_root = resolve_path(&ctx.root, Path::new(replace_dir));
+            let replacement = dep
+                .replace_with
+                .as_deref()
+                .map(|value| {
+                    resolve_replacement(mf, value).map_err(|error| LoaderError::PackageNotFound {
+                        target: import_path.to_string(),
+                        reason: error.to_string(),
+                    })
+                })
+                .transpose()?;
+            if let Some(Replacement::Directory(dir)) = &replacement {
+                let repl_root = resolve_path(&ctx.root, dir);
                 let repl_ctx = self.read_module_at_root(&repl_root, Some(dep.version.clone()))?;
                 let pkg_dir = join_slash_subpath(&repl_root, &dep.sub_path);
                 if self.fs.is_dir(&pkg_dir) && self.dir_has_cue_files(&pkg_dir) {
@@ -548,13 +587,22 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
                 });
             }
 
+            let (module_key, base_module, version) = match &replacement {
+                Some(Replacement::Module(target)) => {
+                    (target.path(), target.base_path(), target.version())
+                }
+                _ => (
+                    dep.module_key.as_str(),
+                    dep.base_module.as_str(),
+                    dep.version.as_str(),
+                ),
+            };
             let effective_ver = self
                 .mvs_versions
-                .get(&dep.module_key)
+                .get(module_key)
                 .cloned()
-                .unwrap_or_else(|| dep.version.clone());
-
-            let ext_root = self.resolve_cached_or_fetch(&dep.base_module, &effective_ver, options)?;
+                .unwrap_or_else(|| version.to_owned());
+            let ext_root = self.resolve_cached_or_fetch(base_module, &effective_ver, options)?;
             let ext_ctx = self.read_module_at_root(&ext_root, Some(effective_ver.clone()))?;
             if let Some(ext_mf) = &ext_ctx.mod_file {
                 self.merge_mvs(&ext_mf.deps);
@@ -565,7 +613,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
                     target: import_path.to_string(),
                     reason: format!(
                         "module '{}@{}' does not contain CUE files at '{}'",
-                        dep.base_module,
+                        base_module,
                         effective_ver,
                         pkg_dir.display()
                     ),
@@ -1092,7 +1140,32 @@ where
                     &parsed,
                     session.options,
                 )
-                .inspect_err(|e| session.diagnostics.emit(e.to_diagnostic()))?;
+                .map_err(|error| {
+                    if let LoaderError::PackageNotFound { .. } = &error
+                        && let Some(module) = self
+                            .registry
+                            .omitted_local_dependency(input.main_module, &parsed)
+                    {
+                        let pkg = compute_display_import_path(input.from_module, &input.dir, None);
+                        let major = input
+                            .from_module
+                            .and_then(|ctx| ctx.mod_file.as_ref())
+                            .and_then(|mf| mf.major_version.as_deref())
+                            .unwrap_or("v0");
+                        let quoted = go_quote(&raw, '"');
+                        let mut message = format!(
+                            "{pkg}@{major}: import failed: cannot find package {quoted}: cannot find module providing package {raw} (module {module} is declared in cue.mod/module.cue but missing from cue.mod/local-module.cue; try running \"cue mod tidy\")"
+                        );
+                        let locations = import_locations(session, &input.files, &raw);
+                        if !locations.is_empty() {
+                            message.push(':');
+                            message.push_str(&locations);
+                        }
+                        return LoaderError::PlainDiagnostic(message);
+                    }
+                    session.diagnostics.emit(error.to_diagnostic());
+                    error
+                })?;
 
             if let ResolvedImportTarget::Package {
                 dirs,
@@ -1359,6 +1432,7 @@ struct CachedScan {
 }
 
 struct LoadSession<'a, SM, D> {
+    working_dir: &'a Path,
     options: &'a LoadOptions,
     source_map: &'a mut SM,
     diagnostics: &'a mut D,
@@ -1370,8 +1444,14 @@ struct LoadSession<'a, SM, D> {
 }
 
 impl<'a, SM, D> LoadSession<'a, SM, D> {
-    fn new(options: &'a LoadOptions, source_map: &'a mut SM, diagnostics: &'a mut D) -> Self {
+    fn new(
+        working_dir: &'a Path,
+        options: &'a LoadOptions,
+        source_map: &'a mut SM,
+        diagnostics: &'a mut D,
+    ) -> Self {
         Self {
+            working_dir,
             options,
             source_map,
             diagnostics,
@@ -1461,7 +1541,7 @@ where
         let clean_wd = clean_path(working_dir);
         let (base_target, explicit_pkg) = split_target_qualifier(target);
 
-        let mut session = LoadSession::new(options, source_map, diagnostics);
+        let mut session = LoadSession::new(&clean_wd, options, source_map, diagnostics);
 
         if base_target.contains("...") {
             self.load_wildcard_pattern(&mut session, &clean_wd, base_target, explicit_pkg)?;
@@ -1665,7 +1745,7 @@ where
             });
         }
 
-        let mut session = LoadSession::new(options, source_map, diagnostics);
+        let mut session = LoadSession::new(&clean_wd, options, source_map, diagnostics);
         let idx = self.finalize_package_with_imports(
             &mut session,
             FinalizedPackageInput {
@@ -1684,6 +1764,37 @@ where
         session.result.roots.push(idx);
         Ok(session.result)
     }
+}
+
+fn import_locations<SM: SourceMap, D>(
+    session: &LoadSession<'_, SM, D>,
+    files: &[LoadedFile],
+    raw: &str,
+) -> String {
+    use std::fmt::Write;
+    let mut locations = String::new();
+    for file in files {
+        for import in file.header.imports.iter().filter(|imp| imp.raw_path == raw) {
+            if let Some(pos) = session
+                .source_map
+                .lookup_line_col(file.file_id, import.byte_range.0)
+            {
+                let path = session
+                    .working_dir
+                    .ancestors()
+                    .enumerate()
+                    .find_map(|(depth, base)| {
+                        file.path.strip_prefix(base).ok().map(|relative| {
+                            let prefix = if depth == 0 { "./".into() } else { "../".repeat(depth) };
+                            format!("{prefix}{}", relative.display())
+                        })
+                    })
+                    .unwrap_or_else(|| file.path.display().to_string());
+                let _ = write!(locations, "\n    {path}:{}:{}", pos.line, pos.col);
+            }
+        }
+    }
+    locations
 }
 
 fn split_target_qualifier(target: &str) -> (&str, Option<&str>) {

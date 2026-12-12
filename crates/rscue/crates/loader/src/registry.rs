@@ -1,18 +1,21 @@
 //! OCI registry resolution (`CUE_REGISTRY`) and native OCI Distribution v2 client.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 use std::sync::{Arc, OnceLock};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use ureq::Agent;
+use ureq::http::{HeaderMap, StatusCode, Uri};
 
 use crate::auth::Environment;
 use crate::auth::http_agent;
 use crate::auth::scope::Scope;
 use crate::auth::transport::RegistryAuth;
 use crate::error::LoaderError;
-use crate::import_path::{compare_semver, is_valid_semver};
+use crate::registry_config::is_valid_repository;
+use crate::semver;
 pub use crate::registry_config::{
     CueRegistryConfig, DEFAULT_CUE_REGISTRY, RegistryHost, RegistryLocation,
 };
@@ -21,6 +24,7 @@ pub(crate) const CUE_MODULE_ARTIFACT_TYPE: &str = "application/vnd.cue.module.v1
 pub(crate) const CUE_MODULE_FILE_MEDIA_TYPE: &str = "application/vnd.cue.modulefile.v1";
 pub(crate) const ZIP_MEDIA_TYPE: &str = "application/zip";
 const MAX_MODULE_BLOB_BYTES: u64 = 500 * 1024 * 1024;
+const TAG_PAGE_SIZE: usize = 1000;
 
 /// OCI descriptor inside an image/artifact manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -317,9 +321,8 @@ impl UreqOciRegistryClient {
         loc: &RegistryLocation,
         url: &str,
         accept: Option<&str>,
-        base_module: &str,
-        version: &str,
-    ) -> Result<Vec<u8>, LoaderError> {
+        lookup: Option<(&str, &str)>,
+    ) -> Result<(Vec<u8>, HeaderMap), LoaderError> {
         let required = Scope::repository_pull(&loc.repository);
         let mut resp = self.auth.send(loc.scheme, &loc.host, &required, |authorization| {
             let mut req = self.agent.get(url);
@@ -336,46 +339,47 @@ impl UreqOciRegistryClient {
             })
         })?;
 
-        let status = resp.status().as_u16();
-        if status == 401 {
-            return Err(LoaderError::RegistryError {
-                host: loc.host.clone(),
-                status: Some(401),
-                message: format!("unauthorized accessing {url}"),
-            });
-        }
-
-        if status == 404 || status == 403 {
-            return Err(LoaderError::ModuleNotFound {
-                module: base_module.to_owned(),
-                version: version.to_owned(),
-                reason: format!("registry '{}' returned HTTP {status}", loc.host),
-            });
-        }
-
-        if !(200..300).contains(&status) {
+        let status = resp.status();
+        if !status.is_success() {
             let body = resp
                 .body_mut()
                 .with_config()
                 .limit(64 * 1024)
-                .read_to_string()
+                .read_to_vec()
                 .unwrap_or_default();
+            let oci = serde_json::from_slice::<WireErrors>(&body)
+                .ok()
+                .and_then(|response| response.errors.into_iter().next());
+            if let Some((module, version)) = lookup
+                && (matches!(status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN)
+                    || oci.as_ref().is_some_and(|err| {
+                        matches!(err.code.as_str(), "NAME_UNKNOWN" | "NAME_INVALID")
+                    }))
+            {
+                return Err(LoaderError::ModuleNotFound {
+                    module: module.to_owned(),
+                    version: version.to_owned(),
+                    reason: format!("registry '{}' returned HTTP {}", loc.host, status.as_u16()),
+                });
+            }
             return Err(LoaderError::RegistryError {
                 host: loc.host.clone(),
-                status: Some(status),
-                message: format!("HTTP {status} from {url}: {body}"),
+                status: Some(status.as_u16()),
+                message: http_error_message(status, &body, oci.as_ref(), resp.headers()),
             });
         }
 
-        resp.body_mut()
+        let bytes = resp
+            .body_mut()
             .with_config()
             .limit(MAX_MODULE_BLOB_BYTES)
             .read_to_vec()
             .map_err(|e| LoaderError::RegistryError {
                 host: loc.host.clone(),
-                status: Some(status),
+                status: Some(status.as_u16()),
                 message: format!("failed reading response body: {e}"),
-            })
+            })?;
+        Ok((bytes, std::mem::take(resp.headers_mut())))
     }
 }
 
@@ -391,7 +395,8 @@ impl OciRegistryClient for UreqOciRegistryClient {
             loc.scheme, loc.host, loc.repository, loc.tag
         );
         let accept = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/json";
-        let bytes = self.get_with_oci_auth(&loc, &url, Some(accept), base_module, version)?;
+        let (bytes, _) =
+            self.get_with_oci_auth(&loc, &url, Some(accept), Some((base_module, version)))?;
         serde_json::from_slice::<OciModuleManifest>(&bytes).map_err(|e| {
             LoaderError::RegistryError {
                 host: loc.host,
@@ -412,39 +417,205 @@ impl OciRegistryClient for UreqOciRegistryClient {
             "{}://{}/v2/{}/blobs/{}",
             loc.scheme, loc.host, loc.repository, digest
         );
-        let bytes = self.get_with_oci_auth(&loc, &url, None, base_module, version)?;
+        let (bytes, _) = self.get_with_oci_auth(&loc, &url, None, None)?;
         verify_digest(digest, &bytes, &loc.host)?;
         Ok(bytes)
     }
 
     fn list_module_versions(&self, base_module: &str) -> Result<Vec<String>, LoaderError> {
-        let loc = self.resolve_loc(base_module, "")?;
-        let url = format!(
+        let Some(loc) = self.config.resolve(base_module, "") else {
+            return Ok(Vec::new());
+        };
+        // Go's modregistry.Client.ModuleVersions skips prefixes that cannot
+        // be represented as OCI repositories, such as uppercase package paths.
+        if !is_valid_repository(&loc.repository) {
+            return Ok(Vec::new());
+        }
+        let endpoint = format!(
             "{}://{}/v2/{}/tags/list",
             loc.scheme, loc.host, loc.repository
         );
-        let bytes = match self.get_with_oci_auth(&loc, &url, Some("application/json"), base_module, "") {
-            Ok(b) => b,
-            Err(LoaderError::ModuleNotFound { .. }) => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let parsed: TagsListResponse =
-            serde_json::from_slice(&bytes).map_err(|e| LoaderError::RegistryError {
-                host: loc.host,
-                status: None,
-                message: format!("invalid tags/list JSON: {e}"),
+        let mut next = format!("{endpoint}?n={TAG_PAGE_SIZE}");
+        let mut seen = HashSet::new();
+        let mut versions = Vec::new();
+        loop {
+            if !seen.insert(next.clone()) {
+                return Err(tags_error(&loc, "repeated pagination URL".to_owned()));
+            }
+            let (bytes, headers) = match self.get_with_oci_auth(
+                &loc,
+                &next,
+                Some("application/json"),
+                Some((base_module, "")),
+            ) {
+                Ok(response) => response,
+                Err(LoaderError::ModuleNotFound { .. }) => break,
+                Err(error) => return Err(error),
+            };
+            let parsed: TagsListResponse = serde_json::from_slice(&bytes).map_err(|error| {
+                tags_error(&loc, format!("cannot unmarshal tags list response: {error}"))
             })?;
-        let mut versions: Vec<String> = parsed
-            .tags
-            .unwrap_or_default()
-            .into_iter()
+            let tags = parsed.tags.unwrap_or_default();
             // An empty version resolves to the tag prefix shared by all of this module's versions.
-            .filter_map(|t| t.strip_prefix(loc.tag.as_str()).map(str::to_owned))
-            .filter(|t| is_valid_semver(t))
-            .collect();
-        versions.sort_by(|a, b| compare_semver(a, b));
+            versions.extend(
+                tags.iter()
+                    .filter_map(|tag| tag.strip_prefix(&loc.tag))
+                    .filter(|v| semver::is_valid(v))
+                    .map(str::to_owned),
+            );
+            if tags.len() < TAG_PAGE_SIZE {
+                break;
+            }
+            next = match headers.get("link").and_then(|value| value.to_str().ok()) {
+                Some(link) if !link.is_empty() => tags_next_url(&next, link).map_err(|error| {
+                    tags_error(&loc, format!("invalid Link header in response: {error}"))
+                })?,
+                _ => {
+                    let last = tags.last().expect("a full page contains at least one tag");
+                    format!("{endpoint}?last={}&n={TAG_PAGE_SIZE}", escape_query(last))
+                }
+            };
+        }
+        semver::sort(&mut versions);
         Ok(versions)
     }
+}
+
+fn tags_error(loc: &RegistryLocation, message: String) -> LoaderError {
+    LoaderError::RegistryError {
+        host: loc.host.clone(),
+        status: None,
+        message,
+    }
+}
+
+/// Ports the OCI client's `nextLink`, limiting the attached credentials to the original origin.
+fn tags_next_url(current: &str, header: &str) -> Result<String, String> {
+    let link = header
+        .strip_prefix('<')
+        .ok_or_else(|| format!("no initial < character in Link={header:?}"))?;
+    let (link, _) = link
+        .split_once('>')
+        .ok_or_else(|| format!("no > character in Link={header:?}"))?;
+    let invalid = || format!("invalid URL in Link={header:?}");
+    let current: Uri = current.parse().map_err(|_| invalid())?;
+    let scheme = current.scheme_str().ok_or_else(invalid)?;
+    let host = current.authority().ok_or_else(invalid)?;
+    let origin = format!("{scheme}://{host}");
+    let next = if link.starts_with("https://") || link.starts_with("http://") {
+        link.to_owned()
+    } else if link.starts_with("//") {
+        format!("{scheme}:{link}")
+    } else if link.starts_with('/') {
+        format!("{origin}{link}")
+    } else if link.starts_with('?') {
+        format!("{origin}{}{link}", current.path())
+    } else {
+        let (parent, _) = current.path().rsplit_once('/').ok_or_else(invalid)?;
+        format!("{origin}{parent}/{link}")
+    };
+    let uri: Uri = next.parse().map_err(|_| invalid())?;
+    if uri.scheme_str() != current.scheme_str() || uri.authority() != current.authority() {
+        return Err(format!("pagination URL in Link={header:?} changes registry origin"));
+    }
+    Ok(next)
+}
+
+fn escape_query(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+#[derive(Deserialize)]
+struct WireErrors {
+    errors: Vec<WireError>,
+}
+
+#[derive(Deserialize)]
+struct WireError {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    message: String,
+}
+
+/// Ports Go's `modregistry.registryHTTPError.Error`.
+fn http_error_message(
+    status: StatusCode,
+    body: &[u8],
+    oci: Option<&WireError>,
+    headers: &HeaderMap,
+) -> String {
+    let reason = status.canonical_reason().unwrap_or_default();
+    let mut message = format!("{} {reason}", status.as_u16());
+    let normalize = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let restates_status = |detail: &str| {
+        let normalized = normalize(detail);
+        normalized == normalize(reason) || normalized == normalize(&message)
+    };
+    let detail = if let Some(oci) = oci {
+        if !oci.message.is_empty() && !restates_status(&oci.message) {
+            Some(oci.message.clone())
+        } else {
+            let code = oci.code.to_lowercase().replace('_', " ");
+            (!restates_status(&code)).then_some(code)
+        }
+    } else {
+        let text = std::str::from_utf8(body).unwrap_or_default().trim();
+        if text.len() <= 256 && !text.starts_with('<') {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!restates_status(&text) && !text.chars().any(char::is_control)).then_some(text)
+        } else {
+            None
+        }
+    };
+    if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
+        message.push_str(": ");
+        message.push_str(&detail);
+    }
+    if let Some(value) = headers.get("retry-after").and_then(|value| value.to_str().ok())
+        && let Some(after) = retry_after(value)
+    {
+        let _ = write!(message, " (retry after {after})");
+    }
+    message
+}
+
+/// Ports Go's `modregistry.retryAfter`, formatting either a duration or an HTTP date.
+fn retry_after(value: &str) -> Option<String> {
+    if let Ok(seconds) = value.parse::<i64>() {
+        if seconds <= 0 {
+            return None;
+        }
+        let (hours, minutes, seconds) = (seconds / 3600, (seconds / 60) % 60, seconds % 60);
+        return Some(if hours > 0 {
+            format!("{hours}h{minutes}m{seconds}s")
+        } else if minutes > 0 {
+            format!("{minutes}m{seconds}s")
+        } else {
+            format!("{seconds}s")
+        });
+    }
+    let date = [
+        "%a, %d %b %Y %H:%M:%S GMT",
+        "%A, %d-%b-%y %H:%M:%S GMT",
+        "%a %b %e %H:%M:%S %Y",
+    ]
+    .into_iter()
+    .find_map(|format| chrono::NaiveDateTime::parse_from_str(value, format).ok())?;
+    Some(date.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 fn verify_digest(digest: &str, bytes: &[u8], host: &str) -> Result<(), LoaderError> {
@@ -471,6 +642,43 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn pagination_links_keep_registry_origin() {
+        let current = "https://example.com/v2/module/tags/list?n=1000";
+        assert_eq!(
+            tags_next_url(current, r#"<?last=v0.1.0&n=1000>; rel="next""#).unwrap(),
+            "https://example.com/v2/module/tags/list?last=v0.1.0&n=1000"
+        );
+        assert_eq!(
+            tags_next_url(current, r#"</v2/module/tags/list?last=v0.1.0>; rel="next""#).unwrap(),
+            "https://example.com/v2/module/tags/list?last=v0.1.0"
+        );
+        assert!(tags_next_url(current, "<https://other.example/tags>; rel=next").is_err());
+    }
+
+    #[test]
+    fn registry_http_errors_use_status_and_oci_detail() {
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", "65".parse().unwrap());
+        let oci = WireError {
+            code: "TOOMANYREQUESTS".to_owned(),
+            message: "Too Many Requests".to_owned(),
+        };
+        assert_eq!(
+            http_error_message(StatusCode::TOO_MANY_REQUESTS, b"", Some(&oci), &headers),
+            "429 Too Many Requests (retry after 1m5s)"
+        );
+        assert_eq!(
+            http_error_message(
+                StatusCode::BAD_GATEWAY,
+                b"\n  origin unavailable\nplease retry",
+                None,
+                &HeaderMap::new()
+            ),
+            "502 Bad Gateway: origin unavailable please retry"
+        );
+    }
 
     #[test]
     fn cue_registry_routing_and_prefixes() {

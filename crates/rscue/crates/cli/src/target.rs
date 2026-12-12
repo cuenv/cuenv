@@ -492,6 +492,9 @@ fn evaluate_inputs<F: FileSystem + 'static>(
             &mut loader_diags,
         )
         .map_err(|err| {
+            if let rscue_loader::LoaderError::PlainDiagnostic(message) = err {
+                return CliError::Plain(message);
+            }
             let mut diags = loader_diags.take();
             let err_diag = err.to_diagnostic();
             if !diags.iter().any(|d| d.message == err_diag.message) {

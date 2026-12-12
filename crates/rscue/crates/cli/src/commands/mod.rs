@@ -5,6 +5,7 @@ pub mod export;
 pub mod login;
 pub mod mod_init;
 pub mod mod_resolve;
+pub mod mod_tidy;
 mod module_root;
 mod render;
 pub mod version;
@@ -15,6 +16,7 @@ pub use export::ExportCommand;
 pub use login::LoginCommand;
 pub use mod_init::ModInitCommand;
 pub use mod_resolve::ModResolveCommand;
+pub use mod_tidy::ModTidyCommand;
 pub use version::VersionCommand;
 pub use vet::VetCommand;
 
@@ -33,6 +35,7 @@ pub fn build_command(cli: Cli) -> Box<dyn CliCommand> {
         Command::Mod(args) => match args.command {
             ModCommand::Init(args) => Box::new(ModInitCommand::new(args)),
             ModCommand::Resolve(args) => Box::new(ModResolveCommand::new(args)),
+            ModCommand::Tidy(args) => Box::new(ModTidyCommand::new(args)),
         },
     }
 }

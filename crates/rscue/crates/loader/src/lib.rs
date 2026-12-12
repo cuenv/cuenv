@@ -16,6 +16,7 @@ pub mod filter;
 pub mod import_path;
 pub mod loader;
 pub mod modfile;
+pub mod modload;
 pub mod module;
 pub mod registry;
 pub mod registry_config;

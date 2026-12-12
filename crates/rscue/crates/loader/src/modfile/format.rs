@@ -44,8 +44,37 @@ pub(super) fn module_file(file: &ModuleFile) -> String {
         fields.push(Field::new("custom", Value::structure(custom.collect())));
     }
 
+    render_file(&fields)
+}
+
+/// Encodes the deps-only view used by Go's modfile.FormatLocal.
+pub(super) fn local_module_file(file: &ModuleFile, base: &ModuleFile) -> String {
+    if file.deps.is_empty() {
+        return String::new();
+    }
+    let deps = file.deps.iter().map(|(key, dep)| {
+        let base_dep = base.deps.get(key);
+        let mut fields = Vec::new();
+        if let Some(version) = dep.v.as_deref()
+            && !version.is_empty()
+            && base_dep.and_then(|dep| dep.v.as_deref()) != Some(version)
+        {
+            fields.push(Field::new("v", Value::string(version)));
+        }
+        if dep.default && !base_dep.is_some_and(|dep| dep.default) {
+            fields.push(Field::new("default", Value::literal("true".into())));
+        }
+        if let Some(replacement) = dep.replace_with.as_deref().filter(|path| !path.is_empty()) {
+            fields.push(Field::new("replaceWith", Value::string(replacement)));
+        }
+        Field::new(key, Value::structure(fields))
+    });
+    render_file(&[Field::new("deps", Value::structure(deps.collect()))])
+}
+
+fn render_file(fields: &[Field]) -> String {
     let mut renderer = Renderer::default();
-    renderer.fields(&fields, 0, true);
+    renderer.fields(fields, 0, true);
     renderer.newline(0);
     renderer.output
 }

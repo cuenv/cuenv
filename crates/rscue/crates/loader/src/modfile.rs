@@ -70,12 +70,23 @@ pub struct ResolvedDep {
 
 mod format;
 mod literal;
+mod tidy;
+
+pub(crate) use tidy::{init_non_strict, parse_local, parse_non_strict, parse_strict, qualified_module};
 
 impl ModuleFile {
     /// This file as Go `cue` writes it (`modfile.Format`): canonical field order and layout.
     /// `description` is not written, as Go's module file has no such field.
     pub fn format(&self) -> String {
         format::module_file(self)
+    }
+
+    /// Ports Go's `modfile.FormatLocal`, omitting dependency versions and default
+    /// markers that can be inherited from the published module file.
+    pub fn format_local(&self, base: &Self) -> Result<String, crate::modload::TidyError> {
+        let formatted = format::local_module_file(self, base);
+        parse_local(Path::new("-"), &formatted, base)?;
+        Ok(formatted)
     }
 
     /// Returns the module path with major version suffix if declared, otherwise `base_module`.
@@ -293,7 +304,21 @@ impl ModFileParser for CueModFileParser {
     fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
         let mut p = ModParser::new(path, source);
         let root = p.parse_file_struct()?;
+        Self::decode_fields(path, &root)
+    }
+}
 
+impl CueModFileParser {
+    /// Ports Go's `modfile.ParseNonStrict`, validating a working module's
+    /// metadata and allowing dependency paths without an explicit major version.
+    pub fn parse_non_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, crate::modload::TidyError> {
+        tidy::parse_non_strict(path, source)
+    }
+
+    fn decode_fields(
+        path: &Path,
+        root: &BTreeMap<String, ModValue>,
+    ) -> Result<ModuleFile, LoaderError> {
         let mut mf = ModuleFile::default();
         if let Some(mod_val) = root.get("module") {
             let raw = mod_val

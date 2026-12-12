@@ -555,7 +555,7 @@ pub fn new_version(path: &str, version: &str) -> Result<Version, Error> {
 }
 
 /// Formats a Go %q string or rune.
-fn go_quote(value: &str, quote: char) -> String {
+pub(crate) fn go_quote(value: &str, quote: char) -> String {
     let mut result = String::with_capacity(value.len() + 2);
     result.push(quote);
     for ch in value.chars() {

@@ -456,7 +456,7 @@ fn is_valid_tag(tag: &str) -> bool {
 }
 
 /// OCI repository name: `/`-separated `[a-z0-9]+((.|_|__|-+)[a-z0-9]+)*` components.
-fn is_valid_repository(path: &str) -> bool {
+pub(crate) fn is_valid_repository(path: &str) -> bool {
     let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     path.split('/').all(|component| {
         let bytes = component.as_bytes();

@@ -15,6 +15,36 @@ use rscue_loader::testing::MockRegistry;
 
 const LANGUAGE_VERSION: &str = "v0.18.0";
 
+/// Script steps that check `rscue eval`/`export` output parity gaps outside `mod` commands:
+/// `(script, line, reason)`. Each must still fail, so a fixed gap is noticed and removed.
+const KNOWN_GAPS: &[(&str, usize, &str)] = &[
+    (
+        "modtidy_with_build_attrs",
+        20,
+        "eval prints single-field structs with braces, not Go's `x: self: ...`",
+    ),
+    (
+        "modtidy_with_build_attrs",
+        22,
+        "eval prints single-field structs with braces, not Go's `x: self: ...`",
+    ),
+    (
+        "modtidy_with_build_attrs",
+        23,
+        "eval accepts an injected tag that no file uses; Go rejects it",
+    ),
+    (
+        "modtidy_with_build_attrs",
+        24,
+        "eval accepts an injected tag that no file uses; Go rejects it",
+    ),
+    (
+        "modtidy_with_generated_code",
+        11,
+        "export orders an embedded package's fields after local fields",
+    ),
+];
+
 #[test]
 fn go_mod_scripts() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/go_scripts");
@@ -34,7 +64,7 @@ fn go_mod_scripts() {
         .iter()
         .filter_map(|path| {
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-            Script::run(&std::fs::read_to_string(path).unwrap())
+            Script::run(&name, &std::fs::read_to_string(path).unwrap())
                 .err()
                 .map(|err| format!("{name}: {err}"))
         })
@@ -77,17 +107,28 @@ struct Script {
 }
 
 impl Script {
-    fn run(text: &str) -> Result<(), String> {
+    fn run(name: &str, text: &str) -> Result<(), String> {
         let (commands, files) = parse_txtar(text);
         let mut script = Self::setup(&files);
-        for (number, line) in commands.lines().enumerate() {
+        for (index, line) in commands.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            script
-                .command(line)
-                .map_err(|err| format!("line {}: {line}\n{err}", number + 1))?;
+            let number = index + 1;
+            let result = script.command(line);
+            let known_gap = KNOWN_GAPS
+                .iter()
+                .any(|&(script, gap, _)| script == name && gap == number);
+            match (result, known_gap) {
+                (Err(err), false) => return Err(format!("line {number}: {line}\n{err}")),
+                (Ok(()), true) => {
+                    return Err(format!(
+                        "line {number}: {line}\nnow passes; remove it from KNOWN_GAPS"
+                    ));
+                }
+                _ => {}
+            }
         }
         Ok(())
     }

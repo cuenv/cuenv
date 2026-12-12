@@ -64,6 +64,11 @@ where
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(err) => {
+            if let Some(message) = commands::mod_tidy::unknown_flag(&err) {
+                let _ = stderr.write_str(&format!("{message}\n"));
+                let _ = stderr.flush();
+                return 1;
+            }
             let exit_code = err.exit_code();
             let msg = err.to_string();
             if exit_code == 0 {
