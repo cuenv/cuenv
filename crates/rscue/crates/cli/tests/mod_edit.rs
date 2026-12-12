@@ -379,3 +379,90 @@ fn raising_the_language_version_allows_a_replace_in_the_same_run() {
         Some("deps: \"a.example@v0\": replaceWith: \"./a\"\n")
     );
 }
+
+#[test]
+fn fix_flattens_an_invalid_generated_file_error_as_go_wraps_it() {
+    let dir = module_dir(concat!(
+        "module: \"a.com\"\n",
+        "language: version: \"v0.18.0\"\n",
+        "deps: \"b.com@v1\": {replaceWith: \"./x\"}\n",
+    ));
+
+    assert_failure(
+        rscue(dir.path(), &["mod", "fix"]),
+        "internal error: invalid module.cue file generated: deps.\"b.com@v1\".v: 2 errors in empty disjunction: (and 2 more errors)\n",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_removes_a_dangling_local_module_symlink_when_no_replacement_remains() {
+    let dir = module_dir("module: \"a.com@v1\"\nlanguage: version: \"v0.18.0\"\n");
+    let local = dir.path().join("cue.mod/local-module.cue");
+    std::os::unix::fs::symlink("/nonexistent", &local).unwrap();
+
+    let output = rscue(dir.path(), &["mod", "edit", "--drop-replace", "a.com@v1"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(fs::symlink_metadata(&local).is_err());
+}
+
+/// `cue help mod [command]` output, captured from cue v0.18.0 in testdata/help_mod.
+fn help_fixture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/help_mod");
+    fs::read_to_string(path.join(format!("{name}.txt"))).unwrap()
+}
+
+#[test]
+fn help_mod_prints_each_command_help_without_the_help_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let topics = [
+        ("mod", vec!["help", "mod"]),
+        ("edit", vec!["help", "mod", "edit"]),
+        ("fix", vec!["help", "mod", "fix"]),
+        ("get", vec!["help", "mod", "get"]),
+        ("init", vec!["help", "mod", "init"]),
+        ("mirror", vec!["help", "mod", "mirror"]),
+        ("publish", vec!["help", "mod", "publish"]),
+        ("resolve", vec!["help", "mod", "resolve"]),
+        ("tidy", vec!["help", "mod", "tidy"]),
+        ("help", vec!["help", "mod", "edit", "-h"]),
+    ];
+    for (fixture, args) in topics {
+        let output = rscue(dir.path(), &args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            help_fixture(fixture),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn help_mod_reports_unknown_topics_and_bad_flags_as_cobra_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let usage = |fixture: &str| {
+        let help = help_fixture(fixture);
+        help[help.find("\nUsage:").unwrap()..].to_owned()
+    };
+    // Cobra prints the nearest command's usage, which for `mod` omits the -h flag section.
+    let mod_usage = usage("mod");
+
+    assert_failure(
+        rscue(dir.path(), &["help", "mod", "nosuch"]),
+        &format!("Unknown help topic: mod nosuch{mod_usage}"),
+    );
+    assert_failure(
+        rscue(dir.path(), &["help", "mod", "init", "x"]),
+        &format!("Unknown help topic: mod init x{}", usage("init")),
+    );
+    assert_failure(
+        rscue(dir.path(), &["help", "mod", "edit", "--source=git"]),
+        "unknown flag: --source\n",
+    );
+    assert_failure(
+        rscue(dir.path(), &["help", "mod", "edit", "-C", "x"]),
+        "invalid argument \"x\" for \"-C, --chdir\" flag: must be the first argument\n",
+    );
+}

@@ -71,7 +71,7 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     let flags = ParsedFlags::parse(&args, local_flags.unwrap_or_default(), group)
         .map_err(|message| (1, format!("{message}\n")))?;
     if flags.enabled("help") {
-        return Err((0, help(command, true)));
+        return Err((0, help(command)));
     }
     if command == "get" && flags.positional.is_empty() {
         return Err((1, "requires at least 1 arg(s), only received 0\n".into()));
@@ -155,26 +155,79 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     })
 }
 
-/// `cue help mod edit|fix`, whose Cobra help omits the `-h` flag line.
+/// Subcommands whose help text is ported; `help mod registry|rename|upgrade` is left to clap.
+const HELP_COMMANDS: [&str; 8] =
+    ["edit", "fix", "get", "init", "mirror", "publish", "resolve", "tidy"];
+
+/// `cue help mod [command]`: Cobra's help command, which prints a command's help without
+/// the `-h` flag line, and reports an unknown topic with the nearest command's usage.
 fn parse_help_topic(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
-    let flags = ParsedFlags::parse(args, &[], false).ok()?;
-    let ["mod", command @ ("edit" | "fix"), extra @ ..] = flags.positional.as_slice() else {
+    if !args.contains(&"mod") {
+        return None;
+    }
+    let flags = match ParsedFlags::parse(args, &[], false) {
+        Ok(flags) => flags,
+        Err(message) => return Some(Err((1, format!("{message}\n")))),
+    };
+    let ["mod", topic @ ..] = flags.positional.as_slice() else {
         return None;
     };
     if flags.enabled("help") {
-        return None;
+        return Some(Err((0, HELP_HELP.to_owned())));
     }
-    let help = help(command, false);
-    if extra.is_empty() {
-        Some(Err((0, help)))
-    } else {
-        let (_, usage) = help.split_once("\nUsage:").unwrap();
-        let topic = flags.positional.join(" ");
-        Some(Err((
-            1,
-            format!("Unknown help topic: {topic}\nUsage:{usage}"),
-        )))
+    let command = match topic.first() {
+        None => "",
+        Some(command) if HELP_COMMANDS.contains(command) => command,
+        Some(&("registry" | "rename" | "upgrade")) => return None,
+        Some(_) => "",
+    };
+    let help = without_help_flag(&help(command));
+    if topic.len() == usize::from(!command.is_empty()) {
+        return Some(Err((0, help)));
     }
+    let (_, usage) = help.split_once("\nUsage:").unwrap();
+    let topic = flags.positional.join(" ");
+    Some(Err((1, format!("Unknown help topic: {topic}\nUsage:{usage}"))))
+}
+
+const HELP_HELP: &str = r#"show help text for a command or topic
+
+Usage:
+  cue help [command] [flags]
+
+Flags:
+  -h, --help[=true|false]   help for help
+
+Global Flags:
+  -E, --all-errors[=true|false]   print all available errors
+  -C, --chdir string              change working directory before running command (must be the first flag)
+  -i, --ignore[=true|false]       proceed in the presence of errors
+
+Additional help topics:
+  cue help commands       user-defined commands
+  cue help embed          file embedding
+  cue help environment    environment variables
+  cue help experiments    experimental language features
+  cue help filetypes      supported file types and qualifiers
+  cue help flags          common flags for composing packages
+  cue help injection      inject files or values into specific fields for a build
+  cue help inputs         package list, patterns, and files
+  cue help modules        module support
+  cue help registryconfig module registry configuration
+"#;
+
+/// Cobra's help command omits the `-h` flag line, and a `Flags:` section it leaves empty.
+fn without_help_flag(help: &str) -> String {
+    let mut lines: Vec<&str> = help
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("  -h, --help[=true|false]"))
+        .collect();
+    if let Some(flags) = lines.iter().position(|line| *line == "Flags:\n")
+        && lines.get(flags + 1).is_none_or(|line| *line == "\n")
+    {
+        lines.drain(flags.saturating_sub(1)..=flags);
+    }
+    lines.concat()
 }
 
 /// Cobra skips potential flag values while locating a subcommand, even for unknown flags.
@@ -441,7 +494,7 @@ fn skip_unknown_value<'a, 'b>(args: &'a [&'b str]) -> &'a [&'b str] {
 }
 
 // Help text from CUE v0.18.0's cmd/cue/cmd/mod*.go and Cobra's usage template.
-fn help(command: &str, show_help_flag: bool) -> String {
+fn help(command: &str) -> String {
     let (body, footer) = match command {
         "edit" => (
             r#"Edit provides a command-line interface for editing cue.mod/module.cue.
@@ -716,14 +769,5 @@ Global Flags:
   -C, --chdir string              change working directory before running command (must be the first flag)
   -i, --ignore[=true|false]       proceed in the presence of errors
 ";
-    let message = format!("{body}{GLOBAL_HELP}{footer}");
-    match (command, show_help_flag) {
-        ("edit", false) => {
-            message.replacen("  -h, --help[=true|false]          help for edit\n", "", 1)
-        }
-        ("fix", false) => {
-            message.replacen("\nFlags:\n  -h, --help[=true|false]   help for fix\n", "", 1)
-        }
-        _ => message,
-    }
+    format!("{body}{GLOBAL_HELP}{footer}")
 }

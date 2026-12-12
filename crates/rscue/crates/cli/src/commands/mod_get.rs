@@ -36,7 +36,8 @@ impl CliCommand for ModGetCommand {
             .map_err(suggest_mod_command)?;
         let data = module.format_checked().map_err(|error| {
             plain(format!(
-                "internal error: invalid module.cue file generated: {error}"
+                "internal error: invalid module.cue file generated: {}",
+                error.summary()
             ))
         })?;
         let path = root.join(MODULE_FILE);

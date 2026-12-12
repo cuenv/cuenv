@@ -28,7 +28,8 @@ impl CliCommand for ModFixCommand {
         let module = fix_legacy(&path, &module_file_source(&old)).map_err(plain)?;
         let data = module.format_checked().map_err(|error| {
             plain(format!(
-                "internal error: invalid module.cue file generated: {error}"
+                "internal error: invalid module.cue file generated: {}",
+                error.summary()
             ))
         })?;
         write_file_if_changed(&path, Some(&old), &data)?;

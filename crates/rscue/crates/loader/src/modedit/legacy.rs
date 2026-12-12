@@ -35,15 +35,16 @@ pub fn fix_legacy(path: &Path, source: &str) -> Result<ModuleFile, ModFileError>
 
     let formatted = file
         .format_checked()
-        .map_err(|error| format!("cannot format fixed file: {error}"))?;
+        .map_err(|error| format!("cannot format fixed file: {}", error.summary()))?;
     let mut fixed_path = OsString::from("fixed-");
     fixed_path.push(path.as_os_str());
     parser
         .parse_non_strict(Path::new(&fixed_path), &formatted)
         .map_err(|error| {
             format!(
-                "cannot parse resulting module file {}: {error}",
-                go_quote(&formatted, '"')
+                "cannot parse resulting module file {}: {}",
+                go_quote(&formatted, '"'),
+                error.summary()
             )
             .into()
         })

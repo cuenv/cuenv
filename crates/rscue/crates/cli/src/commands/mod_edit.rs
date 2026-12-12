@@ -49,11 +49,12 @@ impl CliCommand for ModEditCommand {
         let change = edit_local_module_file(&root, &base, source.as_deref(), &self.args.edits)
             .map_err(plain)?;
         match change {
-            LocalChange::Unchanged => {}
             LocalChange::Write(data) => {
                 write_file_if_changed(&local_path, old_local.as_deref(), &data)?;
             }
-            LocalChange::Remove => remove_local_file(&fs, &local_path)?,
+            // Go removes the file whenever no replacement remains, which also clears a
+            // dangling symlink that read as missing.
+            LocalChange::Unchanged | LocalChange::Remove => remove_local_file(&fs, &local_path)?,
         }
         Ok(0)
     }

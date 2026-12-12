@@ -244,7 +244,11 @@ fn reports_a_module_file_that_does_not_parse() {
     )
     .unwrap_err();
 
-    assert!(error.to_string().contains("module.cue"), "{error}");
+    // cue mod edit: the same message, with the position relative to the working directory.
+    assert_eq!(
+        error.to_string(),
+        "invalid module file syntax: expected '}', found 'EOF':\n    /work/cue.mod/module.cue:1:10"
+    );
 }
 
 #[test]

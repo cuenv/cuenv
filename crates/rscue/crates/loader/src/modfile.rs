@@ -28,6 +28,24 @@ pub enum ModFileError {
     Other(String),
 }
 
+impl ModFileError {
+    /// Go's `Error()` for a CUE error list, as `%v` prints it when wrapping: the first
+    /// error without its positions, then the number of further errors.
+    pub fn summary(&self) -> String {
+        let text = self.to_string();
+        let mut lines = text.lines().peekable();
+        let first = lines.next().unwrap_or_default();
+        let first = match lines.peek() {
+            Some(next) if next.starts_with("    ") => first.strip_suffix(':').unwrap_or(first),
+            _ => first,
+        };
+        match lines.filter(|line| !line.starts_with("    ")).count() {
+            0 => first.to_owned(),
+            more => format!("{first} (and {more} more errors)"),
+        }
+    }
+}
+
 impl From<String> for ModFileError {
     fn from(message: String) -> Self {
         Self::Other(message)
