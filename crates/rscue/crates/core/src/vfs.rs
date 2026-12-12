@@ -1,6 +1,7 @@
 //! Virtual filesystem abstraction supporting both OS and thread-safe in-memory backends.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -79,6 +80,15 @@ pub struct WildcardScanOptions {
     pub prune_build_dirs: bool,
 }
 
+/// File kind and regular file size without following a final symlink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileMetadata {
+    File { len: u64 },
+    Directory,
+    Symlink,
+    Other,
+}
+
 /// Thread-safe filesystem abstraction used by the CUE loader and stdlib tooling.
 pub trait FileSystem: Send + Sync {
     fn read_to_string(&self, path: &Path) -> Result<String, VfsError>;
@@ -87,6 +97,18 @@ pub trait FileSystem: Send + Sync {
     fn is_dir(&self, path: &Path) -> bool;
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, VfsError>;
     fn canonicalize(&self, path: &Path) -> Result<PathBuf, VfsError>;
+
+    /// Reads metadata without opening the file or following a final symlink.
+    fn symlink_metadata(&self, path: &Path) -> Result<FileMetadata, VfsError> {
+        Err(VfsError::new(VfsErrorKind::Io, path, "metadata not supported"))
+    }
+
+    /// Reads at most `limit` bytes from a file.
+    fn read_bytes_limited(&self, path: &Path, limit: usize) -> Result<Vec<u8>, VfsError> {
+        let mut bytes = self.read_bytes(path)?;
+        bytes.truncate(limit);
+        Ok(bytes)
+    }
 
     fn is_file(&self, path: &Path) -> bool {
         self.exists(path) && !self.is_dir(path)
@@ -189,6 +211,14 @@ impl<F: FileSystem + ?Sized> FileSystem for &F {
         (**self).read_bytes(path)
     }
 
+    fn symlink_metadata(&self, path: &Path) -> Result<FileMetadata, VfsError> {
+        (**self).symlink_metadata(path)
+    }
+
+    fn read_bytes_limited(&self, path: &Path, limit: usize) -> Result<Vec<u8>, VfsError> {
+        (**self).read_bytes_limited(path, limit)
+    }
+
     #[inline]
     fn exists(&self, path: &Path) -> bool {
         (**self).exists(path)
@@ -248,6 +278,14 @@ impl<F: FileSystem + ?Sized> FileSystem for Arc<F> {
     #[inline]
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, VfsError> {
         (**self).read_bytes(path)
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> Result<FileMetadata, VfsError> {
+        (**self).symlink_metadata(path)
+    }
+
+    fn read_bytes_limited(&self, path: &Path, limit: usize) -> Result<Vec<u8>, VfsError> {
+        (**self).read_bytes_limited(path, limit)
     }
 
     #[inline]
@@ -311,6 +349,29 @@ impl FileSystem for OsFileSystem {
 
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, VfsError> {
         std::fs::read(path).map_err(|e| VfsError::from_io(path, e))
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> Result<FileMetadata, VfsError> {
+        let metadata = std::fs::symlink_metadata(path).map_err(|e| VfsError::from_io(path, e))?;
+        let kind = metadata.file_type();
+        Ok(if kind.is_file() {
+            FileMetadata::File { len: metadata.len() }
+        } else if kind.is_dir() {
+            FileMetadata::Directory
+        } else if kind.is_symlink() {
+            FileMetadata::Symlink
+        } else {
+            FileMetadata::Other
+        })
+    }
+
+    fn read_bytes_limited(&self, path: &Path, limit: usize) -> Result<Vec<u8>, VfsError> {
+        let file = std::fs::File::open(path).map_err(|e| VfsError::from_io(path, e))?;
+        let mut bytes = Vec::new();
+        file.take(limit as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|e| VfsError::from_io(path, e))?;
+        Ok(bytes)
     }
 
     #[inline]
@@ -500,10 +561,14 @@ impl FileSystem for MemoryFileSystem {
     }
 
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, VfsError> {
+        self.read_bytes_limited(path, usize::MAX)
+    }
+
+    fn read_bytes_limited(&self, path: &Path, limit: usize) -> Result<Vec<u8>, VfsError> {
         let norm = normalize_virtual_path(path);
         let guard = self.inner.read().expect("MemoryFileSystem lock poisoned");
         if let Some(data) = guard.files.get(&norm) {
-            return Ok(data.clone());
+            return Ok(data[..data.len().min(limit)].to_vec());
         }
         if guard.dirs.contains(&norm) {
             return Err(VfsError::new(
@@ -517,6 +582,18 @@ impl FileSystem for MemoryFileSystem {
             path,
             "file not found",
         ))
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> Result<FileMetadata, VfsError> {
+        let norm = normalize_virtual_path(path);
+        let guard = self.inner.read().expect("MemoryFileSystem lock poisoned");
+        if let Some(data) = guard.files.get(&norm) {
+            return Ok(FileMetadata::File { len: data.len() as u64 });
+        }
+        if guard.dirs.contains(&norm) {
+            return Ok(FileMetadata::Directory);
+        }
+        Err(VfsError::new(VfsErrorKind::NotFound, path, "file not found"))
     }
 
     fn exists(&self, path: &Path) -> bool {

@@ -1,0 +1,21 @@
+valid .gitignore
+valid A file
+valid a
+valid a-dir/b
+valid a-dir/vendor/keep
+valid café
+valid cue.mod/module.cue
+valid cue.mod/pkg/keep
+valid z/日.cue
+omitted .hg_archival.txt: file is inserted by 'hg archive' and is always omitted
+omitted cue.mod/local-module.cue: cue.mod/local-module.cue holds development-time configuration and is never part of a published module
+omitted .bzr: directory is a version control repository
+omitted .git: directory is a version control repository
+omitted .svn: directory is a version control repository
+omitted broken-link: not a regular file
+omitted cue.mod/vendor/deep: file is in vendor directory
+omitted cue.mod/vendor/deep/data: file is in vendor directory
+omitted dir-link: not a regular file
+omitted link: not a regular file
+omitted sub: directory is in another module
+omitted z/.hg: directory is a version control repository

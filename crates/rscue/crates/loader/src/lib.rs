@@ -20,6 +20,7 @@ mod mod_registry;
 pub mod modload;
 mod modload_error;
 pub mod module;
+pub mod modzip;
 pub mod registry;
 pub mod registry_config;
 mod replacement;
