@@ -252,6 +252,21 @@ impl CueRegistryConfig {
     ///
     /// With an empty `version`, the returned tag is the prefix shared by all of the module's version tags.
     pub fn resolve(&self, base_module: &str, version: &str) -> Option<RegistryLocation> {
+        self.resolve_inner(base_module, version, false)
+    }
+
+    /// Matches the reference printed by Go `cue mod resolve`, including the empty
+    /// prefix separator for hashAsRepo. Use [Self::resolve] for registry requests.
+    pub fn resolve_for_display(&self, base_module: &str, version: &str) -> Option<RegistryLocation> {
+        self.resolve_inner(base_module, version, true)
+    }
+
+    fn resolve_inner(
+        &self,
+        base_module: &str,
+        version: &str,
+        for_display: bool,
+    ) -> Option<RegistryLocation> {
         let (prefix, reg) = self
             .module_registries
             .iter()
@@ -278,7 +293,11 @@ impl CueRegistryConfig {
                 )
             }
             PathEncoding::HashAsRepo => (
-                join_repo(&reg.repository, &hash()),
+                if for_display {
+                    format!("{}/{}", reg.repository, hash())
+                } else {
+                    join_repo(&reg.repository, &hash())
+                },
                 format!("{}{version}", reg.prefix_for_tags),
             ),
             PathEncoding::HashAsTag => (
