@@ -11,6 +11,148 @@ fn check(source: &str, expected: &str) {
 }
 
 #[test]
+fn preserves_regular_labels_before_optional_or_hidden_labels() {
+    let header = "module: \"example.com/a@v0\"\nlanguage: version: \"v0.18.0\"\n";
+    let path = Path::new("cue.mod/module.cue");
+    for (body, formatted) in [
+        ("a?: b: 1", "custom: x:         {}"),
+        ("a: _b: c: 1", "custom: x: a: {}"),
+        ("a: b?: 1\n\ta: c: 2", "custom: x: a: c: 2"),
+        ("a: b!: 1\n\ta: b: 1", "custom: x: a: b: 1"),
+    ] {
+        let source = format!("{header}custom: x: {{\n\t{body}\n}}\n");
+        let file = CueModFileParser.parse_non_strict(path, &source).unwrap();
+        assert_eq!(file.format(), format!("{header}{formatted}\n"), "{body}");
+    }
+    check(
+        &format!("{header}custom: x: {{\n\ta: b!: 1\n}}\n"),
+        "custom.x.a.b: invalid module file value: field is required but not present:\n    cue.mod/module.cue:4:5",
+    );
+    check(
+        &format!("{header}custom: x: y: {{\n\ta: b?: 1\n\t1\n}}\n"),
+        "custom.x.y: invalid module file syntax: conflicting values {a:{b?:1},1} and 1 (mismatched types struct and int):\n    cue.mod/module.cue:3:15\n    cue.mod/module.cue:5:2",
+    );
+    check(
+        &format!("{header}custom: x: {{a: b?: 1, a: b: 2}}\n"),
+        "custom.x.a.b: invalid module file syntax: conflicting values 2 and 1:\n    cue.mod/module.cue:3:20\n    cue.mod/module.cue:3:29",
+    );
+    check(
+        &format!("{header}custom: x: {{a: b?: 1, a: 2}}\n"),
+        "custom.x.a: invalid module file syntax: conflicting values {b?:1} and 2 (mismatched types struct and int):\n    cue.mod/module.cue:3:16\n    cue.mod/module.cue:3:26",
+    );
+}
+
+#[test]
+fn duplicate_fields_report_go_conflicts() {
+    let header = "module: \"example.com/a@v0\"\nlanguage: version: \"v0.18.0\"\n";
+    for (body, field, message, positions) in [
+        (
+            "custom: x: 1\ncustom: x: 2",
+            "custom.x",
+            "conflicting values 2 and 1",
+            &["3:12", "4:12"][..],
+        ),
+        (
+            "custom: x: 1\ncustom: x: \"a\"",
+            "custom.x",
+            "conflicting values 1 and \"a\" (mismatched types int and string)",
+            &["3:12", "4:12"],
+        ),
+        (
+            "custom: x: {a: 1}\ncustom: x: 1",
+            "custom.x",
+            "conflicting values {a:1} and 1 (mismatched types struct and int)",
+            &["3:12", "4:12"],
+        ),
+        (
+            "custom: x: 1\ncustom: x: a: 1",
+            "custom.x",
+            "conflicting values 1 and {a:1} (mismatched types int and struct)",
+            &["3:12", "4:12"],
+        ),
+        (
+            "custom: x: [1]\ncustom: x: [1, 2]",
+            "custom.x",
+            "incompatible list lengths (1 and 2)",
+            &["4:12"],
+        ),
+        (
+            "custom: x: [{a: 1}]\ncustom: x: [{a: 2}]",
+            "custom.x.0.a",
+            "conflicting values 2 and 1",
+            &["3:17", "4:17"],
+        ),
+        (
+            "custom: x: a: 1\ncustom: x: a: 2",
+            "custom.x.a",
+            "conflicting values 2 and 1",
+            &["3:15", "4:15"],
+        ),
+        (
+            "module: \"example.com/b@v0\"",
+            "module",
+            "conflicting values \"example.com/b@v0\" and \"example.com/a@v0\"",
+            &["1:9", "3:9"],
+        ),
+        (
+            "deps: \"example.com/dep@v0\": v: \"v0.0.1\"\ndeps: \"example.com/dep@v0\": v: \"v0.0.2\"",
+            "deps.\"example.com/dep@v0\".v",
+            "conflicting values \"v0.0.2\" and \"v0.0.1\"",
+            &["3:32", "4:32"],
+        ),
+        (
+            "custom: x: {a: 1, {a: 2}}",
+            "custom.x.a",
+            "conflicting values 2 and 1",
+            &["3:16", "3:23"],
+        ),
+        (
+            "custom: x: {z: 1, a: 1, a: 3, z: 2}",
+            "custom.x.z",
+            "conflicting values 2 and 1",
+            &["3:16", "3:34"],
+        ),
+    ] {
+        let mut expected = format!("{field}: invalid module file syntax: {message}:");
+        for position in positions {
+            expected.push_str(&format!("\n    cue.mod/module.cue:{position}"));
+        }
+        check(&format!("{header}{body}\n"), &expected);
+    }
+}
+
+#[test]
+fn duplicate_fields_preserve_go_conflict_order() {
+    let header = "module: \"example.com/a@v0\"\nlanguage: version: \"v0.18.0\"\n";
+    check(
+        &format!("{header}custom: x: {{a: b?: 1, a: b?: 2, a: b: 3}}\n"),
+        "custom.x.a.b: invalid module file syntax: conflicting values 2 and 1:
+    cue.mod/module.cue:3:20
+    cue.mod/module.cue:3:30
+custom.x.a.b: invalid module file syntax: conflicting values 3 and 1:
+    cue.mod/module.cue:3:20
+    cue.mod/module.cue:3:39",
+    );
+    check(
+        &format!("{header}custom: x: {{a: 1, a: 2, a: \"x\", a: 3}}\n"),
+        "custom.x.a: invalid module file syntax: conflicting values 1 and \"x\" (mismatched types int and string):
+    cue.mod/module.cue:3:16
+    cue.mod/module.cue:3:28
+custom.x.a: invalid module file syntax: conflicting values 2 and 1:
+    cue.mod/module.cue:3:16
+    cue.mod/module.cue:3:22",
+    );
+    check(
+        &format!("{header}custom: x: {{a: [1,2], a: [3]}}\n"),
+        "custom.x.a.0: invalid module file syntax: conflicting values 3 and 1:
+    cue.mod/module.cue:3:17
+    cue.mod/module.cue:3:27
+custom.x.a: invalid module file syntax: incompatible list lengths (1 and 2):
+    cue.mod/module.cue:3:26",
+    );
+}
+
+#[test]
 fn rejects_invalid_custom_data_like_go() {
     check(
         r#"module: "test.example/root"

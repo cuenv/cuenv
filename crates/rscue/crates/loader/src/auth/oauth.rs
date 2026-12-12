@@ -10,6 +10,7 @@ use ureq::Agent;
 
 use super::{RegistryLogin, auth_error, http_agent, read_limited, server_duration};
 use crate::LoaderError;
+use crate::module::go_quote;
 
 /// `Authorization` for an empty client ID and secret, which `oauth2` tries first.
 const EMPTY_CLIENT_BASIC: &str = "Basic Og==";
@@ -70,10 +71,10 @@ impl fmt::Display for TokenError {
                 uri,
                 ..
             } if !code.is_empty() => {
-                write!(f, "oauth2: {code:?}")?;
+                write!(f, "oauth2: {}", go_quote(code, '"'))?;
                 for extra in [description, uri] {
                     if !extra.is_empty() {
-                        write!(f, " {extra:?}")?;
+                        write!(f, " {}", go_quote(extra, '"'))?;
                     }
                 }
                 Ok(())

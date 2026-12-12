@@ -14,6 +14,7 @@ use crate::auth::http_agent;
 use crate::auth::scope::Scope;
 use crate::auth::transport::RegistryAuth;
 use crate::error::LoaderError;
+use crate::module::go_quote;
 use crate::registry_config::is_valid_repository;
 use crate::semver;
 pub use crate::registry_config::{
@@ -528,12 +529,12 @@ fn tags_error(loc: &RegistryLocation, message: String) -> LoaderError {
 fn tags_next_url(current: &Uri, header: &str) -> Result<String, String> {
     let link = header
         .strip_prefix('<')
-        .ok_or_else(|| format!("no initial < character in Link={header:?}"))?;
+        .ok_or_else(|| format!("no initial < character in Link={}", go_quote(header, '"')))?;
     let (link, _) = link
         .split_once('>')
-        .ok_or_else(|| format!("no > character in Link={header:?}"))?;
+        .ok_or_else(|| format!("no > character in Link={}", go_quote(header, '"')))?;
     let link = link.split_once('#').map_or(link, |(url, _)| url);
-    let invalid = || format!("invalid URL in Link={header:?}");
+    let invalid = || format!("invalid URL in Link={}", go_quote(header, '"'));
     let scheme = current.scheme_str().ok_or_else(invalid)?;
     let host = current.authority().ok_or_else(invalid)?;
     let origin = format!("{scheme}://{host}");

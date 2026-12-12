@@ -11,6 +11,7 @@ use zip::ZipArchive;
 
 use crate::error::LoaderError;
 use crate::import_path::join_slash_subpath;
+use crate::module::go_quote;
 use crate::registry::DownloadedModuleArchive;
 
 /// Resolves and manages the CUE module cache directory layout (`mod/extract` and `mod/download`).
@@ -533,13 +534,20 @@ impl CollisionChecker {
         match self.0.get(&folded) {
             Some((other, _)) if other != path => {
                 return Err(format!(
-                    "case-insensitive file name collision: {other:?} and {path:?}"
+                    "case-insensitive file name collision: {} and {}",
+                    go_quote(other, '"'),
+                    go_quote(path, '"')
                 ));
             }
             Some((_, other_is_dir)) if *other_is_dir != is_dir => {
-                return Err(format!("entry {path:?} is both a file and a directory"));
+                return Err(format!(
+                    "entry {} is both a file and a directory",
+                    go_quote(path, '"')
+                ));
             }
-            Some(_) if !is_dir => return Err(format!("multiple entries for file {path:?}")),
+            Some(_) if !is_dir => {
+                return Err(format!("multiple entries for file {}", go_quote(path, '"')));
+            }
             Some(_) => {}
             None => {
                 self.0.insert(folded, (path.to_owned(), is_dir));

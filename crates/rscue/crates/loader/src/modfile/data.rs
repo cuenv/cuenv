@@ -1,13 +1,15 @@
 //! Syntax and data-mode checks before decoding module metadata.
 
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 use rscue_core::{FileId, Severity, Span, Spanned, VecDiagnosticSink, parse_cue_number};
 use rscue_parser::{
-    AstArena, Decl, DeclId, EmbeddingKind, Expr, ExprId, FieldConstraint, FieldLabelKind, UnaryOp,
+    AstArena, Decl, DeclId, EmbeddingKind, Expr, ExprId, FieldConstraint, FieldLabel, FieldLabelKind,
+    UnaryOp,
 };
+use smallvec::SmallVec;
 
 use super::{ModValue, literal};
 use super::tidy::value_for_diagnostic;
@@ -123,16 +125,67 @@ pub(super) fn decode(
     arena: &AstArena,
 ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
     let mut decoder = Decoder { path, source, arena, field_path: String::new() };
-    let (value, origin) = decoder.fields(arena.decl_list(file.decls), file.span)?;
-    match value {
+    let value = decoder.fields(arena.decl_list(file.decls), file.span)?;
+    let origin = value.origin;
+    match decoder.resolve(value)? {
         ModValue::Struct(fields) => Ok(fields),
         value => {
             let (repr, kind) = value_for_diagnostic(&value);
-            let pos = decoder.position(arena.expr(origin.expect("embedded value")).span());
+            let pos = decoder.position(decoder.span(origin));
             Err(LoaderError::PlainDiagnostic(format!(
                 "cannot determine language version: cannot use value {repr} (type {kind}) as struct:\n    {pos}"
             )))
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Origin<'a> {
+    Expr(ExprId),
+    Struct(Span, &'a [DeclId]),
+    Chain(&'a [FieldLabel], ExprId),
+}
+
+struct Value<'a> {
+    origin: Origin<'a>,
+    data: Data<'a>,
+    conflicts: Vec<Conflict>,
+    kind_mismatch: bool,
+}
+
+impl<'a> Value<'a> {
+    fn new(origin: Origin<'a>, data: Data<'a>) -> Self {
+        Self { origin, data, conflicts: Vec::new(), kind_mismatch: false }
+    }
+}
+
+// Hidden identifiers and quoted labels with the same spelling are distinct.
+type Fields<'a> = BTreeMap<(&'a str, bool), SmallVec<[FieldExpr<'a>; 1]>>;
+
+struct FieldExpr<'a> {
+    labels: &'a [FieldLabel],
+    value: ExprId,
+    optional: bool,
+}
+
+enum Data<'a> {
+    Struct(Fields<'a>),
+    List { items: Vec<Value<'a>>, len: usize },
+    Scalar(ModValue),
+}
+
+struct Conflict {
+    message: String,
+    spans: [Span; 2],
+}
+
+fn extend_fields<'a>(fields: &mut Fields<'a>, incoming: Fields<'a>) {
+    if fields.is_empty() {
+        *fields = incoming;
+        return;
+    }
+    for (key, exprs) in incoming {
+        fields.entry(key).or_default().extend(exprs);
     }
 }
 
@@ -143,106 +196,164 @@ struct Decoder<'a> {
     field_path: String,
 }
 
-impl Decoder<'_> {
-    fn fields(
-        &mut self,
-        decls: &[DeclId],
-        span: Span,
-    ) -> Result<(ModValue, Option<ExprId>), LoaderError> {
-        let mut fields = BTreeMap::new();
-        let mut embedded = None;
-        let mut structure = None;
+impl<'a> Decoder<'a> {
+    fn fields(&mut self, decls: &'a [DeclId], span: Span) -> Result<Value<'a>, LoaderError> {
+        let empty = || Value::new(Origin::Struct(span, decls), Data::Struct(Fields::new()));
+        let mut value = None;
+        let mut fields = Fields::new();
         for decl in decls {
             match self.arena.decl(*decl) {
                 Decl::Field(id) => {
                     let field = self.arena.field(*id);
-                    let labels = self
-                        .arena
-                        .field_labels(field.labels)
-                        .iter()
-                        .map(|label| {
-                            if label.constraint == FieldConstraint::Optional {
-                                return None;
-                            }
-                            match label.kind {
-                                FieldLabelKind::Ident(ident) => {
-                                    let name = self.arena.str(ident.name);
-                                    (!name.starts_with('_')).then_some(name)
-                                }
-                                FieldLabelKind::String(text) => Some(self.arena.str(text.value)),
-                                _ => None,
-                            }
-                        })
-                        .collect::<Option<Vec<_>>>();
-                    let Some(labels) = labels else { continue };
-                    if let Some((value, origin)) = &embedded {
-                        return Err(self.struct_conflict((span, decls), value, *origin, false));
+                    let labels = self.arena.field_labels(field.labels);
+                    let (first, rest) = labels.split_first().expect("field has a label");
+                    let Some(key @ (_, hidden)) = self.label(first) else { continue };
+                    let optional = first.constraint == FieldConstraint::Optional;
+                    if !hidden && !optional {
+                        let existing = value.get_or_insert_with(empty);
+                        if !matches!(existing.data, Data::Struct(_)) {
+                            self.merge(existing, empty());
+                        }
                     }
-                    structure.get_or_insert((span, decls));
-                    let path_len = self.field_path.len();
-                    for label in &labels {
-                        push_field(&mut self.field_path, &literal::label(label));
-                    }
-                    let mut value = self.value(field.value)?.0;
-                    self.field_path.truncate(path_len);
-                    let (first, nested) = labels.split_first().expect("field has a label");
-                    for label in nested.iter().rev() {
-                        value = ModValue::Struct(BTreeMap::from([(label.to_string(), value)]));
-                    }
-                    self.merge_field(&mut fields, (*first).to_owned(), value)?;
+                    fields.entry(key).or_default().push(FieldExpr {
+                        labels: rest,
+                        value: field.value,
+                        optional,
+                    });
                 }
                 Decl::Embedding(embedding) => {
                     if let EmbeddingKind::Expr(expr) = embedding.kind {
-                        let (value, origin) = self.value(expr)?;
-                        if let ModValue::Struct(values) = value {
-                            let Expr::Struct(body) = self.arena.expr(origin) else {
-                                unreachable!("struct value comes from a struct expression");
-                            };
-                            let origin = (body.span, self.arena.decl_list(body.decls));
-                            if let Some((value, expr)) = &embedded {
-                                return Err(self.struct_conflict(origin, value, *expr, false));
-                            }
-                            structure.get_or_insert(origin);
-                            for (key, value) in values {
-                                self.merge_field(&mut fields, key, value)?;
-                            }
-                        } else if let Some(structure) = structure {
-                            return Err(self.struct_conflict(structure, &value, origin, true));
-                        } else if let Some((existing, expr)) = &mut embedded {
-                            self.merge_embedded((existing, *expr), (value, origin))?;
+                        let incoming = self.value(expr)?;
+                        if let Some(existing) = &mut value {
+                            self.merge(existing, incoming);
                         } else {
-                            embedded = Some((value, origin));
+                            value = Some(incoming);
                         }
                     }
                 }
                 _ => {}
             }
         }
-        Ok(match embedded {
-            Some((value, origin)) => (value, Some(origin)),
-            None => (ModValue::Struct(fields), None),
-        })
+        let mut value = value.unwrap_or_else(empty);
+        if let Data::Struct(existing) = &mut value.data {
+            extend_fields(existing, fields);
+        }
+        Ok(value)
     }
 
-    fn value(&mut self, id: ExprId) -> Result<(ModValue, ExprId), LoaderError> {
-        let value = match self.arena.expr(id) {
+    fn label(&self, label: &FieldLabel) -> Option<(&'a str, bool)> {
+        match label.kind {
+            FieldLabelKind::Ident(ident) => {
+                let name = self.arena.str(ident.name);
+                Some((name, name.starts_with('_')))
+            }
+            FieldLabelKind::String(text) => Some((self.arena.str(text.value), false)),
+            _ => None,
+        }
+    }
+
+    fn field_value(&mut self, labels: &'a [FieldLabel], id: ExprId) -> Result<Value<'a>, LoaderError> {
+        let Some((label, rest)) = labels.split_first() else {
+            return self.value(id);
+        };
+        let mut fields = BTreeMap::new();
+        if let Some(key) = self.label(label) {
+            fields.insert(key, SmallVec::from_buf([FieldExpr {
+                labels: rest,
+                value: id,
+                optional: label.constraint == FieldConstraint::Optional,
+            }]));
+        }
+        Ok(Value::new(Origin::Chain(labels, id), Data::Struct(fields)))
+    }
+
+    fn resolve_fields(
+        &mut self,
+        fields: Fields<'a>,
+    ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
+        let mut resolved = BTreeMap::new();
+        let mut fields: Vec<_> = fields.into_iter().collect();
+        let start = |expr: &FieldExpr<'_>| self.arena.expr(expr.value).span().start;
+        for (_, exprs) in &mut fields {
+            exprs.sort_by_key(start);
+        }
+        // Go reports the first invalid field in declaration order.
+        fields.sort_by_key(|(_, exprs)| start(&exprs[0]));
+        let path_len = self.field_path.len();
+        for ((name, hidden), exprs) in fields {
+            // Optional conjuncts only participate when a field is present.
+            if exprs.iter().all(|expr| expr.optional) {
+                continue;
+            }
+            let mut exprs = exprs.into_iter();
+            let first = exprs.next().expect("field has at least one conjunct");
+            let label = if hidden { name.into() } else { literal::label(name) };
+            push_field(&mut self.field_path, &label);
+            let mut value = self.field_value(first.labels, first.value)?;
+            for expr in exprs {
+                if value.kind_mismatch {
+                    break;
+                }
+                let incoming = self.field_value(expr.labels, expr.value)?;
+                self.merge(&mut value, incoming);
+            }
+            let value = self.resolve(value)?;
+            if !hidden {
+                resolved.insert(name.to_owned(), value);
+            }
+            self.field_path.truncate(path_len);
+        }
+        Ok(resolved)
+    }
+
+    fn resolve(&mut self, value: Value<'a>) -> Result<ModValue, LoaderError> {
+        let Value { data, conflicts, kind_mismatch, .. } = value;
+        if kind_mismatch {
+            return self.finish_conflicts(conflicts, None);
+        }
+        match data {
+            Data::Struct(fields) => Ok(ModValue::Struct(self.resolve_fields(fields)?)),
+            Data::List { items, .. } => {
+                let path_len = self.field_path.len();
+                let mut values = Vec::with_capacity(items.len());
+                for (index, item) in items.into_iter().enumerate() {
+                    push_field(&mut self.field_path, &index.to_string());
+                    let item = self.resolve(item);
+                    self.field_path.truncate(path_len);
+                    match item {
+                        Ok(item) => values.push(item),
+                        Err(LoaderError::PlainDiagnostic(message)) => {
+                            return self.finish_conflicts(conflicts, Some(message));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                if !conflicts.is_empty() {
+                    return self.finish_conflicts(conflicts, None);
+                }
+                Ok(ModValue::List(values))
+            }
+            Data::Scalar(value) if conflicts.is_empty() => Ok(value),
+            Data::Scalar(_) => self.finish_conflicts(conflicts, None),
+        }
+    }
+
+    fn value(&mut self, id: ExprId) -> Result<Value<'a>, LoaderError> {
+        let data = match self.arena.expr(id) {
             Expr::Struct(body) => {
-                let (value, origin) = self.fields(self.arena.decl_list(body.decls), body.span)?;
-                return Ok((value, origin.unwrap_or(id)));
+                return self.fields(self.arena.decl_list(body.decls), body.span);
             }
             Expr::List(list) => {
-                let mut values = Vec::new();
-                let path_len = self.field_path.len();
-                for (index, &elem) in self.arena.expr_list(list.elems).iter().enumerate() {
-                    push_field(&mut self.field_path, &index.to_string());
-                    values.push(self.value(elem)?.0);
-                    self.field_path.truncate(path_len);
-                }
-                ModValue::List(values)
+                let exprs = self.arena.expr_list(list.elems);
+                let items = exprs
+                    .iter()
+                    .map(|&id| self.value(id))
+                    .collect::<Result<_, _>>()?;
+                Data::List { items, len: exprs.len() }
             }
-            _ => self.literal(id)?,
+            _ => Data::Scalar(self.literal(id)?),
         };
-        Ok((value, id))
+        Ok(Value::new(Origin::Expr(id), data))
     }
 
     fn literal(&self, id: ExprId) -> Result<ModValue, LoaderError> {
@@ -271,121 +382,110 @@ impl Decoder<'_> {
         Ok(value)
     }
 
-    fn merge_embedded(
-        &mut self,
-        (existing, left): (&mut ModValue, ExprId),
-        (incoming, right): (ModValue, ExprId),
-    ) -> Result<(), LoaderError> {
-        let left = self.embedding_origin(left, existing);
-        let right = self.embedding_origin(right, &incoming);
-        match (existing, incoming) {
-            (ModValue::List(existing), ModValue::List(incoming)) => {
-                let (Expr::List(left), Expr::List(right)) =
-                    (self.arena.expr(left), self.arena.expr(right))
-                else {
-                    unreachable!("list value comes from a list expression");
+    fn merge(&self, existing: &mut Value<'a>, mut incoming: Value<'a>) {
+        if existing.kind_mismatch {
+            return;
+        }
+        existing.conflicts.append(&mut incoming.conflicts);
+        if incoming.kind_mismatch {
+            existing.kind_mismatch = true;
+            return;
+        }
+        match (&mut existing.data, &mut incoming.data) {
+            (Data::Struct(existing), Data::Struct(incoming)) => {
+                extend_fields(existing, std::mem::take(incoming));
+            }
+            (Data::List { items, len }, Data::List { items: incoming_items, len: incoming_len }) => {
+                if len != incoming_len {
+                    let mut lengths = [*len, *incoming_len];
+                    lengths.sort_unstable();
+                    let [a, b] = lengths;
+                    existing.conflicts.push(Conflict {
+                        message: format!("incompatible list lengths ({a} and {b})"),
+                        spans: [self.span(incoming.origin); 2],
+                    });
+                }
+                for (index, incoming) in incoming_items.drain(..).enumerate() {
+                    if let Some(item) = items.get_mut(index) {
+                        self.merge(item, incoming);
+                    } else {
+                        items.push(incoming);
+                    }
+                }
+            }
+            (Data::Scalar(left), Data::Scalar(right)) if left == right => {}
+            (Data::Scalar(ModValue::Number(left)), Data::Scalar(ModValue::Number(right)))
+                if equal_numbers(left, right) => {}
+            _ => {
+                let (a, a_kind) = self.describe(existing);
+                let (b, b_kind) = self.describe(&incoming);
+                existing.kind_mismatch = a_kind != b_kind;
+                let message = if existing.kind_mismatch {
+                    format!("conflicting values {a} and {b} (mismatched types {a_kind} and {b_kind})")
+                } else {
+                    format!("conflicting values {b} and {a}")
                 };
-                if existing.len() != incoming.len() {
-                    let a = existing.len().min(incoming.len());
-                    let b = existing.len().max(incoming.len());
-                    return Err(self.diagnostic(
-                        format!("incompatible list lengths ({a} and {b})"),
-                        &[right.span],
-                    ));
-                }
-                let left = self.arena.expr_list(left.elems);
-                let right = self.arena.expr_list(right.elems);
-                let path_len = self.field_path.len();
-                for (index, (existing, incoming)) in existing.iter_mut().zip(incoming).enumerate() {
-                    push_field(&mut self.field_path, &index.to_string());
-                    self.merge_embedded((existing, left[index]), (incoming, right[index]))?;
-                    self.field_path.truncate(path_len);
-                }
-            }
-            (existing, incoming) if *existing == incoming => {}
-            (ModValue::Number(left), ModValue::Number(right))
-                if equal_numbers(left, &right) => {}
-            (existing @ ModValue::Struct(_), incoming @ ModValue::Struct(_)) => {
-                self.merge(existing, incoming, &self.field_path)?;
-            }
-            (existing, incoming) => {
-                let a = value_for_diagnostic(existing);
-                let b = value_for_diagnostic(&incoming);
-                let origins = [self.arena.expr(left).span(), self.arena.expr(right).span()];
-                return Err(if a.1 == b.1 {
-                    self.conflict(b, a, origins)
-                } else {
-                    self.conflict(a, b, origins)
-                });
+                let mut spans = [self.span(existing.origin), self.span(incoming.origin)];
+                spans.sort_by_key(|span| span.start);
+                existing.conflicts.push(Conflict { message, spans });
             }
         }
-        Ok(())
     }
 
-    // List elements still point to their original expressions, which may wrap
-    // a scalar or list in one or more embedding-only structs.
-    fn embedding_origin(&self, id: ExprId, value: &ModValue) -> ExprId {
-        if !matches!(value, ModValue::Struct(_))
-            && let Expr::Struct(body) = self.arena.expr(id)
-        {
-            let expr = self.arena.decl_list(body.decls).iter().find_map(|decl| {
-                if let Decl::Embedding(embedding) = self.arena.decl(*decl)
-                    && let EmbeddingKind::Expr(expr) = embedding.kind
-                {
-                    Some(expr)
-                } else {
-                    None
-                }
-            });
-            if let Some(expr) = expr {
-                return self.embedding_origin(expr, value);
-            }
+    fn span(&self, origin: Origin<'_>) -> Span {
+        match origin {
+            Origin::Expr(id) => self.arena.expr(id).span(),
+            Origin::Struct(span, _) => span,
+            Origin::Chain(labels, _) => labels[0].span,
         }
-        id
     }
 
-    fn struct_conflict(
+    fn describe(&self, value: &Value<'_>) -> (String, &'static str) {
+        match value.origin {
+            Origin::Struct(_, decls) => (self.struct_text(decls), "struct"),
+            Origin::Chain(labels, id) => (
+                format!("{{{}}}", self.field_text(labels, id).unwrap_or_default()),
+                "struct",
+            ),
+            Origin::Expr(id) => match &value.data {
+                Data::Scalar(scalar) => value_for_diagnostic(scalar),
+                _ => (self.expr_text(id), "list"),
+            },
+        }
+    }
+
+    fn finish_conflicts(
         &self,
-        (span, decls): (Span, &[DeclId]),
-        scalar: &ModValue,
-        origin: ExprId,
-        struct_first: bool,
-    ) -> LoaderError {
-        let structure = (self.struct_text(decls), "struct");
-        let scalar = value_for_diagnostic(scalar);
-        let origins = [span, self.arena.expr(origin).span()];
-        if struct_first {
-            self.conflict(structure, scalar, origins)
-        } else {
-            self.conflict(scalar, structure, origins)
+        mut conflicts: Vec<Conflict>,
+        child: Option<String>,
+    ) -> Result<ModValue, LoaderError> {
+        // Go sorts conflicts without a primary position by message, and list
+        // length errors by their primary position (the incoming list).
+        let primary = |c: &Conflict| {
+            let [first, second] = c.spans;
+            (first.start == second.start).then_some(first.start)
+        };
+        conflicts.sort_by(|a, b| primary(a).cmp(&primary(b)).then_with(|| a.message.cmp(&b.message)));
+        conflicts.dedup_by(|a, b| primary(a) == primary(b) && a.message == b.message);
+        let mut messages: Vec<_> = child.into_iter().collect();
+        for conflict in conflicts {
+            messages.push(self.diagnostic(conflict));
         }
+        Err(LoaderError::PlainDiagnostic(messages.join("\n")))
     }
 
-    fn conflict(
-        &self,
-        (left, left_kind): (String, &str),
-        (right, right_kind): (String, &str),
-        mut origins: [Span; 2],
-    ) -> LoaderError {
-        let mut message = format!("conflicting values {left} and {right}");
-        if left_kind != right_kind {
-            let _ = write!(message, " (mismatched types {left_kind} and {right_kind})");
-        }
-        origins.sort_by_key(|span| span.start);
-        let count = if origins[0].start == origins[1].start { 1 } else { 2 };
-        self.diagnostic(message, &origins[..count])
-    }
-
-    fn diagnostic(&self, message: String, origins: &[Span]) -> LoaderError {
+    fn diagnostic(&self, conflict: Conflict) -> String {
         let mut diagnostic = String::new();
         if !self.field_path.is_empty() {
             let _ = write!(diagnostic, "{}: ", self.field_path);
         }
-        let _ = write!(diagnostic, "invalid module file syntax: {message}:");
-        for &origin in origins {
-            let _ = write!(diagnostic, "\n    {}", self.position(origin));
+        let _ = write!(diagnostic, "invalid module file syntax: {}:", conflict.message);
+        let [first, second] = conflict.spans;
+        let _ = write!(diagnostic, "\n    {}", self.position(first));
+        if first.start != second.start {
+            let _ = write!(diagnostic, "\n    {}", self.position(second));
         }
-        LoaderError::PlainDiagnostic(diagnostic)
+        diagnostic
     }
 
     fn position(&self, span: Span) -> String {
@@ -398,25 +498,7 @@ impl Decoder<'_> {
         let values = decls.iter().filter_map(|decl| match self.arena.decl(*decl) {
             Decl::Field(id) => {
                 let field = self.arena.field(*id);
-                let mut value = self.expr_text(field.value);
-                let labels = self.arena.field_labels(field.labels);
-                for (index, label) in labels.iter().enumerate().rev() {
-                    let name = match label.kind {
-                        FieldLabelKind::Ident(ident) => self.arena.str(ident.name).to_owned(),
-                        FieldLabelKind::String(text) => literal::label(self.arena.str(text.value)),
-                        _ => return None,
-                    };
-                    let constraint = match label.constraint {
-                        FieldConstraint::None => "",
-                        FieldConstraint::Optional => "?",
-                        FieldConstraint::Required => "!",
-                    };
-                    value = format!("{name}{constraint}:{value}");
-                    if index > 0 {
-                        value = format!("{{{value}}}");
-                    }
-                }
-                Some(value)
+                self.field_text(self.arena.field_labels(field.labels), field.value)
             }
             Decl::Embedding(embedding) => match embedding.kind {
                 EmbeddingKind::Expr(expr) => Some(self.expr_text(expr)),
@@ -425,6 +507,27 @@ impl Decoder<'_> {
             _ => None,
         });
         format!("{{{}}}", values.collect::<Vec<_>>().join(","))
+    }
+
+    fn field_text(&self, labels: &[FieldLabel], id: ExprId) -> Option<String> {
+        let mut value = self.expr_text(id);
+        for (index, label) in labels.iter().enumerate().rev() {
+            let name = match label.kind {
+                FieldLabelKind::Ident(ident) => self.arena.str(ident.name).to_owned(),
+                FieldLabelKind::String(text) => literal::label(self.arena.str(text.value)),
+                _ => return None,
+            };
+            let constraint = match label.constraint {
+                FieldConstraint::None => "",
+                FieldConstraint::Optional => "?",
+                FieldConstraint::Required => "!",
+            };
+            value = format!("{name}{constraint}:{value}");
+            if index > 0 {
+                value = format!("{{{value}}}");
+            }
+        }
+        Some(value)
     }
 
     fn expr_text(&self, id: ExprId) -> String {
@@ -439,50 +542,6 @@ impl Decoder<'_> {
                 |value| value_for_diagnostic(&value).0,
             ),
         }
-    }
-
-    fn merge_field(
-        &self,
-        fields: &mut BTreeMap<String, ModValue>,
-        key: String,
-        value: ModValue,
-    ) -> Result<(), LoaderError> {
-        match fields.entry(key) {
-            Entry::Vacant(entry) => {
-                entry.insert(value);
-                Ok(())
-            }
-            Entry::Occupied(mut entry) => {
-                let key = entry.key().clone();
-                self.merge(entry.get_mut(), value, &key)
-            }
-        }
-    }
-
-    fn merge(
-        &self,
-        existing: &mut ModValue,
-        incoming: ModValue,
-        key: &str,
-    ) -> Result<(), LoaderError> {
-        match (existing, incoming) {
-            (ModValue::Struct(existing), ModValue::Struct(incoming)) => {
-                for (key, value) in incoming {
-                    self.merge_field(existing, key, value)?;
-                }
-            }
-            (ModValue::List(existing), ModValue::List(incoming))
-                if existing.len() == incoming.len() =>
-            {
-                for (existing, incoming) in existing.iter_mut().zip(incoming) {
-                    self.merge(existing, incoming, key)?;
-                }
-            }
-            (existing, incoming) if *existing == incoming => {}
-            (ModValue::Number(left), ModValue::Number(right)) if equal_numbers(left, &right) => {}
-            _ => return Err(self.error(format!("conflicting duplicate field '{key}'"))),
-        }
-        Ok(())
     }
 
     fn error(&self, message: String) -> LoaderError {

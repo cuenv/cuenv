@@ -122,6 +122,10 @@ fn init_errors_match_go() {
 fn module_command_errors_quote_arguments_like_go() {
     let cases: &[(&[&str], &str)] = &[
         (
+            &["mod", "init", "--language-version", "v0.18\x07"],
+            "language version \"v0.18\\a\" is not canonical (must include major, minor and patch versions)\n",
+        ),
+        (
             &["mod", "init", "--source", "a\"b\x01c"],
             "unrecognized source kind \"a\\\"b\\x01c\"\n",
         ),
@@ -153,6 +157,44 @@ fn module_command_errors_quote_arguments_like_go() {
         assert!(out.stdout.is_empty(), "{args:?}");
         assert_eq!(stderr(&out), *expected, "{args:?}");
         assert!(!dir.path().join("cue.mod").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn resolve_errors_quote_registry_values_like_go() {
+    let cases = [
+        (
+            "bad\x07.example",
+            r#"invalid registry "bad\a.example": invalid host name "bad\a.example" in registry"#,
+        ),
+        (
+            "host.example/bad\x07",
+            r#"invalid registry "host.example/bad\a": invalid reference syntax ("host.example/bad\a")"#,
+        ),
+        (
+            "host.example+bad\x07",
+            r#"invalid registry "host.example+bad\a": unknown suffix ("+bad\a"), need +insecure, +secure or no suffix)"#,
+        ),
+        (
+            "bad\x07.example=none",
+            r#"invalid module path "bad\a.example": invalid char '\a'"#,
+        ),
+        (
+            r#"inline:defaultRegistry: {registry: "host.example", prefixForTags: "bad\a"}"#,
+            r#"invalid default registry configuration: invalid tag prefix "bad\a""#,
+        ),
+    ];
+    for (registry, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let out = rscue(dir.path(), Some(registry), &["mod", "resolve", "example.com/a"]);
+        assert_eq!(out.status.code(), Some(1), "{registry:?}");
+        assert!(out.stdout.is_empty(), "{registry:?}");
+        assert_eq!(
+            stderr(&out),
+            format!("bad value for registry: {expected}\n"),
+            "{registry:?}"
+        );
+        assert!(!dir.path().join("cue.mod").exists(), "{registry:?}");
     }
 }
 

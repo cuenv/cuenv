@@ -149,7 +149,8 @@ pub fn check_path(path: &str) -> Result<(), InvalidPathError> {
         }
         if version.len() > 128 {
             return Err(Error::Message(format!(
-                "non-conforming version {version:?}"
+                "non-conforming version {}",
+                go_quote(version, '"')
             )));
         }
         check_path_without_version(if found { base } else { path })
@@ -243,7 +244,10 @@ fn check_element(element: &str, kind: PathKind) -> Result<(), Error> {
         return Err("empty path element".into());
     }
     if element.bytes().all(|byte| byte == b'.') {
-        return Err(Error::Message(format!("invalid path element {element:?}")));
+        return Err(Error::Message(format!(
+            "invalid path element {}",
+            go_quote(element, '"')
+        )));
     }
     if kind == PathKind::Module {
         if let Some(first) = element.chars().next().filter(punctuation) {
@@ -269,7 +273,8 @@ fn check_element(element: &str, kind: PathKind) -> Result<(), Error> {
         .any(|name| short.eq_ignore_ascii_case(name))
     {
         return Err(Error::Message(format!(
-            "{short:?} disallowed as path element component on Windows"
+            "{} disallowed as path element component on Windows",
+            go_quote(short, '"')
         )));
     }
     if kind != PathKind::File
