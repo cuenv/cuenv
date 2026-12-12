@@ -1,9 +1,9 @@
 //! In-process mock OCI Distribution registry for tests (`test-support` feature).
 //!
 //! Serves CUE module artifacts (`manifests`, `blobs`, `tags/list`) over plain HTTP on
-//! `127.0.0.1`, optionally behind Basic or Bearer auth, with an OCI token server (`/token`) and the
-//! CUE registry's OAuth endpoints (`/login/oauth/token`, `/login/device/code`). Every request is
-//! recorded.
+//! `127.0.0.1`, optionally behind Basic or Bearer auth and repository access restrictions, with an
+//! OCI token server (`/token`) and the CUE registry's OAuth endpoints (`/login/oauth/token`,
+//! `/login/device/code`). Every request is recorded.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -29,15 +29,23 @@ struct State {
     blobs: HashMap<(String, String), Vec<u8>>,
     /// `(repository, tag or digest)` → manifest JSON.
     manifests: HashMap<(String, String), Vec<u8>>,
+    /// Exact request target, including the query, → scripted tags page.
+    tag_pages: HashMap<String, (Vec<String>, Option<String>)>,
     bearer_token: Option<String>,
     issued_token: Option<String>,
     basic_auth: Option<String>,
     token_credential: Option<TokenCredential>,
+    repository_access: Option<RepositoryAccess>,
     oauth_refresh: Option<OAuthRefresh>,
     device_login: Option<DeviceLogin>,
     device_polls: usize,
     response_delay: Duration,
     requests: Vec<RecordedRequest>,
+}
+
+struct RepositoryAccess {
+    allowed: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    deny_with_unauthorized: bool,
 }
 
 /// A request the mock received.
@@ -154,6 +162,19 @@ impl MockRegistry {
         self.lock().basic_auth = Some(crate::auth::basic_auth(username, password));
     }
 
+    /// Denies authenticated requests to repositories rejected by `allowed`, using
+    /// either a Bearer challenge (401) or a forbidden response (403).
+    pub fn restrict_repositories(
+        &self,
+        allowed: impl Fn(&str) -> bool + Send + Sync + 'static,
+        deny_with_unauthorized: bool,
+    ) {
+        self.lock().repository_access = Some(RepositoryAccess {
+            allowed: Box::new(allowed),
+            deny_with_unauthorized,
+        });
+    }
+
     /// Accepts this refresh grant at `/login/oauth/token`.
     pub fn set_oauth_refresh(&self, refresh: OAuthRefresh) {
         self.lock().oauth_refresh = Some(refresh);
@@ -167,6 +188,17 @@ impl MockRegistry {
     /// Delays every response, widening race windows in concurrency tests.
     pub fn set_response_delay(&self, delay: Duration) {
         self.lock().response_delay = delay;
+    }
+
+    /// Serves a tag list page at an exact request target, optionally with an OCI Link header.
+    pub fn set_tag_page(&self, target: &str, tags: &[impl AsRef<str>], link: Option<&str>) {
+        self.lock().tag_pages.insert(
+            target.to_owned(),
+            (
+                tags.iter().map(|tag| tag.as_ref().to_owned()).collect(),
+                link.map(str::to_owned),
+            ),
+        );
     }
 
     /// Stores a CUE module artifact at `repository:tag`. `files` must contain `cue.mod/module.cue`.
@@ -469,15 +501,20 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
     if let Some(token) = &state.bearer_token
         && authorization != Some(format!("Bearer {token}").as_str())
     {
-        let mut response = Response::new("401 Unauthorized", "application/json", Vec::new());
-        response.headers.push((
-            "WWW-Authenticate",
-            format!(
-                "Bearer realm=\"http://{addr}/token\",service=\"mock\",scope=\"repository:{}:pull\"",
-                endpoint.repository()
-            ),
-        ));
-        return response;
+        return bearer_challenge(addr, endpoint.repository());
+    }
+    if let Some(access) = &state.repository_access
+        && !endpoint.repository().is_empty()
+        && !(access.allowed)(endpoint.repository())
+    {
+        return if access.deny_with_unauthorized {
+            bearer_challenge(addr, endpoint.repository())
+        } else {
+            json_response(
+                "403 Forbidden",
+                serde_json::json!({ "errors": [{ "code": "DENIED" }] }),
+            )
+        };
     }
     match endpoint {
         Endpoint::Ping => Response::new("200 OK", "application/json", b"{}".to_vec()),
@@ -504,6 +541,16 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
             }
         }
         Endpoint::Tags { repository } => {
+            if let Some((tags, link)) = state.tag_pages.get(target) {
+                let mut response = json_response(
+                    "200 OK",
+                    serde_json::json!({ "name": repository, "tags": tags }),
+                );
+                if let Some(link) = link {
+                    response.headers.push(("Link", link.clone()));
+                }
+                return response;
+            }
             let mut tags: Vec<&str> = state
                 .manifests
                 .keys()
@@ -518,6 +565,17 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
             Response::new("200 OK", "application/json", body.to_string().into_bytes())
         }
     }
+}
+
+fn bearer_challenge(addr: SocketAddr, repository: &str) -> Response {
+    let mut response = Response::new("401 Unauthorized", "application/json", Vec::new());
+    response.headers.push((
+        "WWW-Authenticate",
+        format!(
+            "Bearer realm=\"http://{addr}/token\",service=\"mock\",scope=\"repository:{repository}:pull\""
+        ),
+    ));
+    response
 }
 
 /// The OCI token server: `GET` issues tokens (to Basic credentials if required), `POST` handles

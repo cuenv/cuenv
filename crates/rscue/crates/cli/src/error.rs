@@ -1,6 +1,7 @@
 //! CLI error types for `rscue-cli`.
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use rscue_evaluator::EvalError;
 use rscue_export::ExportError;
@@ -44,4 +45,50 @@ pub fn plain_message(err: LoaderError) -> String {
         LoaderError::AuthError { message } | LoaderError::RegistryError { message, .. } => message,
         other => other.to_string(),
     }
+}
+
+pub(crate) fn path_error(operation: &str, path: &Path, error: io::Error) -> CliError {
+    CliError::Plain(rscue_loader::modload::format_path_error(
+        operation,
+        &path.to_string_lossy(),
+        &error,
+    ))
+}
+
+pub(crate) fn read_path_error(path: &Path, error: io::Error) -> CliError {
+    let operation = if error.kind() == io::ErrorKind::IsADirectory {
+        "read"
+    } else {
+        "open"
+    };
+    path_error(operation, path, error)
+}
+
+/// Makes module-file source positions relative to the working directory, as Go does.
+pub(crate) fn relative_module_locations(message: &str, cwd: &Path) -> String {
+    let mut output = String::with_capacity(message.len());
+    for line in message.split_inclusive('\n') {
+        let location = line.strip_prefix("    ").and_then(|line| {
+            let (before_column, column) = line.rsplit_once(':')?;
+            let (file, row) = before_column.rsplit_once(':')?;
+            let path = Path::new(file);
+            if !path.is_absolute()
+                || !matches!(path.file_name()?.to_str()?, "module.cue" | "local-module.cue")
+            {
+                return None;
+            }
+            let (levels, suffix) = cwd.ancestors().enumerate().find_map(|(levels, dir)| {
+                path.strip_prefix(dir).ok().map(|suffix| (levels, suffix))
+            })?;
+            let mut relative = if levels == 0 {
+                PathBuf::from(".")
+            } else {
+                std::iter::repeat_n("..", levels).collect::<PathBuf>()
+            };
+            relative.push(suffix);
+            Some(format!("    {}:{row}:{column}", relative.display()))
+        });
+        output.push_str(location.as_deref().unwrap_or(line));
+    }
+    output
 }

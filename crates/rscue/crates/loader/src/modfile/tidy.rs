@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use rscue_core::{FileId, Span, Spanned, VecDiagnosticSink};
+use rscue_core::{CueNumber, Span, Spanned, parse_cue_number};
 use rscue_parser::{AstArena, Decl, DeclId, EmbeddingKind, Expr, FieldLabelKind};
 
-use super::{CueModFileParser, ModValue, ModuleFile, literal, parse_static_cue};
+use super::{CueModFileParser, ModValue, ModuleFile, data, literal, parse_static_cue};
 use crate::cueversion::{EARLIEST_LANGUAGE_VERSION, LANGUAGE_VERSION};
 use crate::modload::TidyError;
 use crate::module::{check_path_without_version, go_quote, new_version, split_package_version};
@@ -87,15 +87,26 @@ pub(crate) fn init_non_strict(file: &ModuleFile) -> Result<(), TidyError> {
     init(file, false).map_err(Into::into)
 }
 
+/// Go's modfile.Format parses its output before initializing it without a path prefix.
+pub(super) fn validate_formatted(source: &str) -> Result<(), TidyError> {
+    let file = parse(Path::new("-"), source, "")?;
+    init_non_strict(&file)
+}
+
 /// Ports language-version selection and validation from modfile.parse.
 fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile, TidyError> {
+    let (parsed, arena) = data::validate(path, source).map_err(|err| err.to_string())?;
     let fields = parse_static_cue(path, source).map_err(|err| err.to_string())?;
-    let doc = ModuleSource { path, source };
-    let declared_version = fields
-        .get("language")
-        .and_then(ModValue::as_struct)
-        .and_then(|lang| lang.get("version"))
-        .and_then(ModValue::as_str);
+    let doc = ModuleSource::new(path, source, &parsed, &arena);
+    let mut declared_version = None;
+    if let Some(language) = fields.get("language") {
+        let language = language.as_struct()
+            .ok_or_else(|| doc.language_type(&["language"], language, "struct"))?;
+        if let Some(version) = language.get("version") {
+            declared_version = Some(version.as_str()
+                .ok_or_else(|| doc.language_type(&["language", "version"], version, "string"))?);
+        }
+    }
     if declared_version == Some("") && !default_language.is_empty() {
         let pos = doc.location(&["language", "version"], true);
         return Err(format!(
@@ -162,10 +173,23 @@ fn validate_schema(
             "custom",
         ],
     )?;
+    if let Some(value) = fields.get("module").filter(|v| v.as_str().is_none()) {
+        return Err(doc.conflict(&["module"], value, &[
+            ("string", "\"\"", &["72:22"]),
+            ("string", "string", &["72:12", "128:12"]),
+        ]));
+    }
+    if let Some(value) = fields.get("description").filter(|v| v.as_str().is_none()) {
+        return Err(doc.conflict(&["description"], value, &[("string", "string", &["86:17"])]));
+    }
+    doc.validate_custom(fields)?;
     if let Some(language) = fields.get("language").and_then(ModValue::as_struct) {
         doc.check_fields(language, &["language"], &["version"])?;
     }
-    if let Some(source) = fields.get("source").and_then(ModValue::as_struct) {
+    if let Some(source) = fields.get("source") {
+        let source = source.as_struct().ok_or_else(|| doc.conflict(&["source"], source, &[
+            ("struct", "{kind!:(\"self\"|\"git\")}", &["83:12", "155:11"]),
+        ]))?;
         doc.check_fields(source, &["source"], &["kind"])?;
         match source.get("kind") {
             Some(ModValue::Str(kind)) if matches!(kind.as_str(), "self" | "git") => {}
@@ -177,22 +201,43 @@ fn validate_schema(
                 ).into());
             }
             None => return Err("source.kind: internal error: cannot decode into modFile struct: cannot convert non-concrete value \"self\" | \"git\":\n    cuelang.org/go/mod/modfile/schema.cue:166:3".to_owned().into()),
-            Some(_) => {}
+            Some(value) => return Err(doc.conflict(&["source", "kind"], value, &[
+                ("string", "\"git\"", &["83:12", "166:19"]),
+                ("string", "\"self\"", &["83:12", "166:10"]),
+            ])),
         }
     }
-    for (key, dep) in fields
-        .get("deps")
-        .and_then(ModValue::as_struct)
-        .into_iter()
-        .flatten()
-    {
-        let Some(dep) = dep.as_struct() else { continue };
+    let Some(deps) = fields.get("deps") else {
+        return Ok(());
+    };
+    let deps = deps.as_struct().ok_or_else(|| doc.conflict(&["deps"], deps, &[
+        ("struct", "{[#Module]:#Dep}", &["89:10"]),
+    ]))?;
+    for (key, dep) in deps {
+        let dep = dep.as_struct().ok_or_else(|| {
+            let constraint = if allows_replaces {
+                ("struct", "{v?:(#Semver|null),default?:bool,replaceWith?:string}", &["89:21", "97:9"][..])
+            } else {
+                ("struct", "{replaceWith?:error(\"not allowed at this language version; need at least v0.17.0\"),v!:_}", &["61:15", "89:21"][..])
+            };
+            doc.conflict(&["deps", key], dep, &[constraint])
+        })?;
         doc.check_fields(dep, &["deps", key], &["v", "default", "replaceWith"])?;
         let key_label = literal::label(key);
         if dep.contains_key("replaceWith") && !allows_replaces {
             return Err(format!(
                 "invalid module file: deps.{key_label}.replaceWith: not allowed at this language version; need at least v0.17.0"
             ).into());
+        }
+        if let Some(value) = dep.get("default").filter(|v| !matches!(v, ModValue::Bool(_))) {
+            return Err(doc.conflict(&["deps", key, "default"], value, &[
+                ("bool", "bool", &["89:21", "110:14"]),
+            ]));
+        }
+        if let Some(value) = dep.get("replaceWith").filter(|v| v.as_str().is_none()) {
+            return Err(doc.conflict(&["deps", key, "replaceWith"], value, &[
+                ("string", "string", &["89:21", "122:18"]),
+            ]));
         }
         let dep_field = format!("deps.{key_label}.v");
         match dep.get("v") {
@@ -211,18 +256,101 @@ fn validate_schema(
             None if !allows_replaces => return Err(format!(
                 "{dep_field}: internal error: cannot decode into modFile struct: cannot convert non-concrete value _ & (#Semver | null):\n    cuelang.org/go/mod/modfile/schema.cue:103:8"
             ).into()),
+            Some(value) if value.as_str().is_none() => {
+                return Err(doc.conflict(&["deps", key, "v"], value, &[
+                    ("string", "=~\".\"", &["89:21", "103:8", "131:12"]),
+                    ("null", "null", &["89:21", "103:18"]),
+                ]));
+            }
             _ => {}
         }
     }
     Ok(())
 }
 
-struct ModuleSource<'a> {
+pub(super) struct ModuleSource<'a> {
     path: &'a Path,
     source: &'a str,
+    arena: &'a AstArena,
+    decls: &'a [DeclId],
 }
 
-impl ModuleSource<'_> {
+impl<'a> ModuleSource<'a> {
+    pub(super) fn new(
+        path: &'a Path,
+        source: &'a str,
+        parsed: &rscue_parser::File,
+        arena: &'a AstArena,
+    ) -> Self {
+        Self {
+            path,
+            source,
+            arena,
+            decls: arena.decl_list(parsed.decls),
+        }
+    }
+
+    pub(super) fn validate_custom(
+        &self,
+        fields: &BTreeMap<String, ModValue>,
+    ) -> Result<(), TidyError> {
+        let Some(custom) = fields.get("custom") else {
+            return Ok(());
+        };
+        let custom = custom.as_struct().ok_or_else(|| {
+            self.conflict(
+                &["custom"],
+                custom,
+                &[("struct", "{[(#Module|\"legacy\")]:{[_]:_}}", &["95:12"])],
+            )
+        })?;
+        for (namespace, entry) in custom {
+            if entry.as_struct().is_none() {
+                return Err(self.conflict(
+                    &["custom", namespace],
+                    entry,
+                    &[("struct", "{[_]:_}", &["95:34"])],
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn conflict(
+        &self,
+        path: &[&str],
+        value: &ModValue,
+        constraints: &[(&str, &str, &[&str])],
+    ) -> TidyError {
+        let field = display_path(path);
+        let position = self.location(path, true);
+        let (repr, kind) = value_for_diagnostic(value);
+        let mut error = String::new();
+        if constraints.len() > 1 {
+            error = format!("{field}: {} errors in empty disjunction:\n", constraints.len());
+        }
+        for (index, &(expected_kind, expected_value, schema_positions)) in constraints.iter().enumerate() {
+            if index > 0 {
+                error.push('\n');
+            }
+            error.push_str(&format!(
+                "{field}: conflicting values {repr} and {expected_value} (mismatched types {kind} and {expected_kind}):\n    {position}"
+            ));
+            for schema_pos in schema_positions {
+                error.push_str("\n    cuelang.org/go/mod/modfile/schema.cue:");
+                error.push_str(schema_pos);
+            }
+        }
+        error.into()
+    }
+
+    fn language_type(&self, path: &[&str], value: &ModValue, expected: &str) -> TidyError {
+        let field = display_path(path);
+        let position = self.location(path, true);
+        let (repr, kind) = value_for_diagnostic(value);
+        format!("{field}: cannot determine language version: cannot use value {repr} (type {kind}) as {expected}:\n    {position}").into()
+    }
+
     fn check_fields(
         &self,
         fields: &BTreeMap<String, ModValue>,
@@ -232,30 +360,51 @@ impl ModuleSource<'_> {
         if let Some(key) = fields.keys().find(|key| !allowed.contains(&key.as_str())) {
             let parts = [prefix, &[key.as_str()]].concat();
             let pos = self.location(&parts, false);
-            let field = parts
-                .iter()
-                .map(|key| literal::label(key))
-                .collect::<Vec<_>>()
-                .join(".");
+            let field = display_path(&parts);
             return Err(format!("{field}: field not allowed:\n    {pos}").into());
         }
         Ok(())
     }
 
     fn location(&self, field: &[&str], value: bool) -> String {
-        let (parsed, arena) =
-            rscue_parser::parse_file(FileId::new(0), self.source, &mut VecDiagnosticSink::new());
-        let offset = field_span(&arena, arena.decl_list(parsed.decls), field, value)
+        let offset = field_span(self.arena, self.decls, field, value)
             .map_or(0, |span| span.start as usize);
-        let before = &self.source.as_bytes()[..offset];
-        let line = before.iter().filter(|&&byte| byte == b'\n').count() + 1;
-        let col = before
-            .iter()
-            .rev()
-            .take_while(|&&byte| byte != b'\n')
-            .count()
-            + 1;
-        format!("{}:{line}:{col}", self.path.display())
+        data::location(self.path, self.source, offset)
+    }
+}
+
+fn display_path(path: &[&str]) -> String {
+    path.iter()
+        .map(|key| literal::label(key))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn value_for_diagnostic(value: &ModValue) -> (String, &'static str) {
+    match value {
+        ModValue::Str(text) => (go_quote(text, '"'), "string"),
+        ModValue::Bytes(bytes) => (literal::bytes(bytes), "bytes"),
+        ModValue::Number(number) => match parse_cue_number(number) {
+            Ok(CueNumber::Int(value)) => (value.to_string(), "int"),
+            _ => (number.clone(), "float"),
+        },
+        ModValue::Bool(value) => (value.to_string(), "bool"),
+        ModValue::Null => ("null".into(), "null"),
+        ModValue::Struct(fields) => {
+            let fields = fields.iter()
+                .map(|(key, value)| format!("{}:{}", literal::label(key), value_for_diagnostic(value).0))
+                .collect::<Vec<_>>()
+                .join(",");
+            (format!("{{{fields}}}"), "struct")
+        }
+        ModValue::List(items) => {
+            let items = items.iter()
+                .map(|value| value_for_diagnostic(value).0)
+                .collect::<Vec<_>>()
+                .join(",");
+            (format!("[{items}]"), "list")
+        }
+        ModValue::Other => ("_|_".into(), "bottom"),
     }
 }
 

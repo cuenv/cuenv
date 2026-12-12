@@ -1,23 +1,63 @@
 //! Runs Go `cue`'s own testscript files for `mod init`, `mod tidy` and `mod resolve`
 //! (`tests/testdata/go_scripts`) against `rscue`.
 //!
-//! This is the subset of testscript those files use: `exec cue`, `cmp`, `cmpenv`, `env`,
-//! `env-fill`, `cd`, `exists`, `stdout`/`stderr` regexes and `find-files`, each optionally
-//! negated with `!`. Each `_registry<id>` directory is served by a [`MockRegistry`], with
+//! Supports the testscript commands used by the fixtures, including `cp`, `chmod`, and
+//! `[windows] skip`. Each `_registry<id>` directory is served by a [`MockRegistry`], with
 //! `CUE_REGISTRY<id>` pointing at it, as Go's `cuetestscript.Setup` does.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use clap::CommandFactory;
 use regex::Regex;
-use rscue_loader::testing::MockRegistry;
+use rscue_loader::testing::{MockRegistry, TokenCredential};
 
 const LANGUAGE_VERSION: &str = "v0.18.0";
 
-/// Script steps that check `rscue eval`/`export` output parity gaps outside `mod` commands:
+/// Script steps that check loader and eval/export parity gaps or later mod commands.
 /// `(script, line, reason)`. Each must still fail, so a fixed gap is noticed and removed.
 const KNOWN_GAPS: &[(&str, usize, &str)] = &[
+    (
+        "inside_cuemod",
+        11,
+        "loader: reports a cue.mod directory error for an argument Go treats as an unknown file type",
+    ),
+    (
+        "inside_cuemod",
+        13,
+        "loader: rejects explicitly named cue.mod/module.cue outside cue.mod",
+    ),
+    (
+        "inside_cuemod",
+        14,
+        "loader: rejects explicitly named cue.mod/module.cue outside cue.mod",
+    ),
+    (
+        "inside_cuemod",
+        18,
+        "loader: permits loading a parent package from cue.mod",
+    ),
+    (
+        "inside_cuemod",
+        19,
+        "loader: permits loading a parent package from cue.mod",
+    ),
+    (
+        "inside_cuemod",
+        20,
+        "loader: permits loading a parent file from cue.mod",
+    ),
+    (
+        "inside_cuemod",
+        21,
+        "loader: permits loading a parent file from cue.mod",
+    ),
+    (
+        "modload_unreadable_file",
+        13,
+        "loader: unreadable dependency errors lack import context",
+    ),
     (
         "modtidy_with_build_attrs",
         20,
@@ -43,6 +83,18 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         11,
         "export orders an embedded package's fields after local fields",
     ),
+    (
+        "registry_lazy_config",
+        15,
+        "loader: registry errors lack import context",
+    ),
+    (
+        "registry_nocache",
+        41,
+        "loader: external dependency errors lack import and cache setup context",
+    ),
+    ("registry_nocache", 45, "mod get is a later slice"),
+    ("registry_nocache", 53, "mod publish is a later slice"),
 ];
 
 #[test]
@@ -116,6 +168,21 @@ impl Script {
                 continue;
             }
             let number = index + 1;
+            if line.starts_with("[windows] skip ") {
+                if cfg!(windows) {
+                    return Ok(());
+                }
+                continue;
+            }
+            // These standalone smoke checks cover commands outside the module CLI scope.
+            if name == "registry_nocache"
+                && let Some(command @ ("fmt" | "def")) = line.strip_prefix("exec cue ")
+                    .and_then(|args| args.split_whitespace().next())
+                && rscue_cli::args::Cli::command().find_subcommand(command).is_none()
+            {
+                eprintln!("{name}:{number}: skipped unsupported `{line}`");
+                continue;
+            }
             let result = script.command(line);
             let known_gap = KNOWN_GAPS
                 .iter()
@@ -167,11 +234,21 @@ impl Script {
         let mut registries = Vec::new();
         for id in registry_ids(&work) {
             let registry = MockRegistry::start();
-            push_modules(&registry, &work.join(format!("_registry{id}")));
-            env.insert(
-                format!("CUE_REGISTRY{id}"),
-                format!("{}+insecure", registry.host()),
-            );
+            let dir = work.join(format!("_registry{id}"));
+            let prefix = std::fs::read_to_string(work.join(format!("_registry{id}_prefix")))
+                .unwrap_or_default();
+            let prefix = prefix.trim();
+            push_modules(&registry, &dir, prefix);
+            let auth_config = dir.join("auth.json");
+            if auth_config.is_file() {
+                configure_auth(&registry, &auth_config);
+            }
+            let location = if prefix.is_empty() {
+                registry.host()
+            } else {
+                format!("{}/{prefix}", registry.host())
+            };
+            env.insert(format!("CUE_REGISTRY{id}"), format!("{location}+insecure"));
             env.insert(format!("DEBUG_REGISTRY{id}_HOST"), registry.host());
             registries.push(registry);
         }
@@ -216,6 +293,20 @@ impl Script {
             ("cd", [dir]) => {
                 self.cwd = self.path(dir);
                 Ok(())
+            }
+            ("cp", [from, to]) => std::fs::copy(self.path(from), self.path(to))
+                .map(|_| ())
+                .map_err(|e| format!("cp {from} {to}: {e}")),
+            #[cfg(unix)]
+            ("chmod", [mode, path]) => {
+                use std::os::unix::fs::PermissionsExt;
+
+                let permissions = u32::from_str_radix(mode, 8).map_err(|e| e.to_string())?;
+                std::fs::set_permissions(
+                    self.path(path),
+                    std::fs::Permissions::from_mode(permissions),
+                )
+                .map_err(|e| format!("chmod {mode} {path}: {e}"))
             }
             ("exists", paths) => {
                 for path in paths {
@@ -382,6 +473,31 @@ impl Script {
     }
 }
 
+/// Configures the Basic and token-server auth used by the ported Go fixtures.
+fn configure_auth(registry: &MockRegistry, path: &Path) {
+    let data = std::fs::read(path).unwrap();
+    let config: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    if config["useTokenServer"].as_bool().unwrap_or(false) {
+        registry.require_bearer_token("ok-token-for-registrytest");
+        registry.require_token_credentials(TokenCredential::RefreshToken(
+            "registrytest-refresh".to_owned(),
+        ));
+    } else {
+        registry.require_basic_auth(
+            config["username"].as_str().unwrap(),
+            config["password"].as_str().unwrap(),
+        );
+    }
+    if let Some(allow) = config["acl"]["allow"].as_array() {
+        let allowed =
+            regex::RegexSet::new(allow.iter().map(|pattern| pattern.as_str().unwrap())).unwrap();
+        registry.restrict_repositories(
+            move |repository| allowed.is_match(repository),
+            config["always401"].as_bool().unwrap_or(false),
+        );
+    }
+}
+
 /// The `<id>` of each `_registry<id>` directory (the plain `_registry` has an empty id).
 fn registry_ids(work: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(work) else {
@@ -400,10 +516,13 @@ fn registry_ids(work: &Path) -> Vec<String> {
 }
 
 /// Pushes each `<path with _ for />_<version>` module directory, as Go's `modregistrytest` reads them.
-fn push_modules(registry: &MockRegistry, dir: &Path) {
+fn push_modules(registry: &MockRegistry, dir: &Path, prefix: &str) {
     let module_line = Regex::new(r#"(?m)^module:\s*"([^"]+)""#).unwrap();
     for entry in std::fs::read_dir(dir).unwrap() {
         let module_dir = entry.unwrap().path();
+        if !module_dir.is_dir() {
+            continue;
+        }
         let files: Vec<(String, Vec<u8>)> = files_under(&module_dir)
             .into_iter()
             .map(|file| {
@@ -425,7 +544,12 @@ fn push_modules(registry: &MockRegistry, dir: &Path) {
         let version = dir_name
             .strip_prefix(&format!("{}_", base.replace('/', "_")))
             .unwrap_or_else(|| panic!("{dir_name} does not match module {module}"));
-        registry.push_module(base, version, &files);
+        let repository = if prefix.is_empty() {
+            base.to_owned()
+        } else {
+            format!("{prefix}/{base}")
+        };
+        registry.push_module(&repository, version, &files);
     }
 }
 

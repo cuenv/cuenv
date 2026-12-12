@@ -61,16 +61,27 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let cli = match Cli::try_parse_from(args) {
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let module = args::try_parse_mod(&args);
+    let work_dir = if let Some(path) = module.as_ref().and_then(|module| module.chdir.as_ref()) {
+        let joined = work_dir.join(path);
+        if allow_set_cwd && let Err(err) = std::env::set_current_dir(&joined) {
+            let error = error::path_error("chdir", path, err);
+            let _ = stderr.write_str(&format!("{error}\n"));
+            let _ = stderr.flush();
+            return 1;
+        }
+        joined
+    } else {
+        work_dir
+    };
+    let parsed = match module {
+        Some(module) => module.parsed,
+        None => Cli::try_parse_from(args).map_err(|err| (err.exit_code(), err.to_string())),
+    };
+    let cli = match parsed {
         Ok(cli) => cli,
-        Err(err) => {
-            if let Some(message) = commands::mod_tidy::unknown_flag(&err) {
-                let _ = stderr.write_str(&format!("{message}\n"));
-                let _ = stderr.flush();
-                return 1;
-            }
-            let exit_code = err.exit_code();
-            let msg = err.to_string();
+        Err((exit_code, msg)) => {
             if exit_code == 0 {
                 let _ = stdout.write_str(&msg);
                 let _ = stdout.flush();
@@ -112,6 +123,7 @@ where
         Ok(code) => code,
         Err(CliError::Reported { .. }) => 1,
         Err(CliError::Plain(message)) => {
+            let message = error::relative_module_locations(&message, &ctx.work_dir);
             let _ = ctx.stderr.write_str(&format!("{message}\n"));
             let _ = ctx.stderr.flush();
             1

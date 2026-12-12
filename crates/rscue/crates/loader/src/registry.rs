@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use ureq::Agent;
+use ureq::{Agent, ResponseExt};
 use ureq::http::{HeaderMap, StatusCode, Uri};
 
 use crate::auth::Environment;
@@ -320,12 +320,25 @@ impl UreqOciRegistryClient {
         &self,
         loc: &RegistryLocation,
         url: &str,
+        required: &Scope,
         accept: Option<&str>,
         lookup: Option<(&str, &str)>,
-    ) -> Result<(Vec<u8>, HeaderMap), LoaderError> {
-        let required = Scope::repository_pull(&loc.repository);
-        let mut resp = self.auth.send(loc.scheme, &loc.host, &required, |authorization| {
-            let mut req = self.agent.get(url);
+    ) -> Result<(Vec<u8>, HeaderMap, Uri), LoaderError> {
+        let uri = url
+            .parse::<Uri>()
+            .map_err(|error| tags_error(loc, error.to_string()))?;
+        let scheme = uri
+            .scheme_str()
+            .ok_or_else(|| tags_error(loc, "missing HTTP scheme".to_owned()))?;
+        let authority = uri
+            .authority()
+            .ok_or_else(|| tags_error(loc, "missing HTTP host".to_owned()))?
+            .as_str();
+        // A pagination link can refer to a different host. Resolve credentials using
+        // the request's own host, just as Go's OCI transport does.
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        let mut resp = self.auth.send(scheme, host, required, |authorization| {
+            let mut req = self.agent.get(&uri);
             if let Some(acc) = accept {
                 req = req.header("Accept", acc);
             }
@@ -379,7 +392,8 @@ impl UreqOciRegistryClient {
                 status: Some(status.as_u16()),
                 message: format!("failed reading response body: {e}"),
             })?;
-        Ok((bytes, std::mem::take(resp.headers_mut())))
+        let response_url = resp.get_uri().clone();
+        Ok((bytes, std::mem::take(resp.headers_mut()), response_url))
     }
 }
 
@@ -395,8 +409,14 @@ impl OciRegistryClient for UreqOciRegistryClient {
             loc.scheme, loc.host, loc.repository, loc.tag
         );
         let accept = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/json";
-        let (bytes, _) =
-            self.get_with_oci_auth(&loc, &url, Some(accept), Some((base_module, version)))?;
+        let required = Scope::repository_pull(&loc.repository);
+        let (bytes, _, _) = self.get_with_oci_auth(
+            &loc,
+            &url,
+            &required,
+            Some(accept),
+            Some((base_module, version)),
+        )?;
         serde_json::from_slice::<OciModuleManifest>(&bytes).map_err(|e| {
             LoaderError::RegistryError {
                 host: loc.host,
@@ -417,7 +437,8 @@ impl OciRegistryClient for UreqOciRegistryClient {
             "{}://{}/v2/{}/blobs/{}",
             loc.scheme, loc.host, loc.repository, digest
         );
-        let (bytes, _) = self.get_with_oci_auth(&loc, &url, None, None)?;
+        let required = Scope::repository_pull(&loc.repository);
+        let (bytes, _, _) = self.get_with_oci_auth(&loc, &url, &required, None, None)?;
         verify_digest(digest, &bytes, &loc.host)?;
         Ok(bytes)
     }
@@ -436,15 +457,19 @@ impl OciRegistryClient for UreqOciRegistryClient {
             loc.scheme, loc.host, loc.repository
         );
         let mut next = format!("{endpoint}?n={TAG_PAGE_SIZE}");
+        let pull = Scope::repository_pull(&loc.repository);
+        let unscoped = Scope::default();
+        let mut required = &pull;
         let mut seen = HashSet::new();
         let mut versions = Vec::new();
         loop {
             if !seen.insert(next.clone()) {
                 return Err(tags_error(&loc, "repeated pagination URL".to_owned()));
             }
-            let (bytes, headers) = match self.get_with_oci_auth(
+            let (bytes, headers, response_url) = match self.get_with_oci_auth(
                 &loc,
                 &next,
+                required,
                 Some("application/json"),
                 Some((base_module, "")),
             ) {
@@ -463,16 +488,26 @@ impl OciRegistryClient for UreqOciRegistryClient {
                     .filter(|v| semver::is_valid(v))
                     .map(str::to_owned),
             );
-            if tags.len() < TAG_PAGE_SIZE {
+            // Go CUE leaves the size at the OCI client's default, which is 1000.
+            // Its pager only consults Link when exactly that many tags were returned.
+            if tags.len() != TAG_PAGE_SIZE {
                 break;
             }
             next = match headers.get("link").and_then(|value| value.to_str().ok()) {
-                Some(link) if !link.is_empty() => tags_next_url(&next, link).map_err(|error| {
-                    tags_error(&loc, format!("invalid Link header in response: {error}"))
-                })?,
+                Some(link) if !link.is_empty() => {
+                    required = &unscoped;
+                    tags_next_url(&response_url, link).map_err(|error| {
+                        tags_error(&loc, format!("invalid Link header in response: {error}"))
+                    })?
+                }
                 _ => {
+                    required = &pull;
                     let last = tags.last().expect("a full page contains at least one tag");
-                    format!("{endpoint}?last={}&n={TAG_PAGE_SIZE}", escape_query(last))
+                    if last.is_empty() {
+                        format!("{endpoint}?n={TAG_PAGE_SIZE}")
+                    } else {
+                        format!("{endpoint}?last={}&n={TAG_PAGE_SIZE}", escape_query(last))
+                    }
                 }
             };
         }
@@ -489,20 +524,22 @@ fn tags_error(loc: &RegistryLocation, message: String) -> LoaderError {
     }
 }
 
-/// Ports the OCI client's `nextLink`, limiting the attached credentials to the original origin.
-fn tags_next_url(current: &str, header: &str) -> Result<String, String> {
+/// Resolves the OCI client's next-page link relative to the response URL.
+fn tags_next_url(current: &Uri, header: &str) -> Result<String, String> {
     let link = header
         .strip_prefix('<')
         .ok_or_else(|| format!("no initial < character in Link={header:?}"))?;
     let (link, _) = link
         .split_once('>')
         .ok_or_else(|| format!("no > character in Link={header:?}"))?;
+    let link = link.split_once('#').map_or(link, |(url, _)| url);
     let invalid = || format!("invalid URL in Link={header:?}");
-    let current: Uri = current.parse().map_err(|_| invalid())?;
     let scheme = current.scheme_str().ok_or_else(invalid)?;
     let host = current.authority().ok_or_else(invalid)?;
     let origin = format!("{scheme}://{host}");
-    let next = if link.starts_with("https://") || link.starts_with("http://") {
+    let next = if link.is_empty() {
+        current.to_string()
+    } else if link.parse::<Uri>().is_ok_and(|uri| uri.scheme().is_some()) {
         link.to_owned()
     } else if link.starts_with("//") {
         format!("{scheme}:{link}")
@@ -515,10 +552,45 @@ fn tags_next_url(current: &str, header: &str) -> Result<String, String> {
         format!("{origin}{parent}/{link}")
     };
     let uri: Uri = next.parse().map_err(|_| invalid())?;
-    if uri.scheme_str() != current.scheme_str() || uri.authority() != current.authority() {
-        return Err(format!("pagination URL in Link={header:?} changes registry origin"));
+    let path = uri.path();
+    if !path.split('/').any(|segment| matches!(segment, "." | "..")) {
+        return Ok(next);
     }
-    Ok(next)
+
+    // Resolve literal path segments as Go's net/url does. Encoded dots are preserved.
+    let mut normalized = String::from("/");
+    let mut first = true;
+    for segment in path.split('/') {
+        match segment {
+            "." => first = false,
+            ".." => {
+                normalized.truncate(normalized[1..].rfind('/').map_or(1, |index| index + 1));
+                first = normalized.len() == 1;
+            }
+            _ => {
+                if !first {
+                    normalized.push('/');
+                }
+                normalized.push_str(segment);
+                first = false;
+            }
+        }
+    }
+    if path.ends_with("/.") || path.ends_with("/..") {
+        normalized.push('/');
+    }
+    if normalized.starts_with("//") {
+        normalized.remove(0);
+    }
+    if let Some(query) = uri.query() {
+        normalized.push('?');
+        normalized.push_str(query);
+    }
+    let mut parts = uri.into_parts();
+    parts.path_and_query = Some(normalized.parse().map_err(|_| invalid())?);
+    Uri::from_parts(parts)
+        .map(|uri| uri.to_string())
+        .map_err(|_| invalid())
 }
 
 fn escape_query(value: &str) -> String {
@@ -526,6 +598,8 @@ fn escape_query(value: &str) -> String {
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
             encoded.push(char::from(byte));
+        } else if byte == b' ' {
+            encoded.push('+');
         } else {
             let _ = write!(encoded, "%{byte:02X}");
         }
@@ -644,17 +718,20 @@ mod tests {
     use std::thread;
 
     #[test]
-    fn pagination_links_keep_registry_origin() {
-        let current = "https://example.com/v2/module/tags/list?n=1000";
+    fn pagination_links_resolve_against_previous_page() {
+        let current = "https://example.com/v2/module/tags/list?n=1000".parse().unwrap();
         assert_eq!(
-            tags_next_url(current, r#"<?last=v0.1.0&n=1000>; rel="next""#).unwrap(),
+            tags_next_url(&current, r#"<?last=v0.1.0&n=1000>; rel="next""#).unwrap(),
             "https://example.com/v2/module/tags/list?last=v0.1.0&n=1000"
         );
         assert_eq!(
-            tags_next_url(current, r#"</v2/module/tags/list?last=v0.1.0>; rel="next""#).unwrap(),
+            tags_next_url(&current, r#"</v2/module/tags/list?last=v0.1.0>; rel="next""#).unwrap(),
             "https://example.com/v2/module/tags/list?last=v0.1.0"
         );
-        assert!(tags_next_url(current, "<https://other.example/tags>; rel=next").is_err());
+        assert_eq!(
+            tags_next_url(&current, "<https://other.example/tags>; rel=next").unwrap(),
+            "https://other.example/tags"
+        );
     }
 
     #[test]

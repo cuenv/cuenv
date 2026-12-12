@@ -99,6 +99,33 @@ fn login_errors_match_go() {
     assert!(!dir.path().join("logins.json").exists());
 }
 
+#[test]
+fn login_reports_an_unavailable_config_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rscue"))
+        .arg("login")
+        .current_dir(dir.path())
+        .env("CUE_REGISTRY", "r.example")
+        .env_remove("CUE_CONFIG_DIR")
+        .env_remove("HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("APPDATA")
+        .output()
+        .unwrap();
+    let reason = if cfg!(windows) {
+        "%AppData% is not defined"
+    } else if cfg!(target_os = "macos") {
+        "$HOME is not defined"
+    } else {
+        "neither $XDG_CONFIG_HOME nor $HOME are defined"
+    };
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(stderr(&out), format!(
+        "cannot find the path to store CUE registry logins: cannot determine system config directory (consider setting $CUE_CONFIG_DIR): {reason}\n"
+    ));
+}
+
 /// Registry parse errors print as Go `cue` v0.18.0 prints them: bare for the argument, which has
 /// no catch-all default, and as a bad `CUE_REGISTRY` value otherwise.
 #[test]

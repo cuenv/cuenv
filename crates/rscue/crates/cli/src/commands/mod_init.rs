@@ -1,16 +1,13 @@
 //! `rscue mod init`: writes `cue.mod/module.cue` for a new module, like Go `cue mod init`.
 
-use std::cmp::Ordering;
+use std::io::ErrorKind;
 
 use rscue_loader::cueversion::{LANGUAGE_VERSION, check_language_version};
-use rscue_loader::{LanguageConfig, ModuleFile, SourceConfig, module, semver};
+use rscue_loader::{LanguageConfig, ModuleFile, SourceConfig, module};
 
 use crate::args::ModInitArgs;
-use crate::error::CliError;
+use crate::error::{CliError, path_error};
 use crate::traits::{CliCommand, CliContext};
-
-/// The earliest language version whose module files may declare `source`.
-const SOURCE_LANGUAGE_VERSION: &str = "v0.9.0-alpha.0";
 
 /// Executes `rscue mod init [module] [--source KIND] [--language-version VERSION]`.
 #[derive(Clone, Debug)]
@@ -49,11 +46,6 @@ impl ModInitCommand {
             version => version,
         };
         let version = check_language_version(version).map_err(CliError::Plain)?;
-        if source.is_some() && semver::compare(version, SOURCE_LANGUAGE_VERSION) == Ordering::Less {
-            return Err(CliError::Plain(format!(
-                "invalid module file: source: not allowed at this language version; need at least {SOURCE_LANGUAGE_VERSION}"
-            )));
-        }
         let (base_module, major, _) = module::split_package_version(module);
         Ok(ModuleFile {
             module: module.into(),
@@ -80,10 +72,17 @@ impl CliCommand for ModInitCommand {
         if cue_mod.exists() {
             return Err(CliError::Plain("cue.mod already exists".into()));
         }
-        let file = self.module_file(module)?;
-        std::fs::create_dir_all(&cue_mod).map_err(|e| CliError::Plain(e.to_string()))?;
-        std::fs::write(cue_mod.join("module.cue"), file.format())
-            .map_err(|e| CliError::Plain(e.to_string()))?;
+        let data = self
+            .module_file(module)?
+            .format_checked()
+            .map_err(|error| CliError::Plain(error.to_string()))?;
+        match std::fs::create_dir(&cue_mod) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(path_error("mkdir", &cue_mod, error)),
+        }
+        let path = cue_mod.join("module.cue");
+        std::fs::write(&path, data).map_err(|error| path_error("open", &path, error))?;
         Ok(0)
     }
 }

@@ -25,6 +25,128 @@ fn client(spec: &str) -> UreqOciRegistryClient {
     )
 }
 
+const TAGS_FIRST_PAGE: &str = "/v2/example.com/foo/bar/tags/list?n=1000";
+const TAGS_LAST_PAGE: &str = "/v2/example.com/foo/bar/tags/list?last=v0.2.0&n=1000";
+const TAGS_LINK_PAGE: &str = "/v2/example.com/foo/bar/tags/list?n=50&last=v0.2.0";
+
+fn full_tags_page() -> Vec<String> {
+    (0..999)
+        .map(|n| format!("ignored-{n:03}"))
+        .chain(["v0.2.0".to_owned()])
+        .collect()
+}
+
+#[test]
+fn listing_follows_link_after_a_full_page_and_stops_on_a_short_page() {
+    let registry = MockRegistry::start();
+    registry.set_tag_page(
+        TAGS_FIRST_PAGE,
+        &full_tags_page(),
+        Some(r#"<../tags/./list?n=50&last=v0.2.0>; rel="next""#),
+    );
+    registry.set_tag_page(TAGS_LINK_PAGE, &["v0.10.0"], Some("<ignored>; rel=next"));
+
+    assert_eq!(
+        client(&registry.host())
+            .list_module_versions("example.com/foo/bar")
+            .unwrap(),
+        ["v0.2.0", "v0.10.0"]
+    );
+    assert_eq!(
+        registry.requests(),
+        [
+            format!("GET {TAGS_FIRST_PAGE}"),
+            format!("GET {TAGS_LINK_PAGE}"),
+        ]
+    );
+}
+
+#[test]
+fn listing_without_link_uses_the_last_tag_after_a_full_page() {
+    let registry = MockRegistry::start();
+    registry.set_tag_page(TAGS_FIRST_PAGE, &full_tags_page(), None);
+    registry.set_tag_page(TAGS_LAST_PAGE, &["v0.10.0"], None);
+
+    assert_eq!(
+        client(&registry.host())
+            .list_module_versions("example.com/foo/bar")
+            .unwrap(),
+        ["v0.2.0", "v0.10.0"]
+    );
+    assert_eq!(
+        registry.requests(),
+        [
+            format!("GET {TAGS_FIRST_PAGE}"),
+            format!("GET {TAGS_LAST_PAGE}"),
+        ]
+    );
+}
+
+#[test]
+fn listing_stops_on_an_empty_final_page() {
+    let registry = MockRegistry::start();
+    registry.set_tag_page(TAGS_FIRST_PAGE, &full_tags_page(), None);
+    registry.set_tag_page(TAGS_LAST_PAGE, &[] as &[&str], Some("<ignored>; rel=next"));
+
+    assert_eq!(
+        client(&registry.host())
+            .list_module_versions("example.com/foo/bar")
+            .unwrap(),
+        ["v0.2.0"]
+    );
+    assert_eq!(
+        registry.requests(),
+        [
+            format!("GET {TAGS_FIRST_PAGE}"),
+            format!("GET {TAGS_LAST_PAGE}"),
+        ]
+    );
+}
+
+#[test]
+fn listing_stops_when_the_registry_returns_more_than_requested() {
+    let registry = MockRegistry::start();
+    let mut tags = full_tags_page();
+    tags.push("v0.3.0".to_owned());
+    registry.set_tag_page(TAGS_FIRST_PAGE, &tags, Some("invalid Link"));
+
+    assert_eq!(
+        client(&registry.host())
+            .list_module_versions("example.com/foo/bar")
+            .unwrap(),
+        ["v0.2.0", "v0.3.0"]
+    );
+    assert_eq!(registry.requests(), [format!("GET {TAGS_FIRST_PAGE}")]);
+}
+
+#[test]
+fn listing_follows_cross_host_links_without_forwarding_credentials() {
+    let registry = MockRegistry::start();
+    let other = MockRegistry::start();
+    registry.require_bearer_token("registry-token");
+    registry.set_tag_page(
+        TAGS_FIRST_PAGE,
+        &full_tags_page(),
+        Some(&format!("<http://{}{TAGS_LINK_PAGE}>; rel=next", other.host())),
+    );
+    other.set_tag_page(TAGS_LINK_PAGE, &["v0.10.0"], None);
+
+    assert_eq!(
+        client(&registry.host())
+            .list_module_versions("example.com/foo/bar")
+            .unwrap(),
+        ["v0.2.0", "v0.10.0"]
+    );
+    assert_eq!(
+        registry.recorded_requests().last().unwrap().authorization.as_deref(),
+        Some("Bearer registry-token"),
+    );
+    let requests = other.recorded_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].target, TAGS_LINK_PAGE);
+    assert_eq!(requests[0].authorization, None);
+}
+
 #[test]
 fn inline_hash_as_tag_config_lists_and_fetches_only_matching_module() {
     let registry = MockRegistry::start();

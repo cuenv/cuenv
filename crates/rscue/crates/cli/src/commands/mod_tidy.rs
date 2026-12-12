@@ -2,7 +2,7 @@
 
 use std::cell::OnceCell;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use rscue_loader::modload::{self, CacheRegistry, Registry, TidyError, TidyOptions};
@@ -12,8 +12,8 @@ use rscue_loader::{
 };
 
 use super::module_root::find_module_root;
-use crate::args::ModTidyArgs;
-use crate::error::{CliError, plain_message};
+use crate::args::{ModTidyArgs, pflag_bool};
+use crate::error::{CliError, path_error, plain_message, read_path_error};
 use crate::traits::{CliCommand, CliContext};
 
 /// Executes `rscue mod tidy [--check] [--local-only]`.
@@ -68,7 +68,7 @@ impl CliCommand for ModTidyCommand {
                 Some(module) => module,
                 None => {
                     let source = fs::read_to_string(&module_path)
-                        .map_err(|error| path_error("open", &module_path, error))?;
+                        .map_err(|error| read_path_error(&module_path, error))?;
                     CueModFileParser
                         .parse_non_strict(Path::new("cue.mod/module.cue"), &source)
                         .map_err(|error| CliError::Plain(error.to_string()))?
@@ -85,37 +85,13 @@ impl CliCommand for ModTidyCommand {
     }
 }
 
-/// Boolean spelling accepted by Go's pflag.
 fn parse_bool_flag(flag: &str, value: Option<&str>) -> Result<bool, CliError> {
-    match value {
-        Some("1" | "t" | "T" | "true" | "TRUE" | "True") => Ok(true),
-        Some("0" | "f" | "F" | "false" | "FALSE" | "False") | None => Ok(false),
-        Some(value) => Err(CliError::Plain(format!(
-            "invalid argument {value:?} for {flag:?} flag: must be true or false"
-        ))),
-    }
-}
-
-/// Converts Clap's unknown-option diagnostic for the tidy command to Go's wording.
-pub(crate) fn unknown_flag(error: &clap::Error) -> Option<String> {
-    use clap::error::{ContextKind, ErrorKind};
-
-    if error.kind() != ErrorKind::UnknownArgument
-        || !error
-            .get(ContextKind::Usage)?
-            .to_string()
-            .contains("mod tidy [")
-    {
-        return None;
-    }
-    let flag = error.get(ContextKind::InvalidArg)?.to_string();
-    if flag.starts_with("--") {
-        let name = flag.split('=').next()?;
-        Some(format!("unknown flag: {name}"))
-    } else {
-        let name = flag.strip_prefix('-')?.chars().next()?;
-        Some(format!("unknown shorthand flag: {name:?} in {flag}"))
-    }
+    let value = value.unwrap_or("false");
+    pflag_bool(value).map_err(|reason| {
+        CliError::Plain(format!(
+            "invalid argument {value:?} for {flag:?} flag: {reason}"
+        ))
+    })
 }
 
 /// Go `suggestModCommand`.
@@ -142,7 +118,7 @@ fn write_module_file(path: &Path, data: &str) -> Result<(), CliError> {
     match fs::read(path) {
         Ok(old) if old == data.as_bytes() => return Ok(()),
         Err(error) if error.kind() != ErrorKind::NotFound => {
-            return Err(path_error("open", path, error));
+            return Err(read_path_error(path, error));
         }
         _ => {}
     }
@@ -163,18 +139,6 @@ fn remove_local_file(path: &Path) -> Result<(), CliError> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(path_error("remove", path, error)),
     }
-}
-
-fn path_error(operation: &str, path: &Path, error: io::Error) -> CliError {
-    let message = error.to_string();
-    let message = message
-        .split_once(" (os error ")
-        .map_or(&*message, |(message, _)| message);
-    let mut message = message.to_owned();
-    if let Some(first) = message.get_mut(..1) {
-        first.make_ascii_lowercase();
-    }
-    CliError::Plain(format!("{operation} {}: {message}", path.display()))
 }
 
 /// Go `getLazyRegistry` and `modconfig.LazyRegistry`, initialized on its first use.

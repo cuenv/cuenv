@@ -32,6 +32,9 @@ pub(super) fn module_file(file: &ModuleFile) -> String {
             if dep.default {
                 fields.push(Field::new("default", Value::literal("true".into())));
             }
+            if let Some(replacement) = dep.replace_with.as_deref().filter(|path| !path.is_empty()) {
+                fields.push(Field::new("replaceWith", Value::string(replacement)));
+            }
             Field::new(key, Value::structure(fields))
         });
         fields.push(Field::new("deps", Value::structure(deps.collect())));

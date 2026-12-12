@@ -138,7 +138,7 @@ pub fn config_dir(env: &Environment) -> Result<PathBuf, LoaderError> {
         }
     };
     base.map(|dir| dir.join("cue"))
-        .map_err(|e| auth_error(format!("cannot determine system config directory: {e}")))
+        .map_err(|e| auth_error(format!("cannot determine system config directory (consider setting $CUE_CONFIG_DIR): {e}")))
 }
 
 /// `logins.json` in [`config_dir`].

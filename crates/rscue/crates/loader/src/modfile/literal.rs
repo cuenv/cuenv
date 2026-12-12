@@ -7,31 +7,32 @@ use std::sync::LazyLock;
 use rscue_core::{CueFloat, CueNumber, parse_cue_float, parse_cue_number};
 
 use crate::import_path::is_valid_cue_package_ident;
+use crate::module::go_is_print;
 
 /// CUE's `ast.NewStringLabel` keeps regular identifiers bare.
 pub(crate) fn label(name: &str) -> String {
     if !name.starts_with('_') && is_valid_cue_package_ident(name) {
         name.to_owned()
     } else {
-        quote(name, '"', false)
+        quote(name.as_bytes(), '"', false)
     }
 }
 
 /// CUE's `exporter.string` uses multiline form for values containing a newline.
 pub(crate) fn string(value: &str) -> String {
-    quote(value, '"', value.contains('\n'))
+    quote(value.as_bytes(), '"', value.contains('\n'))
 }
 
 /// CUE's `exporter.bytes` uses single quotes and the same multiline rule.
-pub(crate) fn bytes(value: &str) -> String {
-    quote(value, '\'', value.contains('\n'))
+pub(crate) fn bytes(value: &[u8]) -> String {
+    quote(value, '\'', value.contains(&b'\n'))
 }
 
 /// CUE's `literal.Form.Append` and `appendEscapedRune`, before reindentation.
-fn quote(value: &str, delimiter: char, multiline: bool) -> String {
+fn quote(value: &[u8], delimiter: char, multiline: bool) -> String {
     let delim = delimiter.to_string().repeat(if multiline { 3 } else { 1 });
     let hashes = if multiline {
-        "#".repeat(required_hash_count(value, &delim, delimiter))
+        "#".repeat(required_hash_count(value, delimiter as u8))
     } else {
         String::new()
     };
@@ -41,32 +42,36 @@ fn quote(value: &str, delimiter: char, multiline: bool) -> String {
     if multiline {
         out.push('\n');
     }
-    for ch in value.chars() {
-        match ch {
-            '\n' if multiline => out.push(ch),
-            '\\' => push_escape(&mut out, &hashes, ch),
-            ch if ch == delimiter && !multiline => push_escape(&mut out, &hashes, ch),
-            '\x07' => push_escape(&mut out, &hashes, 'a'),
-            '\x08' => push_escape(&mut out, &hashes, 'b'),
-            '\x0c' => push_escape(&mut out, &hashes, 'f'),
-            '\n' => push_escape(&mut out, &hashes, 'n'),
-            '\r' => push_escape(&mut out, &hashes, 'r'),
-            '\t' => push_escape(&mut out, &hashes, 't'),
-            '\x0b' => push_escape(&mut out, &hashes, 'v'),
-            '"' | '\'' => out.push(ch),
-            ch if ch.escape_debug().next() == Some(ch) => out.push(ch),
-            ch => {
-                out.push('\\');
-                out.push_str(&hashes);
-                let code = u32::from(ch);
-                if delimiter == '\'' && (code < 0x20 || code == 0x7f) {
-                    let _ = write!(out, "x{code:02x}");
-                } else if code < 0x10000 {
-                    let _ = write!(out, "u{code:04x}");
-                } else {
-                    let _ = write!(out, "U{code:08x}");
+    for chunk in value.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            match ch {
+                '\n' if multiline => out.push(ch),
+                '\\' => push_escape(&mut out, &hashes, ch),
+                ch if ch == delimiter && !multiline => push_escape(&mut out, &hashes, ch),
+                '\x07' => push_escape(&mut out, &hashes, 'a'),
+                '\x08' => push_escape(&mut out, &hashes, 'b'),
+                '\x0c' => push_escape(&mut out, &hashes, 'f'),
+                '\n' => push_escape(&mut out, &hashes, 'n'),
+                '\r' => push_escape(&mut out, &hashes, 'r'),
+                '\t' => push_escape(&mut out, &hashes, 't'),
+                '\x0b' => push_escape(&mut out, &hashes, 'v'),
+                ch if go_is_print(ch) => out.push(ch),
+                ch => {
+                    out.push('\\');
+                    out.push_str(&hashes);
+                    let code = u32::from(ch);
+                    if delimiter == '\'' && (code < 0x20 || code == 0x7f) {
+                        let _ = write!(out, "x{code:02x}");
+                    } else if code < 0x10000 {
+                        let _ = write!(out, "u{code:04x}");
+                    } else {
+                        let _ = write!(out, "U{code:08x}");
+                    }
                 }
             }
+        }
+        for byte in chunk.invalid() {
+            let _ = write!(out, "\\{hashes}x{byte:02x}");
         }
     }
     if multiline {
@@ -84,12 +89,16 @@ fn push_escape(out: &mut String, hashes: &str, escaped: char) {
 }
 
 /// CUE's `literal.Form.requiredHashCount` escapes runs that look like closing quotes.
-fn required_hash_count(mut value: &str, delim: &str, delimiter: char) -> usize {
+fn required_hash_count(value: &[u8], delimiter: u8) -> usize {
     let mut count = 0;
-    while let Some((_, rest)) = value.split_once(delim) {
-        let rest = rest.trim_start_matches(delimiter);
-        value = rest.trim_start_matches('#');
-        count = count.max(rest.len() - value.len() + 1);
+    let mut remaining = value;
+    while let Some(start) = remaining.windows(3).position(|run| run == [delimiter; 3]) {
+        remaining = &remaining[start + 3..];
+        let quotes = remaining.iter().take_while(|&&byte| byte == delimiter).count();
+        remaining = &remaining[quotes..];
+        let hashes = remaining.iter().take_while(|&&byte| byte == b'#').count();
+        remaining = &remaining[hashes..];
+        count = count.max(hashes + 1);
     }
     count
 }

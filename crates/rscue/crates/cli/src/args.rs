@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rscue_export::ExportFormat;
 
+mod mod_compat;
+pub(crate) use mod_compat::{pflag_bool, try_parse_mod};
+
 /// Output encoding accepted by `--out`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormatArg {
@@ -77,8 +80,10 @@ pub struct ModArgs {
 #[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
 pub enum ModCommand {
     /// Initialize a new module in the current directory.
+    #[command(args_override_self = true)]
     Init(ModInitArgs),
     /// Show how module paths resolve to registry references.
+    #[command(args_override_self = true)]
     Resolve(ModResolveArgs),
     /// Download and tidy module dependencies.
     #[command(args_override_self = true)]
@@ -92,7 +97,16 @@ pub struct ModInitArgs {
     pub args: Vec<String>,
 
     /// Kept for compatibility with Go `cue`; it has no effect.
-    #[arg(short = 'f', long)]
+    #[arg(
+        short = 'f',
+        long,
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = pflag_bool
+    )]
     pub force: bool,
 
     /// Source kind (`git` or `self`) recorded in the module file.
@@ -111,7 +125,15 @@ pub struct ModResolveArgs {
     pub args: Vec<String>,
 
     /// Resolve every dependency of the current module.
-    #[arg(long)]
+    #[arg(
+        long,
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = pflag_bool
+    )]
     pub deps: bool,
 }
 

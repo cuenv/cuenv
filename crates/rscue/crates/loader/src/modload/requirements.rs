@@ -126,7 +126,9 @@ impl<'a, R: Registry> Requirements<'a, R> {
                     .map(|version| {
                         self.with_summary(version, |summary| summary.versions.clone())
                             .map_err(|error| {
-                                if matches!(error, TidyError::RegistryModule(_)) {
+                                if version.version().is_empty()
+                                    || matches!(error, TidyError::RegistryModule(_))
+                                {
                                     error
                                 } else {
                                     error.context(&format!("{version}: "))

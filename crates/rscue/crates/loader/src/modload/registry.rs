@@ -98,7 +98,7 @@ impl<R: OciRegistryClient> Registry for CacheRegistry<R> {
             TidyError::RegistryModule(format!("module {m}: invalid module file syntax: {error}"))
         })?;
         parse_strict(Path::new("cue.mod/module.cue"), source).map_err(|error| {
-            let text = format!("module {m}: {error}");
+            let text = format!("module {m}: {}", error.concise());
             match error {
                 TidyError::NoLanguageVersion(_) => TidyError::NoLanguageVersion(text),
                 _ => TidyError::RegistryModule(text),
@@ -111,6 +111,7 @@ impl<R: OciRegistryClient> Registry for CacheRegistry<R> {
         let mut versions = match self.client.list_module_versions(base) {
             Ok(versions) => versions,
             Err(LoaderError::ModuleNotFound { .. }) => return Ok(Vec::new()),
+            Err(LoaderError::RegistryError { status: Some(403), .. }) => return Ok(Vec::new()),
             Err(error) => return Err(registry_error(path, error)),
         };
         versions.retain(|v| semver::is_valid(v) && (!has_major || semver::major(v) == major));
@@ -133,7 +134,7 @@ fn check_cache_version(m: &Version, invalid: &str) -> Result<(), TidyError> {
 /// Ports Go's `modregistry.ModuleError` formatting.
 fn registry_error(module: &str, error: LoaderError) -> TidyError {
     match error {
-        LoaderError::ModuleNotFound { .. } => {
+        LoaderError::ModuleNotFound { .. } | LoaderError::RegistryError { status: Some(403), .. } => {
             TidyError::RegistryModule(format!("module {module} not found"))
         }
         LoaderError::RegistryError { host, message, .. } if !host.is_empty() => {
@@ -142,7 +143,9 @@ fn registry_error(module: &str, error: LoaderError) -> TidyError {
                 go_quote(&host, '"')
             ))
         }
-        LoaderError::RegistryError { message, .. } => TidyError::Other(message),
+        LoaderError::RegistryError { message, .. } | LoaderError::AuthError { message } => {
+            TidyError::Other(message)
+        }
         error => TidyError::Other(error.to_string()),
     }
 }

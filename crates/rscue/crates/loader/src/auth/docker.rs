@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use super::{Environment, auth_error};
 use crate::LoaderError;
+use crate::module::go_quote;
 
 /// Credentials for one registry host. Any field may be empty.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -188,26 +189,27 @@ impl DockerConfig {
     /// an empty one.
     pub fn load(env: &Environment, helper: Arc<dyn CredentialHelper>) -> Result<Self, LoaderError> {
         if let Some(data) = env.var("DOCKER_AUTH_CONFIG") {
-            let data = decode_config(data.as_bytes())
-                .map_err(|e| auth_error(format!("invalid config: {e}")))?;
+            let data = decode_config(data.as_bytes()).map_err(|e| {
+                auth_error(format!("invalid config content of $DOCKER_AUTH_CONFIG: {e}"))
+            })?;
             return Ok(Self { data, helper });
         }
         let home = env.var(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
         let candidates = [
-            env.var("DOCKER_CONFIG")
-                .map(|d| PathBuf::from(d).join("config.json")),
-            home.map(|h| PathBuf::from(h).join(".docker").join("config.json")),
-            env.var("XDG_RUNTIME_DIR")
-                .map(|d| PathBuf::from(d).join("containers").join("auth.json")),
+            (env.var("DOCKER_CONFIG"), "config.json", "$DOCKER_CONFIG"),
+            (home, ".docker/config.json", "~/.docker/config.json"),
+            (env.var("XDG_RUNTIME_DIR"), "containers/auth.json", "$XDG_RUNTIME_DIR/containers/auth.json"),
         ];
-        for path in candidates.into_iter().flatten() {
+        for (dir, name, location) in candidates {
+            let Some(dir) = dir else { continue };
+            let path = PathBuf::from(dir).join(name);
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(auth_error(format!("{}: {e}", path.display()))),
             };
             let data = decode_config(&bytes).map_err(|e| {
-                auth_error(format!("invalid config file \"{}\": {e}", path.display()))
+                auth_error(format!("invalid config file at {location}: {e}"))
             })?;
             return Ok(Self { data, helper });
         }
@@ -255,8 +257,22 @@ impl DockerConfig {
 
 /// Decodes a config and adds host keys for URL-style `auths` keys, like Go `decodeConfigFile`.
 fn decode_config(bytes: &[u8]) -> Result<ConfigData, String> {
-    let mut data: ConfigData =
-        serde_json::from_slice(bytes).map_err(|e| format!("decode failed: {e}"))?;
+    let mut data: ConfigData = serde_json::from_slice(bytes).map_err(|error| {
+        let message = error.to_string();
+        let reason = if error.is_eof() {
+            "unexpected end of JSON input".to_owned()
+        } else if message.starts_with("expected value at line ")
+            && let Some(&byte) = bytes.split(|&byte| byte == b'\n')
+                .nth(error.line().saturating_sub(1))
+                .and_then(|line| line.get(error.column().saturating_sub(1)))
+        {
+            let character = go_quote(&char::from(byte).to_string(), '\'');
+            format!("invalid character {character} looking for beginning of value")
+        } else {
+            message
+        };
+        format!("decode failed: {reason}")
+    })?;
     let Some(auths) = data.auths.as_mut() else {
         return Ok(data);
     };

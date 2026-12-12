@@ -64,7 +64,7 @@ impl CliCommand for LoginCommand {
         };
         let env = Environment::process();
         let path = logins_path(&env).map_err(|e| {
-            failure(format!(
+            CliError::Plain(format!(
                 "cannot find the path to store CUE registry logins: {}",
                 plain_message(e)
             ))

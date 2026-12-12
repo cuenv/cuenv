@@ -303,10 +303,17 @@ fn resolve_replacement_with_defaults(
 }
 
 pub(crate) fn resolve_replacement(
-    file: &ModuleFile,
-    value: &str,
-) -> Result<Replacement, TidyError> {
-    resolve_replacement_with_defaults(file, &default_majors(file), value)
+    main_file: &ModuleFile,
+    module: &Version,
+) -> Result<Option<Replacement>, TidyError> {
+    main_file
+        .dependency_for_major(module.path())
+        .and_then(directive)
+        .map(|value| {
+            resolve_replacement_with_defaults(main_file, &default_majors(main_file), value)
+                .map_err(|error| error.context(&format!("invalid replace value for {}: ", module.path())))
+        })
+        .transpose()
 }
 
 impl<R: Registry> Registry for ReplacingRegistry<'_, R> {
@@ -327,9 +334,10 @@ impl<R: Registry> Registry for ReplacingRegistry<'_, R> {
                 data.map_err(TidyError::from)
                     .and_then(|data| parse_non_strict(&path.join(rel), &data))
                     .map_err(|err| {
-                        err.context(&format!(
-                            "replacement directory {}: ",
-                            go_quote(&path.to_string_lossy(), '"')
+                        TidyError::Other(format!(
+                            "replacement directory {}: {}",
+                            go_quote(&path.to_string_lossy(), '"'),
+                            err.concise()
                         ))
                     })
             }

@@ -136,6 +136,19 @@ fn init_refuses_an_existing_cue_mod() {
     }
 }
 
+#[test]
+fn init_validates_the_formatted_module_before_creating_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = rscue(dir.path(), Some("r.example"), &["mod", "init", "local"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        stderr(&out),
+        "module path \"local\" is not valid: missing dot in first path element\n"
+    );
+    assert!(!dir.path().join("cue.mod").exists());
+}
+
 const ROUTED_REGISTRY: &str =
     "registry.example/prefix,foo.example=other.example:5000/x+insecure,z.example=none";
 
@@ -223,6 +236,162 @@ fn resolve_follows_registry_configuration_files() {
          d.example/b.example:v0.0.1\n\
          r.example/repo/787dfc968ff5bde6600d8cf53d72526a84e9d8cee34bf5761226c490845f22d0\n"
     );
+}
+
+#[test]
+fn resolve_hash_as_repo_keeps_an_empty_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let inline = r#"inline:{"defaultRegistry":{"registry":"r.example","pathEncoding":"hashAsRepo","prefixForTags":"p-"}}"#;
+    let out = rscue(
+        dir.path(),
+        Some(inline),
+        &["mod", "resolve", "a.example/x@v1.2.3", "a.example/x"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(out.stderr.is_empty());
+    assert_eq!(
+        stdout(&out),
+        "r.example//787dfc968ff5bde6600d8cf53d72526a84e9d8cee34bf5761226c490845f22d0:p-v1.2.3\n\
+         r.example//787dfc968ff5bde6600d8cf53d72526a84e9d8cee34bf5761226c490845f22d0\n"
+    );
+}
+
+#[test]
+fn resolve_requires_language_version_but_accepts_unqualified_dependencies() {
+    let dir = resolve_fixture();
+    let path = dir.path().join("cue.mod/module.cue");
+    let unversioned = "module: \"example.com/main\"\ndeps: \"a.example/x\": v: \"v0.1.0\"\n";
+    std::fs::write(&path, unversioned).unwrap();
+    for args in [&["mod", "resolve"][..], &["mod", "resolve", "--deps"]] {
+        let out = rscue(dir.path(), Some("r.example"), args);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(stderr(&out), "no language version declared in module.cue\n");
+    }
+
+    std::fs::write(&path, format!("{unversioned}language: version: \"v0.18.0\"\n")).unwrap();
+    let out = rscue(dir.path(), Some("r.example"), &["mod", "resolve", "--deps"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(out.stderr.is_empty());
+    assert_eq!(stdout(&out), "a.example/x: r.example/a.example/x:v0.1.0\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn mod_commands_report_module_file_io_errors() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("cue.mod/module.cue");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    let check = |operation, reason| {
+        for (command, expected) in [
+            ("resolve", format!("{operation} {}: {reason}\n", path.display())),
+            ("tidy", format!("cannot read cue.mod file: {operation} cue.mod/module.cue: {reason}\n")),
+        ] {
+            let out = rscue(&root, Some("r.example"), &["mod", command]);
+            assert_eq!(out.status.code(), Some(1));
+            assert!(out.stdout.is_empty());
+            assert_eq!(stderr(&out), expected);
+        }
+    };
+    check("open", "no such file or directory");
+    std::fs::create_dir(&path).unwrap();
+    check("read", "is a directory");
+
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, "").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_err() {
+        check("open", "permission denied");
+    }
+    std::fs::remove_file(&path).unwrap();
+    symlink("module.cue", &path).unwrap();
+    check("open", "too many levels of symbolic links");
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    symlink("cue.mod", root.join("cue.mod")).unwrap();
+    let out = rscue(&root, Some("r.example"), &["mod", "init", "test.org"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(stderr(&out), format!(
+        "open {}: too many levels of symbolic links\n",
+        root.join("cue.mod/module.cue").display()
+    ));
+}
+
+#[test]
+fn tidy_replacement_errors_skip_the_unversioned_dependency_prefix() {
+    let dir = resolve_fixture();
+    std::fs::write(
+        dir.path().join("main.cue"),
+        "package main\nimport \"dep.example/c\"\nx: c.x\n",
+    ).unwrap();
+    for (version, prefix) in [("", ""), ("v: \"v0.1.0\", ", "dep.example/c@v0.1.0: ")] {
+        std::fs::write(
+            dir.path().join("cue.mod/local-module.cue"),
+            format!("deps: \"dep.example/c@v0\": {{{version}replaceWith: \"./other\"}}\n"),
+        ).unwrap();
+        let out = rscue(dir.path(), Some("none"), &["mod", "tidy", "--local-only"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(stderr(&out), format!(
+            "failed to resolve \"dep.example/c\": cannot expand module graph: {prefix}replacement directory \"./other\": open cue.mod/module.cue: no such file or directory\n"
+        ));
+    }
+}
+
+#[test]
+fn tidy_keeps_replacement_module_file_diagnostics_on_one_line() {
+    let dir = resolve_fixture();
+    let root = dir.path();
+    std::fs::write(root.join("main.cue"), "package main\nimport \"dep.example/c\"\nx: c.x\n").unwrap();
+    std::fs::write(
+        root.join("cue.mod/local-module.cue"),
+        "deps: \"dep.example/c@v0\": replaceWith: \"./other\"\n",
+    ).unwrap();
+    std::fs::create_dir_all(root.join("other/cue.mod")).unwrap();
+    std::fs::write(root.join("other/dep.cue"), "package c\nx: 1\n").unwrap();
+    for (source, error) in [
+        ("this is not CUE {{{\n", "invalid module file syntax: expected label or ':', found 'IDENT' is"),
+        ("module: 123\nlanguage: version: \"v0.18.0\"\n", "module: 2 errors in empty disjunction: (and 2 more errors)"),
+    ] {
+        std::fs::write(root.join("other/cue.mod/module.cue"), source).unwrap();
+        let out = rscue(root, Some("none"), &["mod", "tidy", "--local-only"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(stderr(&out), format!(
+            "failed to resolve \"dep.example/c\": cannot expand module graph: replacement directory \"./other\": {error}\n"
+        ));
+    }
+}
+
+#[test]
+fn tidy_reports_invalid_docker_config_when_fetching_a_dependency() {
+    let dir = resolve_fixture();
+    let root = dir.path();
+    let docker = root.join("dockerconfig");
+    std::fs::create_dir(&docker).unwrap();
+    std::fs::write(docker.join("config.json"), "should be JSON but isn't\n").unwrap();
+    std::fs::write(
+        root.join("main.cue"),
+        "package main\nimport \"foo.example/bar\"\nx: bar.x\n",
+    ).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rscue"))
+        .args(["mod", "tidy"])
+        .current_dir(root)
+        .env("CUE_CACHE_DIR", root.join(".cache"))
+        .env("CUE_CONFIG_DIR", root.join(".config"))
+        .env("CUE_REGISTRY", "r.example")
+        .env("DOCKER_CONFIG", docker)
+        .env_remove("DOCKER_AUTH_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(stderr(&out), "failed to resolve \"foo.example/bar\": cannot fetch foo.example/bar@v0.1.0: cannot load OCI auth configuration: invalid config file at $DOCKER_CONFIG: decode failed: invalid character 's' looking for beginning of value\n");
 }
 
 #[test]

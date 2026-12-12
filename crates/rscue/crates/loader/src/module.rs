@@ -573,13 +573,18 @@ pub(crate) fn go_quote(value: &str, quote: char) -> String {
             '\x0b' => result.push_str(r"\v"),
             ' '..='~' => result.push(ch),
             ch if ch.is_ascii() => write!(result, "\\x{:02x}", ch as u32).unwrap(),
-            ch if in_unicode_ranges(ch, PRINTABLE) => result.push(ch),
+            ch if go_is_print(ch) => result.push(ch),
             ch if ch as u32 <= 0xffff => write!(result, "\\u{:04x}", ch as u32).unwrap(),
             ch => write!(result, "\\U{:08x}", ch as u32).unwrap(),
         }
     }
     result.push(quote);
     result
+}
+
+/// Go's strconv.IsPrint character predicate used when quoting CUE literals.
+pub(crate) fn go_is_print(ch: char) -> bool {
+    (' '..='~').contains(&ch) || in_unicode_ranges(ch, PRINTABLE)
 }
 
 fn is_letter(ch: char) -> bool {

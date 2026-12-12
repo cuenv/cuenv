@@ -18,7 +18,7 @@ use super::challenge::{self, Challenge};
 use super::scope::Scope;
 use super::{
     CueLogins, DockerConfig, Environment, ExecCredentialHelper, RegistryLogin, RegistryOAuth,
-    basic_auth, logins_path, server_duration,
+    auth_error, basic_auth, logins_path, server_duration,
 };
 use crate::LoaderError;
 
@@ -99,8 +99,13 @@ impl RegistryAuth {
         self.sources
             .get_or_init(|| {
                 let helper = Arc::new(ExecCredentialHelper::new(self.env.clone()));
-                let docker = DockerConfig::load(&self.env, helper)
-                    .map_err(|e| format!("cannot load OCI auth configuration: {e}"))?;
+                let docker = DockerConfig::load(&self.env, helper).map_err(|error| {
+                    let message = match error {
+                        LoaderError::AuthError { message } => message,
+                        error => error.to_string(),
+                    };
+                    format!("cannot load OCI auth configuration: {message}")
+                })?;
                 // Without a config directory there are no logins, as in Go.
                 let logins_path = logins_path(&self.env).ok();
                 let logins = match &logins_path {
@@ -118,8 +123,7 @@ impl RegistryAuth {
             .map_err(Clone::clone)
     }
 
-    fn load_host(&self, host: &str) -> Result<HostAuth, String> {
-        let sources = self.sources()?;
+    fn load_host(sources: &Sources, host: &str) -> Result<HostAuth, String> {
         let login = sources
             .logins
             .as_ref()
@@ -158,9 +162,10 @@ impl RegistryAuth {
         required: &Scope,
         mut send: impl FnMut(Option<&str>) -> Result<Response<ureq::Body>, LoaderError>,
     ) -> Result<Response<ureq::Body>, LoaderError> {
+        let sources = self.sources().map_err(auth_error)?;
         let slot = Arc::clone(lock(&self.hosts).entry(host.to_owned()).or_default());
         let auth = slot
-            .get_or_init(|| self.load_host(host))
+            .get_or_init(|| Self::load_host(sources, host))
             .as_ref()
             .map_err(|e| registry_error(host, None, e.clone()))?;
         let login = self.login_header(scheme, host, &auth.login)?;
@@ -197,9 +202,10 @@ impl RegistryAuth {
         drop(response);
         let response = send(Some(&header))?;
         if response.status() == 401 && token_acquired {
+            // A freshly issued token was rejected. Go treats this as a forbidden response.
             return Err(registry_error(
                 host,
-                Some(401),
+                Some(403),
                 "denied: unauthorized response with freshly acquired auth token",
             ));
         }

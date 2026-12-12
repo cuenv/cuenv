@@ -1,0 +1,428 @@
+//! Cobra command lookup and pflag syntax for the module command tree.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use super::{Cli, Command, ModArgs, ModCommand, ModInitArgs, ModResolveArgs, ModTidyArgs};
+
+pub(crate) struct ModInvocation {
+    pub chdir: Option<PathBuf>,
+    pub parsed: Result<Cli, (i32, String)>,
+}
+
+pub(crate) fn try_parse_mod(args: &[OsString]) -> Option<ModInvocation> {
+    let mut args = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let chdir = take_leading_chdir(&mut args).map(PathBuf::from);
+    let index = command_position(&args)?;
+    if args[index] != "mod" {
+        return None;
+    }
+    args.remove(index);
+    Some(ModInvocation {
+        chdir,
+        parsed: parse_mod(args),
+    })
+}
+
+fn take_leading_chdir<'a>(args: &mut Vec<&'a str>) -> Option<&'a str> {
+    let first = *args.first()?;
+    if let Some(dir) = first
+        .strip_prefix("-C=")
+        .or_else(|| first.strip_prefix("--chdir="))
+    {
+        args.remove(0);
+        Some(dir)
+    } else if matches!(first, "-C" | "--chdir") && args.len() > 1 {
+        let dir = args[1];
+        args.drain(..2);
+        Some(dir)
+    } else {
+        None
+    }
+}
+
+fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
+    let position = command_position(&args);
+    let command = position.map_or("", |index| args[index]);
+    let local_flags = match command {
+        "init" => INIT_FLAGS,
+        "resolve" => RESOLVE_FLAGS,
+        "tidy" => TIDY_FLAGS,
+        _ => &[],
+    };
+    let group = local_flags.is_empty();
+    if !group {
+        args.remove(position.expect("a matched subcommand has a position"));
+    }
+
+    let flags = ParsedFlags::parse(&args, local_flags, group)
+        .map_err(|message| (1, format!("{message}\n")))?;
+    if flags.enabled("help") {
+        return Err((0, help(command)));
+    }
+
+    let positional = flags
+        .positional
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+    let command = match command {
+        "init" => ModCommand::Init(ModInitArgs {
+            args: positional,
+            force: flags.enabled("force"),
+            source: flags.values.get("source").copied().unwrap_or("").to_owned(),
+            language_version: flags
+                .values
+                .get("language-version")
+                .copied()
+                .unwrap_or("current")
+                .to_owned(),
+        }),
+        "resolve" => ModCommand::Resolve(ModResolveArgs {
+            args: positional,
+            deps: flags.enabled("deps"),
+        }),
+        "tidy" => ModCommand::Tidy(ModTidyArgs {
+            args: positional,
+            check: flags.values.get("check").map(|value| (*value).to_owned()),
+            local_only: flags
+                .values
+                .get("local-only")
+                .map(|value| (*value).to_owned()),
+        }),
+        _ => {
+            let mut message = "mod must be run as one of its subcommands".to_owned();
+            if let Some(arg) = positional.first() {
+                message.push_str(&format!(": unknown subcommand {arg:?}"));
+            }
+            message.push_str("\nRun 'cue help mod' for known subcommands.\n");
+            return Err((1, message));
+        }
+    };
+    Ok(Cli {
+        all_errors: flags.enabled("all-errors"),
+        chdir: None,
+        command: Command::Mod(ModArgs { command }),
+    })
+}
+
+/// Cobra skips potential flag values while locating a subcommand, even for unknown flags.
+fn command_position(args: &[&str]) -> Option<usize> {
+    let mut args = args.iter().enumerate();
+    while let Some((index, arg)) = args.next() {
+        if *arg == "--" {
+            break;
+        }
+        if let Some(name) = arg.strip_prefix("--") {
+            if !name.contains('=')
+                && !GLOBAL_FLAGS
+                    .iter()
+                    .any(|flag| flag.name == name && flag.boolean)
+            {
+                args.next();
+            }
+        } else if let Some(short) = arg.strip_prefix('-') {
+            if short.len() == 1
+                && !GLOBAL_FLAGS
+                    .iter()
+                    .any(|flag| flag.short == short.chars().next() && flag.boolean)
+            {
+                args.next();
+            }
+        } else if !arg.is_empty() {
+            return Some(index);
+        }
+    }
+    None
+}
+
+struct Flag {
+    name: &'static str,
+    short: Option<char>,
+    boolean: bool,
+}
+
+impl Flag {
+    const fn new(name: &'static str, short: Option<char>, boolean: bool) -> Self {
+        Self {
+            name,
+            short,
+            boolean,
+        }
+    }
+
+    fn display_name(&self) -> String {
+        match self.short {
+            Some(short) => format!("-{short}, --{}", self.name),
+            None => format!("--{}", self.name),
+        }
+    }
+}
+
+const GLOBAL_FLAGS: &[Flag] = &[
+    Flag::new("all-errors", Some('E'), true),
+    Flag::new("chdir", Some('C'), false),
+    Flag::new("help", Some('h'), true),
+    Flag::new("ignore", Some('i'), true),
+];
+const INIT_FLAGS: &[Flag] = &[
+    Flag::new("force", Some('f'), true),
+    Flag::new("language-version", None, false),
+    Flag::new("source", None, false),
+];
+const RESOLVE_FLAGS: &[Flag] = &[Flag::new("deps", None, true)];
+const TIDY_FLAGS: &[Flag] = &[
+    Flag::new("check", None, true),
+    Flag::new("local-only", None, true),
+];
+
+#[derive(Default)]
+struct ParsedFlags<'a> {
+    values: BTreeMap<&'static str, &'a str>,
+    positional: Vec<&'a str>,
+}
+
+impl<'a> ParsedFlags<'a> {
+    fn parse(mut args: &[&'a str], local_flags: &[Flag], group: bool) -> Result<Self, String> {
+        let lookup = || GLOBAL_FLAGS.iter().chain(local_flags);
+        let mut parsed = Self::default();
+        while let Some((&arg, rest)) = args.split_first() {
+            args = rest;
+            if arg == "--" {
+                parsed.positional.extend_from_slice(args);
+                break;
+            }
+            if let Some(long) = arg.strip_prefix("--") {
+                if long.starts_with(['-', '=']) {
+                    return Err(format!("bad flag syntax: {arg}"));
+                }
+                let (name, attached) = match long.split_once('=') {
+                    Some((name, value)) => (name, Some(value)),
+                    None => (long, None),
+                };
+                let Some(flag) = lookup().find(|flag| flag.name == name) else {
+                    if !group {
+                        return Err(format!("unknown flag: --{name}"));
+                    }
+                    if attached.is_none() {
+                        args = skip_unknown_value(args);
+                    }
+                    continue;
+                };
+                let value = match (attached, flag.boolean) {
+                    (Some(value), _) => value,
+                    (None, true) => "true",
+                    (None, false) => args
+                        .split_first()
+                        .map(|(&value, rest)| {
+                            args = rest;
+                            value
+                        })
+                        .ok_or_else(|| format!("flag needs an argument: --{name}"))?,
+                };
+                parsed.set(flag, value)?;
+            } else if let Some(mut shorts) = arg.strip_prefix('-').filter(|s| !s.is_empty()) {
+                let following = args;
+                while let Some(short) = shorts.chars().next() {
+                    args = following;
+                    let rest = &shorts[short.len_utf8()..];
+                    let attached = rest.strip_prefix('=').filter(|s| !s.is_empty());
+                    let Some(flag) = lookup().find(|flag| flag.short == Some(short)) else {
+                        if !group {
+                            return Err(format!("unknown shorthand flag: {short:?} in -{shorts}"));
+                        }
+                        if attached.is_some() {
+                            break;
+                        }
+                        args = skip_unknown_value(args);
+                        shorts = rest;
+                        continue;
+                    };
+                    if let Some(value) = attached {
+                        parsed.set(flag, value)?;
+                        break;
+                    }
+                    if flag.boolean {
+                        parsed.set(flag, "true")?;
+                        shorts = rest;
+                        continue;
+                    }
+                    let value = if rest.is_empty() {
+                        let Some((&value, remaining)) = args.split_first() else {
+                            return Err(format!("flag needs an argument: {short:?} in -{shorts}"));
+                        };
+                        args = remaining;
+                        value
+                    } else {
+                        rest
+                    };
+                    parsed.set(flag, value)?;
+                    break;
+                }
+            } else {
+                parsed.positional.push(arg);
+            }
+        }
+        Ok(parsed)
+    }
+
+    fn enabled(&self, name: &str) -> bool {
+        self.values.get(name) == Some(&"true")
+    }
+
+    fn set(&mut self, flag: &Flag, value: &'a str) -> Result<(), String> {
+        let invalid = |reason| {
+            let name = flag.display_name();
+            format!("invalid argument {value:?} for {name:?} flag: {reason}")
+        };
+        let value = if flag.name == "chdir" {
+            return Err(invalid("must be the first argument"));
+        } else if flag.boolean {
+            if pflag_bool(value).map_err(invalid)? {
+                "true"
+            } else {
+                "false"
+            }
+        } else {
+            value
+        };
+        self.values.insert(flag.name, value);
+        Ok(())
+    }
+}
+
+pub(crate) fn pflag_bool(value: &str) -> Result<bool, &'static str> {
+    match value {
+        "1" | "t" | "T" | "true" | "TRUE" | "True" => Ok(true),
+        "0" | "f" | "F" | "false" | "FALSE" | "False" => Ok(false),
+        _ => Err("must be true or false"),
+    }
+}
+
+fn skip_unknown_value<'a, 'b>(args: &'a [&'b str]) -> &'a [&'b str] {
+    match args.split_first() {
+        Some((first, rest)) if !first.starts_with('-') => rest,
+        _ => args,
+    }
+}
+
+// Help text from CUE v0.18.0's cmd/cue/cmd/mod*.go and Cobra's usage template.
+fn help(command: &str) -> String {
+    let (body, footer) = match command {
+        "init" => (
+            r#"Init initializes a cue.mod directory in the current directory, in effect
+creating a new module rooted at the current directory. The cue.mod
+directory must not already exist.
+
+If the module name is not provided, a default module path (cue.example) will be
+used.
+
+Usage:
+  cue mod init [module] [flags]
+
+Flags:
+  -f, --force[=true|false]        force moving old-style cue.mod file
+  -h, --help[=true|false]         help for init
+      --language-version string   set the language version ('current' means current language version) (default "current")
+      --source string             set the source field
+"#,
+            "",
+        ),
+        "resolve" => (
+            r#"This command prints information about how a given
+module path will resolve to an actual registry in the
+form of an OCI reference.
+
+If the module version (which must be a canonical semver version)
+is omitted, it omits the tag from the reference.
+
+It only consults local information - it works lexically
+with respect to the registry configuration (see "cue help registryconfig")
+and does not make any network calls to check whether
+the module exists.
+
+If no arguments are provided, the current module path is used.
+This is equivalent to specifying "." as an argument, which
+also refers to the current module.
+
+If the --deps flag is provided, all dependencies from the current
+module are resolved and displayed. The --deps flag cannot be used
+with module path arguments.
+
+Usage:
+  cue mod resolve [<modulepath>[@<version>] ...] [flags]
+
+Flags:
+      --deps[=true|false]   resolve all dependencies in the current module
+  -h, --help[=true|false]   help for resolve
+"#,
+            "",
+        ),
+        "tidy" => (
+            r#"Tidy resolves all module dependencies in the current module and updates
+the cue.mod/module.cue file to reflect them.
+
+It also removes dependencies that are not needed.
+
+It will attempt to fetch modules that aren't yet present in the
+dependencies by fetching the latest available version from
+a registry.
+
+See "cue help environment" for details on how $CUE_REGISTRY is used to
+determine the modules registry.
+
+Usage:
+  cue mod tidy [flags]
+
+Flags:
+      --check[=true|false]        check for tidiness after fetching dependencies; fail if module.cue would be updated
+  -h, --help[=true|false]         help for tidy
+      --local-only[=true|false]   only update cue.mod/local-module.cue, leaving cue.mod/module.cue unchanged
+"#,
+            "",
+        ),
+        _ => (
+            r#"Mod groups commands which operate on CUE modules.
+
+Note that support for modules is built into all the cue commands, not
+just 'cue mod'.
+
+See also:
+	cue help modules
+
+Usage:
+  cue mod <cmd> [arguments] [flags]
+  cue mod [command]
+
+Available Commands:
+  edit        edit cue.mod/module.cue
+  fix         fix a legacy cue.mod/module.cue file
+  get         add and upgrade module dependencies
+  init        initialize new module in current directory
+  mirror      mirror module content between registries
+  publish     publish the current module to a registry
+  registry    start a local in-memory module registry
+  rename      rename the current module
+  resolve     Show how a module path resolves to a registry
+  tidy        download and tidy module dependencies
+  upgrade     upgrade the module to a new language version
+
+Flags:
+  -h, --help[=true|false]   help for mod
+"#,
+            "\nUse \"cue mod [command] --help\" for more information about a command.\n",
+        ),
+    };
+    const GLOBAL_HELP: &str = "
+Global Flags:
+  -E, --all-errors[=true|false]   print all available errors
+  -C, --chdir string              change working directory before running command (must be the first flag)
+  -i, --ignore[=true|false]       proceed in the presence of errors
+";
+    format!("{body}{GLOBAL_HELP}{footer}")
+}

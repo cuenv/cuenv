@@ -1,0 +1,276 @@
+//! Package loading cases checked against Go cue v0.18.0.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use rscue_loader::testing::MockRegistry;
+
+fn write(root: &Path, file: &str, contents: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+fn run(root: &Path, registry: &str, args: &[&str]) -> Output {
+    let cache = tempfile::tempdir_in(root).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_rscue"))
+        .current_dir(root)
+        .env("CUE_REGISTRY", registry)
+        .env("CUE_CACHE_DIR", cache.path())
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn assert_result(root: &Path, registry: &str, expected: &str) {
+    for command in ["export", "eval"] {
+        let output = run(root, registry, &[command, "-e", "result"]);
+        assert!(
+            output.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, expected.as_bytes());
+        assert!(output.stderr.is_empty());
+    }
+}
+
+fn module(root: &Path, name: &str, deps: &str) {
+    write(
+        root,
+        "cue.mod/module.cue",
+        &format!("module: \"example.com/{name}@v0\"\nlanguage: version: \"v0.18.0\"\n{deps}"),
+    );
+}
+
+fn local_only(root: &Path) {
+    module(root, "main", "");
+    module(&root.join("localdep"), "localdep", "");
+    write(root, "localdep/pkg.cue", "package localdep\nvalue: 42\n");
+    write(
+        root,
+        "cue.mod/local-module.cue",
+        "deps: \"example.com/localdep@v0\": replaceWith: \"./localdep\"\n",
+    );
+}
+
+#[test]
+fn replace_only_dependency_with_explicit_major() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    local_only(root);
+    write(
+        root,
+        "main.cue",
+        "package main\nimport \"example.com/localdep@v0\"\nresult: localdep.value\n",
+    );
+    assert_result(root, "none", "42\n");
+}
+
+#[test]
+fn replace_only_dependency_has_no_implicit_major() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    local_only(root);
+    write(
+        root,
+        "main.cue",
+        "package main\nimport \"example.com/localdep\"\nresult: localdep.value\n",
+    );
+    for command in ["export", "eval"] {
+        let output = run(root, "none", &[command, "-e", "result"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "example.com/main@v0: import failed: cannot find package \"example.com/localdep\": cannot find module providing package example.com/localdep:\n    ./main.cue:2:8\n"
+        );
+    }
+}
+
+#[test]
+fn main_replacement_applies_to_transitive_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    module(root, "main", "deps: \"example.com/a@v0\": v: \"v0.1.0\"\n");
+    module(
+        &root.join("a"),
+        "a",
+        "deps: \"example.com/b@v0\": v: \"v0.1.0\"\n",
+    );
+    module(&root.join("b"), "b", "");
+    write(
+        root,
+        "cue.mod/local-module.cue",
+        "deps: {\n\"example.com/a@v0\": replaceWith: \"./a\"\n\"example.com/b@v0\": {v: \"v0.2.0\", replaceWith: \"./b\"}\n}\n",
+    );
+    write(
+        root,
+        "main.cue",
+        "package main\nimport \"example.com/a\"\nresult: a.value\n",
+    );
+    write(
+        root,
+        "a/pkg.cue",
+        "package a\nimport \"example.com/b\"\nvalue: b.value\n",
+    );
+    write(root, "b/pkg.cue", "package b\nvalue: 42\n");
+    assert_result(root, "none", "42\n");
+}
+
+#[test]
+fn dependency_local_module_file_is_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    module(
+        root,
+        "main",
+        "deps: \"example.com/localdep@v0\": v: \"v0.1.0\"\n",
+    );
+    module(&root.join("localdep"), "localdep", "");
+    write(
+        root,
+        "cue.mod/local-module.cue",
+        "deps: \"example.com/localdep@v0\": replaceWith: \"./localdep\"\n",
+    );
+    write(
+        root,
+        "localdep/cue.mod/local-module.cue",
+        "this does not parse\n",
+    );
+    write(
+        root,
+        "main.cue",
+        "package main\nimport \"example.com/localdep\"\nresult: localdep.value\n",
+    );
+    write(root, "localdep/pkg.cue", "package localdep\nvalue: 42\n");
+    assert_result(root, "none", "42\n");
+}
+
+fn push(registry: &MockRegistry, path: &str, version: &str, deps: &str, source: &str) {
+    let major = version.split('.').next().unwrap();
+    let modfile = format!("module: \"{path}@{major}\"\nlanguage: version: \"v0.18.0\"\n{deps}");
+    registry.push_module(
+        path,
+        version,
+        &[
+            ("cue.mod/module.cue", modfile.as_str()),
+            ("pkg.cue", source),
+        ],
+    );
+}
+
+#[test]
+fn transitive_import_uses_main_version_and_dependency_default_major() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    for (root_version, expected) in [("v0.2.0", "2\n"), ("v0.0.1", "0\n")] {
+        module(
+            root,
+            "main",
+            &format!(
+                r#"deps: {{
+        "example.com/a@v0": v: "v0.1.0"
+        "example.com/b@v0": v: "{root_version}"
+        "example.com/b@v1": {{v: "v1.0.0", default: true}}
+        }}
+        "#
+            ),
+        );
+        write(
+            root,
+            "main.cue",
+            "package main\nimport \"example.com/a\"\nresult: a.value\n",
+        );
+        push(
+            &registry,
+            "example.com/a",
+            "v0.1.0",
+            "deps: \"example.com/b@v0\": v: \"v0.1.0\"\n",
+            "package a\nimport \"example.com/b\"\nvalue: b.value\n",
+        );
+        push(
+            &registry,
+            "example.com/b",
+            "v0.1.0",
+            "",
+            "package b\nvalue: 1\n",
+        );
+        push(
+            &registry,
+            "example.com/b",
+            "v0.2.0",
+            "",
+            "package b\nvalue: 2\n",
+        );
+        push(
+            &registry,
+            "example.com/b",
+            "v1.0.0",
+            "",
+            "package b\nvalue: 3\n",
+        );
+        push(
+            &registry,
+            "example.com/b",
+            "v0.0.1",
+            "",
+            "package b\nvalue: 0\n",
+        );
+        assert_result(root, &host, expected);
+    }
+}
+
+#[test]
+fn transitive_import_expands_build_list_when_absent_from_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    module(
+        root,
+        "main",
+        r#"deps: {
+        "example.com/a@v0": v: "v0.1.0"
+        "example.com/c@v0": v: "v0.1.0"
+    }
+    "#,
+    );
+    write(
+        root,
+        "main.cue",
+        "package main\nimport \"example.com/a\"\nresult: a.value\n",
+    );
+    push(
+        &registry,
+        "example.com/a",
+        "v0.1.0",
+        "deps: \"example.com/b@v0\": v: \"v0.1.0\"\n",
+        "package a\nimport \"example.com/b\"\nvalue: b.value\n",
+    );
+    push(
+        &registry,
+        "example.com/c",
+        "v0.1.0",
+        "deps: \"example.com/b@v0\": v: \"v0.2.0\"\n",
+        "package c\n",
+    );
+    push(
+        &registry,
+        "example.com/b",
+        "v0.1.0",
+        "",
+        "package b\nvalue: 1\n",
+    );
+    push(
+        &registry,
+        "example.com/b",
+        "v0.2.0",
+        "",
+        "package b\nvalue: 2\n",
+    );
+    assert_result(root, &host, "2\n");
+}
