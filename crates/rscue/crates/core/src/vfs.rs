@@ -161,6 +161,16 @@ pub trait FileSystem: Send + Sync {
         Ok(scan)
     }
 
+    /// Reports whether the path is a directory without following a final symlink.
+    fn is_dir_no_follow(&self, path: &Path) -> bool {
+        self.is_dir(path)
+    }
+
+    /// Reports whether the path resolves to a regular file.
+    fn is_regular_file(&self, path: &Path) -> bool {
+        self.is_file(path)
+    }
+
     /// Like [`Self::exists`], but reports errors other than "not found" (such as a permission
     /// error) instead of treating the path as absent, like [`Path::try_exists`].
     fn try_exists(&self, path: &Path) -> Result<bool, VfsError> {
@@ -187,6 +197,16 @@ impl<F: FileSystem + ?Sized> FileSystem for &F {
     #[inline]
     fn is_dir(&self, path: &Path) -> bool {
         (**self).is_dir(path)
+    }
+
+    #[inline]
+    fn is_dir_no_follow(&self, path: &Path) -> bool {
+        (**self).is_dir_no_follow(path)
+    }
+
+    #[inline]
+    fn is_regular_file(&self, path: &Path) -> bool {
+        (**self).is_regular_file(path)
     }
 
     #[inline]
@@ -238,6 +258,16 @@ impl<F: FileSystem + ?Sized> FileSystem for Arc<F> {
     #[inline]
     fn is_dir(&self, path: &Path) -> bool {
         (**self).is_dir(path)
+    }
+
+    #[inline]
+    fn is_dir_no_follow(&self, path: &Path) -> bool {
+        (**self).is_dir_no_follow(path)
+    }
+
+    #[inline]
+    fn is_regular_file(&self, path: &Path) -> bool {
+        (**self).is_regular_file(path)
     }
 
     #[inline]
@@ -296,6 +326,14 @@ impl FileSystem for OsFileSystem {
     #[inline]
     fn is_dir(&self, path: &Path) -> bool {
         path.is_dir()
+    }
+
+    fn is_dir_no_follow(&self, path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+    }
+
+    fn is_regular_file(&self, path: &Path) -> bool {
+        path.is_file()
     }
 
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, VfsError> {

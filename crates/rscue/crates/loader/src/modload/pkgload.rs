@@ -1,16 +1,18 @@
 //! Package lookup and dependency discovery for module tidy.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use rscue_core::{FileSystem, VfsErrorKind};
+use rustc_hash::FxHashSet;
+
+use crate::mod_registry::wrap_module_error;
+use crate::modfile::MODULE_FILE;
 use crate::module::{Version, check_import_path, go_quote, new_version, parse_import_path};
 use crate::semver;
 
 use super::imports::package_imports;
-use super::registry::wrap_module_error;
 use super::{Registry, TidyError, read_error};
 
 /// Ports the states of Go's modrequirements.MajorVersionDefaultStatus.
@@ -68,46 +70,12 @@ impl From<TidyError> for PackageError {
     }
 }
 
-/// Ports Go's modpkgload.LoadPackages and Packages.buildStacks in breadth-first order.
-pub(super) fn load_packages(
-    main: &Version,
-    root: &Path,
-    reg: &impl Registry,
-    requirements: &impl PackageRequirements,
-    replacements: &impl PackageReplacements,
-    paths: &[String],
-) -> Vec<Package> {
-    let loader = PackageLoader {
-        main,
-        root,
-        reg,
-        requirements,
-        replacements,
-    };
-    let mut pending = VecDeque::from(paths.to_vec());
-    let mut seen = HashSet::new();
-    let mut packages = Vec::new();
-    while let Some(path) = pending.pop_front() {
-        if !seen.insert(path.clone()) {
-            continue;
-        }
-        let mut package = Package {
-            path,
-            module: None,
-            error: None,
-        };
-        loader.load(&mut package, &mut pending);
-        packages.push(package);
-    }
-    packages
-}
-
-struct PackageLoader<'a, R, Q, P> {
-    main: &'a Version,
-    root: &'a Path,
-    reg: &'a R,
-    requirements: &'a Q,
-    replacements: &'a P,
+pub(super) struct PackageLoader<'a, F, R, P> {
+    pub(super) fs: &'a F,
+    pub(super) main: &'a Version,
+    pub(super) root: &'a Path,
+    pub(super) registry: &'a R,
+    pub(super) replacements: &'a P,
 }
 
 /// Ports Go's modpkgload.PackageLoc with directories relative to the module root.
@@ -117,13 +85,42 @@ struct PackageLocation {
     dirs: Vec<PathBuf>,
 }
 
-impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<'_, R, Q, P> {
+impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R, P> {
+    /// Ports Go's modpkgload.LoadPackages and Packages.buildStacks in breadth-first order.
+    pub(super) fn load_packages(
+        &self,
+        requirements: &impl PackageRequirements,
+        paths: &[String],
+    ) -> Vec<Package> {
+        let mut pending = VecDeque::from(paths.to_vec());
+        let mut seen = FxHashSet::default();
+        let mut packages = Vec::new();
+        while let Some(path) = pending.pop_front() {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let mut package = Package {
+                path,
+                module: None,
+                error: None,
+            };
+            self.load(requirements, &mut package, &mut pending);
+            packages.push(package);
+        }
+        packages
+    }
+
     /// Ports Go's modpkgload.Packages.load.
-    fn load(&self, package: &mut Package, pending: &mut VecDeque<String>) {
+    fn load(
+        &self,
+        requirements: &impl PackageRequirements,
+        package: &mut Package,
+        pending: &mut VecDeque<String>,
+    ) {
         if is_stdlib_package(&package.path) {
             return;
         }
-        let location = match self.import_from_modules(&package.path, None) {
+        let location = match self.import_from_modules(requirements, &package.path, None) {
             Ok(location) => location,
             Err(error) => {
                 package.error = Some(error);
@@ -152,7 +149,7 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
         let mut found = false;
         let mut excluded = 0;
         for dir in &location.dirs {
-            match package_imports(&location.root, dir, qualifier, external) {
+            match package_imports(self.fs, &location.root, dir, qualifier, external) {
                 Ok(files) => {
                     if let Some(paths) = files.imports {
                         found = true;
@@ -162,7 +159,7 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
                 }
                 Err(error) => {
                     package.error =
-                        Some(TidyError::from(format!("cannot get imports: {error}")).into());
+                        Some(error.with_context("cannot get imports: ").into());
                     return;
                 }
             }
@@ -186,7 +183,7 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
             let mut parts = parse_import_path(&import);
             if external && parts.version.is_empty() {
                 // External imports use their importing module's defaults.
-                match self.import_from_modules(&import, Some(&location.module)) {
+                match self.import_from_modules(requirements, &import, Some(&location.module)) {
                     Ok(provider) => {
                         parts.version = semver::major(provider.module.version());
                         import = parts.canonical().to_string();
@@ -202,6 +199,7 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
     /// Ports Go's modpkgload.Packages.importFromModules.
     fn import_from_modules(
         &self,
+        requirements: &impl PackageRequirements,
         import: &str,
         importing: Option<&Version>,
     ) -> Result<PackageLocation, PackageError> {
@@ -213,16 +211,16 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
             ))
             .into());
         }
-        check_import_path(import).map_err(|error| TidyError::from(error.to_string()))?;
+        check_import_path(import).map_err(TidyError::from)?;
 
         let locals = self.find_local_package(parts.path)?;
         let mut locations: Vec<_> = locals.into_iter().collect();
-        locations.extend(self.find_package_locations(import, importing, false)?);
+        locations.extend(self.find_package_locations(requirements, import, importing, false)?);
         if locations.is_empty() {
-            self.requirements
+            requirements
                 .load_graph()
-                .map_err(|error| TidyError::from(format!("cannot expand module graph: {error}")))?;
-            locations = self.find_package_locations(import, importing, true)?;
+                .map_err(|error| error.with_context("cannot expand module graph: "))?;
+            locations = self.find_package_locations(requirements, import, importing, true)?;
         }
         match locations.len() {
             0 => Err(PackageError::Missing),
@@ -234,6 +232,7 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
     /// Ports Go's modpkgload.FindPackageLocations.
     fn find_package_locations(
         &self,
+        requirements: &impl PackageRequirements,
         import: &str,
         importing: Option<&Version>,
         full_graph: bool,
@@ -245,15 +244,13 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
             let major = if !parts.version.is_empty() {
                 parts.version
             } else if let Some(importing) = importing {
-                dependency_major = self
-                    .requirements
-                    .dependency_default_major(importing, prefix)?;
+                dependency_major = requirements.dependency_default_major(importing, prefix)?;
                 let Some(major) = dependency_major.as_deref() else {
                     continue;
                 };
                 major
             } else {
-                let DefaultMajor::Selected(major) = self.requirements.default_major(prefix) else {
+                let DefaultMajor::Selected(major) = requirements.default_major(prefix) else {
                     continue;
                 };
                 major
@@ -263,9 +260,9 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
             }
             let path = format!("{prefix}@{major}");
             let version = if full_graph {
-                self.requirements.selected(&path)?
+                requirements.selected(&path)?
             } else {
-                self.requirements.root_selected(&path)
+                requirements.root_selected(&path)
             };
             let Some(version) = version.filter(|version| *version != "none") else {
                 continue;
@@ -277,8 +274,8 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
             let (root, local) = self.fetch(&module)?;
             let suffix = parts.path[prefix.len()..].trim_start_matches('/');
             let dir = PathBuf::from(suffix);
-            if loc_in_module(&root, &dir, local)
-                .map_err(|error| TidyError::from(format!("cannot find package: {error}")))?
+            if loc_in_module(self.fs, &root, &dir, local)
+                .map_err(|error| error.with_context("cannot find package: "))?
             {
                 locations.push(PackageLocation {
                     module,
@@ -295,7 +292,7 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
         let mut dirs = Vec::new();
         for root in ["cue.mod/gen", "cue.mod/usr", "cue.mod/pkg"] {
             let dir = Path::new(root).join(path);
-            if is_dir_with_cue_files(self.root, &dir)? {
+            if is_dir_with_cue_files(self.fs, self.root, &dir)? {
                 dirs.push(dir);
             }
         }
@@ -312,7 +309,7 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
             return Ok((self.root.to_owned(), true));
         }
         let root = self
-            .reg
+            .registry
             .fetch(module)
             .map_err(|error| wrap_module_error("cannot fetch", module, error))?;
         Ok((root, self.replacements.is_directory(module.path())))
@@ -320,49 +317,32 @@ impl<R: Registry, Q: PackageRequirements, P: PackageReplacements> PackageLoader<
 }
 
 /// Ports Go's modpkgload.locInModule after computing the path suffix.
-fn loc_in_module(root: &Path, dir: &Path, local: bool) -> Result<bool, TidyError> {
+fn loc_in_module(fs: &impl FileSystem, root: &Path, dir: &Path, local: bool) -> Result<bool, TidyError> {
     if local
         && dir
             .ancestors()
             .take_while(|path| !path.as_os_str().is_empty())
-            .any(|path| {
-                root.join(path)
-                    .join("cue.mod/module.cue")
-                    .metadata()
-                    .is_ok()
-            })
+            .any(|path| fs.exists(&root.join(path).join(MODULE_FILE)))
     {
         return Ok(false);
     }
-    is_dir_with_cue_files(root, dir)
+    is_dir_with_cue_files(fs, root, dir)
 }
 
 /// Ports Go's modpkgload.isDirWithCUEFiles, including regular-file symlinks.
-fn is_dir_with_cue_files(root: &Path, dir: &Path) -> Result<bool, TidyError> {
-    let entries = match fs::read_dir(root.join(dir)) {
+fn is_dir_with_cue_files(fs: &impl FileSystem, root: &Path, dir: &Path) -> Result<bool, TidyError> {
+    let path = root.join(dir);
+    let entries = match fs.read_dir(&path) {
         Ok(entries) => entries,
-        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+        Err(error) if matches!(error.kind, VfsErrorKind::NotFound | VfsErrorKind::NotADirectory) => {
             return Ok(false);
         }
-        Err(error) => {
-            return Err(TidyError::from(read_error(&relative_dir(dir), &error)));
-        }
+        Err(error) => return Err(read_error(&relative_dir(dir), error)),
     };
-    for entry in entries {
-        let entry = entry.map_err(|error| TidyError::from(error.to_string()))?;
-        if !entry.file_name().to_string_lossy().ends_with(".cue") {
-            continue;
-        }
-        let file_type = entry
-            .file_type()
-            .map_err(|error| TidyError::from(error.to_string()))?;
-        if file_type.is_file()
-            || (file_type.is_symlink() && entry.path().metadata().is_ok_and(|info| info.is_file()))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(entries.iter().any(|entry| {
+        entry.file_name.ends_with(".cue")
+            && (entry.is_file || (!entry.is_dir && fs.is_regular_file(&entry.path)))
+    }))
 }
 
 /// Ports Go's modpkgload.AmbiguousImportError.Error.
@@ -428,10 +408,7 @@ pub(super) fn query_import(
             };
             let versions = reg.module_versions(&module)?;
             if let Some(version) = latest_version(&versions) {
-                candidates.push(
-                    new_version(prefix, version)
-                        .map_err(|error| TidyError::from(error.to_string()))?,
-                );
+                candidates.push(new_version(prefix, version)?);
             }
         }
     }

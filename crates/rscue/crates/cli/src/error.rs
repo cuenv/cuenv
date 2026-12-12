@@ -3,9 +3,10 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use rscue_core::{VfsError, VfsErrorKind};
 use rscue_evaluator::EvalError;
 use rscue_export::ExportError;
-use rscue_loader::LoaderError;
+use rscue_loader::{LoaderError, ModFileError};
 use thiserror::Error;
 
 /// Top-level error returned by CLI parsing, loading, evaluation, exporting, or I/O.
@@ -38,6 +39,12 @@ pub enum CliError {
     Reported { count: usize },
 }
 
+impl From<ModFileError> for CliError {
+    fn from(error: ModFileError) -> Self {
+        Self::Plain(error.to_string())
+    }
+}
+
 /// A loader error's own message, without the category prefix `LoaderError` displays, so the
 /// wording matches Go `cue`.
 pub fn plain_message(err: LoaderError) -> String {
@@ -55,13 +62,21 @@ pub(crate) fn path_error(operation: &str, path: &Path, error: io::Error) -> CliE
     ))
 }
 
-pub(crate) fn read_path_error(path: &Path, error: io::Error) -> CliError {
-    let operation = if error.kind() == io::ErrorKind::IsADirectory {
+pub(crate) fn vfs_path_error(operation: &str, path: &Path, error: VfsError) -> CliError {
+    CliError::Plain(rscue_loader::modload::format_vfs_path_error(
+        operation,
+        &path.to_string_lossy(),
+        &error,
+    ))
+}
+
+pub(crate) fn read_path_error(path: &Path, error: VfsError) -> CliError {
+    let operation = if error.kind == VfsErrorKind::IsADirectory {
         "read"
     } else {
         "open"
     };
-    path_error(operation, path, error)
+    vfs_path_error(operation, path, error)
 }
 
 /// Makes module-file source positions relative to the working directory, as Go does.

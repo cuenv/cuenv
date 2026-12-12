@@ -1,7 +1,8 @@
 //! `rscue mod resolve`: prints the registry reference each module resolves to, like Go
 //! `cue mod resolve`.
 
-use rscue_loader::{CueRegistryConfig, module};
+use rscue_core::{FileSystem, OsFileSystem};
+use rscue_loader::{CueModFileParser, CueRegistryConfig, ModFileParser, module};
 
 use super::module_root::read_module_file;
 use crate::args::ModResolveArgs;
@@ -22,10 +23,12 @@ impl ModResolveCommand {
     /// Resolves every dependency, reporting failures without stopping.
     fn resolve_deps(
         &self,
+        fs: &impl FileSystem,
+        parser: &impl ModFileParser,
         config: &CueRegistryConfig,
         ctx: &mut CliContext<'_>,
     ) -> Result<i32, CliError> {
-        let (_, file) = read_module_file(&ctx.work_dir)?;
+        let file = read_module_file(fs, parser, &ctx.work_dir)?;
         let mut failures = 0;
         for (key, dep) in &file.deps {
             let (base, _, _) = module::split_package_version(key);
@@ -39,6 +42,58 @@ impl ModResolveCommand {
         }
         if failures > 0 {
             return Err(CliError::Reported { count: failures });
+        }
+        Ok(0)
+    }
+
+    fn execute_with(
+        &self,
+        ctx: &mut CliContext<'_>,
+        fs: &impl FileSystem,
+        parser: &impl ModFileParser,
+    ) -> Result<i32, CliError> {
+        let config = CueRegistryConfig::from_env().map_err(|e| {
+            CliError::Plain(format!("bad value for registry: {}", plain_message(e)))
+        })?;
+        if self.args.deps {
+            if !self.args.args.is_empty() {
+                return Err(CliError::Plain(
+                    "cannot specify module arguments with --deps flag".into(),
+                ));
+            }
+            return self.resolve_deps(fs, parser, &config, ctx);
+        }
+
+        let current = [".".to_owned()];
+        let args = if self.args.args.is_empty() {
+            &current[..]
+        } else {
+            &self.args.args
+        };
+        let mut current_module = None;
+        for arg in args {
+            let arg = if arg == "." {
+                if current_module.is_none() {
+                    current_module = Some(read_module_file(fs, parser, &ctx.work_dir)?.module);
+                }
+                current_module.as_deref().unwrap()
+            } else {
+                arg
+            };
+            let invalid = |e: module::Error| CliError::Plain(format!("invalid module path: {e}"));
+            let (base, version) = match arg.split_once('@') {
+                Some((base, version)) => {
+                    module::parse_version(arg).map_err(invalid)?;
+                    (base, version)
+                }
+                None => {
+                    module::check_path_without_version(arg).map_err(invalid)?;
+                    (arg, "")
+                }
+            };
+            let reference = reference(&config, base, version, arg).map_err(CliError::Plain)?;
+            ctx.stdout.write_str(&format!("{reference}\n"))?;
+            ctx.stdout.flush()?;
         }
         Ok(0)
     }
@@ -68,49 +123,6 @@ impl CliCommand for ModResolveCommand {
     }
 
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
-        let config = CueRegistryConfig::from_env().map_err(|e| {
-            CliError::Plain(format!("bad value for registry: {}", plain_message(e)))
-        })?;
-        if self.args.deps {
-            if !self.args.args.is_empty() {
-                return Err(CliError::Plain(
-                    "cannot specify module arguments with --deps flag".into(),
-                ));
-            }
-            return self.resolve_deps(&config, ctx);
-        }
-
-        let current = [".".to_owned()];
-        let args = if self.args.args.is_empty() {
-            &current[..]
-        } else {
-            &self.args.args
-        };
-        let mut current_module = None;
-        for arg in args {
-            let arg = if arg == "." {
-                if current_module.is_none() {
-                    current_module = Some(read_module_file(&ctx.work_dir)?.1.module);
-                }
-                current_module.as_deref().unwrap()
-            } else {
-                arg
-            };
-            let invalid = |e: module::Error| CliError::Plain(format!("invalid module path: {e}"));
-            let (base, version) = match arg.split_once('@') {
-                Some((base, version)) => {
-                    module::parse_version(arg).map_err(invalid)?;
-                    (base, version)
-                }
-                None => {
-                    module::check_path_without_version(arg).map_err(invalid)?;
-                    (arg, "")
-                }
-            };
-            let reference = reference(&config, base, version, arg).map_err(CliError::Plain)?;
-            ctx.stdout.write_str(&format!("{reference}\n"))?;
-            ctx.stdout.flush()?;
-        }
-        Ok(0)
+        self.execute_with(ctx, &OsFileSystem, &CueModFileParser)
     }
 }

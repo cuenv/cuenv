@@ -1,8 +1,10 @@
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-use crate::modfile::qualified_module;
+use rustc_hash::FxHashMap;
+
 use crate::module::{self, Version};
+use crate::replacement::default_majors;
 use crate::{ModuleFile, semver};
 
 use super::pkgload::{DefaultMajor, PackageRequirements};
@@ -15,26 +17,10 @@ pub(super) fn dep_versions(file: &ModuleFile) -> Result<Vec<Version>, TidyError>
         .iter()
         .map(|(path, dep)| {
             module::new_version(path, dep.v.as_deref().unwrap_or_default())
-                .map_err(|error| TidyError::Other(error.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
     versions.sort_by(Version::compare);
     Ok(versions)
-}
-
-/// Ports modfile.DefaultMajorVersions.
-pub(super) fn default_majors(file: &ModuleFile) -> BTreeMap<String, String> {
-    let main = qualified_module(file);
-    let (base, major, _) = module::split_package_version(&main);
-    let mut defaults = BTreeMap::from([(base.to_owned(), major.to_owned())]);
-    for (path, dep) in &file.deps {
-        if dep.default {
-            let (base, _, _) = module::split_package_version(path);
-            let major = semver::major(dep.v.as_deref().unwrap_or_default());
-            defaults.insert(base.to_owned(), major.to_owned());
-        }
-    }
-    defaults
 }
 
 /// The roots and explicit major defaults from modrequirements.Requirements.
@@ -79,7 +65,7 @@ pub(super) struct Requirements<'a, R> {
     pub(super) main: &'a Version,
     pub(super) registry: &'a R,
     graph: OnceCell<Result<Selected, TidyError>>,
-    summaries: RefCell<HashMap<Version, Result<Roots, TidyError>>>,
+    summaries: RefCell<FxHashMap<Version, Result<Roots, TidyError>>>,
 }
 
 impl<'a, R: Registry> Requirements<'a, R> {
@@ -127,11 +113,11 @@ impl<'a, R: Registry> Requirements<'a, R> {
                         self.with_summary(version, |summary| summary.versions.clone())
                             .map_err(|error| {
                                 if version.version().is_empty()
-                                    || matches!(error, TidyError::RegistryModule(_))
+                                    || error.has_registry_context()
                                 {
                                     error
                                 } else {
-                                    error.context(&format!("{version}: "))
+                                    error.module_context(format!("{version}: "))
                                 }
                             })
                     })

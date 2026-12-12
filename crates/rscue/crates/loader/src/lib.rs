@@ -16,10 +16,13 @@ pub mod filter;
 pub mod import_path;
 pub mod loader;
 pub mod modfile;
+mod mod_registry;
 pub mod modload;
+mod modload_error;
 pub mod module;
 pub mod registry;
 pub mod registry_config;
+mod replacement;
 mod scan_cursor;
 pub mod scanner;
 pub mod semver;
@@ -35,7 +38,7 @@ pub use filter::{
 };
 pub use import_path::{
     ImportPath, clean_path, compare_semver, is_local_relative_path, is_valid_cue_package_ident,
-    is_valid_major_version, is_valid_semver, join_slash_subpath, resolve_path, semver_major,
+    is_valid_major_version, join_slash_subpath, resolve_path, semver_major,
     split_module_version,
 };
 pub use loader::{
@@ -43,14 +46,15 @@ pub use loader::{
     LoadedFile, LoadedPackage, ModuleContext, ModuleRegistry, PackageLoader, ResolvedImportTarget,
 };
 pub use modfile::{
-    CueModFileParser, LanguageConfig, ModFileParser, ModValue, ModuleDep, ModuleFile, ResolvedDep,
-    SourceConfig,
+    CueModFileParser, LOCAL_MODULE_FILE, LanguageConfig, MODULE_FILE, ModFileError, ModFileParser,
+    ModValue, ModuleDep, ModuleFile, ResolvedDep, SourceConfig,
 };
 pub use registry::{
     CueRegistryConfig, DEFAULT_CUE_REGISTRY, DownloadedModuleArchive, OciDescriptor,
     OciModuleManifest, OciRegistryClient, OfflineRegistryClient, RegistryHost, RegistryLocation,
     UreqOciRegistryClient,
 };
+pub use replacement::ReplacementError;
 pub use scanner::{
     BuildAttr, BuildExpr, FastHeaderScanner, HeaderScanner, ScannedFileHeader, ScannedImport,
     eval_build_expr, parse_build_expr,

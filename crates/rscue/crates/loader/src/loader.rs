@@ -20,11 +20,11 @@ use crate::filter::{
 use crate::import_path::{
     ImportPath, clean_path, is_local_relative_path, join_slash_subpath, resolve_path, semver_major,
 };
-use crate::modfile::{CueModFileParser, ModFileParser, ModuleFile};
-use crate::modload::replace::{Replacement, resolve_replacement};
-use crate::modload::{CacheRegistry, Registry};
+use crate::mod_registry::{CacheRegistry, Registry};
+use crate::modfile::{CueModFileParser, LOCAL_MODULE_FILE, MODULE_FILE, ModFileParser, ModuleFile};
 use crate::module::{Version, go_quote, new_version};
 use crate::registry::{OciRegistryClient, OfflineRegistryClient, UreqOciRegistryClient};
+use crate::replacement::{Replacement, resolve_replacement};
 use crate::scanner::{FastHeaderScanner, HeaderScanner, ScannedFileHeader};
 
 /// Minimum number of candidate files before header scanning uses `rayon`.
@@ -304,11 +304,11 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         root: &Path,
         version: Option<String>,
     ) -> Result<ModuleContext, LoaderError> {
-        let mod_cue_path = root.join("cue.mod/module.cue");
+        let mod_cue_path = root.join(MODULE_FILE);
         if self.fs.is_file(&mod_cue_path) {
             let src = self.fs.read_to_string(&mod_cue_path)?;
             let mut mf = self.mod_parser.parse_mod_file(&mod_cue_path, &src)?;
-            let local_cue_path = root.join("cue.mod/local-module.cue");
+            let local_cue_path = root.join(LOCAL_MODULE_FILE);
             if version.is_none() && self.fs.is_file(&local_cue_path) {
                 let local_src = self.fs.read_to_string(&local_cue_path)?;
                 let local_mf = self.mod_parser.parse_mod_file(&local_cue_path, &local_src)?;
@@ -331,8 +331,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         let mut cur = clean_path(pkg_dir);
         let root = clean_path(mod_root);
         while cur != root {
-            if self.fs.is_file(&cur.join("cue.mod/module.cue")) || self.fs.exists(&cur.join("cue.mod"))
-            {
+            if self.fs.is_file(&cur.join(MODULE_FILE)) || self.fs.exists(&cur.join("cue.mod")) {
                 return true;
             }
             let Some(parent) = cur.parent() else {
@@ -416,7 +415,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             return Ok(None);
         };
         resolve_replacement(file, module).map_err(|error| LoaderError::InvalidModuleFile {
-            path: main.root.join("cue.mod/local-module.cue"),
+            path: main.root.join(LOCAL_MODULE_FILE),
             message: error.to_string(),
             span: None,
         })
@@ -487,7 +486,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         };
         // Read only the module file when expanding the graph. Some of these
         // modules are never imported and their source archives are unnecessary.
-        CacheRegistry::new(&self.registry, cache.clone())
+        CacheRegistry::new(&self.registry, cache.clone(), &self.mod_parser)
             .mod_file(module)
             .map(Some)
             .map_err(|error| LoaderError::PackageNotFound {
@@ -604,10 +603,10 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         import: &ImportPath,
     ) -> Option<String> {
         let context = context?;
-        if !self.fs.is_file(&context.root.join("cue.mod/local-module.cue")) {
+        if !self.fs.is_file(&context.root.join(LOCAL_MODULE_FILE)) {
             return None;
         }
-        let path = context.root.join("cue.mod/module.cue");
+        let path = context.root.join(MODULE_FILE);
         let source = self.fs.read_to_string(&path).ok()?;
         let published = self.mod_parser.parse_mod_file(&path, &source).ok()?;
         let major = import.major_version.as_deref();

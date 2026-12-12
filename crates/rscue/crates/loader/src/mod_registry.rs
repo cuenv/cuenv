@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 
 use crate::cache::CueCacheLayout;
 use crate::error::LoaderError;
-use crate::modfile::{ModuleFile, parse_strict};
+use crate::modfile::{MODULE_FILE, ModFileParser, ModuleFile};
+use crate::modload_error::TidyError;
 use crate::module::{Version, check_path_without_version, go_quote, split_package_version};
 use crate::registry::{CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, OciRegistryClient};
 use crate::semver;
-
-use super::TidyError;
 
 /// Ports Go's `modload.Registry`, for loading module source and requirements.
 pub trait Registry {
@@ -24,15 +23,20 @@ pub trait Registry {
 }
 
 /// Ports Go's `modcache.Cache` over the OCI registry client and on-disk module cache.
-pub struct CacheRegistry<R> {
+pub struct CacheRegistry<R, P> {
     client: R,
+    parser: P,
     cache: CueCacheLayout,
 }
 
-impl<R: OciRegistryClient> CacheRegistry<R> {
+impl<R: OciRegistryClient, P: ModFileParser> CacheRegistry<R, P> {
     /// Creates a registry backed by an OCI client and a Go-compatible module cache.
-    pub fn new(client: R, cache: CueCacheLayout) -> Self {
-        Self { client, cache }
+    pub fn new(client: R, cache: CueCacheLayout, parser: P) -> Self {
+        Self {
+            client,
+            cache,
+            parser,
+        }
     }
 
     /// Ports Go's `GetModule` manifest checks and fetches the requested blob.
@@ -80,7 +84,7 @@ impl<R: OciRegistryClient> CacheRegistry<R> {
     }
 }
 
-impl<R: OciRegistryClient> Registry for CacheRegistry<R> {
+impl<R: OciRegistryClient, P: ModFileParser> Registry for CacheRegistry<R, P> {
     fn fetch(&self, m: &Version) -> Result<PathBuf, TidyError> {
         check_cache_version(m, m.version())?;
         self.cache
@@ -94,16 +98,16 @@ impl<R: OciRegistryClient> Registry for CacheRegistry<R> {
             .cache
             .ensure_mod_file(m.base_path(), m.version(), || self.download_layer(m, 1))
             .map_err(|error| registry_error(&m.to_string(), error))?;
-        let source = std::str::from_utf8(&bytes).map_err(|error| {
-            TidyError::RegistryModule(format!("module {m}: invalid module file syntax: {error}"))
+        let source = std::str::from_utf8(&bytes).map_err(|source| TidyError::RegistryEncoding {
+            module: m.clone(),
+            source,
         })?;
-        parse_strict(Path::new("cue.mod/module.cue"), source).map_err(|error| {
-            let text = format!("module {m}: {}", error.concise());
-            match error {
-                TidyError::NoLanguageVersion(_) => TidyError::NoLanguageVersion(text),
-                _ => TidyError::RegistryModule(text),
-            }
-        })
+        self.parser
+            .parse_strict(Path::new(MODULE_FILE), source)
+            .map_err(|source| TidyError::RegistryFile {
+                module: m.clone(),
+                source: Box::new(source),
+            })
     }
 
     fn module_versions(&self, path: &str) -> Result<Vec<String>, TidyError> {
@@ -111,7 +115,9 @@ impl<R: OciRegistryClient> Registry for CacheRegistry<R> {
         let mut versions = match self.client.list_module_versions(base) {
             Ok(versions) => versions,
             Err(LoaderError::ModuleNotFound { .. }) => return Ok(Vec::new()),
-            Err(LoaderError::RegistryError { status: Some(403), .. }) => return Ok(Vec::new()),
+            Err(LoaderError::RegistryError {
+                status: Some(403), ..
+            }) => return Ok(Vec::new()),
             Err(error) => return Err(registry_error(path, error)),
         };
         versions.retain(|v| semver::is_valid(v) && (!has_major || semver::major(v) == major));
@@ -128,35 +134,22 @@ fn check_cache_version(m: &Version, invalid: &str) -> Result<(), TidyError> {
             go_quote(invalid, '"')
         )));
     }
-    check_path_without_version(m.base_path()).map_err(|error| TidyError::Other(error.to_string()))
+    check_path_without_version(m.base_path()).map_err(Into::into)
 }
 
 /// Ports Go's `modregistry.ModuleError` formatting.
-fn registry_error(module: &str, error: LoaderError) -> TidyError {
-    match error {
-        LoaderError::ModuleNotFound { .. } | LoaderError::RegistryError { status: Some(403), .. } => {
-            TidyError::RegistryModule(format!("module {module} not found"))
-        }
-        LoaderError::RegistryError { host, message, .. } if !host.is_empty() => {
-            TidyError::RegistryModule(format!(
-                "module {module} in registry {}: {message}",
-                go_quote(&host, '"')
-            ))
-        }
-        LoaderError::RegistryError { message, .. } | LoaderError::AuthError { message } => {
-            TidyError::Other(message)
-        }
-        error => TidyError::Other(error.to_string()),
+fn registry_error(module: &str, source: LoaderError) -> TidyError {
+    TidyError::RegistryFailure {
+        module: module.to_owned(),
+        source,
     }
 }
 
 /// Ports Go's `modregistry.WrapModuleError`, retaining existing module context.
-pub(super) fn wrap_module_error(action: &str, module: &Version, error: TidyError) -> TidyError {
-    match error {
-        TidyError::RegistryModule(_) => error,
-        TidyError::NoLanguageVersion(_) => {
-            TidyError::NoLanguageVersion(format!("{action} {module}: {error}"))
-        }
-        error => TidyError::Other(format!("{action} {module}: {error}")),
+pub(crate) fn wrap_module_error(action: &str, module: &Version, error: TidyError) -> TidyError {
+    if error.has_registry_context() {
+        error
+    } else {
+        error.module_context(format!("{action} {module}: "))
     }
 }

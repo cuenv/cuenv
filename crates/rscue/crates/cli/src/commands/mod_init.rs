@@ -2,6 +2,7 @@
 
 use std::io::ErrorKind;
 
+use rscue_core::{FileSystem, OsFileSystem};
 use rscue_loader::cueversion::{LANGUAGE_VERSION, check_language_version};
 use rscue_loader::{LanguageConfig, ModuleFile, SourceConfig, module};
 
@@ -69,13 +70,10 @@ impl CliCommand for ModInitCommand {
         // Go's order: the module path, then an existing `cue.mod`, then the flags.
         let module = self.module_path()?;
         let cue_mod = ctx.work_dir.join("cue.mod");
-        if cue_mod.exists() {
+        if OsFileSystem.exists(&cue_mod) {
             return Err(CliError::Plain("cue.mod already exists".into()));
         }
-        let data = self
-            .module_file(module)?
-            .format_checked()
-            .map_err(|error| CliError::Plain(error.to_string()))?;
+        let data = self.module_file(module)?.format_checked()?;
         match std::fs::create_dir(&cue_mod) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}

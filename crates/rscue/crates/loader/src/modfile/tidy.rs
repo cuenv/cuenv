@@ -6,74 +6,90 @@ use std::path::Path;
 use rscue_core::{CueNumber, Span, Spanned, parse_cue_number};
 use rscue_parser::{AstArena, Decl, DeclId, EmbeddingKind, Expr, FieldLabelKind};
 
-use super::{CueModFileParser, ModValue, ModuleFile, data, literal, parse_static_cue};
+use super::{
+    CueModFileParser, ModFileError, ModFileParser, ModValue, ModuleFile, data, literal,
+    parse_static_cue,
+};
 use crate::cueversion::{EARLIEST_LANGUAGE_VERSION, LANGUAGE_VERSION};
-use crate::modload::TidyError;
+use crate::error::LoaderError;
 use crate::module::{check_path_without_version, go_quote, new_version, split_package_version};
 use crate::semver;
 
-/// Ports modfile.ParseNonStrict for files that have not been published.
-pub(crate) fn parse_non_strict(path: &Path, source: &str) -> Result<ModuleFile, TidyError> {
-    let file = parse(path, source, "")?;
-    init(&file, false).map_err(|err| format!("invalid module file {}: {err}", path.display()))?;
-    Ok(file)
-}
-
-/// Ports modfile.Parse for module files fetched from a registry.
-pub(crate) fn parse_strict(path: &Path, source: &str) -> Result<ModuleFile, TidyError> {
-    let file = parse(path, source, "")?;
-    init(&file, true).map_err(|err| format!("invalid module file {}: {err}", path.display()))?;
-    Ok(file)
-}
-
-/// Ports modfile.ParseLocal, inheriting the published file's identity and
-/// filling omitted versions and default markers for dependencies listed locally.
-pub(crate) fn parse_local(
-    path: &Path,
-    source: &str,
-    base: &ModuleFile,
-) -> Result<ModuleFile, TidyError> {
-    let language = base
-        .language
-        .as_ref()
-        .map_or("", |lang| lang.version.as_str());
-    let local = parse(path, source, language)?;
-    let local_module = qualified_module(&local);
-    let base_module = qualified_module(base);
-    if !local_module.is_empty() && local_module != base_module {
-        return Err(format!(
-            "module path {} in {} does not match module path {} in module.cue",
-            go_quote(&local_module, '"'),
-            path.display(),
-            go_quote(&base_module, '"')
-        )
-        .into());
+impl ModFileParser for CueModFileParser {
+    fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
+        let (parsed, arena) = data::validate(path, source)?;
+        let root = parse_static_cue(path, source)?;
+        ModuleSource::new(path, source, &parsed, &arena)
+            .validate_custom(&root)
+            .map_err(|err| LoaderError::PlainDiagnostic(err.to_string()))?;
+        Self::decode_fields(path, &root)
     }
-    let mut file = base.clone();
-    file.deps = local.deps;
-    for (key, dep) in &mut file.deps {
-        if let Some(base_dep) = base.deps.get(key) {
-            dep.default |= base_dep.default;
-            if dep.v.is_none() {
-                dep.v.clone_from(&base_dep.v);
-            }
-        }
-        if dep.v.is_none() && dep.replace_with.is_none() {
+
+    fn parse_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError> {
+        parse_module_file(path, source, true)
+    }
+
+    fn parse_non_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError> {
+        parse_module_file(path, source, false)
+    }
+
+    fn parse_local(
+        &self,
+        path: &Path,
+        source: &str,
+        base: &ModuleFile,
+    ) -> Result<ModuleFile, ModFileError> {
+        let language = base
+            .language
+            .as_ref()
+            .map_or("", |lang| lang.version.as_str());
+        let local = parse(path, source, language)?;
+        let local_module = tidy_module_path(&local);
+        let base_module = tidy_module_path(base);
+        if !local_module.is_empty() && local_module != base_module {
             return Err(format!(
-                "dependency {} in {} has no version and is not present in module.cue",
-                go_quote(key, '"'),
-                path.display()
+                "module path {} in {} does not match module path {} in module.cue",
+                go_quote(&local_module, '"'),
+                path.display(),
+                go_quote(&base_module, '"')
             )
             .into());
         }
+        let mut file = base.clone();
+        file.deps = local.deps;
+        for (key, dep) in &mut file.deps {
+            if let Some(base_dep) = base.deps.get(key) {
+                dep.default |= base_dep.default;
+                if dep.v.is_none() {
+                    dep.v.clone_from(&base_dep.v);
+                }
+            }
+            if dep.v.is_none() && dep.replace_with.is_none() {
+                return Err(format!(
+                    "dependency {} in {} has no version and is not present in module.cue",
+                    go_quote(key, '"'),
+                    path.display()
+                )
+                .into());
+            }
+        }
+        init_with_path(path, &file, false)?;
+        Ok(file)
     }
-    init(&file, false).map_err(|err| format!("invalid module file {}: {err}", path.display()))?;
+}
+
+fn parse_module_file(path: &Path, source: &str, strict: bool) -> Result<ModuleFile, ModFileError> {
+    let file = parse(path, source, "")?;
+    init_with_path(path, &file, strict)?;
     Ok(file)
 }
 
-/// Ports modfile.File.QualifiedModule without changing the package loader's
-/// existing interpretation of an unqualified module path.
-pub(crate) fn qualified_module(file: &ModuleFile) -> String {
+fn init_with_path(path: &Path, file: &ModuleFile, strict: bool) -> Result<(), ModFileError> {
+    init(file, strict).map_err(|err| format!("invalid module file {}: {err}", path.display()).into())
+}
+
+/// Returns the module path, defaulting an omitted major version to `@v0`.
+pub(crate) fn tidy_module_path(file: &ModuleFile) -> String {
     if file.module.is_empty() || file.module.contains('@') {
         file.module.clone()
     } else {
@@ -83,20 +99,20 @@ pub(crate) fn qualified_module(file: &ModuleFile) -> String {
 
 /// Ports the validation done by modfile.File.InitNonStrict.
 /// Dependency versions and defaults are derived by modload requirements.
-pub(crate) fn init_non_strict(file: &ModuleFile) -> Result<(), TidyError> {
+pub(crate) fn init_non_strict(file: &ModuleFile) -> Result<(), ModFileError> {
     init(file, false).map_err(Into::into)
 }
 
 /// Go's modfile.Format parses its output before initializing it without a path prefix.
-pub(super) fn validate_formatted(source: &str) -> Result<(), TidyError> {
+pub(super) fn validate_formatted(source: &str) -> Result<(), ModFileError> {
     let file = parse(Path::new("-"), source, "")?;
     init_non_strict(&file)
 }
 
 /// Ports language-version selection and validation from modfile.parse.
-fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile, TidyError> {
-    let (parsed, arena) = data::validate(path, source).map_err(|err| err.to_string())?;
-    let fields = parse_static_cue(path, source).map_err(|err| err.to_string())?;
+fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile, ModFileError> {
+    let (parsed, arena) = data::validate(path, source)?;
+    let fields = parse_static_cue(path, source)?;
     let doc = ModuleSource::new(path, source, &parsed, &arena);
     let mut declared_version = None;
     if let Some(language) = fields.get("language") {
@@ -119,7 +135,7 @@ fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile
         .unwrap_or(default_language);
     let quoted = go_quote(version, '"');
     if version.is_empty() {
-        return Err(TidyError::NoLanguageVersion(
+        return Err(ModFileError::NoLanguageVersion(
             "no language version declared in module.cue".into(),
         ));
     }
@@ -146,7 +162,7 @@ fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile
     }
     let allows_replaces = semver::compare(version, "v0.17.0").is_ge();
     validate_schema(&doc, &fields, allows_replaces)?;
-    let mut file = CueModFileParser::decode_fields(path, &fields).map_err(|err| err.to_string())?;
+    let mut file = CueModFileParser::decode_fields(path, &fields)?;
     for dep in file.deps.values_mut() {
         if dep.replace_with.as_deref() == Some("") {
             dep.replace_with = None;
@@ -160,7 +176,7 @@ fn validate_schema(
     doc: &ModuleSource<'_>,
     fields: &BTreeMap<String, ModValue>,
     allows_replaces: bool,
-) -> Result<(), TidyError> {
+) -> Result<(), ModFileError> {
     doc.check_fields(
         fields,
         &[],
@@ -268,7 +284,7 @@ fn validate_schema(
     Ok(())
 }
 
-pub(super) struct ModuleSource<'a> {
+struct ModuleSource<'a> {
     path: &'a Path,
     source: &'a str,
     arena: &'a AstArena,
@@ -276,7 +292,7 @@ pub(super) struct ModuleSource<'a> {
 }
 
 impl<'a> ModuleSource<'a> {
-    pub(super) fn new(
+    fn new(
         path: &'a Path,
         source: &'a str,
         parsed: &rscue_parser::File,
@@ -290,10 +306,10 @@ impl<'a> ModuleSource<'a> {
         }
     }
 
-    pub(super) fn validate_custom(
+    fn validate_custom(
         &self,
         fields: &BTreeMap<String, ModValue>,
-    ) -> Result<(), TidyError> {
+    ) -> Result<(), ModFileError> {
         let Some(custom) = fields.get("custom") else {
             return Ok(());
         };
@@ -321,7 +337,7 @@ impl<'a> ModuleSource<'a> {
         path: &[&str],
         value: &ModValue,
         constraints: &[(&str, &str, &[&str])],
-    ) -> TidyError {
+    ) -> ModFileError {
         let field = display_path(path);
         let position = self.location(path, true);
         let (repr, kind) = value_for_diagnostic(value);
@@ -344,7 +360,7 @@ impl<'a> ModuleSource<'a> {
         error.into()
     }
 
-    fn language_type(&self, path: &[&str], value: &ModValue, expected: &str) -> TidyError {
+    fn language_type(&self, path: &[&str], value: &ModValue, expected: &str) -> ModFileError {
         let field = display_path(path);
         let position = self.location(path, true);
         let (repr, kind) = value_for_diagnostic(value);
@@ -356,7 +372,7 @@ impl<'a> ModuleSource<'a> {
         fields: &BTreeMap<String, ModValue>,
         prefix: &[&str],
         allowed: &[&str],
-    ) -> Result<(), TidyError> {
+    ) -> Result<(), ModFileError> {
         if let Some(key) = fields.keys().find(|key| !allowed.contains(&key.as_str())) {
             let parts = [prefix, &[key.as_str()]].concat();
             let pos = self.location(&parts, false);

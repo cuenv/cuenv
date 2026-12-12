@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::module::Version;
+use crate::module::{Version, compare_mvs_versions, merge_version};
 use crate::semver;
 
 /// The selected versions in Go's mvs.Graph.
@@ -14,17 +14,9 @@ impl<'a> Graph<'a> {
     /// Ports Graph.Require's version selection for a list of dependencies.
     pub(super) fn require(&mut self, versions: impl IntoIterator<Item = &'a Version>) {
         for v in versions {
-            let version = v.version();
-            self.selected
-                .entry(v.path())
-                .and_modify(|old| {
-                    if version.is_empty()
-                        || (!old.is_empty() && semver::compare(version, old).is_gt())
-                    {
-                        version.clone_into(old);
-                    }
-                })
-                .or_insert_with(|| version.to_owned());
+            merge_version(self.selected.entry(v.path()), v.version(), |left, right| {
+                compare_mvs_versions(left, right, semver::compare)
+            });
         }
     }
 }

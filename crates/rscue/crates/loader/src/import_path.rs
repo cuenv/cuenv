@@ -160,6 +160,18 @@ impl fmt::Display for ImportPath {
     }
 }
 
+impl From<crate::module::ImportPath<'_>> for ImportPath {
+    /// Retains the written qualifier, leaving implied names to `effective_package_name`.
+    fn from(path: crate::module::ImportPath<'_>) -> Self {
+        Self {
+            path: path.path.to_owned(),
+            major_version: (!path.version.is_empty()).then(|| path.version.to_owned()),
+            qualifier: path.explicit_qualifier.then(|| path.qualifier.to_owned()),
+            explicit_qualifier: path.explicit_qualifier,
+        }
+    }
+}
+
 /// Returns `true` if `raw` is a local relative package reference (`.`, `..`, `./...`, `../...`).
 #[inline]
 pub fn is_local_relative_path(raw: &str) -> bool {
@@ -223,11 +235,6 @@ pub fn semver_major(v: &str) -> Option<&str> {
         return None;
     }
     Some(&v[..1 + dot_pos])
-}
-
-/// Validates a full SemVer string with leading `v` (`vMAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]`).
-pub fn is_valid_semver(v: &str) -> bool {
-    parse_semver(v).is_some()
 }
 
 /// Compares two canonical CUE SemVer strings (`v0.86.0`, `v1.0.0-alpha.1`, etc.).
@@ -364,21 +371,13 @@ mod tests {
     fn semver_ordering_and_major() {
         assert_eq!(semver_major("v0.86.0"), Some("v0"));
         assert_eq!(semver_major("v12.0.1-alpha.1"), Some("v12"));
-        assert!(is_valid_semver("v0.86.0"));
-        assert!(is_valid_semver("v1.0.0-alpha.1+build.42"));
-        assert!(!is_valid_semver("v01.0.0"));
-
         assert_eq!(compare_semver("v0.57.3", "v0.86.0"), Ordering::Less);
         assert_eq!(compare_semver("v1.0.0-alpha.1", "v1.0.0"), Ordering::Less);
-        assert!(is_valid_semver("v1.2.3-18446744073709551616"));
         assert_eq!(
             compare_semver("v1.2.3-18446744073709551615", "v1.2.3-18446744073709551616"),
             Ordering::Less
         );
         assert_eq!(compare_semver("v1.2.3+z", "v1.2.3+a"), Ordering::Equal);
-        for invalid in ["1.2.3", "v1.2", "v1.2.3-01", "v1.2.3+", "v1.2.3+two..parts"] {
-            assert!(!is_valid_semver(invalid), "{invalid}");
-        }
         assert_eq!(
             compare_semver("v1.0.0-alpha.1", "v1.0.0-alpha.beta"),
             Ordering::Less

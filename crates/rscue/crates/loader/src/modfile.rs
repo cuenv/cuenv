@@ -8,6 +8,31 @@ use crate::error::LoaderError;
 use crate::import_path::{compare_semver, semver_major, split_module_version};
 use crate::scan_cursor::ByteCursor;
 
+/// Path to the published module file, relative to the module root.
+pub const MODULE_FILE: &str = "cue.mod/module.cue";
+/// Path to the working module overlay, relative to the module root.
+pub const LOCAL_MODULE_FILE: &str = "cue.mod/local-module.cue";
+
+/// Errors from validating a module file for the module commands.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum ModFileError {
+    /// A module file omitted its language version.
+    #[error("{0}")]
+    NoLanguageVersion(String),
+    /// A source parsing or decoding error.
+    #[error(transparent)]
+    Loader(#[from] LoaderError),
+    /// A module file validation diagnostic.
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<String> for ModFileError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
 /// Parsed representation of `cue.mod/module.cue` (with optional `local-module.cue` overlay).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleFile {
@@ -74,7 +99,7 @@ mod format;
 mod literal;
 mod tidy;
 
-pub(crate) use tidy::{init_non_strict, parse_local, parse_non_strict, parse_strict, qualified_module};
+pub(crate) use tidy::{init_non_strict, tidy_module_path};
 
 impl ModuleDep {
     pub(crate) fn import_version(&self) -> Option<&str> {
@@ -93,7 +118,7 @@ impl ModuleFile {
     }
 
     /// Formats a working module file and validates that the result can be read back.
-    pub fn format_checked(&self) -> Result<String, crate::modload::TidyError> {
+    pub fn format_checked(&self) -> Result<String, ModFileError> {
         let formatted = self.format();
         tidy::validate_formatted(&formatted)?;
         Ok(formatted)
@@ -101,9 +126,13 @@ impl ModuleFile {
 
     /// Ports Go's `modfile.FormatLocal`, omitting dependency versions and default
     /// markers that can be inherited from the published module file.
-    pub fn format_local(&self, base: &Self) -> Result<String, crate::modload::TidyError> {
+    pub fn format_local(
+        &self,
+        base: &Self,
+        parser: &impl ModFileParser,
+    ) -> Result<String, ModFileError> {
         let formatted = format::local_module_file(self, base);
-        parse_local(Path::new("-"), &formatted, base)?;
+        parser.parse_local(Path::new("-"), &formatted, base)?;
         Ok(formatted)
     }
 
@@ -297,15 +326,11 @@ impl ModuleFile {
             let Ok(version) = crate::module::new_version(key, ver) else {
                 continue;
             };
-            acc.entry(version.path().to_owned())
-                .and_modify(|existing| {
-                    if ver.is_empty()
-                        || (!existing.is_empty() && compare_semver(existing, ver).is_lt())
-                    {
-                        ver.clone_into(existing);
-                    }
-                })
-                .or_insert_with(|| ver.to_owned());
+            crate::module::merge_version(
+                acc.entry(version.path().to_owned()),
+                ver,
+                |left, right| crate::module::compare_mvs_versions(left, right, compare_semver),
+            );
         }
     }
 }
@@ -314,12 +339,46 @@ impl ModuleFile {
 pub trait ModFileParser: Send + Sync {
     /// Parses `cue.mod/module.cue` (or `local-module.cue`) source into [`ModuleFile`].
     fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError>;
+
+    /// Validates a published module file, requiring major versions in dependency paths.
+    fn parse_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError>;
+
+    /// Validates a working module file, allowing dependencies without an explicit major version.
+    fn parse_non_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError>;
+
+    /// Validates a local overlay, inheriting metadata and omitted versions from the base file.
+    fn parse_local(
+        &self,
+        path: &Path,
+        source: &str,
+        base: &ModuleFile,
+    ) -> Result<ModuleFile, ModFileError>;
 }
 
 impl<P: ModFileParser + ?Sized> ModFileParser for &P {
     #[inline]
     fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
         (**self).parse_mod_file(path, source)
+    }
+
+    #[inline]
+    fn parse_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError> {
+        (**self).parse_strict(path, source)
+    }
+
+    #[inline]
+    fn parse_non_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError> {
+        (**self).parse_non_strict(path, source)
+    }
+
+    #[inline]
+    fn parse_local(
+        &self,
+        path: &Path,
+        source: &str,
+        base: &ModuleFile,
+    ) -> Result<ModuleFile, ModFileError> {
+        (**self).parse_local(path, source, base)
     }
 }
 
@@ -328,6 +387,26 @@ impl<P: ModFileParser + ?Sized> ModFileParser for std::sync::Arc<P> {
     fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
         (**self).parse_mod_file(path, source)
     }
+
+    #[inline]
+    fn parse_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError> {
+        (**self).parse_strict(path, source)
+    }
+
+    #[inline]
+    fn parse_non_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError> {
+        (**self).parse_non_strict(path, source)
+    }
+
+    #[inline]
+    fn parse_local(
+        &self,
+        path: &Path,
+        source: &str,
+        base: &ModuleFile,
+    ) -> Result<ModuleFile, ModFileError> {
+        (**self).parse_local(path, source, base)
+    }
 }
 
 /// Built-in parser for `cue.mod/module.cue` supporting CUE multi-label shorthands,
@@ -335,24 +414,7 @@ impl<P: ModFileParser + ?Sized> ModFileParser for std::sync::Arc<P> {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct CueModFileParser;
 
-impl ModFileParser for CueModFileParser {
-    fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
-        let (parsed, arena) = data::validate(path, source)?;
-        let root = parse_static_cue(path, source)?;
-        tidy::ModuleSource::new(path, source, &parsed, &arena)
-            .validate_custom(&root)
-            .map_err(|err| LoaderError::PlainDiagnostic(err.to_string()))?;
-        Self::decode_fields(path, &root)
-    }
-}
-
 impl CueModFileParser {
-    /// Ports Go's `modfile.ParseNonStrict`, validating a working module's
-    /// metadata and allowing dependency paths without an explicit major version.
-    pub fn parse_non_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, crate::modload::TidyError> {
-        tidy::parse_non_strict(path, source)
-    }
-
     fn decode_fields(
         path: &Path,
         root: &BTreeMap<String, ModValue>,

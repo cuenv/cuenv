@@ -3,12 +3,39 @@
 //! CUE module versions, path validation, and import path parsing.
 
 use std::cmp::Ordering;
+use std::collections::btree_map::Entry;
 use std::fmt::{self, Write as _};
 
 use crate::semver;
 
+/// Keeps the highest version for a module, preserving the first version on ties.
+pub(crate) fn merge_version<K: Ord>(
+    entry: Entry<'_, K, String>,
+    version: &str,
+    compare: impl FnOnce(&str, &str) -> Ordering,
+) {
+    entry
+        .and_modify(|old| {
+            if compare(version, old).is_gt() {
+                version.clone_into(old);
+            }
+        })
+        .or_insert_with(|| version.to_owned());
+}
+
+/// Compares versions for MVS, where an unversioned root takes precedence.
+pub(crate) fn compare_mvs_versions(
+    left: &str,
+    right: &str,
+    compare: impl FnOnce(&str, &str) -> Ordering,
+) -> Ordering {
+    left.is_empty()
+        .cmp(&right.is_empty())
+        .then_with(|| compare(left, right))
+}
+
 /// Errors returned by the Go module package's version constructors and checks.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum Error {
     /// A Go ModuleError.
     #[error(transparent)]
@@ -34,7 +61,7 @@ impl From<&str> for Error {
 }
 
 /// Go's ModuleError, an error associated with a module.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub struct ModuleError {
     pub path: String,
     pub version: String,
@@ -59,7 +86,7 @@ impl fmt::Display for ModuleError {
 }
 
 /// Go's InvalidVersionError, an error associated with a version.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 #[error("version {} invalid: {err}", go_quote(.version.as_str(), '"'))]
 pub struct InvalidVersionError {
     pub version: String,
@@ -68,7 +95,7 @@ pub struct InvalidVersionError {
 }
 
 /// Go's InvalidPathError, an error associated with a module, import, or file path.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 #[error("malformed {kind} path {}: {err}", go_quote(.path.as_str(), '"'))]
 pub struct InvalidPathError {
     pub kind: &'static str,

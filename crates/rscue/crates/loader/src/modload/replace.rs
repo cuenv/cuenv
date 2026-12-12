@@ -1,58 +1,23 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::modfile::{init_non_strict, parse_non_strict};
+use rscue_core::FileSystem;
+
+use crate::modfile::{MODULE_FILE, ModFileParser, init_non_strict};
 use crate::module::{self, Version, go_quote};
+use crate::replacement::{
+    Replacement, Target, default_majors, directive, replace_target, resolve_replacement_with_defaults,
+    version,
+};
 use crate::{ModuleDep, ModuleFile, semver};
 
 use super::pkgload::PackageReplacements;
-use super::requirements::{Roots, default_majors};
+use super::requirements::Roots;
 use super::{Registry, TidyError, read_error};
-
-enum Target<'a> {
-    Directory(&'a str),
-    Module { base: &'a str, version: &'a str },
-}
-
-/// Ports modpkgload.ReplaceTarget.
-fn replace_target(value: &str) -> Result<Target<'_>, TidyError> {
-    let bytes = value.as_bytes();
-    let has_drive =
-        bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':');
-    if value.starts_with(['.', '/']) || has_drive || value.starts_with("\\\\") {
-        return Ok(Target::Directory(value));
-    }
-    let (base, version, found) = module::split_package_version(value);
-    if !found {
-        module::check_path_without_version(base).map_err(|err| {
-            format!(
-                "invalid replacement module path {}: {err}",
-                go_quote(base, '"')
-            )
-        })?;
-    } else if !semver::is_major(version) && semver::canonical(version) != version {
-        return Err(format!(
-            "invalid version {} in replacement {}",
-            go_quote(version, '"'),
-            go_quote(value, '"')
-        )
-        .into());
-    }
-    Ok(Target::Module { base, version })
-}
 
 /// Ports modload.hasReplace.
 pub(super) fn has_replace(file: &ModuleFile) -> bool {
     file.deps.values().any(|dep| directive(dep).is_some())
-}
-
-fn directive(dep: &ModuleDep) -> Option<&str> {
-    dep.replace_with.as_deref().filter(|s| !s.is_empty())
-}
-
-fn version(dep: &ModuleDep) -> Option<&str> {
-    dep.v.as_deref().filter(|s| !s.is_empty())
 }
 
 /// Ports modload.mergeLocalReplaces.
@@ -102,7 +67,7 @@ pub(super) fn seed_targets(
             base,
             version: requested,
         } = replace_target(value)
-            .map_err(|err| err.context(&format!("invalid replace value for {path}: ")))?
+            .map_err(|err| err.for_directive(path))?
         else {
             continue;
         };
@@ -125,7 +90,7 @@ pub(super) fn seed_targets(
             ""
         };
         let resolved = seed_version(registry, published, &target, floor).map_err(|err| {
-            err.context(&format!(
+            err.module_context(format!(
                 "cannot determine version for replacement target {}: ",
                 go_quote(&target, '"')
             ))
@@ -208,27 +173,28 @@ pub(super) fn output_directives(file: &ModuleFile) -> BTreeMap<String, String> {
         .collect()
 }
 
-pub(crate) enum Replacement {
-    Directory(PathBuf),
-    Module(Version),
-}
-
 /// Ports modpkgload.Replacements and NewReplacingRegistry.
-pub(super) struct ReplacingRegistry<'a, R> {
+pub(super) struct ReplacingRegistry<'a, F, P, R> {
+    fs: &'a F,
+    parser: &'a P,
     root: &'a Path,
     registry: &'a R,
     forward: BTreeMap<String, Replacement>,
     reverse: BTreeMap<String, String>,
 }
 
-impl<'a, R> ReplacingRegistry<'a, R> {
+impl<'a, F, P, R> ReplacingRegistry<'a, F, P, R> {
     /// Ports modpkgload.NewReplacements.
     pub(super) fn new(
+        fs: &'a F,
+        parser: &'a P,
         root: &'a Path,
         registry: &'a R,
         file: &ModuleFile,
     ) -> Result<Self, TidyError> {
         let mut replacements = Self {
+            fs,
+            parser,
             root,
             registry,
             forward: BTreeMap::new(),
@@ -239,10 +205,9 @@ impl<'a, R> ReplacingRegistry<'a, R> {
             let Some(value) = directive(dep) else {
                 continue;
             };
-            let original = module::new_version(path, version(dep).unwrap_or_default())
-                .map_err(|err| err.to_string())?;
+            let original = module::new_version(path, version(dep).unwrap_or_default())?;
             let replacement = resolve_replacement_with_defaults(file, &defaults, value)
-                .map_err(|err| err.context(&format!("invalid replace value for {path}: ")))?;
+                .map_err(|err| err.for_directive(path))?;
             if let Replacement::Module(target) = &replacement {
                 replacements.reverse.insert(
                     target.base_path().to_owned(),
@@ -266,57 +231,7 @@ impl<'a, R> ReplacingRegistry<'a, R> {
     }
 }
 
-/// Ports modpkgload.resolveReplacement.
-fn resolve_replacement_with_defaults(
-    file: &ModuleFile,
-    defaults: &BTreeMap<String, String>,
-    value: &str,
-) -> Result<Replacement, TidyError> {
-    let (base, requested) = match replace_target(value)? {
-        Target::Directory(dir) => return Ok(Replacement::Directory(dir.into())),
-        Target::Module { base, version } => (base, version),
-    };
-    let mut major = semver::major(requested);
-    if major.is_empty() {
-        major = defaults.get(base).map(String::as_str).filter(|s| !s.is_empty()).ok_or_else(|| {
-            format!("replacement {} has no major version and no default major version is set for it", go_quote(value, '"'))
-        })?;
-    }
-    let path = format!("{base}@{major}");
-    let selected = file
-        .deps
-        .get(&path)
-        .and_then(version)
-        .or_else(|| {
-            (!requested.is_empty() && semver::canonical(requested) == requested)
-                .then_some(requested)
-        })
-        .ok_or_else(|| {
-            format!(
-                "replacement target {} must be listed as a dependency with a version",
-                go_quote(&path, '"')
-            )
-        })?;
-    Ok(Replacement::Module(
-        module::new_version(&path, selected).map_err(|err| err.to_string())?,
-    ))
-}
-
-pub(crate) fn resolve_replacement(
-    main_file: &ModuleFile,
-    module: &Version,
-) -> Result<Option<Replacement>, TidyError> {
-    main_file
-        .dependency_for_major(module.path())
-        .and_then(directive)
-        .map(|value| {
-            resolve_replacement_with_defaults(main_file, &default_majors(main_file), value)
-                .map_err(|error| error.context(&format!("invalid replace value for {}: ", module.path())))
-        })
-        .transpose()
-}
-
-impl<R: Registry> Registry for ReplacingRegistry<'_, R> {
+impl<F: FileSystem, P: ModFileParser, R: Registry> Registry for ReplacingRegistry<'_, F, P, R> {
     fn fetch(&self, m: &Version) -> Result<PathBuf, TidyError> {
         match self.forward.get(m.path()) {
             Some(Replacement::Directory(path)) => Ok(self.root.join(path)),
@@ -327,20 +242,19 @@ impl<R: Registry> Registry for ReplacingRegistry<'_, R> {
 
     fn mod_file(&self, m: &Version) -> Result<ModuleFile, TidyError> {
         match self.forward.get(m.path()) {
-            Some(Replacement::Directory(path)) => {
-                let rel = Path::new("cue.mod/module.cue");
-                let data = fs::read_to_string(self.root.join(path).join(rel))
-                    .map_err(|err| read_error("cue.mod/module.cue", &err));
-                data.map_err(TidyError::from)
-                    .and_then(|data| parse_non_strict(&path.join(rel), &data))
-                    .map_err(|err| {
-                        TidyError::Other(format!(
-                            "replacement directory {}: {}",
-                            go_quote(&path.to_string_lossy(), '"'),
-                            err.concise()
-                        ))
-                    })
-            }
+            Some(Replacement::Directory(path)) => self
+                .fs
+                .read_to_string(&self.root.join(path).join(MODULE_FILE))
+                .map_err(|err| read_error(MODULE_FILE, err))
+                .and_then(|data| {
+                    self.parser
+                        .parse_non_strict(&path.join(MODULE_FILE), &data)
+                        .map_err(Into::into)
+                })
+                .map_err(|source| TidyError::ReplacementDirectory {
+                    directory: path.clone(),
+                    source: Box::new(source),
+                }),
             Some(Replacement::Module(target)) => self.registry.mod_file(target),
             None => self.registry.mod_file(m),
         }
@@ -351,7 +265,7 @@ impl<R: Registry> Registry for ReplacingRegistry<'_, R> {
     }
 }
 
-impl<R> PackageReplacements for ReplacingRegistry<'_, R> {
+impl<F, P, R> PackageReplacements for ReplacingRegistry<'_, F, P, R> {
     fn is_directory(&self, path: &str) -> bool {
         matches!(self.forward.get(path), Some(Replacement::Directory(_)))
     }
