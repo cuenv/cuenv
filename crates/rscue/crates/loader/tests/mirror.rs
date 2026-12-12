@@ -613,3 +613,152 @@ fn mirror_error_or_ok(
         |_| Ok(()),
     )
 }
+
+impl ReferrerFixture {
+    fn serve_referrer(&self, digest: &str, body: &[u8]) {
+        self.source.respond_to_oci_request(
+            "GET",
+            &format!("{REPOSITORY_API}/manifests/{digest}"),
+            "200 OK",
+            &[("Content-Type", OCI_MANIFEST), ("Docker-Content-Digest", digest)],
+            body,
+        );
+    }
+
+    fn dry_run_error(&self) -> String {
+        mirror(
+            &client(&self.source.host()),
+            &client(&self.destination.host()),
+            &[parse_version("example.com/publish@v0.1.0").unwrap()],
+            MirrorOptions { follow_dependencies: true, dry_run: true },
+            |_| Ok(()),
+        )
+        .unwrap_err()
+        .to_string()
+    }
+}
+
+fn sha256_of(bytes: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes)))
+}
+
+#[test]
+fn reports_a_referrer_manifest_that_does_not_match_its_digest() {
+    let fixture = ReferrerFixture::new();
+    let manifest = referrer_manifest();
+    fixture.list(REFERRER_DIGEST, manifest.len());
+    fixture.serve_referrer(REFERRER_DIGEST, format!("{manifest} ").as_bytes());
+
+    assert_eq!(
+        fixture.error(),
+        format!(
+            "cannot mirror example.com/publish@v0.1.0: failed to read referrer manifest {REFERRER_DIGEST}: digest mismatch when reading blob"
+        )
+    );
+}
+
+#[test]
+fn rejects_an_invalid_referrer_reference_without_sending_requests() {
+    let fixture = ReferrerFixture::new();
+    fixture.list("../evil", 2);
+
+    assert_eq!(
+        fixture.error(),
+        "cannot mirror example.com/publish@v0.1.0: failed to get referrer manifest ../evil: invalid OCI request: 404 Not Found: page not found"
+    );
+    let requests = [fixture.source.requests(), fixture.destination.requests()].concat();
+    assert!(!requests.iter().any(|request| request.contains("evil")), "{requests:?}");
+}
+
+#[test]
+fn dry_run_reports_a_corrupt_sha512_blob_of_a_referrer() {
+    let fixture = ReferrerFixture::new();
+    let blob = format!("sha512:{}", "ab".repeat(64));
+    let manifest = referrer_manifest().replacen(
+        "sha256:b23351c4ead4c9a47779993e7da1454caaa1425af4272a3a7847de89ee0343d8",
+        &blob,
+        1,
+    );
+    let digest = sha256_of(manifest.as_bytes());
+    fixture.list(&digest, manifest.len());
+    fixture.serve_referrer(&digest, manifest.as_bytes());
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/blobs/{blob}"),
+        "200 OK",
+        &[("Content-Type", "application/octet-stream"), ("Docker-Content-Digest", &blob)],
+        b"corrupt",
+    );
+
+    assert_eq!(
+        fixture.dry_run_error(),
+        format!(
+            "cannot mirror example.com/publish@v0.1.0: failed to mirror blobs for referrer {digest}: cannot read blob data: digest mismatch when reading blob"
+        )
+    );
+}
+
+#[test]
+fn treats_any_json_manifest_unknown_error_on_the_referrers_tag_as_no_referrers() {
+    let fixture = ReferrerFixture::new();
+    fixture.fall_back_to_tag(
+        "400 Bad Request",
+        "application/json",
+        br#"{"errors":[{"code":"MANIFEST_UNKNOWN"}]}"#,
+    );
+
+    mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
+}
+
+#[test]
+fn reports_a_non_json_referrers_tag_error_body_verbatim() {
+    let fixture = ReferrerFixture::new();
+    fixture.fall_back_to_tag(
+        "404 Not Found",
+        "text/plain",
+        br#"{"errors":[{"code":"MANIFEST_UNKNOWN"}]}"#,
+    );
+
+    assert_eq!(
+        fixture.error(),
+        r#"cannot mirror example.com/publish@v0.1.0: failed to get referrers: 404 Not Found: {"errors":[{"code":"MANIFEST_UNKNOWN"}]}"#
+    );
+}
+
+#[test]
+fn reports_a_module_manifest_that_does_not_match_its_digest_header() {
+    let fixture = ReferrerFixture::new();
+    let manifest = fixture.source.manifest_bytes("example.com/publish", "v0.1.0").unwrap();
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/manifests/v0.1.0"),
+        "200 OK",
+        &[("Content-Type", OCI_MANIFEST), ("Docker-Content-Digest", &sha256_of(b"other"))],
+        &manifest,
+    );
+
+    assert_eq!(
+        fixture.error(),
+        "cannot fetch example.com/publish@v0.1.0: digest mismatch when reading blob"
+    );
+}
+
+#[test]
+fn reports_an_empty_config_descriptor_as_not_a_module() {
+    let fixture = ReferrerFixture::new();
+    let manifest = fixture.source.manifest_bytes("example.com/publish", "v0.1.0").unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    manifest["config"] = serde_json::json!({});
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/manifests/v0.1.0"),
+        "200 OK",
+        &[("Content-Type", OCI_MANIFEST)],
+        &serde_json::to_vec(&manifest).unwrap(),
+    );
+
+    assert_eq!(
+        fixture.error(),
+        "cannot fetch example.com/publish@v0.1.0: example.com/publish@v0.1.0 does not resolve to a manifest (media type is \"application/vnd.oci.image.manifest.v1+json\")"
+    );
+}

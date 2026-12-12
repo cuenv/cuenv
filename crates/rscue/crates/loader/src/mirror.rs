@@ -6,9 +6,10 @@ use std::path::Path;
 use crate::mod_registry::{registry_error, validate_module_manifest, wrap_module_error};
 use crate::modload::{TidyError, dep_versions};
 use crate::modload_error::registry_message;
-use crate::module::{Version, go_quote};
+use crate::module::Version;
 use crate::registry::{
-    IMAGE_MANIFEST_MEDIA_TYPE, check_module_location, sha256_digest, verify_digest,
+    DIGEST_MISMATCH, IMAGE_MANIFEST_MEDIA_TYPE, check_module_location, decode_manifest,
+    sha256_digest, verify_digest,
 };
 use crate::{
     CueModFileParser, ManifestFetchError, ModFileParser, OciDescriptor, OciMirrorDestination,
@@ -174,7 +175,7 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
                     format!("failed to read referrer manifest {digest}: {message}")
                 }
             })?;
-        let manifest = parse_manifest(&raw)
+        let manifest = decode_manifest(&raw)
             .map_err(|error| format!("failed to parse referrer manifest {digest}: {error}"))?;
         first_error(manifest_blobs(&manifest).map(|blob| self.copy_blob(target, blob)))
             .map_err(|error| format!("failed to mirror blobs for referrer {digest}: {error}"))?;
@@ -210,7 +211,7 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
         verify_digest(digest, &data, &location.host).map_err(|error| {
             if self.dry_run {
                 // Go's dry run reads the verified source stream before printing.
-                "cannot read blob data: digest mismatch when reading blob".to_owned()
+                format!("cannot read blob data: {DIGEST_MISMATCH}")
             } else {
                 registry_message(&error)
             }
@@ -264,7 +265,7 @@ fn fetch_module<'a>(
             ManifestFetchError::Request(error) => registry_error(&version.to_string(), error),
             ManifestFetchError::Read(message) => message.into(),
         })?;
-    let manifest = parse_manifest(&raw)
+    let manifest = decode_manifest(&raw)
         .map_err(|error| format!("module {version}: {error}"))?;
     validate_module_manifest(version, &manifest, &raw.media_type)
         .map_err(|error| registry_message(&error))?;
@@ -280,16 +281,4 @@ fn first_error(results: impl Iterator<Item = Result<(), TidyError>>) -> Result<(
 
 fn manifest_blobs(manifest: &OciModuleManifest) -> impl Iterator<Item = &OciDescriptor> {
     std::iter::once(&manifest.config).chain(&manifest.layers)
-}
-
-fn parse_manifest(raw: &RawManifest) -> Result<OciModuleManifest, String> {
-    let RawManifest { bytes, media_type } = raw;
-    if !media_type.ends_with("+json") && !media_type.ends_with("/json") {
-        return Err(format!(
-            "expected JSON media type but {} does not look like JSON",
-            go_quote(media_type, '"')
-        ));
-    }
-    serde_json::from_slice(bytes)
-        .map_err(|error| format!("cannot decode {media_type} content as manifest: {error}"))
 }

@@ -8,7 +8,7 @@ use crate::modfile::{MODULE_FILE, ModFileParser, ModuleFile};
 use crate::modload_error::TidyError;
 use crate::module::{Version, check_path_without_version, go_quote, split_package_version};
 use crate::registry::{
-    CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, IMAGE_MANIFEST_MEDIA_TYPE,
+    CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, DIGEST_MISMATCH, IMAGE_MANIFEST_MEDIA_TYPE,
     OciRegistryClient,
 };
 use crate::semver;
@@ -56,7 +56,11 @@ impl<R: OciRegistryClient, P: ModFileParser> CacheRegistry<R, P> {
             .download_blob(m.base_path(), m.version(), &manifest.layers[index].digest)
             .map_err(|error| match error {
                 // Go's Module.GetZip and Module.ModuleFile return the blob
-                // error directly. It acquires module context at the caller.
+                // error directly. It acquires module context at the caller,
+                // and modcache wraps errors reading the zip stream.
+                LoaderError::RegistryError { message, .. } if index == 0 && message == DIGEST_MISMATCH => {
+                    LoaderError::registry_error(format!("failed to get module zip contents: {message}"))
+                }
                 LoaderError::RegistryError { message, .. } => LoaderError::registry_error(message),
                 error => error,
             })

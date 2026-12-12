@@ -53,8 +53,11 @@ enum OciGet {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OciDescriptor {
+    #[serde(default)]
     pub media_type: String,
+    #[serde(default)]
     pub digest: String,
+    #[serde(default)]
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_type: Option<String>,
@@ -222,14 +225,11 @@ pub enum ManifestFetchError {
 }
 
 impl ManifestFetchError {
-    fn into_registry_error(self, loc: &RegistryLocation) -> LoaderError {
+    fn into_loader_error(self) -> LoaderError {
         match self {
             Self::Request(error) => error,
-            Self::Read(message) => LoaderError::RegistryError {
-                host: loc.host.clone(),
-                status: Some(200),
-                message: format!("failed reading response body: {message}"),
-            },
+            // Go returns errors reading the manifest body unchanged.
+            Self::Read(message) => LoaderError::registry_error(message),
         }
     }
 }
@@ -654,12 +654,13 @@ impl UreqOciRegistryClient {
         lookup: Option<(&str, &str)>,
     ) -> Result<RawManifest, ManifestFetchError> {
         check_repository(loc)?;
+        check_reference(loc, reference)?;
         let url = format!("{}/manifests/{reference}", repository_url(loc));
         let required = Scope::repository_pull(&loc.repository);
         let response = self.get_oci_response(
             loc, &url, &required, OciGet::Manifest, lookup,
         )?;
-        read_raw_manifest(response)
+        read_raw_manifest(loc, response, reference)
     }
 
     fn start_blob_upload(
@@ -791,6 +792,7 @@ impl OciMirrorDestination for UreqOciRegistryClient {
 
     fn manifest_exists(&self, loc: &RegistryLocation, digest: &str) -> Result<bool, LoaderError> {
         check_repository(loc)?;
+        check_reference(loc, digest)?;
         let url = format!("{}/manifests/{digest}", repository_url(loc));
         let scope = Scope::repository_pull(&loc.repository);
         let mut request = Request::head(url).header("Accept-Encoding", "identity");
@@ -803,7 +805,7 @@ impl OciMirrorDestination for UreqOciRegistryClient {
                 let digest = response_digest(loc, &response, digest)?;
                 if content_length(&response).is_none() && !is_empty_digest(digest) {
                     self.get_raw_manifest(loc, digest, None)
-                        .map_err(|error| error.into_registry_error(loc))?;
+                        .map_err(|error| error.into_loader_error())?;
                 }
                 Ok(true)
             }
@@ -819,9 +821,7 @@ impl OciMirrorDestination for UreqOciRegistryClient {
         media_type: &str,
     ) -> Result<(), LoaderError> {
         check_repository(loc)?;
-        if !is_valid_tag(&loc.tag) && !is_valid_digest(&loc.tag) {
-            return Err(tags_error(loc, "invalid OCI request: page not found".to_owned()));
-        }
+        check_reference(loc, &loc.tag)?;
         let url = format!("{}/manifests/{}", repository_url(loc), loc.tag);
         let scope = Scope::repository_push(&loc.repository);
         let request = Request::put(url)
@@ -847,14 +847,13 @@ impl OciRegistryClient for UreqOciRegistryClient {
         let loc = self.resolve_loc(base_module, version)?;
         let raw = self
             .get_raw_manifest(&loc, &loc.tag, Some((base_module, version)))
-            .map_err(|error| error.into_registry_error(&loc))?;
-        serde_json::from_slice::<OciModuleManifest>(&raw.bytes).map_err(|error| {
-            LoaderError::RegistryError {
-                host: loc.host,
-                status: None,
-                message: format!("invalid OCI manifest JSON: {error}"),
-            }
-        })
+            .map_err(|error| error.into_loader_error())?;
+        let mut manifest = decode_manifest(&raw).map_err(|error| {
+            LoaderError::registry_error(format!("module {base_module}@{version}: {error}"))
+        })?;
+        // Go reports the response's media type, not the manifest's own field.
+        manifest.media_type = Some(raw.media_type);
+        Ok(manifest)
     }
 
     fn download_blob(
@@ -1032,11 +1031,16 @@ fn is_valid_digest(digest: &str) -> bool {
 }
 
 fn is_empty_digest(digest: &str) -> bool {
+    is_valid_digest(digest) && digest_matches(digest, &[])
+}
+
+/// Reports whether `bytes` hash to `digest`; digests of unknown algorithms are not checked.
+fn digest_matches(digest: &str, bytes: &[u8]) -> bool {
     match digest_parts(digest) {
-        Some(("sha256", value)) => value == hex::encode(Sha256::digest([])),
-        Some(("sha384", value)) => value == hex::encode(Sha384::digest([])),
-        Some(("sha512", value)) => value == hex::encode(Sha512::digest([])),
-        _ => false,
+        Some(("sha256", value)) => value == hex::encode(Sha256::digest(bytes)),
+        Some(("sha384", value)) => value == hex::encode(Sha384::digest(bytes)),
+        Some(("sha512", value)) => value == hex::encode(Sha512::digest(bytes)),
+        _ => true,
     }
 }
 
@@ -1280,7 +1284,23 @@ struct WireError {
     message: String,
 }
 
-fn read_raw_manifest(mut response: Response<ureq::Body>) -> Result<RawManifest, ManifestFetchError> {
+/// Reads a manifest, verifying it against `Docker-Content-Digest` or a requested digest
+/// as ociclient does.
+fn read_raw_manifest(
+    loc: &RegistryLocation,
+    mut response: Response<ureq::Body>,
+    reference: &str,
+) -> Result<RawManifest, ManifestFetchError> {
+    let has_header = response
+        .headers()
+        .get("docker-content-digest")
+        .is_some_and(|value| !value.is_empty());
+    let expected = if has_header {
+        Some(response_digest(loc, &response, "")?.to_owned())
+    } else {
+        is_valid_digest(reference).then(|| reference.to_owned())
+    };
+    let known_length = response.headers().contains_key("content-length");
     let bytes = read_http_body(&mut response, MAX_MODULE_BLOB_BYTES).map_err(|error| {
         let message = match error {
             ureq::Error::Io(error) if error.kind() == ErrorKind::UnexpectedEof => {
@@ -1297,11 +1317,46 @@ fn read_raw_manifest(mut response: Response<ureq::Body>) -> Result<RawManifest, 
         .filter(|value| !value.is_empty())
         .unwrap_or("application/octet-stream")
         .to_owned();
+    if let Some(expected) = expected
+        && !digest_matches(&expected, &bytes)
+    {
+        // Without a length, ociclient buffers the body and checks it before returning.
+        return Err(if known_length {
+            ManifestFetchError::Read(DIGEST_MISMATCH.to_owned())
+        } else {
+            tags_error(loc, "body digest mismatch".to_owned()).into()
+        });
+    }
     Ok(RawManifest { bytes, media_type })
+}
+
+/// Decodes an OCI manifest as modregistry's `unmarshalManifest` does.
+pub(crate) fn decode_manifest(raw: &RawManifest) -> Result<OciModuleManifest, String> {
+    let RawManifest { bytes, media_type } = raw;
+    if !media_type.ends_with("+json") && !media_type.ends_with("/json") {
+        return Err(format!(
+            "expected JSON media type but {} does not look like JSON",
+            go_quote(media_type, '"')
+        ));
+    }
+    serde_json::from_slice(bytes)
+        .map_err(|error| format!("cannot decode {media_type} content as manifest: {error}"))
+}
+
+/// ociclient's error for a manifest reference that is neither a tag nor a digest.
+fn check_reference(loc: &RegistryLocation, reference: &str) -> Result<(), LoaderError> {
+    if is_valid_tag(reference) || is_valid_digest(reference) {
+        Ok(())
+    } else {
+        Err(tags_error(loc, "invalid OCI request: 404 Not Found: page not found".to_owned()))
+    }
 }
 
 /// ociclient's error for a digest that is not `algorithm:encoded`.
 const BADLY_FORMED_DIGEST: &str = "invalid OCI request: digest invalid: badly formed digest";
+
+/// ociclient's error when content does not match its digest.
+pub(crate) const DIGEST_MISMATCH: &str = "digest mismatch when reading blob";
 
 /// Checks the response to an OCI GET, mapping a missing module version to
 /// `ModuleNotFound` when `lookup` names it.
@@ -1336,7 +1391,7 @@ fn oci_get_error(
     headers: &HeaderMap,
     lookup: Option<(&str, &str)>,
 ) -> LoaderError {
-    let oci = first_wire_error(body);
+    let oci = first_wire_error(body, headers);
     if let Some((module, version)) = lookup
         && (matches!(status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN)
             || oci.as_ref().is_some_and(|err| {
@@ -1358,13 +1413,12 @@ fn oci_get_error(
 
 /// Reports whether any OCI error in the body has `code`, as Go's `errors.Is` does
 /// for a `WireErrors` response.
-fn has_wire_error(body: &[u8], code: &str) -> bool {
-    serde_json::from_slice::<WireErrors>(body)
-        .is_ok_and(|response| response.errors.iter().any(|error| error.code == code))
+fn has_wire_error(body: &[u8], headers: &HeaderMap, code: &str) -> bool {
+    wire_errors(body, headers).is_some_and(|errors| errors.iter().any(|error| error.code == code))
 }
 
 pub(crate) fn http_error_message(status: StatusCode, body: &[u8], headers: &HeaderMap) -> String {
-    let oci = first_wire_error(body);
+    let oci = first_wire_error(body, headers);
     http_error_message_with_oci(status, body, oci.as_ref(), headers)
 }
 
@@ -1374,10 +1428,25 @@ pub(crate) fn http_error_raw_message(status: StatusCode, body: &[u8], headers: &
     http_error_message_with_oci(status, body, None, headers)
 }
 
-fn first_wire_error(body: &[u8]) -> Option<WireError> {
-    serde_json::from_slice::<WireErrors>(body)
-        .ok()
-        .and_then(|response| response.errors.into_iter().next())
+fn first_wire_error(body: &[u8], headers: &HeaderMap) -> Option<WireError> {
+    wire_errors(body, headers).and_then(|errors| errors.into_iter().next())
+}
+
+/// Parses OCI error codes from a JSON error response; other bodies are reported verbatim.
+fn wire_errors(body: &[u8], headers: &HeaderMap) -> Option<Vec<WireError>> {
+    let content_type = headers.get("content-type").and_then(|value| value.to_str().ok());
+    if !content_type.is_some_and(is_json_media_type) {
+        return None;
+    }
+    serde_json::from_slice::<WireErrors>(body).ok().map(|response| response.errors)
+}
+
+/// Ports ociclient's `isJSONMediaType`: `application/json` or an `application/*+json` suffix.
+fn is_json_media_type(content_type: &str) -> bool {
+    let media_type = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    media_type
+        .strip_prefix("application/")
+        .is_some_and(|subtype| subtype.split('+').any(|part| part == "json"))
 }
 
 /// Ports Go's `modregistry.registryHTTPError.Error`.
@@ -1453,19 +1522,15 @@ fn retry_after(value: &str) -> Option<String> {
 }
 
 pub(crate) fn verify_digest(digest: &str, bytes: &[u8], host: &str) -> Result<(), LoaderError> {
-    if let Some(expected_hex) = digest.strip_prefix("sha256:") {
-        let actual = hex::encode(Sha256::digest(bytes));
-        if actual != expected_hex {
-            return Err(LoaderError::RegistryError {
-                host: host.to_owned(),
-                status: None,
-                message: format!(
-                    "blob SHA-256 mismatch: expected {expected_hex}, got {actual}"
-                ),
-            });
-        }
+    if digest_matches(digest, bytes) {
+        Ok(())
+    } else {
+        Err(LoaderError::RegistryError {
+            host: host.to_owned(),
+            status: None,
+            message: DIGEST_MISMATCH.to_owned(),
+        })
     }
-    Ok(())
 }
 
 

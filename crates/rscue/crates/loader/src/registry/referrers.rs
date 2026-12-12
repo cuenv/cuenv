@@ -4,8 +4,6 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
-use ureq::http::StatusCode;
-
 use super::{
     BADLY_FORMED_DIGEST, OciDescriptor, OciGet, RegistryLocation, TAG_PAGE_SIZE,
     UreqOciRegistryClient, check_oci_get, check_repository, digest_parts, has_wire_error,
@@ -80,21 +78,18 @@ impl UreqOciRegistryClient {
         let url = format!("{}/manifests/{tag}", repository_url(loc));
         let scope = Scope::repository_pull(&loc.repository);
         let mut response = self.send_oci_get(loc, &url, &scope, OciGet::Manifest)?;
-        if response.status() == StatusCode::NOT_FOUND {
+        let status = response.status();
+        if !status.is_success() {
             let body = read_http_body(&mut response, 64 * 1024).unwrap_or_default();
-            if has_wire_error(&body, "MANIFEST_UNKNOWN") {
+            // Like `errors.Is(err, ErrManifestUnknown)` on any OCI error response.
+            if has_wire_error(&body, response.headers(), "MANIFEST_UNKNOWN") {
                 return Ok(None);
             }
-            return Err(oci_get_error(
-                loc,
-                StatusCode::NOT_FOUND,
-                &body,
-                response.headers(),
-                None,
-            ));
+            return Err(oci_get_error(loc, status, &body, response.headers(), None));
         }
         let response = check_oci_get(loc, response, OciGet::Manifest, None)?;
-        let raw = read_raw_manifest(response).map_err(|error| error.into_registry_error(loc))?;
+        let raw =
+            read_raw_manifest(loc, response, tag).map_err(|error| error.into_loader_error())?;
         Ok(Some(raw.bytes))
     }
 }
