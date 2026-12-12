@@ -38,3 +38,44 @@ fn go_cue_differential_smoke() {
         assert_eq!(export_result(rscue, &fixture), expected, "{name}");
     }
 }
+
+#[test]
+#[ignore = "requires the pinned Go CUE executable; run explicitly in differential CI"]
+fn go_cue_batch_validation() {
+    let oracle = std::env::var_os("GO_CUE_BIN").expect("set GO_CUE_BIN to the pinned Go CUE binary");
+    let rscue = Path::new(env!("CARGO_BIN_EXE_rscue"));
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, ty) in [("a", "int"), ("b", "string")] {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("schema.cue"),
+            format!("package {name}\nx: {ty}\n#Row: {{x: {ty}}}\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(tmp.path().join("ok.jsonl"), "{\"x\":1}\n{\"x\":2}\n").unwrap();
+    std::fs::write(tmp.path().join("bad.yaml"), "x: wrong\n---\nx: 2\n").unwrap();
+    for (target, file, expected) in [
+        ("./a", "ok.jsonl", true),
+        ("./a", "bad.yaml", false),
+        ("./...", "ok.jsonl", false),
+    ] {
+        for schema in [&[][..], &["-d", "#Row"][..]] {
+            for program in [Path::new(&oracle), rscue] {
+                let out = Command::new(program)
+                    .current_dir(tmp.path())
+                    .arg("vet")
+                    .args(schema)
+                    .args([target, file])
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    out.status.success(), expected,
+                    "{program:?} {schema:?} {target} {file}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
+    }
+}
