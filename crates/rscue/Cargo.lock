@@ -1051,6 +1051,7 @@ dependencies = [
  "clap",
  "mimalloc",
  "rayon",
+ "regex",
  "rscue-core",
  "rscue-evaluator",
  "rscue-export",

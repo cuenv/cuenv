@@ -1,10 +1,10 @@
 //! `rscue login`: stores a CUE registry token in `logins.json`, like Go `cue login`.
 
+use rscue_loader::CueRegistryConfig;
 use rscue_loader::auth::{CueLogins, Environment, RegistryLogin, RegistryOAuth, logins_path};
-use rscue_loader::{CueRegistryConfig, LoaderError};
 
 use crate::args::LoginArgs;
-use crate::error::CliError;
+use crate::error::{CliError, plain_message};
 use crate::traits::{CliCommand, CliContext};
 
 /// Executes `rscue login [registry] [--token TOKEN]`.
@@ -35,15 +35,6 @@ fn is_token_format(token: &str) -> bool {
                     && !rest[digits + 1..].contains(&b'\n')
             })
     })
-}
-
-/// A loader error's own message, without the category prefix `LoaderError` displays, so the
-/// wording matches Go `cue login`.
-fn plain_message(err: LoaderError) -> String {
-    match err {
-        LoaderError::AuthError { message } | LoaderError::RegistryError { message, .. } => message,
-        other => other.to_string(),
-    }
 }
 
 /// A failure reported as a plain message.

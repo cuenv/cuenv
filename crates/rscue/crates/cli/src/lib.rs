@@ -106,6 +106,11 @@ where
     match cmd.execute(&mut ctx) {
         Ok(code) => code,
         Err(CliError::Reported { .. }) => 1,
+        Err(CliError::Plain(message)) => {
+            let _ = ctx.stderr.write_str(&format!("{message}\n"));
+            let _ = ctx.stderr.flush();
+            1
+        }
         Err(err) => {
             let empty_sm = InMemorySourceMap::new();
             let diag = match &err {

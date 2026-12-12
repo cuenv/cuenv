@@ -1,5 +1,7 @@
 //! `rscue version` subcommand implementation.
 
+use rscue_loader::cueversion::LANGUAGE_VERSION;
+
 use crate::error::CliError;
 use crate::traits::{CliCommand, CliContext};
 
@@ -14,7 +16,7 @@ impl VersionCommand {
         let target = option_env!("RSCUE_TARGET").unwrap_or("unknown");
         let rustc = option_env!("RSCUE_RUSTC_VERSION").unwrap_or("unknown");
         format!(
-            "rscue version {pkg_ver}\n\nCUE language version v0.18.0\n\nRust version {rustc}\n          OS {}\n        ARCH {}\n      TARGET {target}\n",
+            "rscue version {pkg_ver}\n\nCUE language version {LANGUAGE_VERSION}\n\nRust version {rustc}\n          OS {}\n        ARCH {}\n      TARGET {target}\n",
             std::env::consts::OS,
             std::env::consts::ARCH,
         )

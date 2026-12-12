@@ -1,0 +1,409 @@
+//! Runs Go `cue`'s own testscript files for `mod init`, `mod tidy` and `mod resolve`
+//! (`tests/testdata/go_scripts`) against `rscue`.
+//!
+//! This is the subset of testscript those files use: `exec cue`, `cmp`, `cmpenv`, `env`,
+//! `env-fill`, `cd`, `exists`, `stdout`/`stderr` regexes and `find-files`, each optionally
+//! negated with `!`. Each `_registry<id>` directory is served by a [`MockRegistry`], with
+//! `CUE_REGISTRY<id>` pointing at it, as Go's `cuetestscript.Setup` does.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use regex::Regex;
+use rscue_loader::testing::MockRegistry;
+
+const LANGUAGE_VERSION: &str = "v0.18.0";
+
+#[test]
+fn go_mod_scripts() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/go_scripts");
+    let mut scripts: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "txtar"))
+        .collect();
+    scripts.sort();
+    assert!(
+        !scripts.is_empty(),
+        "expected the Go scripts in {}",
+        dir.display()
+    );
+
+    let failures: Vec<String> = scripts
+        .iter()
+        .filter_map(|path| {
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            Script::run(&std::fs::read_to_string(path).unwrap())
+                .err()
+                .map(|err| format!("{name}: {err}"))
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} scripts failed:\n\n{}",
+        failures.len(),
+        scripts.len(),
+        failures.join("\n\n")
+    );
+}
+
+/// Splits a txtar archive into its comment (the script) and its files.
+fn parse_txtar(text: &str) -> (String, Vec<(String, String)>) {
+    let mut script = String::new();
+    let mut files: Vec<(String, String)> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        let header = line
+            .trim_end_matches('\n')
+            .strip_prefix("-- ")
+            .and_then(|rest| rest.strip_suffix(" --"));
+        match (header, files.last_mut()) {
+            (Some(name), _) => files.push((name.trim().to_owned(), String::new())),
+            (None, Some((_, data))) => data.push_str(line),
+            (None, None) => script.push_str(line),
+        }
+    }
+    (script, files)
+}
+
+struct Script {
+    _root: tempfile::TempDir,
+    work: PathBuf,
+    cwd: PathBuf,
+    env: BTreeMap<String, String>,
+    stdout: String,
+    stderr: String,
+    _registries: Vec<MockRegistry>,
+}
+
+impl Script {
+    fn run(text: &str) -> Result<(), String> {
+        let (commands, files) = parse_txtar(text);
+        let mut script = Self::setup(&files);
+        for (number, line) in commands.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            script
+                .command(line)
+                .map_err(|err| format!("line {}: {line}\n{err}", number + 1))?;
+        }
+        Ok(())
+    }
+
+    fn setup(files: &[(String, String)]) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        // Go makes the work directory's parent a module so a lookup never walks further up.
+        std::fs::create_dir(root.path().join("cue.mod")).unwrap();
+        let work = root.path().join("work");
+        for (name, data) in files {
+            let path = work.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, data).unwrap();
+        }
+
+        let mut env = BTreeMap::from([
+            ("WORK".to_owned(), work.display().to_string()),
+            (
+                "CUE_CACHE_DIR".to_owned(),
+                work.join(".tmp/cache").display().to_string(),
+            ),
+            (
+                "CUE_CONFIG_DIR".to_owned(),
+                work.join(".tmp/config").display().to_string(),
+            ),
+            (
+                "CUE_LANGUAGE_VERSION".to_owned(),
+                LANGUAGE_VERSION.to_owned(),
+            ),
+            (
+                "CUE_LANGUAGE_VERSION_BUGFIX".to_owned(),
+                "v0.18.99".to_owned(),
+            ),
+            ("CUE_REGISTRY".to_owned(), "none".to_owned()),
+        ]);
+        let mut registries = Vec::new();
+        for id in registry_ids(&work) {
+            let registry = MockRegistry::start();
+            push_modules(&registry, &work.join(format!("_registry{id}")));
+            env.insert(
+                format!("CUE_REGISTRY{id}"),
+                format!("{}+insecure", registry.host()),
+            );
+            env.insert(format!("DEBUG_REGISTRY{id}_HOST"), registry.host());
+            registries.push(registry);
+        }
+        Self {
+            _root: root,
+            cwd: work.clone(),
+            work,
+            env,
+            stdout: String::new(),
+            stderr: String::new(),
+            _registries: registries,
+        }
+    }
+
+    fn command(&mut self, line: &str) -> Result<(), String> {
+        let (negated, line) = match line.strip_prefix('!') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, line),
+        };
+        let words = self.split(line);
+        let (name, args) = words.split_first().ok_or("empty command")?;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match (name.as_str(), args.as_slice()) {
+            ("exec", ["cue", rest @ ..]) => self.exec(rest, negated),
+            ("cmp", [a, b]) => self.compare(a, b, false, negated),
+            ("cmpenv", [a, b]) => self.compare(a, b, true, negated),
+            ("env", assignments) => {
+                for assignment in assignments {
+                    let (key, value) = assignment.split_once('=').ok_or("env needs KEY=VALUE")?;
+                    self.env.insert(key.to_owned(), value.to_owned());
+                }
+                Ok(())
+            }
+            ("env-fill", paths) => {
+                for path in paths {
+                    let path = self.path(path);
+                    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                    std::fs::write(&path, self.expand(&text)).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }
+            ("cd", [dir]) => {
+                self.cwd = self.path(dir);
+                Ok(())
+            }
+            ("exists", paths) => {
+                for path in paths {
+                    if self.path(path).exists() == negated {
+                        return Err(format!("{path}: exists is {}", !negated));
+                    }
+                }
+                Ok(())
+            }
+            ("rm", paths) => {
+                for path in paths {
+                    let path = self.path(path);
+                    // Like Go's os.RemoveAll, a missing path is not an error.
+                    let removed = if path.is_dir() {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
+                    match removed {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                            return Err(format!("rm {}: {e}", path.display()));
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            }
+            ("mkdir", paths) => {
+                for path in paths {
+                    std::fs::create_dir_all(self.path(path)).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }
+            ("stdout" | "stderr" | "grep", [pattern, rest @ ..]) => {
+                let output = match (name.as_str(), rest) {
+                    ("stdout", []) => self.stdout.clone(),
+                    ("stderr", []) => self.stderr.clone(),
+                    ("grep", [file]) => self.contents(file)?,
+                    _ => return Err(format!("bad {name} arguments")),
+                };
+                let found = Regex::new(&format!("(?m){pattern}"))
+                    .map_err(|e| e.to_string())?
+                    .is_match(&output);
+                if found == negated {
+                    return Err(format!(
+                        "{name} match for {pattern:?} is {found}:\n{output}"
+                    ));
+                }
+                Ok(())
+            }
+            ("find-files", paths) => {
+                self.stdout = paths
+                    .iter()
+                    .flat_map(|path| files_under(&self.path(path)))
+                    .map(|file| {
+                        let rel = file.strip_prefix(&self.work).unwrap();
+                        format!("{}\n", rel.to_string_lossy().replace('\\', "/"))
+                    })
+                    .collect();
+                Ok(())
+            }
+            _ => Err(format!("unsupported command {name:?}")),
+        }
+    }
+
+    fn exec(&mut self, args: &[&str], negated: bool) -> Result<(), String> {
+        let output: Output = Command::new(env!("CARGO_BIN_EXE_rscue"))
+            .args(args)
+            .current_dir(&self.cwd)
+            .env_clear()
+            .envs(std::env::vars().filter(|(key, _)| key == "PATH" || key == "SYSTEMROOT"))
+            .env("HOME", self.work.join(".tmp/home"))
+            .envs(&self.env)
+            .output()
+            .map_err(|e| e.to_string())?;
+        self.stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        self.stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        if output.status.success() == negated {
+            return Err(format!(
+                "exit status {:?}\nstdout:\n{}\nstderr:\n{}",
+                output.status.code(),
+                self.stdout,
+                self.stderr
+            ));
+        }
+        Ok(())
+    }
+
+    fn compare(&self, got: &str, want: &str, expand: bool, negated: bool) -> Result<(), String> {
+        let got = self.contents(got)?;
+        let mut want = self.contents(want)?;
+        if expand {
+            want = self.expand(&want);
+        }
+        if (got == want) == negated {
+            return Err(format!("got:\n{got}\nwant:\n{want}"));
+        }
+        Ok(())
+    }
+
+    fn contents(&self, name: &str) -> Result<String, String> {
+        match name {
+            "stdout" => Ok(self.stdout.clone()),
+            "stderr" => Ok(self.stderr.clone()),
+            path => std::fs::read_to_string(self.path(path)).map_err(|e| format!("{path}: {e}")),
+        }
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.cwd.join(path)
+    }
+
+    /// Expands `$VAR` and `${VAR}`; unknown variables expand to nothing, as in testscript.
+    fn expand(&self, text: &str) -> String {
+        let pattern = Regex::new(r"\$(?:\{(\w+)\}|(\w+))").unwrap();
+        pattern
+            .replace_all(text, |caps: &regex::Captures| {
+                let key = caps.get(1).or(caps.get(2)).unwrap().as_str();
+                self.env.get(key).cloned().unwrap_or_default()
+            })
+            .into_owned()
+    }
+
+    /// Splits a command line into words: single quotes group literally (`''` is a quote),
+    /// and variables outside quotes are expanded.
+    fn split(&self, line: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word: Option<String> = None;
+        let mut rest = line;
+        while let Some(c) = rest.chars().next() {
+            if c == '\'' {
+                let body = &rest[1..];
+                let mut quoted = String::new();
+                let mut chars = body.char_indices().peekable();
+                let mut end = body.len();
+                while let Some((i, c)) = chars.next() {
+                    if c == '\'' {
+                        if chars.peek().is_some_and(|&(_, next)| next == '\'') {
+                            quoted.push('\'');
+                            chars.next();
+                            continue;
+                        }
+                        end = i + 1;
+                        break;
+                    }
+                    quoted.push(c);
+                }
+                word.get_or_insert_default().push_str(&quoted);
+                rest = &body[end..];
+            } else if c.is_whitespace() {
+                words.extend(word.take());
+                rest = &rest[c.len_utf8()..];
+            } else {
+                let len = rest
+                    .find(|c: char| c == '\'' || c.is_whitespace())
+                    .unwrap_or(rest.len());
+                word.get_or_insert_default()
+                    .push_str(&self.expand(&rest[..len]));
+                rest = &rest[len..];
+            }
+        }
+        words.extend(word);
+        words
+    }
+}
+
+/// The `<id>` of each `_registry<id>` directory (the plain `_registry` has an empty id).
+fn registry_ids(work: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(work) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            let id = name.strip_prefix("_registry")?;
+            entry.file_type().ok()?.is_dir().then(|| id.to_owned())
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Pushes each `<path with _ for />_<version>` module directory, as Go's `modregistrytest` reads them.
+fn push_modules(registry: &MockRegistry, dir: &Path) {
+    let module_line = Regex::new(r#"(?m)^module:\s*"([^"]+)""#).unwrap();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let module_dir = entry.unwrap().path();
+        let files: Vec<(String, Vec<u8>)> = files_under(&module_dir)
+            .into_iter()
+            .map(|file| {
+                let rel = file.strip_prefix(&module_dir).unwrap();
+                (
+                    rel.to_string_lossy().replace('\\', "/"),
+                    std::fs::read(&file).unwrap(),
+                )
+            })
+            .collect();
+        let module_file = files
+            .iter()
+            .find(|(name, _)| name == "cue.mod/module.cue")
+            .map(|(_, data)| String::from_utf8_lossy(data).into_owned())
+            .unwrap_or_else(|| panic!("no module.cue in {}", module_dir.display()));
+        let module = &module_line.captures(&module_file).unwrap()[1];
+        let base = module.split_once('@').map_or(module, |(base, _)| base);
+        let dir_name = module_dir.file_name().unwrap().to_string_lossy();
+        let version = dir_name
+            .strip_prefix(&format!("{}_", base.replace('/', "_")))
+            .unwrap_or_else(|| panic!("{dir_name} does not match module {module}"));
+        registry.push_module(base, version, &files);
+    }
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}

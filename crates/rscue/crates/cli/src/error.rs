@@ -28,7 +28,20 @@ pub enum CliError {
     #[error("{0}")]
     Usage(String),
 
+    /// A failure printed as the bare message, as Go `cue` prints it.
+    #[error("{0}")]
+    Plain(String),
+
     /// Diagnostics were already rendered to `stderr`; exit non-zero without duplicating output.
     #[error("command failed with {count} error(s)")]
     Reported { count: usize },
+}
+
+/// A loader error's own message, without the category prefix `LoaderError` displays, so the
+/// wording matches Go `cue`.
+pub fn plain_message(err: LoaderError) -> String {
+    match err {
+        LoaderError::AuthError { message } | LoaderError::RegistryError { message, .. } => message,
+        other => other.to_string(),
+    }
 }

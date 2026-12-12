@@ -62,6 +62,54 @@ pub enum Command {
     Version(VersionArgs),
     /// Log into a CUE registry.
     Login(LoginArgs),
+    /// Module maintenance.
+    Mod(ModArgs),
+}
+
+/// Arguments for `rscue mod`.
+#[derive(Clone, Debug, Args, PartialEq, Eq)]
+pub struct ModArgs {
+    #[command(subcommand)]
+    pub command: ModCommand,
+}
+
+/// `rscue mod` subcommands.
+#[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
+pub enum ModCommand {
+    /// Initialize a new module in the current directory.
+    Init(ModInitArgs),
+    /// Show how module paths resolve to registry references.
+    Resolve(ModResolveArgs),
+}
+
+/// Arguments for `rscue mod init [module]`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ModInitArgs {
+    /// Module path; `cue.example` when omitted. Counted by the command, as in Go `cue`.
+    pub args: Vec<String>,
+
+    /// Kept for compatibility with Go `cue`; it has no effect.
+    #[arg(short = 'f', long)]
+    pub force: bool,
+
+    /// Source kind (`git` or `self`) recorded in the module file.
+    #[arg(long, default_value = "")]
+    pub source: String,
+
+    /// Language version recorded in the module file; `current` is this build's.
+    #[arg(long = "language-version", default_value = "current")]
+    pub language_version: String,
+}
+
+/// Arguments for `rscue mod resolve [module[@version] ...]`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ModResolveArgs {
+    /// Module paths, optionally with a version; `.` (the default) is the current module.
+    pub args: Vec<String>,
+
+    /// Resolve every dependency of the current module.
+    #[arg(long)]
+    pub deps: bool,
 }
 
 /// Arguments for `rscue login`.
