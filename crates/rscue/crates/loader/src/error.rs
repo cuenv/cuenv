@@ -59,15 +59,18 @@ pub enum LoaderError {
     #[error("cannot find package '{target}': {reason}")]
     PackageNotFound { target: String, reason: String },
 
+    #[error("cannot find package {}: {reason}", crate::module::go_quote(.target.as_str(), '"'))]
+    ModulePackageNotFound { target: String, reason: String },
+
     #[error("import failed: {0}")]
     ImportFailed(String),
 
-    #[error("{}", format_import_diagnostic(.packages, .positions, .working_dir, .reason))]
+    #[error("{}", format_import_diagnostic(.packages, .positions, .working_dir, .reasons))]
     ImportDiagnostic {
         packages: Vec<String>,
         positions: Vec<(PathBuf, u32, u32)>,
         working_dir: PathBuf,
-        reason: String,
+        reasons: Vec<String>,
     },
 
     #[error(transparent)]
@@ -159,7 +162,9 @@ impl LoaderError {
             Self::CacheError { .. } => "L014",
             Self::ZipError { .. } => "L015",
             Self::AuthError { .. } => "L016",
-            Self::PlainDiagnostic(_) | Self::ImportDiagnostic { .. } => return None,
+            Self::PlainDiagnostic(_)
+            | Self::ImportDiagnostic { .. }
+            | Self::ModulePackageNotFound { .. } => return None,
         })
     }
 }
@@ -168,27 +173,34 @@ fn format_import_diagnostic(
     packages: &[String],
     positions: &[(PathBuf, u32, u32)],
     working_dir: &Path,
-    reason: &str,
+    reasons: &[String],
 ) -> String {
     let path = packages.iter().rev().filter(|pkg| !pkg.is_empty())
         .map(String::as_str).collect::<Vec<_>>().join(".");
-    let mut message = String::new();
+    let mut prefix = String::new();
     if !path.is_empty() {
-        let _ = write!(message, "{path}: ");
+        let _ = write!(prefix, "{path}: ");
     }
     for _ in packages {
-        message.push_str("import failed: ");
+        prefix.push_str("import failed: ");
     }
-    message.push_str(reason);
+    let mut locations = String::new();
     if let Some((primary, rest)) = positions.split_last() {
-        message.push(':');
+        locations.push(':');
         let mut rest = rest.iter().filter(|pos| *pos != primary).collect::<Vec<_>>();
         rest.sort_unstable();
         rest.dedup();
         for (file, line, col) in std::iter::once(primary).chain(rest) {
             let path = diagnostic_filename(working_dir, file);
-            let _ = write!(message, "\n    {path}:{line}:{col}");
+            let _ = write!(locations, "\n    {path}:{line}:{col}");
         }
+    }
+    let mut message = String::new();
+    for (index, reason) in reasons.iter().enumerate() {
+        if index != 0 {
+            message.push('\n');
+        }
+        let _ = write!(message, "{prefix}{reason}{locations}");
     }
     message
 }

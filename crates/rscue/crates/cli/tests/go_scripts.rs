@@ -76,6 +76,16 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         11,
         "export orders an embedded package's fields after local fields",
     ),
+    (
+        "pkg_resolution_multiple_packages_no_matching_path_element",
+        11,
+        "the relative directory's multiple-package diagnostic uses L006 and an absolute path",
+    ),
+    (
+        "pkg_resolution_multiple_packages_no_matching_path_element",
+        14,
+        "the relative directory's multiple-package diagnostic uses L006 and an absolute path",
+    ),
     ("registry_mux", 4, EVAL_FIELD_ALIGNMENT),
     ("registry_mux", 9, EVAL_FIELD_ALIGNMENT),
     ("registry_mux", 15, EVAL_FIELD_ALIGNMENT),

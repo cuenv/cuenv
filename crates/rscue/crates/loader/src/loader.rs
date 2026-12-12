@@ -105,16 +105,16 @@ pub struct ModuleContext {
 fn canonicalize_replaced_import<'a>(
     from_module: Option<&ModuleContext>,
     path: &'a ImportPath,
-) -> Result<Cow<'a, ImportPath>, LoaderError> {
+) -> Cow<'a, ImportPath> {
     let Some(reverse) = from_module
         .filter(|ctx| ctx.version.is_some())
         .and_then(|ctx| ctx.replacement_imports.as_deref())
     else {
-        return Ok(Cow::Borrowed(path));
+        return Cow::Borrowed(path);
     };
     match canonical_import_path(reverse, parse_import_path(&path.to_string())) {
-        Some(rewritten) => ImportPath::parse(&rewritten).map(Cow::Owned),
-        None => Ok(Cow::Borrowed(path)),
+        Some(rewritten) => Cow::Owned(ImportPath::from(parse_import_path(&rewritten))),
+        None => Cow::Borrowed(path),
     }
 }
 
@@ -1033,7 +1033,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
         import_path: &ImportPath,
         options: &LoadOptions,
     ) -> Result<ResolvedImportTarget, LoaderError> {
-        let import_path = canonicalize_replaced_import(from_module, import_path)?;
+        let import_path = canonicalize_replaced_import(from_module, import_path);
         self.resolve_canonical_import(main_module, from_module, &import_path, options)
     }
 }
@@ -1303,8 +1303,8 @@ where
             explicit_file_arg: false,
             options: &session.options.build,
         };
-        let absolute_wildcard = spec.absolute_package && spec.requested_pkg == Some("*");
-        let all_packages_mode = spec.requested_pkg == Some("*") && !spec.absolute_package;
+        let module_wildcard = spec.module_lookup && spec.requested_pkg == Some("*");
+        let all_packages_mode = spec.requested_pkg == Some("*") && !spec.module_lookup;
 
         // 1. Scan leaf directories (`dirs[..].1`).
         let mut leaf_candidates = Vec::new();
@@ -1323,7 +1323,7 @@ where
                         orphaned_files.push(entry.path.clone());
                     }
                     BuildDecision::Exclude(ExcludeReason::TestFile | ExcludeReason::ToolFile)
-                        if absolute_wildcard =>
+                        if module_wildcard =>
                     {
                         // Go checks the requested package before the test and tool modes.
                         if entry.file_name.starts_with('_') {
@@ -1357,7 +1357,7 @@ where
 
         for (path, header) in scanned_leaf {
             let file_pkg = header.package.as_deref().unwrap_or("_");
-            if absolute_wildcard && file_pkg != "_"
+            if module_wildcard && file_pkg != "_"
                 && let BuildDecision::Exclude(reason) = self.filter.check_header(&header, &path, &dir_ctx)?
             {
                 ignored_files.push(IgnoredFile { path, reason });
@@ -1393,7 +1393,7 @@ where
                 .to_owned();
             pkg_first_file.entry(file_pkg.to_owned()).or_insert(base);
 
-            if !absolute_wildcard
+            if !module_wildcard
                 && let BuildDecision::Exclude(reason) = self.filter.check_header(&header, &path, &dir_ctx)?
             {
                 ignored_files.push(IgnoredFile { path, reason });
@@ -1416,9 +1416,8 @@ where
         }
 
         if pkg_buckets.is_empty() {
-            if spec.absolute_package && let Some(qualifier) = spec.requested_pkg {
-                // The versioned loader passes the qualifier to a single package lookup.
-                if absolute_wildcard && ignored_files.iter().any(|file| {
+            if spec.module_lookup && let Some(qualifier) = spec.requested_pkg {
+                if module_wildcard && ignored_files.iter().any(|file| {
                     !matches!(file.reason, ExcludeReason::UnderscoreFile)
                 }) {
                     ignored_files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -1441,18 +1440,31 @@ where
                         let _ = write!(reasons, "\n    {path}: {reason}");
                     }
                     return Err(LoaderError::PlainDiagnostic(format!(
-                        "build constraints exclude all CUE files in {}:*:{reasons}",
-                        spec.display_import_path
+                        "build constraints exclude all CUE files in {}:{reasons}",
+                        spec.instance_import_path
                     )));
                 }
-                let excluded = ignored_files.iter().filter(|file| matches!(
-                    file.reason, ExcludeReason::IgnoreAttr | ExcludeReason::BuildTagMismatch { .. }
-                )).count();
-                let reason = missing_package_files(qualifier, excluded);
-                return Err(LoaderError::PlainDiagnostic(format!(
-                    "cannot find package {}: {reason}",
-                    go_quote(spec.display_import_path, '"')
-                )));
+                let mut excluded = 0;
+                for file in &ignored_files {
+                    match file.reason {
+                        ExcludeReason::IgnoreAttr | ExcludeReason::BuildTagMismatch { .. } => {
+                            excluded += 1;
+                        }
+                        ExcludeReason::TestFile | ExcludeReason::ToolFile
+                            if file.path.file_name().and_then(|name| name.to_str())
+                                .is_some_and(|name| !name.starts_with('_')) =>
+                        {
+                            let source = self.registry.fs().read_to_string(&file.path)?;
+                            let header = self.scanner.scan_header(&file.path, &source)?;
+                            excluded += usize::from(header.package.as_deref() == Some(qualifier));
+                        }
+                        _ => {}
+                    }
+                }
+                return Err(LoaderError::ModulePackageNotFound {
+                    target: spec.display_import_path.to_owned(),
+                    reason: missing_package_files(qualifier, excluded),
+                });
             }
             return Err(LoaderError::NoCueFiles {
                 target: spec.display_import_path.to_owned(),
@@ -1640,6 +1652,7 @@ where
                 return Err(session.import_diagnostic(
                     &input.files, &raw, String::new(),
                     format!("relative import paths not allowed ({quoted})"),
+                    None,
                 ));
             }
             let is_external = import.path.split('/').next().is_some_and(|part| part.contains('.'));
@@ -1650,16 +1663,22 @@ where
                     } else {
                         session.import_diagnostic(
                             &input.files, &raw, String::new(), error.to_string(),
+                            import_qualifier_error(import),
                         )
                     });
                 }
                 if !has_module {
                     return Err(session.import_diagnostic(
                         &input.files, &raw, String::new(), NO_MODULE_IMPORTS.to_owned(),
+                        import_qualifier_error(import),
                     ));
                 }
             }
-            let parsed = ImportPath::parse(&raw)?;
+            let parsed = if is_external {
+                ImportPath::from(import)
+            } else {
+                ImportPath::parse(&raw)?
+            };
             if parsed.is_stdlib() {
                 let canon = parsed.canonical_string();
                 resolved_import_map.insert(raw, canon.clone());
@@ -1669,15 +1688,7 @@ where
             if session.options.skip_imports {
                 continue;
             }
-            let parsed = canonicalize_replaced_import(input.from_module, &parsed)?;
-
-            let want_pkg = parsed.effective_package_name().ok_or_else(|| {
-                LoaderError::InvalidImportPath {
-                    path: raw.clone(),
-                    reason: "cannot determine package name from import path; specify ':pkg'"
-                        .to_owned(),
-                }
-            })?;
+            let parsed = canonicalize_replaced_import(input.from_module, &parsed);
 
             let cache_key = (input.from_module.map(|m| m.root.clone()), raw.clone());
             if let Some(&dep_idx) = session.resolved_import_cache.get(&cache_key) {
@@ -1699,7 +1710,9 @@ where
                 )
                 .map_err(|error| {
                     if let LoaderError::ImportFailed(message) = error {
-                        return session.import_diagnostic(&input.files, &raw, String::new(), message);
+                        return session.import_diagnostic(
+                            &input.files, &raw, String::new(), message, import_qualifier_error(import),
+                        );
                     }
                     let reason = self.registry.package_lookup_reason(
                         input.main_module, &parsed, import, &error,
@@ -1714,12 +1727,25 @@ where
                 resolved_module_version,
             } = target
             {
+                let version = parsed.major_version.as_deref().or_else(|| {
+                    resolved_module_version.as_deref().and_then(semver_major)
+                }).unwrap_or_default();
+                if import.qualifier.is_empty() {
+                    return Err(session.import_diagnostic(
+                        &input.files, &raw, input.instance_import_path.to_owned(),
+                        missing_package_name(ModuleImportPath { version, ..import }), None,
+                    ));
+                }
+                if import.qualifier == "_" {
+                    return Err(input.import_failed(
+                        session, &raw, import, &underscore_qualifier(import),
+                    ));
+                }
+                let want_pkg = parsed.effective_package_name().unwrap_or(import.qualifier);
                 let dep_display = parsed.unqualified();
                 let dep_import = ModuleImportPath {
                     path: &parsed.path,
-                    version: parsed.major_version.as_deref().or_else(|| {
-                        resolved_module_version.as_deref().and_then(semver_major)
-                    }).unwrap_or_default(),
+                    version,
                     qualifier: want_pkg,
                     explicit_qualifier: false,
                 }.to_string();
@@ -1733,13 +1759,24 @@ where
                         instance_import_path: &dep_import,
                         requested_pkg: Some(want_pkg),
                         in_main_module: dep_in_main,
-                        absolute_package: false,
+                        module_lookup: true,
                         resolved_module_version,
                     },
                 ).map_err(|mut error| {
-                    if let LoaderError::ImportDiagnostic { packages, positions, .. } = &mut error {
-                        packages.push(input.instance_import_path.to_owned());
-                        positions.extend(import_position(session.source_map, &input.files, &raw));
+                    match &mut error {
+                        LoaderError::ModulePackageNotFound { reason, .. } => {
+                            return input.import_failed(session, &raw, import, reason);
+                        }
+                        LoaderError::PlainDiagnostic(reason) if want_pkg == "*" => {
+                            return session.import_diagnostic(
+                                &input.files, &raw, String::new(), std::mem::take(reason), None,
+                            );
+                        }
+                        LoaderError::ImportDiagnostic { packages, positions, .. } => {
+                            packages.push(input.instance_import_path.to_owned());
+                            positions.extend(import_position(session.source_map, &input.files, &raw));
+                        }
+                        _ => {}
                     }
                     error
                 })?;
@@ -1832,7 +1869,7 @@ where
                     instance_import_path: &instance_import,
                     requested_pkg,
                     in_main_module: true,
-                    absolute_package: false,
+                    module_lookup: false,
                     resolved_module_version: None,
                 },
             ) {
@@ -2027,12 +2064,13 @@ impl<SM: SourceMap> LoadSession<'_, SM> {
         raw: &str,
         package: String,
         reason: String,
+        qualifier_error: Option<String>,
     ) -> LoaderError {
         LoaderError::ImportDiagnostic {
             packages: vec![package],
             positions: import_position(self.source_map, files, raw).into_iter().collect(),
             working_dir: self.working_dir.to_path_buf(),
-            reason,
+            reasons: qualifier_error.into_iter().chain(std::iter::once(reason)).collect(),
         }
     }
 }
@@ -2045,7 +2083,7 @@ struct PackageDirSpec<'a> {
     instance_import_path: &'a str,
     requested_pkg: Option<&'a str>,
     in_main_module: bool,
-    absolute_package: bool,
+    module_lookup: bool,
     resolved_module_version: Option<String>,
 }
 
@@ -2076,6 +2114,7 @@ impl FinalizedPackageInput<'_> {
             raw,
             self.instance_import_path.to_owned(),
             package_lookup_error(import, reason),
+            import_qualifier_error(import),
         )
     }
 }
@@ -2104,13 +2143,18 @@ where
 
         for &arg in &effective_args {
             let import = parse_import_path(arg);
-            if !import.explicit_qualifier
-                && import.version.contains('/')
-                && Path::new(arg).extension().is_none()
-            {
-                let error = LoaderError::PlainDiagnostic(format!(
-                    "no encoding specified for file {}", go_quote(arg, '"')
-                ));
+            if !import.explicit_qualifier && import.version.contains('/') {
+                let name = arg.rsplit(std::path::is_separator).next().unwrap_or_default();
+                let extension = name.rfind('.').filter(|&dot| dot > 0).map(|dot| &name[dot..]);
+                let message = match extension {
+                    Some(".cue") => {
+                        file_targets.push(PathBuf::from(arg));
+                        continue;
+                    }
+                    Some(ext) => format!("unknown file extension {ext}"),
+                    None => format!("no encoding specified for file {}", go_quote(arg, '"')),
+                };
+                let error = LoaderError::PlainDiagnostic(message);
                 diagnostics.emit(error.to_diagnostic());
                 return Err(error);
             }
@@ -2193,6 +2237,18 @@ where
             return Ok(session.result);
         }
 
+        let import = parse_import_path(target);
+        if import.explicit_qualifier && import.qualifier.is_empty() {
+            return Err(LoaderError::PlainDiagnostic(format!(
+                "scoped qualifier {} without file", go_quote(target, '"')
+            )));
+        }
+        if import.qualifier == "_" {
+            return Err(LoaderError::PlainDiagnostic(format!(
+                "invalid import path qualifier _ in {}", go_quote(target, '"')
+            )));
+        }
+
         if base_target.contains("...") {
             self.load_wildcard_pattern(&mut session, &clean_wd, base_target, explicit_pkg)?;
             return Ok(session.result);
@@ -2235,7 +2291,7 @@ where
                         instance_import_path: &instance_import,
                         requested_pkg: explicit_pkg,
                         in_main_module: true,
-                        absolute_package: false,
+                        module_lookup: false,
                         resolved_module_version: None,
                     },
                 )?;
@@ -2251,7 +2307,7 @@ where
         let main_mod = self.registry.find_module_root(&clean_wd)?;
         let has_main_module = main_mod.as_ref().and_then(|ctx| ctx.mod_file.as_ref())
             .is_some_and(|file| !file.module.is_empty());
-        let import = parse_import_path(target);
+        let qualifier_error = import_qualifier_error(import);
         check_import_path(target)
             .map_err(|error| {
                 let reason = error.to_string();
@@ -2260,16 +2316,9 @@ where
                 } else {
                     reason
                 };
-                LoaderError::PlainDiagnostic(if import.qualifier.is_empty() {
-                    format!(
-                        "cannot determine package name for {}; set it explicitly with ':'\n{lookup_error}",
-                        go_quote(target, '"')
-                    )
-                } else {
-                    lookup_error
-                })
+                package_target_error(qualifier_error.as_deref(), lookup_error)
             })?;
-        let parsed = ImportPath::parse(target)?;
+        let parsed = ImportPath::from(import);
         if parsed.is_stdlib() {
             return Err(LoaderError::PlainDiagnostic(format!(
                 "standard library import path {} cannot be imported as a CUE package",
@@ -2277,32 +2326,29 @@ where
             )));
         }
         if !has_main_module {
-            let message = if let Some(major) = &parsed.major_version {
-                format!("package {target}: {major} is not a valid version to use as an argument; use a fully qualified version like {major}.0.0, {major}.latest, or @latest")
-            } else {
-                NO_MODULE_IMPORTS.to_owned()
-            };
-            return Err(LoaderError::PlainDiagnostic(message));
-        }
-        let want_pkg = parsed.effective_package_name().ok_or_else(|| {
-            LoaderError::InvalidImportPath {
-                path: target.to_owned(),
-                reason: "cannot determine package name from import path; specify ':pkg'".to_owned(),
+            if let Some(major) = &parsed.major_version {
+                return Err(LoaderError::PlainDiagnostic(format!(
+                    "package {target}: {major} is not a valid version to use as an argument; use a fully qualified version like {major}.0.0, {major}.latest, or @latest"
+                )));
             }
-        })?;
+            return Err(package_target_error(qualifier_error.as_deref(), NO_MODULE_IMPORTS.to_owned()));
+        }
         let resolved = self
             .registry
             .resolve_import(main_mod.as_ref(), main_mod.as_ref(), &parsed, options)
             .map_err(|error| {
                 if let LoaderError::ImportFailed(message) = error {
-                    return LoaderError::PlainDiagnostic(message);
+                    return package_target_error(qualifier_error.as_deref(), message);
                 }
                 let reason = self.registry.package_lookup_reason(
                     main_mod.as_ref(), &parsed, import, &error,
                 );
-                LoaderError::PlainDiagnostic(package_lookup_error(import, &reason))
+                package_target_error(qualifier_error.as_deref(), package_lookup_error(import, &reason))
             })?;
 
+        if let Some(message) = qualifier_error {
+            return Err(LoaderError::PlainDiagnostic(message));
+        }
         if let ResolvedImportTarget::Package {
             dirs,
             module_ctx,
@@ -2320,9 +2366,9 @@ where
                         dirs: &dirs,
                         display_import_path: &dep_display,
                         instance_import_path: target,
-                        requested_pkg: Some(want_pkg),
+                        requested_pkg: Some(import.qualifier),
                         in_main_module,
-                        absolute_package: false,
+                        module_lookup: true,
                         resolved_module_version,
                     },
                 )?;
@@ -2380,19 +2426,11 @@ where
             )));
         }
         if import.qualifier == "_" {
-            let reason = format!(
-                "_ is not a valid import path qualifier in {}",
-                go_quote(&import.to_string(), '"')
-            );
-            return Err(LoaderError::PlainDiagnostic(format!(
-                "{reason}\n{}", package_lookup_error(import, &reason)
-            )));
+            let reason = underscore_qualifier(import);
+            return Err(package_target_error(Some(&reason), package_lookup_error(import, &reason)));
         }
         if import.qualifier.is_empty() {
-            return Err(LoaderError::PlainDiagnostic(format!(
-                "cannot determine package name for {}; set it explicitly with ':'",
-                go_quote(&import.to_string(), '"')
-            )));
+            return Err(LoaderError::PlainDiagnostic(missing_package_name(import)));
         }
         let dirs = [(root, dir)];
         let dep_display = import.unqualified().to_string();
@@ -2410,7 +2448,7 @@ where
                 instance_import_path: &import.to_string(),
                 requested_pkg: Some(import.qualifier),
                 in_main_module,
-                absolute_package: true,
+                module_lookup: true,
                 resolved_module_version: Some(version.to_owned()),
             },
         )?;
@@ -2535,6 +2573,31 @@ where
         session.result.roots.push(idx);
         Ok(session.result)
     }
+}
+
+fn missing_package_name(import: ModuleImportPath<'_>) -> String {
+    let path = go_quote(&import.to_string(), '"');
+    format!("cannot determine package name for {path}; set it explicitly with ':'")
+}
+
+fn underscore_qualifier(import: ModuleImportPath<'_>) -> String {
+    let path = go_quote(&import.to_string(), '"');
+    format!("_ is not a valid import path qualifier in {path}")
+}
+
+fn import_qualifier_error(import: ModuleImportPath<'_>) -> Option<String> {
+    match import.qualifier {
+        "" => Some(missing_package_name(import)),
+        "_" => Some(underscore_qualifier(import)),
+        _ => None,
+    }
+}
+
+fn package_target_error(qualifier_error: Option<&str>, reason: String) -> LoaderError {
+    LoaderError::PlainDiagnostic(match qualifier_error {
+        Some(error) => format!("{error}\n{reason}"),
+        None => reason,
+    })
 }
 
 fn package_lookup_error(import: ModuleImportPath<'_>, reason: &str) -> String {

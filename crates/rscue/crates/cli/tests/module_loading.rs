@@ -563,6 +563,114 @@ fn import_diagnostics_use_the_import_paths_of_the_package_instances() {
 }
 
 #[test]
+fn module_package_lookup_reports_a_missing_package_name_match() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    registry.push_module(
+        "example.com/dep-foo",
+        "v0.1.0",
+        &[
+            ("cue.mod/module.cue", "module: \"example.com/dep-foo@v0\"\nlanguage: version: \"v0.18.0\"\n"),
+            ("sub/other.cue", "package other\nx: 1\n"),
+        ],
+    );
+    module(root, "main", "deps: \"example.com/dep-foo@v0\": v: \"v0.1.0\"\n");
+    write(root, "a.cue", "package main\nimport \"example.com/dep-foo/sub\"\nx: sub.x\n");
+
+    for (target, expected) in [
+        (
+            ".",
+            "example.com/main@v0: import failed: cannot find package \"example.com/dep-foo/sub\": no files in package directory with package name \"sub\":\n    ./a.cue:2:8\n",
+        ),
+        (
+            "example.com/dep-foo/sub",
+            "cannot find package \"example.com/dep-foo/sub\": no files in package directory with package name \"sub\"\n",
+        ),
+    ] {
+        let output = run(root, &host, &["export", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}: {output:?}");
+        assert!(output.stdout.is_empty(), "{target}");
+        assert_eq!(output.stderr, expected.as_bytes(), "{target}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
+#[test]
+fn module_package_qualifiers_follow_cue_lookup_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("main");
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    push(&registry, "example.com/dep-foo", "v0.1.0", "", "package depfoo\nx: 1\n");
+    push(&registry, "example.com/dep", "v0.1.0", "", "package dep\nx: 1\n");
+    module(
+        &root,
+        "main",
+        "deps: \"example.com/dep-foo@v0\": v: \"v0.1.0\"\ndeps: \"example.com/dep@v0\": v: \"v0.1.0\"\n",
+    );
+    for (dir, target, expected) in [
+        (root.as_path(), "example.com/dep-foo",
+         "cannot determine package name for \"example.com/dep-foo\"; set it explicitly with ':'\n"),
+        (tmp.path(), "example.com/dep-foo", concat!(
+            "cannot determine package name for \"example.com/dep-foo\"; set it explicitly with ':'\n",
+            "imports are unavailable because there is no cue.mod/module.cue file\n",
+        )),
+        (tmp.path(), "example.com/dep-foo@v0",
+         "package example.com/dep-foo@v0: v0 is not a valid version to use as an argument; use a fully qualified version like v0.0.0, v0.latest, or @latest\n"),
+        (root.as_path(), "example.com/dep@v0:_",
+         "invalid import path qualifier _ in \"example.com/dep@v0:_\"\n"),
+        (tmp.path(), "example.com/dep:_",
+         "invalid import path qualifier _ in \"example.com/dep:_\"\n"),
+        (root.as_path(), "example.com/dep@v0:123",
+         "cannot find package \"example.com/dep@v0\": no files in package directory with package name \"123\"\n"),
+        (root.as_path(), "example.com/dep@v0:",
+         "scoped qualifier \"example.com/dep@v0:\" without file\n"),
+    ] {
+        let output = run(dir, &host, &["export", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}: {output:?}");
+        assert!(output.stdout.is_empty(), "{target}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{target}");
+    }
+
+    for (path, expected) in [
+        ("example.com/dep-foo", concat!(
+            "example.com/main@v0: import failed: cannot determine package name for \"example.com/dep-foo@v0\"; set it explicitly with ':':\n",
+            "    ./a.cue:2:8\n",
+        )),
+        ("example.com/dep:123", concat!(
+            "example.com/main@v0: import failed: cannot find package \"example.com/dep\": no files in package directory with package name \"123\":\n",
+            "    ./a.cue:2:8\n",
+        )),
+        ("example.com/dep:_", concat!(
+            "example.com/main@v0: import failed: _ is not a valid import path qualifier in \"example.com/dep:_\":\n",
+            "    ./a.cue:2:8\n",
+            "example.com/main@v0: import failed: cannot find package \"example.com/dep\": _ is not a valid import path qualifier in \"example.com/dep:_\":\n",
+            "    ./a.cue:2:8\n",
+        )),
+    ] {
+        write(&root, "a.cue", &format!("package main\nimport \"{path}\"\nx: 1\n"));
+        let output = run(&root, &host, &["export", "."]);
+        assert_eq!(output.status.code(), Some(1), "{path}: {output:?}");
+        assert!(output.stdout.is_empty(), "{path}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{path}");
+    }
+
+    let cache = base.join("cache");
+    let output = run_with_cache(&root, &host, &cache, &["export", "example.com/dep:*"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        concat!(
+            "build constraints exclude all CUE files in example.com/dep:*:\n",
+            "    ../cache/mod/extract/example.com/dep@v0.1.0/pkg.cue: package is dep, want *\n",
+        ),
+    );
+}
+
+#[test]
 fn registry_lookup_errors_on_package_arguments_use_the_unqualified_path() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -827,6 +935,34 @@ fn absolute_package_reports_a_missing_qualifier_match() {
         String::from_utf8_lossy(&output.stderr),
         "cannot find package \"example.com/versioned/sub@v0\": no files in package directory with package name \"bad\"\n"
     );
+}
+
+#[test]
+fn absolute_package_counts_only_excluded_files_with_the_requested_package_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    registry.push_module(
+        "example.com/dep",
+        "v0.1.0",
+        &[
+            ("cue.mod/module.cue", "module: \"example.com/dep@v0\"\nlanguage: version: \"v0.18.0\"\n"),
+            ("onlytest/a_test.cue", "package onlytest\nx: 1\n"),
+            ("onlytest/wrong_tool.cue", "package other\nx: 1\n"),
+            ("onlytool/a_tool.cue", "package onlytool\nx: 1\n"),
+            ("onlytool/wrong_test.cue", "package other\nx: 1\n"),
+        ],
+    );
+    for package in ["onlytest", "onlytool"] {
+        let target = format!("example.com/dep/{package}@v0.1.0");
+        let output = run(tmp.path(), &host, &["export", &target]);
+        assert_eq!(output.status.code(), Some(1), "{target}: {output:?}");
+        assert!(output.stdout.is_empty(), "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("cannot find package \"example.com/dep/{package}@v0\": no files in package directory with package name \"{package}\" (1 files were excluded)\n"),
+        );
+    }
 }
 
 #[test]
@@ -1260,6 +1396,28 @@ fn a_slash_after_a_version_is_a_file_argument() {
             format!("no encoding specified for file \"{target}\"\n")
         );
     }
+}
+
+#[test]
+fn a_wildcard_after_a_version_is_a_file_argument() {
+    let dir = tempfile::tempdir().unwrap();
+    module(dir.path(), "main", "");
+    for (target, expected) in [
+        ("example.com/dep@v0.1.0/...", "unknown file extension .\n"),
+        ("example.com/dep@v0.1.0/file.bad", "unknown file extension .bad\n"),
+    ] {
+        let output = run(dir.path(), "none", &["export", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}: {output:?}");
+        assert!(output.stdout.is_empty(), "{target}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{target}");
+    }
+
+    let target = "example.com/dep@v0.1.0/file.cue";
+    write(dir.path(), target, "package data\nx: 3\n");
+    let output = run(dir.path(), "none", &["export", target]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"{\n    \"x\": 3\n}\n");
+    assert!(output.stderr.is_empty());
 }
 
 #[test]
