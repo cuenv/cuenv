@@ -36,12 +36,153 @@ fn assert_result(root: &Path, registry: &str, expected: &str) {
     }
 }
 
+fn assert_load_error(root: &Path, expected: &str) {
+    for command in ["export", "eval"] {
+        let output = run(root, "none", &[command, "-e", "result"]);
+        assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+    }
+}
+
 fn module(root: &Path, name: &str, deps: &str) {
     write(
         root,
         "cue.mod/module.cue",
         &format!("module: \"example.com/{name}@v0\"\nlanguage: version: \"v0.18.0\"\n{deps}"),
     );
+}
+
+#[test]
+fn published_module_replacement_is_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    module(
+        &root,
+        "app",
+        "deps: \"example.com/dep@v0\": replaceWith: \"../dep\"\n",
+    );
+    module(&tmp.path().join("dep"), "dep", "");
+    write(tmp.path(), "dep/pkg.cue", "package dep\nvalue: 42\n");
+    write(
+        &root,
+        "main.cue",
+        "package main\nimport \"example.com/dep@v0\"\nresult: dep.value\n",
+    );
+    assert_load_error(
+        &root,
+        "module replace for \"example.com/dep@v0\" is not allowed in module.cue; move it to cue.mod/local-module.cue\n",
+    );
+}
+
+#[test]
+fn replacement_directory_must_declare_replaced_module() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    module(&root, "app", "");
+    module(&tmp.path().join("dep3"), "other", "");
+    write(tmp.path(), "dep3/pkg.cue", "package dep\nvalue: 42\n");
+    write(
+        &root,
+        "cue.mod/local-module.cue",
+        "deps: \"example.com/dep@v0\": replaceWith: \"../dep3\"\n",
+    );
+    write(
+        &root,
+        "main.cue",
+        "package main\nimport \"example.com/dep@v0\"\nresult: dep.value\n",
+    );
+    assert_load_error(
+        &root,
+        "replacement directory ../dep3 has module path \"example.com/other@v0\", want \"example.com/dep@v0\"\n",
+    );
+}
+
+#[test]
+fn unused_replacement_directory_is_checked_when_its_module_file_parses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    module(&root, "app", "");
+    write(&root, "main.cue", "package main\nresult: 42\n");
+    write(
+        &root,
+        "cue.mod/local-module.cue",
+        "deps: \"example.com/dep@v0\": replaceWith: \"../dep3\"\n",
+    );
+    assert_result(&root, "none", "42\n");
+
+    write(
+        tmp.path(),
+        "dep3/cue.mod/module.cue",
+        "module: \"example.com/dep@v1\"\n",
+    );
+    assert_result(&root, "none", "42\n");
+
+    write(
+        tmp.path(),
+        "dep3/cue.mod/module.cue",
+        "module: \"example.com/dep@v1\"\nlanguage: version: \"v0.18.0\"\n",
+    );
+    assert_load_error(
+        &root,
+        "replacement directory ../dep3 has module path \"example.com/dep@v1\", want \"example.com/dep@v0\"\n",
+    );
+}
+
+#[test]
+fn local_module_path_must_match_published_major() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write(
+        &root,
+        "cue.mod/module.cue",
+        "module: \"example.com/app@v1\"\nlanguage: version: \"v0.18.0\"\n",
+    );
+    write(&root, "main.cue", "package main\nresult: 42\n");
+    write(
+        &root,
+        "cue.mod/local-module.cue",
+        "module: \"example.com/app@v0\"\n",
+    );
+    assert_load_error(
+        &root,
+        &format!(
+            "module path \"example.com/app@v0\" in {} does not match module path \"example.com/app@v1\" in module.cue\n",
+            root.join("cue.mod/local-module.cue").display()
+        ),
+    );
+}
+
+#[test]
+fn local_only_dependency_requires_a_version_or_replacement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    module(&root, "app", "");
+    write(&root, "main.cue", "package main\nresult: 42\n");
+    write(
+        &root,
+        "cue.mod/local-module.cue",
+        "deps: \"example.com/dep@v0\": replaceWith: \"\"\n",
+    );
+    assert_load_error(
+        &root,
+        &format!(
+            "dependency \"example.com/dep@v0\" in {} has no version and is not present in module.cue\n",
+            root.join("cue.mod/local-module.cue").display()
+        ),
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn local_module_file_cannot_be_a_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    module(&root, "app", "");
+    write(&root, "main.cue", "package main\nresult: 42\n");
+    let local = root.join("cue.mod/local-module.cue");
+    fs::create_dir(&local).unwrap();
+    assert_load_error(&root, &format!("read {}: is a directory\n", local.display()));
 }
 
 fn local_only(root: &Path) {

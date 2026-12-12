@@ -6,10 +6,7 @@ use std::path::Path;
 use rscue_core::{CueNumber, Span, Spanned, parse_cue_number};
 use rscue_parser::{AstArena, Decl, DeclId, EmbeddingKind, Expr, FieldLabelKind};
 
-use super::{
-    CueModFileParser, ModFileError, ModFileParser, ModValue, ModuleFile, data, literal,
-    parse_static_cue,
-};
+use super::{CueModFileParser, ModFileError, ModFileParser, ModValue, ModuleFile, data, literal};
 use crate::cueversion::{EARLIEST_LANGUAGE_VERSION, LANGUAGE_VERSION};
 use crate::error::LoaderError;
 use crate::module::{check_path_without_version, go_quote, new_version, split_package_version};
@@ -18,7 +15,7 @@ use crate::semver;
 impl ModFileParser for CueModFileParser {
     fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
         let (parsed, arena) = data::validate(path, source)?;
-        let root = parse_static_cue(path, source)?;
+        let root = data::decode(path, &parsed, &arena)?;
         ModuleSource::new(path, source, &parsed, &arena)
             .validate_custom(&root)
             .map_err(|err| LoaderError::PlainDiagnostic(err.to_string()))?;
@@ -112,7 +109,7 @@ pub(super) fn validate_formatted(source: &str) -> Result<(), ModFileError> {
 /// Ports language-version selection and validation from modfile.parse.
 fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile, ModFileError> {
     let (parsed, arena) = data::validate(path, source)?;
-    let fields = parse_static_cue(path, source)?;
+    let fields = data::decode(path, &parsed, &arena)?;
     let doc = ModuleSource::new(path, source, &parsed, &arena);
     let mut declared_version = None;
     if let Some(language) = fields.get("language") {

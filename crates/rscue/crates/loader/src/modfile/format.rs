@@ -39,7 +39,7 @@ pub(super) fn module_file(file: &ModuleFile) -> String {
         });
         fields.push(Field::new("deps", Value::structure(deps.collect())));
     }
-    if !file.custom.is_empty() {
+    if file.custom_present || !file.custom.is_empty() {
         let custom = file.custom.iter().map(|(key, map)| {
             let fields = map.iter().map(|(key, value)| Field::new(key, value.into()));
             Field::new(key, Value::structure(fields.collect()))

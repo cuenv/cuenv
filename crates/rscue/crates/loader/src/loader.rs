@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 use rayon::prelude::*;
 use rscue_core::{
-    DiagnosticSink, FileId, FileSystem, OsFileSystem, SourceMap, WildcardScanOptions,
+    DiagnosticSink, FileId, FileSystem, OsFileSystem, SourceMap, VfsErrorKind, WildcardScanOptions,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -21,10 +21,16 @@ use crate::import_path::{
     ImportPath, clean_path, is_local_relative_path, join_slash_subpath, resolve_path, semver_major,
 };
 use crate::mod_registry::{CacheRegistry, Registry};
-use crate::modfile::{CueModFileParser, LOCAL_MODULE_FILE, MODULE_FILE, ModFileParser, ModuleFile};
+use crate::modfile::{
+    CueModFileParser, LOCAL_MODULE_FILE, MODULE_FILE, ModFileParser, ModuleFile, tidy_module_path,
+};
+use crate::modload_error::read_error;
 use crate::module::{Version, go_quote, new_version};
 use crate::registry::{OciRegistryClient, OfflineRegistryClient, UreqOciRegistryClient};
-use crate::replacement::{Replacement, resolve_replacement};
+use crate::replacement::{
+    Replacement, default_majors, directive, resolve_replacement, resolve_replacement_with_defaults,
+    version as dependency_version,
+};
 use crate::scanner::{FastHeaderScanner, HeaderScanner, ScannedFileHeader};
 
 /// Minimum number of candidate files before header scanning uses `rayon`.
@@ -313,11 +319,8 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         if self.fs.is_file(&mod_cue_path) {
             let src = self.fs.read_to_string(&mod_cue_path)?;
             let mut mf = self.mod_parser.parse_mod_file(&mod_cue_path, &src)?;
-            let local_cue_path = root.join(LOCAL_MODULE_FILE);
-            if version.is_none() && self.fs.is_file(&local_cue_path) {
-                let local_src = self.fs.read_to_string(&local_cue_path)?;
-                let local_mf = self.mod_parser.parse_mod_file(&local_cue_path, &local_src)?;
-                mf.apply_local_overlay(local_mf, &local_cue_path)?;
+            if version.is_none() && !mf.module.is_empty() {
+                mf = self.load_main_module(root, mf)?;
             }
             return Ok(ModuleContext {
                 root: root.to_path_buf(),
@@ -330,6 +333,77 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             mod_file: None,
             version,
         })
+    }
+
+    fn load_main_module(&self, root: &Path, mut file: ModuleFile) -> Result<ModuleFile, LoaderError> {
+        if let Some((path, _)) = file.deps.iter().find(|(_, dep)| directive(dep).is_some()) {
+            return Err(LoaderError::PlainDiagnostic(format!(
+                "module replace for {} is not allowed in module.cue; move it to {LOCAL_MODULE_FILE}",
+                go_quote(path, '"')
+            )));
+        }
+
+        let local = root.join(LOCAL_MODULE_FILE);
+        match self.fs.read_to_string(&local) {
+            Ok(source) => {
+                file = self
+                    .mod_parser
+                    .parse_local(&local, &source, &file)
+                    .map_err(|error| LoaderError::PlainDiagnostic(error.to_string()))?;
+                self.check_replacement_directories(root, &file)?;
+            }
+            Err(error) if error.kind == VfsErrorKind::NotFound => {}
+            Err(error) => {
+                let message = if error.kind == VfsErrorKind::IsADirectory {
+                    format!("read {}: is a directory", local.display())
+                } else {
+                    format!("load: {}", read_error(&local.to_string_lossy(), error))
+                };
+                return Err(LoaderError::PlainDiagnostic(message));
+            }
+        }
+        Ok(file)
+    }
+
+    fn check_replacement_directories(&self, root: &Path, file: &ModuleFile) -> Result<(), LoaderError> {
+        let defaults = default_majors(file);
+        let mut directories = Vec::new();
+        for (path, dep) in &file.deps {
+            let Some(value) = directive(dep) else { continue };
+            let version = dependency_version(dep).unwrap_or_default();
+            let original = new_version(path, version).map_err(|error| {
+                LoaderError::PlainDiagnostic(format!(
+                    "cannot make version from module {}, version {}: {error}",
+                    go_quote(path, '"'),
+                    go_quote(version, '"')
+                ))
+            })?;
+            let replacement = resolve_replacement_with_defaults(file, &defaults, value)
+                .map_err(|error| LoaderError::PlainDiagnostic(error.for_directive(path).to_string()))?;
+            if let Replacement::Directory(dir) = replacement {
+                directories.push((original, dir));
+            }
+        }
+
+        // Check every directory replacement, including unused ones. Read and parse failures
+        // are deferred until the replacement is loaded.
+        for (original, dir) in directories {
+            let path = resolve_path(root, &dir).join(MODULE_FILE);
+            if let Ok(source) = self.fs.read_to_string(&path)
+                && let Ok(replacement) = self.mod_parser.parse_non_strict(&path, &source)
+            {
+                let got = tidy_module_path(&replacement);
+                if !got.is_empty() && got != original.path() {
+                    return Err(LoaderError::PlainDiagnostic(format!(
+                        "replacement directory {} has module path {}, want {}",
+                        dir.display(),
+                        go_quote(&got, '"'),
+                        go_quote(original.path(), '"')
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn has_nested_submodule_between(&self, pkg_dir: &Path, mod_root: &Path) -> bool {
@@ -2416,7 +2490,7 @@ deps: {
             )
             .with_file(
                 "/ws/cue.mod/local-module.cue",
-                "deps: \"example.com/repl@v0\": { v: null, replaceWith: \"../repl\" }\n",
+                "deps: \"example.com/repl@v0\": replaceWith: \"../repl\"\n",
             )
             .with_file(
                 "/repl/cue.mod/module.cue",

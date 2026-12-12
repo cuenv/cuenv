@@ -1,15 +1,15 @@
 //! Syntax and data-mode checks before decoding module metadata.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use rscue_core::{FileId, Severity, Span, Spanned, VecDiagnosticSink};
+use rscue_core::{FileId, Severity, Span, Spanned, VecDiagnosticSink, parse_cue_number};
 use rscue_parser::{
-    AstArena, Decl, DeclId, EmbeddingKind, Expr, FieldConstraint, FieldLabelKind, UnaryOp,
+    AstArena, Decl, DeclId, EmbeddingKind, Expr, ExprId, FieldConstraint, FieldLabelKind, UnaryOp,
 };
 
-use super::literal;
+use super::{ModValue, literal};
 use crate::error::LoaderError;
 
 pub(super) fn validate(
@@ -113,6 +113,159 @@ pub(super) fn validate(
         .collect::<Vec<_>>()
         .join("\n");
     Err(LoaderError::PlainDiagnostic(diagnostics))
+}
+
+pub(super) fn decode(
+    path: &Path,
+    file: &rscue_parser::File,
+    arena: &AstArena,
+) -> Result<BTreeMap<String, ModValue>, LoaderError> {
+    Decoder { path, arena }.fields(arena.decl_list(file.decls))
+}
+
+struct Decoder<'a> {
+    path: &'a Path,
+    arena: &'a AstArena,
+}
+
+impl Decoder<'_> {
+    fn fields(&self, decls: &[DeclId]) -> Result<BTreeMap<String, ModValue>, LoaderError> {
+        let mut fields = BTreeMap::new();
+        for decl in decls {
+            match self.arena.decl(*decl) {
+                Decl::Field(id) => {
+                    let field = self.arena.field(*id);
+                    let labels = self
+                        .arena
+                        .field_labels(field.labels)
+                        .iter()
+                        .map(|label| {
+                            if label.constraint == FieldConstraint::Optional {
+                                return None;
+                            }
+                            match label.kind {
+                                FieldLabelKind::Ident(ident) => {
+                                    let name = self.arena.str(ident.name);
+                                    (!name.starts_with('_')).then_some(name)
+                                }
+                                FieldLabelKind::String(text) => Some(self.arena.str(text.value)),
+                                _ => None,
+                            }
+                        })
+                        .collect::<Option<Vec<_>>>();
+                    let Some(labels) = labels else { continue };
+                    let mut value = self.value(field.value)?;
+                    let (first, nested) = labels.split_first().expect("field has a label");
+                    for label in nested.iter().rev() {
+                        value = ModValue::Struct(BTreeMap::from([(label.to_string(), value)]));
+                    }
+                    self.merge_field(&mut fields, (*first).to_owned(), value)?;
+                }
+                Decl::Embedding(embedding) => {
+                    if let EmbeddingKind::Expr(expr) = embedding.kind {
+                        let ModValue::Struct(embedded) = self.value(expr)? else {
+                            return Err(self.error("embedded data must be a struct".into()));
+                        };
+                        for (key, value) in embedded {
+                            self.merge_field(&mut fields, key, value)?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(fields)
+    }
+
+    fn value(&self, id: ExprId) -> Result<ModValue, LoaderError> {
+        let value = match self.arena.expr(id) {
+            Expr::Struct(body) => ModValue::Struct(self.fields(self.arena.decl_list(body.decls))?),
+            Expr::List(list) => ModValue::List(
+                self.arena
+                    .expr_list(list.elems)
+                    .iter()
+                    .map(|&elem| self.value(elem))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Expr::String(text) => ModValue::Str(self.arena.str(text.value).to_owned()),
+            Expr::Bytes(bytes) => ModValue::Bytes(self.arena.bytes(bytes.value).to_vec()),
+            Expr::Int(int) => ModValue::Number(self.arena.str(int.raw).to_owned()),
+            Expr::Float(float) => ModValue::Number(self.arena.str(float.raw).to_owned()),
+            Expr::Unary { op, expr, .. } => {
+                let raw = match self.arena.expr(*expr) {
+                    Expr::Int(int) => int.raw,
+                    Expr::Float(float) => float.raw,
+                    _ => return Err(self.error("expected numeric literal after unary sign".into())),
+                };
+                let raw = self.arena.str(raw);
+                ModValue::Number(if *op == UnaryOp::Neg {
+                    format!("-{raw}")
+                } else {
+                    raw.to_owned()
+                })
+            }
+            Expr::Bool { value, .. } => ModValue::Bool(*value),
+            Expr::Null(_) => ModValue::Null,
+            _ => return Err(self.error("expected a data value".into())),
+        };
+        Ok(value)
+    }
+
+    fn merge_field(
+        &self,
+        fields: &mut BTreeMap<String, ModValue>,
+        key: String,
+        value: ModValue,
+    ) -> Result<(), LoaderError> {
+        match fields.entry(key) {
+            Entry::Vacant(entry) => {
+                entry.insert(value);
+                Ok(())
+            }
+            Entry::Occupied(mut entry) => {
+                let key = entry.key().clone();
+                self.merge(entry.get_mut(), value, &key)
+            }
+        }
+    }
+
+    fn merge(
+        &self,
+        existing: &mut ModValue,
+        incoming: ModValue,
+        key: &str,
+    ) -> Result<(), LoaderError> {
+        match (existing, incoming) {
+            (ModValue::Struct(existing), ModValue::Struct(incoming)) => {
+                for (key, value) in incoming {
+                    self.merge_field(existing, key, value)?;
+                }
+            }
+            (ModValue::List(existing), ModValue::List(incoming))
+                if existing.len() == incoming.len() =>
+            {
+                for (existing, incoming) in existing.iter_mut().zip(incoming) {
+                    self.merge(existing, incoming, key)?;
+                }
+            }
+            (existing, incoming) if *existing == incoming => {}
+            (ModValue::Number(left), ModValue::Number(right))
+                if matches!(
+                    (parse_cue_number(left), parse_cue_number(&right)),
+                    (Ok(left), Ok(right)) if left == right
+                ) => {}
+            _ => return Err(self.error(format!("conflicting duplicate field '{key}'"))),
+        }
+        Ok(())
+    }
+
+    fn error(&self, message: String) -> LoaderError {
+        LoaderError::InvalidModuleFile {
+            path: self.path.to_path_buf(),
+            message,
+            span: None,
+        }
+    }
 }
 
 pub(super) fn location(path: &Path, source: &str, offset: usize) -> String {

@@ -1,4 +1,4 @@
-//! `rscue mod init` and `rscue mod resolve` end to end. Expected files, output, wording and exit
+//! Module commands end to end. Expected files, output, wording and exit
 //! codes were recorded from Go `cue` v0.18.0 on the same inputs.
 
 use std::path::Path;
@@ -320,6 +320,22 @@ fn mod_commands_report_module_file_io_errors() {
         "open {}: too many levels of symbolic links\n",
         root.join("cue.mod/module.cue").display()
     ));
+}
+
+#[test]
+fn tidy_rejects_unterminated_raw_import_with_utf8_after_quote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let module = "module: \"example.com/a@v0\"\nlanguage: version: \"v0.18.0\"\n";
+    std::fs::create_dir(root.join("cue.mod")).unwrap();
+    std::fs::write(root.join("cue.mod/module.cue"), module).unwrap();
+    std::fs::write(root.join("a.cue"), "package a\nimport #\"foo\"é\n").unwrap();
+
+    let output = rscue(root, Some("none"), &["mod", "tidy"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), "invalid import path \"#\\\"foo\\\"é\" in a.cue\n");
+    assert_eq!(module_file(root), module);
 }
 
 #[test]

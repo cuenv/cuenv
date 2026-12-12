@@ -346,14 +346,20 @@ impl<'a> Scanner<'a> {
         if rest[hashes..].starts_with("\"\"\"") {
             return "";
         }
-        let mut escaped = false;
-        for (i, byte) in rest.bytes().enumerate().skip(hashes + 1) {
-            match byte {
-                b'(' if escaped => return "",
-                _ if escaped => escaped = false,
-                b'\\' => escaped = true,
-                _ if byte == quote => return &rest[..(i + 1 + hashes).min(rest.len())],
-                _ => {}
+        let mut cursor = ByteCursor::new(rest);
+        cursor.pos = hashes + 1;
+        while let Some(byte) = cursor.peek() {
+            if byte == quote && cursor.take_delimiter(quote, 1, hashes) {
+                return &rest[..cursor.pos];
+            }
+            cursor.pos += 1;
+            if byte == b'\\' && cursor.count_hashes(cursor.pos) == hashes {
+                cursor.pos += hashes;
+                match cursor.peek() {
+                    Some(b'(') => return "",
+                    Some(_) => cursor.pos += 1,
+                    None => break,
+                }
             }
         }
         rest
