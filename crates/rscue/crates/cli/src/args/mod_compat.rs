@@ -27,7 +27,7 @@ pub(crate) fn try_parse_mod(args: &[OsString]) -> Option<ModInvocation> {
     let index = command_position(&args)?;
     let parsed = match args.remove(index) {
         "mod" => parse_mod(args),
-        "help" => parse_edit_help(&args)?,
+        "help" => parse_help_topic(&args)?,
         _ => return None,
     };
     Some(ModInvocation { chdir, parsed })
@@ -155,7 +155,8 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     })
 }
 
-fn parse_edit_help(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
+/// `cue help mod edit|fix`, whose Cobra help omits the `-h` flag line.
+fn parse_help_topic(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
     let flags = ParsedFlags::parse(args, &[], false).ok()?;
     let ["mod", command @ ("edit" | "fix"), extra @ ..] = flags.positional.as_slice() else {
         return None;

@@ -1,11 +1,9 @@
 //! `rscue mod tidy`: resolves and writes the published and local module files.
 
 use std::cell::OnceCell;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use rscue_core::{FileSystem, OsFileSystem, VfsErrorKind};
+use rscue_core::{FileSystem, OsFileSystem};
 use rscue_loader::modload::{self, CacheRegistry, Registry, TidyError, TidyOptions};
 use rscue_loader::module::{Version, go_quote};
 use rscue_loader::{
@@ -13,10 +11,13 @@ use rscue_loader::{
     ModFileError, ModFileParser, ModuleFile, UreqOciRegistryClient,
 };
 
-use super::mod_common::{new_registry, plain, suggest_mod_command, write_file_if_changed};
+use super::mod_common::{
+    new_registry, plain, read_optional, remove_local_file, suggest_mod_command,
+    write_file_if_changed,
+};
 use super::module_root::find_module_root;
 use crate::args::{ModTidyArgs, pflag_bool};
-use crate::error::{CliError, path_error, read_path_error};
+use crate::error::{CliError, read_path_error};
 use crate::traits::{CliCommand, CliContext};
 
 /// Executes `rscue mod tidy [--check] [--local-only]`.
@@ -120,28 +121,8 @@ fn invalid_generated_file(path: &Path, error: ModFileError) -> CliError {
 
 /// Go `writeModuleFile`, including creation of a new local file.
 fn write_module_file(fs: &OsFileSystem, path: &Path, data: &str) -> Result<(), CliError> {
-    let old = match fs.read_bytes(path) {
-        Ok(old) => Some(old),
-        Err(error) if error.kind != VfsErrorKind::NotFound => {
-            return Err(read_path_error(path, error));
-        }
-        Err(_) => None,
-    };
+    let old = read_optional(fs, path)?;
     write_file_if_changed(path, old.as_deref(), data)
-}
-
-/// Go `os.Remove` removes a file or empty directory.
-fn remove_local_file(fs: &OsFileSystem, path: &Path) -> Result<(), CliError> {
-    let result = if fs.is_dir_no_follow(path) {
-        fs::remove_dir(path)
-    } else {
-        fs::remove_file(path)
-    };
-    match result {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(path_error("remove", path, error)),
-    }
 }
 
 /// Go `getLazyRegistry` and `modconfig.LazyRegistry`, initialized on its first use.

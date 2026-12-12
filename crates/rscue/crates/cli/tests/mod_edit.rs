@@ -200,3 +200,34 @@ fn edit_finds_the_module_root_from_a_subdirectory() {
         "module: \"main.org@v0\"\nlanguage: version: \"v0.9.0\"\nsource: kind:      \"self\"\n"
     );
 }
+
+#[test]
+fn replace_reports_the_language_version_gate_before_other_dependency_errors() {
+    let module = concat!(
+        "module: \"main.org@v0\"\n",
+        "language: version: \"v0.9.0\"\n",
+        "deps: \"b.example@v1\": v: \"v1.2.0\"\n",
+    );
+    let gate = "invalid module file: deps.\"z.example@v1\".replaceWith: not allowed at this language version; need at least v0.17.0\n";
+    let args = ["mod", "edit", "--replace", "z.example@v1=./z"];
+
+    let dir = module_dir(module);
+    assert_failure(rscue(dir.path(), &args), gate);
+    assert!(!dir.path().join("cue.mod/local-module.cue").exists());
+
+    // The gate also wins when reading an existing local-module.cue.
+    let dir = module_dir(module);
+    let local = "deps: \"a.example@v1\": {}\ndeps: \"z.example@v1\": replaceWith: \"./z\"\n";
+    fs::write(dir.path().join("cue.mod/local-module.cue"), local).unwrap();
+    assert_failure(
+        rscue(
+            dir.path(),
+            &["mod", "edit", "--drop-replace", "z.example@v1"],
+        ),
+        gate,
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("cue.mod/local-module.cue")).unwrap(),
+        local
+    );
+}

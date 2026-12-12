@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
-use rscue_core::OsFileSystem;
+use rscue_core::{FileSystem, OsFileSystem, VfsErrorKind};
 use rscue_loader::modload::{CacheRegistry, TidyError};
 use rscue_loader::{CueCacheLayout, CueRegistryConfig, LoaderError, ModFileParser, UreqOciRegistryClient};
 
@@ -46,6 +46,30 @@ pub(super) fn write_file_if_changed(
     let mut file = File::create(path).map_err(|error| path_error("open", path, error))?;
     file.write_all(data.as_bytes())
         .map_err(|error| path_error("write", path, error))
+}
+
+/// Reads a file that may not exist.
+pub(super) fn read_optional(fs: &OsFileSystem, path: &Path) -> Result<Option<Vec<u8>>, CliError> {
+    match fs.read_bytes(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind == VfsErrorKind::NotFound => Ok(None),
+        Err(error) => Err(read_path_error(path, error)),
+    }
+}
+
+/// Go `os.Remove` of `local-module.cue`, which also removes an empty directory;
+/// a missing file is not an error.
+pub(super) fn remove_local_file(fs: &OsFileSystem, path: &Path) -> Result<(), CliError> {
+    let result = if fs.is_dir_no_follow(path) {
+        std::fs::remove_dir(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(path_error("remove", path, error)),
+    }
 }
 
 /// Decodes a module file using Go's BOM-aware CUE text decoder.
