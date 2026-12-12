@@ -165,6 +165,35 @@ fn cached_dependency_requires_a_language_version() {
 }
 
 #[test]
+fn graph_metadata_requires_a_language_version_on_download_and_cache_hits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let cache = tmp.path().join("cache");
+    module(&work, "app", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
+    let registry = MockRegistry::start();
+    let modfile = "module: \"example.com/dep@v0\"\n";
+    registry.push_module("example.com/dep", "v0.1.0", &[("cue.mod/module.cue", modfile)]);
+    let check = |host: &str| {
+        // Resolving an unlisted package expands the graph without fetching dep's source.
+        let output = run_with_cache(&work, host, &cache, &["export", "example.com/missing"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "cannot find package \"example.com/missing\": cannot expand module graph: module example.com/dep@v0.1.0: no language version declared in module.cue\n",
+        );
+    };
+    check(&registry.host());
+    let metadata = cache.join("mod/download/example.com/dep/@v/v0.1.0.mod");
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), modfile);
+    check("none");
+
+    fs::remove_file(metadata).unwrap();
+    write(&cache, "mod/extract/example.com/dep@v0.1.0/cue.mod/module.cue", modfile);
+    check("none");
+}
+
+#[test]
 fn used_replacement_directory_requires_a_valid_module_file() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();

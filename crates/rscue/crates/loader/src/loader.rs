@@ -708,17 +708,26 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         self.registry
             .check_config()
             .map_err(module_graph_error)?;
+        // A cache hit must validate published metadata as strictly as a new download.
+        let read_cached = |path: &Path| {
+            let source = self.fs.read_to_string(path)?;
+            self.mod_parser
+                .parse_strict(Path::new(MODULE_FILE), &source)
+                .map(Some)
+                .map_err(|source| module_graph_error(TidyError::RegistryFile {
+                    module: module.clone(),
+                    source: Box::new(source),
+                }))
+        };
         for cache in caches {
             let path = cache.download_file(module.base_path(), module.version(), "mod")?;
             if self.fs.is_file(&path) {
-                let source = self.fs.read_to_string(&path)?;
-                return self.mod_parser.parse_mod_file(&path, &source).map(Some);
+                return read_cached(&path);
             }
             if let Some(root) = cache.find_extracted(&self.fs, module.base_path(), module.version())? {
                 let path = root.join(MODULE_FILE);
                 if self.fs.is_file(&path) {
-                    let source = self.fs.read_to_string(&path)?;
-                    return self.mod_parser.parse_mod_file(&path, &source).map(Some);
+                    return read_cached(&path);
                 }
                 return Ok(None);
             }
