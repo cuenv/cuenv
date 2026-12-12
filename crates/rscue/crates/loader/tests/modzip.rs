@@ -44,15 +44,75 @@ fn raw_level_five_matches_go_across_block_and_window_boundaries() {
 }
 
 fn random(n: usize) -> Vec<u8> {
-    let mut state = 0xc0ffee42_u32;
-    (0..n)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            state as u8
-        })
+    random_words(0xc0ffee42)
+        .take(n)
+        .map(|word| word as u8)
         .collect()
+}
+
+fn random_words(mut state: u32) -> impl Iterator<Item = u32> {
+    std::iter::from_fn(move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        Some(state)
+    })
+}
+
+#[test]
+fn create_matches_cue_when_the_final_block_can_reuse_huffman_tables() {
+    let mut data: Vec<u8> = (0..32).collect();
+    for distance in 4..30 {
+        let chunk: Vec<u8> = (distance..2 * distance).map(|byte| byte % 32).collect();
+        data.extend(chunk.repeat(2));
+    }
+    let weights = [
+        [200, 180, 160, 140, 100, 80, 60, 40],
+        [12; 8],
+        [4; 8],
+        [1; 8],
+    ];
+    let symbols: Vec<_> = weights
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .flat_map(|(symbol, weight)| std::iter::repeat_n(symbol as u8, weight))
+        .collect();
+    let mut words = random_words(1);
+    while data.len() < 65_535 {
+        let chunk: Vec<_> = (&mut words)
+            .take(16)
+            .map(|word| symbols[word as usize % symbols.len()])
+            .collect();
+        data.extend_from_slice(&chunk);
+        data.extend_from_slice(&chunk[..8]);
+    }
+    data.truncate(65_535);
+
+    let mut words = random_words(2);
+    for index in 0..45 {
+        let repeated = (index..index + 4).map(|byte| byte % 8);
+        data.extend(repeated.clone().chain(repeated));
+        for (literal, word) in (0..4).zip(&mut words) {
+            data.push(if index < 8 {
+                16 + (index * 4 + literal) % 8
+            } else {
+                (word % 8) as u8
+            });
+        }
+    }
+
+    let fs = MemoryFileSystem::new().with_file(
+        "cue.mod/module.cue",
+        "module: \"example.com/test@v0\"\nlanguage: version: \"v0.18.0\"\nsource: kind: \"self\"\n",
+    );
+    fs.add_file("f.bin", data);
+    let mut zip = Vec::new();
+    modzip::create_from_dir(&mut zip, &fs, Path::new(".")).unwrap();
+    assert_eq!(
+        hex::encode(Sha256::digest(zip)),
+        "c50ec719478a7441314786d4fe8afee42c33718c9a0af04990817eda60a4855f",
+    );
 }
 
 fn corpora() -> [(&'static str, Vec<u8>); 4] {

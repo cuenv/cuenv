@@ -6,11 +6,11 @@ use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha384, Sha512};
-use ureq::{Agent, ResponseExt};
+use ureq::{Agent, AsSendBody, ResponseExt};
 use ureq::http::{HeaderMap, Method, Request, Response, StatusCode, Uri};
 
 use crate::auth::Environment;
-use crate::auth::http_agent;
+use crate::auth::{gzip_response, http_agent, read_http_body};
 use crate::auth::scope::Scope;
 use crate::auth::transport::{RegistryAuth, transport_error};
 use crate::error::LoaderError;
@@ -199,6 +199,16 @@ pub trait OciPushClient: OciRegistryClient {
         desc: &OciDescriptor,
         bytes: &[u8],
     ) -> Result<(), LoaderError>;
+
+    /// Uploads a module's ZIP layer.
+    fn push_module_zip(
+        &self,
+        loc: &RegistryLocation,
+        desc: &OciDescriptor,
+        bytes: &[u8],
+    ) -> Result<(), LoaderError> {
+        self.push_blob(loc, desc, bytes)
+    }
 
     /// Publishes a CUE module manifest at the destination tag.
     fn push_manifest(&self, loc: &RegistryLocation, bytes: &[u8]) -> Result<(), LoaderError>;
@@ -392,55 +402,24 @@ impl UreqOciRegistryClient {
         resource: OciGet,
         lookup: Option<(&str, &str)>,
     ) -> Result<(Vec<u8>, HeaderMap, Uri), LoaderError> {
-        let uri = url
-            .parse::<Uri>()
-            .map_err(|error| tags_error(loc, error.to_string()))?;
-        let scheme = uri
-            .scheme_str()
-            .ok_or_else(|| tags_error(loc, "missing HTTP scheme".to_owned()))?;
-        let authority = uri
-            .authority()
-            .ok_or_else(|| tags_error(loc, "missing HTTP host".to_owned()))?
-            .as_str();
-        // A pagination link can refer to a different host. Resolve credentials using
-        // the request's own host, just as Go's OCI transport does.
-        let host = authority.rsplit('@').next().unwrap_or(authority);
-        let response = self.auth.send(scheme, host, required, |authorization| {
-            let mut req = self.agent.get(&uri);
-            if matches!(resource, OciGet::Manifest | OciGet::Blob) {
-                req = req.header("Accept-Encoding", "identity");
+        let mut request = Request::get(url);
+        let identity = matches!(resource, OciGet::Manifest | OciGet::Blob);
+        if identity {
+            request = request.header("Accept-Encoding", "identity");
+        }
+        if matches!(resource, OciGet::Manifest) {
+            for accept in MANIFEST_ACCEPT {
+                request = request.header("Accept", *accept);
             }
-            if matches!(resource, OciGet::Manifest) {
-                for accept in MANIFEST_ACCEPT {
-                    req = req.header("Accept", *accept);
-                }
-            }
-            if let Some(authorization) = authorization {
-                req = req.header("Authorization", authorization);
-            }
-            req.call().map_err(|e| LoaderError::RegistryError {
-                host: loc.host.clone(),
-                status: None,
-                message: transport_error(&uri, &e),
-            })
-        });
-        let mut resp = response.map_err(|error| match error {
-            LoaderError::RegistryError { host, status: None, message } => LoaderError::RegistryError {
-                host,
-                status: None,
-                message: format!("cannot do HTTP request: Get {}: {message}", go_quote(url, '"')),
-            },
-            _ => error,
-        })?;
+        }
+        let request = request
+            .body(None)
+            .map_err(|error| registry_request_error(loc, error))?;
+        let mut resp = self.send_oci_request(loc, required, request, true)?;
 
         let status = resp.status();
         if !status.is_success() {
-            let body = resp
-                .body_mut()
-                .with_config()
-                .limit(64 * 1024)
-                .read_to_vec()
-                .unwrap_or_default();
+            let body = read_http_body(&mut resp, 64 * 1024).unwrap_or_default();
             let oci = first_wire_error(&body);
             if let Some((module, version)) = lookup
                 && (matches!(status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN)
@@ -461,18 +440,133 @@ impl UreqOciRegistryClient {
             });
         }
 
-        let bytes = resp
-            .body_mut()
-            .with_config()
-            .limit(MAX_MODULE_BLOB_BYTES)
-            .read_to_vec()
-            .map_err(|e| LoaderError::RegistryError {
+        if status != StatusCode::OK {
+            return Err(LoaderError::RegistryError {
+                host: loc.host.clone(),
+                status: Some(status.as_u16()),
+                message: format!("unexpected HTTP response code {}", status.as_u16()),
+            });
+        }
+        if identity {
+            check_identity_encoding(loc, &resp)?;
+        }
+
+        let bytes = read_http_body(&mut resp, MAX_MODULE_BLOB_BYTES).map_err(|e| {
+            LoaderError::RegistryError {
                 host: loc.host.clone(),
                 status: Some(status.as_u16()),
                 message: format!("failed reading response body: {e}"),
-            })?;
+            }
+        })?;
         let response_url = resp.get_uri().clone();
-        Ok((bytes, std::mem::take(resp.headers_mut()), response_url))
+        let gzip = gzip_response(&resp);
+        let mut headers = std::mem::take(resp.headers_mut());
+        if gzip {
+            headers.remove("content-encoding");
+            headers.remove("content-length");
+        }
+        Ok((bytes, headers, response_url))
+    }
+
+    fn send_oci_request(
+        &self,
+        loc: &RegistryLocation,
+        required: &Scope,
+        mut request: Request<Option<&[u8]>>,
+        replayable: bool,
+    ) -> Result<Response<ureq::Body>, LoaderError> {
+        let method = request.method().clone();
+        let operation = match method {
+            Method::GET => "Get",
+            Method::HEAD => "Head",
+            Method::POST => "Post",
+            Method::PUT => "Put",
+            _ => method.as_str(),
+        };
+        let http_error = |url: &str, detail: &str| {
+            tags_error(
+                loc,
+                format!("cannot do HTTP request: {operation} {}: {detail}", go_quote(url, '"')),
+            )
+        };
+        let mut requests = 0;
+        loop {
+            let uri = request.uri();
+            let scheme = uri
+                .scheme_str()
+                .ok_or_else(|| tags_error(loc, "missing HTTP scheme".to_owned()))?;
+            let authority = uri
+                .authority()
+                .ok_or_else(|| tags_error(loc, "missing HTTP host".to_owned()))?
+                .as_str();
+            let host = authority.rsplit('@').next().unwrap_or(authority);
+            let request_error = |detail: &str| http_error(&uri.to_string(), detail);
+            if !matches!(scheme, "http" | "https") {
+                return Err(request_error(&format!("unsupported protocol scheme {}", go_quote(scheme, '"'))));
+            }
+            // Like CUE's transport, acquire credentials per authority. Redirects never
+            // copy an Authorization header injected for the previous request.
+            let response = self
+                .auth
+                .send(scheme, host, required, |authorization| {
+                    let (parts, mut body) = request.clone().into_parts();
+                    let mut empty = ();
+                    let body = match &mut body {
+                        Some(bytes) => bytes.as_body(),
+                        None => empty.as_body(),
+                    };
+                    let mut request = Request::from_parts(parts, body);
+                    if let Some(authorization) = authorization {
+                        let value = authorization
+                            .parse()
+                            .map_err(|error| registry_request_error(loc, error))?;
+                        request.headers_mut().insert("authorization", value);
+                    }
+                    let request = self.agent.configure_request(request).max_redirects(0).build();
+                    self.agent.run(request).map_err(|error| tags_error(loc, transport_error(uri, &error)))
+                })
+                .map_err(|error| match error {
+                    LoaderError::RegistryError { status: None, message, .. } => request_error(&message),
+                    _ => error,
+                })?;
+            requests += 1;
+
+            let drop_body = match response.status().as_u16() {
+                301..=303 => true,
+                307 | 308 if replayable => false,
+                _ => return Ok(response),
+            };
+            let Some(location) = response.headers().get("location").filter(|value| !value.is_empty())
+            else {
+                return Ok(response);
+            };
+            let location = String::from_utf8_lossy(location.as_bytes());
+            let next_uri = redirect_uri(uri, &location).map_err(|error| request_error(&error))?;
+            if requests == 10 {
+                return Err(http_error(&location, "stopped after 10 redirects"));
+            }
+            let referer = (scheme != "https" || next_uri.scheme_str() != Some("http"))
+                .then(|| format!("{scheme}://{host}{}", uri.path_and_query().map_or("/", |path| path.as_str())));
+
+            *request.uri_mut() = next_uri;
+            let headers = request.headers_mut();
+            headers.remove("referer");
+            if let Some(referer) = referer {
+                let referer = referer.parse().map_err(|error| registry_request_error(loc, error))?;
+                headers.insert("referer", referer);
+            }
+            if drop_body {
+                for header in [
+                    "content-encoding", "content-language", "content-location", "content-type", "content-length",
+                ] {
+                    headers.remove(header);
+                }
+                *request.body_mut() = None;
+                if !matches!(*request.method(), Method::GET | Method::HEAD) {
+                    *request.method_mut() = Method::GET;
+                }
+            }
+        }
     }
 
     fn execute_oci_request(
@@ -480,58 +574,25 @@ impl UreqOciRegistryClient {
         loc: &RegistryLocation,
         required: &Scope,
         request: Request<Option<&[u8]>>,
+        replayable: bool,
         expected: &[StatusCode],
     ) -> Result<Response<ureq::Body>, LoaderError> {
-        let uri = request.uri();
-        let method = request.method();
-        let scheme = uri
-            .scheme_str()
-            .ok_or_else(|| tags_error(loc, "missing HTTP scheme".to_owned()))?;
-        let authority = uri
-            .authority()
-            .ok_or_else(|| tags_error(loc, "missing HTTP host".to_owned()))?
-            .as_str();
-        let host = authority.rsplit('@').next().unwrap_or(authority);
-        let mut response = self.auth.send(scheme, host, required, |authorization| {
-            let mut request = request.clone();
-            if let Some(authorization) = authorization {
-                let value = authorization.parse().map_err(|error| registry_request_error(loc, error))?;
-                request.headers_mut().insert("authorization", value);
-            }
-            let (parts, body) = request.into_parts();
-            let response = match body {
-                Some(bytes) => self.agent.run(Request::from_parts(parts, bytes)),
-                None => self.agent.run(Request::from_parts(parts, ())),
-            };
-            response.map_err(|error| {
-                let operation = match *method {
-                    Method::GET => "Get",
-                    Method::HEAD => "Head",
-                    Method::POST => "Post",
-                    Method::PUT => "Put",
-                    Method::PATCH => "Patch",
-                    _ => method.as_str(),
-                };
-                tags_error(loc, format!(
-                    "cannot do HTTP request: {operation} {}: {}",
-                    go_quote(&uri.to_string(), '"'),
-                    transport_error(uri, &error)
-                ))
-            })
-        })?;
+        let identity = request
+            .headers()
+            .get("accept-encoding")
+            .is_some_and(|value| value == "identity");
+        let mut response = self.send_oci_request(loc, required, request, replayable)?;
         let status = response.status();
         if expected.contains(&status) {
+            if identity {
+                check_identity_encoding(loc, &response)?;
+            }
             return Ok(response);
         }
         let message = if status.is_success() {
             format!("unexpected HTTP response code {}", status.as_u16())
         } else {
-            let body = response
-                .body_mut()
-                .with_config()
-                .limit(64 * 1024)
-                .read_to_vec()
-                .unwrap_or_default();
+            let body = read_http_body(&mut response, 64 * 1024).unwrap_or_default();
             http_error_message(status, &body, response.headers())
         };
         Err(LoaderError::RegistryError {
@@ -552,7 +613,27 @@ impl UreqOciRegistryClient {
             .header("Content-Length", "0")
             .body(None)
             .map_err(|error| registry_request_error(loc, error))?;
-        self.execute_oci_request(loc, scope, request, &[StatusCode::ACCEPTED])
+        self.execute_oci_request(loc, scope, request, true, &[StatusCode::ACCEPTED])
+    }
+
+    fn upload_blob(
+        &self,
+        loc: &RegistryLocation,
+        desc: &OciDescriptor,
+        bytes: &[u8],
+        replayable: bool,
+    ) -> Result<(), LoaderError> {
+        let scope = Scope::repository_push(&loc.repository);
+        let response = self.start_blob_upload(loc, &scope)?;
+        let location = upload_location(loc, &response)?;
+        let request = Request::put(url_with_digest(&location, &desc.digest))
+            .header("Content-Type", "application/octet-stream")
+            .header("Content-Range", upload_range(0, desc.size))
+            .header("Expect", "100-continue")
+            .body(Some(bytes))
+            .map_err(|error| registry_request_error(loc, error))?;
+        self.execute_oci_request(loc, &scope, request, replayable, &[StatusCode::CREATED])?;
+        Ok(())
     }
 }
 
@@ -589,13 +670,13 @@ impl OciPushClient for UreqOciRegistryClient {
             .header("Accept-Encoding", "identity")
             .body(None)
             .map_err(|error| registry_request_error(loc, error))?;
-        let response = match self.execute_oci_request(loc, &scope, request, &[StatusCode::OK]) {
+        let response = match self.execute_oci_request(loc, &scope, request, true, &[StatusCode::OK]) {
             Ok(response) => response,
             Err(LoaderError::RegistryError { status: Some(404), .. }) => return Ok(false),
             Err(error) => return Err(error),
         };
         let digest = response_digest(loc, &response, digest)?;
-        if response.headers().contains_key("content-length") || is_empty_digest(digest) {
+        if has_content_length(&response) || is_empty_digest(digest) {
             return Ok(true);
         }
         // A HEAD without Content-Length is valid. Go asks for the first byte to
@@ -612,6 +693,7 @@ impl OciPushClient for UreqOciRegistryClient {
             loc,
             &scope,
             request,
+            true,
             &[StatusCode::OK, StatusCode::PARTIAL_CONTENT],
         )?;
         check_ranged_blob_size(loc, &response)?;
@@ -625,17 +707,17 @@ impl OciPushClient for UreqOciRegistryClient {
         desc: &OciDescriptor,
         bytes: &[u8],
     ) -> Result<(), LoaderError> {
-        let scope = Scope::repository_push(&loc.repository);
-        let response = self.start_blob_upload(loc, &scope)?;
-        let location = upload_location(loc, &response)?;
-        let request = Request::put(url_with_digest(&location, &desc.digest))
-            .header("Content-Type", "application/octet-stream")
-            .header("Content-Range", upload_range(0, desc.size))
-            .header("Expect", "100-continue")
-            .body(Some(bytes))
-            .map_err(|error| registry_request_error(loc, error))?;
-        self.execute_oci_request(loc, &scope, request, &[StatusCode::CREATED])?;
-        Ok(())
+        self.upload_blob(loc, desc, bytes, true)
+    }
+
+    fn push_module_zip(
+        &self,
+        loc: &RegistryLocation,
+        desc: &OciDescriptor,
+        bytes: &[u8],
+    ) -> Result<(), LoaderError> {
+        // CUE uploads the module ZIP through a section reader without GetBody.
+        self.upload_blob(loc, desc, bytes, bytes.is_empty())
     }
 
     fn push_manifest(&self, loc: &RegistryLocation, bytes: &[u8]) -> Result<(), LoaderError> {
@@ -650,7 +732,7 @@ impl OciPushClient for UreqOciRegistryClient {
             .header("Expect", "100-continue")
             .body(Some(bytes))
             .map_err(|error| registry_request_error(loc, error))?;
-        self.execute_oci_request(loc, &scope, request, &[StatusCode::CREATED])?;
+        self.execute_oci_request(loc, &scope, request, true, &[StatusCode::CREATED])?;
         Ok(())
     }
 }
@@ -853,7 +935,7 @@ fn check_ranged_blob_size(
         if range.rsplit_once('/').and_then(|(_, size)| size.parse::<i64>().ok()).is_none() {
             return Err(invalid(format!("malformed Content-Range {}", go_quote(range, '"'))));
         }
-    } else if !response.headers().contains_key("content-length") {
+    } else if !has_content_length(response) {
         return Err(invalid("unknown content length".to_owned()));
     }
     Ok(())
@@ -861,6 +943,28 @@ fn check_ranged_blob_size(
 
 fn registry_request_error(loc: &RegistryLocation, error: impl std::fmt::Display) -> LoaderError {
     tags_error(loc, format!("invalid OCI request: {error}"))
+}
+
+fn has_content_length(response: &Response<ureq::Body>) -> bool {
+    !gzip_response(response) && response.headers().contains_key("content-length")
+}
+
+fn check_identity_encoding(
+    loc: &RegistryLocation,
+    response: &Response<ureq::Body>,
+) -> Result<(), LoaderError> {
+    if let Some(encoding) = response.headers().get("content-encoding")
+        && !encoding.is_empty()
+        && encoding != "identity"
+        && !gzip_response(response)
+    {
+        let encoding = String::from_utf8_lossy(encoding.as_bytes());
+        return Err(tags_error(
+            loc,
+            format!("unexpected Content-Encoding {}", go_quote(&encoding, '"')),
+        ));
+    }
+    Ok(())
 }
 
 fn upload_location(loc: &RegistryLocation, response: &Response<ureq::Body>) -> Result<String, LoaderError> {
@@ -871,22 +975,40 @@ fn upload_location(loc: &RegistryLocation, response: &Response<ureq::Body>) -> R
         .ok_or_else(|| tags_error(loc, "no Location found in response".to_owned()))?;
     let invalid = || tags_error(loc, "invalid Location URL found in response".to_owned());
     let header = header.to_str().map_err(|_| invalid())?;
-    let (url, fragment) = header.split_once('#').unwrap_or((header, ""));
-    let path = url.split_once('?').map_or(url, |(path, _)| path);
-    if !valid_percent_escapes(path) || !valid_percent_escapes(fragment) {
+    if invalid_url_escape(header).is_some() {
         return Err(invalid());
     }
     resolve_http_url(response.get_uri(), header).ok_or_else(invalid)
 }
 
-fn valid_percent_escapes(url_component: &str) -> bool {
-    let mut bytes = url_component.bytes();
-    while let Some(byte) = bytes.next() {
-        if byte == b'%' && !(0..2).all(|_| bytes.next().is_some_and(|b| b.is_ascii_hexdigit())) {
-            return false;
+fn redirect_uri(current: &Uri, location: &str) -> Result<Uri, String> {
+    let invalid = |detail: &str| {
+        let quoted = go_quote(location, '"');
+        format!("failed to parse Location header {quoted}: parse {quoted}: {detail}")
+    };
+    if let Some(escape) = invalid_url_escape(location) {
+        let escape = go_quote(&String::from_utf8_lossy(escape), '"');
+        return Err(invalid(&format!("invalid URL escape {escape}")));
+    }
+    resolve_http_url(current, location)
+        .and_then(|url| url.parse().ok())
+        .ok_or_else(|| invalid("invalid URL"))
+}
+
+fn invalid_url_escape(link: &str) -> Option<&[u8]> {
+    let (url, fragment) = link.split_once('#').unwrap_or((link, ""));
+    let path = url.split_once('?').map_or(url, |(path, _)| path);
+    for component in [path.as_bytes(), fragment.as_bytes()] {
+        for (index, &byte) in component.iter().enumerate() {
+            if byte == b'%' {
+                let escape = &component[index..(index + 3).min(component.len())];
+                if escape.len() != 3 || !escape[1..].iter().all(u8::is_ascii_hexdigit) {
+                    return Some(escape);
+                }
+            }
         }
     }
-    true
+    None
 }
 
 fn url_with_digest(location: &str, digest: &str) -> String {
@@ -924,6 +1046,14 @@ fn tags_next_url(current: &Uri, header: &str) -> Result<String, String> {
 
 fn resolve_http_url(current: &Uri, link: &str) -> Option<String> {
     let link = link.split_once('#').map_or(link, |(url, _)| url);
+    let escaped;
+    let path = link.split_once('?').map_or(link, |(path, _)| path);
+    let link = if path.contains(' ') {
+        escaped = format!("{}{}", path.replace(' ', "%20"), &link[path.len()..]);
+        &escaped
+    } else {
+        link
+    };
     let scheme = current.scheme_str()?;
     let host = current.authority()?;
     let origin = format!("{scheme}://{host}");

@@ -9,8 +9,11 @@ pub(crate) mod scope;
 pub(crate) mod transport;
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::process::Command;
 use std::sync::Arc;
+
+use ureq::http::{Response, StatusCode};
 
 pub use docker::{
     CredentialEntry, CredentialHelper, CredentialHelperError, DockerConfig, ExecCredentialHelper,
@@ -113,6 +116,8 @@ pub(crate) fn http_agent() -> ureq::Agent {
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .user_agent("rscue-loader/0.1")
         .accept(ureq::config::AutoHeaderValue::None)
+        // Keep Content-Encoding available for partial-response validation.
+        .accept_encoding("gzip")
         .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
         .build();
     ureq::Agent::new_with_config(config)
@@ -133,12 +138,31 @@ pub(crate) fn basic_auth(username: &str, password: &str) -> String {
 }
 
 /// Reads a token or OAuth response body, capped at 1 MiB like Go's `oauth2`.
-fn read_limited(response: &mut ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, ureq::Error> {
-    response
-        .body_mut()
-        .with_config()
-        .limit(1 << 20)
-        .read_to_vec()
+fn read_limited(response: &mut Response<ureq::Body>) -> Result<Vec<u8>, ureq::Error> {
+    read_http_body(response, 1 << 20)
+}
+
+/// Go's OCI client decompresses whole gzip responses. A partial response describes encoded bytes.
+pub(crate) fn gzip_response(response: &Response<ureq::Body>) -> bool {
+    response.status() != StatusCode::PARTIAL_CONTENT
+        && response.headers().get("content-encoding").is_some_and(|value| value == "gzip")
+}
+
+pub(crate) fn read_http_body(
+    response: &mut Response<ureq::Body>,
+    limit: u64,
+) -> Result<Vec<u8>, ureq::Error> {
+    if !gzip_response(response) {
+        return response.body_mut().with_config().limit(limit).read_to_vec();
+    }
+    let mut bytes = Vec::new();
+    flate2::read::MultiGzDecoder::new(response.body_mut().as_reader())
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(ureq::Error::BodyExceedsLimit(limit));
+    }
+    Ok(bytes)
 }
 
 fn auth_error(message: impl Into<String>) -> LoaderError {

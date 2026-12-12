@@ -478,7 +478,7 @@ impl BlockWriter {
 
         if self.prev_header != 0 {
             let tables = self.tables.as_ref().unwrap();
-            let estimated = self.prev_header + estimated_bits(tokens, extra);
+            let estimated = self.prev_header + estimated_bits(tokens, extra, sync);
             let estimate_penalty = usize::from(tables.literals[END_OF_BLOCK].len)
                 + (estimated >> LOG_NEW_TABLE_PENALTY);
             let new_size = estimated + estimate_penalty;
@@ -608,9 +608,9 @@ impl BlockWriter {
     }
 }
 
-fn estimated_bits(tokens: &Tokens, extra: usize) -> usize {
+fn estimated_bits(tokens: &Tokens, extra: usize, sync: bool) -> usize {
     let mut shannon = 0.0;
-    let inv_total = 1.0 / tokens.values.len() as f32;
+    let inv_total = 1.0 / (tokens.values.len() + usize::from(sync)) as f32;
     for &v in &tokens.literals[..END_OF_BLOCK] {
         shannon = add_entropy(shannon, v, inv_total);
     }

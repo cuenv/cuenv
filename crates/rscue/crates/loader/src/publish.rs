@@ -257,9 +257,12 @@ impl<C: OciPushClient + ?Sized> Destination<'_, C> {
                 if client.blob_exists(location, &descriptor.digest).unwrap_or(false) {
                     return Ok(());
                 }
-                client
-                    .push_blob(location, descriptor, bytes)
-                    .map_err(|error| registry_message(&error))
+                let result = if descriptor.media_type == ZIP_MEDIA_TYPE {
+                    client.push_module_zip(location, descriptor, bytes)
+                } else {
+                    client.push_blob(location, descriptor, bytes)
+                };
+                result.map_err(|error| registry_message(&error))
             }
             Self::Layout(layout) => layout.write_blob(descriptor, bytes),
             Self::DryRun => Ok(()),

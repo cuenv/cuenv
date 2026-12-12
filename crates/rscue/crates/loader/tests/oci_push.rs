@@ -4,7 +4,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use rscue_loader::auth::Environment;
-use rscue_loader::{CueRegistryConfig, OciDescriptor, OciPushClient, UreqOciRegistryClient};
+use rscue_loader::{
+    CueRegistryConfig, LoaderError, OciDescriptor, OciPushClient, OciRegistryClient,
+    UreqOciRegistryClient,
+};
+
+const EMPTY_JSON_DIGEST: &str =
+    "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Request {
@@ -12,6 +18,7 @@ struct Request {
     content_type: String,
     range: String,
     expect: String,
+    authorization: String,
     body: Vec<u8>,
 }
 
@@ -19,11 +26,19 @@ fn registry(responses: &[&str]) -> (UreqOciRegistryClient, JoinHandle<Vec<Reques
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let config =
         CueRegistryConfig::parse(&format!("{}+insecure", listener.local_addr().unwrap())).unwrap();
+    let client = UreqOciRegistryClient::with_environment(
+        config,
+        Environment::from_vars::<String, String>([]),
+    );
+    (client, serve(listener, responses))
+}
+
+fn serve(listener: TcpListener, responses: &[&str]) -> JoinHandle<Vec<Request>> {
     let responses: Vec<String> = responses
         .iter()
         .map(|response| (*response).to_owned())
         .collect();
-    let server = thread::spawn(move || {
+    thread::spawn(move || {
         responses
             .iter()
             .map(|response| {
@@ -36,12 +51,7 @@ fn registry(responses: &[&str]) -> (UreqOciRegistryClient, JoinHandle<Vec<Reques
                 request
             })
             .collect()
-    });
-    let client = UreqOciRegistryClient::with_environment(
-        config,
-        Environment::from_vars::<String, String>([]),
-    );
-    (client, server)
+    })
 }
 
 fn read_request(stream: &mut TcpStream) -> Request {
@@ -49,6 +59,7 @@ fn read_request(stream: &mut TcpStream) -> Request {
     let mut start = String::new();
     input.read_line(&mut start).unwrap();
     let (mut content_type, mut range, mut expect) = (String::new(), String::new(), String::new());
+    let mut authorization = String::new();
     let mut length = 0;
     loop {
         let mut line = String::new();
@@ -61,6 +72,7 @@ fn read_request(stream: &mut TcpStream) -> Request {
             "content-type" => content_type = value.trim().to_owned(),
             "content-range" | "range" => range = value.trim().to_owned(),
             "expect" => expect = value.trim().to_owned(),
+            "authorization" => authorization = value.trim().to_owned(),
             "content-length" => length = value.trim().parse().unwrap(),
             _ => {}
         }
@@ -81,6 +93,7 @@ fn read_request(stream: &mut TcpStream) -> Request {
         content_type,
         range,
         expect,
+        authorization,
         body,
     }
 }
@@ -141,6 +154,7 @@ fn push_blob_keeps_large_uploads_monolithic_and_preserves_location_query() {
                 content_type: String::new(),
                 range: String::new(),
                 expect: String::new(),
+                authorization: String::new(),
                 body: Vec::new(),
             },
             Request {
@@ -148,6 +162,7 @@ fn push_blob_keeps_large_uploads_monolithic_and_preserves_location_query() {
                 content_type: "application/octet-stream".into(),
                 range: "0-65536".into(),
                 expect: "100-continue".into(),
+                authorization: String::new(),
                 body: Vec::new(),
             },
         ],
@@ -171,6 +186,7 @@ fn push_manifest_uses_the_destination_tag_and_oci_media_type() {
             content_type: media_type.into(),
             range: String::new(),
             expect: "100-continue".into(),
+            authorization: String::new(),
             body: b"{}".to_vec(),
         }]
     );
@@ -194,10 +210,161 @@ fn upload_rejects_a_malformed_location() {
     assert!(
         matches!(
             &error,
-            rscue_loader::LoaderError::RegistryError { message, .. }
+            LoaderError::RegistryError { message, .. }
                 if message == "invalid Location URL found in response"
         ),
         "{error:?}"
     );
     assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn push_follows_redirects_for_an_empty_post_and_a_replayable_put() {
+    // Go follows both hops and resolves the upload Location from the redirected POST.
+    let (client, server) = registry(&[
+        "307 Temporary Redirect\r\nLocation: /redirected/start",
+        "202 Accepted\r\nLocation: finish?state=abc",
+        "308 Permanent Redirect\r\nLocation: ?state=def",
+        "201 Created",
+        "307 Temporary Redirect\r\nLocation: /redirected/tag",
+        "201 Created",
+    ]);
+    let loc = client
+        .resolve_publish_location("example.test/pkg", "v0.0.1")
+        .unwrap();
+    let desc = OciDescriptor {
+        digest: EMPTY_JSON_DIGEST.into(),
+        media_type: "application/vnd.cue.module.v1+json".into(),
+        size: 2,
+        artifact_type: None,
+    };
+
+    client.push_blob(&loc, &desc, b"{}").unwrap();
+    client.push_manifest(&loc, b"{}").unwrap();
+
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].start, "POST /v2/example.test/pkg/blobs/uploads/");
+    assert_eq!(requests[1].start, "POST /redirected/start");
+    assert_eq!(
+        requests[2].start,
+        "PUT /redirected/finish?state=abc&digest=sha256%3A44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    );
+    assert_eq!(requests[3].start, "PUT /redirected/finish?state=def");
+    assert_eq!(requests[4].start, "PUT /v2/example.test/pkg/manifests/v0.0.1");
+    assert_eq!(requests[5].start, "PUT /redirected/tag");
+    for request in &requests[2..] {
+        assert_eq!(request.body, b"{}");
+        assert_eq!(request.expect, "100-continue");
+    }
+    assert_eq!(requests[3].range, "0-1");
+    assert_eq!(requests[3].content_type, "application/octet-stream");
+    assert_eq!(requests[5].content_type, "application/vnd.oci.image.manifest.v1+json");
+}
+
+#[test]
+fn blob_lookup_rejects_unexpected_content_encoding() {
+    let (client, server) = registry(&["200 OK\r\nContent-Length: 2\r\nContent-Encoding: br"]);
+    let loc = client
+        .resolve_publish_location("example.test/pkg", "v0.0.1")
+        .unwrap();
+
+    let error = client.blob_exists(&loc, EMPTY_JSON_DIGEST).unwrap_err();
+
+    assert!(matches!(
+        error,
+        LoaderError::RegistryError { message, .. }
+            if message == "unexpected Content-Encoding \"br\""
+    ));
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn blob_lookup_rejects_gzip_on_partial_content() {
+    let (client, server) = registry(&[
+        "200 OK\r\nContent-Length: 22\r\nContent-Encoding: gzip",
+        "206 Partial Content\r\nContent-Range: bytes 0-0/22\r\nContent-Encoding: gzip",
+    ]);
+    let loc = client
+        .resolve_publish_location("example.test/pkg", "v0.0.1")
+        .unwrap();
+
+    let error = client.blob_exists(&loc, EMPTY_JSON_DIGEST).unwrap_err();
+
+    assert!(matches!(
+        error,
+        LoaderError::RegistryError { message, .. }
+            if message == "unexpected Content-Encoding \"gzip\""
+    ));
+    assert_eq!(server.join().unwrap()[1].range, "bytes=0-0");
+}
+
+#[test]
+fn push_redirects_that_change_method_drop_the_body_for_later_hops() {
+    for status in ["301 Moved Permanently", "302 Found", "303 See Other"] {
+        let (client, server) = registry(&[
+            &format!("{status}\r\nLocation: /redirected"),
+            "308 Permanent Redirect\r\nLocation: /final",
+            "201 Created",
+        ]);
+        let loc = client
+            .resolve_publish_location("example.test/pkg", "v0.0.1")
+            .unwrap();
+
+        client.push_manifest(&loc, b"{}").unwrap();
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests[0].body, b"{}");
+        assert_eq!(requests[1].start, "GET /redirected");
+        assert_eq!(requests[2].start, "GET /final");
+        for request in &requests[1..] {
+            assert!(request.body.is_empty());
+            assert!(request.content_type.is_empty());
+        }
+    }
+}
+
+#[test]
+fn push_stops_at_the_tenth_redirect_and_reports_its_location() {
+    let (client, server) = registry(&["307 Temporary Redirect\r\nLocation: /loop"; 10]);
+    let loc = client
+        .resolve_publish_location("example.test/pkg", "v0.0.1")
+        .unwrap();
+
+    let error = client.push_manifest(&loc, b"{}").unwrap_err();
+
+    assert!(matches!(
+        error,
+        LoaderError::RegistryError { message, .. }
+            if message == "cannot do HTTP request: Put \"/loop\": stopped after 10 redirects"
+    ));
+    assert_eq!(server.join().unwrap().len(), 10);
+}
+
+#[test]
+fn download_follows_storage_redirects_with_credentials_for_each_authority() {
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let storage = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let storage_addr = storage.local_addr().unwrap();
+    let auth_config = format!(r#"{{"auths":{{"{origin_addr}":{{"registrytoken":"origin"}}}}}}"#);
+    let client = UreqOciRegistryClient::with_environment(
+        CueRegistryConfig::parse(&format!("{origin_addr}+insecure")).unwrap(),
+        Environment::from_vars([("DOCKER_AUTH_CONFIG", auth_config)]),
+    );
+    let origin = serve(origin, &[
+        "302 Found\r\nLocation: /local",
+        &format!("307 Temporary Redirect\r\nLocation: http://{storage_addr}/blob"),
+    ]);
+    let storage = serve(storage, &["200 OK\r\nContent-Length: 0"]);
+    let digest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    assert!(client.download_blob("example.test/pkg", "v0.0.1", digest).unwrap().is_empty());
+
+    let origin = origin.join().unwrap();
+    assert_eq!(origin[1].start, "GET /local");
+    assert_eq!(origin[0].authorization, "Bearer origin");
+    assert_eq!(origin[1].authorization, "Bearer origin");
+    let storage = storage.join().unwrap();
+    assert_eq!(storage[0].start, "GET /blob");
+    assert!(storage[0].authorization.is_empty());
 }
