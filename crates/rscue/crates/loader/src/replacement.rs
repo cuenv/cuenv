@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use rscue_core::rawarg;
+
 use crate::modfile::{ModuleDep, ModuleFile, tidy_module_path};
 use crate::module::{self, Version, go_quote};
 use crate::semver;
@@ -108,7 +110,9 @@ pub(crate) fn replace_target(value: &str) -> Result<Target<'_>, ReplacementError
 
 /// Checks for the drive, UNC, and device volumes recognized by CUE on every OS.
 fn has_windows_volume(value: &str) -> bool {
-    if value.as_bytes().get(1) == Some(&b':') {
+    if value.as_bytes().get(1) == Some(&b':')
+        || rawarg::take_escaped_byte(value).is_some_and(|(_, rest)| rest.starts_with(':'))
+    {
         return true;
     }
     let Some(path) = value.strip_prefix('\\') else {

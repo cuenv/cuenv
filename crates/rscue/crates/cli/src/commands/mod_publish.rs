@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use rscue_core::encoding::{JsonEscaping, write_json_escaped};
-use rscue_core::{FileSystem, OsFileSystem};
+use rscue_core::{FileSystem, OsFileSystem, rawarg};
 use rscue_loader::modload::{self, TidyOptions};
 use rscue_loader::module::{self, Version, go_quote};
 use rscue_loader::publish::{
@@ -84,7 +84,8 @@ impl CliCommand for ModPublishCommand {
             .out
             .as_deref()
             .filter(|dir| !dir.is_empty())
-            .map(Path::new);
+            .map(rawarg::path);
+        let out_dir = out_dir.as_deref();
         let mode = match (self.args.json, out_dir, self.args.dry_run) {
             (true, out_dir, _) => PublishMode::Json { out_dir },
             (_, Some(dir), _) => PublishMode::Layout(dir),
@@ -104,8 +105,10 @@ impl CliCommand for ModPublishCommand {
                 write_publish_json(ctx.stdout, &version, &published, &files)?;
             }
             PublishOutcome::Published(_) if let Some(dir) = out_dir => {
-                ctx.stdout
-                    .write_str(&format!("wrote image for {version} to {}\n", dir.display()))?;
+                ctx.stdout.write_str(&format!(
+                    "wrote image for {version} to {}\n",
+                    rawarg::decode(dir.as_os_str())
+                ))?;
             }
             PublishOutcome::Published(published) => {
                 let prefix = if self.args.dry_run { "dry-run " } else { "" };
@@ -167,7 +170,7 @@ fn publish_version(file: &ModuleFile, path: &Path, version: &str) -> Result<Vers
     }
     let major = file.major_version.as_deref().unwrap_or("v0");
     if semver::major(version) != major {
-        let path = go_quote(&path.to_string_lossy(), '"');
+        let path = go_quote(&rawarg::decode(path.as_os_str()), '"');
         let quoted_major = go_quote(major, '"');
         let mismatch = if file.major_version.is_some() {
             format!("the major version {quoted_major} declared in {path}")

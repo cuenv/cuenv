@@ -3,7 +3,7 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use rscue_core::{Diagnostic, Span, VfsError};
+use rscue_core::{Diagnostic, Span, VfsError, rawarg};
 use thiserror::Error;
 
 /// Errors produced while discovering modules, scanning headers, resolving
@@ -13,7 +13,7 @@ pub enum LoaderError {
     #[error(transparent)]
     Vfs(#[from] VfsError),
 
-    #[error("invalid module file '{}': {message}", path.display())]
+    #[error("invalid module file '{}': {message}", rawarg::decode(.path.as_os_str()))]
     InvalidModuleFile {
         path: PathBuf,
         message: String,
@@ -23,14 +23,14 @@ pub enum LoaderError {
     #[error("invalid import path '{path}': {reason}")]
     InvalidImportPath { path: String, reason: String },
 
-    #[error("invalid build attribute in '{}': {message}", path.display())]
+    #[error("invalid build attribute in '{}': {message}", rawarg::decode(.path.as_os_str()))]
     InvalidBuildAttr {
         path: PathBuf,
         message: String,
         span: Option<Span>,
     },
 
-    #[error("syntax error in '{}': {message}", path.display())]
+    #[error("syntax error in '{}': {message}", rawarg::decode(.path.as_os_str()))]
     SyntaxError {
         path: PathBuf,
         message: String,
@@ -40,7 +40,7 @@ pub enum LoaderError {
     #[error(
         "found multiple packages ({}) in directory '{}' ({})",
         packages.join(", "),
-        dir.display(),
+        rawarg::decode(.dir.as_os_str()),
         files.join(", ")
     )]
     MultiplePackages {
@@ -49,7 +49,7 @@ pub enum LoaderError {
         files: Vec<String>,
     },
 
-    #[error("no CUE files found for '{target}' in '{}' ({ignored_count} ignored)", dir.display())]
+    #[error("no CUE files found for '{target}' in '{}' ({ignored_count} ignored)", rawarg::decode(.dir.as_os_str()))]
     NoCueFiles {
         target: String,
         dir: PathBuf,
@@ -95,7 +95,7 @@ pub enum LoaderError {
         candidates: Vec<String>,
     },
 
-    #[error("invalid path '{path}': {reason}")]
+    #[error("invalid path '{}': {reason}", rawarg::decode(.path.as_os_str()))]
     InvalidPath { path: PathBuf, reason: String },
 
     #[error("OCI registry error for '{host}': {message}")]
@@ -108,7 +108,7 @@ pub enum LoaderError {
     #[error("bad value for registry: {0}")]
     RegistryConfig(String),
 
-    #[error("cannot read registry configuration '{}': {}", .0.path.display(), .0.message)]
+    #[error("cannot read registry configuration '{}': {}", rawarg::decode(.0.path.as_os_str()), .0.message)]
     RegistryConfigFile(#[source] VfsError),
 
     #[error("module cache error at '{}': {message}", path.display())]
@@ -224,7 +224,7 @@ pub(crate) fn diagnostic_filename(working_dir: &Path, file: &Path) -> String {
     working_dir.ancestors().enumerate().find_map(|(depth, base)| {
         file.strip_prefix(base).ok().map(|relative| {
             let prefix = if depth == 0 { "./".into() } else { "../".repeat(depth) };
-            format!("{prefix}{}", relative.display())
+            format!("{prefix}{}", rawarg::decode(relative.as_os_str()))
         })
-    }).unwrap_or_else(|| file.display().to_string())
+    }).unwrap_or_else(|| rawarg::decode(file.as_os_str()).into_owned())
 }

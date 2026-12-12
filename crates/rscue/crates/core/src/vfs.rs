@@ -24,7 +24,7 @@ pub enum VfsErrorKind {
 
 /// Error returned by [`FileSystem`] operations.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
-#[error("{kind:?} at '{}': {message}", path.display())]
+#[error("{kind:?} at '{}': {message}", crate::rawarg::decode(.path.as_os_str()))]
 pub struct VfsError {
     pub kind: VfsErrorKind,
     pub path: PathBuf,
@@ -692,7 +692,7 @@ impl FileSystem for MemoryFileSystem {
 }
 
 fn normalize_virtual_path(path: &Path) -> PathBuf {
-    let mut stack: Vec<String> = Vec::new();
+    let mut stack = Vec::new();
     for comp in path.components() {
         match comp {
             Component::RootDir | Component::CurDir => {}
@@ -700,10 +700,10 @@ fn normalize_virtual_path(path: &Path) -> PathBuf {
                 stack.pop();
             }
             Component::Normal(seg) => {
-                stack.push(seg.to_string_lossy().into_owned());
+                stack.push(seg);
             }
             Component::Prefix(prefix) => {
-                stack.push(prefix.as_os_str().to_string_lossy().into_owned());
+                stack.push(prefix.as_os_str());
             }
         }
     }

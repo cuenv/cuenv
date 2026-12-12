@@ -11,6 +11,7 @@ pub mod diag;
 pub mod encoding;
 pub mod intern;
 pub mod num;
+pub mod rawarg;
 mod source;
 pub mod span;
 pub mod value;

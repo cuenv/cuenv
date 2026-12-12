@@ -144,31 +144,31 @@ pub struct DefaultBuildFilter;
 
 impl BuildFilter for DefaultBuildFilter {
     fn check_filename(&self, file_path: &Path, ctx: &BuildFilterContext<'_>) -> BuildDecision {
-        let Some(name) = file_path.file_name().and_then(|n| n.to_str()) else {
+        let Some(name) = file_path.file_name().map(std::ffi::OsStr::as_encoded_bytes) else {
             return BuildDecision::Exclude(ExcludeReason::NotCueFile);
         };
-        if !name.ends_with(".cue") {
+        if !name.ends_with(b".cue") {
             return BuildDecision::Exclude(ExcludeReason::NotCueFile);
         }
         if ctx.explicit_file_arg {
             return BuildDecision::Include;
         }
-        if name.starts_with('.') {
+        if name.starts_with(b".") {
             return BuildDecision::Exclude(ExcludeReason::Dotfile);
         }
-        if name.ends_with("_test.cue") {
+        if name.ends_with(b"_test.cue") {
             if ctx.in_main_module && ctx.options.include_tests {
                 return BuildDecision::Include;
             }
             return BuildDecision::Exclude(ExcludeReason::TestFile);
         }
-        if name.ends_with("_tool.cue") {
+        if name.ends_with(b"_tool.cue") {
             if ctx.in_main_module && ctx.options.include_tools {
                 return BuildDecision::Include;
             }
             return BuildDecision::Exclude(ExcludeReason::ToolFile);
         }
-        if name.starts_with('_') {
+        if name.starts_with(b"_") {
             return BuildDecision::Exclude(ExcludeReason::UnderscoreFile);
         }
         BuildDecision::Include

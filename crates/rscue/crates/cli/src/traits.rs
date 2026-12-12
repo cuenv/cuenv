@@ -1,9 +1,9 @@
 //! Cold-boundary traits for CLI command dispatch, output sinks, and diagnostic rendering.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use rscue_core::{Diagnostic, DynSourceMap};
+use rscue_core::{Diagnostic, DynSourceMap, rawarg};
 use rscue_export::{ExportError, FormatWriter};
 use rscue_loader::import_path::relative_path;
 
@@ -11,9 +11,10 @@ use crate::error::CliError;
 
 /// Destination for CLI command output (`StdoutSink`, `FileSink`, `BufferSink`).
 pub trait OutputSink {
-    /// Writes a UTF-8 string slice to the sink.
+    /// Writes text to the sink, restoring raw argument and path bytes escaped by
+    /// [`rawarg`] as Go prints them.
     fn write_str(&mut self, s: &str) -> Result<(), CliError> {
-        self.write_bytes(s.as_bytes())
+        self.write_bytes(&rawarg::to_bytes(s))
     }
 
     /// Writes raw bytes to the sink.
@@ -29,8 +30,9 @@ pub struct SinkFormatWriter<'a>(pub &'a mut dyn OutputSink);
 impl FormatWriter for SinkFormatWriter<'_> {
     #[inline]
     fn write_str(&mut self, s: &str) -> Result<(), ExportError> {
+        // Exported data is written as is: values never carry argument escapes.
         self.0
-            .write_str(s)
+            .write_bytes(s.as_bytes())
             .map_err(|e| ExportError::Io(e.to_string()))
     }
 
@@ -104,7 +106,8 @@ impl<'a> CliContext<'a> {
             if diag.message == "expected 'EOF', found '}'"
                 && let Some(file) = source_map.dyn_file(diag.span.file)
             {
-                let path = Path::new(file.path());
+                let path = rawarg::path(file.path());
+                let path = path.as_ref();
                 let relative = relative_path(&self.work_dir, path);
                 let path = relative.as_deref().unwrap_or(path);
                 let prefix = if path.is_absolute() || path.starts_with("..") {
@@ -117,7 +120,7 @@ impl<'a> CliContext<'a> {
                     &mut buf as &mut dyn fmt::Write,
                     "{}:\n    {prefix}{}:{}:{}",
                     diag.message,
-                    path.display(),
+                    rawarg::decode(path.as_os_str()),
                     pos.line,
                     pos.col
                 );

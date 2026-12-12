@@ -6,6 +6,8 @@ use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::fmt::{self, Write as _};
 
+use rscue_core::rawarg;
+
 use crate::semver;
 
 /// Keeps the highest version for a module, preserving the first version on ties.
@@ -228,6 +230,9 @@ enum PathKind {
 
 /// Ports Go's checkPath and preserves its error precedence.
 fn validate_path(path: &str, kind: PathKind) -> Result<(), Error> {
+    if rawarg::has_escaped_bytes(path) {
+        return Err("invalid UTF-8".into());
+    }
     if path.is_empty() {
         return Err("empty string".into());
     }
@@ -602,7 +607,15 @@ pub fn new_version(path: &str, version: &str) -> Result<Version, Error> {
 pub fn go_quote(value: &str, quote: char) -> String {
     let mut result = String::with_capacity(value.len() + 2);
     result.push(quote);
-    for ch in value.chars() {
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\0'
+            && let Some(byte) = chars.peek().copied().and_then(rawarg::escaped_byte)
+        {
+            chars.next();
+            write!(result, "\\x{byte:02x}").unwrap();
+            continue;
+        }
         match ch {
             ch if ch == quote || ch == '\\' => {
                 result.push('\\');

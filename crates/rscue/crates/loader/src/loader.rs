@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use rayon::prelude::*;
 use rscue_core::{
     DiagnosticSink, FileId, FileSystem, OsFileSystem, SourceFile, SourceMap, VfsErrorKind,
-    WildcardScanOptions,
+    WildcardScanOptions, rawarg,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -450,7 +450,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         }
         let path = root.join(MODULE_FILE);
         let source = self.fs.read_source(&path)
-            .map_err(|error| read_error(&path.to_string_lossy(), error))?;
+            .map_err(|error| read_error(&rawarg::decode(path.as_os_str()), error))?;
         let file = self.mod_parser.parse_non_strict(parse_path, &source)?;
         self.replacement_files
             .lock()
@@ -485,9 +485,12 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             Err(error) if error.kind == VfsErrorKind::NotFound => {}
             Err(error) => {
                 let message = if error.kind == VfsErrorKind::IsADirectory {
-                    format!("read {}: is a directory", local.display())
+                    format!("read {}: is a directory", rawarg::decode(local.as_os_str()))
                 } else {
-                    format!("load: {}", read_error(&local.to_string_lossy(), error))
+                    format!(
+                        "load: {}",
+                        read_error(&rawarg::decode(local.as_os_str()), error)
+                    )
                 };
                 return Err(LoaderError::PlainDiagnostic(message));
             }
@@ -532,7 +535,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
                 if !got.is_empty() && got != original.path() {
                     return Err(LoaderError::PlainDiagnostic(format!(
                         "replacement directory {} has module path {}, want {}",
-                        dir.display(),
+                        rawarg::decode(dir.as_os_str()),
                         go_quote(&got, '"'),
                         go_quote(original.path(), '"')
                     )));
@@ -1217,7 +1220,7 @@ where
             let scanned = self.read_and_scan_files(&misses, session.options)?;
             for (path, source, header) in scanned {
                 let existing_id = {
-                    let path_str = path.to_string_lossy();
+                    let path_str = rawarg::decode(path.as_os_str());
                     session.source_map.file_by_path(path_str.as_ref())
                 };
                 let entry = match existing_id {
@@ -1302,7 +1305,10 @@ where
             if !self.registry.fs().is_dir(d) {
                 return Err(LoaderError::PackageNotFound {
                     target: spec.display_import_path.to_owned(),
-                    reason: format!("directory '{}' does not exist", d.display()),
+                    reason: format!(
+                        "directory '{}' does not exist",
+                        rawarg::decode(d.as_os_str())
+                    ),
                 });
             }
         }
@@ -1579,7 +1585,7 @@ where
                     if let Some(id) = cached.file_id {
                         id
                     } else {
-                        let path_str = cand.path.to_string_lossy().into_owned();
+                        let path_str = rawarg::decode(cand.path.as_os_str()).into_owned();
                         let id = match session.source_map.file_by_path(&path_str) {
                             Some(id) => {
                                 cached.source = None;
@@ -1594,11 +1600,11 @@ where
                         id
                     }
                 } else {
-                    let path_str = cand.path.to_string_lossy().into_owned();
+                    let path_str = rawarg::decode(cand.path.as_os_str()).into_owned();
                     match session.source_map.file_by_path(&path_str) {
                         Some(id) => id,
                         None => {
-                            let src = self.registry.fs().read_to_string(&cand.path)?;
+                            let src = self.registry.fs().read_source(&cand.path)?;
                             session.source_map.add_file(path_str, src)
                         }
                     }
@@ -1840,14 +1846,17 @@ where
         requested_pkg: Option<&str>,
     ) -> Result<(), LoaderError> {
         let before = pattern.split("...").next().unwrap_or("");
-        let base_rel = Path::new(before);
-        let search_root = resolve_path(working_dir, base_rel);
+        let base_rel = rawarg::path(before);
+        let search_root = resolve_path(working_dir, &base_rel);
         let mod_ctx = self.registry.find_module_root(&search_root)?;
 
         if !self.registry.fs().is_dir(&search_root) {
             return Err(LoaderError::PackageNotFound {
                 target: pattern.to_owned(),
-                reason: format!("directory '{}' does not exist", search_root.display()),
+                reason: format!(
+                    "directory '{}' does not exist",
+                    rawarg::decode(search_root.as_os_str())
+                ),
             });
         }
 
@@ -2157,7 +2166,7 @@ where
                 let extension = name.rfind('.').filter(|&dot| dot > 0).map(|dot| &name[dot..]);
                 let message = match extension {
                     Some(".cue") => {
-                        file_targets.push(PathBuf::from(arg));
+                        file_targets.push(rawarg::path(arg).into_owned());
                         continue;
                     }
                     Some(ext) => format!("unknown file extension {ext}"),
@@ -2168,7 +2177,7 @@ where
                 return Err(error);
             }
             if is_file_arg(self.registry.fs(), working_dir, arg) {
-                file_targets.push(PathBuf::from(arg));
+                file_targets.push(rawarg::path(arg).into_owned());
             } else {
                 pkg_targets.push(arg);
             }
@@ -2264,14 +2273,12 @@ where
         }
 
         let trimmed_dir = base_target.trim_end_matches(['/', '\\']);
-        let resolved_dir = resolve_path(
-            &clean_wd,
-            Path::new(if trimmed_dir.is_empty() {
-                "."
-            } else {
-                trimmed_dir
-            }),
-        );
+        let dir = rawarg::path(if trimmed_dir.is_empty() {
+            "."
+        } else {
+            trimmed_dir
+        });
+        let resolved_dir = resolve_path(&clean_wd, &dir);
         let is_local = is_local_relative_path(base_target)
             || Path::new(base_target).is_absolute()
             || base_target.ends_with('/')
@@ -2317,6 +2324,13 @@ where
         let has_main_module = main_mod.as_ref().and_then(|ctx| ctx.mod_file.as_ref())
             .is_some_and(|file| !file.module.is_empty());
         let qualifier_error = import_qualifier_error(import);
+        // Go classifies bare stdlib targets before validating their import path bytes.
+        if rawarg::has_escaped_bytes(target) && ImportPath::from(import).is_stdlib() {
+            return Err(package_target_error(
+                qualifier_error.as_deref(),
+                stdlib_target_error(target),
+            ));
+        }
         check_import_path(target)
             .map_err(|error| {
                 let reason = error.to_string();
@@ -2329,10 +2343,7 @@ where
             })?;
         let parsed = ImportPath::from(import);
         if parsed.is_stdlib() {
-            return Err(LoaderError::PlainDiagnostic(format!(
-                "standard library import path {} cannot be imported as a CUE package",
-                go_quote(target, '"')
-            )));
+            return Err(LoaderError::PlainDiagnostic(stdlib_target_error(target)));
         }
         if !has_main_module {
             if let Some(major) = &parsed.major_version {
@@ -2397,8 +2408,9 @@ where
     ) -> Result<(), LoaderError> {
         // Validate the working module before resolving independently of its dependencies.
         let working_module = self.registry.find_module_root(session.working_dir)?;
-        let normalized = Path::new(target).is_absolute().then(|| {
-            let normalized = diagnostic_filename(session.working_dir, &clean_path(Path::new(target)));
+        let path = rawarg::path(target);
+        let normalized = path.is_absolute().then(|| {
+            let normalized = diagnostic_filename(session.working_dir, &clean_path(&path));
             if normalized.starts_with("../") {
                 format!("./{normalized}")
             } else {
@@ -2484,7 +2496,7 @@ where
         for f in &abs_files {
             if !self.registry.fs().is_file(f) {
                 return Err(LoaderError::PackageNotFound {
-                    target: f.display().to_string(),
+                    target: rawarg::decode(f.as_os_str()).into_owned(),
                     reason: "file does not exist".to_owned(),
                 });
             }
@@ -2534,7 +2546,7 @@ where
 
             match self.filter.should_include(&header, &path, &file_ctx)? {
                 BuildDecision::Include => {
-                    let path_str = path.to_string_lossy().into_owned();
+                    let path_str = rawarg::decode(path.as_os_str()).into_owned();
                     let file_id = match source_map.file_by_path(&path_str) {
                         Some(id) => id,
                         None => source_map.add_file(path_str, source),
@@ -2609,6 +2621,13 @@ fn package_target_error(qualifier_error: Option<&str>, reason: String) -> Loader
     })
 }
 
+fn stdlib_target_error(target: &str) -> String {
+    format!(
+        "standard library import path {} cannot be imported as a CUE package",
+        go_quote(target, '"')
+    )
+}
+
 fn package_lookup_error(import: ModuleImportPath<'_>, reason: &str) -> String {
     let path = go_quote(&import.unqualified().to_string(), '"');
     format!("cannot find package {path}: {reason}")
@@ -2655,7 +2674,7 @@ fn is_file_arg<F: FileSystem>(fs: &F, working_dir: &Path, arg: &str) -> bool {
     if parse_import_path(arg).has_target_version() {
         return false;
     }
-    let resolved = resolve_path(working_dir, Path::new(arg));
+    let resolved = resolve_path(working_dir, &rawarg::path(arg));
     if fs.is_dir(&resolved) {
         return false;
     }
@@ -2672,17 +2691,17 @@ fn compute_display_import_path(
         && !mf.base_module.is_empty()
     {
         if let Ok(rel) = dir.strip_prefix(&ctx.root) {
-            let rel_s = rel.to_string_lossy().replace('\\', "/");
+            let rel_s = rawarg::decode(rel.as_os_str()).replace('\\', "/");
             if rel_s.is_empty() {
                 mf.base_module.clone()
             } else {
                 format!("{}/{}", mf.base_module, rel_s)
             }
         } else {
-            dir.display().to_string()
+            rawarg::decode(dir.as_os_str()).into_owned()
         }
     } else {
-        dir.display().to_string()
+        rawarg::decode(dir.as_os_str()).into_owned()
     };
 
     match pkg {
@@ -2791,6 +2810,41 @@ mod tests {
     use rscue_core::{InMemorySourceMap, MemoryFileSystem, VecDiagnosticSink};
     use std::io::Write;
     use std::sync::Arc;
+
+    #[cfg(unix)]
+    #[test]
+    fn loads_raw_byte_file_and_package_arguments() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let file = Path::new(OsStr::from_bytes(b"/repo/dir\xff/file\xfe.cue"));
+        let fs = MemoryFileSystem::new().with_file(file, "package app\nx: 1\n");
+        let mut loader = CuePackageLoader::with_offline_fs(&fs);
+        for arg in [
+            b"./dir\xff/file\xfe.cue".as_slice(),
+            b"./dir\xff",
+            b"./dir\xff/...",
+        ] {
+            let arg = rawarg::decode(OsStr::from_bytes(arg));
+            let mut source_map = InMemorySourceMap::new();
+            let loaded = loader
+                .load_args(
+                    Path::new("/repo"),
+                    &[&arg],
+                    &LoadOptions::default(),
+                    &mut source_map,
+                    &mut VecDiagnosticSink::new(),
+                )
+                .unwrap();
+            let loaded_file = &loaded.primary().unwrap().files[0];
+            assert_eq!(loaded_file.path, file);
+            let source = source_map.get_file(loaded_file.file_id).unwrap();
+            assert_eq!(
+                rawarg::to_bytes(source.path()).as_ref(),
+                file.as_os_str().as_bytes()
+            );
+        }
+    }
 
     #[test]
     fn memory_fs_ancestor_inheritance_and_submodule_isolation() {

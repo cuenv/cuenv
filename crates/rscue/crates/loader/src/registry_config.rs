@@ -10,7 +10,7 @@ use std::fmt::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
-use rscue_core::{FileSystem, OsFileSystem};
+use rscue_core::{FileSystem, OsFileSystem, rawarg};
 use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
 
@@ -108,11 +108,15 @@ impl CueRegistryConfig {
     pub fn parse(spec: &str) -> Result<Self, LoaderError> {
         match spec.split_once(':') {
             Some(("file", path)) => {
+                let file = rawarg::path(path);
                 let source = OsFileSystem
-                    .read_to_string(Path::new(path))
+                    .read_to_string(&file)
                     .map_err(LoaderError::RegistryConfigFile)?;
                 Self::parse_config(&source, path)
             }
+            Some(("inline", source)) if rawarg::has_escaped_bytes(source) => Err(config_error(
+                "invalid registry configuration file: illegal UTF-8 encoding",
+            )),
             Some(("inline", source)) => Self::parse_config(source, "inline"),
             Some(("simple", rest)) => Self::parse_simple(rest),
             _ => Self::parse_simple(spec),
@@ -307,7 +311,7 @@ impl CueRegistryConfig {
         if reg.none {
             return None;
         }
-        let hash = || hex::encode(Sha256::digest(base_module.as_bytes()));
+        let hash = || hex::encode(Sha256::digest(rawarg::to_bytes(base_module)));
         let (repository, tag) = match reg.path_encoding {
             PathEncoding::Path => {
                 let path = if reg.strip_prefix {
@@ -431,6 +435,12 @@ fn parse_registry(raw: &str) -> Result<RegistryTarget, LoaderError> {
         _ => (raw, None),
     };
     let (host, repository) = addr.split_once('/').unwrap_or((addr, ""));
+    if addr.contains('/') && rawarg::has_escaped_bytes(addr) {
+        return Err(config_error(format!(
+            "invalid reference syntax ({})",
+            go_quote(addr, '"')
+        )));
+    }
     if !is_valid_host(host) {
         return Err(config_error(format!(
             "invalid host name {} in registry",

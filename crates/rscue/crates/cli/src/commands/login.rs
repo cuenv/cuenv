@@ -1,5 +1,6 @@
 //! `rscue login`: stores a CUE registry token in `logins.json`, like Go `cue login`.
 
+use rscue_core::rawarg;
 use rscue_loader::CueRegistryConfig;
 use rscue_loader::auth::{CueLogins, Environment, RegistryLogin, RegistryOAuth, logins_path};
 
@@ -75,7 +76,7 @@ impl CliCommand for LoginCommand {
             Some("") => return Err(failure("the --token flag needs a non-empty string".into())),
             // Registry-generated tokens carry no expiry, so none is stored.
             Some(token) if is_token_format(token) => RegistryLogin {
-                access_token: token.to_owned(),
+                access_token: rawarg::lossy(token).into_owned(),
                 ..RegistryLogin::default()
             },
             Some(_) => {

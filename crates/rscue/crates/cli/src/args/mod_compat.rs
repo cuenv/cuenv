@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use rscue_core::rawarg;
 use rscue_loader::module::go_quote;
 use rscue_loader::modedit::ModuleEdit;
 
@@ -23,7 +24,7 @@ pub(crate) fn try_parse_mod(args: &[OsString]) -> Option<ModInvocation> {
         .skip(1)
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
-    let chdir = take_leading_chdir(&mut args).map(PathBuf::from);
+    let chdir = take_leading_chdir(&mut args).map(|dir| rawarg::path(dir).into_owned());
     let index = command_position(&args)?;
     let parsed = match args.remove(index) {
         "mod" => parse_mod(args),
@@ -390,8 +391,11 @@ impl<'a> ParsedFlags<'a> {
                     let attached = rest.strip_prefix('=').filter(|s| !s.is_empty());
                     let Some(flag) = lookup().find(|flag| flag.short == Some(short)) else {
                         if !group {
-                            // pflag quotes the first byte as a rune.
-                            let shorthand = char::from(shorts.as_bytes()[0]).to_string();
+                            // pflag interprets the byte as a rune, then quotes the first
+                            // byte of that rune's UTF-8 representation.
+                            let byte = rawarg::take_escaped_byte(shorts)
+                                .map_or(shorts.as_bytes()[0], |(byte, _)| 0xc0 | (byte >> 6));
+                            let shorthand = char::from(byte).to_string();
                             return Err(format!(
                                 "unknown shorthand flag: {} in -{shorts}",
                                 go_quote(&shorthand, '\'')

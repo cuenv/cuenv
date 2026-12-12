@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rscue_core::{
     Diagnostic, FileSystem, InMemorySourceMap, MaterializedValue, OsFileSystem, Severity,
-    SourceMap, VecDiagnosticSink,
+    SourceMap, VecDiagnosticSink, rawarg,
 };
 use rscue_evaluator::{CueEvaluator, EvalOptions, EvalOutput, EvaluatedValue};
 use rscue_loader::module::parse_import_path;
@@ -45,9 +45,13 @@ pub struct DataDocument {
 impl DataDocument {
     pub fn display_name(&self) -> String {
         if self.doc_index == 0 {
-            self.path.to_string_lossy().into_owned()
+            rawarg::decode(self.path.as_os_str()).into_owned()
         } else {
-            format!("{}#{}", self.path.display(), self.doc_index + 1)
+            format!(
+                "{}#{}",
+                rawarg::decode(self.path.as_os_str()),
+                self.doc_index + 1
+            )
         }
     }
 }
@@ -116,7 +120,7 @@ fn detect_data_file<F: FileSystem>(
 ) -> Option<DataFileSpec> {
     if let Some(rest) = raw.strip_prefix("json:") {
         return Some(DataFileSpec {
-            path: PathBuf::from(rest),
+            path: rawarg::path(rest).into_owned(),
             format: DataFormat::Json,
         });
     }
@@ -125,7 +129,7 @@ fn detect_data_file<F: FileSystem>(
         .or_else(|| raw.strip_prefix("ndjson:"))
     {
         return Some(DataFileSpec {
-            path: PathBuf::from(rest),
+            path: rawarg::path(rest).into_owned(),
             format: DataFormat::JsonLines,
         });
     }
@@ -134,7 +138,7 @@ fn detect_data_file<F: FileSystem>(
         .or_else(|| raw.strip_prefix("yml:"))
     {
         return Some(DataFileSpec {
-            path: PathBuf::from(rest),
+            path: rawarg::path(rest).into_owned(),
             format: DataFormat::Yaml,
         });
     }
@@ -146,11 +150,11 @@ fn detect_data_file<F: FileSystem>(
         return None;
     }
 
-    let p = Path::new(raw);
+    let p = rawarg::path(raw);
     let resolved = if p.is_absolute() {
         p.to_path_buf()
     } else {
-        work_dir.join(p)
+        work_dir.join(&p)
     };
     if fs.is_dir(&resolved) {
         return None;
@@ -460,6 +464,20 @@ fn evaluate_inputs<F: FileSystem + 'static>(
     req: &EvalRequest<'_>,
     mut visit: Option<&mut dyn FnMut(&EvaluatedValue)>,
 ) -> Result<EvalBatch, CliError> {
+    // The CUE lexer takes UTF-8. Report the first invalid byte before passing
+    // flags to it, even if that byte is inside a string literal or comment.
+    for (flag, args) in [("--expression", req.expressions), ("--schema", req.schemas)] {
+        for arg in args {
+            if let Some(offset) = rawarg::first_escaped_byte(arg) {
+                let prefix = &arg[..offset];
+                let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
+                let column = prefix.rsplit('\n').next().unwrap_or("").len() + 1;
+                return Err(CliError::Plain(format!(
+                    "illegal UTF-8 encoding:\n    {flag}:{line}:{column}"
+                )));
+            }
+        }
+    }
     let classified = classify_inputs(&ctx.work_dir, req.inputs, fs);
 
     let mut data_docs = Vec::new();
@@ -558,7 +576,8 @@ fn evaluate_inputs<F: FileSystem + 'static>(
     let pkg_name = base_loaded.packages[primary_idx]
         .package_name
         .clone()
-        .or_else(|| options.package_name.clone());
+        .or_else(|| options.package_name.clone())
+        .filter(|name| !rawarg::has_escaped_bytes(name));
 
     if req.independent_data_docs {
         let mut all_items = Vec::new();
@@ -632,7 +651,12 @@ fn load_cue_targets_with_fs<F: FileSystem + 'static>(
         } else {
             CuePackageLoader::with_offline_fs(fs).validate_working_module(work_dir)?;
         }
-        return Ok(make_empty_loaded_result(eval_options.package_name.clone()));
+        let package = eval_options
+            .package_name
+            .as_ref()
+            .filter(|name| !rawarg::has_escaped_bytes(name))
+            .cloned();
+        return Ok(make_empty_loaded_result(package));
     }
 
     let mut load_opts = eval_options.load_options.clone();

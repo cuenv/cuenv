@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rscue_core::{VfsError, VfsErrorKind};
+use rscue_core::{VfsError, VfsErrorKind, rawarg};
 use rscue_evaluator::EvalError;
 use rscue_export::ExportError;
 use rscue_loader::import_path::relative_path;
@@ -25,7 +25,7 @@ pub enum CliError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("failed to parse data file '{}': {message}", path.display())]
+    #[error("failed to parse data file '{}': {message}", rawarg::decode(.path.as_os_str()))]
     DataParse { path: PathBuf, message: String },
 
     #[error("{0}")]
@@ -58,7 +58,7 @@ pub fn plain_message(err: LoaderError) -> String {
 pub(crate) fn path_error(operation: &str, path: &Path, error: io::Error) -> CliError {
     CliError::Plain(rscue_loader::modload::format_path_error(
         operation,
-        &path.to_string_lossy(),
+        &rawarg::decode(path.as_os_str()),
         &error,
     ))
 }
@@ -66,7 +66,7 @@ pub(crate) fn path_error(operation: &str, path: &Path, error: io::Error) -> CliE
 pub(crate) fn vfs_path_error(operation: &str, path: &Path, error: VfsError) -> CliError {
     CliError::Plain(rscue_loader::modload::format_vfs_path_error(
         operation,
-        &path.to_string_lossy(),
+        &rawarg::decode(path.as_os_str()),
         &error,
     ))
 }
@@ -87,7 +87,8 @@ pub(crate) fn relative_module_locations(message: &str, cwd: &Path) -> String {
         let location = line.strip_prefix("    ").and_then(|line| {
             let (before_column, column) = line.rsplit_once(':')?;
             let (file, row) = before_column.rsplit_once(':')?;
-            let path = Path::new(file);
+            let path = rawarg::path(file);
+            let path = path.as_ref();
             if !path.is_absolute()
                 || !matches!(path.file_name()?.to_str()?, "module.cue" | "local-module.cue")
             {
@@ -97,7 +98,10 @@ pub(crate) fn relative_module_locations(message: &str, cwd: &Path) -> String {
             if path.starts_with(cwd) {
                 relative = Path::new(".").join(relative);
             }
-            Some(format!("    {}:{row}:{column}", relative.display()))
+            Some(format!(
+                "    {}:{row}:{column}",
+                rawarg::decode(relative.as_os_str())
+            ))
         });
         output.push_str(location.as_deref().unwrap_or(line));
     }

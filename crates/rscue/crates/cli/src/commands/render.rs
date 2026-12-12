@@ -2,7 +2,7 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
-use rscue_core::{Diagnostic, Severity};
+use rscue_core::{Diagnostic, Severity, rawarg};
 use rscue_evaluator::EvaluatedValue;
 use rscue_export::{AnyExporter, ExportError, ExportFormat};
 
@@ -91,7 +91,7 @@ pub(super) fn render_batch(
     let mut output = Vec::with_capacity(total + 1024);
     if let Some(package) = plan.package_header {
         output.extend_from_slice(b"package ");
-        output.extend_from_slice(package.as_bytes());
+        output.extend_from_slice(&rawarg::to_bytes(package));
         output.extend_from_slice(b"\n\n");
     }
     for (index, ((label, _), item)) in batch.items.iter().zip(&rendered).enumerate() {

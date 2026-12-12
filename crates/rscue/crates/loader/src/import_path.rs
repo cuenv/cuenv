@@ -266,7 +266,7 @@ pub fn is_valid_cue_package_ident(s: &str) -> bool {
 /// Lexically cleans a path (resolving `.` and `..` components without filesystem I/O).
 pub fn clean_path(path: &Path) -> PathBuf {
     let mut is_abs = false;
-    let mut stack: Vec<String> = Vec::new();
+    let mut stack: Vec<&std::ffi::OsStr> = Vec::new();
     for comp in path.components() {
         match comp {
             Component::RootDir => {
@@ -276,20 +276,20 @@ pub fn clean_path(path: &Path) -> PathBuf {
             Component::CurDir => {}
             Component::ParentDir => {
                 if let Some(last) = stack.last() {
-                    if last == ".." {
-                        stack.push("..".to_owned());
+                    if *last == ".." {
+                        stack.push(std::ffi::OsStr::new(".."));
                     } else {
                         stack.pop();
                     }
                 } else if !is_abs {
-                    stack.push("..".to_owned());
+                    stack.push(std::ffi::OsStr::new(".."));
                 }
             }
             Component::Normal(seg) => {
-                stack.push(seg.to_string_lossy().into_owned());
+                stack.push(seg);
             }
             Component::Prefix(prefix) => {
-                stack.push(prefix.as_os_str().to_string_lossy().into_owned());
+                stack.push(prefix.as_os_str());
             }
         }
     }

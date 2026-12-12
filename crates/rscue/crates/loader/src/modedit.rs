@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use rscue_core::rawarg;
+
 use crate::cueversion::{LANGUAGE_VERSION, check_language_version};
 use crate::modfile::{
     CueModFileParser, LOCAL_MODULE_FILE, MODULE_FILE, ModFileError, ModFileParser, ModuleFile,
@@ -75,7 +77,7 @@ impl ModuleEdit {
             .map_err(|err| format!("invalid replacement {}: {err}", go_quote(target, '"')))?;
         Ok(Self(Edit::Replace {
             path: module.path().to_owned(),
-            target: target.to_owned(),
+            target: rawarg::to_valid_utf8(target).into_owned(),
         }))
     }
 
@@ -140,8 +142,8 @@ pub fn edit_module_file(
             }
             Edit::Module(path) => file.set_module(path),
             Edit::Require(version) => {
-                file.deps.entry(version.path().to_owned()).or_default().v =
-                    Some(version.version().to_owned());
+                let path = rawarg::to_valid_utf8(version.path()).into_owned();
+                file.deps.entry(path).or_default().v = Some(version.version().to_owned());
             }
             Edit::DropRequire(path) => {
                 file.deps.remove(path);

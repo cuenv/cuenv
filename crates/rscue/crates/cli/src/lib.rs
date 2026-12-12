@@ -8,14 +8,15 @@ pub mod output;
 pub mod target;
 pub mod traits;
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::IsTerminal as _;
 use std::path::PathBuf;
 
 use clap::Parser;
-use rscue_core::{Diagnostic, InMemorySourceMap, Span};
+use rscue_core::{Diagnostic, InMemorySourceMap, Span, rawarg};
 
-use crate::args::Cli;
+use crate::args::{Cli, Command};
 use crate::commands::build_command;
 use crate::diag::RichDiagnosticRenderer;
 use crate::error::CliError;
@@ -61,7 +62,16 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let args: Vec<OsString> = args
+        .into_iter()
+        .map(|arg| {
+            let arg = arg.into();
+            match rawarg::decode(&arg) {
+                Cow::Borrowed(_) => arg,
+                Cow::Owned(text) => text.into(),
+            }
+        })
+        .collect();
     let module = args::try_parse_mod(&args);
     let work_dir = if let Some(path) = module.as_ref().and_then(|module| module.chdir.as_ref()) {
         let joined = work_dir.join(path);
@@ -79,7 +89,7 @@ where
         Some(module) => module.parsed,
         None => Cli::try_parse_from(args).map_err(|err| (err.exit_code(), err.to_string())),
     };
-    let cli = match parsed {
+    let mut cli = match parsed {
         Ok(cli) => cli,
         Err((exit_code, msg)) => {
             if exit_code == 0 {
@@ -93,6 +103,21 @@ where
         }
     };
 
+    // Clap parsed paths from the same encoded arguments as its string fields.
+    let outfile = match &mut cli.command {
+        Command::Eval(args) => Some(&mut args.outfile),
+        Command::Export(args) => Some(&mut args.outfile),
+        _ => None,
+    };
+    for path in std::iter::once(&mut cli.chdir)
+        .chain(outfile)
+        .filter_map(Option::as_mut)
+    {
+        if let Some(text) = path.to_str().filter(|text| rawarg::has_escaped_bytes(text)) {
+            *path = rawarg::to_os_string(text).into();
+        }
+    }
+
     let effective_dir = if let Some(ref chdir) = cli.chdir {
         let joined = if chdir.is_absolute() {
             chdir.clone()
@@ -103,7 +128,10 @@ where
             let empty_sm = InMemorySourceMap::new();
             let diag = Diagnostic::error(
                 Span::dummy(),
-                format!("cannot change directory to '{}': {err}", joined.display()),
+                format!(
+                    "cannot change directory to '{}': {err}",
+                    rawarg::decode(joined.as_os_str())
+                ),
             );
             let mut buf = String::new();
             let _ = renderer.render(&diag, &empty_sm, &mut buf);

@@ -381,7 +381,7 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
                 "cannot resolve @embed source file path".to_owned(),
             ));
         };
-        let cue_file_path = PathBuf::from(source_file.path());
+        let cue_file_path = rscue_core::rawarg::path(source_file.path());
         let base_dir = cue_file_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())

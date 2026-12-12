@@ -4827,7 +4827,10 @@ pub(crate) fn resolve_tag_attr_value(
                 span,
             ),
         },
-        _ => VertexValue::string(raw_val),
+        _ => VertexValue::string(match rscue_core::rawarg::lossy(&raw_val) {
+            std::borrow::Cow::Owned(value) => value,
+            std::borrow::Cow::Borrowed(_) => raw_val,
+        }),
     };
     Some(parsed)
 }
