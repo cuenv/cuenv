@@ -257,17 +257,28 @@ where
             }
         }
         HirExpr::Selector { base, label, span } => {
-            let base_vid = eval_expr_with_policies(
-                base,
-                env,
-                CloseMode::Open,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            );
+            let base_vid = if let HirExpr::Ref {
+                reference: ResolvedRef::Import { import_id },
+                span,
+            } = *state.hir.expr(base)
+            {
+                // Keep direct import selectors on the package lookup path for
+                // lazy field access and closed-definition caching.
+                let package = eval_import(import_id, env, span, state);
+                state.arena.alloc_val(package, span)
+            } else {
+                eval_expr_with_policies(
+                    base,
+                    env,
+                    CloseMode::Open,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                )
+            };
             let res = eval_struct_field_lookup(
                 base_vid,
                 label,
@@ -618,8 +629,21 @@ where
             state.arena.alloc_val(vv, span)
         }
         ResolvedRef::Import { import_id } => {
-            let vv = eval_import(import_id, env, span, state);
-            state.arena.alloc_val(vv, span)
+            let package = eval_import(import_id, env, span, state);
+            if let VertexValue::Builtin(BuiltinTarget::CuePackage { root_vertex, .. }) = package {
+                eval_vertex_with_policies(
+                    root_vertex,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                root_vertex
+            } else {
+                state.arena.alloc_val(package, span)
+            }
         }
         ResolvedRef::Field { depth, label } => {
             let Some(target_env) = walk_env_depth(env, depth, &state.arena) else {
