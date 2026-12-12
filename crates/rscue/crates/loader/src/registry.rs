@@ -290,7 +290,7 @@ struct TagsListResponse {
 /// Native OCI Distribution v2 client backed by `ureq`.
 #[derive(Debug)]
 pub struct UreqOciRegistryClient {
-    config: CueRegistryConfig,
+    config: OnceLock<Result<CueRegistryConfig, LoaderError>>,
     agent: OnceLock<Agent>,
     tokens: Mutex<FxHashMap<(String, String), CachedBearerToken>>,
     logins: OnceLock<CueLoginsFile>,
@@ -298,13 +298,17 @@ pub struct UreqOciRegistryClient {
 
 impl Default for UreqOciRegistryClient {
     fn default() -> Self {
-        Self::new(CueRegistryConfig::from_env().unwrap_or_default())
+        Self::with_config(OnceLock::new())
     }
 }
 
 impl UreqOciRegistryClient {
     /// Creates an OCI client using the supplied [`CueRegistryConfig`].
     pub fn new(config: CueRegistryConfig) -> Self {
+        Self::with_config(OnceLock::from(Ok(config)))
+    }
+
+    fn with_config(config: OnceLock<Result<CueRegistryConfig, LoaderError>>) -> Self {
         Self {
             config,
             agent: OnceLock::new(),
@@ -340,6 +344,9 @@ impl UreqOciRegistryClient {
         version: &str,
     ) -> Result<RegistryLocation, LoaderError> {
         self.config
+            .get_or_init(CueRegistryConfig::from_env)
+            .as_ref()
+            .map_err(Clone::clone)?
             .resolve(base_module, version)
             .ok_or_else(|| LoaderError::ModuleNotFound {
                 module: base_module.to_owned(),
@@ -961,5 +968,31 @@ mod tests {
         assert_eq!(downloaded.zip_bytes, zip_bytes);
 
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn default_client_propagates_invalid_registry_settings() {
+        // Isolate the environment from tests using the default registry in parallel.
+        const CHILD: &str = "RSCUE_REGISTRY_ERROR_TEST";
+        if std::env::var_os(CHILD).is_some() {
+            let client = UreqOciRegistryClient::default();
+            let error = client
+                .resolve_loc("example.com/team/lib", "v0.1.0")
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("missing-registry-config.cue"),
+                "{error}"
+            );
+            return;
+        }
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("default_client_propagates_invalid_registry_settings")
+                .env(CHILD, "1")
+                .env("CUE_REGISTRY", "file:missing-registry-config.cue")
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 }

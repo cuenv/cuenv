@@ -426,6 +426,7 @@ pub(crate) fn parse_static_cue(
     source: &str,
 ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
     let mut p = ModParser::new(path, source);
+    p.static_data = true;
     p.cursor.skip_trivia(true);
     if p.cursor.peek() != Some(b'{') {
         return p.parse_file_struct();
@@ -521,6 +522,7 @@ fn merge_struct(
 struct ModParser<'a> {
     path: &'a Path,
     cursor: ByteCursor<'a>,
+    static_data: bool,
 }
 
 impl<'a> ModParser<'a> {
@@ -528,6 +530,7 @@ impl<'a> ModParser<'a> {
         Self {
             path,
             cursor: ByteCursor::new(src),
+            static_data: false,
         }
     }
 
@@ -578,12 +581,15 @@ impl<'a> ModParser<'a> {
 
     fn parse_field_into(&mut self, map: &mut BTreeMap<String, ModValue>) -> Result<(), LoaderError> {
         let mut labels = Vec::new();
+        let mut optional = false;
         loop {
             self.cursor.skip_trivia(false);
             let label = self.parse_label()?;
             labels.push(label);
             self.cursor.skip_trivia(false);
-            // Accept optional `?` or `!` constraint markers on label
+            // An optional label anywhere in a shorthand path constrains a route
+            // without declaring it. Parse the value but omit it from static data.
+            optional |= self.cursor.peek() == Some(b'?');
             if matches!(self.cursor.peek(), Some(b'?' | b'!')) {
                 self.cursor.pos += 1;
                 self.cursor.skip_trivia(false);
@@ -609,6 +615,9 @@ impl<'a> ModParser<'a> {
                 break;
             }
         }
+        if self.static_data && optional {
+            return Ok(());
+        }
         insert_nested(map, &labels, val, self.path)
     }
 
@@ -616,6 +625,7 @@ impl<'a> ModParser<'a> {
         let mut probe = ModParser {
             path: self.path,
             cursor: self.cursor,
+            static_data: self.static_data,
         };
         if probe.parse_label().is_err() {
             return false;

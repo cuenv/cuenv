@@ -306,3 +306,26 @@ fn accepts_go_valid_edge_cases() {
         CueRegistryConfig::parse(spec).unwrap_or_else(|e| panic!("{spec}: {e}"));
     }
 }
+
+#[test]
+fn optional_registry_routes_are_not_active() {
+    let cfg = CueRegistryConfig::parse(
+        r#"inline:
+defaultRegistry: registry: "none"
+moduleRegistries: {"example.com/team"?: {registry: "r.example/repo"}}"#,
+    )
+    .unwrap();
+    assert_eq!(cfg.resolve("example.com/team/lib", "v0.1.0"), None);
+}
+
+#[test]
+fn hash_as_repo_without_a_prefix_is_a_valid_repository() {
+    let cfg = CueRegistryConfig::parse(
+        r#"inline:defaultRegistry: {registry: "r.example", pathEncoding: "hashAsRepo"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.resolve("example.com/foo/bar", "v0.2.0"),
+        Some(loc("https", "r.example", FOO_BAR_SHA256, "v0.2.0"))
+    );
+}

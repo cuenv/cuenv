@@ -7,7 +7,7 @@ use thiserror::Error;
 
 /// Errors produced while discovering modules, scanning headers, resolving
 /// dependencies, fetching OCI modules, or loading CUE packages.
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 pub enum LoaderError {
     #[error(transparent)]
     Vfs(#[from] VfsError),
