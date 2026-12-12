@@ -520,3 +520,22 @@ fn eval_and_export_render_multiple_expressions_as_a_batch() {
         );
     }
 }
+
+#[test]
+fn data_files_require_a_single_package_root() {
+    let dir = FixtureDir::new("mixed-roots");
+    dir.write("tree/a/a.cue", "package a\nx: int\n#Row: {x: int}\n");
+    dir.write("tree/b/b.cue", "package b\nx: string\n#Row: {x: string}\n");
+    dir.write("row.json", r#"{"x":1}"#);
+    for cmd in ["vet", "eval", "export"] {
+        for schema in [vec![], vec!["-d", "#Row"]] {
+            let mut args = vec![cmd, "./tree/...", "row.json"];
+            args.extend(schema);
+            let result = run_rscue(dir.path(), &args);
+            assert!(!result.status.success(), "{args:?}");
+            assert!(String::from_utf8_lossy(&result.stderr).contains("multiple packages"));
+        }
+    }
+    assert!(run_rscue(dir.path(), &["vet", "./tree/a", "row.json"]).status.success());
+    assert!(run_rscue(dir.path(), &["vet", "-c=false", "./tree/..."]).status.success());
+}

@@ -496,6 +496,13 @@ pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
         );
     }
 
+    // Like Go CUE, reject ambiguous data targets before selecting a primary root.
+    if base_loaded.roots.len() > 1 {
+        return Err(CliError::Usage(
+            "cannot combine data files with multiple packages; select a single package".into(),
+        ));
+    }
+
     if !req.schemas.is_empty() {
         return eval_data_against_schemas(
             ctx,
