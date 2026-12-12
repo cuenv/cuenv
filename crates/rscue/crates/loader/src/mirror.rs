@@ -8,8 +8,8 @@ use crate::modload::{TidyError, dep_versions};
 use crate::modload_error::registry_message;
 use crate::module::Version;
 use crate::registry::{
-    DIGEST_MISMATCH, IMAGE_MANIFEST_MEDIA_TYPE, check_module_location, decode_manifest,
-    sha256_digest, verify_digest,
+    DIGEST_MISMATCH, IMAGE_MANIFEST_MEDIA_TYPE, INVALID_REFERENCE, check_module_location,
+    decode_manifest, is_valid_digest, sha256_digest, verify_digest,
 };
 use crate::{
     CueModFileParser, ManifestFetchError, ModFileParser, OciDescriptor, OciMirrorDestination,
@@ -138,7 +138,7 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
                 .map(|descriptor| self.copy_blob(&target, descriptor)),
         )?;
         let digest = sha256_digest(&module.raw.bytes);
-        if !self.manifest_exists(&target.location, &digest) {
+        if !self.destination.tag_matches(&target.location, &digest).unwrap_or(false) {
             self.write_manifest(
                 &target.location,
                 Some(&target.location.tag),
@@ -156,11 +156,22 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
             referrers
                 .iter()
                 .map(|descriptor| self.copy_referrer(&target, &descriptor.digest)),
-        )
+        )?;
+        if !self.dry_run && !referrers.is_empty() {
+            // Repair a missing index even when all referenced manifests already exist.
+            self.destination
+                .index_referrers(&target.location, &digest, &referrers)
+                .map_err(|error| format!("failed to index referrers: {}", registry_message(&error)))?;
+        }
+        Ok(())
     }
 
     fn copy_referrer(&mut self, target: &CopyTarget<'_>, digest: &str) -> Result<(), TidyError> {
-        if self.manifest_exists(&target.location, digest) {
+        // A descriptor cannot name a mutable tag in the destination repository.
+        if !is_valid_digest(digest) {
+            return Err(format!("failed to get referrer manifest {digest}: {INVALID_REFERENCE}").into());
+        }
+        if self.destination.manifest_exists(&target.location, digest).unwrap_or(false) {
             return Ok(());
         }
         let raw = self
@@ -179,12 +190,8 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
             .map_err(|error| format!("failed to parse referrer manifest {digest}: {error}"))?;
         first_error(manifest_blobs(&manifest).map(|blob| self.copy_blob(target, blob)))
             .map_err(|error| format!("failed to mirror blobs for referrer {digest}: {error}"))?;
-        self.write_manifest(&target.location, None, &sha256_digest(&raw.bytes), &raw)
+        self.write_manifest(&target.location, None, digest, &raw)
             .map_err(|error| format!("failed to push referrer manifest {digest}: {error}").into())
-    }
-
-    fn manifest_exists(&self, location: &RegistryLocation, digest: &str) -> bool {
-        self.destination.manifest_exists(location, digest).unwrap_or(false)
     }
 
     fn copy_blob(

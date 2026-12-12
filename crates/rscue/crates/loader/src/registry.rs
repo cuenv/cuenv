@@ -264,6 +264,21 @@ pub trait OciMirrorDestination: OciPushClient {
     /// Resolves a manifest in the destination repository by digest.
     fn manifest_exists(&self, loc: &RegistryLocation, digest: &str) -> Result<bool, LoaderError>;
 
+    /// Skip a tag write only when the requested version already points to this digest.
+    fn tag_matches(&self, _loc: &RegistryLocation, _digest: &str) -> Result<bool, LoaderError> {
+        Ok(false)
+    }
+
+    /// Maintain the fallback index for destinations without native referrer discovery.
+    fn index_referrers(
+        &self,
+        _loc: &RegistryLocation,
+        _subject: &str,
+        _referrers: &[OciDescriptor],
+    ) -> Result<(), LoaderError> {
+        Ok(())
+    }
+
     /// Publishes an OCI manifest at the destination tag or digest with its original media type.
     fn push_manifest_with_media_type(
         &self,
@@ -663,6 +678,45 @@ impl UreqOciRegistryClient {
         read_raw_manifest(loc, response, reference)
     }
 
+    fn manifest_matches(
+        &self,
+        loc: &RegistryLocation,
+        reference: &str,
+        digest: &str,
+    ) -> Result<bool, LoaderError> {
+        check_repository(loc)?;
+        check_reference(loc, reference)?;
+        let url = format!("{}/manifests/{reference}", repository_url(loc));
+        let scope = Scope::repository_pull(&loc.repository);
+        let mut request = Request::head(url).header("Accept-Encoding", "identity");
+        for accept in MANIFEST_ACCEPT {
+            request = request.header("Accept", *accept);
+        }
+        let request = request.body(None).map_err(|error| registry_request_error(loc, error))?;
+        match self.execute_oci_request(loc, &scope, request, true, &[StatusCode::OK]) {
+            Ok(response) => {
+                // A tag alone says nothing about its current content. If HEAD omits
+                // the digest, read the manifest before deciding to skip the write.
+                if reference != digest
+                    && response.headers().get("docker-content-digest").is_none_or(|d| d.is_empty())
+                {
+                    let raw = self
+                        .get_raw_manifest(loc, reference, None)
+                        .map_err(|error| error.into_loader_error())?;
+                    return Ok(digest_matches(digest, &raw.bytes));
+                }
+                let actual = response_digest(loc, &response, digest)?;
+                if content_length(&response).is_none() && !is_empty_digest(actual) {
+                    self.get_raw_manifest(loc, actual, None)
+                        .map_err(|error| error.into_loader_error())?;
+                }
+                Ok(actual == digest)
+            }
+            Err(LoaderError::RegistryError { status: Some(404), .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     fn start_blob_upload(
         &self,
         loc: &RegistryLocation,
@@ -791,27 +845,20 @@ impl OciMirrorDestination for UreqOciRegistryClient {
     }
 
     fn manifest_exists(&self, loc: &RegistryLocation, digest: &str) -> Result<bool, LoaderError> {
-        check_repository(loc)?;
-        check_reference(loc, digest)?;
-        let url = format!("{}/manifests/{digest}", repository_url(loc));
-        let scope = Scope::repository_pull(&loc.repository);
-        let mut request = Request::head(url).header("Accept-Encoding", "identity");
-        for accept in MANIFEST_ACCEPT {
-            request = request.header("Accept", *accept);
-        }
-        let request = request.body(None).map_err(|error| registry_request_error(loc, error))?;
-        match self.execute_oci_request(loc, &scope, request, true, &[StatusCode::OK]) {
-            Ok(response) => {
-                let digest = response_digest(loc, &response, digest)?;
-                if content_length(&response).is_none() && !is_empty_digest(digest) {
-                    self.get_raw_manifest(loc, digest, None)
-                        .map_err(|error| error.into_loader_error())?;
-                }
-                Ok(true)
-            }
-            Err(LoaderError::RegistryError { status: Some(404), .. }) => Ok(false),
-            Err(error) => Err(error),
-        }
+        self.manifest_matches(loc, digest, digest)
+    }
+
+    fn tag_matches(&self, loc: &RegistryLocation, digest: &str) -> Result<bool, LoaderError> {
+        self.manifest_matches(loc, &loc.tag, digest)
+    }
+
+    fn index_referrers(
+        &self,
+        loc: &RegistryLocation,
+        subject: &str,
+        referrers: &[OciDescriptor],
+    ) -> Result<(), LoaderError> {
+        self.update_referrers_tag(loc, subject, referrers)
     }
 
     fn push_manifest_with_media_type(
@@ -1026,7 +1073,7 @@ fn digest_parts(digest: &str) -> Option<(&str, &str)> {
     .then_some((algorithm, value))
 }
 
-fn is_valid_digest(digest: &str) -> bool {
+pub(crate) fn is_valid_digest(digest: &str) -> bool {
     digest_parts(digest).is_some()
 }
 
@@ -1295,11 +1342,9 @@ fn read_raw_manifest(
         .headers()
         .get("docker-content-digest")
         .is_some_and(|value| !value.is_empty());
-    let expected = if has_header {
-        Some(response_digest(loc, &response, "")?.to_owned())
-    } else {
-        is_valid_digest(reference).then(|| reference.to_owned())
-    };
+    let header_digest = has_header
+        .then(|| response_digest(loc, &response, "").map(str::to_owned))
+        .transpose()?;
     let known_length = response.headers().contains_key("content-length");
     let bytes = read_http_body(&mut response, MAX_MODULE_BLOB_BYTES).map_err(|error| {
         let message = match error {
@@ -1315,10 +1360,14 @@ fn read_raw_manifest(
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .filter(|value| !value.is_empty())
-        .unwrap_or("application/octet-stream")
-        .to_owned();
-    if let Some(expected) = expected
-        && !digest_matches(&expected, &bytes)
+        .map(normalize_media_type)
+        .unwrap_or_else(|| "application/octet-stream".to_owned());
+    // A registry may return a digest computed using a different algorithm.
+    // Verify both independently, hashing only once if the values coincide.
+    if !digest_matches(reference, &bytes)
+        || header_digest.as_deref().is_some_and(|header| {
+            header != reference && !digest_matches(header, &bytes)
+        })
     {
         // Without a length, ociclient buffers the body and checks it before returning.
         return Err(if known_length {
@@ -1343,12 +1392,14 @@ pub(crate) fn decode_manifest(raw: &RawManifest) -> Result<OciModuleManifest, St
         .map_err(|error| format!("cannot decode {media_type} content as manifest: {error}"))
 }
 
+pub(crate) const INVALID_REFERENCE: &str = "invalid OCI request: 404 Not Found: page not found";
+
 /// ociclient's error for a manifest reference that is neither a tag nor a digest.
 fn check_reference(loc: &RegistryLocation, reference: &str) -> Result<(), LoaderError> {
     if is_valid_tag(reference) || is_valid_digest(reference) {
         Ok(())
     } else {
-        Err(tags_error(loc, "invalid OCI request: 404 Not Found: page not found".to_owned()))
+        Err(tags_error(loc, INVALID_REFERENCE.to_owned()))
     }
 }
 
@@ -1441,10 +1492,13 @@ fn wire_errors(body: &[u8], headers: &HeaderMap) -> Option<Vec<WireError>> {
     serde_json::from_slice::<WireErrors>(body).ok().map(|response| response.errors)
 }
 
+fn normalize_media_type(content_type: &str) -> String {
+    content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase()
+}
+
 /// Ports ociclient's `isJSONMediaType`: `application/json` or an `application/*+json` suffix.
 fn is_json_media_type(content_type: &str) -> bool {
-    let media_type = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-    media_type
+    normalize_media_type(content_type)
         .strip_prefix("application/")
         .is_some_and(|subtype| subtype.split('+').any(|part| part == "json"))
 }

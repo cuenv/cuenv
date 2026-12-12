@@ -5,13 +5,22 @@ use std::collections::HashSet;
 use serde::Deserialize;
 
 use super::{
-    BADLY_FORMED_DIGEST, OciDescriptor, OciGet, RegistryLocation, TAG_PAGE_SIZE,
+    BADLY_FORMED_DIGEST, OciDescriptor, OciGet, OciMirrorDestination, RegistryLocation, TAG_PAGE_SIZE,
     UreqOciRegistryClient, check_oci_get, check_repository, digest_parts, has_wire_error,
     oci_get_error, read_raw_manifest, repository_url, tags_error, tags_next_url,
 };
 use crate::auth::read_http_body;
 use crate::auth::scope::Scope;
 use crate::error::LoaderError;
+
+const IMAGE_INDEX: &str = "application/vnd.oci.image.index.v1+json";
+
+fn fallback_tag(loc: &RegistryLocation, digest: &str) -> Result<String, LoaderError> {
+    let Some((algorithm, encoded)) = digest_parts(digest) else {
+        return Err(tags_error(loc, BADLY_FORMED_DIGEST.to_owned()));
+    };
+    Ok(format!("{algorithm}-{}", &encoded[..64]))
+}
 
 impl UreqOciRegistryClient {
     pub(super) fn referrers_at(
@@ -20,9 +29,7 @@ impl UreqOciRegistryClient {
         digest: &str,
     ) -> Result<Vec<OciDescriptor>, LoaderError> {
         check_repository(loc)?;
-        let Some((algorithm, encoded)) = digest_parts(digest) else {
-            return Err(tags_error(loc, BADLY_FORMED_DIGEST.to_owned()));
-        };
+        let tag = fallback_tag(loc, digest)?;
         let endpoint = repository_url(loc);
         // Like ociclient, request the default page size without sending `n`.
         let mut next = format!("{endpoint}/referrers/{digest}");
@@ -42,7 +49,6 @@ impl UreqOciRegistryClient {
                         status: Some(404), ..
                     }) => {
                         // Older registries expose the OCI image index at a fallback tag.
-                        let tag = format!("{algorithm}-{}", &encoded[..64]);
                         if let Some(index) = self.referrers_tag(loc, &tag)? {
                             descriptors.extend(parse_referrers(loc, &index)?);
                         }
@@ -66,6 +72,55 @@ impl UreqOciRegistryClient {
             })?;
         }
         Ok(descriptors)
+    }
+
+    pub(super) fn update_referrers_tag(
+        &self,
+        loc: &RegistryLocation,
+        subject: &str,
+        referrers: &[OciDescriptor],
+    ) -> Result<(), LoaderError> {
+        check_repository(loc)?;
+        let tag = fallback_tag(loc, subject)?;
+        let url = format!("{}/referrers/{subject}", repository_url(loc));
+        let pull = Scope::repository_pull(&loc.repository);
+        match self.get_oci_response(loc, &url, &pull, OciGet::Manifest, None) {
+            Ok(_) => return Ok(()), // The registry maintains the index itself.
+            Err(LoaderError::RegistryError { status: Some(404), .. }) => {}
+            Err(error) => return Err(error),
+        }
+
+        // Keep fields outside OciDescriptor (e.g. annotations) on existing entries.
+        let json_error = |error| tags_error(loc, format!("invalid referrers index: {error}"));
+        let mut index: serde_json::Value = match self.referrers_tag(loc, &tag)? {
+            Some(bytes) => serde_json::from_slice(&bytes).map_err(json_error)?,
+            None => serde_json::json!({
+                "schemaVersion": 2,
+                "mediaType": IMAGE_INDEX,
+                "manifests": [],
+            }),
+        };
+        let manifests = index.get_mut("manifests")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or_else(|| tags_error(loc, "invalid referrers index: missing manifests array".into()))?;
+        let mut seen: HashSet<_> = manifests.iter()
+            .filter_map(|item| item.get("digest")?.as_str().map(str::to_owned))
+            .collect();
+        let initial_len = manifests.len();
+        for descriptor in referrers {
+            if seen.insert(descriptor.digest.clone()) {
+                manifests.push(serde_json::to_value(descriptor).map_err(json_error)?);
+            }
+        }
+        if manifests.len() == initial_len {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(&index).map_err(json_error)?;
+        self.push_manifest_with_media_type(
+            &RegistryLocation { tag, ..loc.clone() },
+            &bytes,
+            IMAGE_INDEX,
+        )
     }
 
     /// Fetches the referrers tag, treating only `MANIFEST_UNKNOWN` as an absent index,

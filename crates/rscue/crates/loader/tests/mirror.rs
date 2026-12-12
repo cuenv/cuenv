@@ -2,7 +2,7 @@ use rscue_loader::mirror::{MirrorOptions, mirror};
 use rscue_loader::module::parse_version;
 use rscue_loader::publish::put_module;
 use rscue_loader::testing::MockRegistry;
-use rscue_loader::{CueRegistryConfig, OciRegistryClient, UreqOciRegistryClient};
+use rscue_loader::{CueRegistryConfig, OciMirrorSource, OciRegistryClient, UreqOciRegistryClient};
 
 fn client(host: &str) -> UreqOciRegistryClient {
     UreqOciRegistryClient::new(CueRegistryConfig::parse(host).unwrap())
@@ -149,7 +149,7 @@ fn copies_referrers_by_digest_even_when_the_module_is_already_present() {
     mirror(
         &source_client,
         &destination_client,
-        &[version],
+        std::slice::from_ref(&version),
         MirrorOptions { follow_dependencies: true, dry_run: false },
         |_| Ok(()),
     )
@@ -159,6 +159,14 @@ fn copies_referrers_by_digest_even_when_the_module_is_already_present() {
         destination.manifest_bytes("example.com/publish", &reference),
         Some(referrer),
     );
+    let descriptors = destination_client.list_referrers(&version, &published.manifest_digest).unwrap();
+    assert_eq!(descriptors.len(), 1);
+    assert_eq!(descriptors[0].digest, reference);
+
+    // A repeated mirror must not append duplicate descriptors or rewrite the index.
+    rscue_loader::mirror::mirror_version(&source_client, &destination_client, &version).unwrap();
+    let put_index = format!("PUT {REPOSITORY_API}/manifests/{}", location.tag);
+    assert_eq!(destination.requests().iter().filter(|req| *req == &put_index).count(), 1);
 }
 
 #[test]
@@ -761,4 +769,118 @@ fn reports_an_empty_config_descriptor_as_not_a_module() {
         fixture.error(),
         "cannot fetch example.com/publish@v0.1.0: example.com/publish@v0.1.0 does not resolve to a manifest (media type is \"application/vnd.oci.image.manifest.v1+json\")"
     );
+}
+
+#[test]
+fn mirrors_each_version_tag_even_if_manifests_are_identical() {
+    let fixture = ReferrerFixture::new();
+    let version = parse_version("example.com/publish@v0.1.1").unwrap();
+    let source = client(&fixture.source.host());
+    let destination = client(&fixture.destination.host());
+    let published = put_module(&source, &version, include_bytes!("fixtures/publish/module.zip"), None)
+        .unwrap();
+    assert_eq!(published.manifest_digest, fixture.module_digest);
+
+    rscue_loader::mirror::mirror_version(&source, &destination, &version).unwrap();
+    assert_eq!(
+        fixture.destination.manifest_bytes("example.com/publish", "v0.1.1"),
+        fixture.source.manifest_bytes("example.com/publish", "v0.1.1"),
+    );
+}
+
+#[test]
+fn rejects_replacement_referrer_even_with_a_matching_digest_header() {
+    let fixture = ReferrerFixture::new();
+    let manifest = referrer_manifest();
+    let digest = sha256_of(b"different manifest");
+    fixture.list(&digest, manifest.len());
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/manifests/{digest}"),
+        "200 OK",
+        &[("Content-Type", OCI_MANIFEST), ("Docker-Content-Digest", REFERRER_DIGEST)],
+        manifest.as_bytes(),
+    );
+    assert_eq!(
+        fixture.error(),
+        format!(
+            "cannot mirror example.com/publish@v0.1.0: failed to read referrer manifest {digest}: digest mismatch when reading blob"
+        )
+    );
+}
+
+#[test]
+fn normalizes_case_and_parameters_of_manifest_content_type() {
+    let fixture = ReferrerFixture::new();
+    let manifest = fixture.source.manifest_bytes("example.com/publish", "v0.1.0").unwrap();
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/manifests/v0.1.0"),
+        "200 OK",
+        &[("Content-Type", "Application/vnd.oci.image.manifest.v1+JSON; charset=utf-8")],
+        &manifest,
+    );
+    mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
+}
+
+#[test]
+fn merges_existing_fallback_descriptors_without_dropping_metadata() {
+    let fixture = ReferrerFixture::new();
+    let manifest = referrer_manifest();
+    fixture.list(REFERRER_DIGEST, manifest.len());
+    fixture.serve_referrer(REFERRER_DIGEST, manifest.as_bytes());
+
+    let tag = fixture.module_digest.replace(':', "-");
+    let existing = serde_json::json!({
+        "schemaVersion": 2,
+        "mediaType": OCI_INDEX,
+        "manifests": [{
+            "mediaType": OCI_MANIFEST,
+            "digest": sha256_of(b"other signature"),
+            "size": 15,
+            "annotations": { "example.com/key": "value" }
+        }]
+    });
+    fixture.destination.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/manifests/{tag}"),
+        "200 OK",
+        &[("Content-Type", OCI_INDEX)],
+        &serde_json::to_vec(&existing).unwrap(),
+    );
+
+    mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
+
+    let bytes = fixture.destination.manifest_bytes("example.com/publish", &tag).unwrap();
+    let updated: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(updated["manifests"][0], existing["manifests"][0]);
+    assert_eq!(updated["manifests"][1]["digest"], REFERRER_DIGEST);
+}
+
+#[test]
+fn does_not_write_a_fallback_index_when_referrers_are_native() {
+    let fixture = ReferrerFixture::new();
+    let manifest = referrer_manifest();
+    fixture.list(REFERRER_DIGEST, manifest.len());
+    fixture.serve_referrer(REFERRER_DIGEST, manifest.as_bytes());
+    fixture.destination.respond_to_oci_request(
+        "GET",
+        &fixture.list_path(),
+        "200 OK",
+        &[("Content-Type", OCI_INDEX)],
+        br#"{"schemaVersion":2,"manifests":[]}"#,
+    );
+
+    mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
+
+    let tag = fixture.module_digest.replace(':', "-");
+    assert!(fixture.destination.manifest_bytes("example.com/publish", &tag).is_none());
+}
+
+#[test]
+fn rejects_a_mutable_tag_as_a_referrer_digest() {
+    let fixture = ReferrerFixture::new();
+    fixture.list("latest", 42);
+    assert!(fixture.error().contains("failed to get referrer manifest latest"));
+    assert!(!fixture.destination.requests().iter().any(|r| r.contains("latest")));
 }
