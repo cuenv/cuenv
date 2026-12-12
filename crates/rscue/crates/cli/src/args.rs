@@ -79,6 +79,8 @@ pub struct ModArgs {
 /// `rscue mod` subcommands.
 #[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
 pub enum ModCommand {
+    /// Add and upgrade module dependencies.
+    Get(ModGetArgs),
     /// Initialize a new module in the current directory.
     #[command(args_override_self = true)]
     Init(ModInitArgs),
@@ -88,6 +90,13 @@ pub enum ModCommand {
     /// Download and tidy module dependencies.
     #[command(args_override_self = true)]
     Tidy(ModTidyArgs),
+}
+
+/// Arguments for `rscue mod get <module>[@version] ...`.
+#[derive(Clone, Debug, Args, PartialEq, Eq)]
+pub struct ModGetArgs {
+    #[arg(required = true)]
+    pub args: Vec<String>,
 }
 
 /// Arguments for `rscue mod init [module]`.

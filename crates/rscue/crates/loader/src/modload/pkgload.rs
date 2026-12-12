@@ -421,7 +421,7 @@ pub(super) fn query_import(
 }
 
 /// Ports Go's modload.LatestVersion, preferring stable versions when available.
-fn latest_version(versions: &[String]) -> Option<&str> {
+pub(super) fn latest_version(versions: &[String]) -> Option<&str> {
     // max_by picks the last tied element; Go keeps the first version.
     versions
         .iter()

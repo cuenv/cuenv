@@ -1,4 +1,4 @@
-//! Runs Go `cue`'s own testscript files for `mod init`, `mod tidy` and `mod resolve`
+//! Runs Go `cue`'s own testscript files for `mod get`, `mod init`, `mod resolve` and `mod tidy`
 //! (`tests/testdata/go_scripts`) against `rscue`.
 //!
 //! Supports the testscript commands used by the fixtures, including `cp`, `chmod`, and
@@ -93,7 +93,6 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         41,
         "loader: external dependency errors lack import and cache setup context",
     ),
-    ("registry_nocache", 45, "mod get is a later slice"),
     ("registry_nocache", 53, "mod publish is a later slice"),
 ];
 

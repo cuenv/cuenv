@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use rscue_loader::module::go_quote;
 
-use super::{Cli, Command, ModArgs, ModCommand, ModInitArgs, ModResolveArgs, ModTidyArgs};
+use super::{Cli, Command, ModArgs, ModCommand, ModGetArgs, ModInitArgs, ModResolveArgs, ModTidyArgs};
 
 pub(crate) struct ModInvocation {
     pub chdir: Option<PathBuf>,
@@ -51,21 +51,25 @@ fn take_leading_chdir<'a>(args: &mut Vec<&'a str>) -> Option<&'a str> {
 fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     let position = command_position(&args);
     let command = position.map_or("", |index| args[index]);
-    let local_flags = match command {
-        "init" => INIT_FLAGS,
-        "resolve" => RESOLVE_FLAGS,
-        "tidy" => TIDY_FLAGS,
-        _ => &[],
+    let local_flags: Option<&[Flag]> = match command {
+        "get" => Some(&[]),
+        "init" => Some(INIT_FLAGS),
+        "resolve" => Some(RESOLVE_FLAGS),
+        "tidy" => Some(TIDY_FLAGS),
+        _ => None,
     };
-    let group = local_flags.is_empty();
+    let group = local_flags.is_none();
     if !group {
         args.remove(position.expect("a matched subcommand has a position"));
     }
 
-    let flags = ParsedFlags::parse(&args, local_flags, group)
+    let flags = ParsedFlags::parse(&args, local_flags.unwrap_or_default(), group)
         .map_err(|message| (1, format!("{message}\n")))?;
     if flags.enabled("help") {
         return Err((0, help(command)));
+    }
+    if command == "get" && flags.positional.is_empty() {
+        return Err((1, "requires at least 1 arg(s), only received 0\n".into()));
     }
 
     let positional = flags
@@ -74,6 +78,7 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
         .map(|arg| (*arg).to_owned())
         .collect();
     let command = match command {
+        "get" => ModCommand::Get(ModGetArgs { args: positional }),
         "init" => ModCommand::Init(ModInitArgs {
             args: positional,
             force: flags.enabled("force"),
@@ -329,6 +334,37 @@ fn skip_unknown_value<'a, 'b>(args: &'a [&'b str]) -> &'a [&'b str] {
 // Help text from CUE v0.18.0's cmd/cue/cmd/mod*.go and Cobra's usage template.
 fn help(command: &str) -> String {
     let (body, footer) = match command {
+        "get" => (
+            r#"Get updates module dependencies, fetching new dependencies if
+needed and changing versions to specified versions. It can downgrade
+a version only when a higher version is not required by other
+dependencies.
+
+Each argument specifies a module path and optionally a version
+suffix. If there is no version suffix, the latest non-prerelease version
+of the module will be requested; alternatively a suffix of "@latest"
+also specifies the latest version.
+
+A version suffix can contain a major version only (@v1), a major and minor
+version (@v1.2) or full version (@v1.2.3). If minor or patch version is omitted, the
+latest non-prerelease version will be chosen that has the same major
+and minor versions.
+
+If the desired version cannot be chosen (for example because a
+dependency already uses a later version than the desired version),
+this command will fail.
+
+See "cue help environment" for details on how $CUE_REGISTRY is used to
+determine the modules registry.
+
+Usage:
+  cue mod get [flags]
+
+Flags:
+  -h, --help[=true|false]   help for get
+"#,
+            "",
+        ),
         "init" => (
             r#"Init initializes a cue.mod directory in the current directory, in effect
 creating a new module rooted at the current directory. The cue.mod

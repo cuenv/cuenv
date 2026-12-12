@@ -111,7 +111,7 @@ fn parse_bool_flag(flag: &str, value: Option<&str>) -> Result<bool, CliError> {
 }
 
 /// Go `suggestModCommand`.
-fn suggest_mod_command(error: TidyError) -> CliError {
+pub(super) fn suggest_mod_command(error: TidyError) -> CliError {
     CliError::Plain(match error {
         TidyError::NotTidy(reason) if reason.is_empty() => {
             "module is not tidy, use 'cue mod tidy'".into()
@@ -129,14 +129,26 @@ fn invalid_generated_file(path: &Path, error: ModFileError) -> CliError {
     ))
 }
 
-/// Go `writeModuleFile` and `writeFileIfChanged`, preserving mtime on a no-op.
+/// Go `writeModuleFile`, including creation of a new local file.
 fn write_module_file(fs: &OsFileSystem, path: &Path, data: &str) -> Result<(), CliError> {
-    match fs.read_bytes(path) {
-        Ok(old) if old == data.as_bytes() => return Ok(()),
+    let old = match fs.read_bytes(path) {
+        Ok(old) => Some(old),
         Err(error) if error.kind != VfsErrorKind::NotFound => {
             return Err(read_path_error(path, error));
         }
-        _ => {}
+        Err(_) => None,
+    };
+    write_file_if_changed(path, old.as_deref(), data)
+}
+
+/// Go `writeFileIfChanged`, preserving mtime on a no-op.
+pub(super) fn write_file_if_changed(
+    path: &Path,
+    old: Option<&[u8]>,
+    data: &str,
+) -> Result<(), CliError> {
+    if old == Some(data.as_bytes()) {
+        return Ok(());
     }
     let mut file = File::create(path).map_err(|error| path_error("open", path, error))?;
     file.write_all(data.as_bytes())
@@ -166,27 +178,40 @@ struct LazyRegistry<'a, P> {
 impl<P: ModFileParser> LazyRegistry<'_, P> {
     fn registry(&self) -> Result<&CacheRegistry<UreqOciRegistryClient, &P>, TidyError> {
         self.inner
-            .get_or_init(|| {
-                let config = CueRegistryConfig::from_env().map_err(TidyError::RegistryConfig)?;
-                let cache = CueCacheLayout::discover_from_env().ok_or_else(|| {
-                    let reason = if cfg!(any(target_os = "macos", target_os = "ios")) {
-                        "$HOME is not defined"
-                    } else {
-                        "neither $XDG_CACHE_HOME nor $HOME are defined"
-                    };
-                    TidyError::Other(format!(
-                        "cannot determine system cache directory (consider setting $CUE_CACHE_DIR): {reason}"
-                    ))
-                })?;
-                Ok(CacheRegistry::new(
-                    UreqOciRegistryClient::new(config),
-                    cache,
-                    self.parser,
-                ))
-            })
+            .get_or_init(|| new_registry(self.parser))
             .as_ref()
             .map_err(Clone::clone)
     }
+}
+
+/// Go `getRegistry`, resolving the registry and cache configuration.
+pub(super) fn new_registry<P: ModFileParser>(
+    parser: P,
+) -> Result<CacheRegistry<UreqOciRegistryClient, P>, TidyError> {
+    let config = CueRegistryConfig::from_env().map_err(TidyError::RegistryConfig)?;
+    let cache = CueCacheLayout::discover_from_env().ok_or_else(|| {
+        let reason = if cfg!(any(target_os = "macos", target_os = "ios")) {
+            "$HOME is not defined"
+        } else {
+            "neither $XDG_CACHE_HOME nor $HOME are defined"
+        };
+        TidyError::Other(format!(
+            "cannot determine system cache directory (consider setting $CUE_CACHE_DIR): {reason}"
+        ))
+    })?;
+    if let Some(path) = cache.mod_dir.parent()
+        && fs::metadata(path).is_ok_and(|metadata| !metadata.is_dir())
+    {
+        return Err(TidyError::Other(format!(
+            "{} is not a directory",
+            go_quote(&path.to_string_lossy(), '"')
+        )));
+    }
+    Ok(CacheRegistry::new(
+        UreqOciRegistryClient::new(config),
+        cache,
+        parser,
+    ))
 }
 
 impl<P: ModFileParser> Registry for LazyRegistry<'_, P> {

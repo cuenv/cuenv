@@ -1,4 +1,4 @@
-//! Module dependency tidying, ported from Go CUE's internal/mod/modload.
+//! Module dependency maintenance, ported from Go CUE's internal/mod/modload.
 
 mod imports;
 mod mvs;
@@ -6,9 +6,11 @@ mod pkgload;
 mod replace;
 mod requirements;
 mod tidy;
+pub(crate) mod update;
 
 pub use crate::mod_registry::{CacheRegistry, Registry};
 pub use crate::modload_error::{TidyError, format_path_error, format_vfs_path_error};
 pub use tidy::{TidyOptions, TidyResult, check_tidy, tidy};
+pub use update::update_versions;
 
 use crate::modload_error::read_error;

@@ -164,7 +164,7 @@ fn tidy_impl(
 }
 
 /// Ports modload.readPublishedModuleFile.
-fn read_published(
+pub(super) fn read_published(
     fs: &impl FileSystem,
     parser: &impl ModFileParser,
     root: &Path,
@@ -366,7 +366,7 @@ fn merge_requirements<'a>(
 }
 
 /// Ports modload.modfileFromRequirements.
-fn modfile_from_requirements(
+pub(super) fn modfile_from_requirements(
     base: &ModuleFile,
     roots: &Roots,
     versions: &BTreeMap<String, String>,

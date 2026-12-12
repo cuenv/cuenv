@@ -3,6 +3,7 @@
 pub mod eval;
 pub mod export;
 pub mod login;
+pub mod mod_get;
 pub mod mod_init;
 pub mod mod_resolve;
 pub mod mod_tidy;
@@ -14,6 +15,7 @@ pub mod vet;
 pub use eval::EvalCommand;
 pub use export::ExportCommand;
 pub use login::LoginCommand;
+pub use mod_get::ModGetCommand;
 pub use mod_init::ModInitCommand;
 pub use mod_resolve::ModResolveCommand;
 pub use mod_tidy::ModTidyCommand;
@@ -33,6 +35,7 @@ pub fn build_command(cli: Cli) -> Box<dyn CliCommand> {
         Command::Version(_) => Box::new(VersionCommand),
         Command::Login(args) => Box::new(LoginCommand::new(args)),
         Command::Mod(args) => match args.command {
+            ModCommand::Get(args) => Box::new(ModGetCommand::new(args)),
             ModCommand::Init(args) => Box::new(ModInitCommand::new(args)),
             ModCommand::Resolve(args) => Box::new(ModResolveCommand::new(args)),
             ModCommand::Tidy(args) => Box::new(ModTidyCommand::new(args)),

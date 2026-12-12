@@ -14,6 +14,9 @@ pub enum TidyError {
     /// Go's ErrModuleNotTidy, with an optional reason.
     #[error("module is not tidy{}", if .0.is_empty() { String::new() } else { format!(": {}", .0) })]
     NotTidy(String),
+    /// The query matched no versions, or its module path could not be queried.
+    #[error("no versions found{0}")]
+    NoVersionsFound(String),
     /// A registry error that already identifies its module version.
     #[error("{0}")]
     RegistryModule(String),
@@ -96,8 +99,9 @@ impl TidyError {
 
     pub(crate) fn has_registry_context(&self) -> bool {
         match self {
-            Self::RegistryModule(_) | Self::RegistryEncoding { .. } => true,
-            Self::RegistryFile { .. } => !self.is_no_language_version(),
+            Self::RegistryModule(_) | Self::RegistryEncoding { .. } | Self::RegistryFile { .. } => {
+                true
+            }
             Self::RegistryFailure { source, .. } => match source {
                 LoaderError::ModuleNotFound { .. }
                 | LoaderError::RegistryError {
@@ -106,6 +110,20 @@ impl TidyError {
                 LoaderError::RegistryError { host, .. } => !host.is_empty(),
                 _ => false,
             },
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_module_not_found(&self) -> bool {
+        match self {
+            Self::RegistryFailure { source, .. } | Self::Loader(source) => matches!(
+                source,
+                LoaderError::ModuleNotFound { .. }
+                    | LoaderError::RegistryError {
+                        status: Some(403 | 404),
+                        ..
+                    }
+            ),
             _ => false,
         }
     }
