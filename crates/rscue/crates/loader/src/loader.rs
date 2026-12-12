@@ -221,6 +221,8 @@ pub struct CueModuleRegistry<F, M, R> {
     /// Parsed `cue.mod/module.cue` contexts keyed by `(root, version)`; module files are
     /// consulted once per import, so caching avoids re-reading and re-parsing them.
     module_cache: Mutex<FxHashMap<(PathBuf, Option<String>), ModuleContext>>,
+    /// Expanded build lists keyed by main-module root, computed at most once per load.
+    build_lists: Mutex<FxHashMap<PathBuf, BTreeMap<String, String>>>,
 }
 
 impl<F: FileSystem> CueModuleRegistry<F, CueModFileParser, OfflineRegistryClient> {
@@ -232,6 +234,7 @@ impl<F: FileSystem> CueModuleRegistry<F, CueModFileParser, OfflineRegistryClient
             registry: OfflineRegistryClient,
             allow_disk_cache_write: false,
             module_cache: Mutex::default(),
+            build_lists: Mutex::default(),
         }
     }
 }
@@ -245,6 +248,7 @@ impl CueModuleRegistry<OsFileSystem, CueModFileParser, UreqOciRegistryClient> {
             registry: UreqOciRegistryClient::default(),
             allow_disk_cache_write: true,
             module_cache: Mutex::default(),
+            build_lists: Mutex::default(),
         }
     }
 }
@@ -258,6 +262,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             registry,
             allow_disk_cache_write,
             module_cache: Mutex::default(),
+            build_lists: Mutex::default(),
         }
     }
 
@@ -422,6 +427,28 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
     }
 
     fn build_list(
+        &self,
+        main: &ModuleContext,
+        options: &LoadOptions,
+    ) -> Result<BTreeMap<String, String>, LoaderError> {
+        let cached = self
+            .build_lists
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&main.root)
+            .cloned();
+        if let Some(list) = cached {
+            return Ok(list);
+        }
+        let list = self.build_list_uncached(main, options)?;
+        self.build_lists
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(main.root.clone(), list.clone());
+        Ok(list)
+    }
+
+    fn build_list_uncached(
         &self,
         main: &ModuleContext,
         options: &LoadOptions,

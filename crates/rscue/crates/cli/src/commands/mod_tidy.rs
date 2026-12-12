@@ -29,11 +29,11 @@ impl ModTidyCommand {
         Self { args }
     }
 
-    /// Go `runModTidy`.
+    /// Go `runModTidy`. Reads go through `fs`; writes and removals go to the OS file system.
     fn execute_with(
         &self,
         ctx: &mut CliContext<'_>,
-        fs: &impl FileSystem,
+        fs: &OsFileSystem,
         parser: &impl ModFileParser,
     ) -> Result<i32, CliError> {
         let check = parse_bool_flag("--check", self.args.check.as_deref())?;
@@ -128,7 +128,7 @@ fn invalid_generated_file(path: &Path, error: ModFileError) -> CliError {
 }
 
 /// Go `writeModuleFile` and `writeFileIfChanged`, preserving mtime on a no-op.
-fn write_module_file(fs: &impl FileSystem, path: &Path, data: &str) -> Result<(), CliError> {
+fn write_module_file(fs: &OsFileSystem, path: &Path, data: &str) -> Result<(), CliError> {
     match fs.read_bytes(path) {
         Ok(old) if old == data.as_bytes() => return Ok(()),
         Err(error) if error.kind != VfsErrorKind::NotFound => {
@@ -142,7 +142,7 @@ fn write_module_file(fs: &impl FileSystem, path: &Path, data: &str) -> Result<()
 }
 
 /// Go `os.Remove` removes a file or empty directory.
-fn remove_local_file(fs: &impl FileSystem, path: &Path) -> Result<(), CliError> {
+fn remove_local_file(fs: &OsFileSystem, path: &Path) -> Result<(), CliError> {
     let result = if fs.is_dir_no_follow(path) {
         fs::remove_dir(path)
     } else {
