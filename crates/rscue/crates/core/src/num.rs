@@ -33,6 +33,8 @@ const MAX_EXACT_SCALE_DIFF: u64 = 1024;
 pub enum NumericError {
     #[error("invalid numeric literal: {0}")]
     InvalidLiteral(String),
+    #[error("error converting number to decimal: exponent out of range in number {0:?}")]
+    DecimalExponentOutOfRange(String),
     #[error("division by zero")]
     DivisionByZero,
     #[error("numeric overflow: {0}")]
@@ -845,6 +847,7 @@ impl NumericOps for CueNumericOps {
 /// Supports decimal, `0x`/`0X`, `0o`, `0b`, interstitial `_`, SI (`K`,`M`,`G`,`T`,`P`),
 /// and IEC (`Ki`,`Mi`,`Gi`,`Ti`,`Pi`) multipliers (including fractional SI/IEC
 /// literals truncated toward zero).
+/// Use [`check_cue_decimal_range`] to enforce the exponent limits on source literals.
 pub fn parse_cue_number(s: &str) -> Result<CueNumber, NumericError> {
     if s.is_empty() {
         return Err(NumericError::InvalidLiteral(s.to_string()));
@@ -889,6 +892,59 @@ pub fn parse_cue_number(s: &str) -> Result<CueNumber, NumericError> {
     } else {
         let val = parse_decimal_int(rest, neg, s)?;
         Ok(CueNumber::Int(val))
+    }
+}
+
+/// Checks a lexed decimal literal against Go CUE's decimal exponent limits (apd's
+/// `SetString`): the written exponent must fit an `i32`; unless the coefficient is zero, the
+/// written exponent, the last digit's exponent and the adjusted exponent must lie within
+/// ±100000.
+pub fn check_cue_decimal_range(literal: &str) -> Result<(), NumericError> {
+    const MAX_EXPONENT: i64 = 100_000;
+
+    let literal = literal.strip_prefix(['-', '+']).unwrap_or(literal);
+    // The shortest out-of-range spelling is eight bytes, for example `1e100001`.
+    if literal.len() < 8 || matches!(literal.as_bytes(), [b'0', b'x' | b'X' | b'o' | b'b', ..]) {
+        return Ok(());
+    }
+    fn digits(s: &str) -> impl Iterator<Item = u8> + '_ {
+        s.bytes().filter(u8::is_ascii_digit)
+    }
+    let (mantissa, written) = literal.split_once(['e', 'E']).unwrap_or((literal, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let magnitude = digits(written).try_fold(0_i64, |magnitude, digit| {
+        let magnitude = magnitude * 10 + i64::from(digit - b'0');
+        (magnitude <= 1 << 31).then_some(magnitude)
+    });
+    let exponent = magnitude
+        .map(|magnitude| {
+            if written.starts_with('-') {
+                -magnitude
+            } else {
+                magnitude
+            }
+        })
+        .filter(|&exponent| i32::try_from(exponent).is_ok());
+    let fraction_digits = digits(fraction).count() as i64;
+    let significant_digits = digits(whole)
+        .chain(digits(fraction))
+        .skip_while(|&digit| digit == b'0')
+        .count() as i64;
+
+    let in_range = match exponent {
+        None => false,
+        Some(_) if significant_digits == 0 => true,
+        Some(exponent) => {
+            let last_digit = exponent - fraction_digits;
+            exponent.abs() <= MAX_EXPONENT
+                && last_digit >= -MAX_EXPONENT
+                && last_digit + significant_digits - 1 <= MAX_EXPONENT
+        }
+    };
+    if in_range {
+        Ok(())
+    } else {
+        Err(NumericError::DecimalExponentOutOfRange(literal.to_owned()))
     }
 }
 
@@ -1121,13 +1177,16 @@ fn parse_float_body(rest: &str, neg: bool, orig: &str) -> Result<CueFloat, Numer
             ('+', exp_s)
         };
         let ec = validate_and_strip_underscores(exp_digits, |c| c.is_ascii_digit(), orig)?;
-        let exp_val: i64 = ec
-            .parse()
-            .map_err(|_| NumericError::Overflow(format!("float exponent overflow in {orig}")))?;
-        if exp_val > MAX_FLOAT_EXPONENT {
-            return Err(NumericError::Overflow(format!(
-                "float exponent overflow in {orig}"
-            )));
+        match ec.parse::<i64>() {
+            Ok(exp_val) if exp_val <= MAX_FLOAT_EXPONENT => {}
+            _ if clean.bytes().all(|byte| matches!(byte, b'0' | b'.' | b'-')) => {
+                return Ok(CueFloat::zero());
+            }
+            _ => {
+                return Err(NumericError::Overflow(format!(
+                    "float exponent overflow in {orig}"
+                )));
+            }
         }
         clean.push('e');
         clean.push(exp_sign);
@@ -1136,6 +1195,9 @@ fn parse_float_body(rest: &str, neg: bool, orig: &str) -> Result<CueFloat, Numer
 
     let bd = BigDecimal::from_str(&clean)
         .map_err(|_| NumericError::InvalidLiteral(orig.to_string()))?;
+    if bd.fractional_digit_count().unsigned_abs() > MAX_FLOAT_EXPONENT as u64 && bd.is_zero() {
+        return Ok(CueFloat::zero());
+    }
     CueFloat::from_bigdecimal(bd)
 }
 
@@ -1213,6 +1275,87 @@ mod tests {
             assert!(
                 parse_cue_number(bad).is_err(),
                 "expected '{bad}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn decimal_literal_exponents_outside_range() {
+        for literal in [
+            "1e100001",
+            "1e-100001",
+            "1e-100020",
+            "10e100000",
+            "123e99999",
+            "0.1e100001",
+            "1.5e-100000",
+            "1.0e-100000",
+            "1.50e-99999",
+            "0.5e-100000",
+            "0.123e-99998",
+            "1e2147483648",
+            "1e-2147483649",
+            "1_0e100000",
+            "1E+100_001",
+            "1e-999999999999999999999999999999",
+            "0e2147483648",
+            "0e-2147483649",
+            ".0e2147483648",
+            "0e1_0000_0000_000",
+        ] {
+            assert_eq!(
+                check_cue_decimal_range(literal),
+                Err(NumericError::DecimalExponentOutOfRange(literal.into()))
+            );
+        }
+        assert_eq!(
+            check_cue_decimal_range("-1e100001")
+                .unwrap_err()
+                .to_string(),
+            "error converting number to decimal: exponent out of range in number \"1e100001\""
+        );
+    }
+
+    #[test]
+    fn decimal_literal_exponents_within_range() {
+        for literal in [
+            "1e100000",
+            "1e-100000",
+            "0e100001",
+            "0.00e100001",
+            "0.1e-99999",
+            "0.1e100000",
+            "1.0e100000",
+            "10.0e99999",
+            "99.9e99999",
+            "9.99e100000",
+            "1.5e100000",
+            "123e99998",
+            "15e-100000",
+            "12.5e-99999",
+            "0.05e-99998",
+            "1e99999",
+            "1.e-100000",
+            "1E+0_100_000",
+            "0x1e100001",
+            "0.0_5e-99998",
+        ] {
+            assert_eq!(check_cue_decimal_range(literal), Ok(()), "{literal}");
+        }
+    }
+
+    #[test]
+    fn zero_literals_accept_any_exponent_that_fits_an_i32() {
+        for literal in [
+            "0e2147483647",
+            "-0e-2147483648",
+            "0.00e-2147483648",
+            "0e100001",
+        ] {
+            assert_eq!(check_cue_decimal_range(literal), Ok(()), "{literal}");
+            assert_eq!(
+                parse_cue_number(literal),
+                Ok(CueNumber::Float(CueFloat::zero()))
             );
         }
     }

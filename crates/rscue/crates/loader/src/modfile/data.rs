@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use rscue_core::num::check_cue_decimal_range;
 use rscue_core::{FileId, Severity, Span, Spanned, StrId, VecDiagnosticSink, parse_cue_number};
 use rscue_parser::{
     AstArena, Decl, DeclId, EmbeddingKind, Expr, ExprId, FieldConstraint, FieldLabel, FieldLabelKind,
@@ -740,8 +741,8 @@ impl DataMode<'_> {
                 }
             }
             Expr::Int(value) => self.check_number(value.raw, span),
-            Expr::Float(_)
-            | Expr::String(_)
+            Expr::Float(value) => self.check_number(value.raw, span),
+            Expr::String(_)
             | Expr::Bytes(_)
             | Expr::Bool { .. }
             | Expr::Null(_)
@@ -774,11 +775,8 @@ impl DataMode<'_> {
 
     fn check_sign(&mut self, span: Span, sign: char, operand: &Expr, active: bool) {
         let (literal, kind) = match operand {
-            Expr::Int(value) => {
-                self.check_number(value.raw, value.span);
-                return;
-            }
-            Expr::Float(_) => return,
+            Expr::Int(value) => return self.check_number(value.raw, value.span),
+            Expr::Float(value) => return self.check_number(value.raw, value.span),
             Expr::Bool { value: true, .. } => ("true", "bool"),
             Expr::Bool { value: false, .. } => ("false", "bool"),
             Expr::Null(_) => ("null", "null"),
@@ -802,7 +800,9 @@ impl DataMode<'_> {
     }
 
     fn check_number(&mut self, raw: StrId, span: Span) {
-        if !literal::has_fractional_scaled_value(self.arena.str(raw)) {
+        let raw = self.arena.str(raw);
+        let range_error = check_cue_decimal_range(raw).err();
+        if range_error.is_none() && !literal::has_fractional_scaled_value(raw) {
             return;
         }
         // Number parsing errors refer to enclosing field labels without list indices.
@@ -818,9 +818,12 @@ impl DataMode<'_> {
         if !field.is_empty() {
             let _ = write!(message, "{field}: ");
         }
-        message.push_str(
-            "invalid module file syntax: parse error: number cannot be represented as int",
-        );
+        message.push_str("invalid module file syntax: ");
+        if let Some(err) = range_error {
+            let _ = write!(message, "{err}");
+        } else {
+            message.push_str("parse error: number cannot be represented as int");
+        }
         self.number_errors.push((span, message));
     }
 }

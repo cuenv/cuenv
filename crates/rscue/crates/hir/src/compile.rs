@@ -2,6 +2,7 @@
 //! label desugaring, field conjunct merging, eager literal/number decoding,
 //! and static-dispatch scope resolution.
 
+use rscue_core::num::check_cue_decimal_range;
 use rscue_core::{
     AttrTarget, BoundOp, CueNumber, DiagnosticSink, FxInterner, Idx, IdxRange, Interner, LabelId,
     LabelKind, PkgId, Span, Spanned, StrId, parse_cue_number,
@@ -22,7 +23,7 @@ use crate::hir::{
     HirDeclId, HirDisjunctionArm, HirDynamicField, HirDynamicFieldId, HirEllipsis, HirEllipsisId,
     HirExpr, HirExprId, HirFallback, HirField, HirFieldConjunct, HirInterpPart, HirLet, HirLetId,
     HirListEllipsis, HirModule, HirModuleId, HirPackage, HirPackageId, HirPattern, HirPatternId,
-    HirStruct, HirStructId, HirUnaryOp, ImportRef,
+    HirStruct, HirStructId, HirUnaryOp, ImportRef, ResolvedRef, UniverseSymbol,
 };
 use crate::scope::{CueScopeResolver, ScopeKind, ScopeResolver};
 
@@ -1738,48 +1739,10 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 span: *span,
             }),
             ast::Expr::Int(lit) => {
-                let raw = ctx.ast.str(lit.raw);
-                match parse_cue_number(raw) {
-                    Ok(CueNumber::Int(value)) => hir.alloc_expr(HirExpr::Int {
-                        value,
-                        span: lit.span,
-                    }),
-                    Ok(CueNumber::Float(value)) => hir.alloc_expr(HirExpr::Float {
-                        value,
-                        span: lit.span,
-                    }),
-                    Err(err) => {
-                        emit_error(
-                            diags,
-                            E_INVALID_NUMBER,
-                            lit.span,
-                            format!("invalid integer literal '{raw}': {err}"),
-                        );
-                        hir.alloc_expr(HirExpr::Error(lit.span))
-                    }
-                }
+                lower_number(ctx.ast.str(lit.raw), lit.span, "integer", hir, diags)
             }
             ast::Expr::Float(lit) => {
-                let raw = ctx.ast.str(lit.raw);
-                match parse_cue_number(raw) {
-                    Ok(CueNumber::Float(value)) => hir.alloc_expr(HirExpr::Float {
-                        value,
-                        span: lit.span,
-                    }),
-                    Ok(CueNumber::Int(value)) => hir.alloc_expr(HirExpr::Int {
-                        value,
-                        span: lit.span,
-                    }),
-                    Err(err) => {
-                        emit_error(
-                            diags,
-                            E_INVALID_NUMBER,
-                            lit.span,
-                            format!("invalid float literal '{raw}': {err}"),
-                        );
-                        hir.alloc_expr(HirExpr::Error(lit.span))
-                    }
-                }
+                lower_number(ctx.ast.str(lit.raw), lit.span, "float", hir, diags)
             }
             ast::Expr::String(lit) => {
                 let decoded = decode_string_lit(lit, ctx.ast, diags);
@@ -2087,6 +2050,44 @@ fn lower_attr(
         target,
         span: attr.span,
     })
+}
+
+fn lower_number<D: DiagnosticSink>(
+    raw: &str,
+    span: Span,
+    kind: &str,
+    hir: &mut HirArena,
+    diags: &mut D,
+) -> HirExprId {
+    if let Err(err) = check_cue_decimal_range(raw) {
+        // A direct reference to the builtin keeps this a field error even if `error` is shadowed.
+        let func = hir.alloc_expr(HirExpr::Ref {
+            reference: ResolvedRef::Universe(UniverseSymbol::Error),
+            span,
+        });
+        let value = hir.intern_str(&err.to_string());
+        let arg = hir.alloc_expr(HirExpr::String { value, span });
+        let args = hir.alloc_expr_list([arg]);
+        return hir.alloc_expr(HirExpr::Call {
+            func,
+            args,
+            ellipsis: None,
+            span,
+        });
+    }
+    match parse_cue_number(raw) {
+        Ok(CueNumber::Int(value)) => hir.alloc_expr(HirExpr::Int { value, span }),
+        Ok(CueNumber::Float(value)) => hir.alloc_expr(HirExpr::Float { value, span }),
+        Err(err) => {
+            emit_error(
+                diags,
+                E_INVALID_NUMBER,
+                span,
+                format!("invalid {kind} literal '{raw}': {err}"),
+            );
+            hir.alloc_expr(HirExpr::Error(span))
+        }
+    }
 }
 
 fn decode_string_lit<D: DiagnosticSink>(

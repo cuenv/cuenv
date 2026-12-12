@@ -466,3 +466,32 @@ fn help_mod_reports_unknown_topics_and_bad_flags_as_cobra_does() {
         "invalid argument \"x\" for \"-C, --chdir\" flag: must be the first argument\n",
     );
 }
+
+#[test]
+fn fix_rejects_number_literals_outside_the_decimal_exponent_range() {
+    // Go's apd limits: each written exponent and the adjusted exponent within
+    // ±100000, and the last digit's exponent at least -100000; zero is exempt.
+    for literal in [
+        "1e100001",
+        "1e-100001",
+        "10e100000",
+        "0.1e100001",
+        "1.5e-100000",
+    ] {
+        let original = format!("module: \"foo.com\"\nx: {literal}\n");
+        let dir = module_dir(&original);
+
+        assert_failure(
+            rscue(dir.path(), &["mod", "fix"]),
+            &format!(
+                "x: invalid module file syntax: error converting number to decimal: exponent out of range in number \"{literal}\":\n    ./cue.mod/module.cue:2:4\n"
+            ),
+        );
+        assert_eq!(module_file(dir.path()), original);
+    }
+    for literal in ["1e100000", "1e-100000", "0e100001", "123e99998"] {
+        let dir = module_dir(&format!("module: \"foo.com\"\nx: {literal}\n"));
+        let output = rscue(dir.path(), &["mod", "fix"]);
+        assert!(output.status.success(), "{literal}: {output:?}");
+    }
+}
