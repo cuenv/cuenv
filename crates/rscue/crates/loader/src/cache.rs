@@ -590,7 +590,7 @@ impl CollisionChecker {
 
 /// Go `path.Clean(p) == p` for a relative slash path: non-empty, with no empty, `.` or `..`
 /// elements.
-fn is_clean_path(path: &str) -> bool {
+pub(crate) fn is_clean_path(path: &str) -> bool {
     !path.is_empty()
         && path
             .split('/')
@@ -631,8 +631,7 @@ fn fold_case(s: &str) -> String {
 /// Validates and reads all regular file entries from a CUE module zip archive.
 pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, LoaderError> {
     const MAX_TOTAL_UNCOMPRESSED: u64 = 500 * 1024 * 1024;
-    let cursor = Cursor::new(zip_bytes);
-    let mut archive = ZipArchive::new(cursor).map_err(|e| LoaderError::ZipError {
+    let mut archive = open_zip(zip_bytes).map_err(|e| LoaderError::ZipError {
         message: format!("invalid zip archive: {e}"),
     })?;
 
@@ -704,6 +703,10 @@ pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<
         out.push((rel_path, buf));
     }
     Ok(out)
+}
+
+pub(crate) fn open_zip(bytes: &[u8]) -> zip::result::ZipResult<ZipArchive<Cursor<&[u8]>>> {
+    ZipArchive::new(Cursor::new(bytes))
 }
 
 /// Escapes a CUE module path for the disk cache using Go `cue`'s `!`-lowercase rule.

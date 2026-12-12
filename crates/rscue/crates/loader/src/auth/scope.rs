@@ -39,6 +39,12 @@ impl Scope {
         scope
     }
 
+    pub(crate) fn repository_pull_push(repository: &str) -> Self {
+        let mut scope = Self::default();
+        scope.repositories.insert(repository.to_owned(), PULL | PUSH);
+        scope
+    }
+
     /// Parses a space-separated scope list such as `repository:foo/bar:pull,push`.
     pub(crate) fn parse(text: &str) -> Self {
         let mut scope = Self::default();

@@ -1,5 +1,5 @@
 //! Runs Go `cue`'s own testscript files for `mod get`, `mod init`, `mod resolve`, `mod tidy`
-//! and registry auth
+//! and registry publishing and auth
 //! (`tests/testdata/go_scripts`) against `rscue`.
 //!
 //! Supports the testscript commands used by the fixtures, including `cp`, `chmod`, and
@@ -51,6 +51,9 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         29,
         "vet -d renders conflicts against the synthetic eval expression instead of Go's source positions",
     ),
+    ("modpublish_badpath", 12, "mod publish is unavailable, so it cannot report the invalid module path"),
+    ("modpublish_gitignored", 15, "mod publish is unavailable, so it cannot report that git ignores the module file"),
+    ("modpublish_no_vcs_directory", 6, "mod publish is unavailable, so it never checks for a git repository"),
     (
         "modtidy_with_build_attrs",
         20,
@@ -92,6 +95,19 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
     ("registry_mux", 20, EVAL_FIELD_ALIGNMENT),
     ("registry_mux_auth", 8, EVAL_FIELD_ALIGNMENT),
     ("registry_nocache", 53, "mod publish is a later slice"),
+    ("registry_publish_auth", 10, "mod publish is unavailable, so it cannot push to the basic-auth registry"),
+    ("registry_publish_auth", 11, "the unavailable mod publish command prints no publish status"),
+    ("registry_publish_auth", 13, "the authenticated registry has no published module to evaluate"),
+    ("registry_publish_auth", 14, "evaluation produces no output without the published module"),
+    ("registry_publish_json", 9, "mod publish is unavailable, so it cannot report an archive's file list and reference"),
+    ("registry_publish_json", 15, "the unavailable mod publish command supplies no JSON to validate"),
+    ("registry_publish_non_root", 8, "mod publish is unavailable, so it cannot push to a repository prefix"),
+    ("registry_publish_non_root", 9, "the unavailable mod publish command prints no prefixed reference"),
+    ("registry_publish_to_image", 7, "mod publish is unavailable, so it cannot write an OCI image layout"),
+    ("registry_publish_to_image", 8, "the unavailable mod publish command prints no image path"),
+    ("registry_publish_to_image", 10, "the unavailable mod publish command creates no oci-layout file"),
+    ("registry_publish_to_image", 11, "the unavailable mod publish command creates no image index"),
+    ("registry_publish_to_image", 12, "the unavailable mod publish command creates no blob directory"),
     ("registry_ratelimit", 13, "mod publish is a later slice"),
     ("registry_simple", 2, EVAL_FIELD_ALIGNMENT),
     ("registry_simple", 7, "the trim command is unavailable"),
@@ -176,6 +192,12 @@ impl Script {
             let number = index + 1;
             if line.starts_with("[windows] skip ") {
                 if cfg!(windows) {
+                    return Ok(());
+                }
+                continue;
+            }
+            if line.starts_with("[!exec:git] skip ") {
+                if Command::new("git").arg("--version").output().is_err() {
                     return Ok(());
                 }
                 continue;
@@ -281,7 +303,7 @@ impl Script {
         let (name, args) = words.split_first().ok_or("empty command")?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         match (name.as_str(), args.as_slice()) {
-            ("exec", ["cue", rest @ ..]) => self.exec(rest, negated),
+            ("exec", [program @ ("cue" | "git"), rest @ ..]) => self.exec(program, rest, negated),
             ("cmp", [a, b]) => self.compare(a, b, false, negated),
             ("cmpenv", [a, b]) => self.compare(a, b, true, negated),
             ("env", assignments) => {
@@ -309,6 +331,10 @@ impl Script {
             ("cd", [dir]) => {
                 self.cwd = self.path(dir);
                 Ok(())
+            }
+            ("cp", [stream @ ("stdout" | "stderr"), to]) => {
+                std::fs::write(self.path(to), self.contents(stream)?)
+                    .map_err(|e| format!("cp {stream} {to}: {e}"))
             }
             ("cp", [from, to]) => {
                 let source = self.path(from);
@@ -386,8 +412,9 @@ impl Script {
         }
     }
 
-    fn exec(&mut self, args: &[&str], negated: bool) -> Result<(), String> {
-        let output: Output = Command::new(env!("CARGO_BIN_EXE_rscue"))
+    fn exec(&mut self, program: &str, args: &[&str], negated: bool) -> Result<(), String> {
+        let executable = if program == "cue" { env!("CARGO_BIN_EXE_rscue") } else { program };
+        let output: Output = Command::new(executable)
             .args(args)
             .current_dir(&self.cwd)
             .env_clear()

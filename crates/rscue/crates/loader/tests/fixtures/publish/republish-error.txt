@@ -1,0 +1,1 @@
+cannot put module "example.com/publish@v0.1.0" to registry "registry.example": cannot tag example.com/publish@v0.1.0: 403 Forbidden: requested access to the resource is denied: cannot overwrite tag

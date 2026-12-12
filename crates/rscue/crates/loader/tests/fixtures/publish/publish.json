@@ -1,0 +1,8 @@
+{
+	"version": "example.com/publish@v0.1.0",
+	"ref": "registry.example/example.com/publish:v0.1.0@sha256:c36e12b06561218d652086e9ff48bf5770da2289d955d5fcc0c4169f44bda251",
+	"files": [
+		"main.cue",
+		"cue.mod/module.cue"
+	]
+}

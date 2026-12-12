@@ -1,6 +1,6 @@
 //! In-process mock OCI Distribution registry for tests (`test-support` feature).
 //!
-//! Serves CUE module artifacts (`manifests`, `blobs`, `tags/list`) over plain HTTP on
+//! Serves and accepts CUE module artifacts (`manifests`, `blobs`, `tags/list`) over plain HTTP on
 //! `127.0.0.1`, optionally behind Basic or Bearer auth and repository access restrictions, with an
 //! OCI token server (`/token`) and the CUE registry's OAuth endpoints (`/login/oauth/token`,
 //! `/login/device/code`). Every request is recorded.
@@ -16,11 +16,12 @@ use std::time::Duration;
 use flate2::{Compression, write::GzEncoder};
 use sha2::{Digest, Sha256};
 
+use crate::auth::scope::Scope;
 use crate::registry::{
-    CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, DownloadedModuleArchive, ZIP_MEDIA_TYPE,
+    CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, DownloadedModuleArchive,
+    IMAGE_MANIFEST_MEDIA_TYPE, ZIP_MEDIA_TYPE,
 };
 
-const MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -28,11 +29,14 @@ const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 struct State {
     /// `(repository, digest)` → blob bytes.
     blobs: HashMap<(String, String), Vec<u8>>,
+    uploads: HashMap<(String, String), Vec<u8>>,
+    next_upload: u64,
     /// `(repository, tag or digest)` → manifest JSON.
-    manifests: HashMap<(String, String), Vec<u8>>,
+    manifests: HashMap<(String, String), Manifest>,
     /// Exact request target, including the query, → scripted tags page.
     tag_pages: HashMap<String, (Vec<String>, Option<String>)>,
     bearer_token: Option<String>,
+    push_tokens: HashMap<String, Scope>,
     issued_token: Option<String>,
     direct_auth: Option<DirectAuth>,
     token_credential: Option<TokenCredential>,
@@ -44,6 +48,51 @@ struct State {
     oci_error: Option<Response>,
     compress_responses: bool,
     requests: Vec<RecordedRequest>,
+}
+
+#[derive(Clone)]
+struct Manifest {
+    media_type: String,
+    bytes: Vec<u8>,
+}
+
+impl State {
+    fn store_manifest(
+        &mut self,
+        repository: &str,
+        reference: &str,
+        digest: &str,
+        manifest: Manifest,
+    ) {
+        if reference != digest {
+            self.manifests.insert(
+                (repository.to_owned(), reference.to_owned()),
+                manifest.clone(),
+            );
+        }
+        self.manifests
+            .insert((repository.to_owned(), digest.to_owned()), manifest);
+    }
+
+    fn bearer_authorizes(&self, authorization: Option<&str>, repository: &str, write: bool) -> bool {
+        let Some(expected) = &self.bearer_token else {
+            return true;
+        };
+        let Some(token) = authorization.and_then(|value| value.strip_prefix("Bearer ")) else {
+            return false;
+        };
+        if !write && token == expected {
+            return true;
+        }
+        self.push_tokens.get(token).is_some_and(|granted| {
+            let required = if write {
+                Scope::repository_pull_push(repository)
+            } else {
+                Scope::repository_pull(repository)
+            };
+            granted.contains(&required)
+        })
+    }
 }
 
 struct RepositoryAccess {
@@ -196,10 +245,12 @@ impl MockRegistry {
         self.lock().compress_responses = true;
     }
 
-    /// Requires `Authorization: Bearer <token>`, issued by the `/token` realm (anonymously unless
-    /// [`Self::require_token_credentials`] says otherwise).
+    /// Requires `Authorization: Bearer <token>` for pulls and a repository-scoped token for pushes.
+    /// `/token` issues tokens anonymously unless [`Self::require_token_credentials`] says otherwise.
     pub fn require_bearer_token(&self, token: &str) {
-        self.lock().bearer_token = Some(token.to_owned());
+        let mut state = self.lock();
+        state.bearer_token = Some(token.to_owned());
+        state.push_tokens.clear();
     }
 
     /// Makes `/token` issue `token` instead of the one the registry requires.
@@ -297,7 +348,7 @@ impl MockRegistry {
         };
         let manifest = serde_json::json!({
             "schemaVersion": 2,
-            "mediaType": MANIFEST_MEDIA_TYPE,
+            "mediaType": IMAGE_MANIFEST_MEDIA_TYPE,
             "config": descriptor(media_type, config),
             "layers": [
                 descriptor(ZIP_MEDIA_TYPE, zip_bytes),
@@ -306,13 +357,15 @@ impl MockRegistry {
         })
         .to_string()
         .into_bytes();
-        let digest = sha256_digest(&manifest);
-        state
-            .manifests
-            .insert((repository.to_owned(), digest), manifest.clone());
-        state
-            .manifests
-            .insert((repository.to_owned(), tag.to_owned()), manifest);
+        state.store_manifest(
+            repository,
+            tag,
+            &sha256_digest(&manifest),
+            Manifest {
+                media_type: IMAGE_MANIFEST_MEDIA_TYPE.to_owned(),
+                bytes: manifest,
+            },
+        );
     }
 
     /// Request lines received so far, as `"<METHOD> <target>"`.
@@ -374,6 +427,10 @@ pub fn module_archive<K: AsRef<str>, V: AsRef<[u8]>>(files: &[(K, V)]) -> Downlo
 
 /// Decodes an `application/x-www-form-urlencoded` body.
 fn parse_form(body: &str) -> HashMap<String, String> {
+    form_pairs(body).collect()
+}
+
+fn form_pairs(body: &str) -> impl Iterator<Item = (String, String)> {
     let decode = |s: &str| {
         let bytes = s.replace('+', " ").into_bytes();
         let mut out = Vec::with_capacity(bytes.len());
@@ -398,8 +455,7 @@ fn parse_form(body: &str) -> HashMap<String, String> {
     };
     body.split('&')
         .filter_map(|pair| pair.split_once('='))
-        .map(|(k, v)| (decode(k), decode(v)))
-        .collect()
+        .map(move |(k, v)| (decode(k), decode(v)))
 }
 
 fn json_response(status: &'static str, body: serde_json::Value) -> Response {
@@ -435,7 +491,7 @@ impl Response {
     }
 }
 
-fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::Result<()> {
+fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -450,6 +506,9 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
     );
     let mut authorization = None;
     let mut content_length = 0u64;
+    let mut content_range = String::new();
+    let mut content_type = "application/octet-stream".to_owned();
+    let mut expect_continue = false;
     let mut accepts_gzip = false;
     loop {
         let mut line = String::new();
@@ -461,10 +520,17 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
             match name.trim().to_ascii_lowercase().as_str() {
                 "authorization" => authorization = Some(value),
                 "content-length" => content_length = value.parse().unwrap_or(0),
+                "content-range" => content_range = value,
+                "content-type" => content_type = value,
+                "expect" => expect_continue = value.eq_ignore_ascii_case("100-continue"),
                 "accept-encoding" => accepts_gzip |= value.contains("gzip"),
                 _ => {}
             }
         }
+    }
+    if expect_continue {
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        stream.flush()?;
     }
     let mut body = Vec::new();
     reader
@@ -480,12 +546,18 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
 
     let (mut response, delay, compress) = {
         let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-        let response = route(&mut state, addr, &request);
+        let response = route(
+            &mut state,
+            addr,
+            &request,
+            body,
+            &content_range,
+            &content_type,
+        );
         state.requests.push(request);
         (response, state.response_delay, state.compress_responses)
     };
     std::thread::sleep(delay);
-    let mut stream = stream;
     write!(stream, "HTTP/1.1 {}\r\nConnection: close\r\n", response.status)?;
     if compress && accepts_gzip && method != "HEAD" {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -516,6 +588,10 @@ enum Endpoint<'a> {
         repository: &'a str,
         digest: &'a str,
     },
+    Upload {
+        repository: &'a str,
+        id: &'a str,
+    },
     Tags {
         repository: &'a str,
     },
@@ -538,6 +614,12 @@ impl<'a> Endpoint<'a> {
                 reference,
             });
         }
+        if let Some(repository) = head.strip_suffix("/blobs/uploads") {
+            return Some(Self::Upload {
+                repository,
+                id: reference,
+            });
+        }
         let repository = head.strip_suffix("/blobs")?;
         Some(Self::Blob {
             repository,
@@ -550,12 +632,20 @@ impl<'a> Endpoint<'a> {
             Self::Ping => "",
             Self::Manifest { repository, .. }
             | Self::Blob { repository, .. }
+            | Self::Upload { repository, .. }
             | Self::Tags { repository } => repository,
         }
     }
 }
 
-fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Response {
+fn route(
+    state: &mut State,
+    addr: SocketAddr,
+    request: &RecordedRequest,
+    body: Vec<u8>,
+    content_range: &str,
+    content_type: &str,
+) -> Response {
     let target = request.target.as_str();
     let authorization = request.authorization.as_deref();
     let path = target.split_once('?').map_or(target, |(p, _)| p);
@@ -579,17 +669,16 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
     let Some(endpoint) = Endpoint::parse(resource) else {
         return Response::not_found();
     };
-    if let Some(token) = &state.bearer_token
-        && authorization != Some(format!("Bearer {token}").as_str())
-    {
-        return bearer_challenge(addr, endpoint.repository());
+    let write = matches!(request.method.as_str(), "POST" | "PATCH" | "PUT");
+    if !state.bearer_authorizes(authorization, endpoint.repository(), write) {
+        return bearer_challenge(addr, endpoint.repository(), write);
     }
     if let Some(access) = &state.repository_access
         && !endpoint.repository().is_empty()
         && !(access.allowed)(endpoint.repository())
     {
         return if access.deny_with_unauthorized {
-            bearer_challenge(addr, endpoint.repository())
+            bearer_challenge(addr, endpoint.repository(), write)
         } else {
             json_response(
                 "403 Forbidden",
@@ -602,24 +691,46 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
         Endpoint::Manifest {
             repository,
             reference,
-        } => match state
-            .manifests
-            .get(&(repository.to_owned(), reference.to_owned()))
-        {
-            Some(manifest) => {
-                let mut response = Response::new("200 OK", MANIFEST_MEDIA_TYPE, manifest.clone());
-                response
-                    .headers
-                    .push(("Docker-Content-Digest", sha256_digest(manifest)));
-                response
+        } => {
+            if request.method == "PUT" {
+                return put_manifest(state, repository, reference, content_type, body);
             }
-            None => Response::not_found(),
-        },
-        Endpoint::Blob { repository, digest } => {
-            match state.blobs.get(&(repository.to_owned(), digest.to_owned())) {
-                Some(blob) => Response::new("200 OK", "application/octet-stream", blob.clone()),
+            match state.manifests.get(&(repository.to_owned(), reference.to_owned())) {
+                Some(manifest) => {
+                    let mut response =
+                        Response::new("200 OK", &manifest.media_type, manifest.bytes.clone());
+                    response
+                        .headers
+                        .push(("Docker-Content-Digest", sha256_digest(&manifest.bytes)));
+                    response
+                }
                 None => Response::not_found(),
             }
+        }
+        Endpoint::Blob { repository, digest } => {
+            match state.blobs.get(&(repository.to_owned(), digest.to_owned())) {
+                Some(blob) => {
+                    let mut response =
+                        Response::new("200 OK", "application/octet-stream", blob.clone());
+                    response
+                        .headers
+                        .push(("Docker-Content-Digest", digest.to_owned()));
+                    response
+                }
+                None => Response::not_found(),
+            }
+        }
+        Endpoint::Upload { repository, id } => {
+            let query = target.split_once('?').map_or("", |(_, query)| query);
+            upload(
+                state,
+                repository,
+                id,
+                &request.method,
+                query,
+                body,
+                content_range,
+            )
         }
         Endpoint::Tags { repository } => {
             if let Some((tags, link)) = state.tag_pages.get(target) {
@@ -648,6 +759,128 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
     }
 }
 
+fn put_manifest(
+    state: &mut State,
+    repository: &str,
+    reference: &str,
+    content_type: &str,
+    body: Vec<u8>,
+) -> Response {
+    let digest = sha256_digest(&body);
+    if reference.starts_with("sha256:") && reference != digest {
+        return json_response(
+            "400 Bad Request",
+            serde_json::json!({ "errors": [{ "code": "DIGEST_INVALID" }] }),
+        );
+    }
+    if let Some(previous) = state.manifests.get(&(repository.to_owned(), reference.to_owned())) {
+        let reason = if previous.bytes != body {
+            "cannot overwrite tag"
+        } else if previous.media_type != content_type {
+            "mismatched media type"
+        } else {
+            return created_response(format!("/v2/{repository}/manifests/{digest}"), digest);
+        };
+        return json_response(
+            "403 Forbidden",
+            serde_json::json!({ "errors": [{
+                "code": "DENIED",
+                "message": format!("requested access to the resource is denied: {reason}"),
+            }] }),
+        );
+    }
+    state.store_manifest(
+        repository,
+        reference,
+        &digest,
+        Manifest {
+            media_type: content_type.to_owned(),
+            bytes: body,
+        },
+    );
+    created_response(format!("/v2/{repository}/manifests/{digest}"), digest)
+}
+
+fn upload(
+    state: &mut State,
+    repository: &str,
+    id: &str,
+    method: &str,
+    query: &str,
+    body: Vec<u8>,
+    content_range: &str,
+) -> Response {
+    match (method, id) {
+        ("POST", "") => {
+            state.next_upload += 1;
+            let id = state.next_upload.to_string();
+            state
+                .uploads
+                .insert((repository.to_owned(), id.clone()), Vec::new());
+            let mut response = upload_response(repository, &id, 0);
+            response
+                .headers
+                .push(("OCI-Chunk-Min-Length", "8192".to_owned()));
+            response
+        }
+        ("PATCH" | "PUT", _) => {
+            let key = (repository.to_owned(), id.to_owned());
+            let Some(bytes) = state.uploads.get_mut(&key) else {
+                return Response::not_found();
+            };
+            if !valid_upload_range(content_range, bytes.len(), body.len()) {
+                return json_response(
+                    "416 Requested Range Not Satisfiable",
+                    serde_json::json!({ "errors": [{ "code": "RANGE_INVALID" }] }),
+                );
+            }
+            bytes.extend_from_slice(&body);
+            if method == "PATCH" {
+                return upload_response(repository, id, bytes.len());
+            }
+            let digest = sha256_digest(bytes);
+            let bytes = state.uploads.remove(&key).expect("upload was just accessed");
+            if parse_form(query).get("digest") != Some(&digest) {
+                return json_response(
+                    "400 Bad Request",
+                    serde_json::json!({ "errors": [{ "code": "DIGEST_INVALID" }] }),
+                );
+            }
+            state
+                .blobs
+                .insert((repository.to_owned(), digest.clone()), bytes);
+            created_response(format!("/v2/{repository}/blobs/{digest}"), digest)
+        }
+        _ => Response::not_found(),
+    }
+}
+
+fn upload_response(repository: &str, id: &str, size: usize) -> Response {
+    let mut response = Response::new("202 Accepted", "application/octet-stream", Vec::new());
+    response
+        .headers
+        .push(("Location", format!("/v2/{repository}/blobs/uploads/{id}")));
+    response
+        .headers
+        .push(("Range", format!("0-{}", size.saturating_sub(1))));
+    response
+}
+
+fn valid_upload_range(range: &str, offset: usize, size: usize) -> bool {
+    if range.is_empty() {
+        return offset == 0 || size == 0;
+    }
+    let end = (offset + size).saturating_sub(1);
+    range == format!("{offset}-{end}")
+}
+
+fn created_response(location: String, digest: String) -> Response {
+    let mut response = Response::new("201 Created", "application/octet-stream", Vec::new());
+    response.headers.push(("Location", location));
+    response.headers.push(("Docker-Content-Digest", digest));
+    response
+}
+
 fn direct_auth_error(authorization: Option<&str>, challenge: &str, invalid: &str) -> Response {
     let missing = authorization.is_none_or(str::is_empty);
     let detail = if missing { "no credentials" } else { invalid };
@@ -664,12 +897,13 @@ fn direct_auth_error(authorization: Option<&str>, challenge: &str, invalid: &str
     response
 }
 
-fn bearer_challenge(addr: SocketAddr, repository: &str) -> Response {
+fn bearer_challenge(addr: SocketAddr, repository: &str, write: bool) -> Response {
     let mut response = Response::new("401 Unauthorized", "application/json", Vec::new());
+    let actions = if write { "pull,push" } else { "pull" };
     response.headers.push((
         "WWW-Authenticate",
         format!(
-            "Bearer realm=\"http://{addr}/token\",service=\"mock\",scope=\"repository:{repository}:pull\""
+            "Bearer realm=\"http://{addr}/token\",service=\"mock\",scope=\"repository:{repository}:{actions}\""
         ),
     ));
     response
@@ -677,7 +911,7 @@ fn bearer_challenge(addr: SocketAddr, repository: &str) -> Response {
 
 /// The OCI token server: `GET` issues tokens (to Basic credentials if required), `POST` handles
 /// refresh grants.
-fn token_endpoint(state: &State, request: &RecordedRequest) -> Response {
+fn token_endpoint(state: &mut State, request: &RecordedRequest) -> Response {
     let unauthorized = || json_response("401 Unauthorized", serde_json::json!({}));
     if request.method == "POST" {
         let Some(TokenCredential::RefreshToken(expected)) = &state.token_credential else {
@@ -700,11 +934,34 @@ fn token_endpoint(state: &State, request: &RecordedRequest) -> Response {
             _ => {}
         }
     }
-    let token = state
+    let mut token = state
         .issued_token
         .clone()
         .or_else(|| state.bearer_token.clone())
         .unwrap_or_default();
+    let scopes = if request.method == "POST" {
+        &request.body
+    } else {
+        request
+            .target
+            .split_once('?')
+            .map_or("", |(_, query)| query)
+    };
+    let scopes = form_pairs(scopes)
+        .filter_map(|(key, value)| (key == "scope").then_some(value))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if state.bearer_token.as_deref() == Some(&token)
+        && scopes.split_whitespace().any(|scope| {
+            scope
+                .strip_prefix("repository:")
+                .and_then(|s| s.split_once(':'))
+                .is_some_and(|(_, actions)| actions.split(',').any(|action| action == "push"))
+        })
+    {
+        token = format!("{token}-push-{}", state.push_tokens.len() + 1);
+        state.push_tokens.insert(token.clone(), Scope::parse(&scopes));
+    }
     json_response(
         "200 OK",
         serde_json::json!({ "token": token, "expires_in": 300 }),
