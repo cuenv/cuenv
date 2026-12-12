@@ -188,14 +188,15 @@ pub fn parse_data_file<F: FileSystem>(
     } else {
         work_dir.join(&spec.path)
     };
-    let bytes = fs.read_bytes(&resolved).map_err(|e| CliError::DataParse {
+    let source = fs.read_source(&resolved).map_err(|e| CliError::DataParse {
         path: spec.path.clone(),
         message: e.to_string(),
     })?;
+    let bytes = source.as_bytes();
 
     match spec.format {
         DataFormat::Json => {
-            let val = unmarshal_json(&bytes).map_err(|e| CliError::DataParse {
+            let val = unmarshal_json(bytes).map_err(|e| CliError::DataParse {
                 path: spec.path.clone(),
                 message: e.to_string(),
             })?;
@@ -206,7 +207,7 @@ pub fn parse_data_file<F: FileSystem>(
             }])
         }
         DataFormat::JsonLines => {
-            let val = unmarshal_json_stream(&bytes).map_err(|e| CliError::DataParse {
+            let val = unmarshal_json_stream(bytes).map_err(|e| CliError::DataParse {
                 path: spec.path.clone(),
                 message: e.to_string(),
             })?;
@@ -229,7 +230,7 @@ pub fn parse_data_file<F: FileSystem>(
             }
         }
         DataFormat::Yaml => {
-            let docs = parse_yaml_documents(&bytes).map_err(|e| CliError::DataParse {
+            let docs = parse_yaml_documents(bytes).map_err(|e| CliError::DataParse {
                 path: spec.path.clone(),
                 message: e.to_string(),
             })?;

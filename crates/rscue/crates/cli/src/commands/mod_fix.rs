@@ -1,10 +1,10 @@
 //! `rscue mod fix`: migrates or formats cue.mod/module.cue.
 
-use rscue_core::{FileSystem, OsFileSystem};
+use rscue_core::{FileSystem, OsFileSystem, decode_source};
 use rscue_loader::MODULE_FILE;
 use rscue_loader::modedit::fix_legacy;
 
-use super::mod_common::{module_file_source, plain, write_file_if_changed};
+use super::mod_common::{plain, write_file_if_changed};
 use super::module_root::find_module_root;
 use crate::error::{CliError, read_path_error};
 use crate::traits::{CliCommand, CliContext};
@@ -25,7 +25,7 @@ impl CliCommand for ModFixCommand {
         let old = fs
             .read_bytes(&path)
             .map_err(|error| read_path_error(&path, error))?;
-        let module = fix_legacy(&path, &module_file_source(&old)).map_err(plain)?;
+        let module = fix_legacy(&path, &decode_source(&old)).map_err(plain)?;
         let data = module.format_checked().map_err(|error| {
             plain(format!(
                 "internal error: invalid module.cue file generated: {}",

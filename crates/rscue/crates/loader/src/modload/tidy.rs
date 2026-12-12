@@ -170,7 +170,7 @@ pub(super) fn read_published(
     root: &Path,
 ) -> Result<ModuleFile, TidyError> {
     let data = fs
-        .read_to_string(&root.join(MODULE_FILE))
+        .read_source(&root.join(MODULE_FILE))
         .map_err(|error| read_error(MODULE_FILE, error).with_context("cannot read cue.mod file: "))?;
     Ok(parser.parse_non_strict(Path::new(MODULE_FILE), &data)?)
 }
@@ -182,7 +182,7 @@ fn read_local(
     root: &Path,
     base: &ModuleFile,
 ) -> Result<Option<ModuleFile>, TidyError> {
-    match fs.read_to_string(&root.join(LOCAL_MODULE_FILE)) {
+    match fs.read_source(&root.join(LOCAL_MODULE_FILE)) {
         Ok(data) => Ok(Some(parser.parse_local(
             Path::new(LOCAL_MODULE_FILE),
             &data,

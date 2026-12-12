@@ -75,7 +75,7 @@ impl ModTidyCommand {
                 Some(module) => module,
                 None => {
                     let source = fs
-                        .read_to_string(&module_path)
+                        .read_source(&module_path)
                         .map_err(|error| read_path_error(&module_path, error))?;
                     parser.parse_non_strict(Path::new(MODULE_FILE), &source)?
                 }

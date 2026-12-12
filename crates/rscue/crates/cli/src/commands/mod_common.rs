@@ -1,6 +1,5 @@
 //! Shared registry setup, diagnostics, and file writes for module commands.
 
-use std::borrow::Cow;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -70,23 +69,6 @@ pub(super) fn remove_local_file(fs: &OsFileSystem, path: &Path) -> Result<(), Cl
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(path_error("remove", path, error)),
     }
-}
-
-/// Decodes a module file using Go's BOM-aware CUE text decoder.
-pub(super) fn module_file_source(bytes: &[u8]) -> Cow<'_, str> {
-    let from_bytes = match bytes {
-        [0xff, 0xfe, ..] => u16::from_le_bytes,
-        [0xfe, 0xff, ..] => u16::from_be_bytes,
-        _ => return String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)),
-    };
-    let (chunks, remainder) = bytes[2..].as_chunks::<2>();
-    let trailing = (!remainder.is_empty()).then_some(0xfffd);
-    let units = chunks.iter().copied().map(from_bytes);
-    Cow::Owned(
-        char::decode_utf16(units.chain(trailing))
-            .map(|rune| rune.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect(),
-    )
 }
 
 /// Go `getRegistry`, resolving the registry and cache configuration.

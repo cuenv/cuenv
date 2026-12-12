@@ -34,7 +34,7 @@ pub fn read_module_file(
 ) -> Result<ModuleFile, CliError> {
     let path = find_module_root(fs, dir)?.join(MODULE_FILE);
     let source = fs
-        .read_to_string(&path)
+        .read_source(&path)
         .map_err(|error| read_path_error(&path, error))?;
     Ok(parser.parse_non_strict(&path, &source)?)
 }

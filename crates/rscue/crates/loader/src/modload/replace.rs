@@ -244,7 +244,7 @@ impl<F: FileSystem, P: ModFileParser, R: Registry> Registry for ReplacingRegistr
         match self.forward.get(m.path()) {
             Some(Replacement::Directory(path)) => self
                 .fs
-                .read_to_string(&self.root.join(path).join(MODULE_FILE))
+                .read_source(&self.root.join(path).join(MODULE_FILE))
                 .map_err(|err| read_error(MODULE_FILE, err))
                 .and_then(|data| {
                     self.parser

@@ -397,7 +397,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         let mod_cue_path = root.join(MODULE_FILE);
         if let Some(module) = module {
             let path = Path::new(MODULE_FILE);
-            let src = self.fs.read_to_string(&mod_cue_path)
+            let src = self.fs.read_source(&mod_cue_path)
                 .map_err(|error| LoaderError::ImportFailed(read_error(MODULE_FILE, error).to_string()))?;
             let file = self.mod_parser.parse_strict(path, &src)
                 .map_err(|error| LoaderError::ImportFailed(format!("{module}: {}", concise(&error))))?;
@@ -409,7 +409,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             });
         }
         if self.fs.is_file(&mod_cue_path) {
-            let src = self.fs.read_to_string(&mod_cue_path)?;
+            let src = self.fs.read_source(&mod_cue_path)?;
             // Go's registry-aware loader uses ParseNonStrict for the main module.
             // The offline API keeps its existing parser.
             let decoded = if self.validate_main_module {
@@ -449,7 +449,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             return Ok(file.clone());
         }
         let path = root.join(MODULE_FILE);
-        let source = self.fs.read_to_string(&path)
+        let source = self.fs.read_source(&path)
             .map_err(|error| read_error(&path.to_string_lossy(), error))?;
         let file = self.mod_parser.parse_non_strict(parse_path, &source)?;
         self.replacement_files
@@ -471,7 +471,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         }
 
         let local = context.root.join(LOCAL_MODULE_FILE);
-        match self.fs.read_to_string(&local) {
+        match self.fs.read_source(&local) {
             Ok(source) => {
                 *file = self
                     .mod_parser
@@ -710,7 +710,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             .map_err(module_graph_error)?;
         // A cache hit must validate published metadata as strictly as a new download.
         let read_cached = |path: &Path| {
-            let source = self.fs.read_to_string(path)?;
+            let source = self.fs.read_source(path)?;
             self.mod_parser
                 .parse_strict(Path::new(MODULE_FILE), &source)
                 .map(Some)
@@ -887,7 +887,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             return None;
         }
         let path = context.root.join(MODULE_FILE);
-        let source = self.fs.read_to_string(&path).ok()?;
+        let source = self.fs.read_source(&path).ok()?;
         let published = self.mod_parser.parse_mod_file(&path, &source).ok()?;
         let major = import.major_version.as_deref();
         let declared = published.resolve_dep(&import.path, major).ok()??;
@@ -1260,7 +1260,7 @@ where
         options: &LoadOptions,
     ) -> Result<Vec<(PathBuf, String, ScannedFileHeader)>, LoaderError> {
         let scan_one = |path: &PathBuf| -> Result<(PathBuf, String, ScannedFileHeader), LoaderError> {
-            let source = self.registry.fs().read_to_string(path)?;
+            let source = self.registry.fs().read_source(path)?;
             let header = self.scanner.scan_header(path, &source)?;
             Ok((path.clone(), source, header))
         };
@@ -1463,7 +1463,7 @@ where
                             if file.path.file_name().and_then(|name| name.to_str())
                                 .is_some_and(|name| !name.starts_with('_')) =>
                         {
-                            let source = self.registry.fs().read_to_string(&file.path)?;
+                            let source = self.registry.fs().read_source(&file.path)?;
                             let header = self.scanner.scan_header(&file.path, &source)?;
                             excluded += usize::from(header.package.as_deref() == Some(qualifier));
                         }
@@ -2413,7 +2413,7 @@ where
         }
         let (module, root, dir) = self.registry.resolve_absolute_package(target, session.options)?;
         let mod_path = Path::new(MODULE_FILE);
-        let source = self.registry.fs().read_to_string(&root.join(mod_path))
+        let source = self.registry.fs().read_source(&root.join(mod_path))
             .map_err(|error| LoaderError::PlainDiagnostic(read_error(MODULE_FILE, error).to_string()))?;
         let file = self.registry.mod_parser.parse_strict(mod_path, &source)
             .map_err(module_file_diagnostic)?;

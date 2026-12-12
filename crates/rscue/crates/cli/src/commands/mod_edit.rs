@@ -1,12 +1,10 @@
 //! `rscue mod edit`: edits module metadata and local replacements.
 
-use rscue_core::{FileSystem, OsFileSystem};
+use rscue_core::{FileSystem, OsFileSystem, decode_source};
 use rscue_loader::modedit::{LocalChange, ModuleEdit, edit_local_module_file, edit_module_file};
 use rscue_loader::{LOCAL_MODULE_FILE, MODULE_FILE};
 
-use super::mod_common::{
-    module_file_source, plain, read_optional, remove_local_file, write_file_if_changed,
-};
+use super::mod_common::{plain, read_optional, remove_local_file, write_file_if_changed};
 use super::module_root::find_module_root;
 use crate::args::ModEditArgs;
 use crate::error::{CliError, read_path_error};
@@ -37,7 +35,7 @@ impl CliCommand for ModEditCommand {
             .read_bytes(&path)
             .map_err(|error| read_path_error(&path, error))?;
         let (base, data) =
-            edit_module_file(&root, &module_file_source(&old), &self.args.edits).map_err(plain)?;
+            edit_module_file(&root, &decode_source(&old), &self.args.edits).map_err(plain)?;
         write_file_if_changed(&path, Some(&old), &data)?;
 
         if !self.args.edits.iter().any(ModuleEdit::is_local) {
@@ -45,7 +43,7 @@ impl CliCommand for ModEditCommand {
         }
         let local_path = root.join(LOCAL_MODULE_FILE);
         let old_local = read_optional(&fs, &local_path)?;
-        let source = old_local.as_deref().map(module_file_source);
+        let source = old_local.as_deref().map(decode_source);
         let change = edit_local_module_file(&root, &base, source.as_deref(), &self.args.edits)
             .map_err(plain)?;
         match change {

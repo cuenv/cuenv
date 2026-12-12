@@ -7,6 +7,7 @@ use std::io::{self, Cursor, Read};
 use std::path::Path;
 
 use chrono::{DateTime, Datelike, FixedOffset, SecondsFormat};
+use rscue_core::decode_source;
 use rscue_core::encoding::{JsonEscaping, write_json_escaped};
 use serde::Serialize;
 use serde_json::ser::PrettyFormatter;
@@ -337,9 +338,9 @@ fn check_module<'a>(
                 error.to_string()
             }
         })?;
-    let source = std::str::from_utf8(&module_file).map_err(|error| error.to_string())?;
+    let source = decode_source(&module_file);
     let parsed = CueModFileParser
-        .parse_strict(Path::new(MODULE_FILE), source)
+        .parse_strict(Path::new(MODULE_FILE), &source)
         .map_err(|error| error.to_string())?;
     let qualified = tidy_module_path(&parsed);
     if qualified != module.path() {

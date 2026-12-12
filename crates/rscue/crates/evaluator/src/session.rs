@@ -929,7 +929,7 @@ fn determine_allow_embedding_siblings<F: FileSystem>(
         return cached;
     }
     let mod_cue_path = root.join("cue.mod").join("module.cue");
-    let allow = match fs.read_to_string(&mod_cue_path) {
+    let allow = match fs.read_source(&mod_cue_path) {
         Ok(text) => match parser.parse_mod_file(&mod_cue_path, &text) {
             Ok(mf) => mf
                 .language

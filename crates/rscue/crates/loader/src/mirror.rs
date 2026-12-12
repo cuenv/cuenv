@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use rscue_core::decode_source;
+
 use crate::mod_registry::{registry_error, validate_module_manifest, wrap_module_error};
 use crate::modload::{TidyError, dep_versions};
 use crate::modload_error::registry_message;
@@ -99,13 +101,9 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
                 &module.manifest.layers[1].digest,
             )
             .map_err(|error| fetch_error(registry_message(&error).into()))?;
-        let module_file =
-            std::str::from_utf8(&module_file).map_err(|source| TidyError::RegistryEncoding {
-                module: version.clone(),
-                source,
-            })?;
+        let source = decode_source(&module_file);
         let path = format!("{version}/cue.mod/module.cue");
-        let file = CueModFileParser.parse_strict(Path::new(&path), module_file)?;
+        let file = CueModFileParser.parse_strict(Path::new(&path), &source)?;
         if follow_dependencies {
             for dep in dep_versions(&file)? {
                 if !visited.contains(&dep) {

@@ -59,7 +59,7 @@ impl CliCommand for ModPublishCommand {
 
         let path = root.join(MODULE_FILE);
         let source = fs
-            .read_to_string(&path)
+            .read_source(&path)
             .map_err(|error| read_path_error(&path, error))?;
         let file = parser.parse_strict(&path, &source)?;
         let version = publish_version(&file, &path, &self.args.version)?;

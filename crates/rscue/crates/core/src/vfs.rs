@@ -7,6 +7,8 @@ use std::sync::{Arc, RwLock};
 
 use thiserror::Error;
 
+use crate::source::decode_owned_source;
+
 /// Classification of virtual filesystem errors.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum VfsErrorKind {
@@ -97,6 +99,11 @@ pub trait FileSystem: Send + Sync {
     fn is_dir(&self, path: &Path) -> bool;
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, VfsError>;
     fn canonicalize(&self, path: &Path) -> Result<PathBuf, VfsError>;
+
+    /// Reads a source file with BOM detection and lossy decoding.
+    fn read_source(&self, path: &Path) -> Result<String, VfsError> {
+        self.read_bytes(path).map(decode_owned_source)
+    }
 
     /// Reads metadata without opening the file or following a final symlink.
     fn symlink_metadata(&self, path: &Path) -> Result<FileMetadata, VfsError> {
@@ -211,6 +218,11 @@ impl<F: FileSystem + ?Sized> FileSystem for &F {
         (**self).read_bytes(path)
     }
 
+    #[inline]
+    fn read_source(&self, path: &Path) -> Result<String, VfsError> {
+        (**self).read_source(path)
+    }
+
     fn symlink_metadata(&self, path: &Path) -> Result<FileMetadata, VfsError> {
         (**self).symlink_metadata(path)
     }
@@ -278,6 +290,11 @@ impl<F: FileSystem + ?Sized> FileSystem for Arc<F> {
     #[inline]
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, VfsError> {
         (**self).read_bytes(path)
+    }
+
+    #[inline]
+    fn read_source(&self, path: &Path) -> Result<String, VfsError> {
+        (**self).read_source(path)
     }
 
     fn symlink_metadata(&self, path: &Path) -> Result<FileMetadata, VfsError> {

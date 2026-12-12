@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use rscue_core::decode_source;
+
 use crate::cache::CueCacheLayout;
 use crate::error::LoaderError;
 use crate::modfile::{MODULE_FILE, ModFileParser, ModuleFile};
@@ -81,12 +83,9 @@ impl<R: OciRegistryClient, P: ModFileParser> Registry for CacheRegistry<R, P> {
             .cache
             .ensure_mod_file(m.base_path(), m.version(), || self.download_layer(m, 1))
             .map_err(|error| registry_error(&m.to_string(), error))?;
-        let source = std::str::from_utf8(&bytes).map_err(|source| TidyError::RegistryEncoding {
-            module: m.clone(),
-            source,
-        })?;
+        let source = decode_source(&bytes);
         self.parser
-            .parse_strict(Path::new(MODULE_FILE), source)
+            .parse_strict(Path::new(MODULE_FILE), &source)
             .map_err(|source| TidyError::RegistryFile {
                 module: m.clone(),
                 source: Box::new(source),

@@ -1369,6 +1369,7 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
                     self.pos = start + ch.len_utf8();
                     let msg = match ch {
                         '\u{FEFF}' => "illegal byte order mark".to_string(),
+                        '\u{FFFD}' => format!("illegal character U+FFFD {ch:?}"),
                         '\u{201C}' | '\u{201D}' => {
                             format!("curly quotation mark {ch:?} (use neutral '\"')")
                         }

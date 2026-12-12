@@ -171,10 +171,10 @@ fn read_dir(fs: &impl FileSystem, root: &Path, dir: &Path) -> Result<Vec<DirEntr
 }
 
 fn read_header(fs: &impl FileSystem, root: &Path, path: &Path) -> Result<TidyHeader, TidyError> {
-    let bytes = fs
-        .read_bytes(&root.join(path))
+    let source = fs
+        .read_source(&root.join(path))
         .map_err(|error| read_error(&path.to_string_lossy(), error))?;
-    let header = FastHeaderScanner.scan_tidy_header(path, &String::from_utf8_lossy(&bytes));
+    let header = FastHeaderScanner.scan_tidy_header(path, &source);
     if header.unexpected_nul {
         return Err("readByte: unexpected NUL in input".to_owned().into());
     }
