@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
+use rscue_core::{FileSystem, OsFileSystem};
 use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
 
@@ -91,9 +92,9 @@ impl CueRegistryConfig {
     pub fn parse(spec: &str) -> Result<Self, LoaderError> {
         match spec.split_once(':') {
             Some(("file", path)) => {
-                let source = std::fs::read_to_string(path).map_err(|e| {
-                    config_error(format!("cannot read registry configuration '{path}': {e}"))
-                })?;
+                let source = OsFileSystem
+                    .read_to_string(Path::new(path))
+                    .map_err(LoaderError::RegistryConfigFile)?;
                 Self::parse_config(&source, path)
             }
             Some(("inline", source)) => Self::parse_config(source, "inline"),

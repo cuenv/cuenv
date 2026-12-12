@@ -118,6 +118,11 @@ impl RegistryAuth {
         }
     }
 
+    /// Initializes credential sources when publish resolves a registry, including in dry runs.
+    pub(crate) fn validate_config(&self) -> Result<(), LoaderError> {
+        self.sources().map(|_| ()).map_err(auth_error)
+    }
+
     fn sources(&self) -> Result<&Sources, String> {
         self.sources
             .get_or_init(|| {

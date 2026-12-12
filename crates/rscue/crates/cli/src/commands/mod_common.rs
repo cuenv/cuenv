@@ -41,6 +41,13 @@ pub(super) fn new_registry<P: ModFileParser>(
     parser: P,
 ) -> Result<CacheRegistry<UreqOciRegistryClient, P>, TidyError> {
     let config = CueRegistryConfig::from_env().map_err(TidyError::RegistryConfig)?;
+    registry_with_config(parser, config)
+}
+
+pub(super) fn registry_with_config<P: ModFileParser>(
+    parser: P,
+    config: CueRegistryConfig,
+) -> Result<CacheRegistry<UreqOciRegistryClient, P>, TidyError> {
     let cache = CueCacheLayout::from_env()?;
     cache.validate_root(&OsFileSystem)?;
     Ok(CacheRegistry::new(

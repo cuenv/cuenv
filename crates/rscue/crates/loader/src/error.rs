@@ -108,6 +108,9 @@ pub enum LoaderError {
     #[error("bad value for registry: {0}")]
     RegistryConfig(String),
 
+    #[error("cannot read registry configuration '{}': {}", .0.path.display(), .0.message)]
+    RegistryConfigFile(#[source] VfsError),
+
     #[error("module cache error at '{}': {message}", path.display())]
     CacheError { path: PathBuf, message: String },
 
@@ -158,7 +161,10 @@ impl LoaderError {
             Self::ImportCycle { .. } => "L010",
             Self::AmbiguousImport { .. } => "L011",
             Self::InvalidPath { .. } => "L012",
-            Self::RegistryError { .. } | Self::RegistryConfig(_) | Self::ImportRegistry(_) => "L013",
+            Self::RegistryError { .. }
+            | Self::RegistryConfig(_)
+            | Self::RegistryConfigFile(_)
+            | Self::ImportRegistry(_) => "L013",
             Self::CacheError { .. } => "L014",
             Self::ZipError { .. } => "L015",
             Self::AuthError { .. } => "L016",

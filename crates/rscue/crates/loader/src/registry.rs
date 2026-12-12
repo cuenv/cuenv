@@ -704,14 +704,19 @@ impl OciRegistryClient for UreqOciRegistryClient {
         base_module: &str,
         version: &str,
     ) -> Result<RegistryLocation, LoaderError> {
-        self.config()?.resolve(base_module, version).ok_or_else(|| LoaderError::RegistryError {
-            host: String::new(),
-            status: None,
-            message: format!(
-                "cannot resolve {base_module} (version {}) to registry: no registry configured for module",
-                go_quote(version, '"')
-            ),
-        })
+        let location = self
+            .config()?
+            .resolve(base_module, version)
+            .ok_or_else(|| LoaderError::RegistryError {
+                host: String::new(),
+                status: None,
+                message: format!(
+                    "cannot resolve {base_module} (version {}) to registry: no registry configured for module",
+                    go_quote(version, '"')
+                ),
+            })?;
+        self.auth.validate_config()?;
+        Ok(location)
     }
 
     fn blob_exists(&self, loc: &RegistryLocation, digest: &str) -> Result<bool, LoaderError> {

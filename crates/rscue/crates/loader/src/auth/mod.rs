@@ -19,6 +19,34 @@ pub use logins::{CueLogins, RegistryLogin, config_dir, logins_path};
 pub use oauth::{DeviceAuthorization, RegistryOAuth};
 
 use crate::LoaderError;
+use crate::module::go_quote;
+
+/// Formats common JSON syntax errors in credential files using Go's wording.
+fn json_syntax_error(bytes: &[u8], error: &serde_json::Error) -> Option<String> {
+    if error.is_eof() {
+        return Some("unexpected end of JSON input".to_owned());
+    }
+    let message = error.to_string();
+    let line = bytes.split(|&byte| byte == b'\n').nth(error.line().checked_sub(1)?)?;
+    let column = error.column().checked_sub(1)?;
+    let character = go_quote(&char::from(*line.get(column)?).to_string(), '\'');
+    if message.starts_with("expected value at line ") {
+        return Some(format!("invalid character {character} looking for beginning of value"));
+    }
+    if message.starts_with("expected ident at line ") {
+        for literal in ["null", "true", "false"] {
+            for length in 1..literal.len() {
+                if line[..column].ends_with(&literal.as_bytes()[..length]) {
+                    let expected = char::from(literal.as_bytes()[length]);
+                    return Some(format!(
+                        "invalid character {character} in literal {literal} (expecting '{expected}')"
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
 
 /// The environment variables auth reads: this process's, or a fixed set (for tests and embedders).
 #[derive(Clone, Default)]

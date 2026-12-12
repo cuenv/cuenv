@@ -84,6 +84,9 @@ pub enum ModCommand {
     /// Initialize a new module in the current directory.
     #[command(args_override_self = true)]
     Init(ModInitArgs),
+    /// Publish the current module to a registry.
+    #[command(args_override_self = true)]
+    Publish(ModPublishArgs),
     /// Show how module paths resolve to registry references.
     #[command(args_override_self = true)]
     Resolve(ModResolveArgs),
@@ -97,6 +100,40 @@ pub enum ModCommand {
 pub struct ModGetArgs {
     #[arg(required = true)]
     pub args: Vec<String>,
+}
+
+/// Arguments for `rscue mod publish <version>`.
+#[derive(Clone, Debug, Args, PartialEq, Eq)]
+pub struct ModPublishArgs {
+    pub version: String,
+
+    #[arg(
+        short = 'n',
+        long,
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = pflag_bool
+    )]
+    pub dry_run: bool,
+
+    /// Print publish information as JSON (implies dry run).
+    #[arg(
+        long,
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = pflag_bool
+    )]
+    pub json: bool,
+
+    /// Write an OCI image layout to this directory (implies dry run).
+    #[arg(long, default_value = "")]
+    pub out: String,
 }
 
 /// Arguments for `rscue mod init [module]`.

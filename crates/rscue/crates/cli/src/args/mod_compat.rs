@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 use rscue_loader::module::go_quote;
 
-use super::{Cli, Command, ModArgs, ModCommand, ModGetArgs, ModInitArgs, ModResolveArgs, ModTidyArgs};
+use super::{
+    Cli, Command, ModArgs, ModCommand, ModGetArgs, ModInitArgs, ModPublishArgs, ModResolveArgs,
+    ModTidyArgs,
+};
 
 pub(crate) struct ModInvocation {
     pub chdir: Option<PathBuf>,
@@ -54,6 +57,7 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     let local_flags: Option<&[Flag]> = match command {
         "get" => Some(&[]),
         "init" => Some(INIT_FLAGS),
+        "publish" => Some(PUBLISH_FLAGS),
         "resolve" => Some(RESOLVE_FLAGS),
         "tidy" => Some(TIDY_FLAGS),
         _ => None,
@@ -70,6 +74,12 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     }
     if command == "get" && flags.positional.is_empty() {
         return Err((1, "requires at least 1 arg(s), only received 0\n".into()));
+    }
+    if command == "publish" && flags.positional.len() != 1 {
+        return Err((
+            1,
+            format!("accepts 1 arg(s), received {}\n", flags.positional.len()),
+        ));
     }
 
     let positional = flags
@@ -89,6 +99,12 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
                 .copied()
                 .unwrap_or("current")
                 .to_owned(),
+        }),
+        "publish" => ModCommand::Publish(ModPublishArgs {
+            version: flags.positional[0].to_owned(),
+            dry_run: flags.enabled("dry-run"),
+            json: flags.enabled("json"),
+            out: flags.values.get("out").copied().unwrap_or("").to_owned(),
         }),
         "resolve" => ModCommand::Resolve(ModResolveArgs {
             args: positional,
@@ -182,6 +198,11 @@ const INIT_FLAGS: &[Flag] = &[
     Flag::new("force", Some('f'), true),
     Flag::new("language-version", None, false),
     Flag::new("source", None, false),
+];
+const PUBLISH_FLAGS: &[Flag] = &[
+    Flag::new("dry-run", Some('n'), true),
+    Flag::new("json", None, true),
+    Flag::new("out", None, false),
 ];
 const RESOLVE_FLAGS: &[Flag] = &[Flag::new("deps", None, true)];
 const TIDY_FLAGS: &[Flag] = &[
@@ -381,6 +402,32 @@ Flags:
   -h, --help[=true|false]         help for init
       --language-version string   set the language version ('current' means current language version) (default "current")
       --source string             set the source field
+"#,
+            "",
+        ),
+        "publish" => (
+            r#"Publish the current module to an OCI registry. It consults
+$CUE_REGISTRY to determine where the module should be published (see
+"cue help environment" for details). Also note that this command does
+no dependency or other checks at the moment.
+
+When the --dry-run flag is specified, nothing will actually be written
+to a registry, but all other checks will take place.
+
+The --json flag can be used to find out more information about the upload.
+
+The --out flag can be used to write the module's contents to a directory
+in OCI Image Layout format. See this link for more details on the format:
+https://github.com/opencontainers/image-spec/blob/8f3820ccf8f65db8744e626df17fe8a64462aece/image-layout.md
+
+Usage:
+  cue mod publish <version> [flags]
+
+Flags:
+  -n, --dry-run[=true|false]   only run simulation
+  -h, --help[=true|false]      help for publish
+      --json[=true|false]      print verbose information in JSON format (implies --dry-run)
+      --out string             write module contents to specified directory in OCI Image Layout format (implies --dry-run)
 "#,
             "",
         ),

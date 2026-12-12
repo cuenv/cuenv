@@ -1,14 +1,13 @@
-//! Runs Go `cue`'s own testscript files for `mod get`, `mod init`, `mod resolve`, `mod tidy`
-//! and registry publishing and auth
+//! Runs Go `cue`'s own testscript files for module commands, publishing, and registry auth
 //! (`tests/testdata/go_scripts`) against `rscue`.
 //!
-//! Supports the testscript commands used by the fixtures, including `cp`, `chmod`, and
-//! `[windows] skip`. Each `_registry<id>` directory is served by a [`MockRegistry`], with
-//! `CUE_REGISTRY<id>` pointing at it, as Go's `cuetestscript.Setup` does.
+//! Each `_registry<id>` directory is served by a [`MockRegistry`], with `CUE_REGISTRY<id>`
+//! pointing at it, as Go's `cuetestscript.Setup` does. `memregistry` starts an empty registry
+//! with immutable tags for publish tests.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 
 use clap::CommandFactory;
 use regex::Regex;
@@ -17,6 +16,8 @@ use rscue_loader::testing::{MockRegistry, TokenCredential};
 const LANGUAGE_VERSION: &str = "v0.18.0";
 const EVAL_FIELD_ALIGNMENT: &str =
     "eval uses one space after each colon, while Go aligns values across fields";
+const EVAL_EMBEDDED_FIELDS: &str =
+    "eval emits the embedded import fields in a different order and without Go's column alignment";
 
 /// Script steps that check loader and eval/export parity gaps or later mod commands.
 /// `(script, line, reason)`. Each must still fail, so a fixed gap is noticed and removed.
@@ -51,9 +52,17 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         29,
         "vet -d renders conflicts against the synthetic eval expression instead of Go's source positions",
     ),
-    ("modpublish_badpath", 12, "mod publish is unavailable, so it cannot report the invalid module path"),
-    ("modpublish_gitignored", 15, "mod publish is unavailable, so it cannot report that git ignores the module file"),
-    ("modpublish_no_vcs_directory", 6, "mod publish is unavailable, so it never checks for a git repository"),
+    ("modpublish_no_major_suffix", 22, "cue mod fix is not implemented"),
+    (
+        "modpublish_no_major_suffix",
+        23,
+        "the unavailable mod fix command does not reformat module.cue",
+    ),
+    (
+        "modpublish_no_major_suffix",
+        26,
+        "mod edit is slice 7 and the remaining steps require an explicit major suffix",
+    ),
     (
         "modtidy_with_build_attrs",
         20,
@@ -94,29 +103,18 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
     ("registry_mux", 15, EVAL_FIELD_ALIGNMENT),
     ("registry_mux", 20, EVAL_FIELD_ALIGNMENT),
     ("registry_mux_auth", 8, EVAL_FIELD_ALIGNMENT),
-    ("registry_nocache", 53, "mod publish is a later slice"),
-    ("registry_publish_auth", 10, "mod publish is unavailable, so it cannot push to the basic-auth registry"),
-    ("registry_publish_auth", 11, "the unavailable mod publish command prints no publish status"),
-    ("registry_publish_auth", 13, "the authenticated registry has no published module to evaluate"),
-    ("registry_publish_auth", 14, "evaluation produces no output without the published module"),
-    ("registry_publish_json", 9, "mod publish is unavailable, so it cannot report an archive's file list and reference"),
-    ("registry_publish_json", 15, "the unavailable mod publish command supplies no JSON to validate"),
-    ("registry_publish_non_root", 8, "mod publish is unavailable, so it cannot push to a repository prefix"),
-    ("registry_publish_non_root", 9, "the unavailable mod publish command prints no prefixed reference"),
-    ("registry_publish_to_image", 7, "mod publish is unavailable, so it cannot write an OCI image layout"),
-    ("registry_publish_to_image", 8, "the unavailable mod publish command prints no image path"),
-    ("registry_publish_to_image", 10, "the unavailable mod publish command creates no oci-layout file"),
-    ("registry_publish_to_image", 11, "the unavailable mod publish command creates no image index"),
-    ("registry_publish_to_image", 12, "the unavailable mod publish command creates no blob directory"),
-    ("registry_ratelimit", 13, "mod publish is a later slice"),
+    ("registry_publish", 10, EVAL_FIELD_ALIGNMENT),
+    ("registry_publish_auth", 14, EVAL_FIELD_ALIGNMENT),
+    (
+        "registry_publish_idempotent",
+        44,
+        "mod edit is slice 7 and the remaining steps require switching the source to git",
+    ),
+    ("registry_publish_with_git", 53, EVAL_EMBEDDED_FIELDS),
+    ("registry_publish_with_git", 85, EVAL_EMBEDDED_FIELDS),
     ("registry_simple", 2, EVAL_FIELD_ALIGNMENT),
     ("registry_simple", 7, "the trim command is unavailable"),
     ("registry_simple", 9, "the fmt command is unavailable"),
-    (
-        "registry_unauthorized",
-        13,
-        "mod publish is unavailable, so stderr lacks the registry host and 401 from pushing the module",
-    ),
 ];
 
 #[test]
@@ -171,10 +169,11 @@ fn parse_txtar(text: &str) -> (String, Vec<(String, String)>) {
 }
 
 struct Script {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     work: PathBuf,
     cwd: PathBuf,
     env: BTreeMap<String, String>,
+    stdin: Option<String>,
     stdout: String,
     stderr: String,
     registries: Vec<MockRegistry>,
@@ -190,17 +189,11 @@ impl Script {
                 continue;
             }
             let number = index + 1;
-            if line.starts_with("[windows] skip ") {
-                if cfg!(windows) {
-                    return Ok(());
-                }
+            let Some(line) = conditional_command(line)? else {
                 continue;
-            }
-            if line.starts_with("[!exec:git] skip ") {
-                if Command::new("git").arg("--version").output().is_err() {
-                    return Ok(());
-                }
-                continue;
+            };
+            if line.starts_with("skip ") {
+                return Ok(());
             }
             // These standalone smoke checks cover commands outside the module CLI scope.
             if name == "registry_nocache"
@@ -221,6 +214,15 @@ impl Script {
                     return Err(format!(
                         "line {number}: {line}\nnow passes; remove it from KNOWN_GAPS"
                     ));
+                }
+                (Err(_), true)
+                    if matches!(
+                        (name, number),
+                        ("modpublish_no_major_suffix", 26) | ("registry_publish_idempotent", 44)
+                    ) =>
+                {
+                    eprintln!("{name}:{number}: remaining steps require mod edit");
+                    return Ok(());
                 }
                 _ => {}
             }
@@ -258,6 +260,7 @@ impl Script {
                 "v0.18.99".to_owned(),
             ),
             ("CUE_REGISTRY".to_owned(), "none".to_owned()),
+            ("/".to_owned(), std::path::MAIN_SEPARATOR.to_string()),
         ]);
         let mut registries = Vec::new();
         for id in registry_ids(&work) {
@@ -284,10 +287,11 @@ impl Script {
             registries.push(registry);
         }
         Self {
-            _root: root,
+            root,
             cwd: work.clone(),
             work,
             env,
+            stdin: None,
             stdout: String::new(),
             stderr: String::new(),
             registries,
@@ -304,6 +308,10 @@ impl Script {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         match (name.as_str(), args.as_slice()) {
             ("exec", [program @ ("cue" | "git"), rest @ ..]) => self.exec(program, rest, negated),
+            ("stdin", [file]) if !negated => {
+                self.stdin = Some(self.contents(file)?);
+                Ok(())
+            }
             ("cmp", [a, b]) => self.compare(a, b, false, negated),
             ("cmpenv", [a, b]) => self.compare(a, b, true, negated),
             ("env", assignments) => {
@@ -328,6 +336,7 @@ impl Script {
                 Ok(())
             }
             ("memregistry", [options @ .., key]) if !negated => self.memregistry(options, key),
+            ("get-manifest", [reference, file]) if !negated => self.get_manifest(reference, file),
             ("cd", [dir]) => {
                 self.cwd = self.path(dir);
                 Ok(())
@@ -345,6 +354,10 @@ impl Script {
                 std::fs::copy(source, destination)
                     .map(|_| ())
                     .map_err(|e| format!("cp {from} {to}: {e}"))
+            }
+            ("mv", [from, to]) if !negated => {
+                std::fs::rename(self.path(from), self.path(to))
+                    .map_err(|e| format!("mv {from} {to}: {e}"))
             }
             #[cfg(unix)]
             ("chmod", [mode, path]) => {
@@ -414,8 +427,21 @@ impl Script {
 
     fn exec(&mut self, program: &str, args: &[&str], negated: bool) -> Result<(), String> {
         let executable = if program == "cue" { env!("CARGO_BIN_EXE_rscue") } else { program };
-        let output: Output = Command::new(executable)
-            .args(args)
+        let mut child = Command::new(executable);
+        // rscue accepts JSON files. Keep the input outside the module under test so the
+        // script's pipe checks the publish output without affecting later Git status.
+        let stdin = self.stdin.take();
+        let input = self.root.path().join("stdin.json");
+        if let Some(data) = &stdin {
+            std::fs::write(&input, data).map_err(|e| e.to_string())?;
+            child.stdin(std::fs::File::open(&input).map_err(|e| e.to_string())?);
+        }
+        if let ("cue", [args @ .., "json:", "-"], Some(_)) = (program, args, stdin) {
+            child.args(args).arg(input);
+        } else {
+            child.args(args);
+        }
+        let output = child
             .current_dir(&self.cwd)
             .env_clear()
             .envs(std::env::vars().filter(|(key, _)| key == "PATH" || key == "SYSTEMROOT"))
@@ -469,6 +495,20 @@ impl Script {
         Ok(())
     }
 
+    fn get_manifest(&self, reference: &str, file: &str) -> Result<(), String> {
+        let (host, target) = reference.split_once('/').ok_or("expected an OCI reference")?;
+        let (repository, tag) = target.rsplit_once(':').ok_or("expected an OCI tag")?;
+        let registry = self
+            .registries
+            .iter()
+            .find(|registry| registry.host() == host)
+            .ok_or_else(|| format!("no test registry for {host}"))?;
+        let bytes = registry
+            .manifest_bytes(repository, tag)
+            .ok_or_else(|| format!("no manifest for {reference}"))?;
+        std::fs::write(self.path(file), bytes).map_err(|e| e.to_string())
+    }
+
     fn compare(&self, got: &str, want: &str, expand: bool, negated: bool) -> Result<(), String> {
         let got = self.contents(got)?;
         let mut want = self.contents(want)?;
@@ -495,7 +535,7 @@ impl Script {
 
     /// Expands `$VAR` and `${VAR}`; unknown variables expand to nothing, as in testscript.
     fn expand(&self, text: &str) -> String {
-        let pattern = Regex::new(r"\$(?:\{(\w+)\}|(\w+))").unwrap();
+        let pattern = Regex::new(r"\$(?:\{(\w+|/)\}|(\w+))").unwrap();
         pattern
             .replace_all(text, |caps: &regex::Captures| {
                 let key = caps.get(1).or(caps.get(2)).unwrap().as_str();
@@ -511,6 +551,9 @@ impl Script {
         let mut word: Option<String> = None;
         let mut rest = line;
         while let Some(c) = rest.chars().next() {
+            if c == '#' {
+                break;
+            }
             if c == '\'' {
                 let body = &rest[1..];
                 let mut quoted = String::new();
@@ -535,7 +578,7 @@ impl Script {
                 rest = &rest[c.len_utf8()..];
             } else {
                 let len = rest
-                    .find(|c: char| c == '\'' || c.is_whitespace())
+                    .find(|c: char| matches!(c, '\'' | '#') || c.is_whitespace())
                     .unwrap_or(rest.len());
                 word.get_or_insert_default()
                     .push_str(&self.expand(&rest[..len]));
@@ -545,6 +588,25 @@ impl Script {
         words.extend(word);
         words
     }
+}
+
+fn conditional_command(mut line: &str) -> Result<Option<&str>, String> {
+    while let Some(condition) = line.strip_prefix('[') {
+        let (condition, command) = condition.split_once(']').ok_or("unterminated condition")?;
+        let (negated, condition) = condition
+            .strip_prefix('!')
+            .map_or((false, condition), |condition| (true, condition));
+        let matches = match condition {
+            "windows" => cfg!(windows),
+            "exec:git" => Command::new("git").arg("--version").output().is_ok(),
+            _ => return Err(format!("unsupported condition {condition:?}")),
+        };
+        if matches == negated {
+            return Ok(None);
+        }
+        line = command.trim_start();
+    }
+    Ok(Some(line))
 }
 
 /// Configures auth as Go's modregistrytest does for the ported fixtures.

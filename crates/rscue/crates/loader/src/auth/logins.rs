@@ -207,6 +207,9 @@ impl CueLogins {
 fn logins_decode_error(bytes: &[u8], path: &Path, error: serde_json::Error) -> String {
     use serde_json::Value;
 
+    if let Some(message) = super::json_syntax_error(bytes, &error) {
+        return message;
+    }
     if error.is_data()
         && let Ok(json) = serde_json::from_slice::<Value>(bytes)
     {

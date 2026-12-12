@@ -1,0 +1,317 @@
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use rscue_loader::testing::MockRegistry;
+
+const VERSION: &str = "v0.1.0";
+const MODULE: &str = "example.com/publish";
+
+fn write_module(root: &Path, source_kind: &str) {
+    fs::create_dir_all(root.join("cue.mod")).unwrap();
+    fs::write(
+        root.join("cue.mod/module.cue"),
+        format!(
+            "module: \"{MODULE}@v0\"\nlanguage: version: \"v0.18.0\"\nsource: kind: \"{source_kind}\"\n"
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("data.cue"), "package example\n\nvalue: 42\n").unwrap();
+}
+
+fn run(dir: &Path, registry: &MockRegistry, args: &[&str]) -> Output {
+    run_with_registry(dir, &format!("{}+insecure", registry.host()), args)
+}
+
+fn run_with_registry(dir: &Path, registry: &str, args: &[&str]) -> Output {
+    let cache = tempfile::tempdir().unwrap();
+    command(dir, registry, cache.path())
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn command(dir: &Path, registry: &str, scratch: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rscue"));
+    command
+        .current_dir(dir)
+        .env("CUE_CACHE_DIR", scratch.join("cache"))
+        .env("CUE_CONFIG_DIR", scratch.join("config"))
+        .env("DOCKER_CONFIG", scratch.join("docker"))
+        .env_remove("DOCKER_AUTH_CONFIG")
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("XDG_CONFIG_HOME")
+        .env("CUE_REGISTRY", registry);
+    command
+}
+
+fn assert_output(output: Output, code: i32, stdout: &str, stderr: &str) {
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap()
+        ),
+        (Some(code), stdout.to_owned(), stderr.to_owned())
+    );
+}
+
+#[test]
+fn publish_dry_run_prints_short_reference_without_contacting_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    write_module(dir.path(), "self");
+
+    for flag in ["--dry-run", "-n"] {
+        let output = run(dir.path(), &registry, &["mod", "publish", flag, VERSION]);
+        assert_output(
+            output,
+            0,
+            &format!(
+                "dry-run published {MODULE}@{VERSION} to {}/{MODULE}:{VERSION}\n",
+                registry.host()
+            ),
+            "",
+        );
+    }
+    assert!(registry.requests().is_empty());
+}
+
+#[test]
+fn publish_out_writes_a_readable_oci_image_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    let module = dir.path().join("module");
+    write_module(&module, "self");
+
+    let output = run(
+        &module,
+        &registry,
+        &["mod", "publish", "--out", "../image", VERSION],
+    );
+    assert_output(
+        output,
+        0,
+        "wrote image for example.com/publish@v0.1.0 to ../image\n",
+        "",
+    );
+    let image = dir.path().join("image");
+    assert_eq!(
+        fs::read_to_string(image.join("oci-layout")).unwrap(),
+        "{\n    \"imageLayoutVersion\": \"1.0.0\"\n}\n"
+    );
+    let index: serde_json::Value =
+        serde_json::from_slice(&fs::read(image.join("index.json")).unwrap()).unwrap();
+    let descriptor = &index["manifests"][0];
+    let digest = "057f3cf8019979168e3524889533289ce2ed4dd7385543c0b6e5d892a25e1df5";
+    assert_eq!(index["schemaVersion"], 2);
+    assert_eq!(
+        descriptor["annotations"]["org.opencontainers.image.ref.name"],
+        VERSION
+    );
+    assert_eq!(descriptor["digest"], format!("sha256:{digest}"));
+    let manifest_bytes = fs::read(image.join("blobs/sha256").join(digest)).unwrap();
+    assert_eq!(manifest_bytes.len(), 508);
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).unwrap();
+    for descriptor in [
+        &manifest["config"],
+        &manifest["layers"][0],
+        &manifest["layers"][1],
+    ] {
+        let digest = descriptor["digest"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("sha256:")
+            .unwrap();
+        let blob = fs::read(image.join("blobs/sha256").join(digest)).unwrap();
+        assert_eq!(blob.len() as u64, descriptor["size"].as_u64().unwrap());
+    }
+    assert!(registry.requests().is_empty());
+}
+
+#[test]
+fn publish_rejects_a_dirty_git_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    write_module(dir.path(), "git");
+    if Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "initial",
+        ][..],
+    ] {
+        let output = Command::new("git")
+            .current_dir(dir.path())
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    fs::write(
+        dir.path().join("data.cue"),
+        "package example\n\nvalue: 43\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &registry, &["mod", "publish", "-n", VERSION]);
+    assert_output(output, 1, "", "VCS state is not clean\n");
+    assert!(registry.requests().is_empty());
+}
+
+#[test]
+fn publish_json_matches_go_format_and_escaping() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    write_module(dir.path(), "self");
+    fs::write(dir.path().join("a&b.cue"), "package example\n").unwrap();
+
+    let output = run(
+        dir.path(),
+        &registry,
+        &["mod", "publish", "--json", VERSION],
+    );
+    let digest = "68c1c461b1be86e7e3c7f1108e7becf2e8ec070387855dd3f5eacbc6a804170a";
+    let expected = format!(
+        "{{\n\t\"version\": \"{MODULE}@{VERSION}\",\n\t\"ref\": \"{}/{MODULE}:{VERSION}@sha256:{digest}\",\n\
+         \t\"insecure\": true,\n\t\"files\": [\n\t\t\"a\\u0026b.cue\",\n\t\t\"data.cue\",\n\
+         \t\t\"cue.mod/module.cue\"\n\t]\n}}\n",
+        registry.host()
+    );
+    assert_output(output, 0, &expected, "");
+    assert!(registry.requests().is_empty());
+}
+
+#[test]
+fn publish_is_idempotent_and_rejects_changed_content_at_the_same_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    write_module(dir.path(), "self");
+    let host = registry.host();
+    let args = ["mod", "publish", VERSION];
+    let expected = format!("published {MODULE}@{VERSION} to {host}/{MODULE}:{VERSION}\n");
+
+    assert_output(run(dir.path(), &registry, &args), 0, &expected, "");
+    assert_output(run(dir.path(), &registry, &args), 0, &expected, "");
+
+    fs::write(
+        dir.path().join("data.cue"),
+        "package example\n\nvalue: 43\n",
+    )
+    .unwrap();
+    assert_output(
+        run(dir.path(), &registry, &args),
+        1,
+        "",
+        &format!(
+            "cannot put module \"{MODULE}@{VERSION}\" to registry \"{host}\": cannot tag {MODULE}@{VERSION}: \
+             403 Forbidden: requested access to the resource is denied: cannot overwrite tag\n"
+        ),
+    );
+}
+
+#[test]
+fn export_fetches_a_module_published_by_rscue() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    let provider = dir.path().join("provider");
+    write_module(&provider, "self");
+    assert_output(
+        run(&provider, &registry, &["mod", "publish", VERSION]),
+        0,
+        &format!(
+            "published {MODULE}@{VERSION} to {}/{MODULE}:{VERSION}\n",
+            registry.host()
+        ),
+        "",
+    );
+
+    let consumer = dir.path().join("consumer");
+    fs::create_dir_all(consumer.join("cue.mod")).unwrap();
+    fs::write(
+        consumer.join("cue.mod/module.cue"),
+        format!(
+            "module: \"example.com/consumer@v0\"\nlanguage: version: \"v0.18.0\"\ndeps: \"{MODULE}@v0\": v: \"{VERSION}\"\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        consumer.join("data.cue"),
+        format!("package consumer\n\nimport \"{MODULE}@v0:example\"\n\nresult: example.value\n"),
+    )
+    .unwrap();
+    assert_output(
+        run(&consumer, &registry, &["export"]),
+        0,
+        "{\n    \"result\": 42\n}\n",
+        "",
+    );
+}
+
+#[test]
+fn publish_reports_a_missing_registry_config_before_looking_for_the_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run_with_registry(
+        dir.path(),
+        "file:registry.cue",
+        &["mod", "publish", "-n", VERSION],
+    );
+    assert_output(
+        output,
+        1,
+        "",
+        "open registry.cue: no such file or directory\n",
+    );
+}
+
+#[test]
+fn publish_dry_run_surfaces_invalid_registry_logins() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    write_module(dir.path(), "self");
+    fs::create_dir(scratch.path().join("config")).unwrap();
+    for (data, reason) in [
+        (
+            r#"{"registries": 42}"#,
+            "json: cannot unmarshal number into Go struct field Logins.registries of type map[string]cueconfig.RegistryLogin",
+        ),
+        (
+            "not json",
+            "invalid character 'o' in literal null (expecting 'u')",
+        ),
+    ] {
+        fs::write(scratch.path().join("config/logins.json"), data).unwrap();
+        let output = command(
+            dir.path(),
+            &format!("{}+insecure", registry.host()),
+            scratch.path(),
+        )
+        .args(["mod", "publish", "-n", VERSION])
+        .output()
+        .unwrap();
+        assert_output(
+            output,
+            1,
+            "",
+            &format!(
+                "cannot put module \"{MODULE}@{VERSION}\": cannot load CUE registry logins: {reason}\n"
+            ),
+        );
+    }
+    assert!(registry.requests().is_empty());
+}

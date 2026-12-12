@@ -15,7 +15,6 @@ use serde::Deserialize;
 use super::{Environment, auth_error};
 use crate::LoaderError;
 use crate::modload_error::read_error;
-use crate::module::go_quote;
 
 /// Credentials for one registry host. Any field may be empty.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -285,19 +284,7 @@ impl DockerConfig {
 /// Decodes a config and adds host keys for URL-style `auths` keys, like Go `decodeConfigFile`.
 fn decode_config(bytes: &[u8]) -> Result<ConfigData, String> {
     let mut data: ConfigData = serde_json::from_slice(bytes).map_err(|error| {
-        let message = error.to_string();
-        let reason = if error.is_eof() {
-            "unexpected end of JSON input".to_owned()
-        } else if message.starts_with("expected value at line ")
-            && let Some(&byte) = bytes.split(|&byte| byte == b'\n')
-                .nth(error.line().saturating_sub(1))
-                .and_then(|line| line.get(error.column().saturating_sub(1)))
-        {
-            let character = go_quote(&char::from(byte).to_string(), '\'');
-            format!("invalid character {character} looking for beginning of value")
-        } else {
-            message
-        };
+        let reason = super::json_syntax_error(bytes, &error).unwrap_or_else(|| error.to_string());
         format!("decode failed: {reason}")
     })?;
     let Some(auths) = data.auths.as_mut() else {
