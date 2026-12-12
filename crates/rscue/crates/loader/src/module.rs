@@ -373,6 +373,11 @@ pub fn parse_import_path(raw: &str) -> ImportPath<'_> {
 }
 
 impl ImportPath<'_> {
+    /// Returns whether the version suffix makes a CLI argument a package target.
+    pub fn has_target_version(&self) -> bool {
+        !self.version.is_empty() && !self.version.contains('/')
+    }
+
     /// Ports Go's ImportPath.Canonical, using the implied qualifier where appropriate.
     pub fn canonical(mut self) -> Self {
         let implied = implied_qualifier(self.path);

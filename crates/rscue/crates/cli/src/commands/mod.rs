@@ -3,6 +3,7 @@
 pub mod eval;
 pub mod export;
 pub mod login;
+mod mod_common;
 pub mod mod_get;
 pub mod mod_init;
 pub mod mod_resolve;

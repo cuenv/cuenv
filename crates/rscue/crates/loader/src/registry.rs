@@ -274,6 +274,10 @@ struct TagsListResponse {
 }
 
 /// Native OCI Distribution v2 client backed by `ureq`.
+///
+/// The default client reads `CUE_REGISTRY` on first registry use so local loads
+/// can proceed even with a malformed setting. Clients constructed with an
+/// explicit configuration use that configuration immediately.
 #[derive(Debug)]
 pub struct UreqOciRegistryClient {
     config: OnceLock<Result<CueRegistryConfig, LoaderError>>,
@@ -309,7 +313,7 @@ impl UreqOciRegistryClient {
         }
     }
 
-    /// Creates an OCI client configured from `$CUE_REGISTRY`.
+    /// Reads and validates `CUE_REGISTRY` immediately, returning configuration errors to the caller.
     pub fn from_env() -> Result<Self, LoaderError> {
         Ok(Self::new(CueRegistryConfig::from_env()?))
     }

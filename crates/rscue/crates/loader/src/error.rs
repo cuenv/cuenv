@@ -120,6 +120,11 @@ pub enum LoaderError {
 }
 
 impl LoaderError {
+    /// Returns whether this error already includes its diagnostic presentation.
+    pub fn is_plain(&self) -> bool {
+        self.diagnostic_code().is_none()
+    }
+
     /// Converts this loader error into a structured [`Diagnostic`].
     pub fn to_diagnostic(&self) -> Diagnostic {
         let span = match self {
@@ -128,7 +133,15 @@ impl LoaderError {
             | Self::SyntaxError { span, .. } => span.unwrap_or_else(Span::dummy),
             _ => Span::dummy(),
         };
-        let code = match self {
+        let diagnostic = Diagnostic::error(span, self.to_string());
+        match self.diagnostic_code() {
+            Some(code) => diagnostic.with_code(code),
+            None => diagnostic,
+        }
+    }
+
+    fn diagnostic_code(&self) -> Option<&'static str> {
+        Some(match self {
             Self::Vfs(_) => "L001",
             Self::InvalidModuleFile { .. } => "L002",
             Self::InvalidImportPath { .. } => "L003",
@@ -146,11 +159,8 @@ impl LoaderError {
             Self::CacheError { .. } => "L014",
             Self::ZipError { .. } => "L015",
             Self::AuthError { .. } => "L016",
-            Self::PlainDiagnostic(_) | Self::ImportDiagnostic { .. } => {
-                return Diagnostic::error(span, self.to_string());
-            }
-        };
-        Diagnostic::error(span, self.to_string()).with_code(code)
+            Self::PlainDiagnostic(_) | Self::ImportDiagnostic { .. } => return None,
+        })
     }
 }
 

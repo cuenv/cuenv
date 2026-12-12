@@ -4,7 +4,7 @@ use rscue_core::{FileSystem, OsFileSystem};
 use rscue_loader::modload::update_versions;
 use rscue_loader::{CueModFileParser, MODULE_FILE};
 
-use super::mod_tidy::{new_registry, suggest_mod_command, write_file_if_changed};
+use super::mod_common::{new_registry, suggest_mod_command, write_file_if_changed};
 use super::module_root::find_module_root;
 use crate::args::ModGetArgs;
 use crate::error::{CliError, read_path_error};

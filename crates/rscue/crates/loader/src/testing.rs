@@ -56,6 +56,28 @@ enum DirectAuth {
     Bearer(String),
 }
 
+impl DirectAuth {
+    fn expected(&self) -> &str {
+        match self {
+            Self::Basic(header) | Self::Bearer(header) => header,
+        }
+    }
+
+    fn challenge(&self) -> &'static str {
+        match self {
+            Self::Basic(_) => "Basic service=registry",
+            Self::Bearer(_) => "Bearer service=registry",
+        }
+    }
+
+    fn invalid(&self) -> &'static str {
+        match self {
+            Self::Basic(_) => "invalid user-password credentials",
+            Self::Bearer(_) => "invalid bearer credentials",
+        }
+    }
+}
+
 /// A request the mock received.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedRequest {
@@ -532,18 +554,10 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
         ("POST", "/login/device/code") => return device_code_endpoint(state, addr),
         _ => {}
     }
-    if let Some(auth) = &state.direct_auth {
-        let (expected, challenge, invalid) = match auth {
-            DirectAuth::Basic(header) => (
-                header, "Basic service=registry", "invalid user-password credentials",
-            ),
-            DirectAuth::Bearer(header) => (
-                header, "Bearer service=registry", "invalid bearer credentials",
-            ),
-        };
-        if authorization != Some(expected.as_str()) {
-            return direct_auth_error(authorization, challenge, invalid);
-        }
+    if let Some(auth) = &state.direct_auth
+        && authorization != Some(auth.expected())
+    {
+        return direct_auth_error(authorization, auth.challenge(), auth.invalid());
     }
     let Some(resource) = path.strip_prefix("/v2/") else {
         return Response::not_found();

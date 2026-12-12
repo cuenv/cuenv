@@ -6,12 +6,15 @@ mod pkgload;
 mod replace;
 mod requirements;
 mod tidy;
-pub(crate) mod update;
+mod update;
 
 pub use crate::mod_registry::{CacheRegistry, Registry};
 pub use crate::modload_error::{TidyError, format_path_error, format_vfs_path_error};
-pub(crate) use pkgload::{ambiguous_import, missing_package_files};
+pub(crate) use pkgload::{
+    FetchMode, PackageLookup, ambiguous_import, missing_package_files, resolve_absolute_package,
+};
 pub use tidy::{TidyOptions, TidyResult, check_tidy, tidy};
+pub(crate) use update::resolve_module_version;
 pub use update::update_versions;
 
 use crate::modload_error::read_error;

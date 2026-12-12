@@ -1,67 +1,20 @@
+//! Module version updates, ported from Go CUE's internal/mod/modload.
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rscue_core::FileSystem;
 
 use crate::modfile::{MODULE_FILE, ModFileParser, ModuleFile, tidy_module_path};
-use crate::module::{self, Version, go_quote, parse_import_path};
+use crate::module::{self, Version, go_quote};
 use crate::semver;
 
-use super::pkgload::{PackageLocation, ambiguous_import, find_package_locations, latest_version};
+use super::pkgload::latest_version;
 use super::requirements::{Requirements, Roots};
 use super::tidy::{modfile_from_requirements, read_published};
 use super::{Registry, TidyError};
 
-/// Resolves a versioned command-line package independently of the working module.
-pub(crate) fn resolve_absolute_package(
-    fs: &impl FileSystem,
-    package: &str,
-    list_versions: impl Fn(&str) -> Result<Vec<String>, TidyError>,
-    fetch: impl Fn(&Version, bool) -> Result<Option<PathBuf>, TidyError>,
-) -> Result<(Version, PathBuf, PathBuf), TidyError> {
-    if Path::new(package).is_absolute() {
-        return Err(format!("{} is not a package path", go_quote(package, '"')).into());
-    }
-    let mut import = parse_import_path(package);
-    let query = import.version;
-    import.version = "";
-    module::check_import_path(&import.to_string())?;
-
-    let try_resolve = |cache_only| {
-        let mut locations = find_package_locations(
-            fs,
-            import.path,
-            |prefix| match resolve_module_version(&list_versions, None, &format!("{prefix}@{query}")) {
-                Ok(version) => Ok(Some(version)),
-                Err(TidyError::NoVersionsFound(_)) => Ok(None),
-                Err(error) => Err(error),
-            },
-            |version| match fetch(version, cache_only) {
-                Ok(root) => Ok(root.map(|root| (root, false))),
-                Err(error) if error.is_module_not_found() => Ok(None),
-                Err(error) => Err(error),
-            },
-        )?;
-        if locations.len() > 1 {
-            return Err(TidyError::from(ambiguous_import(
-                package,
-                locations.iter().map(PackageLocation::display_location),
-            )));
-        }
-        Ok(locations.pop().map(|location| {
-            let dir = location.root.join(&location.dirs[0]);
-            (location.module, location.root, dir)
-        }))
-    };
-    if semver::canonical(query) == query
-        && let Some(location) = try_resolve(true)?
-    {
-        return Ok(location);
-    }
-    try_resolve(false)?.ok_or_else(|| format!("cannot find module providing package {package}").into())
-}
-
-/// Returns the published module file with the requested dependencies selected by MVS.
+/// Ports Go's `modload.UpdateVersions`, selecting the requested dependencies by MVS.
 ///
 /// Queries take the form `module[@version]`. An omitted version uses an explicit
 /// default major when present. Partial versions and `latest` prefer stable releases.
@@ -132,6 +85,7 @@ pub fn update_versions(
     ))
 }
 
+/// Ports Go's `modload.resolveUpdateVersions`, validating the requested versions.
 fn resolve_update_versions(
     registry: &impl Registry,
     roots: &Roots,
@@ -150,7 +104,7 @@ fn resolve_update_versions(
     Ok(updates)
 }
 
-/// Resolves one query, using explicit default majors for queries without a suffix.
+/// Ports Go's `modload.resolveModuleVersion`, using explicit defaults for bare queries.
 pub(crate) fn resolve_module_version(
     list_versions: impl FnOnce(&str) -> Result<Vec<String>, TidyError>,
     defaults: Option<&BTreeMap<String, String>>,
@@ -207,6 +161,7 @@ pub(crate) fn resolve_module_version(
     Ok(module::new_version(path, chosen)?)
 }
 
+/// Ports Go's `ModuleGraph.BuildList` filtering in `modload.UpdateVersions`.
 fn build_list(
     selected: &BTreeMap<String, String>,
     main: &Version,

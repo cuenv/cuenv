@@ -394,6 +394,26 @@ fn push(registry: &MockRegistry, path: &str, version: &str, deps: &str, source: 
 }
 
 #[test]
+fn import_diagnostics_count_bytes_in_utf8_columns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    module(root, "app", "");
+    write(
+        root,
+        "main.cue",
+        "package café, import \"example.com/missing\"\nresult: missing.value\n",
+    );
+    assert_load_error(
+        root,
+        concat!(
+            "example.com/app@v0: import failed: cannot find package \"example.com/missing\": ",
+            "cannot find module providing package example.com/missing:\n",
+            "    ./main.cue:1:23\n",
+        ),
+    );
+}
+
+#[test]
 fn missing_transitive_import_reports_the_package_stack_and_positions() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();

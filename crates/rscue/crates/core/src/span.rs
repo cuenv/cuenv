@@ -196,6 +196,15 @@ pub trait SourceFile: Send + Sync {
     /// Computes the 1-based line and UTF-8 scalar column for a byte offset.
     fn line_col(&self, offset: u32) -> LineCol;
 
+    /// Computes the 1-based line and byte column for a byte offset.
+    fn byte_line_col(&self, offset: u32) -> LineCol {
+        let starts = self.line_starts();
+        let line_idx = starts
+            .partition_point(|&start| start <= offset)
+            .saturating_sub(1);
+        LineCol::new(line_idx as u32 + 1, offset - starts[line_idx] + 1)
+    }
+
     /// Returns the number of lines in the file.
     fn line_count(&self) -> usize {
         self.line_starts().len()

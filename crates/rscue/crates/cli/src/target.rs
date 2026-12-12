@@ -8,6 +8,7 @@ use rscue_core::{
     SourceMap, VecDiagnosticSink,
 };
 use rscue_evaluator::{CueEvaluator, EvalOptions, EvalOutput, EvaluatedValue};
+use rscue_loader::module::parse_import_path;
 use rscue_loader::{
     CuePackageLoader, DefaultCueLoader, LoadResult, LoadedFile, LoadedPackage, PackageLoader,
     ScannedFileHeader,
@@ -141,8 +142,7 @@ fn detect_data_file<F: FileSystem>(
     if raw.contains("...") || raw.contains(':') || raw.ends_with('/') || raw.ends_with('\\') {
         return None;
     }
-    let version = rscue_loader::module::parse_import_path(raw).version;
-    if !version.is_empty() && !version.contains('/') {
+    if parse_import_path(raw).has_target_version() {
         return None;
     }
 
@@ -493,10 +493,7 @@ fn evaluate_inputs<F: FileSystem + 'static>(
         &mut loader_diags,
     )
     .map_err(|err| {
-        if let rscue_loader::LoaderError::PlainDiagnostic(message) = err {
-            return CliError::Plain(message);
-        }
-        if matches!(err, rscue_loader::LoaderError::ImportDiagnostic { .. }) {
+        if err.is_plain() {
             return CliError::Plain(err.to_string());
         }
         let mut diags = loader_diags.take();

@@ -1,4 +1,4 @@
-//! Package lookup and dependency discovery for module tidy.
+//! Package lookup for module tidy and standalone versioned package targets.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write;
@@ -10,7 +10,7 @@ use rustc_hash::FxHashSet;
 use crate::error::LoaderError;
 use crate::mod_registry::wrap_module_error;
 use crate::modfile::MODULE_FILE;
-use crate::module::{Version, check_import_path, go_quote, new_version, parse_import_path};
+use crate::module::{ImportPath, Version, check_import_path, go_quote, new_version, parse_import_path};
 use crate::semver;
 
 use super::imports::package_imports;
@@ -234,38 +234,13 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
         importing: Option<&Version>,
         full_graph: bool,
     ) -> Result<Vec<PackageLocation>, TidyError> {
-        let parts = parse_import_path(import);
-        find_package_locations(self.fs, parts.path, |prefix| {
-            let dependency_major;
-            let major = if !parts.version.is_empty() {
-                parts.version
-            } else if let Some(importing) = importing {
-                dependency_major = requirements.dependency_default_major(importing, prefix)?;
-                let Some(major) = dependency_major.as_deref() else {
-                    return Ok(None);
-                };
-                major
-            } else {
-                let DefaultMajor::Selected(major) = requirements.default_major(prefix) else {
-                    return Ok(None);
-                };
-                major
-            };
-            if major.is_empty() {
-                return Ok(None);
-            }
-            let path = format!("{prefix}@{major}");
-            let version = if full_graph {
-                requirements.selected(&path)?
-            } else {
-                requirements.root_selected(&path)
-            };
-            let Some(version) = version.filter(|version| *version != "none") else {
-                return Ok(None);
-            };
-            // Some valid import paths cannot be module paths.
-            Ok(new_version(&path, version).ok())
-        }, |module| self.fetch(module).map(Some))
+        let lookup = SelectedPackageLookup {
+            loader: self,
+            requirements,
+            importing,
+            full_graph,
+        };
+        find_package_locations(self.fs, parse_import_path(import), &lookup, FetchMode::AllowDownload)
     }
 
     /// Ports Go's modpkgload.Packages.findLocalPackage.
@@ -294,20 +269,124 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
     }
 }
 
-/// Ports Go's modpkgload.FindPackageLocations.
-pub(super) fn find_package_locations(
+#[derive(Clone, Copy)]
+pub(crate) enum FetchMode {
+    CacheOnly,
+    AllowDownload,
+}
+
+/// Selects candidate modules and locates their sources for package lookup.
+pub(crate) trait PackageLookup {
+    fn version_for_module(&self, prefix: &str, query: &str) -> Result<Option<Version>, TidyError>;
+    fn fetch(
+        &self,
+        module: &Version,
+        mode: FetchMode,
+    ) -> Result<Option<(PathBuf, bool)>, TidyError>;
+}
+
+struct SelectedPackageLookup<'a, L, Q> {
+    loader: &'a L,
+    requirements: &'a Q,
+    importing: Option<&'a Version>,
+    full_graph: bool,
+}
+
+impl<F: FileSystem, R: Registry, P: PackageReplacements, Q: PackageRequirements> PackageLookup
+    for SelectedPackageLookup<'_, PackageLoader<'_, F, R, P>, Q>
+{
+    fn version_for_module(&self, prefix: &str, query: &str) -> Result<Option<Version>, TidyError> {
+        let dependency_major;
+        let major = if !query.is_empty() {
+            query
+        } else if let Some(importing) = self.importing {
+            dependency_major = self.requirements.dependency_default_major(importing, prefix)?;
+            let Some(major) = dependency_major.as_deref() else {
+                return Ok(None);
+            };
+            major
+        } else {
+            let DefaultMajor::Selected(major) = self.requirements.default_major(prefix) else {
+                return Ok(None);
+            };
+            major
+        };
+        if major.is_empty() {
+            return Ok(None);
+        }
+        let path = format!("{prefix}@{major}");
+        let version = if self.full_graph {
+            self.requirements.selected(&path)?
+        } else {
+            self.requirements.root_selected(&path)
+        };
+        let Some(version) = version.filter(|version| *version != "none") else {
+            return Ok(None);
+        };
+        // Some valid import paths cannot be module paths.
+        Ok(new_version(&path, version).ok())
+    }
+
+    fn fetch(
+        &self,
+        module: &Version,
+        _mode: FetchMode,
+    ) -> Result<Option<(PathBuf, bool)>, TidyError> {
+        self.loader.fetch(module).map(Some)
+    }
+}
+
+/// Ports Go's `modload.ResolveAbsolutePackage`, independently of the working module.
+pub(crate) fn resolve_absolute_package(
     fs: &impl FileSystem,
-    path: &str,
-    mut version_for_module: impl FnMut(&str) -> Result<Option<Version>, TidyError>,
-    mut fetch: impl FnMut(&Version) -> Result<Option<(PathBuf, bool)>, TidyError>,
+    package: &str,
+    lookup: &impl PackageLookup,
+) -> Result<(Version, PathBuf, PathBuf), TidyError> {
+    if Path::new(package).is_absolute() {
+        return Err(format!("{} is not a package path", go_quote(package, '"')).into());
+    }
+    let import = parse_import_path(package);
+    let unversioned = ImportPath { version: "", ..import };
+    check_import_path(&unversioned.to_string())?;
+
+    let try_resolve = |mode| {
+        let mut locations = find_package_locations(fs, import, lookup, mode)?;
+        if locations.len() > 1 {
+            return Err(TidyError::from(ambiguous_import(
+                package,
+                locations.iter().map(PackageLocation::display_location),
+            )));
+        }
+        Ok(locations.pop().map(|location| {
+            let dir = location.root.join(&location.dirs[0]);
+            (location.module, location.root, dir)
+        }))
+    };
+    if semver::canonical(import.version) == import.version
+        && let Some(location) = try_resolve(FetchMode::CacheOnly)?
+    {
+        return Ok(location);
+    }
+    try_resolve(FetchMode::AllowDownload)?
+        .ok_or_else(|| format!("cannot find module providing package {package}").into())
+}
+
+/// Ports Go's modpkgload.FindPackageLocations.
+fn find_package_locations(
+    fs: &impl FileSystem,
+    import: ImportPath<'_>,
+    lookup: &impl PackageLookup,
+    mode: FetchMode,
 ) -> Result<Vec<PackageLocation>, TidyError> {
+    let path = import.path;
     let mut locations = Vec::new();
     for prefix in path_ancestors(path) {
-        let Some(module) = version_for_module(prefix)? else {
+        let Some(module) = lookup.version_for_module(prefix, import.version)? else {
             continue;
         };
-        let Some((root, local)) =
-            fetch(&module).map_err(|error| wrap_module_error("cannot fetch", &module, error))?
+        let Some((root, local)) = lookup
+            .fetch(&module, mode)
+            .map_err(|error| wrap_module_error("cannot fetch", &module, error))?
         else {
             continue;
         };
@@ -360,6 +439,7 @@ impl PackageLocation {
     }
 }
 
+/// Ports Go's `modpkgload.Packages.load` diagnostic for a missing package qualifier match.
 pub(crate) fn missing_package_files(qualifier: &str, excluded: usize) -> String {
     let mut reason = format!(
         "no files in package directory with package name {}",
