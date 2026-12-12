@@ -6,7 +6,7 @@ use rscue_evaluator::{EvalOptions, TagBinding};
 use crate::args::VetArgs;
 use crate::diag::collect_value_diagnostics;
 use crate::error::CliError;
-use crate::target::{EvalRequest, execute_eval_request};
+use crate::target::{EvalRequest, evaluate_for_vet};
 use crate::traits::{CliCommand, CliContext};
 
 /// Executes `rscue vet`.
@@ -47,7 +47,16 @@ impl CliCommand for VetCommand {
             ..EvalOptions::default()
         };
 
-        let batch = execute_eval_request(
+        let mut value_errors = Vec::new();
+        let mut incomplete_errors = Vec::new();
+        let mut validate = |val: &rscue_evaluator::EvaluatedValue| {
+            if self.all_errors || value_errors.is_empty() {
+                let collected = collect_value_diagnostics(val, self.all_errors);
+                value_errors.extend(collected.hard_errors);
+                incomplete_errors.extend(collected.incomplete_errors);
+            }
+        };
+        let batch = evaluate_for_vet(
             ctx,
             &EvalRequest {
                 inputs: &self.args.inputs,
@@ -57,6 +66,7 @@ impl CliCommand for VetCommand {
                 independent_data_docs: true,
                 require_schema_for_data: true,
             },
+            &mut validate,
         )?;
 
         let mut hard_errors: Vec<Diagnostic> = batch
@@ -65,16 +75,10 @@ impl CliCommand for VetCommand {
             .filter(|d| d.severity == Severity::Error)
             .cloned()
             .collect();
-        let mut incomplete_errors: Vec<Diagnostic> = Vec::new();
-
         for (_, val) in &batch.items {
-            let collected = collect_value_diagnostics(val, self.all_errors);
-            hard_errors.extend(collected.hard_errors);
-            incomplete_errors.extend(collected.incomplete_errors);
-            if !self.all_errors && !hard_errors.is_empty() {
-                break;
-            }
+            validate(val);
         }
+        hard_errors.extend(value_errors);
 
         if !hard_errors.is_empty() {
             if !self.all_errors {

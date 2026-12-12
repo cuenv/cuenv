@@ -2,19 +2,18 @@
 import os
 from pathlib import Path
 from statistics import median
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
 
-def measure(binary, cwd, flags):
+def measure(binary, flags):
     start = perf_counter()
-    with subprocess.Popen([binary, "vet", *flags, "schema.cue", "data.jsonl"], cwd=cwd) as process:
-        _, status, usage = os.wait4(process.pid, 0)
-        process.returncode = os.waitstatus_to_exitcode(status)
-        if process.returncode:
-            raise SystemExit(f"{binary} failed with status {process.returncode}")
+    args = [binary, "vet", *flags, "schema.cue", "data.jsonl"]
+    pid = os.posix_spawn(binary, args, os.environ)
+    _, status, usage = os.wait4(pid, 0)
+    if status:
+        raise SystemExit(f"{binary} failed with status {os.waitstatus_to_exitcode(status)}")
     return (perf_counter() - start) * 1000, usage.ru_maxrss / 1024
 
 
@@ -24,6 +23,7 @@ if len(sys.argv) < 2:
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
     binaries = [Path(arg).resolve() for arg in sys.argv[1:]]
+    os.chdir(root)
     for flags in ([], ["-d", "#Row"]):
         schema = "{name: string, age: int & >=0}"
         (root / "schema.cue").write_text(("#Row: " if flags else "") + schema + "\n")
@@ -32,7 +32,7 @@ with TemporaryDirectory() as tmp:
             runs = {binary: [] for binary in binaries}
             for _ in range(5):
                 for binary in binaries:
-                    runs[binary].append(measure(binary, root, flags))
+                    runs[binary].append(measure(binary, flags))
             for binary, results in runs.items():
                 times, peaks = zip(*results)
                 print(binary, flags, count, f"{median(times):.1f} ms, {median(peaks):.1f} MiB peak RSS", flush=True)

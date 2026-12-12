@@ -560,3 +560,19 @@ fn yaml_document_markers_round_trip_as_strings() {
         }
     }
 }
+
+#[test]
+fn vet_collects_errors_across_independent_rows() {
+    let dir = FixtureDir::new("row-errors");
+    dir.write("schema.cue", "x: int\n#Row: {x: int}\n");
+    dir.write("rows.jsonl", "{\"x\":\"bad\"}\n{\"x\":2}\n{\"x\":false}\n");
+    for schema in [&[][..], &["-d", "#Row"][..]] {
+        let mut args = vec!["vet", "-E", "schema.cue", "rows.jsonl"];
+        args.extend(schema);
+        let output = run_rscue(dir.path(), &args);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert_eq!(errors.matches("conflicting values").count(), 2, "{errors}");
+        assert!(errors.contains("string") && errors.contains("bool"), "{errors}");
+    }
+}

@@ -436,6 +436,25 @@ pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
     evaluator: &CueEvaluator,
     req: &EvalRequest<'_>,
 ) -> Result<EvalBatch, CliError> {
+    evaluate_inputs(ctx, fs, evaluator, req, None)
+}
+
+/// Consume independent document values immediately. CUE-only roots stay in the batch.
+pub(crate) fn evaluate_for_vet(
+    ctx: &mut CliContext<'_>,
+    req: &EvalRequest<'_>,
+    visit: &mut dyn FnMut(&EvaluatedValue),
+) -> Result<EvalBatch, CliError> {
+    evaluate_inputs(ctx, &OsFileSystem, &CueEvaluator::new(), req, Some(visit))
+}
+
+fn evaluate_inputs<F: FileSystem + 'static>(
+    ctx: &mut CliContext<'_>,
+    fs: &F,
+    evaluator: &CueEvaluator,
+    req: &EvalRequest<'_>,
+    mut visit: Option<&mut dyn FnMut(&EvaluatedValue)>,
+) -> Result<EvalBatch, CliError> {
     let classified = classify_inputs(&ctx.work_dir, req.inputs, fs);
 
     let mut data_docs = Vec::new();
@@ -522,7 +541,8 @@ pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
             &options,
             req.schemas,
             req.expressions,
-            &data_docs,
+            data_docs,
+            visit,
         );
     }
 
@@ -538,24 +558,30 @@ pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
         .or_else(|| options.package_name.clone());
 
     if req.independent_data_docs {
-        let mut all_items = Vec::with_capacity(data_docs.len());
+        let mut all_items = Vec::new();
         let mut all_diags = loader_diags.into_diagnostics();
         let mut batch_map = source_map;
 
-        for doc in &data_docs {
-            let mut doc_loaded = base_loaded.clone();
+        let mut doc_loaded = base_loaded;
+        for doc in data_docs {
             inject_data_doc(
                 &mut doc_loaded,
                 primary_idx,
                 &mut batch_map,
-                doc,
+                &doc,
                 pkg_name.as_deref(),
             );
 
             let out = run_eval_loaded(ctx, evaluator, &doc_loaded, batch_map, &options)?;
             merge_diags(&mut all_diags, out.diagnostics);
             batch_map = out.source_map;
-            all_items.push((doc.display_name(), out.value));
+            // Only the injected file changes between independent evaluations.
+            doc_loaded.packages[primary_idx].files.pop();
+            if let Some(consume) = &mut visit {
+                consume(&out.value);
+            } else {
+                all_items.push((doc.display_name(), out.value));
+            }
         }
 
         return Ok(EvalBatch {
@@ -723,7 +749,8 @@ fn eval_data_against_schemas(
     eval_options: &EvalOptions,
     schemas: &[String],
     expressions: &[String],
-    data_docs: &[DataDocument],
+    data_docs: Vec<DataDocument>,
+    mut visit: Option<&mut dyn FnMut(&EvaluatedValue)>,
 ) -> Result<EvalBatch, CliError> {
     let schema_expr = if schemas.len() == 1 {
         format!("({})", schemas[0])
@@ -747,7 +774,11 @@ fn eval_data_against_schemas(
         batch_map = doc_out.source_map;
 
         if expressions.is_empty() {
-            items.push((doc.display_name(), doc_out.value));
+            if let Some(consume) = &mut visit {
+                consume(&doc_out.value);
+            } else {
+                items.push((doc.display_name(), doc_out.value));
+            }
         } else {
             // If the unified schema+doc evaluated to a top-level bottom, propagate it directly
             // with its original source span.
