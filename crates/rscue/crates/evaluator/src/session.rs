@@ -471,6 +471,7 @@ impl CueEvaluator {
                 &compiled_pkgs,
                 options,
                 &all_diags,
+                &source_map,
                 workers,
             )?;
             if options.skip_teardown {
@@ -494,6 +495,7 @@ impl CueEvaluator {
                 options.promote_float_bounds,
             );
 
+            engine.state.sources = Some(&source_map);
             register_packages(&mut engine, self.stdlib, loaded, &compiled_pkgs);
 
             let all_diags: Vec<Diagnostic> = diags.into_diagnostics();
@@ -602,6 +604,7 @@ impl CueEvaluator {
     /// Evaluates every root package on `workers` threads. Each worker owns a clone of the
     /// compiled HIR and an independent engine (optionally seeded with pre-evaluated shared
     /// non-root dependencies), pulling roots from a shared queue; results are returned in root order.
+    #[allow(clippy::too_many_arguments)]
     fn eval_roots_parallel(
         &self,
         loaded: &LoadResult,
@@ -609,6 +612,7 @@ impl CueEvaluator {
         compiled_pkgs: &[CompiledPkg],
         options: &EvalOptions,
         all_diags: &[Diagnostic],
+        sources: &InMemorySourceMap,
         workers: usize,
     ) -> Result<Vec<(String, EvaluatedValue)>, EvalError> {
         let n = loaded.roots.len();
@@ -627,6 +631,7 @@ impl CueEvaluator {
             hir,
             compiled_pkgs,
             &import_targets_by_pkg,
+            sources,
             options,
         )?;
         let shared_hir: &HirArena = &*hir;
@@ -658,6 +663,7 @@ impl CueEvaluator {
                     e
                 }
             };
+            engine.state.sources = Some(sources);
             let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
@@ -749,6 +755,7 @@ fn preevaluate_shared_deps(
     hir: &mut HirArena,
     compiled_pkgs: &[CompiledPkg],
     import_targets_by_pkg: &[FxHashMap<String, ResolvedImportEntry>],
+    sources: &InMemorySourceMap,
     options: &EvalOptions,
 ) -> Result<Option<EngineSnapshot>, EvalError> {
     let root_set: FxHashSet<usize> = loaded.roots.iter().copied().collect();
@@ -806,6 +813,7 @@ fn preevaluate_shared_deps(
                     options.inject_vars,
                     options.promote_float_bounds,
                 );
+                base_engine.state.sources = Some(sources);
                 register_packages_with_targets(
                     &mut base_engine,
                     loaded,

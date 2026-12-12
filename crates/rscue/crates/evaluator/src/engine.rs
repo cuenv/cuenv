@@ -91,6 +91,7 @@ pub(crate) struct EngineSnapshot {
 /// Core mutable state separated from evaluator policy structs for zero-unsafe static dispatch.
 pub struct EngineState<'hir, R> {
     pub hir: &'hir mut HirArena,
+    pub(crate) sources: Option<&'hir dyn rscue_core::DynSourceMap>,
     pub arena: EvalArena,
     pub stdlib: &'hir R,
     pub packages: Vec<EvalPackageEntry>,
@@ -206,6 +207,7 @@ impl<'hir, R: StdlibRegistry>
         Self {
             state: EngineState {
                 hir,
+                sources: None,
                 arena,
                 stdlib,
                 packages: Vec::new(),
@@ -269,6 +271,7 @@ impl<'hir, R: StdlibRegistry>
         Self {
             state: EngineState {
                 hir,
+                sources: None,
                 arena: snapshot.arena.clone(),
                 stdlib,
                 packages: snapshot.packages.clone(),

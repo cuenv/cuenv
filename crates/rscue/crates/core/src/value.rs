@@ -286,6 +286,12 @@ impl ValidatorError {
 ///
 /// Unified with CUE values by calling [`ValidatorConstraint::validate`].
 pub trait ValidatorConstraint: Send + Sync + fmt::Debug {
+    /// Optional evaluator-owned constraint that needs access to the live graph.
+    /// Standalone validators can use the default implementation.
+    fn evaluator_constraint(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     /// Fully qualified builtin name (e.g. `"strings.MinRunes"`).
     fn name(&self) -> &str;
 

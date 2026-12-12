@@ -576,3 +576,59 @@ fn vet_collects_errors_across_independent_rows() {
         assert!(errors.contains("string") && errors.contains("bool"), "{errors}");
     }
 }
+
+#[test]
+fn match_n_preserves_values_and_counts_every_schema() {
+    let dir = FixtureDir::new("match-n");
+    dir.write("main.cue", include_str!("fixtures/differential/match_n.cue"));
+    let out = run_rscue(dir.path(), &["export", "main.cue"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        serde_json::json!({"result": {
+            "ports": [8080, "http"], "choice": {"http": 80}, "overlap": 42,
+            "flag": true, "negative": -1, "nested": ["x"], "untouched": {}
+        }})
+    );
+
+    for (expr, matches) in [
+        ("matchN(1, [int, string]) & true", 0),
+        ("1 & matchN(1, [int, number])", 2),
+        ("matchN(1, [int, int]) & 3", 2),
+        ("matchN(1, [{x!: int}]) & {}", 0),
+        ("matchN(1, [{x: {y: int}}]) & {x: {y: false}}", 0),
+        ("matchN(1, [[int]]) & [false]", 0),
+        ("matchN(0, [>0]) & 1", 1),
+        ("bool & matchN(1, [true]) & false", 0),
+    ] {
+        dir.write("main.cue", &format!("value: {expr}"));
+        let out = run_rscue(dir.path(), &["export", "main.cue"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{expr}");
+        assert!(err.contains(&format!("{matches} matched")), "{expr}: {err}");
+    }
+}
+
+#[test]
+fn match_n_retains_unapplied_arguments_and_checks_arity() {
+    let dir = FixtureDir::new("match-n");
+    dir.write("main.cue", "v: matchN(1, [int, string])");
+    let out = run_rscue(dir.path(), &["eval", "main.cue"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("matchN(1, [int, string])"));
+    for expr in ["matchN()", "matchN(1)", "matchN(1, 2)", "matchN(1, 1, [int])"] {
+        dir.write("main.cue", &format!("v: {expr} & 1"));
+        let out = run_rscue(dir.path(), &["export", "main.cue"]);
+        assert!(!out.status.success(), "{expr}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("matchN"));
+    }
+}
+
+#[test]
+fn recursive_match_n_checks_each_subject_once() {
+    let dir = FixtureDir::new("recursive-match-n");
+    dir.write("main.cue", "#A: matchN(1, [#A, int])\na: #A & 1");
+    let out = run_rscue(dir.path(), &["export", "main.cue"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("2 matched"));
+}

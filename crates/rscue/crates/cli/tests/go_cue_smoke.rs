@@ -32,6 +32,7 @@ fn go_cue_differential_smoke() {
         "required_dynamic.cue",
         "html_entities.cue",
         "closed_definitions.cue",
+        "match_n.cue",
     ] {
         let fixture = fixtures.join(name);
         let expected = export_result(Path::new(&oracle), &fixture);

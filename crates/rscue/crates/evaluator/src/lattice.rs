@@ -1723,6 +1723,27 @@ impl<B, C, D> CueUnifier<B, C, D> {
     }
 }
 
+#[derive(Debug)]
+struct BoolConstraint;
+
+impl ValidatorConstraint for BoolConstraint {
+    fn name(&self) -> &str {
+        "bool"
+    }
+
+    fn expected_kind(&self) -> rscue_core::ValueKind {
+        rscue_core::ValueKind::Bool
+    }
+
+    fn validate(&self, value: &dyn rscue_core::ValueView) -> Result<(), rscue_core::ValidatorError> {
+        if value.kind() == self.expected_kind() {
+            Ok(())
+        } else {
+            Err(rscue_core::ValidatorError::conflict("expected bool"))
+        }
+    }
+}
+
 impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUnifier<B, C, D> {
     fn unify_values(
         &self,
@@ -2638,6 +2659,15 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         }
 
         match other {
+            // Bool has no validator slot. Keep the type in the conjunction
+            // until a concrete true or false is available for validation.
+            VertexValue::Bool(None) => {
+                let mut validators: Vec<Arc<dyn ValidatorConstraint>> =
+                    Vec::with_capacity(vs.len() + 1);
+                validators.push(Arc::new(BoolConstraint));
+                validators.extend(vs.iter().cloned());
+                VertexValue::Validator(validators)
+            }
             VertexValue::Validator(vb) => {
                 let mut combined = Vec::with_capacity(vs.len() + vb.len());
                 combined.extend(vs.iter().cloned());
@@ -2736,17 +2766,19 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             _ => {}
         }
 
-        let view = ArenaView::from_value(val, ctx.arena(), ctx.interner());
-        let mut had_incomplete = false;
+        let mut incomplete = None;
         for v in vs {
-            match v.validate(&view) {
-                Ok(()) => {}
-                Err(e) if e.kind.is_incomplete() => {
-                    had_incomplete = true;
+            let result = match v.evaluator_constraint()
+                .and_then(|c| c.downcast_ref::<crate::match_n::MatchN>())
+            {
+                Some(matcher) => matcher.check(val, span, ctx),
+                None => v.validate(&ArenaView::from_value(val, ctx.arena(), ctx.interner())),
+            };
+            if let Err(e) = result {
+                if !e.kind.is_incomplete() {
+                    return VertexValue::bottom(e.kind, e.message, span);
                 }
-                Err(e) => {
-                    return VertexValue::Bottom(BottomPayload::new(e.kind, e.message, span));
-                }
+                incomplete = Some(e);
             }
         }
         match val {
@@ -2764,15 +2796,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 }
                 VertexValue::struct_val(out_s)
             }
-            _ if had_incomplete => {
-                // Scalar incomplete value returns error
-                for v in vs {
-                    if let Err(e) = v.validate(&view) {
-                        return VertexValue::Bottom(BottomPayload::new(e.kind, e.message, span));
-                    }
-                }
-                val.clone()
-            }
+            _ if let Some(e) = incomplete => VertexValue::bottom(e.kind, e.message, span),
             _ => val.clone(),
         }
     }

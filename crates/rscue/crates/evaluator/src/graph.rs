@@ -1271,6 +1271,8 @@ pub struct EvalArena {
     pub vertices: VecArena<VertexId, Vertex>,
     pub envs: VecArena<EnvId, EnvFrame>,
     pub regex_cache: RegexCache,
+    /// Active (count, schemas, subject) triples for recursive matchN probes.
+    pub(crate) active_matches: SmallVec<[(VertexId, VertexId, VertexId); 4]>,
 }
 
 impl Clone for EvalArena {
@@ -1279,6 +1281,7 @@ impl Clone for EvalArena {
             vertices: self.vertices.clone(),
             envs: self.envs.clone(),
             regex_cache: RegexCache::new(),
+            active_matches: SmallVec::new(),
         }
     }
 }
@@ -1289,6 +1292,7 @@ impl EvalArena {
             vertices: VecArena::with_capacity(256),
             envs: VecArena::with_capacity(128),
             regex_cache: RegexCache::new(),
+            active_matches: SmallVec::new(),
         }
     }
 
@@ -1297,6 +1301,7 @@ impl EvalArena {
             vertices: VecArena::with_capacity(hir_expr_count.clamp(256, 4096)),
             envs: VecArena::with_capacity((hir_expr_count / 2).clamp(128, 2048)),
             regex_cache: RegexCache::new(),
+            active_matches: SmallVec::new(),
         }
     }
 
