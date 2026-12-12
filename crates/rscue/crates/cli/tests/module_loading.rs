@@ -134,6 +134,37 @@ fn unused_replacement_directory_is_checked_when_its_module_file_parses() {
 }
 
 #[test]
+fn cached_dependency_requires_a_language_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let cache = tmp.path().join("cache");
+    module(&work, "main", "deps: \"example.com/baddep@v0\": v: \"v0.1.0\"\n");
+    write(&work, "main.cue", "package main\nimport \"example.com/baddep\"\nx: baddep.x\n");
+    let modfile = "module: \"example.com/baddep@v0\"\n";
+    write(&cache, "mod/download/example.com/baddep/@v/v0.1.0.mod", modfile);
+    let dep = cache.join("mod/extract/example.com/baddep@v0.1.0");
+    write(&dep, "cue.mod/module.cue", modfile);
+    write(&dep, "b.cue", "package baddep\nx: 1\n");
+
+    for command in ["export", "eval"] {
+        let output = run_with_cache(&work, "none", &cache, &[command, "."]);
+        assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "import failed: example.com/baddep@v0.1.0: no language version declared in module.cue:\n    ./main.cue:2:8\n"
+        );
+    }
+    let output = run_with_cache(&work, "none", &cache, &["export", "example.com/baddep"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "example.com/baddep@v0.1.0: no language version declared in module.cue\n"
+    );
+}
+
+#[test]
 fn used_replacement_directory_requires_a_valid_module_file() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
@@ -394,6 +425,27 @@ fn push(registry: &MockRegistry, path: &str, version: &str, deps: &str, source: 
 }
 
 #[test]
+fn relative_imports_report_the_import_position() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    module(root, "main", "");
+    for (path, reported) in [
+        ("./rel", "./rel"),
+        ("../rel", "../rel"),
+        (".", "."),
+        ("..", ".."),
+        ("./rel:rel", "./rel"),
+        ("./rel:other", "./rel:other"),
+    ] {
+        write(root, "main.cue", &format!("package main\nimport \"{path}\"\nresult: 1\n"));
+        assert_load_error(
+            root,
+            &format!("import failed: relative import paths not allowed (\"{reported}\"):\n    ./main.cue:2:8\n"),
+        );
+    }
+}
+
+#[test]
 fn import_diagnostics_count_bytes_in_utf8_columns() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -411,6 +463,36 @@ fn import_diagnostics_count_bytes_in_utf8_columns() {
             "    ./main.cue:1:23\n",
         ),
     );
+}
+
+#[test]
+fn import_rejects_a_manifest_with_the_wrong_config_media_type() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    module(root, "main", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
+    write(root, "main.cue", "package main\nimport \"example.com/dep\"\nx: dep.x\n");
+    registry.push_module_with_config_media_type(
+        "example.com/dep",
+        "v0.1.0",
+        &[
+            ("cue.mod/module.cue", "module: \"example.com/dep@v0\"\nlanguage: version: \"v0.18.0\"\n"),
+            ("pkg.cue", "package dep\nx: 1\n"),
+        ],
+        "application/vnd.cue.modulefile.v1",
+    );
+
+    let expected = concat!(
+        "example.com/main@v0: import failed: cannot find package \"example.com/dep\": ",
+        "cannot fetch example.com/dep@v0.1.0: example.com/dep@v0.1.0 does not resolve to a manifest ",
+        "(media type is \"application/vnd.oci.image.manifest.v1+json\"):\n",
+        "    ./main.cue:2:8\n",
+    );
+    let output = run(root, &host, &["export", "."]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
 }
 
 #[test]
@@ -438,6 +520,46 @@ fn missing_transitive_import_reports_the_package_stack_and_positions() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+}
+
+#[test]
+fn import_diagnostics_use_the_import_paths_of_the_package_instances() {
+    let missing = "import \"example.com/missing\"\nx: missing.y\n";
+    for (target, import, package, stack, suffix, file) in [
+        (".", "example.com/dep:other", "other", "example.com/main@v0.example.com/dep@v0:other",
+            "import failed: ", "../cache/mod/extract/example.com/dep@v0.1.0/dep.cue"),
+        (".", "example.com/main/a", "a", "example.com/main@v0.example.com/main/a",
+            "import failed: ", "./a/a.cue"),
+        (".", "example.com/main/a:foo", "foo", "example.com/main@v0.example.com/main/a:foo",
+            "import failed: ", "./a/a.cue"),
+        ("example.com/dep", "example.com/dep", "dep", "example.com/dep",
+            "", "../cache/mod/extract/example.com/dep@v0.1.0/dep.cue"),
+        ("example.com/dep:dep", "example.com/dep", "dep", "example.com/dep:dep",
+            "", "../cache/mod/extract/example.com/dep@v0.1.0/dep.cue"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let work = root.join("work");
+        module(&work, "main", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
+        let cache = root.join("cache");
+        let dep = cache.join("mod/extract/example.com/dep@v0.1.0");
+        module(&dep, "dep", "");
+        let modfile = fs::read_to_string(dep.join("cue.mod/module.cue")).unwrap();
+        write(&cache, "mod/download/example.com/dep/@v/v0.1.0.mod", &modfile);
+        let source = format!("package {package}\n{missing}");
+        write(&dep, "dep.cue", &source);
+        write(&work, "a/a.cue", &source);
+        write(&work, "main.cue", &format!("package main\nimport \"{import}\"\nx: {package}.x\n"));
+        let output = run_with_cache(&work, "none", &cache, &["export", target]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let root_position = if target == "." { "    ./main.cue:2:8\n" } else { "" };
+        let expected = format!(
+            "{stack}: import failed: {suffix}cannot find package \"example.com/missing\": \
+             cannot find module providing package example.com/missing:\n{root_position}    {file}:2:8\n"
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+    }
 }
 
 #[test]
@@ -798,6 +920,22 @@ fn absolute_package_validates_the_published_module_file() {
 }
 
 #[test]
+fn absolute_package_suggests_mod_fix_for_a_missing_language_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let cache = tmp.path().join("cache");
+    module(&work, "main", "");
+    let dep = cache.join("mod/extract/example.com/badmod@v0.1.0");
+    write(&dep, "cue.mod/module.cue", "module: \"example.com/badmod@v0\"\n");
+    write(&dep, "b.cue", "package badmod\nx: 1\n");
+
+    let output = run_with_cache(&work, "none", &cache, &["export", "example.com/badmod@v0.1.0"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, b"no language version declared in module.cue; run 'cue mod fix'\n");
+}
+
+#[test]
 fn absolute_package_reports_an_invalid_working_module_file_before_fetching() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -859,6 +997,66 @@ fn absolute_package_rejects_a_wildcard_as_a_package_name() {
             "    ../cache/mod/extract/example.com/versioned@v0.1.0/sub/pkg.cue: package is lib, want *\n"
         )
     );
+}
+
+#[test]
+fn absolute_wildcard_reports_each_excluded_file_in_filename_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let work = root.join("work");
+    module(&work, "main", "");
+    for (files, reasons) in [
+        (
+            &[("b.cue", "y: 2\n")][..],
+            &[("b.cue", "no package name")][..],
+        ),
+        (
+            &[
+                (".hidden.cue", "package ign2\n"),
+                ("_hidden.cue", "package ign2\n"),
+                ("a.cue", "@if(foo)\npackage ign2\nx: 1\n"),
+                ("b.cue", "y: 2\n"),
+                ("c.cue", "@ignore()\npackage ign2\n"),
+                ("d_test.cue", "package ign2\n"),
+                ("e_tool.cue", "package ign2\n"),
+                ("f.cue", "package ign2\n"),
+                ("g.cue", "@ignore()\ny: 3\n"),
+                ("h.json", "{}"),
+            ][..],
+            &[
+                (".hidden.cue", "filename starts with a '.'"),
+                ("_hidden.cue", "filename starts with a '_'"),
+                ("a.cue", "@if(foo) did not match"),
+                ("b.cue", "no package name"),
+                ("c.cue", "@ignore() attribute found"),
+                ("d_test.cue", "package is ign2, want *"),
+                ("e_tool.cue", "package is ign2, want *"),
+                ("f.cue", "package is ign2, want *"),
+                ("g.cue", "no package name"),
+            ][..],
+        ),
+    ] {
+        let cache = tempfile::tempdir_in(&root).unwrap();
+        let dep = cache.path().join("mod/extract/example.com/ign2@v0.1.0");
+        module(&dep, "ign2", "");
+        for (path, source) in files {
+            write(&dep, path, source);
+        }
+        let output = run_with_cache(
+            &work,
+            "none",
+            cache.path(),
+            &["export", "-t", "foo", "example.com/ign2@v0.1.0:*"],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let prefix = dep.strip_prefix(&root).unwrap().display();
+        let mut expected = "build constraints exclude all CUE files in example.com/ign2@v0:*:\n".to_owned();
+        for (path, reason) in reasons {
+            expected.push_str(&format!("    ../{prefix}/{path}: {reason}\n"));
+        }
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+    }
 }
 
 #[test]

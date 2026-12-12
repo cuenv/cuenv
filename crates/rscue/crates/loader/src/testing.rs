@@ -270,6 +270,17 @@ impl MockRegistry {
         tag: &str,
         files: &[(K, V)],
     ) {
+        self.push_module_with_config_media_type(repository, tag, files, CUE_MODULE_ARTIFACT_TYPE);
+    }
+
+    /// Stores a module artifact with a custom manifest config media type.
+    pub fn push_module_with_config_media_type<K: AsRef<str>, V: AsRef<[u8]>>(
+        &self,
+        repository: &str,
+        tag: &str,
+        files: &[(K, V)],
+        media_type: &str,
+    ) {
         let DownloadedModuleArchive {
             module_file_bytes: module_file,
             zip_bytes,
@@ -287,7 +298,7 @@ impl MockRegistry {
         let manifest = serde_json::json!({
             "schemaVersion": 2,
             "mediaType": MANIFEST_MEDIA_TYPE,
-            "config": descriptor(CUE_MODULE_ARTIFACT_TYPE, config),
+            "config": descriptor(media_type, config),
             "layers": [
                 descriptor(ZIP_MEDIA_TYPE, zip_bytes),
                 descriptor(CUE_MODULE_FILE_MEDIA_TYPE, module_file),

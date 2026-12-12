@@ -370,9 +370,9 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
     fn read_module_at_root(
         &self,
         root: &Path,
-        version: Option<String>,
+        module: Option<&Version>,
     ) -> Result<ModuleContext, LoaderError> {
-        let key = (root.to_path_buf(), version);
+        let key = (root.to_path_buf(), module.map(|module| module.version().to_owned()));
         if let Some(ctx) = self
             .module_cache
             .lock()
@@ -381,7 +381,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         {
             return Ok(ctx.clone());
         }
-        let ctx = self.read_module_at_root_uncached(root, key.1.clone())?;
+        let ctx = self.read_module_at_root_uncached(root, module)?;
         self.module_cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -392,44 +392,49 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
     fn read_module_at_root_uncached(
         &self,
         root: &Path,
-        version: Option<String>,
+        module: Option<&Version>,
     ) -> Result<ModuleContext, LoaderError> {
         let mod_cue_path = root.join(MODULE_FILE);
+        if let Some(module) = module {
+            let path = Path::new(MODULE_FILE);
+            let src = self.fs.read_to_string(&mod_cue_path)
+                .map_err(|error| LoaderError::ImportFailed(read_error(MODULE_FILE, error).to_string()))?;
+            let file = self.mod_parser.parse_strict(path, &src)
+                .map_err(|error| LoaderError::ImportFailed(format!("{module}: {}", concise(&error))))?;
+            return Ok(ModuleContext {
+                root: root.to_path_buf(),
+                mod_file: Some(file),
+                version: Some(module.version().to_owned()),
+                replacement_imports: None,
+            });
+        }
         if self.fs.is_file(&mod_cue_path) {
             let src = self.fs.read_to_string(&mod_cue_path)?;
             // Go's registry-aware loader uses ParseNonStrict for the main module.
-            // The offline API and published dependency reader keep their existing parser.
-            let decoded = if self.validate_main_module && version.is_none() {
+            // The offline API keeps its existing parser.
+            let decoded = if self.validate_main_module {
                 None
             } else {
                 Some(self.mod_parser.parse_mod_file(&mod_cue_path, &src)?)
             };
             let mf = match decoded {
                 Some(file) if !file.module.is_empty() => file,
-                _ => self.mod_parser.parse_non_strict(&mod_cue_path, &src).map_err(|error| {
-                    let message = if matches!(error, ModFileError::NoLanguageVersion(_)) {
-                        format!("{error}; run 'cue mod fix'")
-                    } else {
-                        error.to_string()
-                    };
-                    LoaderError::PlainDiagnostic(message)
-                })?,
+                _ => self.mod_parser.parse_non_strict(&mod_cue_path, &src)
+                    .map_err(module_file_diagnostic)?,
             };
             let mut context = ModuleContext {
                 root: root.to_path_buf(),
                 mod_file: Some(mf),
-                version,
+                version: None,
                 replacement_imports: None,
             };
-            if context.version.is_none() {
-                self.load_main_module(&mut context)?;
-            }
+            self.load_main_module(&mut context)?;
             return Ok(context);
         }
         Ok(ModuleContext {
             root: root.to_path_buf(),
             mod_file: None,
-            version,
+            version: None,
             replacement_imports: None,
         })
     }
@@ -607,16 +612,10 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             });
         }
 
-        // Cache miss: fetch from the OCI registry under the cache's per-version lock.
-        self.writable_cache(options, &caches)
-            .map_err(cannot_fetch)?
-            .ensure_extracted(base_module, version, || {
-                self.registry.fetch_module_archive(base_module, version)
-            })
-            .map_err(|source| cannot_fetch(TidyError::RegistryFailure {
-                module: module.to_string(),
-                source,
-            }))
+        let cache = self.writable_cache(options, &caches).map_err(cannot_fetch)?;
+        CacheRegistry::new(&self.registry, cache.into_owned(), &self.mod_parser)
+            .fetch(module)
+            .map_err(cannot_fetch)
     }
 
     fn replacement(
@@ -716,8 +715,12 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
                 return self.mod_parser.parse_mod_file(&path, &source).map(Some);
             }
             if let Some(root) = cache.find_extracted(&self.fs, module.base_path(), module.version())? {
-                let ctx = self.read_module_at_root(&root, Some(module.version().to_owned()))?;
-                return Ok(ctx.mod_file);
+                let path = root.join(MODULE_FILE);
+                if self.fs.is_file(&path) {
+                    let source = self.fs.read_to_string(&path)?;
+                    return self.mod_parser.parse_mod_file(&path, &source).map(Some);
+                }
+                return Ok(None);
             }
         }
 
@@ -839,7 +842,8 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
                         replacement_imports: None,
                     }
                 }
-                _ => self.read_module_at_root(&root, Some(version.to_owned()))?,
+                Some(Replacement::Module(target)) => self.read_module_at_root(&root, Some(target))?,
+                None => self.read_module_at_root(&root, Some(&module))?,
             };
             if !is_main && replacement.is_some() {
                 context.replacement_imports.clone_from(&main.replacement_imports);
@@ -974,6 +978,15 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> PackageLookup
 
 fn module_graph_error(error: impl Display) -> LoaderError {
     LoaderError::ModuleGraph(error.to_string())
+}
+
+fn module_file_diagnostic(error: ModFileError) -> LoaderError {
+    let message = if matches!(error, ModFileError::NoLanguageVersion(_)) {
+        format!("{error}; run 'cue mod fix'")
+    } else {
+        error.to_string()
+    };
+    LoaderError::PlainDiagnostic(message)
 }
 
 impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
@@ -1290,6 +1303,8 @@ where
             explicit_file_arg: false,
             options: &session.options.build,
         };
+        let absolute_wildcard = spec.absolute_package && spec.requested_pkg == Some("*");
+        let all_packages_mode = spec.requested_pkg == Some("*") && !spec.absolute_package;
 
         // 1. Scan leaf directories (`dirs[..].1`).
         let mut leaf_candidates = Vec::new();
@@ -1307,6 +1322,19 @@ where
                     BuildDecision::Exclude(ExcludeReason::NotCueFile) => {
                         orphaned_files.push(entry.path.clone());
                     }
+                    BuildDecision::Exclude(ExcludeReason::TestFile | ExcludeReason::ToolFile)
+                        if absolute_wildcard =>
+                    {
+                        // Go checks the requested package before the test and tool modes.
+                        if entry.file_name.starts_with('_') {
+                            ignored_files.push(IgnoredFile {
+                                path: entry.path.clone(),
+                                reason: ExcludeReason::UnderscoreFile,
+                            });
+                        } else {
+                            leaf_candidates.push(entry.path.clone());
+                        }
+                    }
                     BuildDecision::Exclude(reason) => {
                         ignored_files.push(IgnoredFile {
                             path: entry.path.clone(),
@@ -1318,8 +1346,6 @@ where
         }
 
         let scanned_leaf = self.read_and_scan_files_cached(session, &leaf_candidates)?;
-        let absolute_package = spec.in_main_module && spec.resolved_module_version.is_some();
-        let all_packages_mode = spec.requested_pkg == Some("*") && !absolute_package;
 
         struct Candidate {
             path: PathBuf,
@@ -1331,6 +1357,12 @@ where
 
         for (path, header) in scanned_leaf {
             let file_pkg = header.package.as_deref().unwrap_or("_");
+            if absolute_wildcard && file_pkg != "_"
+                && let BuildDecision::Exclude(reason) = self.filter.check_header(&header, &path, &dir_ctx)?
+            {
+                ignored_files.push(IgnoredFile { path, reason });
+                continue;
+            }
             if let Some(want) = spec.requested_pkg {
                 if !all_packages_mode && file_pkg != want {
                     ignored_files.push(IgnoredFile {
@@ -1361,17 +1393,16 @@ where
                 .to_owned();
             pkg_first_file.entry(file_pkg.to_owned()).or_insert(base);
 
-            match self.filter.check_header(&header, &path, &dir_ctx)? {
-                BuildDecision::Include => {
-                    pkg_buckets
-                        .entry(file_pkg.to_owned())
-                        .or_default()
-                        .push(Candidate { path, header });
-                }
-                BuildDecision::Exclude(reason) => {
-                    ignored_files.push(IgnoredFile { path, reason });
-                }
+            if !absolute_wildcard
+                && let BuildDecision::Exclude(reason) = self.filter.check_header(&header, &path, &dir_ctx)?
+            {
+                ignored_files.push(IgnoredFile { path, reason });
+                continue;
             }
+            pkg_buckets
+                .entry(file_pkg.to_owned())
+                .or_default()
+                .push(Candidate { path, header });
         }
 
         if !all_packages_mode && pkg_first_file.len() > 1 && spec.requested_pkg.is_none() {
@@ -1385,22 +1416,34 @@ where
         }
 
         if pkg_buckets.is_empty() {
-            if absolute_package && let Some(qualifier) = spec.requested_pkg {
+            if spec.absolute_package && let Some(qualifier) = spec.requested_pkg {
                 // The versioned loader passes the qualifier to a single package lookup.
-                if qualifier == "*" {
+                if absolute_wildcard && ignored_files.iter().any(|file| {
+                    !matches!(file.reason, ExcludeReason::UnderscoreFile)
+                }) {
+                    ignored_files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
                     let mut reasons = String::new();
                     for file in &ignored_files {
-                        if let ExcludeReason::PackageMismatch { found, .. } = &file.reason {
-                            let path = diagnostic_filename(session.working_dir, &file.path);
-                            let _ = write!(reasons, "\n    {path}: package is {found}, want *");
-                        }
+                        let reason = match &file.reason {
+                            ExcludeReason::NotCueFile => continue,
+                            ExcludeReason::Dotfile => Cow::Borrowed("filename starts with a '.'"),
+                            ExcludeReason::UnderscoreFile => Cow::Borrowed("filename starts with a '_'"),
+                            ExcludeReason::TestFile => Cow::Borrowed("_test.cue files excluded in non-test mode"),
+                            ExcludeReason::ToolFile => Cow::Borrowed("_tool.cue files excluded in non-cmd mode"),
+                            ExcludeReason::IgnoreAttr => Cow::Borrowed("@ignore() attribute found"),
+                            ExcludeReason::BuildTagMismatch { expr } => Cow::Owned(format!("@if({expr}) did not match")),
+                            ExcludeReason::MissingPackageDecl => Cow::Borrowed("no package name"),
+                            ExcludeReason::PackageMismatch { found, expected } => {
+                                Cow::Owned(format!("package is {found}, want {expected}"))
+                            }
+                        };
+                        let path = diagnostic_filename(session.working_dir, &file.path);
+                        let _ = write!(reasons, "\n    {path}: {reason}");
                     }
-                    if !reasons.is_empty() {
-                        return Err(LoaderError::PlainDiagnostic(format!(
-                            "build constraints exclude all CUE files in {}:*:{reasons}",
-                            spec.display_import_path
-                        )));
-                    }
+                    return Err(LoaderError::PlainDiagnostic(format!(
+                        "build constraints exclude all CUE files in {}:*:{reasons}",
+                        spec.display_import_path
+                    )));
                 }
                 let excluded = ignored_files.iter().filter(|file| matches!(
                     file.reason, ExcludeReason::IgnoreAttr | ExcludeReason::BuildTagMismatch { .. }
@@ -1553,6 +1596,7 @@ where
                 session,
                 FinalizedPackageInput {
                     canonical_key,
+                    instance_import_path: spec.instance_import_path,
                     package_name: effective_pkg.map(str::to_owned),
                     dir: primary_dir.clone(),
                     from_module: spec.from_module,
@@ -1588,6 +1632,16 @@ where
 
         for raw in std::mem::take(&mut input.raw_imports) {
             let import = parse_import_path(&raw);
+            if !session.options.skip_imports
+                && is_local_relative_path(&raw)
+                && !raw.trim_start_matches('.').starts_with('\\')
+            {
+                let quoted = go_quote(&import.canonical().to_string(), '"');
+                return Err(session.import_diagnostic(
+                    &input.files, &raw, String::new(),
+                    format!("relative import paths not allowed ({quoted})"),
+                ));
+            }
             let is_external = import.path.split('/').next().is_some_and(|part| part.contains('.'));
             if is_external && !session.options.skip_imports {
                 if let Err(error) = check_import_path(&raw) {
@@ -1661,6 +1715,14 @@ where
             } = target
             {
                 let dep_display = parsed.unqualified();
+                let dep_import = ModuleImportPath {
+                    path: &parsed.path,
+                    version: parsed.major_version.as_deref().or_else(|| {
+                        resolved_module_version.as_deref().and_then(semver_major)
+                    }).unwrap_or_default(),
+                    qualifier: want_pkg,
+                    explicit_qualifier: false,
+                }.to_string();
                 let dep_indices = self.load_package_dirs(
                     session,
                     PackageDirSpec {
@@ -1668,13 +1730,15 @@ where
                         from_module: dep_mod_ctx.as_deref(),
                         dirs: &dirs,
                         display_import_path: &dep_display,
+                        instance_import_path: &dep_import,
                         requested_pkg: Some(want_pkg),
                         in_main_module: dep_in_main,
+                        absolute_package: false,
                         resolved_module_version,
                     },
                 ).map_err(|mut error| {
                     if let LoaderError::ImportDiagnostic { packages, positions, .. } = &mut error {
-                        packages.push(input.importing_package());
+                        packages.push(input.instance_import_path.to_owned());
                         positions.extend(import_position(session.source_map, &input.files, &raw));
                     }
                     error
@@ -1756,6 +1820,7 @@ where
                 .map(|m| m.root.clone())
                 .unwrap_or_else(|| dir.clone());
             let display = compute_display_import_path(active_mod, &dir, requested_pkg);
+            let instance_import = local_package_import_path(active_mod, &display);
 
             match self.load_package_dirs(
                 session,
@@ -1764,8 +1829,10 @@ where
                     from_module: active_mod,
                     dirs: &[(bound, dir)],
                     display_import_path: &display,
+                    instance_import_path: &instance_import,
                     requested_pkg,
                     in_main_module: true,
+                    absolute_package: false,
                     resolved_module_version: None,
                 },
             ) {
@@ -1975,13 +2042,16 @@ struct PackageDirSpec<'a> {
     from_module: Option<&'a ModuleContext>,
     dirs: &'a [(PathBuf, PathBuf)],
     display_import_path: &'a str,
+    instance_import_path: &'a str,
     requested_pkg: Option<&'a str>,
     in_main_module: bool,
+    absolute_package: bool,
     resolved_module_version: Option<String>,
 }
 
 struct FinalizedPackageInput<'a> {
     canonical_key: String,
+    instance_import_path: &'a str,
     package_name: Option<String>,
     dir: PathBuf,
     from_module: Option<&'a ModuleContext>,
@@ -1994,18 +2064,6 @@ struct FinalizedPackageInput<'a> {
 }
 
 impl FinalizedPackageInput<'_> {
-    fn importing_package(&self) -> String {
-        let Some(file) = self.from_module.and_then(|ctx| ctx.mod_file.as_ref()) else {
-            return String::new();
-        };
-        if file.module.is_empty() || self.canonical_key == "command-line-arguments" {
-            return String::new();
-        }
-        let pkg = compute_display_import_path(self.from_module, &self.dir, None);
-        let major = file.major_version.as_deref().unwrap_or("v0");
-        format!("{pkg}@{major}")
-    }
-
     fn import_failed(
         &self,
         session: &LoadSession<'_, impl SourceMap>,
@@ -2016,7 +2074,7 @@ impl FinalizedPackageInput<'_> {
         session.import_diagnostic(
             &self.files,
             raw,
-            self.importing_package(),
+            self.instance_import_path.to_owned(),
             package_lookup_error(import, reason),
         )
     }
@@ -2163,6 +2221,7 @@ where
                 .map(|m| m.root.clone())
                 .unwrap_or_else(|| resolved_dir.clone());
             let display = compute_display_import_path(mod_ctx.as_ref(), &resolved_dir, None);
+            let instance_import = local_package_import_path(mod_ctx.as_ref(), &display);
 
             let dirs = [(bound, resolved_dir)];
             let root_indices = self
@@ -2173,8 +2232,10 @@ where
                         from_module: mod_ctx.as_ref(),
                         dirs: &dirs,
                         display_import_path: &display,
+                        instance_import_path: &instance_import,
                         requested_pkg: explicit_pkg,
                         in_main_module: true,
+                        absolute_package: false,
                         resolved_module_version: None,
                     },
                 )?;
@@ -2233,6 +2294,9 @@ where
             .registry
             .resolve_import(main_mod.as_ref(), main_mod.as_ref(), &parsed, options)
             .map_err(|error| {
+                if let LoaderError::ImportFailed(message) = error {
+                    return LoaderError::PlainDiagnostic(message);
+                }
                 let reason = self.registry.package_lookup_reason(
                     main_mod.as_ref(), &parsed, import, &error,
                 );
@@ -2255,8 +2319,10 @@ where
                         from_module: module_ctx.as_deref(),
                         dirs: &dirs,
                         display_import_path: &dep_display,
+                        instance_import_path: target,
                         requested_pkg: Some(want_pkg),
                         in_main_module,
+                        absolute_package: false,
                         resolved_module_version,
                     },
                 )?;
@@ -2275,7 +2341,7 @@ where
         target: &str,
     ) -> Result<(), LoaderError> {
         // Validate the working module before resolving independently of its dependencies.
-        self.registry.find_module_root(session.working_dir)?;
+        let working_module = self.registry.find_module_root(session.working_dir)?;
         let normalized = Path::new(target).is_absolute().then(|| {
             let normalized = diagnostic_filename(session.working_dir, &clean_path(Path::new(target)));
             if normalized.starts_with("../") {
@@ -2295,7 +2361,7 @@ where
         let source = self.registry.fs().read_to_string(&root.join(mod_path))
             .map_err(|error| LoaderError::PlainDiagnostic(read_error(MODULE_FILE, error).to_string()))?;
         let file = self.registry.mod_parser.parse_strict(mod_path, &source)
-            .map_err(|error| LoaderError::PlainDiagnostic(error.to_string()))?;
+            .map_err(module_file_diagnostic)?;
         let version = module.version();
         let mod_ctx = ModuleContext {
             root: root.clone(),
@@ -2330,6 +2396,10 @@ where
         }
         let dirs = [(root, dir)];
         let dep_display = import.unqualified().to_string();
+        let in_main_module = import.qualifier != "*" || working_module
+            .as_ref()
+            .and_then(|ctx| ctx.mod_file.as_ref())
+            .is_some_and(|file| tidy_module_path(file) == module.path());
         let roots = self.load_package_dirs(
             session,
             PackageDirSpec {
@@ -2337,8 +2407,10 @@ where
                 from_module: Some(&mod_ctx),
                 dirs: &dirs,
                 display_import_path: &dep_display,
+                instance_import_path: &import.to_string(),
                 requested_pkg: Some(import.qualifier),
-                in_main_module: true,
+                in_main_module,
+                absolute_package: true,
                 resolved_module_version: Some(version.to_owned()),
             },
         )?;
@@ -2448,6 +2520,7 @@ where
             &mut session,
             FinalizedPackageInput {
                 canonical_key: "command-line-arguments".to_owned(),
+                instance_import_path: "",
                 package_name: pkg_name,
                 dir: probe_dir.to_path_buf(),
                 from_module: mod_ctx.as_ref(),
@@ -2551,6 +2624,17 @@ fn compute_display_import_path(
         }
         _ => base,
     }
+}
+
+fn local_package_import_path(module: Option<&ModuleContext>, display: &str) -> String {
+    let Some(file) = module.and_then(|ctx| ctx.mod_file.as_ref()).filter(|file| !file.module.is_empty()) else {
+        return String::new();
+    };
+    let qualified = tidy_module_path(file);
+    // Relative CLI targets inherit the main module's version in Go's newRelInstance.
+    let mut import = parse_import_path(&qualified).unqualified();
+    import.path = parse_import_path(display).path;
+    import.to_string()
 }
 
 fn build_canonical_pkg_key(
@@ -3052,8 +3136,6 @@ deps: {
         use sha2::{Digest, Sha256};
         use std::io::{Read, Write};
         use std::net::TcpListener;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
         use std::thread;
 
         let temp_base = std::env::temp_dir().join(format!(
@@ -3106,15 +3188,10 @@ deps: {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let req_count = Arc::new(AtomicUsize::new(0));
-        let srv_count = Arc::clone(&req_count);
-        let srv_zip = zip_bytes.clone();
-        let srv_mod = ext_mod.to_vec();
-
         let handle = thread::spawn(move || {
-            for _ in 0..3 {
+            // Like Go cue, source loading fetches the manifest and zip.
+            for _ in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
-                srv_count.fetch_add(1, Ordering::SeqCst);
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap();
                 let req = String::from_utf8_lossy(&buf[..n]);
@@ -3129,17 +3206,10 @@ deps: {
                 } else if first.contains(&zip_digest) {
                     let hdr = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        srv_zip.len()
+                        zip_bytes.len()
                     );
                     stream.write_all(hdr.as_bytes()).unwrap();
-                    stream.write_all(&srv_zip).unwrap();
-                } else if first.contains(&mod_digest) {
-                    let hdr = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.cue.modulefile.v1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        srv_mod.len()
-                    );
-                    stream.write_all(hdr.as_bytes()).unwrap();
-                    stream.write_all(&srv_mod).unwrap();
+                    stream.write_all(&zip_bytes).unwrap();
                 }
             }
         });
@@ -3170,7 +3240,10 @@ deps: {
             .load_package(&work_dir, ".", &opts, &mut sm, &mut diags)
             .unwrap();
         assert!(!diags.has_errors());
-        assert_eq!(req_count.load(Ordering::SeqCst), 3);
+        let metadata = cache_layout
+            .download_file("example.com/oci/pkg", "v0.2.1", "mod")
+            .unwrap();
+        assert!(!metadata.exists());
         let dep = res.get("example.com/oci/pkg/sub@v0").unwrap();
         assert_eq!(dep.module_version.as_deref(), Some("v0.2.1"));
         assert!(
