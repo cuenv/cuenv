@@ -1,0 +1,189 @@
+//! CUE module-file migration and ordered edits.
+
+use std::path::Path;
+
+use crate::cueversion::{LANGUAGE_VERSION, check_language_version};
+use crate::modfile::{
+    CueModFileParser, LOCAL_MODULE_FILE, MODULE_FILE, ModFileError, ModFileParser, ModuleFile,
+    SourceConfig, SourceKind,
+};
+use crate::module::{self, Version, go_quote};
+use crate::replacement::{directive, replace_target, version};
+
+mod legacy;
+pub use legacy::fix_legacy;
+
+/// A validated `cue mod edit` operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleEdit(Edit);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Edit {
+    Source(Option<SourceKind>),
+    LanguageVersion(String),
+    Module(String),
+    Require(Version),
+    DropRequire(String),
+    Replace { path: String, target: String },
+    DropReplace(String),
+}
+
+impl ModuleEdit {
+    pub fn source(arg: &str) -> Result<Self, String> {
+        Ok(Self(Edit::Source(Some(arg.parse()?))))
+    }
+
+    pub fn drop_source() -> Self {
+        Self(Edit::Source(None))
+    }
+
+    pub fn language_version(arg: &str) -> Result<Self, String> {
+        let version = if arg == "current" {
+            LANGUAGE_VERSION
+        } else {
+            arg
+        };
+        Ok(Self(Edit::LanguageVersion(
+            check_language_version(version)?.to_owned(),
+        )))
+    }
+
+    pub fn module(arg: &str) -> Result<Self, String> {
+        module::check_path(arg).map_err(|err| err.to_string())?;
+        Ok(Self(Edit::Module(arg.to_owned())))
+    }
+
+    pub fn require(arg: &str) -> Result<Self, String> {
+        let version = module::parse_version(arg).map_err(|err| err.to_string())?;
+        Ok(Self(Edit::Require(version)))
+    }
+
+    pub fn drop_require(arg: &str) -> Result<Self, String> {
+        module::check_path(arg).map_err(|err| err.to_string())?;
+        Ok(Self(Edit::DropRequire(arg.to_owned())))
+    }
+
+    pub fn replace(arg: &str) -> Result<Self, String> {
+        let (path, target) = arg.split_once('=').ok_or_else(|| {
+            format!(
+                "invalid replace {}: missing '=' (want path@majorversion=replacement)",
+                go_quote(arg, '"')
+            )
+        })?;
+        let module = module::new_version(path, "").map_err(|err| err.to_string())?;
+        replace_target(target)
+            .map_err(|err| format!("invalid replacement {}: {err}", go_quote(target, '"')))?;
+        Ok(Self(Edit::Replace {
+            path: module.path().to_owned(),
+            target: target.to_owned(),
+        }))
+    }
+
+    pub fn drop_replace(arg: &str) -> Result<Self, String> {
+        let module = module::new_version(arg, "").map_err(|err| err.to_string())?;
+        Ok(Self(Edit::DropReplace(module.path().to_owned())))
+    }
+
+    /// Whether this edit targets `local-module.cue`.
+    pub fn is_local(&self) -> bool {
+        matches!(&self.0, Edit::Replace { .. } | Edit::DropReplace(_))
+    }
+}
+
+/// Formatted module and the requested change to its local overlay.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EditedFiles {
+    pub module: String,
+    pub local: LocalChange,
+}
+
+/// The effect of the edits on `local-module.cue`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LocalChange {
+    Unchanged,
+    Write(String),
+    Remove,
+}
+
+/// Applies both groups of edits to the supplied source files.
+pub fn edit_module_files(
+    module_root: &Path,
+    module_source: &str,
+    local_source: Option<&str>,
+    edits: &[ModuleEdit],
+) -> Result<EditedFiles, ModFileError> {
+    let (base, module) = edit_module_file(module_root, module_source, edits)?;
+    let local = edit_local_module_file(module_root, &base, local_source, edits)?;
+    Ok(EditedFiles { module, local })
+}
+
+/// Applies and validates the published module edits. The caller can write the
+/// result before loading the overlay, in the same order as `cue mod edit`.
+pub fn edit_module_file(
+    module_root: &Path,
+    module_source: &str,
+    edits: &[ModuleEdit],
+) -> Result<(ModuleFile, String), ModFileError> {
+    let mut file =
+        CueModFileParser.parse_non_strict(&module_root.join(MODULE_FILE), module_source)?;
+    for edit in edits {
+        match &edit.0 {
+            Edit::Source(kind) => file.source = kind.map(|kind| SourceConfig { kind }),
+            Edit::LanguageVersion(version) => {
+                file.language
+                    .get_or_insert_default()
+                    .version
+                    .clone_from(version);
+            }
+            Edit::Module(path) => file.set_module(path),
+            Edit::Require(version) => {
+                file.deps.entry(version.path().to_owned()).or_default().v =
+                    Some(version.version().to_owned());
+            }
+            Edit::DropRequire(path) => {
+                file.deps.remove(path);
+            }
+            Edit::Replace { .. } | Edit::DropReplace(_) => {}
+        }
+    }
+    let formatted = file.format_checked()?;
+    Ok((file, formatted))
+}
+
+/// Applies replacement edits using the edited module as the base of the overlay.
+pub fn edit_local_module_file(
+    module_root: &Path,
+    base: &ModuleFile,
+    local_source: Option<&str>,
+    edits: &[ModuleEdit],
+) -> Result<LocalChange, ModFileError> {
+    if !edits.iter().any(ModuleEdit::is_local) {
+        return Ok(LocalChange::Unchanged);
+    }
+    let parser = CueModFileParser;
+    let mut local = match local_source {
+        Some(source) => parser.parse_local(&module_root.join(LOCAL_MODULE_FILE), source, base)?,
+        None => base.clone(),
+    };
+    for edit in edits {
+        match &edit.0 {
+            Edit::Replace { path, target } => {
+                local.deps.entry(path.clone()).or_default().replace_with = Some(target.clone());
+            }
+            Edit::DropReplace(path) => {
+                if let Some(dep) = local.deps.get_mut(path) {
+                    dep.replace_with = None;
+                    if version(dep).is_none() {
+                        local.deps.remove(path);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if local.deps.values().any(|dep| directive(dep).is_some()) {
+        local.format_local(base, &parser).map(LocalChange::Write)
+    } else {
+        Ok(LocalChange::Remove)
+    }
+}

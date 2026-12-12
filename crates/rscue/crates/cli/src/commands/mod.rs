@@ -4,6 +4,8 @@ pub mod eval;
 pub mod export;
 pub mod login;
 mod mod_common;
+pub mod mod_edit;
+pub mod mod_fix;
 pub mod mod_get;
 pub mod mod_init;
 pub mod mod_mirror;
@@ -18,6 +20,8 @@ pub mod vet;
 pub use eval::EvalCommand;
 pub use export::ExportCommand;
 pub use login::LoginCommand;
+pub use mod_edit::ModEditCommand;
+pub use mod_fix::ModFixCommand;
 pub use mod_get::ModGetCommand;
 pub use mod_init::ModInitCommand;
 pub use mod_mirror::ModMirrorCommand;
@@ -40,6 +44,8 @@ pub fn build_command(cli: Cli) -> Box<dyn CliCommand> {
         Command::Version(_) => Box::new(VersionCommand),
         Command::Login(args) => Box::new(LoginCommand::new(args)),
         Command::Mod(args) => match args.command {
+            ModCommand::Edit(args) => Box::new(ModEditCommand::new(args)),
+            ModCommand::Fix => Box::new(ModFixCommand),
             ModCommand::Get(args) => Box::new(ModGetCommand::new(args)),
             ModCommand::Init(args) => Box::new(ModInitCommand::new(args)),
             ModCommand::Mirror(args) => Box::new(ModMirrorCommand::new(args)),

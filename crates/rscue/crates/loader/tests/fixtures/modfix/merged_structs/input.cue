@@ -1,0 +1,3 @@
+module: "foo.com"
+a: b: 1
+a: c: 2

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
-use rscue_core::{CueFloat, CueNumber, parse_cue_float, parse_cue_number};
+use rscue_core::{CueFloat, CueInt, CueNumber, parse_cue_float, parse_cue_number};
 
 use crate::import_path::is_valid_cue_package_ident;
 use crate::module::go_is_print;
@@ -120,6 +120,47 @@ pub(crate) fn number(source: &str) -> String {
         },
         Err(_) => source.to_owned(),
     }
+}
+
+/// Numeric types used when Go decodes a CUE value into an interface.
+pub(crate) fn go_number_type(source: &str) -> &'static str {
+    match parse_cue_number(source) {
+        Ok(CueNumber::Int(value)) if value.to_i64().is_some() => "int64",
+        Ok(CueNumber::Int(_)) => "*big.Int",
+        Ok(CueNumber::Float(value)) => {
+            let binary = value
+                .as_bigdecimal()
+                .to_scientific_notation()
+                .parse::<f64>()
+                .unwrap_or(f64::INFINITY);
+            if value.is_zero() || fits_binary64(&value, binary) {
+                "float64"
+            } else {
+                "*big.Float"
+            }
+        }
+        Err(_) => "<nil>",
+    }
+}
+
+/// A scaled integer literal must remain integral after the multiplier is applied.
+pub(super) fn has_fractional_scaled_value(source: &str) -> bool {
+    let (decimal, multiplier) = source
+        .strip_suffix('i')
+        .map_or((source, 1000u64), |source| (source, 1024));
+    let [mantissa @ .., suffix] = decimal.as_bytes() else {
+        return false;
+    };
+    let Some(power) = b"KMGTP".iter().position(|letter| letter == suffix) else {
+        return false;
+    };
+    if !mantissa.contains(&b'.') {
+        return false;
+    }
+    let factor = CueFloat::from_cue_int(&CueInt::from(multiplier.pow(power as u32 + 1)));
+    parse_cue_float(&decimal[..mantissa.len()])
+        .and_then(|value| value.mul_exact(&factor))
+        .is_ok_and(|scaled| scaled.normalized().as_bigdecimal().fractional_digit_count() > 0)
 }
 
 /// CUE's `Value.Float64` checks the decimal endpoints before rounding.

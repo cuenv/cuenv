@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rscue_export::ExportFormat;
+use rscue_loader::modedit::ModuleEdit;
 
 mod mod_compat;
 pub(crate) use mod_compat::{pflag_bool, try_parse_mod};
@@ -79,6 +80,10 @@ pub struct ModArgs {
 /// `rscue mod` subcommands.
 #[derive(Clone, Debug, Subcommand, PartialEq, Eq)]
 pub enum ModCommand {
+    /// Edit cue.mod/module.cue.
+    Edit(ModEditArgs),
+    /// Fix a legacy cue.mod/module.cue file.
+    Fix,
     /// Add and upgrade module dependencies.
     Get(ModGetArgs),
     /// Initialize a new module in the current directory.
@@ -96,6 +101,14 @@ pub enum ModCommand {
     /// Download and tidy module dependencies.
     #[command(args_override_self = true)]
     Tidy(ModTidyArgs),
+}
+
+/// Ordered editing operations for `rscue mod edit`.
+#[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+pub struct ModEditArgs {
+    // The compatibility parser validates and appends edits as it encounters each flag.
+    #[arg(skip)]
+    pub edits: Vec<ModuleEdit>,
 }
 
 /// Arguments for `rscue mod get <module>[@version] ...`.

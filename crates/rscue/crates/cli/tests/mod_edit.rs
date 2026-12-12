@@ -1,0 +1,202 @@
+//! `rscue mod fix` and `rscue mod edit` errors and edge cases. Expected output
+//! captured from cue v0.18.0; Go's own scripts are run by go_scripts.rs.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn module_dir(module: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("cue.mod")).unwrap();
+    fs::write(dir.path().join("cue.mod/module.cue"), module).unwrap();
+    dir
+}
+
+fn rscue(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rscue"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn assert_failure(output: Output, stderr: &str) {
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        ),
+        (Some(1), String::new(), stderr.to_owned())
+    );
+}
+
+fn module_file(dir: &Path) -> String {
+    fs::read_to_string(dir.join("cue.mod/module.cue")).unwrap()
+}
+
+#[test]
+fn fix_reports_non_data_legacy_files_with_positions() {
+    let cases = [
+        (
+            "x: y\ny: 1\n",
+            "invalid module file syntax: references not allowed in data mode:\n    ./cue.mod/module.cue:2:4\n",
+        ),
+        (
+            "x: int\n",
+            "invalid module file syntax: references not allowed in data mode:\n    ./cue.mod/module.cue:2:4\n",
+        ),
+        (
+            "x: 1 + 2\n",
+            "invalid module file syntax: expressions not allowed in data mode:\n    ./cue.mod/module.cue:2:4\n",
+        ),
+        (
+            "#def: 5\n",
+            "invalid module file syntax: definitions not allowed in data mode:\n    ./cue.mod/module.cue:2:1\n",
+        ),
+        (
+            "x: 1\nx: 2\n",
+            concat!(
+                "x: invalid module file syntax: conflicting values 2 and 1:\n",
+                "    ./cue.mod/module.cue:2:4\n",
+                "    ./cue.mod/module.cue:3:4\n",
+            ),
+        ),
+    ];
+    for (legacy, stderr) in cases {
+        let original = format!("module: \"foo.com\"\n{legacy}");
+        let dir = module_dir(&original);
+
+        assert_failure(rscue(dir.path(), &["mod", "fix"]), stderr);
+        assert_eq!(module_file(dir.path()), original);
+    }
+}
+
+#[test]
+fn fix_moves_legacy_fields_and_is_idempotent() {
+    let dir = module_dir("module: \"foo.com\"\nfoo: \"bar\"\n");
+    let want = "module: \"foo.com\"\nlanguage: version: \"v0.9.0\"\ncustom: legacy: foo: \"bar\"\n";
+
+    for _ in 0..2 {
+        let output = rscue(dir.path(), &["mod", "fix"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(module_file(dir.path()), want);
+    }
+}
+
+#[test]
+fn edit_rejects_invalid_flags_before_reading_the_module() {
+    let cases = [
+        (
+            ["--require", "foo.bar@v0"],
+            "invalid argument \"foo.bar@v0\" for \"--require\" flag: module version in \"foo.bar@v0\" is not canonical\n",
+        ),
+        (
+            ["--drop-require", "bad!"],
+            "invalid argument \"bad!\" for \"--drop-require\" flag: malformed module path \"bad!\": invalid char '!'\n",
+        ),
+        (
+            ["--module", "Bad.org"],
+            "invalid argument \"Bad.org\" for \"--module\" flag: malformed module path \"Bad.org\": invalid char 'B'\n",
+        ),
+        (
+            ["--source", "bogus"],
+            "invalid argument \"bogus\" for \"--source\" flag: unrecognized source kind \"bogus\"\n",
+        ),
+        (
+            ["--replace", "nobar"],
+            "invalid argument \"nobar\" for \"--replace\" flag: invalid replace \"nobar\": missing '=' (want path@majorversion=replacement)\n",
+        ),
+        (
+            ["--replace", "example.com/dep=./x"],
+            "invalid argument \"example.com/dep=./x\" for \"--replace\" flag: path \"example.com/dep\" has no major version\n",
+        ),
+        (
+            ["--replace", "example.com/dep@v0=bad"],
+            "invalid argument \"example.com/dep@v0=bad\" for \"--replace\" flag: invalid replacement \"bad\": invalid replacement module path \"bad\": missing dot in first path element\n",
+        ),
+        (
+            ["--drop-replace", "example.com/dep"],
+            "invalid argument \"example.com/dep\" for \"--drop-replace\" flag: path \"example.com/dep\" has no major version\n",
+        ),
+    ];
+    // No module root: flag errors come first, as in cobra.
+    let dir = tempfile::tempdir().unwrap();
+    for (args, stderr) in cases {
+        let mut command = vec!["mod", "edit"];
+        command.extend(args);
+        assert_failure(rscue(dir.path(), &command), stderr);
+    }
+    assert_failure(
+        rscue(dir.path(), &["mod", "edit", "--drop-source=false"]),
+        "invalid argument \"false\" for \"--drop-source\" flag: cannot set --drop-source to false\n",
+    );
+}
+
+#[test]
+fn fix_and_edit_need_a_module_root_and_no_arguments() {
+    let empty = tempfile::tempdir().unwrap();
+    assert_failure(
+        rscue(empty.path(), &["mod", "fix"]),
+        "module root not found\n",
+    );
+    assert_failure(
+        rscue(empty.path(), &["mod", "edit", "--drop-source"]),
+        "module root not found\n",
+    );
+
+    let dir = module_dir("module: \"main.org@v0\"\nlanguage: version: \"v0.9.0\"\n");
+    assert_failure(
+        rscue(dir.path(), &["mod", "fix", "extra"]),
+        "accepts 0 arg(s), received 1\n",
+    );
+    assert_failure(
+        rscue(dir.path(), &["mod", "edit", "extra"]),
+        "accepts 0 arg(s), received 1\n",
+    );
+}
+
+#[test]
+fn edit_validates_the_edited_module_file() {
+    let dir = module_dir("module: \"main.org@v0\"\nlanguage: version: \"v0.8.0\"\n");
+    assert_failure(
+        rscue(dir.path(), &["mod", "edit", "--source", "self"]),
+        "invalid module file: source: not allowed at this language version; need at least v0.9.0-alpha.0\n",
+    );
+
+    let dir = module_dir("module: \"main.org@v0\"\n");
+    assert_failure(
+        rscue(dir.path(), &["mod", "edit", "--source", "self"]),
+        "no language version declared in module.cue\n",
+    );
+}
+
+#[test]
+fn edit_without_flags_formats_the_module_file() {
+    let dir = module_dir("language: version: \"v0.9.0\"\nmodule:   \"main.org@v0\"\n");
+
+    let output = rscue(dir.path(), &["mod", "edit"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        module_file(dir.path()),
+        "module: \"main.org@v0\"\nlanguage: version: \"v0.9.0\"\n"
+    );
+}
+
+#[test]
+fn edit_finds_the_module_root_from_a_subdirectory() {
+    let dir = module_dir("module: \"main.org@v0\"\nlanguage: version: \"v0.9.0\"\n");
+    fs::create_dir(dir.path().join("sub")).unwrap();
+
+    let output = rscue(
+        &dir.path().join("sub"),
+        &["mod", "edit", "--source", "self"],
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        module_file(dir.path()),
+        "module: \"main.org@v0\"\nlanguage: version: \"v0.9.0\"\nsource: kind:      \"self\"\n"
+    );
+}

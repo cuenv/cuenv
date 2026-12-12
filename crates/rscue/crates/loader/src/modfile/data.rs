@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use rscue_core::{FileId, Severity, Span, Spanned, VecDiagnosticSink, parse_cue_number};
+use rscue_core::{FileId, Severity, Span, Spanned, StrId, VecDiagnosticSink, parse_cue_number};
 use rscue_parser::{
     AstArena, Decl, DeclId, EmbeddingKind, Expr, ExprId, FieldConstraint, FieldLabel, FieldLabelKind,
     UnaryOp,
@@ -14,6 +14,7 @@ use smallvec::SmallVec;
 use super::{ModValue, literal};
 use super::tidy::value_for_diagnostic;
 use crate::error::LoaderError;
+use crate::module::{go_is_print, go_quote};
 
 pub(super) fn validate(
     path: &Path,
@@ -28,8 +29,10 @@ pub(super) fn validate(
             source[span.start as usize..span.end as usize] == *"@experiment(openlists)"
         }),
         syntax: Vec::new(),
+        number_errors: Vec::new(),
         value: Vec::new(),
         field_path: String::new(),
+        list_indices: SmallVec::new(),
         required: Vec::new(),
         present: source.contains('!').then(BTreeSet::new),
     };
@@ -60,6 +63,14 @@ pub(super) fn validate(
                 format!(" {literal}")
             };
             format!("{expectation}, found '{token}'{suffix}")
+        } else if diag.message.starts_with("illegal character '")
+            && let Some(ch) = source[offset..].chars().next()
+        {
+            let mut message = format!("illegal character U+{:04X}", u32::from(ch));
+            if go_is_print(ch) {
+                let _ = write!(message, " {}", go_quote(&ch.to_string(), '\''));
+            }
+            message
         } else {
             diag.message.clone()
         };
@@ -85,7 +96,9 @@ pub(super) fn validate(
             .join("\n");
         return Err(LoaderError::PlainDiagnostic(diagnostics));
     }
-    if let Some(present) = data.present {
+    if !data.number_errors.is_empty() {
+        data.value = data.number_errors;
+    } else if let Some(present) = data.present {
         data.value.extend(
             data.required
                 .into_iter()
@@ -124,17 +137,42 @@ pub(super) fn decode(
     file: &rscue_parser::File,
     arena: &AstArena,
 ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
+    decode_root(path, source, file, arena, false)
+}
+
+pub(super) fn decode_legacy(
+    path: &Path,
+    source: &str,
+    file: &rscue_parser::File,
+    arena: &AstArena,
+) -> Result<BTreeMap<String, ModValue>, LoaderError> {
+    decode_root(path, source, file, arena, true)
+}
+
+fn decode_root(
+    path: &Path,
+    source: &str,
+    file: &rscue_parser::File,
+    arena: &AstArena,
+    legacy: bool,
+) -> Result<BTreeMap<String, ModValue>, LoaderError> {
     let mut decoder = Decoder { path, source, arena, field_path: String::new() };
     let value = decoder.fields(arena.decl_list(file.decls), file.span)?;
     let origin = value.origin;
     match decoder.resolve(value)? {
         ModValue::Struct(fields) => Ok(fields),
+        ModValue::Null if legacy => Ok(BTreeMap::new()),
         value => {
             let (repr, kind) = value_for_diagnostic(&value);
-            let pos = decoder.position(decoder.span(origin));
-            Err(LoaderError::PlainDiagnostic(format!(
-                "cannot determine language version: cannot use value {repr} (type {kind}) as struct:\n    {pos}"
-            )))
+            let mut message = format!("cannot use value {repr} (type {kind}) as struct");
+            if !legacy {
+                message.insert_str(0, "cannot determine language version: ");
+            }
+            if !legacy || kind != "list" {
+                let pos = decoder.position(decoder.span(origin));
+                let _ = write!(message, ":\n    {pos}");
+            }
+            Err(LoaderError::PlainDiagnostic(message))
         }
     }
 }
@@ -601,8 +639,10 @@ struct DataMode<'a> {
     arena: &'a AstArena,
     open_lists: bool,
     syntax: Vec<(Span, String)>,
+    number_errors: Vec<(Span, String)>,
     value: Vec<(Span, String)>,
     field_path: String,
+    list_indices: SmallVec<[(usize, usize); 4]>,
     required: Vec<(String, Span)>,
     present: Option<BTreeSet<String>>,
 }
@@ -690,15 +730,17 @@ impl DataMode<'_> {
                         self.field_path.push('.');
                     }
                     let _ = write!(self.field_path, "{index}");
+                    self.list_indices.push((path_len, self.field_path.len()));
                     self.expr(self.arena.expr(*elem), active);
+                    self.list_indices.pop();
                     self.field_path.truncate(path_len);
                 }
                 if let Some(ellipsis) = list.ellipsis {
                     self.disallow(ellipsis.span, "ellipsis");
                 }
             }
-            Expr::Int(_)
-            | Expr::Float(_)
+            Expr::Int(value) => self.check_number(value.raw, span),
+            Expr::Float(_)
             | Expr::String(_)
             | Expr::Bytes(_)
             | Expr::Bool { .. }
@@ -732,7 +774,11 @@ impl DataMode<'_> {
 
     fn check_sign(&mut self, span: Span, sign: char, operand: &Expr, active: bool) {
         let (literal, kind) = match operand {
-            Expr::Int(_) | Expr::Float(_) => return,
+            Expr::Int(value) => {
+                self.check_number(value.raw, value.span);
+                return;
+            }
+            Expr::Float(_) => return,
             Expr::Bool { value: true, .. } => ("true", "bool"),
             Expr::Bool { value: false, .. } => ("false", "bool"),
             Expr::Null(_) => ("null", "null"),
@@ -753,5 +799,28 @@ impl DataMode<'_> {
                 "{prefix}invalid module file syntax: invalid operation {sign}{literal} ({sign} {kind})"
             )));
         }
+    }
+
+    fn check_number(&mut self, raw: StrId, span: Span) {
+        if !literal::has_fractional_scaled_value(self.arena.str(raw)) {
+            return;
+        }
+        // Number parsing errors refer to enclosing field labels without list indices.
+        let mut field = String::new();
+        let mut start = 0;
+        for &(before, after) in &self.list_indices {
+            field.push_str(&self.field_path[start..before]);
+            start = after;
+        }
+        field.push_str(&self.field_path[start..]);
+        let field = field.trim_start_matches('.');
+        let mut message = String::new();
+        if !field.is_empty() {
+            let _ = write!(message, "{field}: ");
+        }
+        message.push_str(
+            "invalid module file syntax: parse error: number cannot be represented as int",
+        );
+        self.number_errors.push((span, message));
     }
 }

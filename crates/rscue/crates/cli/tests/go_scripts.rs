@@ -55,17 +55,6 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         29,
         "vet -d renders conflicts against the synthetic eval expression instead of Go's source positions",
     ),
-    ("modpublish_no_major_suffix", 22, "cue mod fix is not implemented"),
-    (
-        "modpublish_no_major_suffix",
-        23,
-        "the unavailable mod fix command does not reformat module.cue",
-    ),
-    (
-        "modpublish_no_major_suffix",
-        26,
-        "mod edit is slice 7 and the remaining steps require an explicit major suffix",
-    ),
     (
         "modtidy_with_build_attrs",
         20,
@@ -108,11 +97,6 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
     ("registry_mux_auth", 8, EVAL_FIELD_ALIGNMENT),
     ("registry_publish", 10, EVAL_FIELD_ALIGNMENT),
     ("registry_publish_auth", 14, EVAL_FIELD_ALIGNMENT),
-    (
-        "registry_publish_idempotent",
-        44,
-        "mod edit is slice 7 and the remaining steps require switching the source to git",
-    ),
     ("registry_publish_with_git", 53, EVAL_EMBEDDED_FIELDS),
     ("registry_publish_with_git", 85, EVAL_EMBEDDED_FIELDS),
     ("registry_simple", 2, EVAL_FIELD_ALIGNMENT),
@@ -217,15 +201,6 @@ impl Script {
                     return Err(format!(
                         "line {number}: {line}\nnow passes; remove it from KNOWN_GAPS"
                     ));
-                }
-                (Err(_), true)
-                    if matches!(
-                        (name, number),
-                        ("modpublish_no_major_suffix", 26) | ("registry_publish_idempotent", 44)
-                    ) =>
-                {
-                    eprintln!("{name}:{number}: remaining steps require mod edit");
-                    return Ok(());
                 }
                 _ => {}
             }

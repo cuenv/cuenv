@@ -84,27 +84,52 @@ pub(crate) enum Target<'a> {
 
 /// Ports modpkgload.ReplaceTarget.
 pub(crate) fn replace_target(value: &str) -> Result<Target<'_>, ReplacementError> {
-    let bytes = value.as_bytes();
-    let has_drive =
-        bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':');
-    if value.starts_with(['.', '/']) || has_drive || value.starts_with("\\\\") {
+    if value.starts_with(['.', '/']) || has_windows_volume(value) {
         return Ok(Target::Directory(value));
     }
     let (base, version, found) = module::split_package_version(value);
     if !found {
-        module::check_path_without_version(base).map_err(|source| {
+        module::check_path_without_version(value).map_err(|source| {
             ReplacementError::InvalidPath {
-                path: base.to_owned(),
+                path: value.to_owned(),
                 source,
             }
         })?;
-    } else if !semver::is_major(version) && semver::canonical(version) != version {
+        return Ok(Target::Module { base: value, version: "" });
+    }
+    if !semver::is_major(version) && semver::canonical(version) != version {
         return Err(ReplacementError::InvalidVersion {
             version: version.to_owned(),
             replacement: value.to_owned(),
         });
     }
     Ok(Target::Module { base, version })
+}
+
+/// Checks for the drive, UNC, and device volumes recognized by CUE on every OS.
+fn has_windows_volume(value: &str) -> bool {
+    if value.as_bytes().get(1) == Some(&b':') {
+        return true;
+    }
+    let Some(path) = value.strip_prefix('\\') else {
+        return false;
+    };
+    let mut parts = path.split(['\\', '/']);
+    match parts.next() {
+        Some("") if !path.is_empty() => match parts.next() {
+            Some("..") => return false,
+            Some("." | "?") => {}
+            _ => return parts.next() != Some(".."),
+        },
+        Some("??") => {}
+        _ => return false,
+    }
+    match parts.next() {
+        Some(part) if part.eq_ignore_ascii_case("UNC") || part.eq_ignore_ascii_case("GLOBALROOT") => {
+            parts.take(2).all(|part| part != "..")
+        }
+        part => part != Some(".."),
+    }
 }
 
 pub(crate) fn directive(dep: &ModuleDep) -> Option<&str> {
