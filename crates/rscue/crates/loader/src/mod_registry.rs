@@ -120,7 +120,7 @@ impl<R: OciRegistryClient, P: ModFileParser> Registry for CacheRegistry<R, P> {
             }) => return Ok(Vec::new()),
             Err(error) => return Err(registry_error(path, error)),
         };
-        versions.retain(|v| semver::is_valid(v) && (!has_major || semver::major(v) == major));
+        versions.retain(|v| semver::is_canonical(v) && (!has_major || semver::major(v) == major));
         semver::sort(&mut versions);
         Ok(versions)
     }

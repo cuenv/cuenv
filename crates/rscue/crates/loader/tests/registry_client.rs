@@ -37,6 +37,24 @@ fn full_tags_page() -> Vec<String> {
 }
 
 #[test]
+fn listing_ignores_noncanonical_module_tags_after_removing_the_prefix() {
+    let registry = MockRegistry::start();
+    registry.set_tag_page(
+        TAGS_FIRST_PAGE,
+        &["rel-", "rel-v1", "rel-v1.0", "rel-v1.0.0", "rel-v1.1.0-rc.1"],
+        None,
+    );
+    let client = client(&format!(
+        r#"inline:defaultRegistry: {{registry: "{}", prefixForTags: "rel-"}}"#,
+        registry.host()
+    ));
+    assert_eq!(
+        client.list_module_versions("example.com/foo/bar").unwrap(),
+        ["v1.0.0", "v1.1.0-rc.1"]
+    );
+}
+
+#[test]
 fn listing_follows_link_after_a_full_page_and_stops_on_a_short_page() {
     let registry = MockRegistry::start();
     registry.set_tag_page(

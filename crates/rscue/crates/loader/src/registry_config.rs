@@ -278,7 +278,7 @@ impl CueRegistryConfig {
                 )
             }
             PathEncoding::HashAsRepo => (
-                format!("{}/{}", reg.repository, hash()),
+                join_repo(&reg.repository, &hash()),
                 format!("{}{version}", reg.prefix_for_tags),
             ),
             PathEncoding::HashAsTag => (
@@ -295,7 +295,7 @@ impl CueRegistryConfig {
     }
 }
 
-/// Joins the nonempty repository path parts for `path` encoding.
+/// Joins the nonempty repository path parts for path and hashAsRepo encoding.
 fn join_repo(prefix: &str, path: &str) -> String {
     match (prefix.is_empty(), path.is_empty()) {
         (true, _) => path.to_owned(),

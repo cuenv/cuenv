@@ -16,6 +16,11 @@ pub fn is_valid(version: &str) -> bool {
     parse(version).is_some()
 }
 
+/// Module versions must include all three numbers and omit build metadata.
+pub(crate) fn is_canonical(version: &str) -> bool {
+    parse(version).is_some_and(|v| v.short.is_empty() && v.build.is_empty())
+}
+
 /// Ports Go's `semver.Canonical`, filling omitted numbers and dropping build
 /// metadata. Invalid versions have an empty canonical form.
 pub fn canonical(version: &str) -> Cow<'_, str> {
@@ -244,6 +249,7 @@ mod tests {
         for &(input, expected) in CASES {
             assert_eq!(is_valid(input), !expected.is_empty(), "{input:?}");
             assert_eq!(canonical(input), expected, "{input:?}");
+            assert_eq!(is_canonical(input), input == expected, "{input:?}");
         }
     }
 

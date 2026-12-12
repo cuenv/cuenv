@@ -300,15 +300,19 @@ impl UreqOciRegistryClient {
         Ok(Self::new(CueRegistryConfig::from_env()?))
     }
 
+    fn config(&self) -> Result<&CueRegistryConfig, LoaderError> {
+        self.config
+            .get_or_init(CueRegistryConfig::from_env)
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     fn resolve_loc(
         &self,
         base_module: &str,
         version: &str,
     ) -> Result<RegistryLocation, LoaderError> {
-        self.config
-            .get_or_init(CueRegistryConfig::from_env)
-            .as_ref()
-            .map_err(Clone::clone)?
+        self.config()?
             .resolve(base_module, version)
             .ok_or_else(|| LoaderError::ModuleNotFound {
                 module: base_module.to_owned(),
@@ -445,7 +449,7 @@ impl OciRegistryClient for UreqOciRegistryClient {
     }
 
     fn list_module_versions(&self, base_module: &str) -> Result<Vec<String>, LoaderError> {
-        let Some(loc) = self.config.resolve(base_module, "") else {
+        let Some(loc) = self.config()?.resolve(base_module, "") else {
             return Ok(Vec::new());
         };
         // Go's modregistry.Client.ModuleVersions skips prefixes that cannot
@@ -486,7 +490,7 @@ impl OciRegistryClient for UreqOciRegistryClient {
             versions.extend(
                 tags.iter()
                     .filter_map(|tag| tag.strip_prefix(&loc.tag))
-                    .filter(|v| semver::is_valid(v))
+                    .filter(|v| semver::is_canonical(v))
                     .map(str::to_owned),
             );
             // Go CUE leaves the size at the OCI client's default, which is 1000.
