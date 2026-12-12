@@ -82,35 +82,39 @@ fn public_cursor_and_alternate_screen_state_are_observable() {
 }
 
 #[test]
-fn public_core_keeps_the_marks_a_shell_leaves_around_command_output() {
-    use rio_vt::crosswords::CommandEnd;
-
+fn public_core_locates_the_output_a_shell_marks_with_osc_133() {
     let mut term = terminal();
     let mut parser = Processor::default();
     parser.advance(
         &mut term,
         b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07file\r\n",
     );
-    // Running: the output reaches the cursor, and nothing has ended.
-    assert_eq!(term.last_command_output(), Some(Line(1)..=Line(2)));
-    assert_eq!(term.last_command_end, None);
-
-    parser.advance(&mut term, b"\x1b]133;D;3\x07\x1b]133;A\x07$ ");
-    assert_eq!(term.last_command_output(), Some(Line(1)..=Line(1)));
+    // Running: the output so far, and the command has not ended.
+    let running = term.last_command_output().expect("marked output");
+    assert!(running.running);
     assert_eq!(
-        term.last_command_end,
-        Some(CommandEnd {
-            exit_status: Some(3)
-        })
+        running.output,
+        Some((Pos::new(Line(1), Column(0)), Pos::new(Line(1), Column(3))))
     );
 
-    // The marks travel with their rows through a reflow.
+    parser.advance(&mut term, b"\x1b]133;D;3\x07\x1b]133;A\x07$ ");
+    let finished = term.last_command_output().expect("marked output");
+    assert!(!finished.running);
+    assert_eq!(finished.output, running.output);
+    assert_eq!(term.command_output_text(&finished).as_deref(), Some("file"));
+
+    // The tags travel with their cells through a reflow.
     term.resize(CrosswordsSize::new(3, 6));
-    let rows = term.last_command_output().expect("marked output");
-    let text: String = (rows.start().0..=rows.end().0)
-        .flat_map(|row| (0..3).map(move |column| (row, column)))
-        .map(|(row, column)| term.grid[Line(row)][Column(column)].c())
-        .filter(|character| *character != '\0')
-        .collect();
-    assert_eq!(text, "file");
+    let reflowed = term.last_command_output().expect("marked output");
+    assert_eq!(term.command_output_text(&reflowed).as_deref(), Some("file"));
+}
+
+#[test]
+fn public_core_reports_no_command_output_on_the_alternate_screen() {
+    let mut term = terminal();
+    Processor::default().advance(
+        &mut term,
+        b"\x1b]133;A\x07$ \x1b]133;B\x07vi\r\n\x1b]133;C\x07\x1b[?1049hbuffer",
+    );
+    assert!(term.last_command_output().is_none());
 }

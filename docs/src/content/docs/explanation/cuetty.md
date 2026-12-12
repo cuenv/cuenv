@@ -10,17 +10,19 @@ semantic render frames.
 
 The direct-`rio-vt` revision is:
 
-`2d3da2dabe066a8b7aff590cd2d7bcbf79ec5778` of the
-[rawkode/rio](https://github.com/rawkode/rio) fork
+`56f1477eaa820f33d9fae853ff417fc5a1f58805` of
+[raphamorim/rio](https://github.com/raphamorim/rio)
 
-That pin is intentional. It is upstream
-`fb582f066a2df7f95055eedb513752adc8c5f6b8`, which includes
+That pin is intentional. It is the merge of
+[Rio PR #2126](https://github.com/raphamorim/rio/pull/2126), which exposes OSC 133
+command output boundaries: a per-cell record of whether a cell holds prompt,
+input, or output, and a lookup that finds the last command's output through
+scrollback and reflow. The revision includes
 [Rio PR #1930](https://github.com/raphamorim/rio/pull/1930) to preserve
 final PTY output under terminal-lock contention and give Unix child teardown
-an ownership-safe shutdown/reap contract, plus one `rio-vt` commit that keeps
-the OSC 133 marks a shell leaves around a command's output and its exit status,
-and a fix retaining semicolons in OSC 8 destinations. Cuetty returns to an
-upstream revision once equivalent output tracking is available there. It uses
+an ownership-safe shutdown/reap contract, and
+[Rio PR #1983](https://github.com/raphamorim/rio/pull/1983) to keep OSC 8
+destinations whole. Cuetty no longer carries a Rio fork. It uses
 public APIs available at this revision rather than private renderer or embedding APIs.
 The recorded macOS qualification applies to an earlier fork revision;
 qualification of this pin remains pending.
@@ -626,5 +628,11 @@ paths keep stack protection without depending on the unmaintained
 `proc-macro-error2` crate. The adapter covers GPUI's default-feature use; it
 does not implement the removed `derive-visitor` feature. Its deep-recursion
 and recursive-drop tests run with the Cuetty workspace tests.
+
+GPUI 0.2 also requires xattr 0.2, whose Linux build names `libc::ENOATTR`, a
+constant libc 0.2.190 removed, and Rio requires libc 0.2.191. A second adapter in
+the workspace (`apps/cuetty/compat/xattr`) patches that dependency and passes the
+one function GPUI's tar reader calls through to xattr 1.x. Drop it when GPUI moves
+off xattr 0.2 ([zed-industries/gpui#12](https://github.com/zed-industries/gpui/issues/12)).
 
 Cuetty opens OSC 8 links and printed HTTP(S) URLs with Ctrl-click on Linux or Cmd-click on macOS. Hovering previews the destination; dragging continues to select text.

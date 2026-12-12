@@ -8,7 +8,7 @@ publish = false
 # Cuetty is intentionally an app-local workspace, not a Cuenv root member.
 [workspace]
 resolver = "2"
-members = ["compat/stacksafe"]
+members = ["compat/stacksafe", "compat/xattr"]
 
 [dependencies]
 async-channel = "2.5.0"
@@ -21,10 +21,9 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
-# Public Rust terminal core: the upstream PTY lifecycle fix plus one commit that keeps
-# OSC 133 output marks and complete OSC 8 destinations. Return to upstream once
-# equivalent command-output tracking is available there.
-rio-vt = { git = "https://github.com/rawkode/rio", rev = "2d3da2dabe066a8b7aff590cd2d7bcbf79ec5778" }
+# Public Rust terminal core, upstream's merge of raphamorim/rio#2126 (OSC 133 command
+# output boundaries). It already carries the PTY teardown and OSC 8 destination fixes.
+rio-vt = { git = "https://github.com/raphamorim/rio", rev = "56f1477eaa820f33d9fae853ff417fc5a1f58805" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Compile shaders when GPUI starts so builds don't require Xcode's Metal toolchain.
@@ -34,3 +33,7 @@ gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 # The adapter supplies the API GPUI uses through maintained stacksafe 1.x.
 [patch.crates-io]
 stacksafe = { path = "compat/stacksafe" }
+# GPUI 0.2 requires xattr 0.2, which does not build on Linux against libc 0.2.190 or
+# later, and Rio requires libc 0.2.191. The adapter supplies the one function GPUI
+# calls through xattr 1.x.
+xattr = { path = "compat/xattr" }

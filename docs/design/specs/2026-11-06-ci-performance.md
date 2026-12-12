@@ -608,8 +608,9 @@ workspace does:
   adapter's `0.1.x` version is what lets the `[patch.crates-io]` entry satisfy
   GPUI. A simulated release bump left all three dependency derivation paths
   unchanged.
-- The stacksafe adapter (`apps/cuetty/compat/stacksafe`) is a workspace member that
-  GPUI depends on, so the dependency derivations carry its real manifest and
+- The compat adapters (`apps/cuetty/compat/stacksafe` and `apps/cuetty/compat/xattr`)
+  are workspace members that GPUI depends on, and the xattr adapter is handled the
+  same way, so the dependency derivations carry their real manifests and
   sources instead of Crane's stub. Cargo fingerprints workspace members under the
   compiler wrapper in use, so the clippy dependency derivation runs `cargo clippy`
   rather than `cargo check`; with a plain check, the consumer rechecked the

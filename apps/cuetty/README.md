@@ -1,13 +1,14 @@
 # Cuetty
 
 Cuetty is a deliberately narrow, usable GPUI terminal host for Cuenv. It is
-built around Rio revision `2d3da2dabe066a8b7aff590cd2d7bcbf79ec5778` of the
-[rawkode/rio](https://github.com/rawkode/rio) fork. That is upstream
-`fb582f066a2df7f95055eedb513752adc8c5f6b8`, which includes
+built around Rio revision `56f1477eaa820f33d9fae853ff417fc5a1f58805` of
+[raphamorim/rio](https://github.com/raphamorim/rio): the merge of
+[Rio PR #2126](https://github.com/raphamorim/rio/pull/2126), which exposes OSC 133
+command output boundaries to `rio-vt` embedders. That revision includes
 [Rio PR #1930](https://github.com/raphamorim/rio/pull/1930) for final-output
-draining and ownership-safe Unix PTY teardown, plus one `rio-vt` commit that
-keeps the OSC 133 marks a shell leaves around a command's output and its exit
-status, and a fix retaining semicolons in OSC 8 destinations. Return to an upstream revision once equivalent output tracking is available there.
+draining and ownership-safe Unix PTY teardown and
+[Rio PR #1983](https://github.com/raphamorim/rio/pull/1983) for complete OSC 8
+destinations. Cuetty no longer carries a Rio fork.
 
 The pin is intentional. Upgrade it only with a terminal correctness and
 live-interaction validation pass. Existing macOS qualification evidence applies

@@ -129,7 +129,7 @@ let
   rioRevision = cargoToml.dependencies.rio-vt.rev;
   gitOutputHashes = {
     "git+${cargoToml.dependencies.rio-vt.git}?rev=${rioRevision}#${rioRevision}" =
-      "sha256-23Dd4eJ3qTDtzLB2Zd+veci+ETSbUSC+rC9gkoXoD8Y=";
+      "sha256-wEfILKRJKp/ZUzLv1c5aesRc9KmwkvsDy3DUH5G5/Pk=";
   };
   # Crane only warns about a git source without a hash and then clones it while
   # evaluating the flake, so fail instead.
@@ -172,19 +172,28 @@ let
   # every target stubbed. Neither the sources, the release number nor the Go
   # bridge (their build scripts are stubs) reach these derivations, so a change
   # to cuetty's or cuengine's code recompiles only those crates. Only
-  # cuengine's version moves with releases: cuetty's own and the stacksafe
-  # adapter's stay, because the adapter must keep satisfying GPUI's `^0.1`.
+  # cuengine's version moves with releases: cuetty's own and the compat
+  # adapters' stay, because each must keep satisfying GPUI's requirement
+  # (`^0.1` for stacksafe, `^0.2` for xattr).
   pinned = {
     shouldPin = name: name == "cuengine";
   };
   depsLib = pinDepsVersions pinned craneLib;
-  stacksafeSource = fs.toSource {
-    root = toRepoPath "apps/cuetty/compat/stacksafe";
-    fileset = fs.unions [
-      (toRepoPath "apps/cuetty/compat/stacksafe/Cargo.toml")
-      (toRepoPath "apps/cuetty/compat/stacksafe/src")
-    ];
-  };
+  # The adapters under compat/ stand in for GPUI's dependencies: stacksafe 0.1
+  # and xattr 0.2.
+  compatCrates = [
+    "stacksafe"
+    "xattr"
+  ];
+  compatSource =
+    name:
+    fs.toSource {
+      root = toRepoPath "apps/cuetty/compat/${name}";
+      fileset = fs.unions [
+        (toRepoPath "apps/cuetty/compat/${name}/Cargo.toml")
+        (toRepoPath "apps/cuetty/compat/${name}/src")
+      ];
+    };
   depsCargoLock = builtins.toFile "Cargo.lock" (
     pinLockVersions pinned (builtins.readFile ./Cargo.lock)
   );
@@ -192,16 +201,17 @@ let
     builtins.removeAttrs commonArgs [ "CUE_BRIDGE_PATH" ]
     // {
       cargoLock = depsCargoLock;
-      # The lockfile belongs next to the manifest it describes. The stacksafe
-      # adapter is a real dependency of GPUI, not one of cuetty's own crates,
-      # so it goes in whole: a stub would not export what GPUI imports, and a
-      # dummy build script would make cargo see it as changed in the consumers.
+      # The lockfile belongs next to the manifest it describes. The compat
+      # adapters are real dependencies of GPUI, not ones of cuetty's own crates,
+      # so they go in whole: a stub would not export what GPUI imports, and a
+      # dummy build script would make cargo see them as changed in the consumers.
       extraDummyScript = ''
         cp ${depsCargoLock} $out/apps/cuetty/Cargo.lock
-        rm -rf $out/apps/cuetty/compat/stacksafe
-        cp -r ${stacksafeSource} $out/apps/cuetty/compat/stacksafe
-        chmod -R u+w $out/apps/cuetty/compat/stacksafe
-      '';
+      '' + lib.concatMapStrings (name: ''
+        rm -rf $out/apps/cuetty/compat/${name}
+        cp -r ${compatSource name} $out/apps/cuetty/compat/${name}
+        chmod -R u+w $out/apps/cuetty/compat/${name}
+      '') compatCrates;
     };
   # Test and clippy builds use cargo's dev profile; `CARGO_PROFILE` is empty so
   # crane adds no profile flag.
@@ -245,8 +255,8 @@ let
     // {
       pname = "cuetty-clippy";
       cargoExtraArgs = testFlags;
-      # Cargo runs Clippy's driver for every workspace member, and the stacksafe
-      # adapter is one that GPUI depends on, so a plain `cargo check` would
+      # Cargo runs Clippy's driver for every workspace member, and the compat
+      # adapters are ones that GPUI depends on, so a plain `cargo check` would
       # leave it, GPUI and everything between them to be checked again. Run the
       # consumer's own command so their compiler invocations match.
       buildPhaseCargoCommand = "cargo clippy ${testFlags} -- ${clippyLints}";

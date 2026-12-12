@@ -179,23 +179,17 @@ pub(super) fn selection_text<T: EventListener>(terminal: &Crosswords<T>) -> Opti
     text_between(terminal, range.start..=end)
 }
 
-/// Where the last command's output starts and where its last occupied cell is,
-/// from the OSC 133 marks its shell left. `None` when the shell left none or the
-/// command printed nothing. Blank cells and rows after the output are not part of
-/// it, which leaves out the cursor's row while a command is between lines.
+/// Where the last command's output starts and ends, from the OSC 133 marks its
+/// shell left and Rio's per-cell record of what each cell holds. `None` when the
+/// shell left none, the alternate screen is up, or the command printed nothing.
+/// Rio ends the span at the last cell with text, so blank cells and rows after the
+/// output are not part of it, which leaves out the cursor's row while a command is
+/// between lines.
 fn last_command_output_span<T: EventListener>(
     terminal: &Crosswords<T>,
 ) -> Option<RangeInclusive<Pos>> {
-    let rows = terminal.last_command_output()?;
-    let columns = terminal.columns();
-    let end = (rows.start().0..=rows.end().0).rev().find_map(|row| {
-        let cells = &terminal.grid[Line(row)];
-        (0..columns)
-            .rev()
-            .find(|column| cells[Column(*column)].c() != '\0')
-            .map(|column| Pos::new(Line(row), Column(column)))
-    })?;
-    Some(Pos::new(*rows.start(), Column(0))..=end)
+    let (start, end) = terminal.last_command_output()?.output?;
+    Some(start..=end)
 }
 
 /// Whether the last command left output to copy, without copying it.
