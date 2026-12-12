@@ -15,6 +15,8 @@ use regex::Regex;
 use rscue_loader::testing::{MockRegistry, TokenCredential};
 
 const LANGUAGE_VERSION: &str = "v0.18.0";
+const EVAL_FIELD_ALIGNMENT: &str =
+    "eval uses one space after each colon, while Go aligns values across fields";
 
 /// Script steps that check loader and eval/export parity gaps or later mod commands.
 /// `(script, line, reason)`. Each must still fail, so a fixed gap is noticed and removed.
@@ -84,17 +86,16 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         11,
         "export orders an embedded package's fields after local fields",
     ),
-    (
-        "registry_mux_auth",
-        8,
-        "eval uses one space after each colon, while Go aligns values across fields",
-    ),
-    (
-        "registry_nocache",
-        41,
-        "loader: external dependency errors lack import and cache setup context",
-    ),
+    ("registry_mux", 4, EVAL_FIELD_ALIGNMENT),
+    ("registry_mux", 9, EVAL_FIELD_ALIGNMENT),
+    ("registry_mux", 15, EVAL_FIELD_ALIGNMENT),
+    ("registry_mux", 20, EVAL_FIELD_ALIGNMENT),
+    ("registry_mux_auth", 8, EVAL_FIELD_ALIGNMENT),
     ("registry_nocache", 53, "mod publish is a later slice"),
+    ("registry_ratelimit", 13, "mod publish is a later slice"),
+    ("registry_simple", 2, EVAL_FIELD_ALIGNMENT),
+    ("registry_simple", 7, "the trim command is unavailable"),
+    ("registry_simple", 9, "the fmt command is unavailable"),
     (
         "registry_unauthorized",
         13,
@@ -248,6 +249,9 @@ impl Script {
             if auth_config.is_file() {
                 configure_auth(&registry, &auth_config);
             }
+            if work.join(format!("_registry{id}_gzip")).is_file() {
+                registry.compress_responses();
+            }
             let location = if prefix.is_empty() {
                 registry.host()
             } else {
@@ -301,31 +305,21 @@ impl Script {
                 self.env.insert((*key).to_owned(), value.to_owned());
                 Ok(())
             }
-            ("memregistry", [options @ .., key]) if !negated => {
-                let auth = match options {
-                    [] => None,
-                    [option] => Some(
-                        option.strip_prefix("-auth=")
-                            .and_then(|value| value.split_once(':'))
-                            .ok_or("memregistry expects -auth=username:password")?,
-                    ),
-                    _ => return Err("usage: memregistry [-auth=username:password] env-var".into()),
-                };
-                let registry = MockRegistry::start();
-                if let Some((username, password)) = auth {
-                    registry.require_basic_auth(username, password);
-                }
-                self.env.insert((*key).to_owned(), registry.host());
-                self.registries.push(registry);
-                Ok(())
-            }
+            ("memregistry", [options @ .., key]) if !negated => self.memregistry(options, key),
             ("cd", [dir]) => {
                 self.cwd = self.path(dir);
                 Ok(())
             }
-            ("cp", [from, to]) => std::fs::copy(self.path(from), self.path(to))
-                .map(|_| ())
-                .map_err(|e| format!("cp {from} {to}: {e}")),
+            ("cp", [from, to]) => {
+                let source = self.path(from);
+                let mut destination = self.path(to);
+                if destination.is_dir() {
+                    destination.push(source.file_name().ok_or("cp expects a source file name")?);
+                }
+                std::fs::copy(source, destination)
+                    .map(|_| ())
+                    .map_err(|e| format!("cp {from} {to}: {e}"))
+            }
             #[cfg(unix)]
             ("chmod", [mode, path]) => {
                 use std::os::unix::fs::PermissionsExt;
@@ -412,6 +406,39 @@ impl Script {
                 self.stderr
             ));
         }
+        Ok(())
+    }
+
+    fn memregistry(&mut self, options: &[&str], key: &str) -> Result<(), String> {
+        const USAGE: &str =
+            "usage: memregistry [-auth=username:password] [-error=CODE[:message]] env-var";
+        if key.starts_with('-') {
+            return Err(USAGE.into());
+        }
+        let mut auth = None;
+        let mut failure = None;
+        for option in options {
+            if let Some(value) = option.strip_prefix("-auth=") {
+                auth = Some(value.split_once(':').ok_or(USAGE)?);
+            } else if let Some(value) = option.strip_prefix("-error=") {
+                let (code, message) = value.split_once(':').unwrap_or((value, ""));
+                if code.is_empty() {
+                    return Err(USAGE.into());
+                }
+                failure = Some((code, message));
+            } else {
+                return Err(USAGE.into());
+            }
+        }
+        let registry = MockRegistry::start();
+        if let Some((username, password)) = auth {
+            registry.require_basic_auth(username, password);
+        }
+        if let Some((code, message)) = failure {
+            registry.fail_oci_requests(code, message);
+        }
+        self.env.insert(key.to_owned(), registry.host());
+        self.registries.push(registry);
         Ok(())
     }
 

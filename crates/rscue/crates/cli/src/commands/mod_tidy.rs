@@ -189,24 +189,8 @@ pub(super) fn new_registry<P: ModFileParser>(
     parser: P,
 ) -> Result<CacheRegistry<UreqOciRegistryClient, P>, TidyError> {
     let config = CueRegistryConfig::from_env().map_err(TidyError::RegistryConfig)?;
-    let cache = CueCacheLayout::discover_from_env().ok_or_else(|| {
-        let reason = if cfg!(any(target_os = "macos", target_os = "ios")) {
-            "$HOME is not defined"
-        } else {
-            "neither $XDG_CACHE_HOME nor $HOME are defined"
-        };
-        TidyError::Other(format!(
-            "cannot determine system cache directory (consider setting $CUE_CACHE_DIR): {reason}"
-        ))
-    })?;
-    if let Some(path) = cache.mod_dir.parent()
-        && fs::metadata(path).is_ok_and(|metadata| !metadata.is_dir())
-    {
-        return Err(TidyError::Other(format!(
-            "{} is not a directory",
-            go_quote(&path.to_string_lossy(), '"')
-        )));
-    }
+    let cache = CueCacheLayout::from_env()?;
+    cache.validate_root(&OsFileSystem)?;
     Ok(CacheRegistry::new(
         UreqOciRegistryClient::new(config),
         cache,

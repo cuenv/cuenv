@@ -394,6 +394,100 @@ fn push(registry: &MockRegistry, path: &str, version: &str, deps: &str, source: 
 }
 
 #[test]
+fn missing_transitive_import_reports_the_package_stack_and_positions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    module(&root, "app", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
+    write(&root, "main.cue", "package main\nimport \"example.com/dep\"\nresult: dep.value\n");
+    push(
+        &registry,
+        "example.com/dep",
+        "v0.1.0",
+        "",
+        "package dep\nimport \"example.com/missing:lib\"\nvalue: lib.value\n",
+    );
+    let expected = concat!(
+        "example.com/app@v0.example.com/dep@v0: import failed: import failed: ",
+        "cannot find package \"example.com/missing\": cannot find module providing package example.com/missing:lib:\n",
+        "    ./main.cue:2:8\n",
+        "    ./cache/mod/extract/example.com/dep@v0.1.0/pkg.cue:2:8\n",
+    );
+    let output = run_with_cache(&root, &host, &root.join("cache"), &["export", "."]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+}
+
+#[test]
+fn registry_lookup_errors_on_package_arguments_use_the_unqualified_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    module(root, "app", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
+    for (package, expected) in [
+        ("example.com/dep@v0:lib",
+         "cannot find package \"example.com/dep@v0\": module example.com/dep@v0.1.0 not found\n"),
+        ("example.com/missing:lib",
+         "cannot find package \"example.com/missing\": cannot expand module graph: module example.com/dep@v0.1.0 not found\n"),
+    ] {
+        let output = run(root, "none", &["export", package]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+    }
+}
+
+#[test]
+fn registry_rate_limit_on_import_keeps_the_registry_message() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let registry = MockRegistry::start();
+    registry.fail_oci_requests("TOOMANYREQUESTS", "retry in 10 minutes");
+    let host = format!("{}+insecure", registry.host());
+    module(root, "app", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
+    write(root, "a.cue", "package app\nimport lib \"example.com/dep\"\nvalue: lib.value\n");
+    write(root, "b.cue", "package app\nimport \"example.com/dep:dep\"\nother: dep.value\n");
+    let expected = format!(
+        "example.com/app@v0: import failed: cannot find package \"example.com/dep\": module example.com/dep@v0.1.0 in registry \"{}\": 429 Too Many Requests: retry in 10 minutes:\n    ./a.cue:2:8\n",
+        registry.host(),
+    );
+    let output = run(root, &host, &["export", "."]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+}
+
+#[test]
+fn malformed_registry_is_checked_only_when_a_dependency_is_loaded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    let bad_registry = "malformed!registry@url";
+    module(root, "app", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
+    write(root, "main.cue", "package app\nresult: 1\n");
+    assert_result(root, bad_registry, "1\n");
+    push(&registry, "example.com/dep", "v0.1.0", "", "package dep\nvalue: 2\n");
+    write(root, "main.cue", "package app\nimport \"example.com/dep\"\nresult: dep.value\n");
+
+    let cache = tempfile::tempdir_in(root).unwrap();
+    let cached = run_with_cache(root, &host, cache.path(), &["export", "-e", "result"]);
+    assert_eq!(cached.status.code(), Some(0));
+    assert!(cached.stderr.is_empty());
+    assert_eq!(cached.stdout, b"2\n");
+    let output = run_with_cache(root, bad_registry, cache.path(), &["export", "-e", "result"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stderr), concat!(
+        "example.com/app@v0: import failed: cannot find package \"example.com/dep\": ",
+        "cannot fetch example.com/dep@v0.1.0: bad value for registry: ",
+        "invalid registry \"malformed!registry@url\": invalid host name \"malformed!registry@url\" in registry:\n",
+        "    ./main.cue:2:8\n",
+    ));
+}
+
+#[test]
 fn transitive_import_uses_main_version_and_dependency_default_major() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -505,4 +599,321 @@ fn transitive_import_expands_build_list_when_absent_from_roots() {
         "package b\nvalue: 2\n",
     );
     assert_result(root, &host, "2\n");
+}
+
+fn push_versioned_package(registry: &MockRegistry, version: &str, value: i32) {
+    let major = version.split('.').next().unwrap();
+    let modfile = format!(
+        "module: \"example.com/versioned@{major}\"\nlanguage: version: \"v0.18.0\"\n"
+    );
+    let source = format!("package lib\nvalue: {value}\n");
+    let default_source = format!("package plain\nvalue: {value}\n");
+    registry.push_module(
+        "example.com/versioned",
+        version,
+        &[
+            ("cue.mod/module.cue", modfile.as_str()),
+            ("sub/pkg.cue", source.as_str()),
+            ("plain/pkg.cue", default_source.as_str()),
+        ],
+    );
+}
+
+#[test]
+fn absolute_package_resolves_exact_version_in_subdirectory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    push_versioned_package(&registry, "v0.1.0", 1);
+    push_versioned_package(&registry, "v0.1.2", 2);
+    let args = ["export", "-e", "value", "example.com/versioned/sub@v0.1.0:lib"];
+    for registry in [host.as_str(), "none"] {
+        let output = run_with_cache(tmp.path(), registry, cache.path(), &args);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(output.stdout, b"1\n");
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn package_major_only_requires_working_module() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = run(
+        tmp.path(),
+        "none",
+        &["export", "example.com/versioned/sub@v0:lib"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "package example.com/versioned/sub@v0:lib: v0 is not a valid version to use as an argument; use a fully qualified version like v0.0.0, v0.latest, or @latest\n"
+    );
+}
+
+#[test]
+fn absolute_package_cannot_be_combined_with_another_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = run(
+        tmp.path(),
+        "none",
+        &["export", "example.com/versioned/sub@v0.1.0:lib", "."],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "only a single package with absolute version may be specified\n"
+    );
+}
+
+#[test]
+fn absolute_package_reports_a_missing_qualifier_match() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    push_versioned_package(&registry, "v0.1.0", 1);
+    let output = run(
+        tmp.path(),
+        &host,
+        &["export", "example.com/versioned/sub@v0.1.0:bad"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "cannot find package \"example.com/versioned/sub@v0\": no files in package directory with package name \"bad\"\n"
+    );
+}
+
+#[test]
+fn absolute_package_version_queries_report_exact_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (target, expected) in [
+        (
+            "example.com/versioned/sub@v0.1.99:lib",
+            "cannot find module providing package example.com/versioned/sub@v0.1.99:lib\n",
+        ),
+        (
+            "example.com/versioned/sub@v9.latest:lib",
+            "cannot find module providing package example.com/versioned/sub@v9.latest:lib\n",
+        ),
+        (
+            "example.com/versioned/sub@v0.1.0+build:lib",
+            "build version suffixes not supported (example.com/versioned/sub@v0.1.0+build)\n",
+        ),
+        (
+            "example.com/versioned/sub@v0.1.0.latest:lib",
+            "cannot use .latest on canonical version \"v0.1.0.latest\"\n",
+        ),
+        (
+            "example.com/versioned/sub@bad.latest:lib",
+            "invalid version specified \"bad.latest\"\n",
+        ),
+        (
+            "example.com/versioned/sub@bogus:lib",
+            "\"example.com/versioned/sub@bogus\" does not specify a valid semantic version\n",
+        ),
+        (
+            "example.com/versioned/sub/@latest:lib",
+            "malformed import path \"example.com/versioned/sub/:lib\": trailing slash\n",
+        ),
+        (
+            "example.com/versioned/sub:lib@v0.1.0",
+            "malformed import path \"example.com/versioned/sub:lib@v0.1.0\": package qualifier must not contain a version; use path@version:qualifier syntax\n",
+        ),
+    ] {
+        let output = run(tmp.path(), "none", &["export", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}");
+        assert!(output.stdout.is_empty(), "{target}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{target}");
+    }
+}
+
+#[test]
+fn absolute_package_reports_cache_setup_on_first_registry_use() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("notdir");
+    fs::write(&cache, "").unwrap();
+    let cache_error = format!("\"{}\" is not a directory\n", cache.display());
+    for (target, expected) in [
+        (
+            "example.com/thing@v0.1.0",
+            format!("cannot fetch example.com/thing@v0.1.0: {cache_error}"),
+        ),
+        ("example.com/thing@latest", cache_error),
+        (
+            "example.com/thing@bad",
+            "\"example.com/thing@bad\" does not specify a valid semantic version\n".to_owned(),
+        ),
+    ] {
+        let output = run_with_cache(tmp.path(), "none", &cache, &["export", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}");
+        assert!(output.stdout.is_empty(), "{target}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{target}");
+    }
+}
+
+#[test]
+fn absolute_package_validates_the_published_module_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    registry.push_module(
+        "example.com/broken",
+        "v0.1.0",
+        &[
+            ("cue.mod/module.cue", "module: \"\"\nlanguage: version: \"v0.18.0\"\n"),
+            ("pkg.cue", "package broken\nvalue: 10\n"),
+        ],
+    );
+    let output = run(tmp.path(), &host, &["export", "example.com/broken@v0.1.0"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "invalid module file cue.mod/module.cue: empty module path\n"
+    );
+}
+
+#[test]
+fn absolute_package_reports_an_invalid_working_module_file_before_fetching() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let module_file = "cue.mod/module.cue";
+    write(&root, module_file, "module: \"\"\nlanguage: version: \"v0.18.0\"\n");
+    let output = run(&root, "none", &["export", "example.com/dep@v0.1.0:lib"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("invalid module file {}: empty module path\n", root.join(module_file).display()),
+    );
+}
+
+#[test]
+fn absolute_package_rejects_empty_and_underscore_qualifiers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    push_versioned_package(&registry, "v0.1.0", 1);
+    for (target, expected) in [
+        (
+            "example.com/versioned/sub@v0.1.0:",
+            "scoped qualifier \"example.com/versioned/sub@v0.1.0:\" without file\n",
+        ),
+        (
+            "example.com/versioned/sub@v0.1.0:_",
+            concat!(
+                "_ is not a valid import path qualifier in \"example.com/versioned/sub@v0:_\"\n",
+                "cannot find package \"example.com/versioned/sub@v0\": _ is not a valid import path qualifier in \"example.com/versioned/sub@v0:_\"\n"
+            ),
+        ),
+    ] {
+        let output = run(tmp.path(), &host, &["export", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}");
+        assert!(output.stdout.is_empty(), "{target}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{target}");
+    }
+}
+
+#[test]
+fn absolute_package_rejects_a_wildcard_as_a_package_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let cache = root.join("cache");
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    push_versioned_package(&registry, "v0.1.0", 1);
+    let args = ["export", "example.com/versioned/sub@v0.1.0:*"];
+    let output = run_with_cache(&work, &host, &cache, &args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        concat!(
+            "build constraints exclude all CUE files in example.com/versioned/sub@v0:*:\n",
+            "    ../cache/mod/extract/example.com/versioned@v0.1.0/sub/pkg.cue: package is lib, want *\n"
+        )
+    );
+}
+
+#[test]
+fn absolute_package_does_not_treat_prereleases_as_file_extensions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    push_versioned_package(&registry, "v0.1.0-rc.cue", 1);
+    push_versioned_package(&registry, "v0.1.0-rc.json", 2);
+    for (target, expected) in [
+        ("example.com/versioned/plain@v0.1.0-rc.cue", "1\n"),
+        ("example.com/versioned/plain@v0.1.0-rc.json", "2\n"),
+    ] {
+        let output = run(tmp.path(), &host, &["export", "-e", "value", target]);
+        assert_eq!(output.status.code(), Some(0), "{target}: {output:?}");
+        assert_eq!(output.stdout, expected.as_bytes(), "{target}");
+        assert!(output.stderr.is_empty(), "{target}");
+    }
+}
+
+#[test]
+fn absolute_package_resolves_version_queries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    for (version, value) in [
+        ("v0.1.0", 1),
+        ("v0.1.2", 2),
+        ("v0.2.0", 3),
+        ("v1.0.0", 4),
+        ("v2.0.0-pre", 5),
+    ] {
+        push_versioned_package(&registry, version, value);
+    }
+    for (target, expected) in [
+        ("example.com/versioned/sub@v0.1:lib", "2\n"),
+        ("example.com/versioned/sub@v0.1.latest:lib", "2\n"),
+        ("example.com/versioned/sub@v1.latest:lib", "4\n"),
+        ("example.com/versioned/sub@v2.latest:lib", "5\n"),
+        ("example.com/versioned/plain@latest", "4\n"),
+    ] {
+        let output = run(tmp.path(), &host, &["export", "-e", "value", target]);
+        assert_eq!(output.status.code(), Some(0), "{target}: {output:?}");
+        assert_eq!(output.stdout, expected.as_bytes(), "{target}");
+        assert!(output.stderr.is_empty(), "{target}");
+    }
+}
+
+#[test]
+fn absolute_package_reports_ambiguity_between_modules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    push_versioned_package(&registry, "v0.2.0", 3);
+    push_versioned_package(&registry, "v1.0.0", 4);
+    push(
+        &registry,
+        "example.com/versioned/sub",
+        "v0.2.0",
+        "",
+        "package lib\nvalue: 10\n",
+    );
+    for (target, candidate) in [
+        ("example.com/versioned/sub@v0.2.0:lib", "example.com/versioned@v0 v0.2.0 (sub)"),
+        ("example.com/versioned/sub@latest:lib", "example.com/versioned@v1 v1.0.0 (sub)"),
+    ] {
+        let output = run(tmp.path(), &host, &["export", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}");
+        assert!(output.stdout.is_empty(), "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "ambiguous import: found package {target} in multiple locations:\n\texample.com/versioned/sub@v0 v0.2.0 (.)\n\t{candidate}\n"
+            ),
+            "{target}"
+        );
+    }
 }

@@ -31,6 +31,8 @@ pub struct ScannedImport {
     pub raw_path: String,
     /// Parsed canonical CUE import path (`path`, `@major`, `:qualifier`).
     pub parsed: ImportPath,
+    /// Byte offset of the import specification (the alias, when present).
+    pub position: u32,
     /// Byte offsets `[start, end)` of the import path literal in the file.
     pub byte_range: (u32, u32),
 }
@@ -300,13 +302,15 @@ impl<'a> Scanner<'a> {
     }
 
     fn scan_import(&mut self) -> Result<ScannedImport, LoaderError> {
+        let position = self.cursor.pos as u32;
         let alias = self.scan_import_alias()?;
         let (raw_path, byte_range) = self.scan_string_lit()?;
-        let parsed = ImportPath::parse(&raw_path)?;
+        let parsed = crate::module::parse_import_path(&raw_path).into();
         Ok(ScannedImport {
             alias,
             raw_path,
             parsed,
+            position,
             byte_range,
         })
     }
@@ -315,6 +319,7 @@ impl<'a> Scanner<'a> {
         &mut self,
         invalid_import: &mut Option<String>,
     ) -> Result<ScannedImport, LoaderError> {
+        let position = self.cursor.pos as u32;
         let alias = self.scan_import_alias().inspect_err(|_| {
             invalid_import.get_or_insert_with(String::new);
         })?;
@@ -333,6 +338,7 @@ impl<'a> Scanner<'a> {
             alias,
             raw_path,
             parsed,
+            position,
             byte_range,
         })
     }

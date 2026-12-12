@@ -14,6 +14,7 @@ use crate::auth::http_agent;
 use crate::auth::scope::Scope;
 use crate::auth::transport::RegistryAuth;
 use crate::error::LoaderError;
+use crate::modload_error::registry_message;
 use crate::module::go_quote;
 use crate::registry_config::is_valid_repository;
 use crate::semver;
@@ -117,6 +118,11 @@ pub struct DownloadedModuleArchive {
 
 /// Trait for fetching CUE modules from an OCI registry (or test mock).
 pub trait OciRegistryClient: Send + Sync {
+    /// Checks registry routing configuration before a module lookup, including cache hits.
+    fn check_config(&self) -> Result<(), LoaderError> {
+        Ok(())
+    }
+
     /// Fetches and parses the OCI manifest for `base_module@version`.
     fn fetch_module_manifest(
         &self,
@@ -157,6 +163,10 @@ pub trait OciRegistryClient: Send + Sync {
 }
 
 impl<R: OciRegistryClient + ?Sized> OciRegistryClient for &R {
+    fn check_config(&self) -> Result<(), LoaderError> {
+        (**self).check_config()
+    }
+
     fn fetch_module_manifest(
         &self,
         base_module: &str,
@@ -188,6 +198,10 @@ impl<R: OciRegistryClient + ?Sized> OciRegistryClient for &R {
 }
 
 impl<R: OciRegistryClient + ?Sized> OciRegistryClient for Arc<R> {
+    fn check_config(&self) -> Result<(), LoaderError> {
+        (**self).check_config()
+    }
+
     fn fetch_module_manifest(
         &self,
         base_module: &str,
@@ -302,7 +316,10 @@ impl UreqOciRegistryClient {
 
     fn config(&self) -> Result<&CueRegistryConfig, LoaderError> {
         self.config
-            .get_or_init(CueRegistryConfig::from_env)
+            .get_or_init(|| {
+                CueRegistryConfig::from_env()
+                    .map_err(|error| LoaderError::RegistryConfig(registry_message(&error)))
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -411,6 +428,10 @@ impl UreqOciRegistryClient {
 }
 
 impl OciRegistryClient for UreqOciRegistryClient {
+    fn check_config(&self) -> Result<(), LoaderError> {
+        self.config().map(|_| ())
+    }
+
     fn fetch_module_manifest(
         &self,
         base_module: &str,

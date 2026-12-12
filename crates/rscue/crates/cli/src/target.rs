@@ -141,6 +141,10 @@ fn detect_data_file<F: FileSystem>(
     if raw.contains("...") || raw.contains(':') || raw.ends_with('/') || raw.ends_with('\\') {
         return None;
     }
+    let version = rscue_loader::module::parse_import_path(raw).version;
+    if !version.is_empty() && !version.contains('/') {
+        return None;
+    }
 
     let p = Path::new(raw);
     let resolved = if p.is_absolute() {
@@ -495,12 +499,15 @@ fn evaluate_inputs<F: FileSystem + 'static>(
             if let rscue_loader::LoaderError::PlainDiagnostic(message) = err {
                 return CliError::Plain(message);
             }
-            let mut diags = loader_diags.take();
-            let err_diag = err.to_diagnostic();
-            if !diags.iter().any(|d| d.message == err_diag.message) {
-                diags.push(err_diag);
+            if matches!(err, rscue_loader::LoaderError::ImportDiagnostic { .. }) {
+                return CliError::Plain(err.to_string());
             }
-            let count = diags.len().max(1);
+            let mut diags = loader_diags.take();
+            if diags.is_empty() {
+                // The loader emits every failure it returns; never fail silently if one is missed.
+                diags.push(err.to_diagnostic());
+            }
+            let count = diags.len();
             let _ = ctx.emit_diagnostics(&diags, &source_map);
             CliError::Reported { count }
         })?

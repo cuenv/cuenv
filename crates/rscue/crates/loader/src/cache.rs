@@ -11,6 +11,7 @@ use zip::ZipArchive;
 
 use crate::error::LoaderError;
 use crate::import_path::join_slash_subpath;
+use crate::modload_error::TidyError;
 use crate::module::go_quote;
 use crate::registry::DownloadedModuleArchive;
 
@@ -61,6 +62,36 @@ impl CueCacheLayout {
             ));
         }
         None
+    }
+
+    /// Discovers the cache directory, reporting Go's error when no default is available.
+    pub fn from_env() -> Result<Self, TidyError> {
+        Self::discover_from_env().ok_or_else(|| {
+            let reason = if cfg!(any(target_os = "macos", target_os = "ios")) {
+                "$HOME is not defined"
+            } else if cfg!(windows) {
+                "%LocalAppData% is not defined"
+            } else {
+                "neither $XDG_CACHE_HOME nor $HOME are defined"
+            };
+            format!(
+                "cannot determine system cache directory (consider setting $CUE_CACHE_DIR): {reason}"
+            )
+            .into()
+        })
+    }
+
+    /// Checks that an existing cache root is a directory before contacting the registry.
+    pub fn validate_root(&self, fs: &impl FileSystem) -> Result<(), TidyError> {
+        if let Some(path) = self.mod_dir.parent()
+            && fs.exists(path) && !fs.is_dir(path)
+        {
+            return Err(format!(
+                "{} is not a directory",
+                go_quote(&path.to_string_lossy(), '"')
+            ).into());
+        }
+        Ok(())
     }
 
     /// Returns `<mod_dir>/extract`.

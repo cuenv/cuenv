@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use rscue_core::{FileSystem, VfsErrorKind};
 use rustc_hash::FxHashSet;
 
+use crate::error::LoaderError;
 use crate::mod_registry::wrap_module_error;
 use crate::modfile::MODULE_FILE;
 use crate::module::{Version, check_import_path, go_quote, new_version, parse_import_path};
@@ -79,10 +80,10 @@ pub(super) struct PackageLoader<'a, F, R, P> {
 }
 
 /// Ports Go's modpkgload.PackageLoc with directories relative to the module root.
-struct PackageLocation {
-    module: Version,
-    root: PathBuf,
-    dirs: Vec<PathBuf>,
+pub(super) struct PackageLocation {
+    pub(super) module: Version,
+    pub(super) root: PathBuf,
+    pub(super) dirs: Vec<PathBuf>,
 }
 
 impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R, P> {
@@ -165,14 +166,7 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
             }
         }
         if !found {
-            let mut reason = format!(
-                "no files in package directory with package name {}",
-                go_quote(qualifier, '"')
-            );
-            if excluded != 0 {
-                let _ = write!(reason, " ({excluded} files were excluded)");
-            }
-            package.error = Some(TidyError::from(reason).into());
+            package.error = Some(TidyError::from(missing_package_files(qualifier, excluded)).into());
             return;
         }
 
@@ -225,11 +219,14 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
         match locations.len() {
             0 => Err(PackageError::Missing),
             1 => Ok(locations.pop().expect("one package location")),
-            _ => Err(TidyError::from(ambiguous_import(import, locations)).into()),
+            _ => Err(TidyError::from(ambiguous_import(
+                import,
+                locations.iter().rev().map(PackageLocation::display_location),
+            ))
+            .into()),
         }
     }
 
-    /// Ports Go's modpkgload.FindPackageLocations.
     fn find_package_locations(
         &self,
         requirements: &impl PackageRequirements,
@@ -238,25 +235,24 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
         full_graph: bool,
     ) -> Result<Vec<PackageLocation>, TidyError> {
         let parts = parse_import_path(import);
-        let mut locations = Vec::new();
-        for prefix in path_ancestors(parts.path) {
+        find_package_locations(self.fs, parts.path, |prefix| {
             let dependency_major;
             let major = if !parts.version.is_empty() {
                 parts.version
             } else if let Some(importing) = importing {
                 dependency_major = requirements.dependency_default_major(importing, prefix)?;
                 let Some(major) = dependency_major.as_deref() else {
-                    continue;
+                    return Ok(None);
                 };
                 major
             } else {
                 let DefaultMajor::Selected(major) = requirements.default_major(prefix) else {
-                    continue;
+                    return Ok(None);
                 };
                 major
             };
             if major.is_empty() {
-                continue;
+                return Ok(None);
             }
             let path = format!("{prefix}@{major}");
             let version = if full_graph {
@@ -265,26 +261,11 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
                 requirements.root_selected(&path)
             };
             let Some(version) = version.filter(|version| *version != "none") else {
-                continue;
+                return Ok(None);
             };
-            let Ok(module) = new_version(&path, version) else {
-                // Some valid import paths cannot be module paths.
-                continue;
-            };
-            let (root, local) = self.fetch(&module)?;
-            let suffix = parts.path[prefix.len()..].trim_start_matches('/');
-            let dir = PathBuf::from(suffix);
-            if loc_in_module(self.fs, &root, &dir, local)
-                .map_err(|error| error.with_context("cannot find package: "))?
-            {
-                locations.push(PackageLocation {
-                    module,
-                    root,
-                    dirs: vec![dir],
-                });
-            }
-        }
-        Ok(locations)
+            // Some valid import paths cannot be module paths.
+            Ok(new_version(&path, version).ok())
+        }, |module| self.fetch(module).map(Some))
     }
 
     /// Ports Go's modpkgload.Packages.findLocalPackage.
@@ -308,12 +289,40 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
         if module == self.main {
             return Ok((self.root.to_owned(), true));
         }
-        let root = self
-            .registry
-            .fetch(module)
-            .map_err(|error| wrap_module_error("cannot fetch", module, error))?;
+        let root = self.registry.fetch(module)?;
         Ok((root, self.replacements.is_directory(module.path())))
     }
+}
+
+/// Ports Go's modpkgload.FindPackageLocations.
+pub(super) fn find_package_locations(
+    fs: &impl FileSystem,
+    path: &str,
+    mut version_for_module: impl FnMut(&str) -> Result<Option<Version>, TidyError>,
+    mut fetch: impl FnMut(&Version) -> Result<Option<(PathBuf, bool)>, TidyError>,
+) -> Result<Vec<PackageLocation>, TidyError> {
+    let mut locations = Vec::new();
+    for prefix in path_ancestors(path) {
+        let Some(module) = version_for_module(prefix)? else {
+            continue;
+        };
+        let Some((root, local)) =
+            fetch(&module).map_err(|error| wrap_module_error("cannot fetch", &module, error))?
+        else {
+            continue;
+        };
+        let dir = PathBuf::from(path[prefix.len()..].trim_start_matches('/'));
+        if loc_in_module(fs, &root, &dir, local)
+            .map_err(|error| error.with_context("cannot find package: "))?
+        {
+            locations.push(PackageLocation {
+                module,
+                root,
+                dirs: vec![dir],
+            });
+        }
+    }
+    Ok(locations)
 }
 
 /// Ports Go's modpkgload.locInModule after computing the path suffix.
@@ -345,17 +354,43 @@ fn is_dir_with_cue_files(fs: &impl FileSystem, root: &Path, dir: &Path) -> Resul
     }))
 }
 
-/// Ports Go's modpkgload.AmbiguousImportError.Error.
-fn ambiguous_import(import: &str, locations: Vec<PackageLocation>) -> String {
-    let mut message = format!("ambiguous import: found package {import} in multiple locations:");
-    for location in locations.into_iter().rev() {
-        let _ = write!(message, "\n\t{}", location.module.path());
-        if !location.module.version().is_empty() {
-            let _ = write!(message, " {}", location.module.version());
-        }
-        let _ = write!(message, " ({})", relative_dir(&location.dirs[0]));
+impl PackageLocation {
+    pub(super) fn display_location(&self) -> (&Version, &Path) {
+        (&self.module, &self.dirs[0])
     }
-    message
+}
+
+pub(crate) fn missing_package_files(qualifier: &str, excluded: usize) -> String {
+    let mut reason = format!(
+        "no files in package directory with package name {}",
+        go_quote(qualifier, '"')
+    );
+    if excluded != 0 {
+        let _ = write!(reason, " ({excluded} files were excluded)");
+    }
+    reason
+}
+
+/// Ports Go's modpkgload.AmbiguousImportError.Error.
+pub(crate) fn ambiguous_import<'a>(
+    import: &str,
+    locations: impl Iterator<Item = (&'a Version, &'a Path)>,
+) -> LoaderError {
+    LoaderError::AmbiguousImport {
+        import_path: import.to_owned(),
+        candidates: locations
+            .map(|(module, dir)| {
+                let path = module.path();
+                let version = module.version();
+                let dir = relative_dir(dir);
+                if version.is_empty() {
+                    format!("{path} ({dir})")
+                } else {
+                    format!("{path} {version} ({dir})")
+                }
+            })
+            .collect(),
+    }
 }
 
 fn relative_dir(dir: &Path) -> std::borrow::Cow<'_, str> {

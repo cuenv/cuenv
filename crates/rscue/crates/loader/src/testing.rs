@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use flate2::{Compression, write::GzEncoder};
 use sha2::{Digest, Sha256};
 
 use crate::registry::{
@@ -40,6 +41,8 @@ struct State {
     device_login: Option<DeviceLogin>,
     device_polls: usize,
     response_delay: Duration,
+    oci_error: Option<Response>,
+    compress_responses: bool,
     requests: Vec<RecordedRequest>,
 }
 
@@ -143,6 +146,32 @@ impl MockRegistry {
     /// `127.0.0.1:<port>`, usable directly in `CUE_REGISTRY` (localhost defaults to insecure).
     pub fn host(&self) -> String {
         self.addr.to_string()
+    }
+
+    /// Returns a fixed OCI error from registry operations after direct authentication.
+    pub fn fail_oci_requests(&self, code: &str, message: &str) {
+        let status = match code {
+            "BLOB_UNKNOWN" | "BLOB_UPLOAD_UNKNOWN" | "MANIFEST_BLOB_UNKNOWN" | "MANIFEST_UNKNOWN"
+            | "NAME_UNKNOWN" => "404 Not Found",
+            "DIGEST_INVALID" | "MANIFEST_INVALID" | "NAME_INVALID" | "SIZE_INVALID"
+            | "UNSUPPORTED" => "400 Bad Request",
+            "BLOB_UPLOAD_INVALID" | "RANGE_INVALID" => "416 Requested Range Not Satisfiable",
+            "UNAUTHORIZED" => "401 Unauthorized",
+            "DENIED" => "403 Forbidden",
+            "TOOMANYREQUESTS" => "429 Too Many Requests",
+            _ => "500 Internal Server Error",
+        };
+        let mut error = serde_json::json!({ "code": code });
+        if !message.is_empty() {
+            error["message"] = serde_json::json!(message);
+        }
+        let response = json_response(status, serde_json::json!({ "errors": [error] }));
+        self.lock().oci_error = Some(response);
+    }
+
+    /// Sends gzip responses without Content-Length when the client accepts gzip.
+    pub fn compress_responses(&self) {
+        self.lock().compress_responses = true;
     }
 
     /// Requires `Authorization: Bearer <token>`, issued by the `/token` realm (anonymously unless
@@ -348,6 +377,7 @@ fn sha256_digest(bytes: &[u8]) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
 }
 
+#[derive(Clone)]
 struct Response {
     status: &'static str,
     headers: Vec<(&'static str, String)>,
@@ -387,6 +417,7 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
     );
     let mut authorization = None;
     let mut content_length = 0u64;
+    let mut accepts_gzip = false;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" {
@@ -397,6 +428,7 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
             match name.trim().to_ascii_lowercase().as_str() {
                 "authorization" => authorization = Some(value),
                 "content-length" => content_length = value.parse().unwrap_or(0),
+                "accept-encoding" => accepts_gzip |= value.contains("gzip"),
                 _ => {}
             }
         }
@@ -413,20 +445,23 @@ fn serve(stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::io::
         body: String::from_utf8_lossy(&body).into_owned(),
     };
 
-    let (response, delay) = {
+    let (mut response, delay, compress) = {
         let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
         let response = route(&mut state, addr, &request);
         state.requests.push(request);
-        (response, state.response_delay)
+        (response, state.response_delay, state.compress_responses)
     };
     std::thread::sleep(delay);
     let mut stream = stream;
-    write!(
-        stream,
-        "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        response.status,
-        response.body.len()
-    )?;
+    write!(stream, "HTTP/1.1 {}\r\nConnection: close\r\n", response.status)?;
+    if compress && accepts_gzip && method != "HEAD" {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&response.body)?;
+        response.body = encoder.finish()?;
+        write!(stream, "Content-Encoding: gzip\r\n")?;
+    } else {
+        write!(stream, "Content-Length: {}\r\n", response.body.len())?;
+    }
     for (name, value) in &response.headers {
         write!(stream, "{name}: {value}\r\n")?;
     }
@@ -510,7 +545,13 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
             return direct_auth_error(authorization, challenge, invalid);
         }
     }
-    let Some(endpoint) = path.strip_prefix("/v2/").and_then(Endpoint::parse) else {
+    let Some(resource) = path.strip_prefix("/v2/") else {
+        return Response::not_found();
+    };
+    if !resource.is_empty() && let Some(error) = &state.oci_error {
+        return error.clone();
+    }
+    let Some(endpoint) = Endpoint::parse(resource) else {
         return Response::not_found();
     };
     if let Some(token) = &state.bearer_token

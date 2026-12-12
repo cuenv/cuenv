@@ -1,6 +1,7 @@
 //! Structured error types and diagnostic conversions for `rscue-loader`.
 
-use std::path::PathBuf;
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
 
 use rscue_core::{Diagnostic, Span, VfsError};
 use thiserror::Error;
@@ -61,6 +62,14 @@ pub enum LoaderError {
     #[error("import failed: {0}")]
     ImportFailed(String),
 
+    #[error("{}", format_import_diagnostic(.packages, .positions, .working_dir, .reason))]
+    ImportDiagnostic {
+        packages: Vec<String>,
+        positions: Vec<(PathBuf, u32, u32)>,
+        working_dir: PathBuf,
+        reason: String,
+    },
+
     #[error(transparent)]
     ImportRegistry(Box<crate::modload::TidyError>),
 
@@ -77,7 +86,7 @@ pub enum LoaderError {
     #[error("import cycle detected: {}", stack.join(" -> "))]
     ImportCycle { stack: Vec<String> },
 
-    #[error("ambiguous import '{import_path}': multiple candidates ({})", candidates.join(", "))]
+    #[error("ambiguous import: found package {import_path} in multiple locations:\n\t{}", candidates.join("\n\t"))]
     AmbiguousImport {
         import_path: String,
         candidates: Vec<String>,
@@ -92,6 +101,9 @@ pub enum LoaderError {
         status: Option<u16>,
         message: String,
     },
+
+    #[error("bad value for registry: {0}")]
+    RegistryConfig(String),
 
     #[error("module cache error at '{}': {message}", path.display())]
     CacheError { path: PathBuf, message: String },
@@ -130,12 +142,52 @@ impl LoaderError {
             Self::ImportCycle { .. } => "L010",
             Self::AmbiguousImport { .. } => "L011",
             Self::InvalidPath { .. } => "L012",
-            Self::RegistryError { .. } | Self::ImportRegistry(_) => "L013",
+            Self::RegistryError { .. } | Self::RegistryConfig(_) | Self::ImportRegistry(_) => "L013",
             Self::CacheError { .. } => "L014",
             Self::ZipError { .. } => "L015",
             Self::AuthError { .. } => "L016",
-            Self::PlainDiagnostic(_) => return Diagnostic::error(span, self.to_string()),
+            Self::PlainDiagnostic(_) | Self::ImportDiagnostic { .. } => {
+                return Diagnostic::error(span, self.to_string());
+            }
         };
         Diagnostic::error(span, self.to_string()).with_code(code)
     }
+}
+
+fn format_import_diagnostic(
+    packages: &[String],
+    positions: &[(PathBuf, u32, u32)],
+    working_dir: &Path,
+    reason: &str,
+) -> String {
+    let path = packages.iter().rev().filter(|pkg| !pkg.is_empty())
+        .map(String::as_str).collect::<Vec<_>>().join(".");
+    let mut message = String::new();
+    if !path.is_empty() {
+        let _ = write!(message, "{path}: ");
+    }
+    for _ in packages {
+        message.push_str("import failed: ");
+    }
+    message.push_str(reason);
+    if let Some((primary, rest)) = positions.split_last() {
+        message.push(':');
+        let mut rest = rest.iter().filter(|pos| *pos != primary).collect::<Vec<_>>();
+        rest.sort_unstable();
+        rest.dedup();
+        for (file, line, col) in std::iter::once(primary).chain(rest) {
+            let path = diagnostic_filename(working_dir, file);
+            let _ = write!(message, "\n    {path}:{line}:{col}");
+        }
+    }
+    message
+}
+
+pub(crate) fn diagnostic_filename(working_dir: &Path, file: &Path) -> String {
+    working_dir.ancestors().enumerate().find_map(|(depth, base)| {
+        file.strip_prefix(base).ok().map(|relative| {
+            let prefix = if depth == 0 { "./".into() } else { "../".repeat(depth) };
+            format!("{prefix}{}", relative.display())
+        })
+    }).unwrap_or_else(|| file.display().to_string())
 }

@@ -10,6 +10,7 @@ pub(crate) mod update;
 
 pub use crate::mod_registry::{CacheRegistry, Registry};
 pub use crate::modload_error::{TidyError, format_path_error, format_vfs_path_error};
+pub(crate) use pkgload::{ambiguous_import, missing_package_files};
 pub use tidy::{TidyOptions, TidyResult, check_tidy, tidy};
 pub use update::update_versions;
 
