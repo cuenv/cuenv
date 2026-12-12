@@ -168,6 +168,17 @@ impl RegistryAuth {
         let header = lock(&auth.oci)
             .authorization(&self.agent, host, required)?
             .or(login);
+        // A registry may revoke a token before its expiry. Evict only the token
+        // actually sent, since another request may already have replaced it.
+        let mut send = |header: Option<&str>| -> Result<_, LoaderError> {
+            let response = send(header)?;
+            if response.status() == 401
+                && let Some(rejected) = header.and_then(|h| h.strip_prefix("Bearer "))
+            {
+                lock(&auth.oci).tokens.retain(|t| t.token != rejected);
+            }
+            Ok(response)
+        };
         let response = send(header.as_deref())?;
         if response.status() != 401 {
             return Ok(response);

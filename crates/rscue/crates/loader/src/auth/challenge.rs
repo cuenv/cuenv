@@ -12,7 +12,7 @@ pub(crate) struct Challenge {
 /// Picks the challenge to answer: Basic or Bearer only, preferring Basic.
 pub(crate) fn from_headers<'a>(headers: impl IntoIterator<Item = &'a str>) -> Option<Challenge> {
     let mut chosen: Option<Challenge> = None;
-    for challenge in headers.into_iter().filter_map(parse) {
+    for challenge in headers.into_iter().flat_map(challenges).filter_map(parse) {
         if challenge.scheme != "basic" && challenge.scheme != "bearer" {
             continue;
         }
@@ -24,6 +24,38 @@ pub(crate) fn from_headers<'a>(headers: impl IntoIterator<Item = &'a str>) -> Op
         }
     }
     chosen
+}
+
+/// A comma outside quotes starts another challenge unless the following token is
+/// a parameter name (followed by an equals sign).
+fn challenges(mut header: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        header = skip_space(header);
+        if header.is_empty() {
+            return None;
+        }
+        let mut quoted = false;
+        let mut chars = header.char_indices();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => quoted = !quoted,
+                '\\' if quoted => {
+                    chars.next();
+                }
+                ',' if !quoted => {
+                    let rest = skip_space(&header[i + 1..]);
+                    let (_, after_token) = token(rest);
+                    if !skip_space(after_token).starts_with('=') {
+                        let challenge = &header[..i];
+                        header = rest;
+                        return Some(challenge);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(std::mem::take(&mut header))
+    })
 }
 
 fn is_token_byte(b: u8) -> bool {
@@ -42,7 +74,7 @@ fn token(s: &str) -> (&str, &str) {
 fn token_or_quoted(s: &str) -> Option<(String, &str)> {
     let Some(quoted) = s.strip_prefix('"') else {
         let (value, rest) = token(s);
-        return Some((value.to_owned(), rest));
+        return (!value.is_empty()).then(|| (value.to_owned(), rest));
     };
     let mut value = String::new();
     let mut chars = quoted.char_indices();
@@ -65,14 +97,11 @@ fn parse(header: &str) -> Option<Challenge> {
     s = skip_space(s);
     while !s.is_empty() {
         let (key, rest) = token(skip_space(s));
-        let rest = rest.strip_prefix('=')?;
+        let rest = skip_space(rest).strip_prefix('=')?;
         if key.is_empty() {
             return None;
         }
-        let (value, rest) = token_or_quoted(rest)?;
-        if value.is_empty() {
-            return None;
-        }
+        let (value, rest) = token_or_quoted(skip_space(rest))?;
         params.insert(key.to_ascii_lowercase(), value);
         s = skip_space(rest);
         match s.strip_prefix(',') {
@@ -102,5 +131,34 @@ mod tests {
         assert_eq!(chosen.scheme, "basic");
         assert_eq!(from_headers(["Negotiate"]), None);
         assert_eq!(from_headers(["Bearer realm"]), None);
+    }
+
+    #[test]
+    fn empty_quoted_values_are_distinct_from_missing_or_unterminated_values() {
+        let basic = from_headers([r#"Basic realm="""#]).unwrap();
+        assert_eq!(basic.params["realm"], "");
+        let bearer =
+            from_headers([r#"Bearer realm="https://auth.example/token",service="",scope="""#])
+                .unwrap();
+        assert_eq!(bearer.params["service"], "");
+        assert_eq!(bearer.params["scope"], "");
+        for invalid in ["Basic realm=", "Basic realm=,foo=x", r#"Basic realm=""#] {
+            assert_eq!(from_headers([invalid]), None);
+        }
+    }
+
+    #[test]
+    fn combined_challenges_prefer_basic_and_preserve_quoted_commas() {
+        let header = r#"Bearer realm="https://auth.example/token",scope="repository:a:pull,push", Basic realm="a\",b""#;
+        let basic = from_headers([header]).unwrap();
+        assert_eq!(basic.scheme, "basic");
+        assert_eq!(basic.params["realm"], "a\",b");
+
+        let header =
+            r#"Negotiate abc==, Bearer realm="a, Basic realm=x", scope = "repository:a:pull,push""#;
+        let bearer = from_headers([header]).unwrap();
+        assert_eq!(bearer.scheme, "bearer");
+        assert_eq!(bearer.params["realm"], "a, Basic realm=x");
+        assert_eq!(bearer.params["scope"], "repository:a:pull,push");
     }
 }

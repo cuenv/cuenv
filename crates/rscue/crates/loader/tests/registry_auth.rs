@@ -225,6 +225,21 @@ fn registry_token_is_sent_without_a_challenge() {
 }
 
 #[test]
+fn rejected_cached_token_is_replaced_before_expiry() {
+    let setup = Setup::new();
+    let client = setup.client(setup.env(&[]));
+    setup.registry.require_bearer_token("original");
+    fetch(&client).unwrap();
+
+    setup.registry.require_bearer_token("replacement");
+    fetch(&client).unwrap();
+    fetch(&client).unwrap();
+
+    // Only the original challenge and the first rejection should need token exchanges.
+    assert_eq!(setup.requests_to("/token").len(), 2);
+}
+
+#[test]
 fn rejected_fresh_token_is_an_error() {
     let setup = Setup::new();
     setup.registry.require_bearer_token("good");
