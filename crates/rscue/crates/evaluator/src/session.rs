@@ -250,8 +250,18 @@ impl CueEvaluator {
         files: &[&Path],
         options: &EvalOptions,
     ) -> Result<EvalOutput, EvalError> {
+        self.eval_files_in_map(fs, work_dir, files, options, InMemorySourceMap::new())
+    }
+
+    fn eval_files_in_map<F: FileSystem>(
+        &self,
+        fs: F,
+        work_dir: &Path,
+        files: &[&Path],
+        options: &EvalOptions,
+        mut source_map: InMemorySourceMap,
+    ) -> Result<EvalOutput, EvalError> {
         let mut loader = CuePackageLoader::with_offline_fs(fs);
-        let mut source_map = InMemorySourceMap::new();
         let mut diags = VecDiagnosticSink::new();
         let load_opts = options.effective_load_options();
         let loaded = loader.load_files(work_dir, files, &load_opts, &mut source_map, &mut diags)?;
@@ -265,11 +275,28 @@ impl CueEvaluator {
         source: &str,
         options: &EvalOptions,
     ) -> Result<EvalOutput, EvalError> {
+        self.eval_source_with_map(source, options, InMemorySourceMap::new())
+    }
+
+    /// Evaluate isolated inline source while preserving file IDs from previous batch items.
+    pub fn eval_source_with_map(
+        &self,
+        source: &str,
+        options: &EvalOptions,
+        source_map: InMemorySourceMap,
+    ) -> Result<EvalOutput, EvalError> {
         let fs = MemoryFileSystem::new();
         let root = Path::new("/inline");
         fs.add_dir(root);
-        fs.add_file(root.join("input.cue"), source.as_bytes());
-        self.eval_files_fs(fs, root, &[Path::new("input.cue")], options)
+        // The loader reuses existing IDs by path, even across isolated file systems.
+        let mut path = root.join("input.cue");
+        let mut index = source_map.files().len();
+        while source_map.file_by_path(&path.to_string_lossy()).is_some() {
+            path = root.join(format!("input-{index}.cue"));
+            index += 1;
+        }
+        fs.add_file(&path, source.as_bytes());
+        self.eval_files_in_map(fs, root, &[&path], options, source_map)
     }
 
     /// Evaluates an already-loaded [`LoadResult`] + [`InMemorySourceMap`].

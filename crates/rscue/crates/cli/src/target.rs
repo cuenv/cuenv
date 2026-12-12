@@ -484,6 +484,15 @@ pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
         })?
     };
 
+    // Skipping drops is only safe for a single evaluation at process exit.
+    let mut options = req.eval_options.clone();
+    if req.expressions.len() * base_loaded.roots.len() > 1
+        || (data_docs.len() > 1 && (req.independent_data_docs || !req.schemas.is_empty()))
+        || (!req.schemas.is_empty() && !req.expressions.is_empty())
+    {
+        options.skip_teardown = false;
+    }
+
     if data_docs.is_empty() {
         return eval_loaded_cue_only(
             ctx,
@@ -491,7 +500,7 @@ pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
             &base_loaded,
             source_map,
             loader_diags.into_diagnostics(),
-            req.eval_options,
+            &options,
             req.expressions,
         );
     }
@@ -510,7 +519,7 @@ pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
             &base_loaded,
             source_map,
             loader_diags.into_diagnostics(),
-            req.eval_options,
+            &options,
             req.schemas,
             req.expressions,
             &data_docs,
@@ -526,38 +535,33 @@ pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
     let pkg_name = base_loaded.packages[primary_idx]
         .package_name
         .clone()
-        .or_else(|| req.eval_options.package_name.clone());
+        .or_else(|| options.package_name.clone());
 
     if req.independent_data_docs {
         let mut all_items = Vec::with_capacity(data_docs.len());
         let mut all_diags = loader_diags.into_diagnostics();
-        let mut final_sm = source_map.clone();
+        let mut batch_map = source_map;
 
         for doc in &data_docs {
             let mut doc_loaded = base_loaded.clone();
-            let mut doc_sm = source_map.clone();
             inject_data_doc(
                 &mut doc_loaded,
                 primary_idx,
-                &mut doc_sm,
+                &mut batch_map,
                 doc,
                 pkg_name.as_deref(),
             );
 
-            let out = run_eval_loaded(ctx, evaluator, &doc_loaded, doc_sm, req.eval_options)?;
-            for d in out.diagnostics {
-                if !all_diags.iter().any(|x| x.message == d.message && x.span == d.span) {
-                    all_diags.push(d);
-                }
-            }
-            final_sm = out.source_map;
+            let out = run_eval_loaded(ctx, evaluator, &doc_loaded, batch_map, &options)?;
+            merge_diags(&mut all_diags, out.diagnostics);
+            batch_map = out.source_map;
             all_items.push((doc.display_name(), out.value));
         }
 
         return Ok(EvalBatch {
             items: all_items,
             diagnostics: all_diags,
-            source_map: final_sm,
+            source_map: batch_map,
         });
     }
 
@@ -579,7 +583,7 @@ pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
         &merged_loaded,
         source_map,
         loader_diags.into_diagnostics(),
-        req.eval_options,
+        &options,
         req.expressions,
     )
 }
@@ -688,16 +692,16 @@ fn eval_loaded_cue_only(
 
     let mut items = Vec::with_capacity(loaded.roots.len() * expressions.len());
     let mut all_diags = base_diags;
-    let mut final_sm = source_map.clone();
+    let mut batch_map = source_map;
 
     for &ridx in &loaded.roots {
         let mut single_loaded = loaded.clone();
         single_loaded.roots = vec![ridx];
         for expr in expressions {
             let opts = eval_options.clone().with_expr(expr.clone());
-            let out = run_eval_loaded(ctx, evaluator, &single_loaded, source_map.clone(), &opts)?;
+            let out = run_eval_loaded(ctx, evaluator, &single_loaded, batch_map, &opts)?;
             merge_diags(&mut all_diags, out.diagnostics);
-            final_sm = out.source_map;
+            batch_map = out.source_map;
             items.push((expr.clone(), out.value));
         }
     }
@@ -705,7 +709,7 @@ fn eval_loaded_cue_only(
     Ok(EvalBatch {
         items,
         diagnostics: all_diags,
-        source_map: final_sm,
+        source_map: batch_map,
     })
 }
 
@@ -732,15 +736,15 @@ fn eval_data_against_schemas(
     };
 
     let mut items = Vec::new();
-    let mut final_sm = source_map.clone();
+    let mut batch_map = source_map;
 
     for doc in data_docs {
         let doc_expr = materialized_to_cue_expr(&doc.value);
         let combined = format!("({schema_expr}) & ({doc_expr})");
         let doc_opts = eval_options.clone().with_expr(combined);
-        let doc_out = run_eval_loaded(ctx, evaluator, base_loaded, source_map.clone(), &doc_opts)?;
+        let doc_out = run_eval_loaded(ctx, evaluator, base_loaded, batch_map, &doc_opts)?;
         merge_diags(&mut all_diags, doc_out.diagnostics);
-        final_sm = doc_out.source_map.clone();
+        batch_map = doc_out.source_map;
 
         if expressions.is_empty() {
             items.push((doc.display_name(), doc_out.value));
@@ -756,14 +760,15 @@ fn eval_data_against_schemas(
             let doc_cue = evaluated_value_to_cue_top_level(&doc_out.value)?;
             for expr in expressions {
                 let expr_opts = eval_options.clone().with_expr(expr.clone());
-                let expr_out = match evaluator.eval_source(&doc_cue, &expr_opts) {
+                let expr_out = match evaluator.eval_source_with_map(&doc_cue, &expr_opts, batch_map) {
                     Ok(out) => out,
                     Err(err) => {
                         let diag = err.to_diagnostic();
-                        ctx.emit_diagnostics(&[diag], &final_sm)?;
+                        ctx.emit_diagnostics(&[diag], &InMemorySourceMap::new())?;
                         return Err(CliError::Reported { count: 1 });
                     }
                 };
+                batch_map = expr_out.source_map;
                 merge_diags(&mut all_diags, expr_out.diagnostics);
                 items.push((expr.clone(), expr_out.value));
             }
@@ -773,7 +778,7 @@ fn eval_data_against_schemas(
     Ok(EvalBatch {
         items,
         diagnostics: all_diags,
-        source_map: final_sm,
+        source_map: batch_map,
     })
 }
 
@@ -815,11 +820,11 @@ fn run_eval_loaded(
     source_map: InMemorySourceMap,
     options: &EvalOptions,
 ) -> Result<EvalOutput, CliError> {
-    match evaluator.eval_loaded(loaded, source_map.clone(), options) {
+    match evaluator.eval_loaded(loaded, source_map, options) {
         Ok(out) => Ok(out),
         Err(err) => {
             let diag = err.to_diagnostic();
-            ctx.emit_diagnostics(&[diag], &source_map)?;
+            ctx.emit_diagnostics(&[diag], &InMemorySourceMap::new())?;
             Err(CliError::Reported { count: 1 })
         }
     }
@@ -961,6 +966,49 @@ mod tests {
         assert_eq!(with_expr.items.len(), 2);
         assert_eq!(with_expr.items[0].1.as_int().unwrap().to_string(), "11");
         assert_eq!(with_expr.items[1].1.as_int().unwrap().to_string(), "12");
+    }
+
+    #[test]
+    fn batch_keeps_each_document_and_expression_source() {
+        use rscue_core::SourceFile;
+
+        let fs = MemoryFileSystem::new()
+            .with_file("/ws/schema.cue", "age: int\n")
+            .with_file("/ws/input.jsonl", "{\"age\":11}\n{\"age\":22}\n");
+        let mut stdout = BufferSink::new();
+        let mut stderr = BufferSink::new();
+        let renderer = RichDiagnosticRenderer::new();
+        let mut ctx = CliContext::new(PathBuf::from("/ws"), &mut stdout, &mut stderr, &renderer);
+        let evaluator = CueEvaluator::new();
+        let req = EvalRequest {
+            inputs: &["schema.cue".into(), "input.jsonl".into()],
+            eval_options: &EvalOptions::default(),
+            expressions: &[],
+            schemas: &[],
+            independent_data_docs: true,
+            require_schema_for_data: true,
+        };
+        let batch = execute_eval_request_with_fs(&mut ctx, &fs, &evaluator, &req).unwrap();
+        let map = batch.source_map;
+        for (path, age) in [("input.jsonl", "11"), ("input.jsonl#2", "22")] {
+            let id = map.file_by_path(path).unwrap();
+            assert!(map.get_file(id).unwrap().source().contains(age));
+        }
+
+        let expr_req = EvalRequest {
+            expressions: &["age".into(), "age + 1".into()],
+            schemas: &["{age: int}".into()],
+            ..req
+        };
+        let batch = execute_eval_request_with_fs(&mut ctx, &fs, &evaluator, &expr_req).unwrap();
+        let ages: Vec<_> = batch.items.iter()
+            .map(|(_, value)| value.as_int().unwrap().to_string())
+            .collect();
+        assert_eq!(ages, ["11", "12", "22", "23"]);
+        for age in ["11", "22"] {
+            assert!(batch.source_map.files().iter()
+                .any(|file| file.path() == "<eval-expr>" && file.source().contains(age)));
+        }
     }
 
     #[test]
