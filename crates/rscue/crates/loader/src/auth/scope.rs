@@ -39,9 +39,9 @@ impl Scope {
         scope
     }
 
-    pub(crate) fn repository_pull_push(repository: &str) -> Self {
+    pub(crate) fn repository_push(repository: &str) -> Self {
         let mut scope = Self::default();
-        scope.repositories.insert(repository.to_owned(), PULL | PUSH);
+        scope.repositories.insert(repository.to_owned(), PUSH);
         scope
     }
 

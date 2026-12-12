@@ -50,12 +50,12 @@ pub use loader::{
 };
 pub use modfile::{
     CueModFileParser, LOCAL_MODULE_FILE, LanguageConfig, MODULE_FILE, ModFileError, ModFileParser,
-    ModValue, ModuleDep, ModuleFile, ResolvedDep, SourceConfig,
+    ModValue, ModuleDep, ModuleFile, ResolvedDep, SourceConfig, SourceKind,
 };
 pub use registry::{
     CueRegistryConfig, DEFAULT_CUE_REGISTRY, DownloadedModuleArchive, OciDescriptor,
-    OciModuleManifest, OciRegistryClient, OfflineRegistryClient, RegistryHost, RegistryLocation,
-    UreqOciRegistryClient,
+    OciModuleManifest, OciPushClient, OciRegistryClient, OfflineRegistryClient, RegistryHost,
+    RegistryLocation, UreqOciRegistryClient,
 };
 pub use replacement::ReplacementError;
 pub use scanner::{

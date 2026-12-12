@@ -423,7 +423,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         self.parse_field_list_into(TokenKind::Eof, &mut decl_buf);
 
         if self.cur().kind != TokenKind::Eof {
-            self.error_expected("EOF");
+            self.error_expected("'EOF'");
         }
 
         let attrs_range = self.arena.alloc_attr_list(file_attrs);
@@ -624,6 +624,9 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         while self.cur().kind != stop && self.cur().kind != TokenKind::Eof {
             let before_offset = self.cur().span.start;
             let before_kind = self.cur().kind;
+            if stop == TokenKind::Eof && before_kind == TokenKind::RBrace {
+                break;
+            }
             match before_kind {
                 TokenKind::Attr => {
                     let attr_id = self.parse_attribute();

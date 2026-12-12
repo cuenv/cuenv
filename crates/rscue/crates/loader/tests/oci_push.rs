@@ -4,7 +4,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use rscue_loader::auth::Environment;
-use rscue_loader::{CueRegistryConfig, OciDescriptor, OciRegistryClient, UreqOciRegistryClient};
+use rscue_loader::{CueRegistryConfig, OciDescriptor, OciPushClient, UreqOciRegistryClient};
 
 #[derive(Debug, PartialEq, Eq)]
 struct Request {
@@ -155,30 +155,19 @@ fn push_blob_keeps_large_uploads_monolithic_and_preserves_location_query() {
 }
 
 #[test]
-fn push_manifest_without_a_tag_uses_the_content_digest() {
-    // Go's PushManifest derives the request reference and returned descriptor from the bytes.
+fn push_manifest_uses_the_destination_tag_and_oci_media_type() {
     let media_type = "application/vnd.oci.image.manifest.v1+json";
-    let digest = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
     let (client, server) = registry(&["201 Created"]);
     let loc = client
-        .resolve_publish_location("example.test/pkg", "")
+        .resolve_publish_location("example.test/pkg", "v0.0.1")
         .unwrap();
 
-    let descriptor = client.push_manifest(&loc, b"{}", media_type).unwrap();
+    client.push_manifest(&loc, b"{}").unwrap();
 
-    assert_eq!(
-        descriptor,
-        OciDescriptor {
-            digest: digest.into(),
-            media_type: media_type.into(),
-            size: 2,
-            artifact_type: None,
-        }
-    );
     assert_eq!(
         server.join().unwrap(),
         [Request {
-            start: format!("PUT /v2/example.test/pkg/manifests/{digest}"),
+            start: "PUT /v2/example.test/pkg/manifests/v0.0.1".into(),
             content_type: media_type.into(),
             range: String::new(),
             expect: "100-continue".into(),
@@ -211,55 +200,4 @@ fn upload_rejects_a_malformed_location() {
         "{error:?}"
     );
     assert_eq!(server.join().unwrap().len(), 1);
-}
-
-#[test]
-fn chunked_upload_honors_server_minimum_and_uses_updated_location() {
-    // Go's BlobWriter sends the pending write and the write that crosses the
-    // buffer limit together, then commits the remaining data with PUT.
-    let digest = "sha256:36bbe50ed96841d10443bcb670d6554f0a34b761be67ec9c4a8ad2c0c44ca42c";
-    let (client, server) = registry(&[
-        "202 Accepted\r\nLocation: /uploads/one?known=1\r\nOCI-Chunk-Min-Length: 3",
-        "202 Accepted\r\nLocation: two?known=2",
-        "201 Created\r\nLocation: /v2/example.test/pkg/blobs/sha256:36bbe50ed96841d10443bcb670d6554f0a34b761be67ec9c4a8ad2c0c44ca42c",
-    ]);
-    let loc = client
-        .resolve_publish_location("example.test/pkg", "v0.0.1")
-        .unwrap();
-
-    let descriptor = client
-        .push_blob_chunked(&loc, digest, 2, &[b"ab", b"cd", b"e"])
-        .unwrap();
-
-    assert_eq!(
-        descriptor,
-        OciDescriptor {
-            digest: digest.into(),
-            media_type: "application/octet-stream".into(),
-            size: 5,
-            artifact_type: None,
-        }
-    );
-    let requests = server.join().unwrap();
-    assert_eq!(
-        requests[0].start,
-        "POST /v2/example.test/pkg/blobs/uploads/"
-    );
-    assert_eq!(
-        requests[1],
-        Request {
-            start: "PATCH /uploads/one?known=1".into(),
-            content_type: String::new(),
-            range: "0-3".into(),
-            expect: "100-continue".into(),
-            body: b"abcd".to_vec(),
-        }
-    );
-    assert_eq!(requests[2], Request {
-        start: "PUT /uploads/two?known=2&digest=sha256%3A36bbe50ed96841d10443bcb670d6554f0a34b761be67ec9c4a8ad2c0c44ca42c".into(),
-        content_type: String::new(),
-        range: "4-4".into(),
-        expect: "100-continue".into(),
-        body: b"e".to_vec(),
-    });
 }

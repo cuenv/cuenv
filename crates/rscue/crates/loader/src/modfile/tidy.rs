@@ -6,7 +6,9 @@ use std::path::Path;
 use rscue_core::{CueNumber, Span, Spanned, parse_cue_number};
 use rscue_parser::{AstArena, Decl, DeclId, EmbeddingKind, Expr, FieldLabelKind};
 
-use super::{CueModFileParser, ModFileError, ModFileParser, ModValue, ModuleFile, data, literal};
+use super::{
+    CueModFileParser, ModFileError, ModFileParser, ModValue, ModuleFile, SourceKind, data, literal,
+};
 use crate::cueversion::{EARLIEST_LANGUAGE_VERSION, LANGUAGE_VERSION};
 use crate::error::LoaderError;
 use crate::module::{check_path_without_version, go_quote, new_version, split_package_version};
@@ -16,10 +18,10 @@ impl ModFileParser for CueModFileParser {
     fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
         let (parsed, arena) = data::validate(path, source)?;
         let root = data::decode(path, source, &parsed, &arena)?;
-        ModuleSource::new(path, source, &parsed, &arena)
-            .validate_custom(&root)
+        let doc = ModuleSource::new(path, source, &parsed, &arena);
+        doc.validate_custom(&root)
             .map_err(|err| LoaderError::PlainDiagnostic(err.to_string()))?;
-        Self::decode_fields(path, &root)
+        Self::decode_fields(&doc, &root)
     }
 
     fn parse_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError> {
@@ -164,7 +166,7 @@ fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile
     }
     let allows_replaces = semver::compare(version, "v0.17.0").is_ge();
     validate_schema(&doc, &fields, allows_replaces)?;
-    let mut file = CueModFileParser::decode_fields(path, &fields)?;
+    let mut file = CueModFileParser::decode_fields(&doc, &fields)?;
     for dep in file.deps.values_mut() {
         if dep.replace_with.as_deref() == Some("") {
             dep.replace_with = None;
@@ -210,13 +212,8 @@ fn validate_schema(
         ]))?;
         doc.check_fields(source, &["source"], &["kind"])?;
         match source.get("kind") {
-            Some(ModValue::Str(kind)) if matches!(kind.as_str(), "self" | "git") => {}
             Some(ModValue::Str(kind)) => {
-                let position = doc.location(&["source", "kind"], true);
-                let kind = go_quote(kind, '"');
-                return Err(format!(
-                    "source.kind: 2 errors in empty disjunction:\nsource.kind: conflicting values \"git\" and {kind}:\n    {position}\n    cuelang.org/go/mod/modfile/schema.cue:83:12\n    cuelang.org/go/mod/modfile/schema.cue:166:19\nsource.kind: conflicting values \"self\" and {kind}:\n    {position}\n    cuelang.org/go/mod/modfile/schema.cue:83:12\n    cuelang.org/go/mod/modfile/schema.cue:166:10"
-                ).into());
+                doc.source_kind(kind)?;
             }
             None => return Err("source.kind: internal error: cannot decode into modFile struct: cannot convert non-concrete value \"self\" | \"git\":\n    cuelang.org/go/mod/modfile/schema.cue:166:3".to_owned().into()),
             Some(value) => return Err(doc.conflict(&["source", "kind"], value, &[
@@ -286,8 +283,8 @@ fn validate_schema(
     Ok(())
 }
 
-struct ModuleSource<'a> {
-    path: &'a Path,
+pub(super) struct ModuleSource<'a> {
+    pub(super) path: &'a Path,
     source: &'a str,
     arena: &'a AstArena,
     decls: &'a [DeclId],
@@ -306,6 +303,16 @@ impl<'a> ModuleSource<'a> {
             arena,
             decls: arena.decl_list(parsed.decls),
         }
+    }
+
+    pub(super) fn source_kind(&self, kind: &str) -> Result<SourceKind, String> {
+        kind.parse().map_err(|_| {
+            let position = self.location(&["source", "kind"], true);
+            let kind = go_quote(kind, '"');
+            format!(
+                "source.kind: 2 errors in empty disjunction:\nsource.kind: conflicting values \"git\" and {kind}:\n    {position}\n    cuelang.org/go/mod/modfile/schema.cue:83:12\n    cuelang.org/go/mod/modfile/schema.cue:166:19\nsource.kind: conflicting values \"self\" and {kind}:\n    {position}\n    cuelang.org/go/mod/modfile/schema.cue:83:12\n    cuelang.org/go/mod/modfile/schema.cue:166:10"
+            )
+        })
     }
 
     fn validate_custom(

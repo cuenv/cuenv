@@ -1,10 +1,11 @@
 //! Cold-boundary traits for CLI command dispatch, output sinks, and diagnostic rendering.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rscue_core::{Diagnostic, DynSourceMap};
 use rscue_export::{ExportError, FormatWriter};
+use rscue_loader::import_path::relative_path;
 
 use crate::error::CliError;
 
@@ -99,7 +100,31 @@ impl<'a> CliContext<'a> {
             return Ok(());
         }
         let mut buf = String::new();
-        let _ = self.diag_renderer.render_all(diags, source_map, &mut buf);
+        for diag in diags {
+            if diag.message == "expected 'EOF', found '}'"
+                && let Some(file) = source_map.dyn_file(diag.span.file)
+            {
+                let path = Path::new(file.path());
+                let relative = relative_path(&self.work_dir, path);
+                let path = relative.as_deref().unwrap_or(path);
+                let prefix = if path.is_absolute() || path.starts_with("..") {
+                    ""
+                } else {
+                    "./"
+                };
+                let pos = file.line_col(diag.span.start);
+                let _ = writeln!(
+                    &mut buf as &mut dyn fmt::Write,
+                    "{}:\n    {prefix}{}:{}:{}",
+                    diag.message,
+                    path.display(),
+                    pos.line,
+                    pos.col
+                );
+            } else if self.diag_renderer.render(diag, source_map, &mut buf).is_err() {
+                break;
+            }
+        }
         if !buf.is_empty() {
             self.stderr.write_str(&buf)?;
             self.stderr.flush()?;

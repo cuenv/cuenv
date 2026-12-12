@@ -6,6 +6,7 @@ use rscue_core::{FileSystem, OsFileSystem};
 use rscue_loader::cueversion::{LANGUAGE_VERSION, check_language_version};
 use rscue_loader::{LanguageConfig, ModuleFile, SourceConfig, module};
 
+use super::mod_common::plain;
 use crate::args::ModInitArgs;
 use crate::error::{CliError, path_error};
 use crate::traits::{CliCommand, CliContext};
@@ -25,29 +26,25 @@ impl ModInitCommand {
         match self.args.args.as_slice() {
             [] => Ok("cue.example"),
             [path] => {
-                module::check_path(path).map_err(|e| CliError::Plain(e.to_string()))?;
+                module::check_path(path).map_err(plain)?;
                 Ok(path)
             }
-            _ => Err(CliError::Plain("too many arguments".into())),
+            _ => Err(plain("too many arguments")),
         }
     }
 
     fn module_file(&self, module: &str) -> Result<ModuleFile, CliError> {
         let source = match self.args.source.as_str() {
             "" => None,
-            kind @ ("git" | "self") => Some(SourceConfig { kind: kind.into() }),
-            kind => {
-                return Err(CliError::Plain(format!(
-                    "unrecognized source kind {}",
-                    module::go_quote(kind, '"')
-                )));
-            }
+            kind => Some(SourceConfig {
+                kind: kind.parse().map_err(plain)?,
+            }),
         };
         let version = match self.args.language_version.as_str() {
             "current" => LANGUAGE_VERSION,
             version => version,
         };
-        let version = check_language_version(version).map_err(CliError::Plain)?;
+        let version = check_language_version(version).map_err(plain)?;
         let (base_module, major, _) = module::split_package_version(module);
         Ok(ModuleFile {
             module: module.into(),
@@ -72,7 +69,7 @@ impl CliCommand for ModInitCommand {
         let module = self.module_path()?;
         let cue_mod = ctx.work_dir.join("cue.mod");
         if OsFileSystem.exists(&cue_mod) {
-            return Err(CliError::Plain("cue.mod already exists".into()));
+            return Err(plain("cue.mod already exists"));
         }
         let data = self.module_file(module)?.format_checked()?;
         match std::fs::create_dir(&cue_mod) {

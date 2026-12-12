@@ -3,6 +3,7 @@
 use rscue_loader::CueRegistryConfig;
 use rscue_loader::auth::{CueLogins, Environment, RegistryLogin, RegistryOAuth, logins_path};
 
+use super::mod_common::registry_config_error;
 use crate::args::LoginArgs;
 use crate::error::{CliError, plain_message};
 use crate::traits::{CliCommand, CliContext};
@@ -53,8 +54,7 @@ impl CliCommand for LoginCommand {
             // `ParseCUERegistry(arg, "")`.
             Some(registry) => CueRegistryConfig::parse_simple_with_default(registry, None)
                 .map_err(|e| failure(plain_message(e)))?,
-            None => CueRegistryConfig::from_env()
-                .map_err(|e| failure(format!("bad value for registry: {}", plain_message(e))))?,
+            None => CueRegistryConfig::from_env().map_err(registry_config_error)?,
         };
         let hosts = config.hosts();
         let host = match hosts.as_slice() {

@@ -6,9 +6,20 @@ use std::path::Path;
 
 use rscue_core::OsFileSystem;
 use rscue_loader::modload::{CacheRegistry, TidyError};
-use rscue_loader::{CueCacheLayout, CueRegistryConfig, ModFileParser, UreqOciRegistryClient};
+use rscue_loader::{CueCacheLayout, CueRegistryConfig, LoaderError, ModFileParser, UreqOciRegistryClient};
 
-use crate::error::{CliError, path_error};
+use crate::error::{CliError, path_error, plain_message, read_path_error};
+
+pub(super) fn plain(error: impl ToString) -> CliError {
+    CliError::Plain(error.to_string())
+}
+
+pub(super) fn registry_config_error(error: LoaderError) -> CliError {
+    match error {
+        LoaderError::RegistryConfigFile(error) => read_path_error(&error.path.clone(), error),
+        error => plain(format!("bad value for registry: {}", plain_message(error))),
+    }
+}
 
 /// Go `suggestModCommand`.
 pub(super) fn suggest_mod_command(error: TidyError) -> CliError {

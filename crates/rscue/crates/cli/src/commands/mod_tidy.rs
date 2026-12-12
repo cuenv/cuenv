@@ -13,7 +13,7 @@ use rscue_loader::{
     ModFileError, ModFileParser, ModuleFile, UreqOciRegistryClient,
 };
 
-use super::mod_common::{new_registry, suggest_mod_command, write_file_if_changed};
+use super::mod_common::{new_registry, plain, suggest_mod_command, write_file_if_changed};
 use super::module_root::find_module_root;
 use crate::args::{ModTidyArgs, pflag_bool};
 use crate::error::{CliError, path_error, read_path_error};
@@ -42,7 +42,7 @@ impl ModTidyCommand {
             local_only: parse_bool_flag("--local-only", self.args.local_only.as_deref())?,
         };
         if !self.args.args.is_empty() {
-            return Err(CliError::Plain(format!(
+            return Err(plain(format!(
                 "accepts 0 arg(s), received {}",
                 self.args.args.len()
             )));
@@ -103,7 +103,7 @@ impl CliCommand for ModTidyCommand {
 fn parse_bool_flag(flag: &str, value: Option<&str>) -> Result<bool, CliError> {
     let value = value.unwrap_or("false");
     pflag_bool(value).map_err(|reason| {
-        CliError::Plain(format!(
+        plain(format!(
             "invalid argument {} for {} flag: {reason}",
             go_quote(value, '"'),
             go_quote(flag, '"')
@@ -112,7 +112,7 @@ fn parse_bool_flag(flag: &str, value: Option<&str>) -> Result<bool, CliError> {
 }
 
 fn invalid_generated_file(path: &Path, error: ModFileError) -> CliError {
-    CliError::Plain(format!(
+    plain(format!(
         "internal error: invalid module file generated for {}: {error}",
         path.display()
     ))

@@ -132,8 +132,8 @@ pub struct ModPublishArgs {
     pub json: bool,
 
     /// Write an OCI image layout to this directory (implies dry run).
-    #[arg(long, default_value = "")]
-    pub out: String,
+    #[arg(long)]
+    pub out: Option<String>,
 }
 
 /// Arguments for `rscue mod init [module]`.

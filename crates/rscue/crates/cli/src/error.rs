@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use rscue_core::{VfsError, VfsErrorKind};
 use rscue_evaluator::EvalError;
 use rscue_export::ExportError;
+use rscue_loader::import_path::relative_path;
 use rscue_loader::{LoaderError, ModFileError};
 use thiserror::Error;
 
@@ -92,15 +93,10 @@ pub(crate) fn relative_module_locations(message: &str, cwd: &Path) -> String {
             {
                 return None;
             }
-            let (levels, suffix) = cwd.ancestors().enumerate().find_map(|(levels, dir)| {
-                path.strip_prefix(dir).ok().map(|suffix| (levels, suffix))
-            })?;
-            let mut relative = if levels == 0 {
-                PathBuf::from(".")
-            } else {
-                std::iter::repeat_n("..", levels).collect::<PathBuf>()
-            };
-            relative.push(suffix);
+            let mut relative = relative_path(cwd, path)?;
+            if path.starts_with(cwd) {
+                relative = Path::new(".").join(relative);
+            }
             Some(format!("    {}:{row}:{column}", relative.display()))
         });
         output.push_str(location.as_deref().unwrap_or(line));

@@ -30,6 +30,8 @@ pub const MAX_LICENSE: u64 = 16 << 20;
 
 const VENDORED: &str = "file is in vendor directory";
 const NOT_REGULAR: &str = "not a regular file";
+const LOCAL_MODULE_OMITTED: &str =
+    "cue.mod/local-module.cue holds development-time configuration and is never part of a published module";
 
 /// A slash-separated archive path and its source in the supplied filesystem.
 #[derive(Clone, Copy, Debug)]
@@ -191,16 +193,7 @@ fn check<'a>(fs: &impl FileSystem, files: &[File<'a>]) -> (CheckedFiles, Vec<(Fi
                     "module source tree too large (max size is {MAX_ZIP_FILE} bytes)"
                 ));
             }
-            let limit = match p {
-                MODULE_FILE => MAX_CUE_MOD,
-                "LICENSE" => MAX_LICENSE,
-                _ => return Ok(Some(size)),
-            };
-            if size > limit {
-                return Err(Rejected::Invalid(format!(
-                    "{p} file too large (max size is {limit} bytes)"
-                )));
-            }
+            check_special_size(p, size).map_err(Rejected::Invalid)?;
             found_module |= p == MODULE_FILE;
             Ok(Some(size))
         });
@@ -253,9 +246,7 @@ fn inspect_file(
     if metadata == FileMetadata::Directory {
         return Ok(None);
     }
-    if !is_clean_slash_path(path) {
-        return Err("file path is not clean".into());
-    }
+    check_clean_path(path)?;
     if path.starts_with('/') {
         return Err("file path is not relative".into());
     }
@@ -276,22 +267,12 @@ fn inspect_file(
             ));
         }
         LOCAL_MODULE_FILE => {
-            return Err(Rejected::Omitted(
-                "cue.mod/local-module.cue holds development-time configuration and is never part of a published module",
-            ));
+            return Err(Rejected::Omitted(LOCAL_MODULE_OMITTED));
         }
         _ => {}
     }
     check_file_path(path).map_err(|err| Rejected::Invalid(err.to_string()))?;
-    let (top, rest) = path.split_once('/').unwrap_or((path, ""));
-    if top.eq_ignore_ascii_case("cue.mod") {
-        if top != "cue.mod" {
-            return Err("cue.mod directories must have lowercase names".into());
-        }
-        if rest.eq_ignore_ascii_case("module.cue") && rest != "module.cue" {
-            return Err("cue.mod/module.cue files must have lowercase names".into());
-        }
-    }
+    check_cue_mod_case(path)?;
     collisions.check(path, false).map_err(Rejected::Invalid)?;
     match metadata {
         FileMetadata::File { len } => Ok(Some(len)),
@@ -300,13 +281,62 @@ fn inspect_file(
     }
 }
 
-fn is_clean_slash_path(path: &str) -> bool {
+pub(crate) fn check_zip_path(
+    path: &str,
+    is_dir: bool,
+    collisions: &mut CollisionChecker,
+) -> Result<(), String> {
+    check_clean_path(path).map_err(str::to_owned)?;
+    check_file_path(path).map_err(|error| error.to_string())?;
+    if path == LOCAL_MODULE_FILE {
+        return Err(LOCAL_MODULE_OMITTED.to_owned());
+    }
+    collisions.check(path, is_dir)?;
+    if let Some(parent) = module_dir(path) {
+        if !parent.is_empty() {
+            return Err("cue.mod not in module root directory".to_owned());
+        }
+        if !path.contains('/') {
+            return Err("cue.mod is not a directory".to_owned());
+        }
+        check_cue_mod_case(path).map_err(str::to_owned)?;
+    }
+    Ok(())
+}
+
+fn check_cue_mod_case(path: &str) -> Result<(), &'static str> {
+    let (top, rest) = path.split_once('/').unwrap_or((path, ""));
+    if top.eq_ignore_ascii_case("cue.mod") {
+        if top != "cue.mod" {
+            return Err("cue.mod directories must have lowercase names");
+        }
+        if rest.eq_ignore_ascii_case("module.cue") && rest != "module.cue" {
+            return Err("cue.mod/module.cue files must have lowercase names");
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_special_size(path: &str, size: u64) -> Result<(), String> {
+    let limit = match path {
+        MODULE_FILE => MAX_CUE_MOD,
+        "LICENSE" => MAX_LICENSE,
+        _ => return Ok(()),
+    };
+    if size > limit {
+        return Err(format!("{path} file too large (max size is {limit} bytes)"));
+    }
+    Ok(())
+}
+
+fn check_clean_path(path: &str) -> Result<(), &'static str> {
     if matches!(path, "/" | ".") {
-        return true;
+        return Ok(());
     }
     let relative = !path.starts_with('/');
     let mut leading_parents = relative;
-    path.strip_prefix('/')
+    let clean = path
+        .strip_prefix('/')
         .unwrap_or(path)
         .split('/')
         .all(|part| match part {
@@ -316,7 +346,8 @@ fn is_clean_slash_path(path: &str) -> bool {
                 leading_parents = false;
                 true
             }
-        })
+        });
+    clean.then_some(()).ok_or("file path is not clean")
 }
 
 fn is_vendored(path: &str) -> bool {

@@ -235,7 +235,7 @@ impl RegistryAuth {
             return Err(registry_error(
                 host,
                 Some(403),
-                "denied: unauthorized response with freshly acquired auth token",
+                "403 Forbidden: unauthorized response with freshly acquired auth token",
             ));
         }
         Ok(response)
@@ -395,11 +395,7 @@ enum TokenRequestError {
 impl TokenRequestError {
     fn into_loader_error(self, host: &str) -> LoaderError {
         match self {
-            Self::Status(status, body) => registry_error(
-                host,
-                Some(status),
-                format!("token server returned HTTP {status}: {body}"),
-            ),
+            Self::Status(status, message) => registry_error(host, Some(status), message),
             Self::Other(e) => e,
         }
     }
@@ -444,7 +440,7 @@ fn token_request(
         }
     }
     let mut request = agent.get(realm);
-    for scope in scope_text.split(' ').filter(|s| !s.is_empty()) {
+    for scope in scope_text.split(' ') {
         request = request.query("scope", scope);
     }
     if let Some(service) = service {
@@ -469,7 +465,7 @@ fn read_token(
     if status != 200 {
         return Err(TokenRequestError::Status(
             status,
-            String::from_utf8_lossy(&body).into_owned(),
+            crate::registry::http_error_message(response.status(), &body, response.headers()),
         ));
     }
     serde_json::from_slice(&body).map_err(|e| {

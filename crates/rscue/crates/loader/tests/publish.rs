@@ -4,7 +4,9 @@ use std::path::Path;
 use rscue_loader::cache::CueCacheLayout;
 use rscue_loader::modload::{CacheRegistry, Registry};
 use rscue_loader::module::{Version, new_version};
-use rscue_loader::publish::put_module;
+use rscue_loader::publish::{
+    Metadata, PublishMode, PublishOutcome, put_module, put_module_with_options,
+};
 use rscue_loader::testing::MockRegistry;
 use rscue_loader::{CueModFileParser, CueRegistryConfig, OciRegistryClient, UreqOciRegistryClient};
 
@@ -55,27 +57,23 @@ fn publishes_the_go_manifest_and_fetches_the_same_module_from_cache() {
 
 #[test]
 fn writes_the_go_image_layout_and_records_the_archive_files_without_network() {
-    use rscue_loader::publish::{PublishOptions, put_module_with_options};
-
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("image");
     let client = client("registry.example");
-    let published = put_module_with_options(
+    let PublishOutcome::Json { published, files } = put_module_with_options(
         &client,
         &version(),
         ZIP,
         None,
-        PublishOptions {
-            record_files: true,
-            out_dir: Some(&output),
-            ..PublishOptions::default()
-        },
+        PublishMode::Json { out_dir: Some(&output) },
     )
-    .unwrap();
+    .unwrap() else {
+        panic!("expected publish information for JSON output");
+    };
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/publish/publish.json")).unwrap();
     assert_eq!(published.reference(), expected["ref"].as_str().unwrap());
-    assert_eq!(serde_json::json!(published.files), expected["files"]);
+    assert_eq!(serde_json::json!(files), expected["files"]);
     assert_eq!(
         fs::read(output.join("oci-layout")).unwrap(),
         include_bytes!("fixtures/publish/oci-layout")
@@ -109,8 +107,6 @@ fn writes_the_go_image_layout_and_records_the_archive_files_without_network() {
 
 #[test]
 fn writes_the_go_manifest_with_git_annotations_byte_for_byte() {
-    use rscue_loader::publish::{Metadata, PublishOptions, put_module_with_options};
-
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("image");
     let expected = include_bytes!("fixtures/publish/manifest-git.json");
@@ -119,17 +115,16 @@ fn writes_the_go_manifest_with_git_annotations_byte_for_byte() {
         vcs_commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
         vcs_commit_time: Some("2025-06-07T08:09:10.1234Z".parse().unwrap()),
     };
-    let published = put_module_with_options(
+    let PublishOutcome::Published(published) = put_module_with_options(
         &client("registry.example"),
         &version(),
         ZIP,
         Some(&metadata),
-        PublishOptions {
-            out_dir: Some(&output),
-            ..PublishOptions::default()
-        },
+        PublishMode::Layout(&output),
     )
-    .unwrap();
+    .unwrap() else {
+        panic!("expected layout publish result");
+    };
     let digest = published.manifest_digest.strip_prefix("sha256:").unwrap();
     assert_eq!(
         fs::read(output.join("blobs/sha256").join(digest)).unwrap(),
@@ -237,8 +232,6 @@ fn rejects_a_zip_whose_module_path_differs_from_the_requested_version() {
 
 #[test]
 fn rejects_missing_commit_time_before_creating_an_image_layout() {
-    use rscue_loader::publish::{Metadata, PublishOptions, put_module_with_options};
-
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("image");
     let error = put_module_with_options(
@@ -246,10 +239,7 @@ fn rejects_missing_commit_time_before_creating_an_image_layout() {
         &version(),
         ZIP,
         Some(&Metadata::default()),
-        PublishOptions {
-            out_dir: Some(&output),
-            ..PublishOptions::default()
-        },
+        PublishMode::Layout(&output),
     )
     .unwrap_err();
     assert_eq!(
@@ -271,41 +261,34 @@ fn rejects_duplicate_file_names_in_the_archive() {
 
 #[test]
 fn dry_run_returns_the_reference_and_sends_no_registry_requests() {
-    use rscue_loader::publish::{PublishOptions, put_module_with_options};
-
     let registry = MockRegistry::start();
-    let published = put_module_with_options(
+    let PublishOutcome::Published(published) = put_module_with_options(
         &client(&registry.host()),
         &version(),
         ZIP,
         None,
-        PublishOptions {
-            dry_run: true,
-            ..PublishOptions::default()
-        },
+        PublishMode::DryRun,
     )
-    .unwrap();
+    .unwrap() else {
+        panic!("expected dry-run publish result");
+    };
     assert_eq!(published.manifest_digest, DIGEST);
-    assert_eq!(published.files, None);
     assert!(registry.requests().is_empty());
 }
 
 #[test]
 fn records_repeated_directory_entries_in_archive_order() {
-    use rscue_loader::publish::{PublishOptions, put_module_with_options};
-
-    let published = put_module_with_options(
+    let PublishOutcome::Json { files, .. } = put_module_with_options(
         &client("registry.example"),
         &version(),
         include_bytes!("fixtures/publish/directory-entries.zip"),
         None,
-        PublishOptions {
-            record_files: true,
-            ..PublishOptions::default()
-        },
+        PublishMode::Json { out_dir: None },
     )
-    .unwrap();
+    .unwrap() else {
+        panic!("expected publish information for JSON output");
+    };
     let names: Vec<String> =
         serde_json::from_str(include_str!("fixtures/publish/directory-files.json")).unwrap();
-    assert_eq!(published.files.unwrap(), names);
+    assert_eq!(files, names);
 }

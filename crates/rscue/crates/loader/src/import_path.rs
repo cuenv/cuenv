@@ -320,6 +320,16 @@ pub fn resolve_path(base_dir: &Path, target: &Path) -> PathBuf {
     }
 }
 
+/// Expresses `target` relative to `base_dir` when they share an ancestor.
+pub fn relative_path(base_dir: &Path, target: &Path) -> Option<PathBuf> {
+    let (levels, suffix) = base_dir.ancestors().enumerate().find_map(|(levels, dir)| {
+        target.strip_prefix(dir).ok().map(|suffix| (levels, suffix))
+    })?;
+    let mut relative: PathBuf = std::iter::repeat_n("..", levels).collect();
+    relative.push(suffix);
+    Some(relative)
+}
+
 /// Joins a slash-separated relative CUE sub-path onto `root`.
 pub fn join_slash_subpath(root: &Path, subpath: &str) -> PathBuf {
     let mut out = root.to_path_buf();

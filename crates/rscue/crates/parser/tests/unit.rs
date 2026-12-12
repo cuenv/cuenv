@@ -984,3 +984,15 @@ rawQuotes: {
 }
 
 
+
+#[test]
+fn complete_file_followed_by_unmatched_closing_brace_expects_eof() {
+    let mut diagnostics = VecDiagnosticSink::new();
+    parse_file(FileId::new(0), "a: 1\n}{\n", &mut diagnostics);
+
+    let [diagnostic] = diagnostics.diagnostics() else {
+        panic!("expected one diagnostic: {:?}", diagnostics.diagnostics());
+    };
+    assert_eq!(diagnostic.message, "expected 'EOF', found '}'");
+    assert_eq!(diagnostic.span.start, 5);
+}

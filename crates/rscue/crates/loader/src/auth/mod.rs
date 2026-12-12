@@ -112,6 +112,7 @@ pub(crate) fn http_agent() -> ureq::Agent {
         .http_status_as_error(false)
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .user_agent("rscue-loader/0.1")
+        .accept(ureq::config::AutoHeaderValue::None)
         .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
         .build();
     ureq::Agent::new_with_config(config)

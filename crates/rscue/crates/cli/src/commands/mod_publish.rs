@@ -1,23 +1,28 @@
 //! `rscue mod publish`: packages the current module and publishes it as an OCI image.
 
 use std::cmp::Ordering;
-use std::path::Path;
+use std::fs::{self, File};
+use std::hash::{BuildHasher, RandomState};
+use std::io::{ErrorKind, Read, Seek, Write};
+use std::path::{Path, PathBuf};
 
 use rscue_core::encoding::{JsonEscaping, write_json_escaped};
 use rscue_core::{FileSystem, OsFileSystem};
 use rscue_loader::modload::{self, TidyOptions};
 use rscue_loader::module::{self, Version, go_quote};
-use rscue_loader::publish::{Metadata, PublishOptions, PublishedModule, put_module_with_options};
+use rscue_loader::publish::{
+    Metadata, PublishMode, PublishOutcome, PublishedModule, put_module_with_options,
+};
 use rscue_loader::vcs::{self, Vcs};
 use rscue_loader::{
-    CueModFileParser, CueRegistryConfig, LOCAL_MODULE_FILE, LoaderError, MODULE_FILE,
-    ModFileParser, ModuleFile, UreqOciRegistryClient, modzip, semver,
+    CueModFileParser, CueRegistryConfig, LOCAL_MODULE_FILE, MODULE_FILE,
+    ModFileParser, ModuleFile, SourceKind, UreqOciRegistryClient, modzip, semver,
 };
 
-use super::mod_common::{registry_with_config, suggest_mod_command};
+use super::mod_common::{plain, registry_config_error, registry_with_config, suggest_mod_command};
 use super::module_root::find_module_root;
 use crate::args::ModPublishArgs;
-use crate::error::{CliError, plain_message, read_path_error};
+use crate::error::{CliError, path_error, read_path_error};
 use crate::traits::{CliCommand, CliContext, OutputSink};
 
 /// Executes `rscue mod publish <version>`.
@@ -40,10 +45,7 @@ impl CliCommand for ModPublishCommand {
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
         let fs = OsFileSystem;
         let parser = CueModFileParser;
-        let config = CueRegistryConfig::from_env().map_err(|error| match error {
-            LoaderError::RegistryConfigFile(error) => read_path_error(&error.path.clone(), error),
-            error => plain(format!("bad value for registry: {}", plain_message(error))),
-        })?;
+        let config = CueRegistryConfig::from_env().map_err(registry_config_error)?;
         let root = find_module_root(&fs, &ctx.work_dir)?;
         let registry = registry_with_config(&parser, config.clone()).map_err(plain)?;
         modload::check_tidy(
@@ -63,47 +65,91 @@ impl CliCommand for ModPublishCommand {
         let version = publish_version(&file, &path, &self.args.version)?;
         let kind = source_kind(&file)?;
 
-        let mut zip = Vec::new();
-        let metadata = if kind == "self" {
-            modzip::create_from_dir(&mut zip, &fs, &root).map_err(plain)?;
-            None
-        } else {
-            Some(zip_vcs_source(&fs, &root, &ctx.work_dir, kind, &mut zip)?)
+        let (temp_zip, mut zip_file) = TempZip::create()?;
+        let metadata = match kind {
+            SourceKind::Self_ => {
+                modzip::create_from_dir(&mut zip_file, &fs, &root).map_err(plain)?;
+                None
+            }
+            SourceKind::Git => Some(zip_vcs_source(&fs, &root, &ctx.work_dir, kind, &mut zip_file)?),
         };
+        let mut zip = Vec::new();
+        zip_file
+            .rewind()
+            .and_then(|()| zip_file.read_to_end(&mut zip))
+            .map_err(|error| path_error("read", &temp_zip.0, error))?;
         let client = UreqOciRegistryClient::new(config);
-        let out_dir = (!self.args.out.is_empty()).then(|| Path::new(&self.args.out));
-        let result = put_module_with_options(
-            &client,
-            &version,
-            &zip,
-            metadata.as_ref(),
-            PublishOptions {
-                dry_run: self.args.dry_run,
-                record_files: self.args.json,
-                out_dir,
-            },
-        )
-        .map_err(plain)?;
+        let out_dir = self
+            .args
+            .out
+            .as_deref()
+            .filter(|dir| !dir.is_empty())
+            .map(Path::new);
+        let mode = match (self.args.json, out_dir, self.args.dry_run) {
+            (true, out_dir, _) => PublishMode::Json { out_dir },
+            (_, Some(dir), _) => PublishMode::Layout(dir),
+            (_, _, true) => PublishMode::DryRun,
+            _ => PublishMode::Push,
+        };
+        let result = put_module_with_options(&client, &version, &zip, metadata.as_ref(), mode)
+            .map_err(plain)?;
         if fs.exists(&root.join(LOCAL_MODULE_FILE)) {
             ctx.stderr.write_str(
                 "note: cue.mod/local-module.cue is not published; it only affects local development\n",
             )?;
             ctx.stderr.flush()?;
         }
-        if self.args.json {
-            write_publish_json(ctx.stdout, &version, &result)?;
-        } else if let Some(dir) = out_dir {
-            ctx.stdout
-                .write_str(&format!("wrote image for {version} to {}\n", dir.display()))?;
-        } else {
-            let prefix = if self.args.dry_run { "dry-run " } else { "" };
-            ctx.stdout.write_str(&format!(
-                "{prefix}published {version} to {}\n",
-                result.short_reference()
-            ))?;
+        match result {
+            PublishOutcome::Json { published, files } => {
+                write_publish_json(ctx.stdout, &version, &published, &files)?;
+            }
+            PublishOutcome::Published(_) if let Some(dir) = out_dir => {
+                ctx.stdout
+                    .write_str(&format!("wrote image for {version} to {}\n", dir.display()))?;
+            }
+            PublishOutcome::Published(published) => {
+                let prefix = if self.args.dry_run { "dry-run " } else { "" };
+                ctx.stdout.write_str(&format!(
+                    "{prefix}published {version} to {}\n",
+                    published.short_reference()
+                ))?;
+            }
         }
         ctx.stdout.flush()?;
         Ok(0)
+    }
+}
+
+struct TempZip(PathBuf);
+
+impl TempZip {
+    fn create() -> Result<(Self, File), CliError> {
+        let dir = std::env::temp_dir();
+        let names = RandomState::new();
+        let mut options = File::options();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut attempt = 0u32;
+        loop {
+            let path = dir.join(format!("cue-publish-{}", names.hash_one(attempt) as u32));
+            match options.open(&path) {
+                Ok(file) => return Ok((Self(path), file)),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    attempt = attempt.wrapping_add(1);
+                }
+                Err(error) => return Err(path_error("open", &path, error)),
+            }
+        }
+    }
+}
+
+impl Drop for TempZip {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -136,13 +182,13 @@ fn publish_version(file: &ModuleFile, path: &Path, version: &str) -> Result<Vers
         .map_err(|error| plain(format!("cannot form module version: {error}")))
 }
 
-fn source_kind(file: &ModuleFile) -> Result<&str, CliError> {
+fn source_kind(file: &ModuleFile) -> Result<SourceKind, CliError> {
     if let Some(source) = &file.source {
-        return Ok(&source.kind);
+        return Ok(source.kind);
     }
     let language = file.language.as_ref().map_or("", |lang| &lang.version);
     if semver::compare(language, "v0.9.0-alpha.2") == Ordering::Less {
-        return Ok("self");
+        return Ok(SourceKind::Self_);
     }
     Err(plain(
         "publishing a module requires a source field in cue.mod/module.cue; choose a source with 'cue mod edit --source'",
@@ -153,10 +199,11 @@ fn zip_vcs_source(
     fs: &impl FileSystem,
     root: &Path,
     work_dir: &Path,
-    kind: &str,
-    zip: &mut Vec<u8>,
+    kind: SourceKind,
+    zip: &mut impl Write,
 ) -> Result<Metadata, CliError> {
-    let vcs = vcs::new(kind, root).map_err(plain)?;
+    let vcs = vcs::new(fs, kind, root).map_err(plain)?;
+    let kind = kind.as_str();
     let status = vcs.status(&[root]).map_err(plain)?;
     if status.uncommitted {
         return Err(plain("VCS state is not clean"));
@@ -189,14 +236,11 @@ fn zip_vcs_source(
     })
 }
 
-fn plain(error: impl ToString) -> CliError {
-    CliError::Plain(error.to_string())
-}
-
 fn write_publish_json(
     out: &mut dyn OutputSink,
     version: &Version,
     published: &PublishedModule,
+    files: &[String],
 ) -> Result<(), CliError> {
     out.write_str("{\n\t\"version\": ")?;
     write_json_string(out, &version.to_string())?;
@@ -206,7 +250,6 @@ fn write_publish_json(
         out.write_str(",\n\t\"insecure\": true")?;
     }
     out.write_str(",\n\t\"files\": [")?;
-    let files = published.files.as_deref().expect("publish recorded files");
     for (index, path) in files.iter().enumerate() {
         if index != 0 {
             out.write_str(",")?;

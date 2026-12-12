@@ -1,31 +1,30 @@
 //! Publish a checked CUE module archive as an OCI image manifest.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fs;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
 
 use chrono::{DateTime, Datelike, FixedOffset, SecondsFormat};
+use rscue_core::encoding::{JsonEscaping, write_json_escaped};
 use serde::Serialize;
 use serde_json::ser::PrettyFormatter;
 use sha2::{Digest, Sha256};
 use zip::{ZipArchive, result::ZipError};
 
-use crate::cache::{CollisionChecker, is_clean_path, open_zip};
-use crate::modfile::{
-    CueModFileParser, LOCAL_MODULE_FILE, MODULE_FILE, ModFileParser, tidy_module_path,
-};
+use crate::cache::{CollisionChecker, open_zip};
+use crate::modfile::{CueModFileParser, MODULE_FILE, ModFileParser, tidy_module_path};
 use crate::modload::format_path_error;
 use crate::modload_error::registry_message;
-use crate::module::{Version, check_file_path, go_quote, split_package_version};
+use crate::module::{Version, go_quote, split_package_version};
+use crate::modzip::{MAX_ZIP_FILE, check_special_size, check_zip_path};
 use crate::registry::{
     CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, IMAGE_MANIFEST_MEDIA_TYPE, OciDescriptor,
-    OciRegistryClient, RegistryLocation, ZIP_MEDIA_TYPE,
+    OciPushClient, OciRegistryClient, RegistryLocation, ZIP_MEDIA_TYPE, sha256_digest,
 };
 use crate::semver;
 
-const MAX_ZIP_BYTES: u64 = 500 << 20;
-const MAX_SPECIAL_FILE_BYTES: u64 = 16 << 20;
 type ModuleZip<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
 /// The result of publishing a module to its resolved OCI location.
@@ -33,8 +32,6 @@ type ModuleZip<'a> = ZipArchive<Cursor<&'a [u8]>>;
 pub struct PublishedModule {
     pub location: RegistryLocation,
     pub manifest_digest: String,
-    /// Archive entries in ZIP order, when requested.
-    pub files: Option<Vec<String>>,
 }
 
 impl PublishedModule {
@@ -54,15 +51,28 @@ impl PublishedModule {
     }
 }
 
-/// Selects the publish destination and optional ZIP entry recording.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PublishOptions<'a> {
-    /// Resolve the module and prepare its manifest without accessing the registry.
-    pub dry_run: bool,
-    /// Record archive entries for JSON output. Implies a dry run.
-    pub record_files: bool,
-    /// Write an OCI image layout at this path. Implies a dry run.
-    pub out_dir: Option<&'a Path>,
+/// Selects how a validated module archive will be published.
+#[derive(Clone, Copy, Debug)]
+pub enum PublishMode<'a> {
+    /// Upload the module to the registry.
+    Push,
+    /// Prepare the manifest and reference without accessing the registry.
+    DryRun,
+    /// Include ZIP entries for JSON output and optionally write an OCI image layout.
+    Json { out_dir: Option<&'a Path> },
+    /// Write an OCI image layout without accessing the registry.
+    Layout(&'a Path),
+}
+
+/// The result of publishing a module in the selected mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PublishOutcome {
+    Published(PublishedModule),
+    Json {
+        published: PublishedModule,
+        /// Archive entries in ZIP order.
+        files: Vec<String>,
+    },
 }
 
 /// Optional VCS annotations for the OCI manifest.
@@ -75,6 +85,7 @@ pub struct Metadata {
 
 impl Metadata {
     fn annotations(&self) -> Result<BTreeMap<&'static str, String>, String> {
+        // API callers can supply Go's zero time explicitly as Some(year 1, January 1, midnight UTC).
         let time = self.vcs_commit_time.filter(|time| {
             time.to_utc().naive_utc()
                 != chrono::NaiveDate::from_ymd_opt(1, 1, 1)
@@ -136,48 +147,41 @@ type PublishResult<T> = Result<T, PublishError>;
 
 /// Validates a CUE module ZIP and uploads its layers and manifest.
 pub fn put_module(
-    client: &(impl OciRegistryClient + ?Sized),
+    client: &(impl OciPushClient + ?Sized),
     module: &Version,
     zip_bytes: &[u8],
     metadata: Option<&Metadata>,
 ) -> PublishResult<PublishedModule> {
-    put_module_with_options(
-        client,
-        module,
-        zip_bytes,
-        metadata,
-        PublishOptions::default(),
-    )
+    publish(client, module, zip_bytes, metadata, PublishMode::Push).map(|(published, _)| published)
 }
 
-/// Validates and publishes a module using the supplied dry-run and layout options.
+/// Validates and publishes a module in the selected mode.
 pub fn put_module_with_options(
-    client: &(impl OciRegistryClient + ?Sized),
+    client: &(impl OciPushClient + ?Sized),
     module: &Version,
     zip_bytes: &[u8],
     metadata: Option<&Metadata>,
-    options: PublishOptions<'_>,
-) -> PublishResult<PublishedModule> {
+    mode: PublishMode<'_>,
+) -> PublishResult<PublishOutcome> {
+    let (published, files) = publish(client, module, zip_bytes, metadata, mode)?;
+    Ok(match mode {
+        PublishMode::Json { .. } => PublishOutcome::Json { published, files },
+        _ => PublishOutcome::Published(published),
+    })
+}
+
+fn publish(
+    client: &(impl OciPushClient + ?Sized),
+    module: &Version,
+    zip_bytes: &[u8],
+    metadata: Option<&Metadata>,
+    mode: PublishMode<'_>,
+) -> PublishResult<(PublishedModule, Vec<String>)> {
     let context = format!("cannot put module {}", go_quote(&module.to_string(), '"'));
-    let CheckedZip {
-        mut archive,
-        module_file,
-        files,
-    } = check_module(module, zip_bytes, options.record_files)
+    let mut checked = check_module(module, zip_bytes, matches!(mode, PublishMode::Json { .. }))
         .map_err(|message| PublishError(format!("{context}: {message}")))?;
-    let location = client
-        .resolve_publish_location(module.base_path(), module.version())
-        .map_err(|error| PublishError(format!("{context}: {}", registry_message(&error))))?;
-    if location.repository.is_empty() {
-        return Err(PublishError(format!(
-            "{context}: module {module} unexpectedly resolved to empty location"
-        )));
-    }
-    if location.tag.is_empty() {
-        return Err(PublishError(format!(
-            "{context}: module {module} unexpectedly resolved to empty tag"
-        )));
-    }
+    let location = resolve_location(client, module)
+        .map_err(|message| PublishError(format!("{context}: {message}")))?;
     let context = if location.host.is_empty() {
         context
     } else {
@@ -188,78 +192,139 @@ pub fn put_module_with_options(
         .map(Metadata::annotations)
         .transpose()
         .map_err(|message| error(format!("invalid metadata: {message}")))?;
+    let destination = match mode {
+        PublishMode::Push => Destination::Push(client, &location),
+        PublishMode::Layout(dir) | PublishMode::Json { out_dir: Some(dir) } => {
+            let layout = Layout(dir);
+            layout.init().map_err(&error)?;
+            Destination::Layout(layout)
+        }
+        PublishMode::DryRun | PublishMode::Json { out_dir: None } => Destination::DryRun,
+    };
+    let manifest = write_layers(&destination, module, zip_bytes, &mut checked, annotations)
+        .map_err(&error)?;
+    let (descriptor, bytes) = encode_manifest(&manifest).map_err(error)?;
+    let tag_error = |message| error(format!("cannot tag {module}: {message}"));
+    match destination {
+        Destination::Push(client, location) => client
+            .push_manifest(location, &bytes)
+            .map_err(|cause| tag_error(registry_message(&cause)))?,
+        Destination::Layout(layout) => {
+            layout.write_blob(&descriptor, &bytes).map_err(tag_error)?;
+            layout.write_index(&location.tag, &descriptor)?;
+        }
+        Destination::DryRun => {}
+    }
+    Ok((
+        PublishedModule {
+            location,
+            manifest_digest: descriptor.digest,
+        },
+        checked.files,
+    ))
+}
+
+fn resolve_location(
+    client: &(impl OciPushClient + ?Sized),
+    module: &Version,
+) -> Result<RegistryLocation, String> {
+    let location = client
+        .resolve_publish_location(module.base_path(), module.version())
+        .map_err(|error| registry_message(&error))?;
+    if location.repository.is_empty() {
+        return Err(format!(
+            "module {module} unexpectedly resolved to empty location"
+        ));
+    }
+    if location.tag.is_empty() {
+        return Err(format!(
+            "module {module} unexpectedly resolved to empty tag"
+        ));
+    }
+    Ok(location)
+}
+
+enum Destination<'a, C: ?Sized> {
+    Push(&'a C, &'a RegistryLocation),
+    DryRun,
+    Layout(Layout<'a>),
+}
+
+impl<C: OciPushClient + ?Sized> Destination<'_, C> {
+    fn write_blob(&self, descriptor: &OciDescriptor, bytes: &[u8]) -> Result<(), String> {
+        match self {
+            Self::Push(client, location) => {
+                if client.blob_exists(location, &descriptor.digest).unwrap_or(false) {
+                    return Ok(());
+                }
+                client
+                    .push_blob(location, descriptor, bytes)
+                    .map_err(|error| registry_message(&error))
+            }
+            Self::Layout(layout) => layout.write_blob(descriptor, bytes),
+            Self::DryRun => Ok(()),
+        }
+    }
+}
+
+fn write_layers(
+    destination: &Destination<'_, impl OciPushClient + ?Sized>,
+    module: &Version,
+    zip_bytes: &[u8],
+    checked: &mut CheckedZip<'_>,
+    annotations: Option<BTreeMap<&'static str, String>>,
+) -> Result<Manifest, String> {
     let config = descriptor(CUE_MODULE_ARTIFACT_TYPE, b"{}");
-    let mut zip = descriptor(ZIP_MEDIA_TYPE, zip_bytes);
-    let module_file_layer = descriptor(CUE_MODULE_FILE_MEDIA_TYPE, &module_file);
-
-    let dry_run = options.dry_run || options.record_files || options.out_dir.is_some();
-    let layout = options.out_dir.map(Layout);
-    if let Some(layout) = &layout {
-        layout.init().map_err(&error)?;
-    }
-    let put_blob = |descriptor, bytes: &[u8]| match &layout {
-        Some(layout) => layout.write_blob(descriptor, bytes),
-        None if dry_run => Ok(()),
-        None => push_blob(client, &location, descriptor, bytes),
+    let zip = descriptor(ZIP_MEDIA_TYPE, zip_bytes);
+    let module_file = descriptor(CUE_MODULE_FILE_MEDIA_TYPE, &checked.module_file);
+    destination.write_blob(&config, b"{}")?;
+    let tagged = match destination {
+        Destination::Push(client, _) => {
+            same_tagged_zip(*client, module, &mut checked.archive, &zip, &module_file)
+        }
+        _ => None,
     };
-    put_blob(&config, b"{}").map_err(&error)?;
-    let tagged = if dry_run {
-        None
+    let zip = if let Some(tagged) = tagged {
+        OciDescriptor {
+            digest: tagged.digest,
+            size: tagged.size,
+            ..zip
+        }
     } else {
-        same_tagged_zip(client, module, &mut archive, &zip, &module_file_layer)
+        destination
+            .write_blob(&zip, zip_bytes)
+            .map_err(|message| format!("cannot push module contents: {message}"))?;
+        zip
     };
-    if let Some(tagged) = tagged {
-        zip.digest = tagged.digest;
-        zip.size = tagged.size;
-    } else {
-        put_blob(&zip, zip_bytes)
-            .map_err(|message| error(format!("cannot push module contents: {message}")))?;
-    }
-    put_blob(&module_file_layer, &module_file).map_err(|message| {
-        error(format!(
-            "cannot push cue.mod/module.cue contents: {message}"
-        ))
-    })?;
+    destination
+        .write_blob(&module_file, &checked.module_file)
+        .map_err(|message| format!("cannot push cue.mod/module.cue contents: {message}"))?;
 
-    let manifest = Manifest {
+    Ok(Manifest {
         schema_version: 2,
         media_type: IMAGE_MANIFEST_MEDIA_TYPE,
         config,
-        layers: [zip, module_file_layer],
+        layers: [zip, module_file],
         annotations,
-    };
-    let data = serde_json::to_string(&manifest)
-        .map_err(|cause| error(format!("cannot marshal manifest: {cause}")))?;
-    let data = data
-        .replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
-        .into_bytes();
-    let manifest_descriptor = descriptor(IMAGE_MANIFEST_MEDIA_TYPE, &data);
-    let tag_error = |message| error(format!("cannot tag {module}: {message}"));
-    if let Some(layout) = &layout {
-        layout
-            .write_blob(&manifest_descriptor, &data)
-            .map_err(tag_error)?;
-        layout.write_index(&location.tag, &manifest_descriptor)?;
-    } else if !dry_run {
-        client
-            .push_manifest(&location, &data, IMAGE_MANIFEST_MEDIA_TYPE)
-            .map_err(|cause| tag_error(registry_message(&cause)))?;
-    }
-    Ok(PublishedModule {
-        location,
-        manifest_digest: manifest_descriptor.digest,
-        files,
     })
+}
+
+fn encode_manifest(manifest: &Manifest) -> Result<(OciDescriptor, Vec<u8>), String> {
+    let json = serde_json::to_string(manifest)
+        .map_err(|error| format!("cannot marshal manifest: {error}"))?;
+    let mut bytes = Vec::with_capacity(json.len());
+    // Serde already escaped the JSON strings. Add the HTML escapes used by Go's encoder.
+    let Ok(()) = write_json_escaped::<Infallible>(&json, JsonEscaping::HtmlOnly, |fragment| {
+        bytes.extend_from_slice(fragment.as_bytes());
+        Ok(())
+    });
+    Ok((descriptor(IMAGE_MANIFEST_MEDIA_TYPE, &bytes), bytes))
 }
 
 struct CheckedZip<'a> {
     archive: ModuleZip<'a>,
     module_file: Vec<u8>,
-    files: Option<Vec<String>>,
+    files: Vec<String>,
 }
 
 fn check_module<'a>(
@@ -312,36 +377,34 @@ fn check_module<'a>(
 fn check_zip(
     bytes: &[u8],
     record_files: bool,
-) -> Result<(ModuleZip<'_>, Option<Vec<String>>), String> {
-    if bytes.len() as u64 > MAX_ZIP_BYTES {
+) -> Result<(ModuleZip<'_>, Vec<String>), String> {
+    if bytes.len() as u64 > MAX_ZIP_FILE {
         return Err(format!(
-            "module zip file is too large ({} bytes; limit is {MAX_ZIP_BYTES} bytes)",
+            "module zip file is too large ({} bytes; limit is {MAX_ZIP_FILE} bytes)",
             bytes.len()
         ));
     }
     let mut archive = open_zip(bytes).map_err(zip_error)?;
-    // ZipArchive indexes by name, which collapses repeated entries. Visit the
-    // original central directory names in order for Go's validation and file list.
-    const HEADER_LEN: usize = 46;
-    let invalid_zip = || "zip: not a valid zip file".to_owned();
-    let mut directory = bytes
+    let directory = bytes
         .get(archive.central_directory_start() as usize..)
         .ok_or_else(invalid_zip)?;
-    let mut files = record_files.then(Vec::new);
+    let files = check_zip_entries(&mut archive, directory, record_files)?;
+    Ok((archive, files))
+}
+
+fn check_zip_entries(
+    archive: &mut ModuleZip<'_>,
+    mut directory: &[u8],
+    record_files: bool,
+) -> Result<Vec<String>, String> {
+    // ZipArchive indexes by name, which collapses repeated entries. Visit the
+    // original central directory names in order for Go's validation and file list.
+    let mut files = Vec::new();
     let mut collisions = CollisionChecker::default();
     let mut invalid = Vec::new();
     let mut total = 0_u64;
     let mut module_file = false;
-    while directory.starts_with(b"PK\x01\x02") {
-        let header = directory.get(..HEADER_LEN).ok_or_else(invalid_zip)?;
-        let field_len = |index| u16::from_le_bytes([header[index], header[index + 1]]) as usize;
-        let name_end = HEADER_LEN + field_len(28);
-        let raw_name = directory
-            .get(HEADER_LEN..name_end)
-            .ok_or_else(invalid_zip)?;
-        directory = directory
-            .get(name_end + field_len(30) + field_len(32)..)
-            .ok_or_else(invalid_zip)?;
+    while let Some((raw_name, size)) = read_zip_entry(&mut directory)? {
         let raw_name = match std::str::from_utf8(raw_name) {
             Ok(name) => name,
             Err(_) => {
@@ -353,7 +416,7 @@ fn check_zip(
                 continue;
             }
         };
-        if let Some(files) = &mut files {
+        if record_files {
             files.push(raw_name.to_owned());
         }
         let name = raw_name.strip_suffix('/').unwrap_or(raw_name);
@@ -364,7 +427,6 @@ fn check_zip(
         }
         module_file |= name == MODULE_FILE;
         if !is_dir {
-            let size = u32::from_le_bytes(header[24..28].try_into().expect("fixed ZIP header"));
             let size = if size == u32::MAX {
                 let index = archive.index_for_name(raw_name).ok_or_else(invalid_zip)?;
                 archive.by_index_raw(index).map_err(zip_error)?.size()
@@ -372,16 +434,14 @@ fn check_zip(
                 u64::from(size)
             };
             total = total.saturating_add(size);
-            if matches!(name, MODULE_FILE | "LICENSE") && size > MAX_SPECIAL_FILE_BYTES {
-                invalid.push(format!(
-                    "{raw_name}: {name} file too large (max size is {MAX_SPECIAL_FILE_BYTES} bytes)"
-                ));
+            if let Err(message) = check_special_size(name, size) {
+                invalid.push(format!("{raw_name}: {message}"));
             }
         }
     }
-    if total > MAX_ZIP_BYTES {
+    if total > MAX_ZIP_FILE {
         return Err(format!(
-            "total uncompressed size of module contents too large (max size is {MAX_ZIP_BYTES} bytes)"
+            "total uncompressed size of module contents too large (max size is {MAX_ZIP_FILE} bytes)"
         ));
     }
     if !invalid.is_empty() {
@@ -390,49 +450,32 @@ fn check_zip(
     if !module_file {
         return Err("no cue.mod/module.cue file found".to_owned());
     }
-    Ok((archive, files))
+    Ok(files)
 }
 
-fn check_zip_path(
-    name: &str,
-    is_dir: bool,
-    collisions: &mut CollisionChecker,
-) -> Result<(), String> {
-    if !matches!(name, "." | "/") && !is_clean_path(name.strip_prefix('/').unwrap_or(name)) {
-        return Err("file path is not clean".to_owned());
+fn read_zip_entry<'a>(directory: &mut &'a [u8]) -> Result<Option<(&'a [u8], u32)>, String> {
+    if !directory.starts_with(b"PK\x01\x02") {
+        return Ok(None);
     }
-    check_file_path(name).map_err(|error| error.to_string())?;
-    if name == LOCAL_MODULE_FILE {
-        return Err("cue.mod/local-module.cue holds development-time configuration and is never part of a published module".to_owned());
-    }
-    collisions.check(name, is_dir)?;
-    let mut end = name.len();
-    for part in name.rsplit('/') {
-        let start = end - part.len();
-        if part.eq_ignore_ascii_case("cue.mod") {
-            if start != 0 {
-                return Err("cue.mod not in module root directory".to_owned());
-            }
-            if end == name.len() {
-                return Err("cue.mod is not a directory".to_owned());
-            }
-            if part != "cue.mod" {
-                return Err("cue.mod directories must have lowercase names".to_owned());
-            }
-            if name.eq_ignore_ascii_case(MODULE_FILE) && name != MODULE_FILE {
-                return Err("cue.mod/module.cue files must have lowercase names".to_owned());
-            }
-        }
-        end = start.saturating_sub(1);
-    }
-    Ok(())
+    const HEADER_LEN: usize = 46;
+    let header = directory.get(..HEADER_LEN).ok_or_else(invalid_zip)?;
+    let field_len = |index| u16::from_le_bytes([header[index], header[index + 1]]) as usize;
+    let name_end = HEADER_LEN + field_len(28);
+    let name = directory.get(HEADER_LEN..name_end).ok_or_else(invalid_zip)?;
+    *directory = directory
+        .get(name_end + field_len(30) + field_len(32)..)
+        .ok_or_else(invalid_zip)?;
+    let size = u32::from_le_bytes(header[24..28].try_into().expect("fixed ZIP header"));
+    Ok(Some((name, size)))
+}
+
+fn invalid_zip() -> String {
+    "zip: not a valid zip file".to_owned()
 }
 
 fn zip_error(error: ZipError) -> String {
     match error {
-        ZipError::InvalidArchive(_) | ZipError::FileNotFound => {
-            "zip: not a valid zip file".to_owned()
-        }
+        ZipError::InvalidArchive(_) | ZipError::FileNotFound => invalid_zip(),
         ZipError::UnsupportedArchive(_) => "zip: unsupported compression algorithm".to_owned(),
         _ => error.to_string(),
     }
@@ -458,7 +501,7 @@ fn same_tagged_zip(
     if tagged_zip.digest == zip.digest {
         return Some(zip.clone());
     }
-    if tagged_zip.size > MAX_ZIP_BYTES || tagged_file.digest != module_file.digest {
+    if tagged_zip.size > MAX_ZIP_FILE || tagged_file.digest != module_file.digest {
         return None;
     }
     let bytes = client
@@ -495,34 +538,13 @@ fn archive_hash(archive: &mut ModuleZip<'_>) -> Option<sha2::digest::Output<Sha2
     Some(hash.finalize())
 }
 
-fn push_blob(
-    client: &(impl OciRegistryClient + ?Sized),
-    location: &RegistryLocation,
-    descriptor: &OciDescriptor,
-    content: &[u8],
-) -> Result<(), String> {
-    if client
-        .blob_exists(location, &descriptor.digest)
-        .unwrap_or(false)
-    {
-        return Ok(());
-    }
-    client
-        .push_blob(location, descriptor, content)
-        .map_err(|error| registry_message(&error))
-}
-
 fn descriptor(media_type: &str, data: &[u8]) -> OciDescriptor {
     OciDescriptor {
         media_type: media_type.to_owned(),
-        digest: digest(data),
+        digest: sha256_digest(data),
         size: data.len() as u64,
         artifact_type: None,
     }
-}
-
-fn digest(data: &[u8]) -> String {
-    format!("sha256:{}", hex::encode(Sha256::digest(data)))
 }
 
 struct Layout<'a>(&'a Path);

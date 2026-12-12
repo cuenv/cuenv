@@ -14,12 +14,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use flate2::{Compression, write::GzEncoder};
-use sha2::{Digest, Sha256};
 
 use crate::auth::scope::Scope;
 use crate::registry::{
     CUE_MODULE_ARTIFACT_TYPE, CUE_MODULE_FILE_MEDIA_TYPE, DownloadedModuleArchive,
-    IMAGE_MANIFEST_MEDIA_TYPE, ZIP_MEDIA_TYPE,
+    IMAGE_MANIFEST_MEDIA_TYPE, ZIP_MEDIA_TYPE, sha256_digest,
 };
 
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,8 +35,10 @@ struct State {
     /// Exact request target, including the query, → scripted tags page.
     tag_pages: HashMap<String, (Vec<String>, Option<String>)>,
     bearer_token: Option<String>,
+    unscoped_push_challenge: bool,
     push_tokens: HashMap<String, Scope>,
     issued_token: Option<String>,
+    token_error: Option<Response>,
     direct_auth: Option<DirectAuth>,
     token_credential: Option<TokenCredential>,
     repository_access: Option<RepositoryAccess>,
@@ -75,6 +76,9 @@ impl State {
     }
 
     fn bearer_authorizes(&self, authorization: Option<&str>, repository: &str, write: bool) -> bool {
+        if self.unscoped_push_challenge && !write {
+            return true;
+        }
         let Some(expected) = &self.bearer_token else {
             return true;
         };
@@ -86,7 +90,7 @@ impl State {
         }
         self.push_tokens.get(token).is_some_and(|granted| {
             let required = if write {
-                Scope::repository_pull_push(repository)
+                Scope::repository_push(repository)
             } else {
                 Scope::repository_pull(repository)
             };
@@ -134,6 +138,7 @@ pub struct RecordedRequest {
     /// Path and query.
     pub target: String,
     pub authorization: Option<String>,
+    pub accept: Vec<String>,
     pub body: String,
 }
 
@@ -253,9 +258,24 @@ impl MockRegistry {
         state.push_tokens.clear();
     }
 
+    /// Allows anonymous pulls and requires a token for pushes without advertising a scope.
+    pub fn require_bearer_token_for_push(&self, token: &str) {
+        self.require_bearer_token(token);
+        self.lock().unscoped_push_challenge = true;
+    }
+
     /// Makes `/token` issue `token` instead of the one the registry requires.
     pub fn set_issued_token(&self, token: &str) {
         self.lock().issued_token = Some(token.to_owned());
+    }
+
+    /// Refuses requests to the token server with a plain-text forbidden response.
+    pub fn deny_token_requests(&self, message: &str) {
+        self.lock().token_error = Some(Response::new(
+            "403 Forbidden",
+            "text/plain",
+            message.as_bytes().to_vec(),
+        ));
     }
 
     /// Requires credentials at the `/token` realm. Without a refresh token configured,
@@ -470,10 +490,6 @@ fn json_response(status: &'static str, body: serde_json::Value) -> Response {
     Response::new(status, "application/json", body.to_string().into_bytes())
 }
 
-fn sha256_digest(bytes: &[u8]) -> String {
-    format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
-}
-
 #[derive(Clone)]
 struct Response {
     status: &'static str,
@@ -513,6 +529,7 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::
         parts.next().unwrap_or_default().to_owned(),
     );
     let mut authorization = None;
+    let mut accept = Vec::new();
     let mut content_length = 0u64;
     let mut content_range = String::new();
     let mut content_type = "application/octet-stream".to_owned();
@@ -527,6 +544,7 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::
             let value = value.trim().to_owned();
             match name.trim().to_ascii_lowercase().as_str() {
                 "authorization" => authorization = Some(value),
+                "accept" => accept.push(value),
                 "content-length" => content_length = value.parse().unwrap_or(0),
                 "content-range" => content_range = value,
                 "content-type" => content_type = value,
@@ -549,6 +567,7 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::
         method: method.clone(),
         target,
         authorization,
+        accept,
         body: String::from_utf8_lossy(&body).into_owned(),
     };
 
@@ -679,14 +698,14 @@ fn route(
     };
     let write = matches!(request.method.as_str(), "POST" | "PATCH" | "PUT");
     if !state.bearer_authorizes(authorization, endpoint.repository(), write) {
-        return bearer_challenge(addr, endpoint.repository(), write);
+        return bearer_challenge(addr, endpoint.repository(), write, state.unscoped_push_challenge);
     }
     if let Some(access) = &state.repository_access
         && !endpoint.repository().is_empty()
         && !(access.allowed)(endpoint.repository())
     {
         return if access.deny_with_unauthorized {
-            bearer_challenge(addr, endpoint.repository(), write)
+            bearer_challenge(addr, endpoint.repository(), write, state.unscoped_push_challenge)
         } else {
             json_response(
                 "403 Forbidden",
@@ -905,21 +924,23 @@ fn direct_auth_error(authorization: Option<&str>, challenge: &str, invalid: &str
     response
 }
 
-fn bearer_challenge(addr: SocketAddr, repository: &str, write: bool) -> Response {
+fn bearer_challenge(addr: SocketAddr, repository: &str, write: bool, unscoped: bool) -> Response {
     let mut response = Response::new("401 Unauthorized", "application/json", Vec::new());
-    let actions = if write { "pull,push" } else { "pull" };
-    response.headers.push((
-        "WWW-Authenticate",
-        format!(
-            "Bearer realm=\"http://{addr}/token\",service=\"mock\",scope=\"repository:{repository}:{actions}\""
-        ),
-    ));
+    let mut challenge = format!("Bearer realm=\"http://{addr}/token\",service=\"mock\"");
+    if !unscoped {
+        let actions = if write { "pull,push" } else { "pull" };
+        challenge.push_str(&format!(",scope=\"repository:{repository}:{actions}\""));
+    }
+    response.headers.push(("WWW-Authenticate", challenge));
     response
 }
 
 /// The OCI token server: `GET` issues tokens (to Basic credentials if required), `POST` handles
 /// refresh grants.
 fn token_endpoint(state: &mut State, request: &RecordedRequest) -> Response {
+    if let Some(error) = &state.token_error {
+        return error.clone();
+    }
     let unauthorized = || json_response("401 Unauthorized", serde_json::json!({}));
     if request.method == "POST" {
         let Some(TokenCredential::RefreshToken(expected)) = &state.token_credential else {

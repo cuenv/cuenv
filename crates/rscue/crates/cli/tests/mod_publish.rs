@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use rscue_loader::testing::MockRegistry;
+use rscue_loader::testing::{MockRegistry, TokenCredential};
 
 const VERSION: &str = "v0.1.0";
 const MODULE: &str = "example.com/publish";
@@ -254,11 +254,29 @@ fn export_fetches_a_module_published_by_rscue() {
         format!("package consumer\n\nimport \"{MODULE}@v0:example\"\n\nresult: example.value\n"),
     )
     .unwrap();
+    let before_fetch = registry.recorded_requests().len();
     assert_output(
         run(&consumer, &registry, &["export"]),
         0,
         "{\n    \"result\": 42\n}\n",
         "",
+    );
+    let requests = registry.recorded_requests();
+    let manifest = requests[before_fetch..]
+        .iter()
+        .find(|request| request.target.contains("/manifests/"))
+        .unwrap();
+    assert_eq!(
+        manifest.accept,
+        [
+            "application/vnd.oci.image.manifest.v1+json",
+            "application/vnd.oci.image.index.v1+json",
+            "application/vnd.oci.artifact.manifest.v1+json",
+            "application/vnd.docker.distribution.manifest.v1+json",
+            "application/vnd.docker.distribution.manifest.v2+json",
+            "application/vnd.docker.distribution.manifest.list.v2+json",
+            "*/*",
+        ]
     );
 }
 
@@ -314,4 +332,191 @@ fn publish_dry_run_surfaces_invalid_registry_logins() {
         );
     }
     assert!(registry.requests().is_empty());
+}
+
+#[test]
+fn malformed_inline_registry_config_has_go_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    write_module(dir.path(), "self");
+
+    for args in [
+        &["mod", "publish", "-n", VERSION][..],
+        &["mod", "resolve", "example.com/publish@v0.1.0"][..],
+        &["login"][..],
+    ] {
+        assert_output(
+            run_with_registry(dir.path(), "inline:{", args),
+            1,
+            "",
+            "bad value for registry: invalid registry configuration file: expected '}', found 'EOF'\n",
+        );
+    }
+}
+
+#[test]
+fn unknown_default_registry_field_has_go_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    write_module(dir.path(), "self");
+    let registry = r#"inline:{defaultRegistry:{registry:"h+insecure",bogus:1}}"#;
+
+    for args in [
+        &["mod", "publish", "-n", VERSION][..],
+        &["mod", "resolve", "example.com/publish@v0.1.0"][..],
+        &["login"][..],
+    ] {
+        assert_output(
+            run_with_registry(dir.path(), registry, args),
+            1,
+            "",
+            "bad value for registry: invalid configuration file: defaultRegistry.bogus: field not allowed\n",
+        );
+    }
+}
+
+#[test]
+fn publish_reports_failure_to_create_the_temporary_zip() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    write_module(dir.path(), "self");
+    let missing = scratch.path().join("missing");
+
+    let output = command(dir.path(), "localhost:5762+insecure", scratch.path())
+        .env("TMPDIR", &missing)
+        .env("TEMP", &missing)
+        .env("TMP", &missing)
+        .args(["mod", "publish", "-n", VERSION])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let prefix = format!("open {}/cue-publish-", missing.display());
+    let suffix = ": no such file or directory\n";
+    assert_eq!(output.status.code(), Some(1), "{stderr:?}");
+    assert!(output.stdout.is_empty());
+    let name = stderr
+        .strip_prefix(&prefix)
+        .and_then(|stderr| stderr.strip_suffix(suffix))
+        .unwrap_or_else(|| panic!("unexpected diagnostic: {stderr:?}"));
+    assert!(name.parse::<u32>().is_ok(), "{name}");
+}
+
+#[test]
+fn trailing_brace_in_module_metadata_has_go_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    write_module(dir.path(), "self");
+
+    for (file, body, line) in [
+        ("local-module.cue", "{}\n}{\n".to_owned(), 2),
+        (
+            "module.cue",
+            format!("module: \"{MODULE}@v0\"\nlanguage: version: \"v0.18.0\"\nsource: kind: \"self\"\n}}{{\n"),
+            4,
+        ),
+    ] {
+        fs::write(dir.path().join("cue.mod").join(file), body).unwrap();
+        for (args, prefix) in [
+            (&["mod", "publish", "-n", VERSION][..], ""),
+            (&["export"][..], "./"),
+            (&["vet", "-c=false"][..], "./"),
+        ] {
+            assert_output(
+                run_with_registry(dir.path(), "none", args),
+                1,
+                "",
+                &format!(
+                    "invalid module file syntax: expected 'EOF', found '}}':\n    {prefix}cue.mod/{file}:{line}:1\n"
+                ),
+            );
+        }
+        if file == "local-module.cue" {
+            fs::remove_file(dir.path().join("cue.mod").join(file)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn publish_reports_a_forbidden_token_response_as_an_http_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    write_module(dir.path(), "self");
+    registry.require_bearer_token("required");
+    registry.deny_token_requests("no");
+
+    assert_output(
+        run(dir.path(), &registry, &["mod", "publish", VERSION]),
+        1,
+        "",
+        &format!(
+            "cannot put module \"{MODULE}@{VERSION}\" to registry \"{}\": 403 Forbidden: no\n",
+            registry.host()
+        ),
+    );
+}
+
+#[test]
+fn publish_reports_a_freshly_issued_token_rejection_as_forbidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    write_module(dir.path(), "self");
+    registry.require_bearer_token("required");
+    registry.set_issued_token("rejected");
+
+    assert_output(
+        run(dir.path(), &registry, &["mod", "publish", VERSION]),
+        1,
+        "",
+        &format!(
+            "cannot put module \"{MODULE}@{VERSION}\" to registry \"{}\": \
+             403 Forbidden: unauthorized response with freshly acquired auth token\n",
+            registry.host()
+        ),
+    );
+}
+
+#[test]
+fn publish_requests_push_scope_then_empty_scope_after_an_unscoped_challenge() {
+    let dir = tempfile::tempdir().unwrap();
+    write_module(dir.path(), "self");
+    let registry = MockRegistry::start();
+    registry.require_bearer_token_for_push("required");
+    registry.require_token_credentials(TokenCredential::basic("test", "secret"));
+
+    assert_output(
+        run(dir.path(), &registry, &["mod", "publish", VERSION]),
+        1,
+        "",
+        &format!(
+            "cannot put module \"{MODULE}@{VERSION}\" to registry \"{}\": 401 Unauthorized: {{}}\n",
+            registry.host()
+        ),
+    );
+    let requests = registry.recorded_requests();
+    let trace: Vec<_> = requests
+        .iter()
+        .map(|request| (request.method.as_str(), request.target.as_str()))
+        .collect();
+    assert_eq!(
+        trace,
+        [
+            ("HEAD", "/v2/example.com/publish/blobs/sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"),
+            ("POST", "/v2/example.com/publish/blobs/uploads/"),
+            ("GET", "/token?scope=repository%3Aexample.com%2Fpublish%3Apush&service=mock"),
+            ("GET", "/token?scope=&service=mock"),
+        ]
+    );
+    assert!(requests.iter().all(|request| request.accept.is_empty()));
+}
+
+#[test]
+fn trailing_brace_in_a_cue_file_has_go_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("data.cue"), "package example\nvalue: 42\n}{\n").unwrap();
+
+    for args in [&["export"][..], &["vet", "-c=false"][..]] {
+        assert_output(
+            run_with_registry(dir.path(), "none", args),
+            1,
+            "",
+            "expected 'EOF', found '}':\n    ./data.cue:3:1\n",
+        );
+    }
 }

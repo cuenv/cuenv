@@ -104,7 +104,7 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
             version: flags.positional[0].to_owned(),
             dry_run: flags.enabled("dry-run"),
             json: flags.enabled("json"),
-            out: flags.values.get("out").copied().unwrap_or("").to_owned(),
+            out: flags.values.get("out").map(|value| (*value).to_owned()),
         }),
         "resolve" => ModCommand::Resolve(ModResolveArgs {
             args: positional,

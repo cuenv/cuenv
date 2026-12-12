@@ -3,14 +3,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chrono::{DateTime, FixedOffset};
-use rscue_core::MemoryFileSystem;
+use rscue_core::{MemoryFileSystem, OsFileSystem};
+use rscue_loader::SourceKind;
 use rscue_loader::vcs::{self, Vcs, VcsError, VcsStatus, root_license_file};
+
+#[test]
+fn finds_a_git_worktree_via_the_supplied_file_system() {
+    let fs = MemoryFileSystem::new();
+    fs.add_file("/repo/.git", b"gitdir: /worktree\n");
+
+    let vcs = vcs::new(&fs, SourceKind::Git, Path::new("/repo/nested")).unwrap();
+    assert_eq!(vcs.root(), Path::new("/repo"));
+}
 
 #[test]
 fn missing_git_repository_reports_the_requested_directory() {
     let temp = tempfile::tempdir().unwrap();
     let directory = temp.path().canonicalize().unwrap();
-    let error = vcs::new("git", &directory).unwrap_err();
+    let error = vcs::new(&OsFileSystem, SourceKind::Git, &directory).unwrap_err();
 
     assert_eq!(
         error.to_string(),
@@ -29,7 +39,7 @@ fn git_status_reports_head_and_only_checks_the_requested_paths() {
     let module = root.join("nested");
     fs::write(root.join("LICENSE"), "changed license\n").unwrap();
 
-    let vcs = vcs::new("git", &module).unwrap();
+    let vcs = vcs::new(&OsFileSystem, SourceKind::Git, &module).unwrap();
     assert_eq!(vcs.root(), root);
     let status = vcs.status(&[&module]).unwrap();
     assert!(!status.uncommitted);
@@ -50,7 +60,7 @@ fn git_lists_only_tracked_files_relative_to_the_requested_directory() {
     let Some((_temp, root)) = repository_with_module() else {
         return;
     };
-    let vcs = vcs::new("git", &root).unwrap();
+    let vcs = vcs::new(&OsFileSystem, SourceKind::Git, &root).unwrap();
 
     assert_eq!(
         vcs.list_files(Path::new("nested"), &[]).unwrap(),

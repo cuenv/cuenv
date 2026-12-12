@@ -6,14 +6,13 @@ use std::path::{Path, PathBuf};
 use rscue_core::FileSystem;
 use rscue_loader::{MODULE_FILE, ModFileParser, ModuleFile};
 
+use super::mod_common::plain;
 use crate::error::{CliError, read_path_error, vfs_path_error};
 
 /// The nearest directory at or above `dir` holding `cue.mod` (Go `findModuleRoot`).
 pub fn find_module_root(fs: &impl FileSystem, dir: &Path) -> Result<PathBuf, CliError> {
     if inside_cue_mod(dir) {
-        return Err(CliError::Plain(
-            "cannot run this command inside the cue.mod directory".into(),
-        ));
+        return Err(plain("cannot run this command inside the cue.mod directory"));
     }
     for dir in dir.ancestors() {
         let path = dir.join("cue.mod");
@@ -24,7 +23,7 @@ pub fn find_module_root(fs: &impl FileSystem, dir: &Path) -> Result<PathBuf, Cli
             return Ok(dir.to_path_buf());
         }
     }
-    Err(CliError::Plain("module root not found".into()))
+    Err(plain("module root not found"))
 }
 
 /// Reads `cue.mod/module.cue` of the module enclosing `dir` (Go `readModuleFile`).

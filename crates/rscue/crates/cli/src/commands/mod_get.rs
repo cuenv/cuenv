@@ -4,7 +4,7 @@ use rscue_core::{FileSystem, OsFileSystem};
 use rscue_loader::modload::update_versions;
 use rscue_loader::{CueModFileParser, MODULE_FILE};
 
-use super::mod_common::{new_registry, suggest_mod_command, write_file_if_changed};
+use super::mod_common::{new_registry, plain, suggest_mod_command, write_file_if_changed};
 use super::module_root::find_module_root;
 use crate::args::ModGetArgs;
 use crate::error::{CliError, read_path_error};
@@ -30,12 +30,12 @@ impl CliCommand for ModGetCommand {
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
         let fs = OsFileSystem;
         let parser = CueModFileParser;
-        let registry = new_registry(&parser).map_err(|error| CliError::Plain(error.to_string()))?;
+        let registry = new_registry(&parser).map_err(plain)?;
         let root = find_module_root(&fs, &ctx.work_dir)?;
         let module = update_versions(&fs, &parser, &root, &registry, &self.args.args)
             .map_err(suggest_mod_command)?;
         let data = module.format_checked().map_err(|error| {
-            CliError::Plain(format!(
+            plain(format!(
                 "internal error: invalid module.cue file generated: {error}"
             ))
         })?;

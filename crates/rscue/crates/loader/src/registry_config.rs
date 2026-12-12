@@ -110,6 +110,15 @@ impl CueRegistryConfig {
     /// registry configs are plain data in practice. References, `let`, expressions and defaults are rejected.
     pub fn parse_config(source: &str, filename: &str) -> Result<Self, LoaderError> {
         let root = parse_static_cue(Path::new(filename), source).map_err(|e| match e {
+            LoaderError::PlainDiagnostic(diagnostic) => match diagnostic
+                .strip_prefix("invalid module file syntax: ")
+                .and_then(|diagnostic| diagnostic.split_once(":\n"))
+            {
+                Some((message, _)) => config_error(format!(
+                    "invalid registry configuration file: {message}"
+                )),
+                None => LoaderError::PlainDiagnostic(diagnostic),
+            },
             LoaderError::InvalidModuleFile { message, .. } => config_error(format!(
                 "invalid registry configuration file '{filename}': {message}"
             )),
@@ -123,22 +132,20 @@ impl CueRegistryConfig {
                     for (prefix, reg) in expect_struct(value, key)? {
                         check_module_prefix(prefix)?;
                         let label = go_quote(prefix, '"');
-                        let target =
-                            parse_registry_object(reg, &format!("moduleRegistries.{label}"))
-                                .map_err(|e| {
-                                    prefixed(
-                                        e,
-                                        &format!("invalid registry configuration in {label}"),
-                                    )
-                                })?;
+                        let target = parse_registry_object(
+                            reg,
+                            &format!("moduleRegistries.{label}"),
+                            &format!("invalid registry configuration in {label}"),
+                        )?;
                         module_registries.push((prefix.clone(), target));
                     }
                 }
                 "defaultRegistry" => {
-                    default_registry = Some(
-                        parse_registry_object(value, key)
-                            .map_err(|e| prefixed(e, "invalid default registry configuration"))?,
-                    );
+                    default_registry = Some(parse_registry_object(
+                        value,
+                        key,
+                        "invalid default registry configuration",
+                    )?);
                 }
                 other => return Err(not_allowed(other)),
             }
@@ -325,7 +332,12 @@ fn join_repo(prefix: &str, path: &str) -> String {
 }
 
 /// Parses a `#registry` object (`registry!`, `pathEncoding?`, `prefixForTags?`, `stripPrefix?`).
-fn parse_registry_object(value: &ModValue, field: &str) -> Result<RegistryTarget, LoaderError> {
+fn parse_registry_object(
+    value: &ModValue,
+    field: &str,
+    context: &str,
+) -> Result<RegistryTarget, LoaderError> {
+    let invalid_registry = |message| config_error(format!("{context}: {message}"));
     let mut registry = None;
     let mut path_encoding = PathEncoding::Path;
     let mut prefix_for_tags = String::new();
@@ -339,7 +351,7 @@ fn parse_registry_object(value: &ModValue, field: &str) -> Result<RegistryTarget
                     "hashAsRepo" => PathEncoding::HashAsRepo,
                     "hashAsTag" => PathEncoding::HashAsTag,
                     other => {
-                        return Err(config_error(format!(
+                        return Err(invalid_registry(format!(
                             "invalid pathEncoding {}",
                             go_quote(other, '"')
                         )));
@@ -348,7 +360,7 @@ fn parse_registry_object(value: &ModValue, field: &str) -> Result<RegistryTarget
             }
             ("prefixForTags", ModValue::Str(s)) => {
                 if !s.is_empty() && !is_valid_tag(s) {
-                    return Err(config_error(format!(
+                    return Err(invalid_registry(format!(
                         "invalid tag prefix {}",
                         go_quote(s, '"')
                     )));
@@ -367,16 +379,16 @@ fn parse_registry_object(value: &ModValue, field: &str) -> Result<RegistryTarget
     let registry =
         registry.ok_or_else(|| config_error(format!("{field}.registry: field is required")))?;
     // Like Go, these invariants also apply to `none` (whose repository is empty).
-    let mut target = parse_registry(registry)?;
+    let mut target = parse_registry(registry).map_err(|error| prefixed(error, context))?;
     if strip_prefix {
         if path_encoding != PathEncoding::Path {
-            return Err(config_error(
-                "cannot strip prefix unless using path encoding",
+            return Err(invalid_registry(
+                "cannot strip prefix unless using path encoding".to_owned(),
             ));
         }
         if target.repository.is_empty() {
-            return Err(config_error(
-                "use of stripPrefix requires a non-empty repository within the registry",
+            return Err(invalid_registry(
+                "use of stripPrefix requires a non-empty repository within the registry".to_owned(),
             ));
         }
     }

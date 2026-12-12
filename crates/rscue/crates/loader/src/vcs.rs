@@ -7,9 +7,10 @@ use std::process::Command;
 
 use chrono::{DateTime, FixedOffset, Local};
 use rscue_core::vfs::FileMetadata;
-use rscue_core::{FileSystem, OsFileSystem, VfsErrorKind};
+use rscue_core::{FileSystem, VfsErrorKind};
 
-use crate::import_path::{clean_path, resolve_path};
+use crate::import_path::{clean_path, relative_path, resolve_path};
+use crate::modfile::SourceKind;
 use crate::modload_error::{format_path_error, format_vfs_path_error};
 use crate::module::go_quote;
 
@@ -112,18 +113,22 @@ fn git_path(path: &[u8]) -> PathBuf {
 }
 
 /// Finds the repository whose working tree contains `dir`.
-pub fn new(kind: &str, dir: &Path) -> Result<GitVcs, VcsError> {
-    if kind != "git" {
+pub fn new(
+    fs: &(impl FileSystem + ?Sized),
+    kind: SourceKind,
+    dir: &Path,
+) -> Result<GitVcs, VcsError> {
+    if kind != SourceKind::Git {
         return Err(VcsError(format!(
             "unrecognized VCS type {}",
-            go_quote(kind, '"')
+            go_quote(kind.as_str(), '"')
         )));
     }
 
     let cleaned = clean_path(dir);
     let root = cleaned
         .ancestors()
-        .find(|dir| OsFileSystem.exists(&dir.join(".git")));
+        .find(|dir| fs.exists(&dir.join(".git")));
     match root {
         Some(root) => Ok(GitVcs {
             root: if root.as_os_str().is_empty() {
@@ -148,18 +153,8 @@ pub fn root_license_file(
     working_dir: &Path,
 ) -> Result<Option<PathBuf>, VcsError> {
     let license = vcs.root().join("LICENSE");
-    let display_path = || {
-        clean_path(working_dir)
-            .ancestors()
-            .enumerate()
-            .find_map(|(levels, dir)| {
-                let suffix = license.strip_prefix(dir).ok()?;
-                let mut relative: PathBuf = std::iter::repeat_n("..", levels).collect();
-                relative.push(suffix);
-                Some(relative)
-            })
-            .unwrap_or_else(|| license.clone())
-    };
+    let display_path =
+        || relative_path(&clean_path(working_dir), &license).unwrap_or_else(|| license.clone());
 
     match fs.symlink_metadata(&license) {
         Ok(FileMetadata::File { .. }) => {}

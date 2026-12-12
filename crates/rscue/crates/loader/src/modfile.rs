@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 use std::ops::Bound::{Included, Unbounded};
 use std::path::Path;
+use std::str::FromStr;
 
 use crate::error::LoaderError;
 use crate::import_path::{compare_semver, semver_major, split_module_version};
+use crate::module::go_quote;
 
 /// Path to the published module file, relative to the module root.
 pub const MODULE_FILE: &str = "cue.mod/module.cue";
@@ -62,9 +64,37 @@ pub struct LanguageConfig {
 }
 
 /// `source` block inside `cue.mod/module.cue`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceConfig {
-    pub kind: String,
+    pub kind: SourceKind,
+}
+
+/// Selects the files published for a module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    Self_,
+    Git,
+}
+
+impl SourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Self_ => "self",
+            Self::Git => "git",
+        }
+    }
+}
+
+impl FromStr for SourceKind {
+    type Err = String;
+
+    fn from_str(kind: &str) -> Result<Self, Self::Err> {
+        match kind {
+            "self" => Ok(Self::Self_),
+            "git" => Ok(Self::Git),
+            _ => Err(format!("unrecognized source kind {}", go_quote(kind, '"'))),
+        }
+    }
 }
 
 /// Single dependency entry in `deps`.
@@ -376,9 +406,10 @@ pub struct CueModFileParser;
 
 impl CueModFileParser {
     fn decode_fields(
-        path: &Path,
+        doc: &tidy::ModuleSource<'_>,
         root: &BTreeMap<String, ModValue>,
     ) -> Result<ModuleFile, LoaderError> {
+        let path = doc.path;
         let mut mf = ModuleFile::default();
         if let Some(mod_val) = root.get("module") {
             let raw = mod_val
@@ -433,7 +464,7 @@ impl CueModFileParser {
                         span: None,
                     })?;
                 mf.source = Some(SourceConfig {
-                    kind: kind.to_owned(),
+                    kind: doc.source_kind(kind).map_err(LoaderError::PlainDiagnostic)?,
                 });
             }
         }
@@ -639,7 +670,7 @@ deps: {
         assert_eq!(kmf.base_module, "tartan.rawkode.academy/kanban");
         assert_eq!(kmf.major_version.as_deref(), Some("v0"));
         assert_eq!(kmf.language.as_ref().unwrap().version, "v0.14.1");
-        assert_eq!(kmf.source.as_ref().unwrap().kind, "self");
+        assert_eq!(kmf.source.as_ref().unwrap().kind, SourceKind::Self_);
         assert_eq!(
             kmf.deps["tartan.rawkode.academy/issues@v0"].v.as_deref(),
             Some("v0.10.0")

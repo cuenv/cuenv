@@ -4,9 +4,10 @@
 use rscue_core::{FileSystem, OsFileSystem};
 use rscue_loader::{CueModFileParser, CueRegistryConfig, ModFileParser, module};
 
+use super::mod_common::{plain, registry_config_error};
 use super::module_root::read_module_file;
 use crate::args::ModResolveArgs;
-use crate::error::{CliError, plain_message};
+use crate::error::CliError;
 use crate::traits::{CliCommand, CliContext};
 
 /// Executes `rscue mod resolve [--deps] [module[@version] ...]`.
@@ -52,14 +53,10 @@ impl ModResolveCommand {
         fs: &impl FileSystem,
         parser: &impl ModFileParser,
     ) -> Result<i32, CliError> {
-        let config = CueRegistryConfig::from_env().map_err(|e| {
-            CliError::Plain(format!("bad value for registry: {}", plain_message(e)))
-        })?;
+        let config = CueRegistryConfig::from_env().map_err(registry_config_error)?;
         if self.args.deps {
             if !self.args.args.is_empty() {
-                return Err(CliError::Plain(
-                    "cannot specify module arguments with --deps flag".into(),
-                ));
+                return Err(plain("cannot specify module arguments with --deps flag"));
             }
             return self.resolve_deps(fs, parser, &config, ctx);
         }
@@ -80,7 +77,7 @@ impl ModResolveCommand {
             } else {
                 arg
             };
-            let invalid = |e: module::Error| CliError::Plain(format!("invalid module path: {e}"));
+            let invalid = |e: module::Error| plain(format!("invalid module path: {e}"));
             let (base, version) = match arg.split_once('@') {
                 Some((base, version)) => {
                     module::parse_version(arg).map_err(invalid)?;
@@ -91,7 +88,7 @@ impl ModResolveCommand {
                     (arg, "")
                 }
             };
-            let reference = reference(&config, base, version, arg).map_err(CliError::Plain)?;
+            let reference = reference(&config, base, version, arg).map_err(plain)?;
             ctx.stdout.write_str(&format!("{reference}\n"))?;
             ctx.stdout.flush()?;
         }

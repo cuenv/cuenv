@@ -3204,8 +3204,7 @@ deps: {
 
     #[test]
     fn oci_cache_miss_downloads_extracts_to_disk_and_hits_cache_on_reload() {
-        use crate::registry::{CueRegistryConfig, UreqOciRegistryClient};
-        use sha2::{Digest, Sha256};
+        use crate::registry::{CueRegistryConfig, UreqOciRegistryClient, sha256_digest};
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::thread;
@@ -3241,8 +3240,8 @@ deps: {
             zw.write_all(b"package sub\nval: \"from-oci\"\n").unwrap();
             zw.finish().unwrap();
         }
-        let zip_digest = format!("sha256:{}", hex::encode(Sha256::digest(&zip_bytes)));
-        let mod_digest = format!("sha256:{}", hex::encode(Sha256::digest(ext_mod)));
+        let zip_digest = sha256_digest(&zip_bytes);
+        let mod_digest = sha256_digest(ext_mod);
         let manifest_json = serde_json::json!({
             "schemaVersion": 2,
             "mediaType": "application/vnd.oci.image.manifest.v1+json",
