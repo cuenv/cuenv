@@ -37,29 +37,19 @@ const KNOWN_GAPS: &[(&str, usize, &str)] = &[
         "loader: rejects explicitly named cue.mod/module.cue outside cue.mod",
     ),
     (
-        "inside_cuemod",
-        18,
-        "loader: permits loading a parent package from cue.mod",
-    ),
-    (
-        "inside_cuemod",
-        19,
-        "loader: permits loading a parent package from cue.mod",
-    ),
-    (
-        "inside_cuemod",
-        20,
-        "loader: permits loading a parent file from cue.mod",
-    ),
-    (
-        "inside_cuemod",
-        21,
-        "loader: permits loading a parent file from cue.mod",
-    ),
-    (
         "modload_unreadable_file",
         13,
         "loader: unreadable dependency errors lack import context",
+    ),
+    ("mod_absolute_package", 18, "cue cmd is not implemented"),
+    ("mod_absolute_package", 19, "cue cmd is not implemented"),
+    ("mod_absolute_package", 21, "cue cmd is not implemented"),
+    ("mod_absolute_package", 22, "cue cmd is not implemented"),
+    ("mod_absolute_package", 25, "cue cmd is not implemented"),
+    (
+        "mod_absolute_package",
+        29,
+        "vet -d renders conflicts against the synthetic eval expression instead of Go's source positions",
     ),
     (
         "modtidy_with_build_attrs",

@@ -917,3 +917,205 @@ fn absolute_package_reports_ambiguity_between_modules() {
         );
     }
 }
+
+#[test]
+fn main_module_requires_a_language_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "main.cue", "package main\nresult: 42\n");
+    write(root, "cue.mod/module.cue", "module: \"example.com/main@v0\"\n");
+
+    assert_load_error(
+        root,
+        "no language version declared in module.cue; run 'cue mod fix'\n",
+    );
+    let output = run(root, "none", &["vet"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        b"no language version declared in module.cue; run 'cue mod fix'\n"
+    );
+}
+
+#[test]
+fn main_module_schema_and_default_majors_are_validated() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(&root, "main.cue", "package main\nresult: 42\n");
+
+    for (source, expected) in [
+        (
+            "language: version: \"v0.18.0\"\nfoo: 1\n",
+            "foo: field not allowed:\n    ./cue.mod/module.cue:3:1\n".to_owned(),
+        ),
+        (
+            "language: version: \"v0.99.0\"\n",
+            "language version \"v0.99.0\" declared in module.cue is too new for current language version \"v0.18.0\"\n".to_owned(),
+        ),
+        (
+            concat!(
+                "language: version: \"v0.18.0\"\n",
+                "deps: \"example.com/dep@v0\": {v: \"v0.1.0\", default: true}\n",
+                "deps: \"example.com/dep@v1\": {v: \"v1.0.0\", default: true}\n",
+            ),
+            format!(
+                "invalid module file {}: multiple default major versions found for example.com/dep\n",
+                root.join("cue.mod/module.cue").display()
+            ),
+        ),
+    ] {
+        write(
+            &root,
+            "cue.mod/module.cue",
+            &format!("module: \"example.com/main@v0\"\n{source}"),
+        );
+        for command in ["eval", "export", "vet"] {
+            let output = run(&root, "none", &[command]);
+            assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
+            assert!(output.stdout.is_empty(), "{command}: {output:?}");
+            assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{command}");
+        }
+    }
+}
+
+#[test]
+fn a_misplaced_package_version_reports_module_lookup_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    module(root, "main", "");
+    let output = run(root, "none", &["export", "example.com/dep/lib:lib@v0.1.0"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        b"cannot find package \"example.com/dep/lib\": malformed import path \"example.com/dep/lib:lib@v0.1.0\": package qualifier must not contain a version; use path@version:qualifier syntax\n"
+    );
+}
+
+#[test]
+fn an_empty_version_reports_the_missing_package_name_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let target = "example.com/dep/lib@";
+    let name_error = "cannot determine package name for \"example.com/dep/lib@\"; set it explicitly with ':'";
+    let path_error = "malformed import path \"example.com/dep/lib@\": invalid char '@'";
+    let standalone = format!("{name_error}\n{path_error}\n");
+    let in_module = format!("{name_error}\ncannot find package \"{target}\": {path_error}\n");
+
+    for expected in [standalone, in_module] {
+        let output = run(root, "none", &["export", target]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+        module(root, "main", "");
+    }
+}
+
+#[test]
+fn an_absolute_filesystem_path_is_normalized_before_version_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let parent_steps = std::iter::repeat_n("../", root.ancestors().count() - 1).collect::<String>();
+    let expected = format!(
+        "malformed import path \"./{parent_steps}abs/path\": invalid path element \".\"\n"
+    );
+    let output = run(&root, "none", &["export", "/abs/path@v0.1.0"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+}
+
+#[test]
+fn a_slash_after_a_version_is_a_file_argument() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = "example.com/dep/lib@v0.1.0/x";
+    for source in [None, Some("x: 1\n")] {
+        if let Some(source) = source {
+            write(dir.path(), target, source);
+        }
+        let output = run(dir.path(), "none", &["export", target]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("no encoding specified for file \"{target}\"\n")
+        );
+    }
+}
+
+#[test]
+fn loading_from_inside_cue_mod_reports_the_working_directory_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    module(root, "main", "");
+    write(root, "main.cue", "package main\nresult: 42\n");
+
+    for target in [".", "..", "../main.cue"] {
+        let output = run(&root.join("cue.mod"), "none", &["export", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}: {output:?}");
+        assert!(output.stdout.is_empty(), "{target}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "cannot load packages inside the cue.mod directory\n",
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn an_explicit_default_qualifier_has_no_absolute_package_dependency() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = MockRegistry::start();
+    let host = format!("{}+insecure", registry.host());
+    registry.push_module(
+        "example.com/dep",
+        "v0.1.0",
+        &[
+            ("cue.mod/module.cue", "module: \"example.com/dep@v0\"\nlanguage: version: \"v0.18.0\"\n"),
+            ("root.cue", "package dep\nvalue: 1\n"),
+        ],
+    );
+    registry.push_module(
+        "example.com/q",
+        "v0.1.0",
+        &[
+            ("cue.mod/module.cue", "module: \"example.com/q@v0\"\nlanguage: version: \"v0.18.0\"\n"),
+            ("lib/lib.cue", "package lib\nvalue: 2\n"),
+        ],
+    );
+    for (target, path) in [
+        ("example.com/dep@v0.1.0:dep", "example.com/dep@v0"),
+        ("example.com/q/lib@v0.1.0:lib", "example.com/q/lib@v0"),
+        ("example.com/dep@latest:dep", "example.com/dep@v0"),
+    ] {
+        let output = run(dir.path(), &host, &["export", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}: {output:?}");
+        assert!(output.stdout.is_empty(), "{target}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("no dependency found for package \"{path}\"\n")
+        );
+    }
+}
+
+#[test]
+fn invalid_working_module_is_reported_for_nested_packages_and_data_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "cue.mod/module.cue", "module: \"example.com/main@v0\"\n");
+    module(&root.join("sub"), "sub", "");
+    write(root, "sub/main.cue", "package sub\nresult: 42\n");
+    write(root, "data.json", "{\"result\": 42}\n");
+
+    for target in ["./sub", "sub/main.cue", "data.json"] {
+        let output = run(root, "none", &["export", target]);
+        assert_eq!(output.status.code(), Some(1), "{target}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "no language version declared in module.cue; run 'cue mod fix'\n",
+            "{target}"
+        );
+    }
+}

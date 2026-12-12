@@ -219,7 +219,7 @@ pub fn parse_data_file<F: FileSystem>(
                         path: spec.path.clone(),
                         doc_index,
                         value,
-                    })
+                        })
                     .collect()),
                 other => Ok(vec![DataDocument {
                     path: spec.path.clone(),
@@ -484,34 +484,29 @@ fn evaluate_inputs<F: FileSystem + 'static>(
 
     let mut source_map = InMemorySourceMap::new();
     let mut loader_diags = VecDiagnosticSink::new();
-    let base_loaded = if classified.cue_targets.is_empty() {
-        make_empty_loaded_result(req.eval_options.package_name.clone())
-    } else {
-        load_cue_targets_with_fs(
-            fs,
-            &ctx.work_dir,
-            &classified.cue_targets,
-            req.eval_options,
-            &mut source_map,
-            &mut loader_diags,
-        )
-        .map_err(|err| {
-            if let rscue_loader::LoaderError::PlainDiagnostic(message) = err {
-                return CliError::Plain(message);
-            }
-            if matches!(err, rscue_loader::LoaderError::ImportDiagnostic { .. }) {
-                return CliError::Plain(err.to_string());
-            }
-            let mut diags = loader_diags.take();
-            if diags.is_empty() {
-                // The loader emits every failure it returns; never fail silently if one is missed.
-                diags.push(err.to_diagnostic());
-            }
-            let count = diags.len();
-            let _ = ctx.emit_diagnostics(&diags, &source_map);
-            CliError::Reported { count }
-        })?
-    };
+    let base_loaded = load_cue_targets_with_fs(
+        fs,
+        &ctx.work_dir,
+        &classified.cue_targets,
+        req.eval_options,
+        &mut source_map,
+        &mut loader_diags,
+    )
+    .map_err(|err| {
+        if let rscue_loader::LoaderError::PlainDiagnostic(message) = err {
+            return CliError::Plain(message);
+        }
+        if matches!(err, rscue_loader::LoaderError::ImportDiagnostic { .. }) {
+            return CliError::Plain(err.to_string());
+        }
+        let mut diags = loader_diags.take();
+        if diags.is_empty() {
+            diags.push(err.to_diagnostic());
+        }
+        let count = diags.len();
+        let _ = ctx.emit_diagnostics(&diags, &source_map);
+        CliError::Reported { count }
+    })?;
 
     // Skipping drops is only safe for a single evaluation at process exit.
     let mut options = req.eval_options.clone();
@@ -632,6 +627,16 @@ fn load_cue_targets_with_fs<F: FileSystem + 'static>(
     source_map: &mut InMemorySourceMap,
     diags: &mut VecDiagnosticSink,
 ) -> Result<LoadResult, rscue_loader::LoaderError> {
+    let os_fs = std::any::TypeId::of::<F>() == std::any::TypeId::of::<OsFileSystem>();
+    if targets.is_empty() {
+        if os_fs {
+            DefaultCueLoader::default().validate_working_module(work_dir)?;
+        } else {
+            CuePackageLoader::with_offline_fs(fs).validate_working_module(work_dir)?;
+        }
+        return Ok(make_empty_loaded_result(eval_options.package_name.clone()));
+    }
+
     let mut load_opts = eval_options.load_options.clone();
     load_opts.build.include_tests |= eval_options.include_tests;
     load_opts.build.include_tools |= eval_options.include_tools;
@@ -649,7 +654,7 @@ fn load_cue_targets_with_fs<F: FileSystem + 'static>(
     let refs: Vec<&str> = targets.iter().map(String::as_str).collect();
     // Use `DefaultCueLoader` (with OCI registry support) when `OsFileSystem` is used,
     // or offline VFS loader when testing against `MemoryFileSystem`.
-    if std::any::TypeId::of::<F>() == std::any::TypeId::of::<OsFileSystem>() {
+    if os_fs {
         let mut loader = DefaultCueLoader::default();
         loader.load_args(work_dir, &refs, &load_opts, source_map, diags)
     } else {

@@ -41,6 +41,7 @@ use crate::semver;
 
 const NO_MODULE_IMPORTS: &str = "imports are unavailable because there is no cue.mod/module.cue file";
 const MODULE_PROVIDING_PACKAGE: &str = "cannot find module providing package";
+const INSIDE_CUE_MOD: &str = "cannot load packages inside the cue.mod directory";
 
 /// Minimum number of candidate files before header scanning uses `rayon`.
 const PARALLEL_SCAN_MIN_FILES: usize = 64;
@@ -253,6 +254,7 @@ pub struct CueModuleRegistry<F, M, R> {
     mod_parser: M,
     registry: R,
     allow_disk_cache_write: bool,
+    validate_main_module: bool,
     /// Parsed `cue.mod/module.cue` contexts keyed by `(root, version)`; module files are
     /// consulted once per import, so caching avoids re-reading and re-parsing them.
     module_cache: Mutex<FxHashMap<(PathBuf, Option<String>), ModuleContext>>,
@@ -270,6 +272,7 @@ impl<F: FileSystem> CueModuleRegistry<F, CueModFileParser, OfflineRegistryClient
             mod_parser: CueModFileParser,
             registry: OfflineRegistryClient,
             allow_disk_cache_write: false,
+            validate_main_module: false,
             module_cache: Mutex::default(),
             replacement_files: Mutex::default(),
             build_lists: Mutex::default(),
@@ -285,6 +288,7 @@ impl CueModuleRegistry<OsFileSystem, CueModFileParser, UreqOciRegistryClient> {
             mod_parser: CueModFileParser,
             registry: UreqOciRegistryClient::default(),
             allow_disk_cache_write: true,
+            validate_main_module: true,
             module_cache: Mutex::default(),
             replacement_files: Mutex::default(),
             build_lists: Mutex::default(),
@@ -300,6 +304,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             mod_parser,
             registry,
             allow_disk_cache_write,
+            validate_main_module: true,
             module_cache: Mutex::default(),
             replacement_files: Mutex::default(),
             build_lists: Mutex::default(),
@@ -405,18 +410,23 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         let mod_cue_path = root.join(MODULE_FILE);
         if self.fs.is_file(&mod_cue_path) {
             let src = self.fs.read_to_string(&mod_cue_path)?;
-            let mf = self.mod_parser.parse_mod_file(&mod_cue_path, &src)?;
-            let mf = if mf.module.is_empty() {
-                self.mod_parser.parse_non_strict(&mod_cue_path, &src).map_err(|error| {
+            // Go's registry-aware loader uses ParseNonStrict for the main module.
+            // The offline API and published dependency reader keep their existing parser.
+            let decoded = if self.validate_main_module && version.is_none() {
+                None
+            } else {
+                Some(self.mod_parser.parse_mod_file(&mod_cue_path, &src)?)
+            };
+            let mf = match decoded {
+                Some(file) if !file.module.is_empty() => file,
+                _ => self.mod_parser.parse_non_strict(&mod_cue_path, &src).map_err(|error| {
                     let message = if matches!(error, crate::modfile::ModFileError::NoLanguageVersion(_)) {
                         format!("{error}; run 'cue mod fix'")
                     } else {
                         error.to_string()
                     };
                     LoaderError::PlainDiagnostic(message)
-                })?
-            } else {
-                mf
+                })?,
             };
             let mut context = ModuleContext {
                 root: root.to_path_buf(),
@@ -919,7 +929,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
         if is_inside_cue_mod(&clean) {
             return Err(LoaderError::InvalidPath {
                 path: clean,
-                reason: "cannot load packages inside the cue.mod directory".to_owned(),
+                reason: INSIDE_CUE_MOD.to_owned(),
             });
         }
 
@@ -1155,6 +1165,15 @@ where
             }
         }
         Ok(out)
+    }
+
+    /// Validates the working module before resolving package or file arguments.
+    pub fn validate_working_module(&self, working_dir: &Path) -> Result<(), LoaderError> {
+        if is_inside_cue_mod(&clean_path(working_dir)) {
+            return Err(LoaderError::PlainDiagnostic(INSIDE_CUE_MOD.to_owned()));
+        }
+        self.registry.find_module_root(working_dir)?;
+        Ok(())
     }
 
     /// Reads and scans a batch of candidate files, using `rayon` when `options.parallel` is true.
@@ -1937,11 +1956,24 @@ where
         source_map: &mut SM,
         diagnostics: &mut D,
     ) -> Result<LoadResult, LoaderError> {
+        self.validate_working_module(working_dir)
+            .inspect_err(|error| diagnostics.emit(error.to_diagnostic()))?;
         let effective_args: Vec<&str> = if args.is_empty() { vec!["."] } else { args.to_vec() };
         let mut pkg_targets: Vec<&str> = Vec::new();
         let mut file_targets: Vec<PathBuf> = Vec::new();
 
         for &arg in &effective_args {
+            let import = parse_import_path(arg);
+            if !import.explicit_qualifier
+                && import.version.contains('/')
+                && Path::new(arg).extension().is_none()
+            {
+                let error = LoaderError::PlainDiagnostic(format!(
+                    "no encoding specified for file {}", go_quote(arg, '"')
+                ));
+                diagnostics.emit(error.to_diagnostic());
+                return Err(error);
+            }
             if is_file_arg(self.registry.fs(), working_dir, arg) {
                 file_targets.push(PathBuf::from(arg));
             } else {
@@ -2019,6 +2051,15 @@ where
         if is_absolute_package(target) {
             // Validate the working module before resolving independently of its dependencies.
             self.registry.find_module_root(&clean_wd)?;
+            let normalized = Path::new(target).is_absolute().then(|| {
+                let normalized = diagnostic_filename(&clean_wd, &clean_path(Path::new(target)));
+                if normalized.starts_with("../") {
+                    format!("./{normalized}")
+                } else {
+                    normalized
+                }
+            });
+            let target = normalized.as_deref().unwrap_or(target);
             if target.ends_with(':') {
                 return Err(LoaderError::PlainDiagnostic(format!(
                     "scoped qualifier {} without file", go_quote(target, '"')
@@ -2039,6 +2080,14 @@ where
             };
             let mut import = parse_import_path(target);
             import.version = semver::major(version);
+            // Go seeds the absolute root under its written qualifier, then looks it up
+            // by canonical path. A redundant qualifier is dropped from the lookup key.
+            if import.explicit_qualifier && !import.canonical().explicit_qualifier {
+                return Err(LoaderError::PlainDiagnostic(format!(
+                    "no dependency found for package {}",
+                    go_quote(&import.unqualified().to_string(), '"')
+                )));
+            }
             if import.qualifier == "_" {
                 let reason = format!(
                     "_ is not a valid import path qualifier in {}",
@@ -2124,8 +2173,27 @@ where
         }
 
         // External / module-qualified import path target (e.g. `github.com/cuenv/cuenv/schema` or `:pkg`).
+        let main_mod = self.registry.find_module_root(&clean_wd)?;
+        let has_main_module = main_mod.as_ref().and_then(|ctx| ctx.mod_file.as_ref())
+            .is_some_and(|file| !file.module.is_empty());
+        let import = parse_import_path(target);
         crate::module::check_import_path(target)
-            .map_err(|error| LoaderError::PlainDiagnostic(error.to_string()))?;
+            .map_err(|error| {
+                let reason = error.to_string();
+                let lookup_error = if has_main_module {
+                    package_lookup_error(import, &reason)
+                } else {
+                    reason
+                };
+                LoaderError::PlainDiagnostic(if import.qualifier.is_empty() {
+                    format!(
+                        "cannot determine package name for {}; set it explicitly with ':'\n{lookup_error}",
+                        go_quote(target, '"')
+                    )
+                } else {
+                    lookup_error
+                })
+            })?;
         let parsed = ImportPath::parse(target)?;
         if parsed.is_stdlib() {
             return Err(LoaderError::PlainDiagnostic(format!(
@@ -2133,10 +2201,7 @@ where
                 go_quote(target, '"')
             )));
         }
-        let main_mod = self.registry.find_module_root(&clean_wd)?;
-        if main_mod.as_ref().and_then(|ctx| ctx.mod_file.as_ref())
-            .is_none_or(|file| file.module.is_empty())
-        {
+        if !has_main_module {
             let message = if let Some(major) = &parsed.major_version {
                 format!("package {target}: {major} is not a valid version to use as an argument; use a fully qualified version like {major}.0.0, {major}.latest, or @latest")
             } else {
@@ -2150,7 +2215,6 @@ where
                 reason: "cannot determine package name from import path; specify ':pkg'".to_owned(),
             }
         })?;
-        let import = parse_import_path(target);
         let resolved = self
             .registry
             .resolve_import(main_mod.as_ref(), main_mod.as_ref(), &parsed, options)

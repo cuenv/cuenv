@@ -12,7 +12,7 @@ use ureq::http::{HeaderMap, StatusCode, Uri};
 use crate::auth::Environment;
 use crate::auth::http_agent;
 use crate::auth::scope::Scope;
-use crate::auth::transport::RegistryAuth;
+use crate::auth::transport::{RegistryAuth, transport_error};
 use crate::error::LoaderError;
 use crate::modload_error::registry_message;
 use crate::module::go_quote;
@@ -370,7 +370,7 @@ impl UreqOciRegistryClient {
             req.call().map_err(|e| LoaderError::RegistryError {
                 host: loc.host.clone(),
                 status: None,
-                message: e.to_string(),
+                message: transport_error(&uri, &e),
             })
         });
         let mut resp = response.map_err(|error| match error {
