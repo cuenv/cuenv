@@ -128,9 +128,15 @@ fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile
         }
     }
     if declared_version == Some("") && !default_language.is_empty() {
+        // Go sorts positions by filename, with absolute paths first.
         let pos = doc.location(&["language", "version"], true);
+        let positions = if path.is_absolute() {
+            format!("{pos}\n    1:20")
+        } else {
+            format!("1:20\n    {pos}")
+        };
         return Err(format!(
-            "language.version: invalid module file value: conflicting values {} and \"\":\n    1:20\n    {pos}",
+            "language.version: invalid module file value: conflicting values {} and \"\":\n    {positions}",
             go_quote(default_language, '"')
         ).into());
     }
@@ -165,7 +171,7 @@ fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile
     if let Some(error) = doc.first_version_gate(&fields, version, allows_replaces) {
         return Err(error.into());
     }
-    validate_schema(&doc, &fields, allows_replaces)?;
+    validate_schema(&doc, &fields, allows_source(version), allows_replaces)?;
     let mut file = CueModFileParser::decode_fields(&doc, &fields)?;
     for dep in file.deps.values_mut() {
         if dep.replace_with.as_deref() == Some("") {
@@ -179,6 +185,7 @@ fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile
 fn validate_schema(
     doc: &ModuleSource<'_>,
     fields: &BTreeMap<String, ModValue>,
+    allows_source: bool,
     allows_replaces: bool,
 ) -> Result<(), ModFileError> {
     doc.check_fields(
@@ -207,20 +214,33 @@ fn validate_schema(
         doc.check_fields(language, &["language"], &["version"])?;
     }
     if let Some(source) = fields.get("source") {
-        let source = source.as_struct().ok_or_else(|| doc.conflict(&["source"], source, &[
-            ("struct", "{kind!:(\"self\"|\"git\")}", &["83:12", "155:11"]),
-        ]))?;
-        doc.check_fields(source, &["source"], &["kind"])?;
-        match source.get("kind") {
-            Some(ModValue::Str(kind)) => {
-                doc.source_kind(kind)?;
+        // Below v0.9.0-alpha.0 Go reports an invalid source together with its version gate.
+        let gated = |error: ModFileError| {
+            if allows_source {
+                error
+            } else {
+                with_gate(error, "source", "v0.9.0-alpha.0", "50:18")
             }
-            None => return Err("source.kind: internal error: cannot decode into modFile struct: cannot convert non-concrete value \"self\" | \"git\":\n    cuelang.org/go/mod/modfile/schema.cue:166:3".to_owned().into()),
-            Some(value) => return Err(doc.conflict(&["source", "kind"], value, &[
+        };
+        let source = source.as_struct().ok_or_else(|| gated(doc.conflict(&["source"], source, &[
+            ("struct", "{kind!:(\"self\"|\"git\")}", &["83:12", "155:11"]),
+        ])))?;
+        let check_kind = || match source.get("kind") {
+            Some(ModValue::Str(kind)) => {
+                doc.source_kind(kind).map(drop).map_err(|error| gated(error.into()))
+            }
+            None => Err("source.kind: internal error: cannot decode into modFile struct: cannot convert non-concrete value \"self\" | \"git\":\n    cuelang.org/go/mod/modfile/schema.cue:166:3".to_owned().into()),
+            Some(value) => Err(gated(doc.conflict(&["source", "kind"], value, &[
                 ("string", "\"git\"", &["83:12", "166:19"]),
                 ("string", "\"self\"", &["83:12", "166:10"]),
-            ])),
+            ]))),
+        };
+        // A gated kind conflict outranks an unknown field, as Go's error ordering does.
+        if !allows_source {
+            check_kind()?;
         }
+        doc.check_fields(source, &["source"], &["kind"])?;
+        check_kind()?;
     }
     let Some(deps) = fields.get("deps") else {
         return Ok(());
@@ -245,15 +265,14 @@ fn validate_schema(
             ]));
         }
         if let Some(value) = dep.get("replaceWith").filter(|v| v.as_str().is_none()) {
-            let mut error = doc.conflict(&["deps", key, "replaceWith"], value, &[
+            let error = doc.conflict(&["deps", key, "replaceWith"], value, &[
                 ("string", "string", &["89:21", "122:18"]),
-            ]).to_string();
-            if !allows_replaces {
-                error.push_str(&format!(
-                    "\ndeps.{key_label}.replaceWith: not allowed at this language version; need at least v0.17.0:\n    cuelang.org/go/mod/modfile/schema.cue:62:17"
-                ));
-            }
-            return Err(error.into());
+            ]);
+            return Err(if allows_replaces {
+                error
+            } else {
+                with_gate(error, &format!("deps.{key_label}.replaceWith"), "v0.17.0", "62:17")
+            });
         }
         let dep_field = format!("deps.{key_label}.v");
         match dep.get("v") {
@@ -419,7 +438,11 @@ impl<'a> ModuleSource<'a> {
             (offset, format!("invalid module file: {field}: not allowed at this language version; need at least {need}"))
         };
         let mut gates = Vec::new();
-        if fields.contains_key("source") && semver::compare(version, "v0.9.0-alpha.0").is_lt() {
+        // An invalid source is a conflict as well, reported with the gate (see validate_schema).
+        let valid_source = fields.get("source").and_then(ModValue::as_struct).is_some_and(|source| {
+            source.get("kind").is_none_or(|kind| matches!(kind.as_str(), Some("self" | "git")))
+        });
+        if valid_source && !allows_source(version) {
             gates.push(gate(&["source"], "v0.9.0-alpha.0"));
         }
         if !allows_replaces && let Some(deps) = fields.get("deps").and_then(ModValue::as_struct) {
@@ -440,6 +463,19 @@ impl<'a> ModuleSource<'a> {
             .map_or(0, |span| span.start as usize);
         data::location(self.path, self.source, offset)
     }
+}
+
+fn allows_source(version: &str) -> bool {
+    semver::compare(version, "v0.9.0-alpha.0").is_ge()
+}
+
+/// A schema conflict on a field whose `error(...)` version gate also fails: Go then
+/// reports both, the gate with its schema position.
+fn with_gate(error: ModFileError, field: &str, need: &str, schema_pos: &str) -> ModFileError {
+    format!(
+        "{error}\n{field}: not allowed at this language version; need at least {need}:\n    cuelang.org/go/mod/modfile/schema.cue:{schema_pos}"
+    )
+    .into()
 }
 
 fn display_path(path: &[&str]) -> String {

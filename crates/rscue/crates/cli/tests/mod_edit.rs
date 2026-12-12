@@ -231,3 +231,151 @@ fn replace_reports_the_language_version_gate_before_other_dependency_errors() {
         local
     );
 }
+
+#[test]
+fn invalid_source_below_its_language_version_reports_the_conflict_with_the_gate() {
+    let old = "module: \"example.com/a@v0\"\nlanguage: version: \"v0.8.0\"\n";
+
+    let dir = module_dir(&format!("{old}source: 123\n"));
+    assert_failure(
+        rscue(dir.path(), &["mod", "edit"]),
+        concat!(
+            "source: conflicting values 123 and {kind!:(\"self\"|\"git\")} (mismatched types int and struct):\n",
+            "    ./cue.mod/module.cue:3:9\n",
+            "    cuelang.org/go/mod/modfile/schema.cue:83:12\n",
+            "    cuelang.org/go/mod/modfile/schema.cue:155:11\n",
+            "source: not allowed at this language version; need at least v0.9.0-alpha.0:\n",
+            "    cuelang.org/go/mod/modfile/schema.cue:50:18\n",
+        ),
+    );
+
+    // The kind conflict also outranks an unknown field under the gate.
+    let dir = module_dir(&format!("{old}source: {{kind: \"bogus\", extra: 1}}\n"));
+    assert_failure(
+        rscue(dir.path(), &["mod", "edit"]),
+        concat!(
+            "source.kind: 2 errors in empty disjunction:\n",
+            "source.kind: conflicting values \"git\" and \"bogus\":\n",
+            "    ./cue.mod/module.cue:3:16\n",
+            "    cuelang.org/go/mod/modfile/schema.cue:83:12\n",
+            "    cuelang.org/go/mod/modfile/schema.cue:166:19\n",
+            "source.kind: conflicting values \"self\" and \"bogus\":\n",
+            "    ./cue.mod/module.cue:3:16\n",
+            "    cuelang.org/go/mod/modfile/schema.cue:83:12\n",
+            "    cuelang.org/go/mod/modfile/schema.cue:166:10\n",
+            "source: not allowed at this language version; need at least v0.9.0-alpha.0:\n",
+            "    cuelang.org/go/mod/modfile/schema.cue:50:18\n",
+        ),
+    );
+
+    // An invalid source is not a pure gate, so a later replaceWith gate wins.
+    let dir = module_dir(&format!(
+        "{old}source: 123\ndeps: \"a.b@v0\": {{ v: \"v0.1.0\", replaceWith: \"./a\" }}\n"
+    ));
+    assert_failure(
+        rscue(dir.path(), &["mod", "edit"]),
+        "invalid module file: deps.\"a.b@v0\".replaceWith: not allowed at this language version; need at least v0.17.0\n",
+    );
+}
+
+#[test]
+fn empty_local_language_version_lists_the_absolute_file_position_first() {
+    let dir = module_dir(concat!(
+        "module: \"example.com/a@v0\"\n",
+        "language: version: \"v0.17.0\"\n",
+        "deps: \"d.example@v0\": v: \"v0.1.0\"\n",
+    ));
+    fs::write(
+        dir.path().join("cue.mod/local-module.cue"),
+        "language: version: \"\"\ndeps: \"d.example@v0\": replaceWith: \"./d\"\n",
+    )
+    .unwrap();
+
+    assert_failure(
+        rscue(
+            dir.path(),
+            &["mod", "edit", "--replace", "c.example@v0=./c"],
+        ),
+        concat!(
+            "language.version: invalid module file value: conflicting values \"v0.17.0\" and \"\":\n",
+            "    ./cue.mod/local-module.cue:1:20\n",
+            "    1:20\n",
+        ),
+    );
+}
+
+const MODULE_V17: &str = concat!(
+    "module: \"main.org@v0\"\n",
+    "language: version: \"v0.17.0\"\n",
+    "deps: \"a.example@v0\": v: \"v0.1.0\"\n",
+);
+
+fn local_module_file(dir: &Path) -> Option<String> {
+    fs::read_to_string(dir.join("cue.mod/local-module.cue")).ok()
+}
+
+#[test]
+fn module_edits_are_written_before_the_local_module_file_is_checked() {
+    let cases = [
+        (
+            ["--module", "other.org@v0", "--replace", "b.example@v0=./b"],
+            "module: \"main.org@v0\"\ndeps: \"a.example@v0\": replaceWith: \"./a\"\n",
+            "module: \"other.org@v0\"\nlanguage: version: \"v0.17.0\"\ndeps: \"a.example@v0\": v: \"v0.1.0\"\n",
+            "module path \"main.org@v0\" in {local} does not match module path \"other.org@v0\" in module.cue\n",
+        ),
+        (
+            [
+                "--drop-require",
+                "a.example@v0",
+                "--replace",
+                "c.example@v0=./c",
+            ],
+            "deps: \"a.example@v0\": {}\ndeps: \"b.example@v0\": replaceWith: \"./b\"\n",
+            "module: \"main.org@v0\"\nlanguage: version: \"v0.17.0\"\n",
+            "dependency \"a.example@v0\" in {local} has no version and is not present in module.cue\n",
+        ),
+    ];
+    for (flags, local, module, stderr) in cases {
+        let dir = module_dir(MODULE_V17);
+        let local_path = dir.path().join("cue.mod/local-module.cue");
+        fs::write(&local_path, local).unwrap();
+        let mut args = vec!["mod", "edit"];
+        args.extend(flags);
+
+        let local_display = local_path.canonicalize().unwrap().display().to_string();
+        assert_failure(
+            rscue(dir.path(), &args),
+            &stderr.replace("{local}", &local_display),
+        );
+        assert_eq!(module_file(dir.path()), module);
+        assert_eq!(local_module_file(dir.path()).as_deref(), Some(local));
+    }
+}
+
+#[test]
+fn raising_the_language_version_allows_a_replace_in_the_same_run() {
+    let dir = module_dir(concat!(
+        "module: \"main.org@v0\"\n",
+        "language: version: \"v0.9.0\"\n",
+        "deps: \"a.example@v0\": v: \"v0.1.0\"\n",
+    ));
+
+    let output = rscue(
+        dir.path(),
+        &[
+            "mod",
+            "edit",
+            "--language-version",
+            "v0.17.0",
+            "--replace",
+            "a.example@v0=./a",
+        ],
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(module_file(dir.path()), MODULE_V17);
+    assert_eq!(
+        local_module_file(dir.path()).as_deref(),
+        Some("deps: \"a.example@v0\": replaceWith: \"./a\"\n")
+    );
+}
