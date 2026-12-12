@@ -342,7 +342,7 @@ impl UreqOciRegistryClient {
         // A pagination link can refer to a different host. Resolve credentials using
         // the request's own host, just as Go's OCI transport does.
         let host = authority.rsplit('@').next().unwrap_or(authority);
-        let mut resp = self.auth.send(scheme, host, required, |authorization| {
+        let response = self.auth.send(scheme, host, required, |authorization| {
             let mut req = self.agent.get(&uri);
             if let Some(acc) = accept {
                 req = req.header("Accept", acc);
@@ -355,6 +355,14 @@ impl UreqOciRegistryClient {
                 status: None,
                 message: e.to_string(),
             })
+        });
+        let mut resp = response.map_err(|error| match error {
+            LoaderError::RegistryError { host, status: None, message } => LoaderError::RegistryError {
+                host,
+                status: None,
+                message: format!("cannot do HTTP request: Get {}: {message}", go_quote(url, '"')),
+            },
+            _ => error,
         })?;
 
         let status = resp.status();

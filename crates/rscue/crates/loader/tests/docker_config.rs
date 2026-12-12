@@ -110,11 +110,12 @@ fn config_sources_follow_go_precedence() {
     let user = |env: &Environment| entry(&load(env, FakeHelper::default()), "reg.example").username;
     assert_eq!(user(&vars(&[])), "runtime");
 
-    // ~/.docker/config.json comes before it, and wins even without an entry for the host.
+    // DOCKER_CONFIG relocates the Docker config even if the named file doesn't exist.
     write(&home.join(".docker/config.json"), r#"{"auths":{}}"#);
-    assert_eq!(user(&vars(&[])), "");
+    assert_eq!(user(&vars(&[("DOCKER_CONFIG", String::new())])), "runtime");
     write(&home.join(".docker/config.json"), &config("home"));
-    assert_eq!(user(&vars(&[])), "home");
+    assert_eq!(user(&vars(&[])), "runtime");
+    assert_eq!(user(&vars(&[("DOCKER_CONFIG", String::new())])), "home");
 
     // $DOCKER_CONFIG/config.json comes before that.
     write(&docker_dir.join("config.json"), &config("docker-config"));

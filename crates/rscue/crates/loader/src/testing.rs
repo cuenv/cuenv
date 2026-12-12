@@ -33,7 +33,7 @@ struct State {
     tag_pages: HashMap<String, (Vec<String>, Option<String>)>,
     bearer_token: Option<String>,
     issued_token: Option<String>,
-    basic_auth: Option<String>,
+    direct_auth: Option<DirectAuth>,
     token_credential: Option<TokenCredential>,
     repository_access: Option<RepositoryAccess>,
     oauth_refresh: Option<OAuthRefresh>,
@@ -46,6 +46,11 @@ struct State {
 struct RepositoryAccess {
     allowed: Box<dyn Fn(&str) -> bool + Send + Sync>,
     deny_with_unauthorized: bool,
+}
+
+enum DirectAuth {
+    Basic(String),
+    Bearer(String),
 }
 
 /// A request the mock received.
@@ -157,9 +162,15 @@ impl MockRegistry {
         self.lock().token_credential = Some(credential);
     }
 
-    /// Requires `Authorization: Basic` with these credentials, challenging with `Basic realm`.
+    /// Requires `Authorization: Basic` with these credentials, challenging missing credentials.
     pub fn require_basic_auth(&self, username: &str, password: &str) {
-        self.lock().basic_auth = Some(crate::auth::basic_auth(username, password));
+        let header = crate::auth::basic_auth(username, password);
+        self.lock().direct_auth = Some(DirectAuth::Basic(header));
+    }
+
+    /// Requires a preconfigured Bearer token, with no token server in the challenge.
+    pub fn require_static_bearer_token(&self, token: &str) {
+        self.lock().direct_auth = Some(DirectAuth::Bearer(format!("Bearer {token}")));
     }
 
     /// Denies authenticated requests to repositories rejected by `allowed`, using
@@ -486,18 +497,22 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
         ("POST", "/login/device/code") => return device_code_endpoint(state, addr),
         _ => {}
     }
+    if let Some(auth) = &state.direct_auth {
+        let (expected, challenge, invalid) = match auth {
+            DirectAuth::Basic(header) => (
+                header, "Basic service=registry", "invalid user-password credentials",
+            ),
+            DirectAuth::Bearer(header) => (
+                header, "Bearer service=registry", "invalid bearer credentials",
+            ),
+        };
+        if authorization != Some(expected.as_str()) {
+            return direct_auth_error(authorization, challenge, invalid);
+        }
+    }
     let Some(endpoint) = path.strip_prefix("/v2/").and_then(Endpoint::parse) else {
         return Response::not_found();
     };
-    if let Some(expected) = &state.basic_auth
-        && authorization != Some(expected.as_str())
-    {
-        let mut response = Response::new("401 Unauthorized", "application/json", Vec::new());
-        response
-            .headers
-            .push(("WWW-Authenticate", "Basic realm=\"mock\"".to_owned()));
-        return response;
-    }
     if let Some(token) = &state.bearer_token
         && authorization != Some(format!("Bearer {token}").as_str())
     {
@@ -565,6 +580,22 @@ fn route(state: &mut State, addr: SocketAddr, request: &RecordedRequest) -> Resp
             Response::new("200 OK", "application/json", body.to_string().into_bytes())
         }
     }
+}
+
+fn direct_auth_error(authorization: Option<&str>, challenge: &str, invalid: &str) -> Response {
+    let missing = authorization.is_none_or(str::is_empty);
+    let detail = if missing { "no credentials" } else { invalid };
+    let mut response = json_response(
+        "401 Unauthorized",
+        serde_json::json!({ "errors": [{
+            "code": "UNAUTHORIZED",
+            "message": format!("authentication required: {detail}"),
+        }] }),
+    );
+    if missing {
+        response.headers.push(("WWW-Authenticate", challenge.to_owned()));
+    }
+    response
 }
 
 fn bearer_challenge(addr: SocketAddr, repository: &str) -> Response {

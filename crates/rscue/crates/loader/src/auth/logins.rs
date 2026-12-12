@@ -155,7 +155,7 @@ impl CueLogins {
             Err(e) => return Err(io_error(path, e)),
         };
         let logins: Self = serde_json::from_slice(&bytes)
-            .map_err(|e| auth_error(format!("invalid {}: {e}", path.display())))?;
+            .map_err(|e| auth_error(logins_decode_error(&bytes, path, e)))?;
         if let Some((host, _)) = logins
             .registries
             .iter()
@@ -202,6 +202,26 @@ impl CueLogins {
         drop(file);
         robust(|| std::fs::rename(&tmp, path)).map_err(|e| io_error(path, e))
     }
+}
+
+fn logins_decode_error(bytes: &[u8], path: &Path, error: serde_json::Error) -> String {
+    use serde_json::Value;
+
+    if error.is_data()
+        && let Ok(json) = serde_json::from_slice::<Value>(bytes)
+    {
+        let kind = match json.get("registries") {
+            Some(Value::String(_)) => Some("string"),
+            Some(Value::Bool(_)) => Some("bool"),
+            Some(Value::Number(_)) => Some("number"),
+            Some(Value::Array(_)) => Some("array"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return format!("json: cannot unmarshal {kind} into Go struct field Logins.registries of type map[string]cueconfig.RegistryLogin");
+        }
+    }
+    format!("invalid {}: {error}", path.display())
 }
 
 fn io_error(path: &Path, err: std::io::Error) -> LoaderError {

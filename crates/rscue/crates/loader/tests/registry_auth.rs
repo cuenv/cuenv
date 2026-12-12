@@ -6,9 +6,14 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use rscue_core::{InMemorySourceMap, OsFileSystem, VecDiagnosticSink};
 use rscue_loader::auth::Environment;
 use rscue_loader::testing::{MockRegistry, OAuthRefresh, RecordedRequest, TokenCredential};
-use rscue_loader::{CueRegistryConfig, OciRegistryClient, UreqOciRegistryClient};
+use rscue_loader::{
+    CueCacheLayout, CueModFileParser, CueModuleRegistry, CuePackageLoader, CueRegistryConfig,
+    DefaultBuildFilter, FastHeaderScanner, LoadOptions, LoaderError, OciRegistryClient,
+    PackageLoader, UreqOciRegistryClient,
+};
 
 const MODULE: &str = "example.com/demo";
 const VERSION: &str = "v0.1.0";
@@ -81,6 +86,35 @@ impl Setup {
             .into_iter()
             .filter(|r| r.target.split('?').next() == Some(path))
             .collect()
+    }
+
+    fn import_error(&self, env: Environment) -> String {
+        let registry = CueModuleRegistry::new(OsFileSystem, CueModFileParser, self.client(env), true);
+        let mut loader = CuePackageLoader::new(
+            registry, FastHeaderScanner, CueModFileParser, DefaultBuildFilter,
+        );
+        let work = self.dir.path();
+        std::fs::create_dir(work.join("cue.mod")).unwrap();
+        std::fs::write(
+            work.join("cue.mod/module.cue"),
+            "module: \"test.org\"\nlanguage: version: \"v0.8.0\"\ndeps: \"example.com/demo\": v: \"v0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(work.join("main.cue"), "package main\nimport \"example.com/demo\"\n").unwrap();
+        let options = LoadOptions {
+            writable_cache: Some(CueCacheLayout::from_cue_cache_dir(work.join("cache"))),
+            ..Default::default()
+        };
+        loader
+            .load_package(
+                work,
+                ".",
+                &options,
+                &mut InMemorySourceMap::new(),
+                &mut VecDiagnosticSink::new(),
+            )
+            .unwrap_err()
+            .to_string()
     }
 }
 
@@ -157,6 +191,44 @@ fn basic_challenge_is_answered_with_docker_credentials() {
         .count();
     assert_eq!(unauthorized, 1, "{requests:?}");
     assert!(setup.requests_to("/token").is_empty());
+}
+
+#[test]
+fn rejected_basic_credentials_report_the_registry_and_import() {
+    let setup = Setup::new();
+    setup.registry.require_basic_auth("user", "pw");
+    let err = setup.import_error(setup.docker_auths(r#"{"username":"user","password":"wrong"}"#));
+    let host = setup.registry.host();
+    assert_eq!(err, format!(
+        "test.org@v0: import failed: cannot find package \"example.com/demo\": module example.com/demo@v0.1.0 in registry \"{host}\": 401 Unauthorized: authentication required: invalid user-password credentials:\n    ./main.cue:2:8"
+    ));
+}
+
+#[test]
+fn podman_credentials_fill_hosts_missing_from_docker_config() {
+    let setup = Setup::new();
+    setup.registry.require_basic_auth("someone", "something");
+    let docker = setup.dir.path().join("dockerconfig");
+    let runtime = setup.dir.path().join("xdgrun");
+    std::fs::create_dir(&docker).unwrap();
+    std::fs::create_dir_all(runtime.join("containers")).unwrap();
+    std::fs::write(
+        docker.join("config.json"),
+        r#"{"auths":{"unrelated.example.com":{"username":"someone","password":"something"}}}"#,
+    )
+    .unwrap();
+    let host = setup.registry.host();
+    std::fs::write(
+        runtime.join("containers/auth.json"),
+        format!(r#"{{"auths":{{"{host}":{{"username":"someone","password":"something"}}}}}}"#),
+    )
+    .unwrap();
+    let client = setup.client(setup.env(&[
+        ("DOCKER_CONFIG", docker.display().to_string()),
+        ("XDG_RUNTIME_DIR", runtime.display().to_string()),
+    ]));
+
+    fetch(&client).unwrap();
 }
 
 #[test]
@@ -473,6 +545,34 @@ fn invalid_logins_file_is_an_error() {
         let err = fetch(&setup.client(setup.env(&[]))).unwrap_err();
         assert!(err.contains(expected), "{contents}: {err}");
     }
+}
+
+#[test]
+fn malformed_logins_reports_the_registry_map_type() {
+    let setup = Setup::new();
+    setup.write_logins(r#"{"registries": "unexpected json"}"#);
+
+    let err = setup
+        .client(setup.env(&[]))
+        .fetch_module_manifest(MODULE, VERSION)
+        .unwrap_err();
+    let LoaderError::AuthError { message } = err else {
+        panic!("{err}");
+    };
+    assert_eq!(message, "cannot load CUE registry logins: json: cannot unmarshal string into Go struct field Logins.registries of type map[string]cueconfig.RegistryLogin");
+}
+
+#[test]
+fn bearer_challenge_without_a_realm_reports_the_request_url() {
+    let setup = Setup::new();
+    setup.registry.require_static_bearer_token("login-tok");
+    let host = setup.registry.host();
+
+    let err = setup.import_error(setup.env(&[]));
+
+    assert_eq!(err, format!(
+        "test.org@v0: import failed: cannot find package \"example.com/demo\": module example.com/demo@v0.1.0 in registry \"{host}\": cannot do HTTP request: Get \"http://{host}/v2/example.com/demo/manifests/v0.1.0\": malformed Www-Authenticate header (missing realm):\n    ./main.cue:2:8"
+    ));
 }
 
 #[test]

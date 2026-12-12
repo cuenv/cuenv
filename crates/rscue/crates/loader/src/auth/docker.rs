@@ -9,10 +9,12 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use rscue_core::{FileSystem, OsFileSystem, VfsErrorKind};
 use serde::Deserialize;
 
 use super::{Environment, auth_error};
 use crate::LoaderError;
+use crate::modload_error::read_error;
 use crate::module::go_quote;
 
 /// Credentials for one registry host. Any field may be empty.
@@ -142,6 +144,22 @@ struct ConfigData {
     cred_helpers: Option<BTreeMap<String, String>>,
 }
 
+impl ConfigData {
+    fn merge(&mut self, later: Self) {
+        let auths = self.auths.get_or_insert_with(BTreeMap::new);
+        for (host, auth) in later.auths.into_iter().flatten() {
+            auths.entry(host).or_insert(auth);
+        }
+        let helpers = self.cred_helpers.get_or_insert_with(BTreeMap::new);
+        for (host, helper) in later.cred_helpers.into_iter().flatten() {
+            helpers.entry(host).or_insert(helper);
+        }
+        if self.creds_store.is_empty() {
+            self.creds_store = later.creds_store;
+        }
+    }
+}
+
 #[derive(Clone, Default, Deserialize)]
 struct AuthConfig {
     /// URL-style keys this host entry was derived from.
@@ -184,39 +202,48 @@ impl fmt::Debug for DockerConfig {
 }
 
 impl DockerConfig {
-    /// Loads `$DOCKER_AUTH_CONFIG`, else the first existing file of `$DOCKER_CONFIG/config.json`,
-    /// `~/.docker/config.json` and `$XDG_RUNTIME_DIR/containers/auth.json`. No config at all is
-    /// an empty one.
+    /// Merges inline Docker config, the Docker config file, and the Podman auth file, in order.
+    /// Entries for the same host take precedence in the earliest source that defines them.
     pub fn load(env: &Environment, helper: Arc<dyn CredentialHelper>) -> Result<Self, LoaderError> {
-        if let Some(data) = env.var("DOCKER_AUTH_CONFIG") {
-            let data = decode_config(data.as_bytes()).map_err(|e| {
+        let mut data = ConfigData::default();
+        if let Some(inline) = env.var("DOCKER_AUTH_CONFIG") {
+            data = decode_config(inline.as_bytes()).map_err(|e| {
                 auth_error(format!("invalid config content of $DOCKER_AUTH_CONFIG: {e}"))
             })?;
-            return Ok(Self { data, helper });
         }
-        let home = env.var(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let docker = match env.var("DOCKER_CONFIG") {
+            Some(dir) => (Some(dir), "config.json", "file at $DOCKER_CONFIG"),
+            None => (
+                env.var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }),
+                ".docker/config.json",
+                "file at ~/.docker/config.json",
+            ),
+        };
         let candidates = [
-            (env.var("DOCKER_CONFIG"), "config.json", "$DOCKER_CONFIG"),
-            (home, ".docker/config.json", "~/.docker/config.json"),
-            (env.var("XDG_RUNTIME_DIR"), "containers/auth.json", "$XDG_RUNTIME_DIR/containers/auth.json"),
+            docker,
+            (
+                env.var("XDG_RUNTIME_DIR"),
+                "containers/auth.json",
+                "file at $XDG_RUNTIME_DIR/containers/auth.json",
+            ),
         ];
         for (dir, name, location) in candidates {
             let Some(dir) = dir else { continue };
             let path = PathBuf::from(dir).join(name);
-            let bytes = match std::fs::read(&path) {
+            let bytes = match OsFileSystem.read_bytes(&path) {
+                Ok(bytes) if bytes.is_empty() => continue,
                 Ok(bytes) => bytes,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(auth_error(format!("{}: {e}", path.display()))),
+                Err(e) if e.kind == VfsErrorKind::NotFound => continue,
+                Err(e) => {
+                    let error = read_error(&path.to_string_lossy(), e);
+                    return Err(auth_error(format!("read {location}: {error}")));
+                }
             };
-            let data = decode_config(&bytes).map_err(|e| {
-                auth_error(format!("invalid config file at {location}: {e}"))
-            })?;
-            return Ok(Self { data, helper });
+            let file = decode_config(&bytes)
+                .map_err(|e| auth_error(format!("invalid config {location}: {e}")))?;
+            data.merge(file);
         }
-        Ok(Self {
-            data: ConfigData::default(),
-            helper,
-        })
+        Ok(Self { data, helper })
     }
 
     /// Credentials for `host` (a host name with optional port), like Go `EntryForRegistry`.

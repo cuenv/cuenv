@@ -21,6 +21,7 @@ use super::{
     auth_error, basic_auth, logins_path, server_duration,
 };
 use crate::LoaderError;
+use crate::modload_error::registry_message;
 
 /// The OAuth client ID `ociauth` sends with refresh grants.
 const OCI_CLIENT_ID: &str = "cuelabs-ociauth";
@@ -109,8 +110,9 @@ impl RegistryAuth {
                 // Without a config directory there are no logins, as in Go.
                 let logins_path = logins_path(&self.env).ok();
                 let logins = match &logins_path {
-                    Some(path) => CueLogins::read(path)
-                        .map_err(|e| format!("cannot load CUE registry logins: {e}"))?,
+                    Some(path) => CueLogins::read(path).map_err(|e| {
+                        format!("cannot load CUE registry logins: {}", registry_message(&e))
+                    })?,
                     None => None,
                 };
                 Ok(Sources {

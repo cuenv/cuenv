@@ -61,6 +61,9 @@ pub enum LoaderError {
     #[error("import failed: {0}")]
     ImportFailed(String),
 
+    #[error(transparent)]
+    ImportRegistry(Box<crate::modload::TidyError>),
+
     #[error("cannot expand module graph: {0}")]
     ModuleGraph(String),
 
@@ -127,7 +130,7 @@ impl LoaderError {
             Self::ImportCycle { .. } => "L010",
             Self::AmbiguousImport { .. } => "L011",
             Self::InvalidPath { .. } => "L012",
-            Self::RegistryError { .. } => "L013",
+            Self::RegistryError { .. } | Self::ImportRegistry(_) => "L013",
             Self::CacheError { .. } => "L014",
             Self::ZipError { .. } => "L015",
             Self::AuthError { .. } => "L016",

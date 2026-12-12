@@ -21,7 +21,7 @@ use crate::filter::{
 use crate::import_path::{
     ImportPath, clean_path, is_local_relative_path, join_slash_subpath, resolve_path, semver_major,
 };
-use crate::mod_registry::{CacheRegistry, Registry};
+use crate::mod_registry::{CacheRegistry, Registry, wrap_module_error};
 use crate::modfile::{
     CueModFileParser, LOCAL_MODULE_FILE, MODULE_FILE, ModFileParser, ModuleFile, tidy_module_path,
     validate_strict,
@@ -511,10 +511,10 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
 
     fn resolve_cached_or_fetch(
         &self,
-        base_module: &str,
-        version: &str,
+        module: &Version,
         options: &LoadOptions,
     ) -> Result<PathBuf, LoaderError> {
+        let (base_module, version) = (module.base_path(), module.version());
         let caches = self.effective_cache_roots(options);
         for cache in &caches {
             if let Some(dir) = cache.find_extracted(&self.fs, base_module, version)? {
@@ -541,7 +541,23 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         }
 
         writable.ensure_extracted(base_module, version, || {
-            self.registry.fetch_module_archive(base_module, version)
+            self.registry
+                .fetch_module_archive(base_module, version)
+                .map_err(|source| match source {
+                    LoaderError::RegistryError {
+                        status: None | Some(401), ..
+                    }
+                    | LoaderError::AuthError { .. } => {
+                        let error = TidyError::RegistryFailure {
+                            module: module.to_string(),
+                            source,
+                        };
+                        LoaderError::ImportRegistry(Box::new(wrap_module_error(
+                            "cannot fetch", module, error,
+                        )))
+                    }
+                    _ => source,
+                })
         })
     }
 
@@ -724,11 +740,10 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             let (root, local) = match &replacement {
                 _ if is_main => (main.root.clone(), true),
                 Some(Replacement::Directory(dir)) => (resolve_path(&main.root, dir), true),
-                Some(Replacement::Module(target)) => (
-                    self.resolve_cached_or_fetch(target.base_path(), target.version(), options)?,
-                    false,
-                ),
-                None => (self.resolve_cached_or_fetch(prefix, version, options)?, false),
+                Some(Replacement::Module(target)) => {
+                    (self.resolve_cached_or_fetch(target, options)?, false)
+                }
+                None => (self.resolve_cached_or_fetch(&module, options)?, false),
             };
             let sub_path = import.path[prefix.len()..].trim_start_matches('/');
             let dir = join_slash_subpath(&root, sub_path);
@@ -1434,7 +1449,7 @@ where
                     };
                     let reason = match &error {
                         LoaderError::ImportFailed(_) => return at_import(error.to_string()),
-                        LoaderError::ModuleGraph(_) => error.to_string(),
+                        LoaderError::ModuleGraph(_) | LoaderError::ImportRegistry(_) => error.to_string(),
                         LoaderError::PackageNotFound { reason, .. } => {
                             let omitted = self.registry.omitted_local_dependency(input.main_module, &parsed);
                             let in_main_module = input.from_module.is_some_and(|ctx| {

@@ -193,7 +193,7 @@ fn registry_failure(module: &str, error: &LoaderError) -> String {
     }
 }
 
-fn registry_message(error: &LoaderError) -> String {
+pub(crate) fn registry_message(error: &LoaderError) -> String {
     match error {
         LoaderError::RegistryError { message, .. } | LoaderError::AuthError { message } => {
             message.clone()
