@@ -24,6 +24,8 @@ pub struct ModuleFile {
     pub description: Option<String>,
     /// Declared dependencies keyed by `<base_path>@<major>` (e.g. `"github.com/cuenv/cuenv@v0"`).
     pub deps: BTreeMap<String, ModuleDep>,
+    /// Tool-specific data, keyed by a module path or `legacy`, then by field name.
+    pub custom: BTreeMap<String, BTreeMap<String, ModValue>>,
 }
 
 /// `language` block inside `cue.mod/module.cue`.
@@ -66,7 +68,16 @@ pub struct ResolvedDep {
     pub replace_with: Option<String>,
 }
 
+mod format;
+mod literal;
+
 impl ModuleFile {
+    /// This file as Go `cue` writes it (`modfile.Format`): canonical field order and layout.
+    /// `description` is not written, as Go's module file has no such field.
+    pub fn format(&self) -> String {
+        format::module_file(self)
+    }
+
     /// Returns the module path with major version suffix if declared, otherwise `base_module`.
     pub fn qualified_module(&self) -> String {
         match &self.major_version {
@@ -353,6 +364,26 @@ impl ModFileParser for CueModFileParser {
             mf.description = Some(desc.to_owned());
         }
 
+        if let Some(custom_val) = root.get("custom") {
+            let invalid = |message: &str| LoaderError::InvalidModuleFile {
+                path: path.to_path_buf(),
+                message: message.to_owned(),
+                span: None,
+            };
+            let custom = custom_val
+                .as_struct()
+                .ok_or_else(|| invalid("'custom' field must be a struct"))?;
+            for (key, entry) in custom {
+                let fields = entry
+                    .as_struct()
+                    .ok_or_else(|| invalid(&format!("'custom.{key}' must be a struct")))?;
+                if fields.values().any(ModValue::contains_non_data) {
+                    return Err(invalid(&format!("'custom.{key}' must be data only")));
+                }
+                mf.custom.insert(key.clone(), fields.clone());
+            }
+        }
+
         if let Some(deps_val) = root.get("deps") {
             let deps_map = deps_val
                 .as_struct()
@@ -439,28 +470,43 @@ pub(crate) fn parse_static_cue(
     Ok(root)
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ModValue {
+/// A data value read from a static CUE file such as `cue.mod/module.cue`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModValue {
     Struct(BTreeMap<String, ModValue>),
     List(Vec<ModValue>),
     Str(String),
+    /// A bytes literal (`'...'`), escapes decoded.
+    Bytes(String),
+    /// A number literal exactly as written (`0x10`, `1_000`, `1.5e3`).
+    Number(String),
     Bool(bool),
     Null,
+    /// Anything that is not data, such as a reference or an expression.
     Other,
 }
 
 impl ModValue {
-    pub(crate) fn as_str(&self) -> Option<&str> {
+    pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
-    pub(crate) fn as_struct(&self) -> Option<&BTreeMap<String, ModValue>> {
+    pub fn as_struct(&self) -> Option<&BTreeMap<String, ModValue>> {
         match self {
             Self::Struct(m) => Some(m),
             _ => None,
+        }
+    }
+
+    fn contains_non_data(&self) -> bool {
+        match self {
+            Self::Other => true,
+            Self::Struct(fields) => fields.values().any(Self::contains_non_data),
+            Self::List(items) => items.iter().any(Self::contains_non_data),
+            _ => false,
         }
     }
 }
@@ -582,8 +628,23 @@ impl<'a> ModParser<'a> {
     fn parse_field_into(&mut self, map: &mut BTreeMap<String, ModValue>) -> Result<(), LoaderError> {
         let mut labels = Vec::new();
         let mut optional = false;
+        // Hidden fields (`_x`) are not data, so Go `cue` ignores them; definitions are an error.
+        let mut regular = true;
         loop {
             self.cursor.skip_trivia(false);
+            let unquoted = |p: &Self| {
+                !matches!(
+                    p.cursor.bytes.get(p.cursor.pos + 1),
+                    Some(b'"' | b'\'' | b'#')
+                )
+            };
+            match self.cursor.peek() {
+                Some(b'#') if unquoted(self) => {
+                    return Err(self.err("definitions not allowed in data mode"));
+                }
+                Some(b'_') if unquoted(self) => regular = false,
+                _ => {}
+            }
             let label = self.parse_label()?;
             labels.push(label);
             self.cursor.skip_trivia(false);
@@ -615,7 +676,7 @@ impl<'a> ModParser<'a> {
                 break;
             }
         }
-        if self.static_data && optional {
+        if !regular || (self.static_data && optional) {
             return Ok(());
         }
         insert_nested(map, &labels, val, self.path)
@@ -640,6 +701,14 @@ impl<'a> ModParser<'a> {
 
     fn parse_label(&mut self) -> Result<String, LoaderError> {
         match self.cursor.peek() {
+            Some(b'#')
+                if !matches!(
+                    self.cursor.bytes.get(self.cursor.pos + 1),
+                    Some(b'"' | b'\'' | b'#')
+                ) =>
+            {
+                self.parse_ident()
+            }
             Some(b'"' | b'\'' | b'#') => self.parse_string(),
             Some(_) => self.parse_ident(),
             None => Err(self.err("unexpected EOF while expecting field label")),
@@ -651,10 +720,22 @@ impl<'a> ModParser<'a> {
         match self.cursor.peek() {
             Some(b'{') => Ok(ModValue::Struct(self.parse_struct_body()?)),
             Some(b'[') => Ok(ModValue::List(self.parse_list()?)),
-            Some(b'"' | b'\'' | b'#') => Ok(ModValue::Str(self.parse_string()?)),
+            Some(b'"' | b'\'' | b'#') => {
+                let hashes = self.cursor.count_hashes(self.cursor.pos);
+                let bytes = self.cursor.bytes.get(self.cursor.pos + hashes) == Some(&b'\'');
+                let text = self.parse_string()?;
+                Ok(if bytes {
+                    ModValue::Bytes(text)
+                } else {
+                    ModValue::Str(text)
+                })
+            }
             Some(b'0'..=b'9' | b'-' | b'+' | b'.') => {
+                let start = self.cursor.pos;
                 self.skip_number();
-                Ok(ModValue::Other)
+                Ok(ModValue::Number(
+                    self.cursor.src[start..self.cursor.pos].to_owned(),
+                ))
             }
             Some(_) => {
                 let ident = self.parse_ident()?;
@@ -713,6 +794,7 @@ impl<'a> ModParser<'a> {
     }
 
     fn parse_string(&mut self) -> Result<String, LoaderError> {
+        let start = self.cursor.pos;
         let hashes = self.cursor.take_hashes();
         let quote = match self.cursor.peek() {
             Some(q @ (b'"' | b'\'')) => q,
@@ -741,6 +823,16 @@ impl<'a> ModParser<'a> {
                 continue;
             }
             if b == quote && self.cursor.take_delimiter(quote, quotes, hashes) {
+                if quotes == 3 {
+                    // Decode multiline indentation using the original line breaks.
+                    let raw = &self.cursor.src[start..self.cursor.pos];
+                    let decoded = rscue_parser::unquote_any_bytes(raw)
+                        .ok()
+                        .and_then(|(_, bytes)| String::from_utf8(bytes).ok());
+                    if let Some(decoded) = decoded {
+                        return Ok(decoded);
+                    }
+                }
                 return Ok(out);
             }
             let ch = self.cursor.src[self.cursor.pos..]

@@ -1,0 +1,166 @@
+//! Literal spellings used by the CUE AST exporter.
+
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::sync::LazyLock;
+
+use rscue_core::{CueFloat, CueNumber, parse_cue_float, parse_cue_number};
+
+use crate::import_path::is_valid_cue_package_ident;
+
+/// CUE's `ast.NewStringLabel` keeps regular identifiers bare.
+pub(crate) fn label(name: &str) -> String {
+    if !name.starts_with('_') && is_valid_cue_package_ident(name) {
+        name.to_owned()
+    } else {
+        quote(name, '"', false)
+    }
+}
+
+/// CUE's `exporter.string` uses multiline form for values containing a newline.
+pub(crate) fn string(value: &str) -> String {
+    quote(value, '"', value.contains('\n'))
+}
+
+/// CUE's `exporter.bytes` uses single quotes and the same multiline rule.
+pub(crate) fn bytes(value: &str) -> String {
+    quote(value, '\'', value.contains('\n'))
+}
+
+/// CUE's `literal.Form.Append` and `appendEscapedRune`, before reindentation.
+fn quote(value: &str, delimiter: char, multiline: bool) -> String {
+    let delim = delimiter.to_string().repeat(if multiline { 3 } else { 1 });
+    let hashes = if multiline {
+        "#".repeat(required_hash_count(value, &delim, delimiter))
+    } else {
+        String::new()
+    };
+    let mut out = String::with_capacity(value.len() + 2 * (delim.len() + hashes.len() + 1));
+    out.push_str(&hashes);
+    out.push_str(&delim);
+    if multiline {
+        out.push('\n');
+    }
+    for ch in value.chars() {
+        match ch {
+            '\n' if multiline => out.push(ch),
+            '\\' => push_escape(&mut out, &hashes, ch),
+            ch if ch == delimiter && !multiline => push_escape(&mut out, &hashes, ch),
+            '\x07' => push_escape(&mut out, &hashes, 'a'),
+            '\x08' => push_escape(&mut out, &hashes, 'b'),
+            '\x0c' => push_escape(&mut out, &hashes, 'f'),
+            '\n' => push_escape(&mut out, &hashes, 'n'),
+            '\r' => push_escape(&mut out, &hashes, 'r'),
+            '\t' => push_escape(&mut out, &hashes, 't'),
+            '\x0b' => push_escape(&mut out, &hashes, 'v'),
+            '"' | '\'' => out.push(ch),
+            ch if ch.escape_debug().next() == Some(ch) => out.push(ch),
+            ch => {
+                out.push('\\');
+                out.push_str(&hashes);
+                let code = u32::from(ch);
+                if delimiter == '\'' && (code < 0x20 || code == 0x7f) {
+                    let _ = write!(out, "x{code:02x}");
+                } else if code < 0x10000 {
+                    let _ = write!(out, "u{code:04x}");
+                } else {
+                    let _ = write!(out, "U{code:08x}");
+                }
+            }
+        }
+    }
+    if multiline {
+        out.push('\n');
+    }
+    out.push_str(&delim);
+    out.push_str(&hashes);
+    out
+}
+
+fn push_escape(out: &mut String, hashes: &str, escaped: char) {
+    out.push('\\');
+    out.push_str(hashes);
+    out.push(escaped);
+}
+
+/// CUE's `literal.Form.requiredHashCount` escapes runs that look like closing quotes.
+fn required_hash_count(mut value: &str, delim: &str, delimiter: char) -> usize {
+    let mut count = 0;
+    while let Some((_, rest)) = value.split_once(delim) {
+        let rest = rest.trim_start_matches(delimiter);
+        value = rest.trim_start_matches('#');
+        count = count.max(rest.len() - value.len() + 1);
+    }
+    count
+}
+
+/// CUE's `decoder.interfaceValue` and `exporter.num` round-trip integers
+/// exactly and re-encode ordinary floats through binary64.
+pub(crate) fn number(source: &str) -> String {
+    let decimal = if source.contains('_') {
+        Cow::Owned(source.replace('_', ""))
+    } else {
+        Cow::Borrowed(source)
+    };
+    match parse_cue_number(&decimal) {
+        Ok(CueNumber::Int(value)) => value.to_string(),
+        Ok(CueNumber::Float(value)) if value.is_zero() => "0.0".to_owned(),
+        Ok(CueNumber::Float(value)) => match decimal.parse::<f64>() {
+            Ok(binary) if fits_binary64(&value, binary) => render_float(&format!("{binary:e}")),
+            _ => render_float(&value.normalized().as_bigdecimal().to_scientific_notation()),
+        },
+        Err(_) => source.to_owned(),
+    }
+}
+
+/// CUE's `Value.Float64` checks the decimal endpoints before rounding.
+fn fits_binary64(decimal: &CueFloat, binary: f64) -> bool {
+    let binary = binary.abs();
+    if binary == 0.0 || !binary.is_finite() {
+        return false;
+    }
+    // Rounding can hide a range violation only at an endpoint.
+    if binary == f64::from_bits(1) {
+        static MIN: LazyLock<Option<CueFloat>> = LazyLock::new(|| {
+            parse_cue_float("4.940656458412465441765687928682213723651e-324").ok()
+        });
+        return MIN.as_ref().is_some_and(|min| decimal.abs() >= *min);
+    }
+    if binary == f64::MAX {
+        static MAX: LazyLock<Option<CueFloat>> = LazyLock::new(|| {
+            parse_cue_float("1.797693134862315708145274237317043567981e+308").ok()
+        });
+        return MAX.as_ref().is_some_and(|max| decimal.abs() <= *max);
+    }
+    true
+}
+
+/// `apd.Decimal.String` uses fixed notation when it preserves the coefficient's precision.
+fn render_float(scientific: &str) -> String {
+    let Some((mantissa, exponent)) = scientific.split_once('e') else {
+        return scientific.to_owned();
+    };
+    let Ok(exponent) = exponent.parse::<i32>() else {
+        return scientific.to_owned();
+    };
+    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let decimal_exponent = exponent - fraction.len() as i32;
+    if decimal_exponent > 0 || exponent < -6 {
+        return format!("{mantissa}e{exponent:+}");
+    }
+    if exponent < 0 {
+        let (sign, digit) = integer
+            .strip_prefix('-')
+            .map_or(("", integer), |digit| ("-", digit));
+        let zeros = "0".repeat((-exponent - 1) as usize);
+        return format!("{sign}0.{zeros}{digit}{fraction}");
+    }
+    let split = exponent as usize;
+    let (whole, fractional) = fraction.split_at(split);
+    let fractional = if fractional.is_empty() {
+        "0"
+    } else {
+        fractional
+    };
+    format!("{integer}{whole}.{fractional}")
+}

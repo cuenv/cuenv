@@ -10,15 +10,18 @@
 
 pub mod auth;
 pub mod cache;
+pub mod cueversion;
 pub mod error;
 pub mod filter;
 pub mod import_path;
 pub mod loader;
 pub mod modfile;
+pub mod module;
 pub mod registry;
 pub mod registry_config;
 mod scan_cursor;
 pub mod scanner;
+pub mod semver;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
@@ -39,7 +42,7 @@ pub use loader::{
     LoadedFile, LoadedPackage, ModuleContext, ModuleRegistry, PackageLoader, ResolvedImportTarget,
 };
 pub use modfile::{
-    CueModFileParser, LanguageConfig, ModFileParser, ModuleDep, ModuleFile, ResolvedDep,
+    CueModFileParser, LanguageConfig, ModFileParser, ModValue, ModuleDep, ModuleFile, ResolvedDep,
     SourceConfig,
 };
 pub use registry::{

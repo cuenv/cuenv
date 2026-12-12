@@ -84,7 +84,7 @@ pub enum ResolvedImportTarget {
         /// For `cue.mod/{gen,usr,pkg}`, multiple pairs may exist; otherwise 1 pair.
         dirs: Vec<(PathBuf, PathBuf)>,
         /// Owning module of this target package (used to resolve its transitive imports).
-        module_ctx: Option<ModuleContext>,
+        module_ctx: Option<Box<ModuleContext>>,
         /// Whether this package belongs to the user's main module.
         in_main_module: bool,
         /// Canonical versioned import key if resolved via an external dependency.
@@ -494,7 +494,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
                     let is_main = main_module.is_some_and(|m| m.root == ctx.root && m.version.is_none());
                     return Ok(ResolvedImportTarget::Package {
                         dirs: vec![(ctx.root.clone(), pkg_dir)],
-                        module_ctx: Some(ctx.clone()),
+                        module_ctx: Some(Box::new(ctx.clone())),
                         in_main_module: is_main,
                         resolved_module_version: ctx.version.clone(),
                     });
@@ -534,7 +534,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
                 if self.fs.is_dir(&pkg_dir) && self.dir_has_cue_files(&pkg_dir) {
                     return Ok(ResolvedImportTarget::Package {
                         dirs: vec![(repl_root, pkg_dir)],
-                        module_ctx: Some(repl_ctx),
+                        module_ctx: Some(Box::new(repl_ctx)),
                         in_main_module: false,
                         resolved_module_version: Some(dep.version),
                     });
@@ -573,7 +573,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
             }
             return Ok(ResolvedImportTarget::Package {
                 dirs: vec![(ext_root, pkg_dir)],
-                module_ctx: Some(ext_ctx),
+                module_ctx: Some(Box::new(ext_ctx)),
                 in_main_module: false,
                 resolved_module_version: Some(effective_ver),
             });
@@ -582,7 +582,7 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
         if !local_dirs.is_empty() {
             return Ok(ResolvedImportTarget::Package {
                 dirs: local_dirs,
-                module_ctx: main_module.cloned(),
+                module_ctx: main_module.cloned().map(Box::new),
                 in_main_module: true,
                 resolved_module_version: None,
             });
@@ -1106,7 +1106,7 @@ where
                     session,
                     PackageDirSpec {
                         main_module: input.main_module,
-                        from_module: dep_mod_ctx.as_ref(),
+                        from_module: dep_mod_ctx.as_deref(),
                         dirs: &dirs,
                         display_import_path: &dep_display,
                         requested_pkg: Some(want_pkg),
@@ -1549,7 +1549,7 @@ where
                     &mut session,
                     PackageDirSpec {
                         main_module: main_mod.as_ref(),
-                        from_module: module_ctx.as_ref(),
+                        from_module: module_ctx.as_deref(),
                         dirs: &dirs,
                         display_import_path: &dep_display,
                         requested_pkg: Some(want_pkg),
