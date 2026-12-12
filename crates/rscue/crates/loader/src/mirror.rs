@@ -7,7 +7,9 @@ use crate::mod_registry::{registry_error, validate_module_manifest, wrap_module_
 use crate::modload::{TidyError, dep_versions};
 use crate::modload_error::registry_message;
 use crate::module::{Version, go_quote};
-use crate::registry::{IMAGE_MANIFEST_MEDIA_TYPE, check_module_location, sha256_digest};
+use crate::registry::{
+    IMAGE_MANIFEST_MEDIA_TYPE, check_module_location, sha256_digest, verify_digest,
+};
 use crate::{
     CueModFileParser, ManifestFetchError, ModFileParser, OciDescriptor, OciMirrorDestination,
     OciMirrorSource, OciModuleManifest, RawManifest, RegistryLocation,
@@ -129,9 +131,11 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
         check_module_location(&location, version)
             .map_err(|error| format!("cannot resolve module in destination: {error}"))?;
         let target = CopyTarget { version, location };
-        for descriptor in manifest_blobs(&module.manifest).chain(&module.manifest.subject) {
-            self.copy_blob(&target, descriptor)?;
-        }
+        first_error(
+            manifest_blobs(&module.manifest)
+                .chain(&module.manifest.subject)
+                .map(|descriptor| self.copy_blob(&target, descriptor)),
+        )?;
         let digest = sha256_digest(&module.raw.bytes);
         if !self.manifest_exists(&target.location, &digest) {
             self.write_manifest(
@@ -147,10 +151,11 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
             .source
             .list_referrers(version, &digest)
             .map_err(|error| format!("failed to get referrers: {}", registry_message(&error)))?;
-        for descriptor in referrers {
-            self.copy_referrer(&target, &descriptor.digest)?;
-        }
-        Ok(())
+        first_error(
+            referrers
+                .iter()
+                .map(|descriptor| self.copy_referrer(&target, &descriptor.digest)),
+        )
     }
 
     fn copy_referrer(&mut self, target: &CopyTarget<'_>, digest: &str) -> Result<(), TidyError> {
@@ -171,11 +176,8 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
             })?;
         let manifest = parse_manifest(&raw)
             .map_err(|error| format!("failed to parse referrer manifest {digest}: {error}"))?;
-        for blob in manifest_blobs(&manifest) {
-            self.copy_blob(target, blob).map_err(|error| {
-                format!("failed to mirror blobs for referrer {digest}: {error}")
-            })?;
-        }
+        first_error(manifest_blobs(&manifest).map(|blob| self.copy_blob(target, blob)))
+            .map_err(|error| format!("failed to mirror blobs for referrer {digest}: {error}"))?;
         self.write_manifest(&target.location, None, &sha256_digest(&raw.bytes), &raw)
             .map_err(|error| format!("failed to push referrer manifest {digest}: {error}").into())
     }
@@ -203,8 +205,16 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
         }
         let data = self
             .source
-            .download_blob(version.base_path(), version.version(), digest)
+            .fetch_blob(version, digest)
             .map_err(|error| registry_message(&error))?;
+        verify_digest(digest, &data, &location.host).map_err(|error| {
+            if self.dry_run {
+                // Go's dry run reads the verified source stream before printing.
+                "cannot read blob data: digest mismatch when reading blob".to_owned()
+            } else {
+                registry_message(&error)
+            }
+        })?;
         self.write_or_report(
             || format!(
                 "push {}@{digest} [{} bytes]\n",
@@ -261,6 +271,11 @@ fn fetch_module<'a>(
     // Go tags the top-level module with the OCI image manifest media type.
     raw.media_type = IMAGE_MANIFEST_MEDIA_TYPE.to_owned();
     Ok(FetchedModule { version, manifest, raw })
+}
+
+/// Runs every copy and returns the first error, as Go's `errgroup.Group` does.
+fn first_error(results: impl Iterator<Item = Result<(), TidyError>>) -> Result<(), TidyError> {
+    results.fold(Ok(()), Result::and)
 }
 
 fn manifest_blobs(manifest: &OciModuleManifest) -> impl Iterator<Item = &OciDescriptor> {

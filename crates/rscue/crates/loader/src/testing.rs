@@ -772,7 +772,11 @@ fn route(
                         .push(("Docker-Content-Digest", sha256_digest(&manifest.bytes)));
                     response
                 }
-                None => Response::not_found(),
+                // Like real registries, so clients can tell a missing tag from a missing route.
+                None => json_response(
+                    "404 Not Found",
+                    serde_json::json!({ "errors": [{ "code": "MANIFEST_UNKNOWN" }] }),
+                ),
             }
         }
         Endpoint::Blob { repository, digest } => {

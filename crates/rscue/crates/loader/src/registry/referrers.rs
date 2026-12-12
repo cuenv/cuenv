@@ -4,10 +4,14 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
+use ureq::http::StatusCode;
+
 use super::{
-    OciDescriptor, OciGet, RegistryLocation, TAG_PAGE_SIZE, UreqOciRegistryClient,
-    check_repository, digest_parts, repository_url, tags_error, tags_next_url,
+    BADLY_FORMED_DIGEST, OciDescriptor, OciGet, RegistryLocation, TAG_PAGE_SIZE,
+    UreqOciRegistryClient, check_oci_get, check_repository, digest_parts, has_wire_error,
+    oci_get_error, read_raw_manifest, repository_url, tags_error, tags_next_url,
 };
+use crate::auth::read_http_body;
 use crate::auth::scope::Scope;
 use crate::error::LoaderError;
 
@@ -19,13 +23,11 @@ impl UreqOciRegistryClient {
     ) -> Result<Vec<OciDescriptor>, LoaderError> {
         check_repository(loc)?;
         let Some((algorithm, encoded)) = digest_parts(digest) else {
-            return Err(tags_error(
-                loc,
-                "invalid OCI request: badly formed digest".to_owned(),
-            ));
+            return Err(tags_error(loc, BADLY_FORMED_DIGEST.to_owned()));
         };
         let endpoint = repository_url(loc);
-        let mut next = format!("{endpoint}/referrers/{digest}?n={TAG_PAGE_SIZE}");
+        // Like ociclient, request the default page size without sending `n`.
+        let mut next = format!("{endpoint}/referrers/{digest}");
         let pull = Scope::repository_pull(&loc.repository);
         let unscoped = Scope::default();
         let mut scope = &pull;
@@ -43,17 +45,8 @@ impl UreqOciRegistryClient {
                     }) => {
                         // Older registries expose the OCI image index at a fallback tag.
                         let tag = format!("{algorithm}-{}", &encoded[..64]);
-                        match self
-                            .get_raw_manifest(loc, &tag, None)
-                            .map_err(|error| error.into_registry_error(loc))
-                        {
-                            Ok(raw) => {
-                                descriptors.extend(parse_referrers(loc, &raw.bytes)?);
-                            }
-                            Err(LoaderError::RegistryError {
-                                status: Some(404), ..
-                            }) => {}
-                            Err(error) => return Err(error),
+                        if let Some(index) = self.referrers_tag(loc, &tag)? {
+                            descriptors.extend(parse_referrers(loc, &index)?);
                         }
                         break;
                     }
@@ -75,6 +68,34 @@ impl UreqOciRegistryClient {
             })?;
         }
         Ok(descriptors)
+    }
+
+    /// Fetches the referrers tag, treating only `MANIFEST_UNKNOWN` as an absent index,
+    /// as ociclient does.
+    fn referrers_tag(
+        &self,
+        loc: &RegistryLocation,
+        tag: &str,
+    ) -> Result<Option<Vec<u8>>, LoaderError> {
+        let url = format!("{}/manifests/{tag}", repository_url(loc));
+        let scope = Scope::repository_pull(&loc.repository);
+        let mut response = self.send_oci_get(loc, &url, &scope, OciGet::Manifest)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            let body = read_http_body(&mut response, 64 * 1024).unwrap_or_default();
+            if has_wire_error(&body, "MANIFEST_UNKNOWN") {
+                return Ok(None);
+            }
+            return Err(oci_get_error(
+                loc,
+                StatusCode::NOT_FOUND,
+                &body,
+                response.headers(),
+                None,
+            ));
+        }
+        let response = check_oci_get(loc, response, OciGet::Manifest, None)?;
+        let raw = read_raw_manifest(response).map_err(|error| error.into_registry_error(loc))?;
+        Ok(Some(raw.bytes))
     }
 }
 

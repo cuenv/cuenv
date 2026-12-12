@@ -459,3 +459,157 @@ fn reports_a_referrer_manifest_push_error() {
         )
     );
 }
+
+impl ReferrerFixture {
+    fn fall_back_to_tag(&self, status: &'static str, content_type: &str, body: &[u8]) {
+        self.source.respond_to_oci_request("GET", &self.list_path(), "404 Not Found", &[], b"");
+        let tag = self.module_digest.replace(':', "-");
+        self.source.respond_to_oci_request(
+            "GET",
+            &format!("{REPOSITORY_API}/manifests/{tag}"),
+            status,
+            &[("Content-Type", content_type)],
+            body,
+        );
+    }
+}
+
+#[test]
+fn treats_a_missing_referrers_tag_as_no_referrers() {
+    let fixture = ReferrerFixture::new();
+    fixture.fall_back_to_tag(
+        "404 Not Found",
+        "application/json",
+        br#"{"errors":[{"code":"MANIFEST_UNKNOWN"}]}"#,
+    );
+
+    mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
+}
+
+#[test]
+fn reports_a_referrers_tag_404_that_is_not_manifest_unknown() {
+    let fixture = ReferrerFixture::new();
+    fixture.fall_back_to_tag(
+        "404 Not Found",
+        "application/json",
+        br#"{"errors":[{"code":"NAME_UNKNOWN","message":"repo unknown"}]}"#,
+    );
+
+    assert_eq!(
+        fixture.error(),
+        "cannot mirror example.com/publish@v0.1.0: failed to get referrers: 404 Not Found: repo unknown"
+    );
+}
+
+#[test]
+fn reports_a_plain_referrers_tag_404() {
+    let fixture = ReferrerFixture::new();
+    fixture.fall_back_to_tag("404 Not Found", "text/plain", b"no such tag");
+
+    assert_eq!(
+        fixture.error(),
+        "cannot mirror example.com/publish@v0.1.0: failed to get referrers: 404 Not Found: no such tag"
+    );
+}
+
+#[test]
+fn lists_referrers_without_a_page_size() {
+    let fixture = ReferrerFixture::new();
+    fixture.list(REFERRER_DIGEST, 0);
+    fixture.destination.respond_to_oci_request(
+        "HEAD",
+        &format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}"),
+        "200 OK",
+        &[("Docker-Content-Digest", REFERRER_DIGEST), ("Content-Length", "0")],
+        b"",
+    );
+
+    mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
+
+    let list = format!("GET {}", fixture.list_path());
+    assert!(fixture.source.requests().contains(&list), "{:?}", fixture.source.requests());
+}
+
+#[test]
+fn reports_an_image_index_referrer_as_a_badly_formed_config_digest() {
+    let fixture = ReferrerFixture::new();
+    let index = serde_json::to_vec(&serde_json::json!({
+        "schemaVersion": 2,
+        "mediaType": OCI_INDEX,
+        "manifests": [],
+    }))
+    .unwrap();
+    let digest = format!("sha256:{}", hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&index)));
+    fixture.list(&digest, index.len());
+    fixture.source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/manifests/{digest}"),
+        "200 OK",
+        &[("Content-Type", OCI_INDEX), ("Docker-Content-Digest", &digest)],
+        &index,
+    );
+
+    assert_eq!(
+        fixture.error(),
+        format!(
+            "cannot mirror example.com/publish@v0.1.0: failed to mirror blobs for referrer {digest}: invalid OCI request: digest invalid: badly formed digest"
+        )
+    );
+}
+
+#[test]
+fn dry_run_reports_a_corrupt_source_blob_after_the_other_blobs() {
+    let source = MockRegistry::start();
+    let destination = MockRegistry::start();
+    let version = parse_version("example.com/publish@v0.1.0").unwrap();
+    let zip = include_bytes!("fixtures/publish/module.zip");
+    put_module(&client(&source.host()), &version, zip, None).unwrap();
+    let zip_digest = "sha256:b23351c4ead4c9a47779993e7da1454caaa1425af4272a3a7847de89ee0343d8";
+    source.respond_to_oci_request(
+        "GET",
+        &format!("{REPOSITORY_API}/blobs/{zip_digest}"),
+        "200 OK",
+        &[("Content-Type", "application/octet-stream"), ("Docker-Content-Digest", zip_digest)],
+        b"corrupted!",
+    );
+
+    let mut output = String::new();
+    let error = mirror(
+        &client(&source.host()),
+        &client(&destination.host()),
+        &[version],
+        MirrorOptions { follow_dependencies: false, dry_run: true },
+        |line| {
+            output.push_str(line);
+            Ok(())
+        },
+    )
+    .unwrap_err();
+
+    let host = destination.host();
+    assert_eq!(
+        error.to_string(),
+        "cannot mirror example.com/publish@v0.1.0: cannot read blob data: digest mismatch when reading blob"
+    );
+    assert_eq!(
+        output,
+        format!(
+            "mirroring example.com/publish@v0.1.0\n\
+             push {host}/example.com/publish@sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a [2 bytes]\n\
+             push {host}/example.com/publish@sha256:6da36d6a4474c89a1cd3bb352a157719fdbe8b78499cdd0863abac27dc24ac77 [83 bytes]\n"
+        )
+    );
+}
+
+fn mirror_error_or_ok(
+    source: &MockRegistry,
+    destination: &str,
+) -> Result<(), rscue_loader::modload::TidyError> {
+    mirror(
+        &client(&source.host()),
+        &client(destination),
+        &[parse_version("example.com/publish@v0.1.0").unwrap()],
+        MirrorOptions { follow_dependencies: true, dry_run: false },
+        |_| Ok(()),
+    )
+}
