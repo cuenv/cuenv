@@ -2660,6 +2660,18 @@ where
     Some((branches, has_defaults))
 }
 
+fn is_literal(c: &Conjunct, hir: &HirArena) -> bool {
+    match c.source {
+        ConjunctSource::Struct(_) => true,
+        ConjunctSource::Expr(id) => matches!(hir.expr(id), HirExpr::Struct { .. }),
+        _ => false,
+    }
+}
+
+fn is_spread(c: &Conjunct, hir: &HirArena) -> bool {
+    matches!(c.source, ConjunctSource::Expr(id) if matches!(hir.expr(id), HirExpr::PostfixOpen { .. }))
+}
+
 fn has_structural_self_reference(id: VertexId, hir: &HirArena, arena: &EvalArena) -> bool {
     let mut pending = SmallVec::<[(HirExprId, EnvId); 4]>::new();
     for c in &arena.vertex(id).conjuncts {
@@ -3101,6 +3113,17 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         }
     }
     let conjuncts = flat_conjuncts;
+    // A spread and a literal declared at the same field of one
+    // definition contribute to the same closed set. Keep independent
+    // enclosing definitions separate.
+    let local_spread = conjuncts.len() > 1
+        && conjuncts.iter().all(|c| {
+            c.env == conjuncts[0].env
+                && c.close_mode.is_inherited_closed()
+                && matches!(c.source, ConjunctSource::Expr(_))
+                && (is_literal(c, state.hir) || is_spread(c, state.hir))
+        })
+        && conjuncts.iter().any(|c| is_spread(c, state.hir));
     let tc_mark = state.transient_cycles.len();
     let mut recipes: Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)> = Vec::new();
     let mut recipe_caller_envs: Vec<Option<EnvId>> = Vec::new();
@@ -3155,6 +3178,15 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                         for r in &mut recipes[before_r..] {
                             r.3 = c.span;
                             r.5 = true;
+                        }
+                    }
+                    if local_spread {
+                        for r in &mut recipes[before_r..] {
+                            r.2 = CloseMode::DefinitionPart {
+                                definition: id,
+                                inherited: true,
+                                allow_embedding_siblings: current_allow_siblings(ce, state),
+                            };
                         }
                     }
                     recipe_caller_envs.resize(recipes.len(), Some(ce));
@@ -4120,13 +4152,24 @@ where
     let vertex = state.arena.vertex(vid);
     let named_definition = vertex.is_definition;
     let conjuncts = vertex.conjuncts.clone();
-    let repeated_literals = conjuncts.len() > 1
-        && (named_definition || conjuncts.iter().all(|c| c.close_mode.is_inherited_closed()))
-        && conjuncts.iter().all(|c| match c.source {
-            ConjunctSource::Struct(_) => true,
-            ConjunctSource::Expr(eid) => matches!(state.hir.expr(eid), HirExpr::Struct { .. }),
-            _ => false,
+    // Repeated declarations have the same semantics as a single
+    // conjunction. A local literal can refine a referenced definition,
+    // while the referenced definition still restricts additional fields.
+    let repeated = conjuncts.len() > 1
+        && (named_definition || conjuncts.iter().all(|c| c.close_mode.is_inherited_closed()));
+    let refines_definition = repeated
+        && conjuncts.iter().any(|c| {
+            let ConjunctSource::Expr(id) = c.source else {
+                return false;
+            };
+            matches!(state.hir.expr(id), HirExpr::Ref {
+            reference: ResolvedRef::Field { label, .. }, ..
+        } if label.is_definition())
         });
+    let repeated_literals = repeated
+        && conjuncts
+            .iter()
+            .all(|c| is_literal(c, state.hir) || is_spread(c, state.hir));
     if conjuncts.is_empty() {
         state.active_expand.pop();
         if matches!(state.arena.vertex(vid).value, VertexValue::Struct(_))
@@ -4147,20 +4190,28 @@ where
                 | CloseMode::RecursiveClosed { .. }
                 | CloseMode::InheritedClosed { .. }
                 | CloseMode::DefinitionPart { .. }
-        ) || (matches!(close_mode, CloseMode::ShallowClosed) && !c.close_mode.is_closed())
+        ) || (matches!(close_mode, CloseMode::ShallowClosed)
+            && !c.close_mode.is_closed())
         {
             close_mode
         } else {
             c.close_mode
         };
-        if repeated_literals
-            && let CloseMode::RecursiveClosed { allow_embedding_siblings } = eff_cm
+        if let CloseMode::RecursiveClosed {
+            allow_embedding_siblings,
+        } = eff_cm
         {
-            eff_cm = CloseMode::DefinitionPart {
-                definition: vid,
-                allow_embedding_siblings,
-                inherited: false,
-            };
+            if repeated_literals {
+                eff_cm = CloseMode::DefinitionPart {
+                    definition: vid,
+                    allow_embedding_siblings,
+                    inherited: false,
+                };
+            } else if refines_definition && is_literal(c, state.hir) {
+                eff_cm = CloseMode::InheritedChildren {
+                    allow_embedding_siblings,
+                };
+            }
         }
         match &c.source {
             ConjunctSource::Struct(sid) => {
@@ -4200,6 +4251,13 @@ where
                     extra_vals.truncate(before_e);
                     state.active_expand.pop();
                     return false;
+                }
+                if matches!(eff_cm, CloseMode::DefinitionPart { .. })
+                    && matches!(state.hir.expr(*eid), HirExpr::PostfixOpen { .. })
+                {
+                    for recipe in &mut recipes[before_r2..] {
+                        recipe.2 = eff_cm;
+                    }
                 }
                 if span != Span::dummy() {
                     for r in &mut recipes[before_r2..] {

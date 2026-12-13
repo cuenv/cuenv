@@ -314,3 +314,31 @@ fn list_element_can_read_the_previous_iteration() {
         json!({"seed": {"st":"A"}, "list": [{"st":"A"}, {"st":"B"}, {"st":"B"}], "read": "B"}),
     );
 }
+
+#[test]
+fn empty_refinement_retains_referenced_definition_fields() {
+    // Reduced from cue-lang/cue#4533.
+    check_orders(
+        [
+            "#Config: {pod: _}",
+            "#Workload: {#config: #Config, let L = #config & {pod: {k: 1}}, out: L.pod}",
+            "x: (#Workload & {#config: {}}).out",
+        ],
+        "\n",
+        json!({"x": {"k": 1}}),
+    );
+}
+
+#[test]
+fn definition_refinements_are_order_independent() {
+    check_orders(
+        ["#B: {x: 1, y?: int}\nout: #C", "#C: #B", "#C: {y: 2}"],
+        "\n",
+        json!({"out": {"x": 1, "y": 2}}),
+    );
+    check_orders(
+        ["#B: {x: 1}\nout: #C", "#C: #B...", "#C: {y: 2}"],
+        "\n",
+        json!({"out": {"x": 1, "y": 2}}),
+    );
+}

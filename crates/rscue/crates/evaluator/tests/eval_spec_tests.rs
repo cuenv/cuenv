@@ -602,6 +602,28 @@ fn repeated_definition_declarations_share_closedness() {
 }
 
 #[test]
+fn refinements_do_not_reopen_a_closed_definition() {
+    for source in [
+        "#B: {x: 1}\n#C: #B\n#C: {y: 2}\nout: #C",
+        "#B: {x: 1}\n#C: #B...\n#C: {y: 2}\nout: #C & {z: 3}",
+        "#B: {x: 1}\n#C: {s: #B..., s: {y: 2}}\n_d: #C & {}\nout: _d.s & {z: 3}",
+    ] {
+        let out = eval_src(source);
+        assert!(
+            out.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::NotAllowedField),
+            "{source}"
+        );
+    }
+    let out = eval_json("#B: {x: 1}\n#C: {s: #B..., s: {y: 2}}\n_d: #C & {}\nout: _d.s");
+    assert_eq!(out["out"], serde_json::json!({"x":1, "y":2}));
+    let open = eval_json("#B: {x: 1, ...}\n#C: #B\n#C: {}\nout: #C & {z:3}");
+    assert_eq!(open["out"], serde_json::json!({"x":1, "z":3}));
+}
+
+#[test]
 fn embedded_configuration_fields_remain_available_to_refinements() {
     let schema = r#"
         #Config: {nested: {name?: string, content?: string}}
