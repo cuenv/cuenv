@@ -18,6 +18,10 @@ pub struct Base {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<Config>,
 
+    /// Human-readable project group inherited from a base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+
     /// Environment variables configuration
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<Env>,

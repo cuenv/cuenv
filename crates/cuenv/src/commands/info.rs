@@ -35,10 +35,29 @@ struct MetaOutput {
     meta: std::collections::HashMap<String, cuengine::FieldMeta>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 struct ProjectInfo {
+    #[serde(rename = "displayName", skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
     name: String,
     path: String,
+}
+
+impl ProjectInfo {
+    fn label(&self) -> String {
+        let title = self.display_name.as_deref().unwrap_or(&self.name);
+        let label = self
+            .group
+            .as_ref()
+            .map_or_else(|| title.to_owned(), |group| format!("{group} / {title}"));
+        if title == self.name {
+            label
+        } else {
+            format!("{label} ({})", self.name)
+        }
+    }
 }
 
 /// Options for executing the info command.
@@ -259,7 +278,15 @@ fn render_module_summary(
     let mut projects: Vec<ProjectInfo> = module
         .projects()
         .filter_map(|instance| {
+            let label = |key: &str| {
+                instance
+                    .field(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            };
             instance.project_name().map(|name| ProjectInfo {
+                display_name: label("displayName"),
+                group: label("group"),
                 name: name.to_string(),
                 path: instance.path.display().to_string(),
             })
@@ -287,19 +314,20 @@ fn render_module_summary(
         if !projects.is_empty() {
             output.push_str("\nProjects:\n");
 
-            // Calculate max name length for alignment
-            let max_name_len = projects
+            projects.sort_by(|a, b| a.group.cmp(&b.group));
+            let labels: Vec<_> = projects.iter().map(ProjectInfo::label).collect();
+            let max_name_len = labels
                 .iter()
-                .map(|p| p.name.len())
+                .map(|label| label.chars().count())
                 .max()
                 .unwrap_or(0)
                 .max(20);
 
-            for project in &projects {
+            for (project, label) in projects.iter().zip(labels) {
                 let _ = writeln!(
                     output,
                     "  {:<width$}  {}",
-                    project.name,
+                    label,
                     project.path,
                     width = max_name_len
                 );
@@ -315,15 +343,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn summary_reads_labels_from_the_evaluated_project() {
+        let path = "apps/web".to_owned();
+        let project = serde_json::json!({
+            "name": "academy-web",
+            "displayName": "Website",
+            "group": "Rawkode Academy"
+        });
+        let raw = || cuengine::ModuleResult {
+            instances: HashMap::from([(path.clone(), project.clone())]),
+            projects: vec![path.clone()],
+            ..Default::default()
+        };
+        let mut options = InfoOptions {
+            path: None,
+            package: "cuenv",
+            json_output: false,
+            with_meta: false,
+        };
+        let root = Path::new("/repo");
+        let text = render_module_summary(root, raw(), options).unwrap();
+        assert!(text.contains("Rawkode Academy / Website (academy-web)"));
+        options.json_output = true;
+        let json = render_module_summary(root, raw(), options).unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(summary["projects"][0]["name"], "academy-web");
+        assert_eq!(summary["projects"][0]["group"], "Rawkode Academy");
+        assert_eq!(summary["projects"][0]["displayName"], "Website");
+    }
+
+    #[test]
     fn test_project_info_serialization() {
         let info = ProjectInfo {
             name: "test-project".to_string(),
             path: "projects/test".to_string(),
+            display_name: Some("Website".into()),
+            group: Some("Rawkode Academy".into()),
         };
 
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains("test-project"));
         assert!(json.contains("projects/test"));
+        assert!(json.contains(r#""displayName":"Website""#));
+        assert!(json.contains(r#""group":"Rawkode Academy""#));
+        assert_eq!(info.label(), "Rawkode Academy / Website (test-project)");
     }
 
     #[test]
@@ -335,6 +398,7 @@ mod tests {
             projects: vec![ProjectInfo {
                 name: "api".to_string(),
                 path: "projects/api".to_string(),
+                ..ProjectInfo::default()
             }],
         };
 
@@ -349,9 +413,16 @@ mod tests {
         let info = ProjectInfo {
             name: "test-project".to_string(),
             path: "projects/test".to_string(),
+            ..ProjectInfo::default()
         };
 
         let debug = format!("{info:?}");
+        assert_eq!(info.label(), "test-project");
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"name": "test-project", "path": "projects/test"})
+        );
         assert!(debug.contains("ProjectInfo"));
         assert!(debug.contains("test-project"));
     }
@@ -408,14 +479,17 @@ mod tests {
                 ProjectInfo {
                     name: "api".to_string(),
                     path: "services/api".to_string(),
+                    ..ProjectInfo::default()
                 },
                 ProjectInfo {
                     name: "web".to_string(),
                     path: "services/web".to_string(),
+                    ..ProjectInfo::default()
                 },
                 ProjectInfo {
                     name: "worker".to_string(),
                     path: "services/worker".to_string(),
+                    ..ProjectInfo::default()
                 },
             ],
         };

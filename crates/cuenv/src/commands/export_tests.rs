@@ -221,22 +221,9 @@ fn test_extract_static_env_vars_skips_secrets() {
         context: None,
     };
     let cfg = Project {
-        config: None,
-        contexts: std::collections::HashMap::new(),
         env: Some(env_cfg),
-        hooks: None,
-        ci: None,
-        cache: None,
-        tasks: HashMap::new(),
         name: "test".to_string(),
-        codegen: None,
-        runtime: None,
-        formatters: None,
-        services: HashMap::new(),
-        images: HashMap::new(),
-        vcs: HashMap::new(),
-        infrastructure: None,
-        diagnostics: cuenv_core::manifest::NodeDiagnostics::default(),
+        ..Project::default()
     };
 
     let vars = super::extract_static_env_vars(&cfg, StaticEnvConsumer::Shell);
@@ -246,26 +233,13 @@ fn test_extract_static_env_vars_skips_secrets() {
 
 fn project_with_env(base: HashMap<String, EnvValue>) -> Project {
     Project {
-        config: None,
-        contexts: std::collections::HashMap::new(),
         env: Some(Env {
             base,
             environment: None,
             context: None,
         }),
-        hooks: None,
-        ci: None,
-        cache: None,
-        tasks: HashMap::new(),
         name: "test".to_string(),
-        codegen: None,
-        runtime: None,
-        formatters: None,
-        services: HashMap::new(),
-        images: HashMap::new(),
-        vcs: HashMap::new(),
-        infrastructure: None,
-        diagnostics: cuenv_core::manifest::NodeDiagnostics::default(),
+        ..Project::default()
     }
 }
 
@@ -383,26 +357,13 @@ fn test_collect_all_env_vars_override() {
     );
 
     let cfg = Project {
-        config: None,
-        contexts: std::collections::HashMap::new(),
         env: Some(Env {
             base,
             environment: None,
             context: None,
         }),
-        hooks: None,
-        ci: None,
-        cache: None,
-        tasks: HashMap::new(),
         name: "test".to_string(),
-        codegen: None,
-        runtime: None,
-        formatters: None,
-        services: HashMap::new(),
-        images: HashMap::new(),
-        vcs: HashMap::new(),
-        infrastructure: None,
-        diagnostics: cuenv_core::manifest::NodeDiagnostics::default(),
+        ..Project::default()
     };
 
     let hook_env = HashMap::from([

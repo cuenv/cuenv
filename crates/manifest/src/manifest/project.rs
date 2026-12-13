@@ -35,6 +35,14 @@ pub struct Project {
     /// Project name (unique identifier, required by the CUE schema)
     pub name: String,
 
+    /// Human-readable project group inherited from a base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+
+    /// Presentation label independent of the unique project name.
+    #[serde(rename = "displayName", skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+
     /// Environment variables configuration
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<Env>,

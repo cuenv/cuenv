@@ -455,3 +455,34 @@ availability, define and run a task that performs the check.
 - [Task Orchestration](/how-to/run-tasks/) - Task definition and execution
 - [Secret Management](/how-to/secrets/) - Secure secret handling
 - [Examples](/reference/examples/) - Common configuration patterns
+
+## Project display names and groups
+
+Use a shared base to group related projects. For example, in `projects/rawkode.academy/env.cue` write
+
+```cue
+package cuenv
+
+import "github.com/cuenv/cuenv/schema"
+
+schema.#Base...
+
+group: *"Rawkode Academy" | string
+```
+
+In `projects/rawkode.academy/website/env.cue`, give the project a short display name.
+
+```cue
+package cuenv
+
+import "github.com/cuenv/cuenv/schema"
+
+schema.#Project
+
+name:        "rawkode-academy-website"
+displayName: "Website"
+```
+
+The default lets a subtree choose a different group. Use a plain string for a fixed group.
+Both labels are optional. `cuenv info` shows **Rawkode Academy / Website (rawkode-academy-website)**.
+Its JSON output includes `displayName` and `group` when set. Task references and CI still use the unique `name`.

@@ -36,26 +36,13 @@ fn test_extract_hooks_from_config() {
     );
 
     let config = Project {
-        config: None,
-        contexts: std::collections::HashMap::new(),
-        env: None,
         hooks: Some(Hooks {
             on_enter: Some(on_enter),
             on_exit: None,
             pre_push: None,
         }),
-        ci: None,
-        cache: None,
-        tasks: std::collections::HashMap::new(),
         name: "test".to_string(),
-        codegen: None,
-        formatters: None,
-        runtime: None,
-        services: std::collections::HashMap::new(),
-        images: std::collections::HashMap::new(),
-        vcs: std::collections::HashMap::new(),
-        infrastructure: None,
-        diagnostics: cuenv_core::manifest::NodeDiagnostics::default(),
+        ..Project::default()
     };
 
     let hooks = super::extract_hooks_from_config(&config);
@@ -86,26 +73,13 @@ fn test_extract_hooks_single_hook() {
     );
 
     let config = Project {
-        config: None,
-        contexts: std::collections::HashMap::new(),
-        env: None,
         hooks: Some(Hooks {
             on_enter: Some(on_enter),
             on_exit: None,
             pre_push: None,
         }),
-        ci: None,
-        cache: None,
-        tasks: std::collections::HashMap::new(),
         name: "test".to_string(),
-        codegen: None,
-        formatters: None,
-        runtime: None,
-        services: std::collections::HashMap::new(),
-        images: std::collections::HashMap::new(),
-        vcs: std::collections::HashMap::new(),
-        infrastructure: None,
-        diagnostics: cuenv_core::manifest::NodeDiagnostics::default(),
+        ..Project::default()
     };
 
     let hooks = super::extract_hooks_from_config(&config);
@@ -119,22 +93,8 @@ fn test_extract_hooks_empty_config() {
     use cuenv_core::manifest::Project;
 
     let config = Project {
-        config: None,
-        contexts: std::collections::HashMap::new(),
-        env: None,
-        hooks: None,
-        ci: None,
-        cache: None,
-        tasks: std::collections::HashMap::new(),
         name: "test".to_string(),
-        codegen: None,
-        formatters: None,
-        runtime: None,
-        services: std::collections::HashMap::new(),
-        images: std::collections::HashMap::new(),
-        vcs: std::collections::HashMap::new(),
-        infrastructure: None,
-        diagnostics: cuenv_core::manifest::NodeDiagnostics::default(),
+        ..Project::default()
     };
 
     let hooks = super::extract_hooks_from_config(&config);

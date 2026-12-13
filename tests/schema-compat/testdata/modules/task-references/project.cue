@@ -7,3 +7,5 @@ import "github.com/cuenv/cuenv/schema"
 schema.#Base...
 
 env: SHARED: "root"
+
+group: *"Applications" | string
