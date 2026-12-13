@@ -202,6 +202,9 @@ impl CueExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
+        if self.options.concrete_only && value.struct_has_pending_fields() {
+            return Err(incomplete_error(value, path));
+        }
         let emit_close =
             !self.options.concrete_only && value.struct_is_closed() && !in_definition;
 

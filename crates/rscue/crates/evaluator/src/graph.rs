@@ -528,6 +528,8 @@ pub struct StructData {
     pub attrs: Vec<Attr>,
     pub closed_sets: SmallVec<[ClosedSet; 1]>,
     pub has_ellipsis: bool,
+    /// A conditional declaration or computed name is still unresolved.
+    pub has_pending_fields: bool,
     pub is_closed: bool,
     /// Scalar/list/bound value when struct contains a non-struct embedding alongside definitions/hidden fields.
     pub embedded_scalar: Option<Box<VertexValue>>,

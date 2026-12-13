@@ -368,6 +368,7 @@ pub enum EvalNode {
         patterns: Vec<(Arc<EvalNode>, Arc<EvalNode>)>,
         attrs: Vec<Attr>,
         is_closed: bool,
+        has_pending_fields: bool,
     },
     List {
         elems: Vec<Arc<EvalNode>>,
@@ -436,6 +437,7 @@ impl ValueView for EvalNode {
                 | EvalNode::Float(Some(_))
                 | EvalNode::String(Some(_))
                 | EvalNode::Bytes(Some(_)) => true,
+                EvalNode::Struct { has_pending_fields: true, .. } => false,
                 EvalNode::Struct { fields, .. } => {
                     let key = (node as *const EvalNode) as usize;
                     if let Some(&cached) = memo.get(&key) {
@@ -598,6 +600,10 @@ impl ValueView for EvalNode {
     }
 
     #[inline]
+    fn struct_has_pending_fields(&self) -> bool {
+        matches!(self, Self::Struct { has_pending_fields: true, .. })
+    }
+
     fn struct_is_closed(&self) -> bool {
         match self {
             Self::Struct { is_closed, .. } => *is_closed,
@@ -778,6 +784,10 @@ impl ValueView for EvalValueView<'_> {
     #[inline]
     fn struct_attrs(&self) -> &[Attr] {
         self.node.struct_attrs()
+    }
+    #[inline]
+    fn struct_has_pending_fields(&self) -> bool {
+        self.node.struct_has_pending_fields()
     }
     #[inline]
     fn struct_is_closed(&self) -> bool {
@@ -967,6 +977,10 @@ impl ValueView for EvaluatedValue {
     #[inline]
     fn struct_attrs(&self) -> &[Attr] {
         self.root.struct_attrs()
+    }
+    #[inline]
+    fn struct_has_pending_fields(&self) -> bool {
+        self.root.struct_has_pending_fields()
     }
     #[inline]
     fn struct_is_closed(&self) -> bool {
@@ -1313,6 +1327,7 @@ fn freeze_value_impl(
                     st.attrs.clone()
                 },
                 is_closed: st.is_closed && !st.has_ellipsis,
+                has_pending_fields: st.has_pending_fields,
             }
         }
         VertexValue::List(list) => {
@@ -1442,6 +1457,7 @@ pub enum ArenaView<'a> {
         fields: Vec<(FieldInfo, ArenaView<'a>)>,
         attrs: &'a [Attr],
         is_closed: bool,
+        has_pending_fields: bool,
     },
     List {
         elems: Vec<ArenaView<'a>>,
@@ -1583,6 +1599,7 @@ impl<'a> ArenaView<'a> {
                     fields,
                     attrs: &st.attrs,
                     is_closed: st.is_closed && !st.has_ellipsis,
+                    has_pending_fields: st.has_pending_fields,
                 }
             }
             VertexValue::List(list) => {
@@ -1717,6 +1734,7 @@ impl ValueView for ArenaView<'_> {
             | Self::Float(Some(_))
             | Self::String(Some(_))
             | Self::Bytes(Some(_)) => true,
+            Self::Struct { has_pending_fields: true, .. } => false,
             Self::Struct { fields, .. } => fields
                 .iter()
                 .filter(|(info, _)| info.is_exported_data())
@@ -1809,6 +1827,14 @@ impl ValueView for ArenaView<'_> {
             Self::Struct { attrs, .. } => attrs,
             Self::OwnedNode(n) => n.struct_attrs(),
             _ => &[],
+        }
+    }
+
+    fn struct_has_pending_fields(&self) -> bool {
+        match self {
+            Self::Struct { has_pending_fields, .. } => *has_pending_fields,
+            Self::OwnedNode(n) => n.struct_has_pending_fields(),
+            _ => false,
         }
     }
 

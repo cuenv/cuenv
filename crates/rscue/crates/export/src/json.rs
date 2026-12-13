@@ -132,6 +132,9 @@ impl JsonExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
+        if !self.options.lenient && value.struct_has_pending_fields() {
+            return Err(incomplete_error(value, path));
+        }
         w.write_byte(b'{')?;
         let pretty = self.options.pretty && self.options.indent > 0;
         let child_indent = (depth + 1) * self.options.indent;

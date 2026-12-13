@@ -131,6 +131,9 @@ impl YamlExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
+        if value.struct_has_pending_fields() {
+            return Err(incomplete_error(value, path));
+        }
         let exported_count = analyze_struct_fields(value, path)?;
         if exported_count == 0 {
             self.write_inline_prefix(w, pos)?;

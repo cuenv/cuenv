@@ -4291,7 +4291,8 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
 
     // Each successful pass completes at least one pending item. Allow
     // deep acyclic chains while retaining a guard against recursive expansion.
-    for _pass in 0..state.hir.expr_count().max(32) {
+    let max_passes = state.hir.expr_count().max(32);
+    for pass in 0..max_passes {
         let mut progress = false;
 
         // 1. Expand pending embeddings
@@ -4590,6 +4591,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         // fields introduced by the other.
         use comprehension_order::Step;
         let mut deferred_cycle = None;
+        let mut incomplete = false;
         let order =
             comprehension_order::pending(&pending_comps, target_vid, state.hir, &state.arena);
         let mut ran_ordinary = false;
@@ -4644,7 +4646,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                             state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
                             return;
                         }
-                        _ => {}
+                        _ => incomplete = true,
                     }
                     continue;
                 }
@@ -4667,7 +4669,10 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 Ok(yields) => yields,
                 // Siblings can still contribute fields. Revisit incomplete
                 // guards only after progress, never replay a completed yield.
-                Err(b) if !b.is_hard_error() => continue,
+                Err(b) if !b.is_hard_error() => {
+                    incomplete = true;
+                    continue;
+                }
                 Err(b) => {
                     let nested_cycle = pc.has_bottom_test
                         && b.kind == BottomKind::Cycle
@@ -4728,11 +4733,18 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 || st.dynamic_fields.len() > dyn_mark;
         }
 
-        if !progress {
+        if !progress || pass + 1 == max_passes {
             if let Some(b) = deferred_cycle {
                 state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
                 state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
                 return;
+            }
+            // Missing inputs are different from a false guard. Keep known
+            // fields selectable, but do not export a silently partial object.
+            if (incomplete || progress)
+                && let VertexValue::Struct(st) = &mut state.arena.vertex_mut(target_vid).value
+            {
+                Arc::make_mut(st).has_pending_fields = true;
             }
             break;
         }
@@ -5870,6 +5882,7 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
         VertexValue::Struct(s) => VertexValue::into_struct_owned(s),
         _ => StructData::default(),
     };
+    st.has_pending_fields |= other.has_pending_fields;
     st.has_ellipsis |= other.has_ellipsis;
     st.is_closed |= other.is_closed;
     for attr in &other.attrs {

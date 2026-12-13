@@ -2805,6 +2805,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         combined_validators.extend(sb.validators.iter().cloned());
 
         let mut out = StructData {
+            has_pending_fields: sa.has_pending_fields || sb.has_pending_fields,
             has_ellipsis: sa.has_ellipsis || sb.has_ellipsis,
             is_closed: sa.is_closed || sb.is_closed,
             validators: SmallVec::new(),

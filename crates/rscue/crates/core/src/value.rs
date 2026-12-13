@@ -433,6 +433,13 @@ pub trait ValueView {
         &[]
     }
 
+    /// Whether an unresolved guard or computed label leaves the field set unknown.
+    /// Known fields may still be selected from such a struct.
+    #[inline]
+    fn struct_has_pending_fields(&self) -> bool {
+        false
+    }
+
     /// Returns `true` if the struct is closed (cannot accept unmentioned fields).
     #[inline]
     fn struct_is_closed(&self) -> bool {

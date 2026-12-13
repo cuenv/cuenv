@@ -267,6 +267,29 @@ fn chained_dynamic_labels_resolve_in_either_order() {
 }
 
 #[test]
+fn missing_guard_inputs_are_not_a_false_guard() {
+    for deferred in ["if b == 1 {c: 2}", "for _ in b {c: 2}", "(b): 2"] {
+        let src = format!("known: 1\nb?: _\n{deferred}\nif false {{b: 1}}");
+        let out = eval_src(&src);
+        assert!(!out.value.is_concrete(), "{src}");
+        let field = out.value.lookup_field("known").unwrap();
+        assert_eq!(export_json(field).unwrap().trim(), "1");
+        assert!(export_json(&out.value).is_err(), "{src}");
+        assert!(export_yaml(&out.value).is_err(), "{src}");
+    }
+
+    // Incomplete definitions are valid. Only require concrete data at export.
+    assert_eq!(
+        eval_json("#D: {b?: int, if b == 1 {c: 2}}, v: #D & {b: 3}"),
+        serde_json::json!({"v": {"b": 3}}),
+    );
+    assert_eq!(
+        eval_json("b?: int, if b != _|_ {c: 2}"),
+        serde_json::json!({})
+    );
+}
+
+#[test]
 fn reverse_conditional_chain_reaches_its_last_field() {
     use std::fmt::Write;
 
