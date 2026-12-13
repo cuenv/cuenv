@@ -7,7 +7,8 @@ import (
 
 schema.#Project
 
-name: "app"
+name:        "app"
+displayName: "Web Application"
 
 // Tasks of another project, through its import: a dependency on a task and
 // on a group, and the files a task declares. A reference kept in a `let`

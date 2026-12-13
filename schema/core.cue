@@ -9,6 +9,8 @@ package schema
 // task lists. Wrapping those references in a struct literal loses that
 // sharing (see docs/design/specs/cue-recursive-sharing.md).
 #Base: {
+	// Human-readable grouping inherited by projects in this directory tree.
+	group?: string
 	config?: {#Config}
 	env?: {#Env}
 	// Named contexts, selected automatically for each invocation.
@@ -27,6 +29,8 @@ package schema
 #Project: {
 	#Base...
 	name!: #ProjectName
+	// Presentation only. References and task addresses keep using name.
+	displayName?: string
 	// Files of this project, chosen by whoever imports it:
 	// `<pkg>.#Files & {paths: ["articles/**"]}`. Paths are relative to this
 	// project's directory. A #Base has no #Files: it is merged into every
