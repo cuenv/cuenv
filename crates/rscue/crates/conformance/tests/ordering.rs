@@ -197,3 +197,31 @@ fn computed_label_observes_a_narrowed_default() {
         json!({"name": "after", "after": true}),
     );
 }
+
+#[test]
+fn indirect_guard_producers_can_also_read_local_fields() {
+    check_orders(
+        [
+            "b: *0 | 1\nflag: true",
+            "if flag {if true {b: 1}}",
+            "if b == 1 {c: 2}",
+        ],
+        "\n",
+        json!({"b": 1, "c": 2, "flag": true}),
+    );
+}
+
+#[test]
+fn selector_follows_a_guard_dependency_inside_a_literal() {
+    for guard in ["cfg.ok", r#"cfg["ok"]"#] {
+        check_orders(
+            [
+                "b: *0 | 1\nflag: true\ncfg: {ok: b == 1}",
+                "if flag {b: 1}",
+                &format!("if {guard} {{c: 2}}"),
+            ],
+            "\n",
+            json!({"b": 1, "c": 2, "flag": true, "cfg": {"ok": true}}),
+        );
+    }
+}

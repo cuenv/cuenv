@@ -2,7 +2,9 @@
 //! before a sibling comprehension contributes to the same field. Waiting
 //! for known producers avoids committing a yield we would have to retract.
 use rscue_core::LabelId;
-use rscue_hir::{HirArena, HirClause, HirExpr, HirExprId, HirFieldId, HirVisitor, ResolvedRef};
+use rscue_hir::{
+    HirArena, HirClause, HirExpr, HirExprId, HirFieldId, HirStructId, HirVisitor, ResolvedRef,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -46,7 +48,7 @@ pub(super) fn pending(
     }
 
     let mut producers = Producers::default();
-
+    let mut expands = vec![false; steps.len()];
     for (i, &(step, _)) in steps.iter().enumerate() {
         let Step::Comp(idx) = step else { continue };
         let comp = hir.comprehension(comps[idx].comp_id);
@@ -56,6 +58,9 @@ pub(super) fn pending(
         {
             if let HirExpr::Struct { struct_id, .. } = hir.expr(body) {
                 let body = hir.hir_struct(*struct_id);
+                expands[i] |= !body.dynamic_fields.is_empty()
+                    || !body.comprehensions.is_empty()
+                    || !body.embeddings.is_empty();
                 for &field in hir.field_list(body.fields) {
                     producers
                         .entry(hir.field(field).label)
@@ -84,7 +89,7 @@ pub(super) fn pending(
             reads_field: false,
             producers: &producers,
             dependencies: Indices::new(),
-            expressions: Vec::new(),
+            expressions: SmallVec::new(),
         };
         match step {
             Step::Comp(idx) => {
@@ -109,10 +114,13 @@ pub(super) fn pending(
         // Follow intermediary fields and lets without recursing on reference cycles.
         let mut seen = FxHashSet::default();
         inputs.local_scopes = 0;
-        while let Some((env, expr)) = inputs.expressions.pop() {
-            if seen.insert((env, expr)) {
+        while let Some((env, source)) = inputs.expressions.pop() {
+            if seen.insert((env, source)) {
                 inputs.env = env;
-                inputs.visit_expr(hir, expr);
+                match source {
+                    Source::Expr(expr) => inputs.visit_expr(hir, expr),
+                    Source::Struct(id) => inputs.visit_struct(hir, id),
+                }
             }
         }
         *reads_field = inputs.reads_field;
@@ -125,7 +133,7 @@ pub(super) fn pending(
         if is_late(step) {
             late.push(i);
         } else if waiting[i] == 0 {
-            if *reads_field && matches!(step, Step::Comp(_)) {
+            if *reads_field && !expands[i] && matches!(step, Step::Comp(_)) {
                 readers.push(i);
             } else {
                 ready.push(i);
@@ -135,8 +143,8 @@ pub(super) fn pending(
     // Expand independent yields first, including computed labels that the
     // static graph cannot predict. Keep source order within each group.
     ready.extend(readers);
-    // Topological traversal. Test for absence
-    // after ordinary producers. Cyclic groups use fixed-point evaluation.
+    // Test for absence after ordinary producers. Cyclic groups use
+    // fixed-point evaluation.
     let mut cursor = 0;
     loop {
         if cursor == ready.len() {
@@ -182,6 +190,12 @@ fn affects(hir: &HirArena, field: HirFieldId, selectors: &[LabelId]) -> bool {
         })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Source {
+    Expr(HirExprId),
+    Struct(HirStructId),
+}
+
 struct Inputs<'a> {
     target: VertexId,
     arena: &'a EvalArena,
@@ -190,10 +204,20 @@ struct Inputs<'a> {
     reads_field: bool,
     producers: &'a Producers,
     dependencies: Indices,
-    expressions: Vec<(EnvId, HirExprId)>,
+    expressions: SmallVec<[(EnvId, Source); 4]>,
 }
 
 impl HirVisitor for Inputs<'_> {
+    fn visit_struct(&mut self, hir: &HirArena, id: HirStructId) {
+        // A selector can read through a literal such as cfg: {ok: enabled}.
+        // Follow its references to enclosing fields, ignoring local bindings.
+        self.local_scopes += 1;
+        for &f in hir.field_list(hir.hir_struct(id).fields) {
+            self.visit_field(hir, f);
+        }
+        self.local_scopes -= 1;
+    }
+
     fn visit_expr(&mut self, hir: &HirArena, mut expr: HirExprId) {
         let mut selectors = SmallVec::<[LabelId; 2]>::new();
         while let HirExpr::Selector { base, label, .. } = hir.expr(expr) {
@@ -202,8 +226,8 @@ impl HirVisitor for Inputs<'_> {
         }
         let reference = match hir.expr(expr) {
             HirExpr::Ref { reference, .. } => *reference,
-            // Nested literals introduce their own scopes.
-            HirExpr::Struct { .. } | HirExpr::Comprehension { .. } => return,
+            HirExpr::Struct { struct_id, .. } => return self.visit_struct(hir, *struct_id),
+            HirExpr::Comprehension { .. } => return,
             _ => return rscue_hir::walk_expr(self, hir, expr),
         };
         let depth = match reference {
@@ -257,9 +281,12 @@ impl HirVisitor for Inputs<'_> {
                     && let Some(field) = st.get_field(label)
                 {
                     for conjunct in &self.arena.vertex(field.value).conjuncts {
-                        if let ConjunctSource::Expr(expr) = conjunct.source {
-                            self.expressions.push((conjunct.env, expr));
-                        }
+                        let source = match conjunct.source {
+                            ConjunctSource::Expr(expr) => Source::Expr(expr),
+                            ConjunctSource::Struct(id) => Source::Struct(id),
+                            _ => continue,
+                        };
+                        self.expressions.push((conjunct.env, source));
                     }
                 }
             }
@@ -267,7 +294,7 @@ impl HirVisitor for Inputs<'_> {
                 if let Some((_, SlotSource::LetExpr { expr, .. })) =
                     frame.lets.iter().find(|(id, _)| *id == slot)
                 {
-                    self.expressions.push((env, *expr));
+                    self.expressions.push((env, Source::Expr(*expr)));
                 }
             }
             _ => {}

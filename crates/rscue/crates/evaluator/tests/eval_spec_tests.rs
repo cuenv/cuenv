@@ -259,6 +259,20 @@ fn chained_dynamic_labels_resolve_in_either_order() {
     );
     assert_eq!(value, serde_json::json!({"b": 1, "key": "b", "c": 2}));
 
+    let nested = eval_json(
+        r#"
+        b: *0 | 1
+        key: "b"
+        flag: true
+        if b == 1 {c: 2}
+        if true {if flag {(key): 1}}
+    "#,
+    );
+    assert_eq!(
+        nested,
+        serde_json::json!({"flag": true, "b": 1, "key": "b", "c": 2})
+    );
+
     let cycle = eval_src(r#"x: { (x.missing): "value" }"#);
     assert_eq!(
         cycle.value.lookup_field("x").unwrap().kind(),
@@ -298,6 +312,16 @@ fn reverse_conditional_chain_reaches_its_last_field() {
         writeln!(source, "f{i}?: bool\nif f{} {{f{i}: true}}", i - 1).unwrap();
     }
     assert_eq!(eval_json(&source)["f40"], true);
+
+    // Multiple iterations of the same guard must not consume one pass apiece.
+    let many = eval_json(
+        r#"
+        import "list"
+        enabled: true
+        for n in list.Range(0, 80, 1) {if enabled {"x\(n)": n}}
+    "#,
+    );
+    assert_eq!(many.as_object().unwrap().len(), 81);
 }
 
 #[test]

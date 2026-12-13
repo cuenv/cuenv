@@ -4595,11 +4595,14 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         let order =
             comprehension_order::pending(&pending_comps, target_vid, state.hir, &state.arena);
         let mut ran_ordinary = false;
-        let mut new_work = false;
+        let mut expanded_by = None;
         for (step, reads_field) in order {
             // Work emitted by this pass may affect later readers. Independent
             // yields can still be installed together, even for a large loop.
-            if new_work && reads_field {
+            if let Some(producer) = expanded_by
+                && reads_field
+                && !matches!(step, Step::Comp(i) if pending_comps[i].comp_id == producer)
+            {
                 continue;
             }
             let idx = match step {
@@ -4722,15 +4725,20 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             let VertexValue::Struct(st) = &mut state.arena.vertex_mut(target_vid).value else {
                 break;
             };
-            for field in &mut Arc::make_mut(st).dynamic_fields[dyn_mark..] {
-                field.comp_root_span = Some(root_span);
+            if st.dynamic_fields.len() > dyn_mark {
+                for field in &mut Arc::make_mut(st).dynamic_fields[dyn_mark..] {
+                    field.comp_root_span = Some(root_span);
+                }
             }
             for nested in &mut pending_comps[comp_mark..] {
                 nested.root_span = Some(root_span);
             }
-            new_work |= pending_embs.len() > emb_idx
+            if pending_embs.len() > emb_idx
                 || pending_comps.len() > comp_mark
-                || st.dynamic_fields.len() > dyn_mark;
+                || st.dynamic_fields.len() > dyn_mark
+            {
+                expanded_by.get_or_insert(pc.comp_id);
+            }
         }
 
         if !progress || pass + 1 == max_passes {
