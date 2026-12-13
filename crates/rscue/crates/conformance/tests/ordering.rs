@@ -225,3 +225,31 @@ fn selector_follows_a_guard_dependency_inside_a_literal() {
         );
     }
 }
+
+#[test]
+fn embedded_default_can_select_from_its_parent() {
+    // cue-lang/cue#4339
+    check_orders(
+        [
+            "_withExtra: extra: out.one",
+            "out: {*_withExtra | {}, one: 1}",
+            "out: {enable: *true | false, if enable {}}",
+        ],
+        "\n",
+        json!({"out": {"extra": 1, "one": 1, "enable": true}}),
+    );
+}
+
+#[test]
+fn guard_can_read_a_shared_definition_on_the_stack() {
+    // cue-lang/cue#4520 (onStack)
+    check_orders(
+        [
+            "#P: {v: 1, a: q.x}",
+            "p: #P",
+            "q: {m: p, if m.v == 1 {x: 1}}",
+        ],
+        "\n",
+        json!({"p": {"v": 1, "a": 1}, "q": {"m": {"v": 1, "a": 1}, "x": 1}}),
+    );
+}

@@ -3954,6 +3954,29 @@ fn has_optional_miss_recursive(val: &VertexValue, arena: &EvalArena) -> bool {
 // Deep Materialization (with Cycle & Structural Cycle Guard)
 // ============================================================================
 
+fn embeds_default(field: &Vertex, hir: &HirArena) -> bool {
+    field.conjuncts.iter().any(|conjunct| {
+        let sid = match conjunct.source {
+            ConjunctSource::Struct(sid) => sid,
+            ConjunctSource::Expr(expr) => match hir.expr(expr) {
+                HirExpr::Struct { struct_id, .. } => *struct_id,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let embeddings = hir.hir_struct(sid).embeddings;
+        hir.expr_list(embeddings).iter().any(|&expr| {
+            matches!(
+                hir.expr(expr),
+                HirExpr::Disjunction {
+                    has_defaults: true,
+                    ..
+                }
+            )
+        })
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     id: VertexId,
@@ -4050,7 +4073,32 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     };
     match item {
         MatFullItem::Struct(st) => {
+            // A default can embed a sibling whose child selects a field
+            // of this struct. Install its shape before descending into that
+            // sibling, so the back-reference sees a field, not a false cycle.
             for slot in &st.fields {
+                let field = state.arena.vertex(slot.value);
+                if slot.constraint == FieldConstraint::Optional
+                    || field.state != EvalState::Unstarted
+                {
+                    continue;
+                }
+                if embeds_default(field, state.hir) {
+                    eval_vertex_with_policies(
+                        slot.value,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                }
+            }
+            // Read a definition before materializing its instantiated copies.
+            let definitions = st.fields.iter().filter(|f| f.label.is_definition());
+            let data = st.fields.iter().filter(|f| !f.label.is_definition());
+            for slot in definitions.chain(data) {
                 if slot.constraint == FieldConstraint::Optional {
                     continue;
                 }
