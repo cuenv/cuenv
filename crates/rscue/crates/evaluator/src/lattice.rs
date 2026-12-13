@@ -1555,6 +1555,16 @@ pub(crate) fn branches_equivalent(
                 if slot_a.constraint != slot_b.constraint {
                     return false;
                 }
+                // A new field starts with a Top placeholder. Distinct lazy
+                // fields may still have incompatible concrete conjuncts.
+                if slot_a.value == slot_b.value {
+                    continue;
+                }
+                if arena.vertex(slot_a.value).state != crate::graph::EvalState::Evaluated
+                    || arena.vertex(slot_b.value).state != crate::graph::EvalState::Evaluated
+                {
+                    return false;
+                }
                 if !branches_equivalent(
                     &arena.vertex(slot_a.value).value,
                     &arena.vertex(slot_b.value).value,

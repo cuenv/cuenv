@@ -4291,12 +4291,23 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
     };
     match item {
         MatRegItem::Struct(st) => {
+            // Check shared discriminants before descending into the arm.
+            // A non-regular tag such as #type can rule out the arm too.
+            let mut discriminants = SmallVec::<[VertexId; 2]>::new();
+            let mut rest = SmallVec::<[VertexId; 8]>::new();
             for slot in &st.fields {
-                if !slot.label.is_regular() || slot.constraint == FieldConstraint::Optional {
+                if slot.constraint == FieldConstraint::Optional {
                     continue;
                 }
+                if state.arena.vertex(slot.value).conjuncts.len() > 1 {
+                    discriminants.push(slot.value);
+                } else if slot.label.is_regular() {
+                    rest.push(slot.value);
+                }
+            }
+            for child in discriminants.into_iter().chain(rest) {
                 materialize_regular_for_disjunction_inner(
-                    slot.value,
+                    child,
                     depth + 1,
                     state,
                     unifier,
@@ -4305,9 +4316,9 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
                     cycle_detector,
                     default_resolver,
                 );
-                if (state.arena.vertex(slot.value).mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) == 0
+                if (state.arena.vertex(child).mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) == 0
                     && crate::lattice::has_hard_bottom_recursive(
-                        &state.arena.vertex(slot.value).value,
+                        &state.arena.vertex(child).value,
                         &state.arena,
                     )
                 {

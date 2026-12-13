@@ -2595,6 +2595,66 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
     }
 }
 
+// Install the fields of literal alternatives without following references
+// in their children. The caller must check each surviving branch in context.
+#[allow(clippy::too_many_arguments)]
+fn literal_struct_arms<R, B, C, CD, DR>(
+    expr: HirExprId,
+    env: EnvId,
+    close_mode: CloseMode,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> Option<(Vec<(bool, VertexId)>, bool)>
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    let HirExpr::Disjunction {
+        arms, has_defaults, ..
+    } = *state.hir.expr(expr)
+    else {
+        return None;
+    };
+    let literals = state.hir.disjunction_arms(arms);
+    if !literals.iter().all(|arm| {
+        let HirExpr::Struct { struct_id, .. } = *state.hir.expr(arm.expr) else {
+            return false;
+        };
+        let st = state.hir.hir_struct(struct_id);
+        st.embeddings.is_empty()
+            && st.comprehensions.is_empty()
+            && st.dynamic_fields.is_empty()
+            && st.patterns.is_empty()
+    }) {
+        return None;
+    }
+    let n = literals.len();
+    let mut branches = Vec::with_capacity(n);
+    for i in 0..n {
+        let arm = state.hir.disjunction_arms(arms)[i];
+        let vid = eval_expr_with_policies(
+            arm.expr,
+            env,
+            close_mode,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        branches.push((arm.is_default, vid));
+    }
+    Some((branches, has_defaults))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
     id: VertexId,
@@ -2730,6 +2790,65 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                             cycle_detector,
                             default_resolver,
                         );
+                        return;
+                    }
+                    // A recursive lookup can narrow an unmarked definition
+                    // before its other alternatives have been checked.
+                    if state.arena.vertex(id).is_definition
+                        && matches!(
+                            state.hir.expr(*eid),
+                            HirExpr::Disjunction {
+                                has_defaults: false,
+                                ..
+                            }
+                        )
+                        && let Some((branches, _)) = literal_struct_arms(
+                            *eid,
+                            c.env,
+                            c.close_mode,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        )
+                    {
+                        let vm = state.arena.vertex_mut(id);
+                        vm.state = EvalState::StructExpanding;
+                        vm.value = VertexValue::disj_val(DisjunctionData {
+                            variants: branches
+                                .iter()
+                                .map(|&(_, vertex)| crate::graph::DisjunctBranch {
+                                    is_default: false,
+                                    vertex,
+                                })
+                                .collect(),
+                            default_vertex: None,
+                            has_marked_default: false,
+                        });
+                        for &(_, vid) in &branches {
+                            materialize_regular_for_disjunction(
+                                vid,
+                                0,
+                                state,
+                                unifier,
+                                bound_checker,
+                                closedness,
+                                cycle_detector,
+                                default_resolver,
+                            );
+                        }
+                        let value = default_resolver.normalize_disjunction_with_interner(
+                            branches,
+                            false,
+                            &mut state.arena,
+                            state.hir.interner(),
+                            c.span,
+                        );
+                        let vm = state.arena.vertex_mut(id);
+                        vm.value = value;
+                        vm.state = EvalState::Evaluated;
                         return;
                     }
                     let res_vid = eval_expr_with_policies(
@@ -4545,6 +4664,26 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         }
                     }
                 }
+                continue;
+            }
+
+            // An embedded union of structs will be checked after unifying
+            // each arm with the enclosing fields. Descending into every arm
+            // now may re-enter the same unconstrained recursive definition.
+            if matches!(&state.arena.vertex(target_vid).value, VertexValue::Struct(st) if !st.fields.is_empty())
+                && let Some((branches, has_defaults)) = literal_struct_arms(
+                    emb.expr,
+                    emb.env,
+                    emb.close_mode,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                )
+            {
+                disjunction_splits.push((branches, has_defaults, emb.owner_cs, emb.sibling_fields));
                 continue;
             }
 

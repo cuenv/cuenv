@@ -253,3 +253,30 @@ fn guard_can_read_a_shared_definition_on_the_stack() {
         json!({"p": {"v": 1, "a": 1}, "q": {"m": {"v": 1, "a": 1}, "x": 1}}),
     );
 }
+
+#[test]
+fn same_shape_disjuncts_keep_distinct_field_constraints() {
+    for alternatives in [
+        r#"{t!: "a", out: 1} | {t!: "b", out: 2}"#,
+        r#"{t!: "b", out: 2} | {t!: "a", out: 1}"#,
+    ] {
+        check_orders(
+            [&format!("#T: {alternatives}"), "v: #T", r#"v: t: "b""#],
+            "\n",
+            json!({"v": {"t": "b", "out": 2}}),
+        );
+    }
+}
+
+#[test]
+fn recursive_disjunction_in_either_declaration_order() {
+    // cue-lang/cue#4475. Check both the direct and wrapped forms.
+    let arms = r#"{t!: "leaf", out: {}} | {t!: "r", out: next: (#T & {t: "leaf"}).out}"#;
+    for def in [format!("#T: {arms}"), format!("#T: {{ {arms} }}")] {
+        check_orders(
+            [&def, r#"out: (#T & {t: "r"}).out"#, "read: out.next"],
+            "\n",
+            json!({"out": {"next": {}}, "read": {}}),
+        );
+    }
+}
