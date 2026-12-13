@@ -117,6 +117,34 @@ fn bounds_simplification_and_float_promotion() {
 }
 
 #[test]
+fn failed_disjunction_keeps_custom_errors_after_the_first_conflict() {
+    // cue/testdata/disjunctions/errors.txtar, userErrorSkipped. Inspect the
+    // diagnostic itself so text in a quoted source line cannot satisfy it.
+    let out = eval_src(
+        r#"
+        #A: {a: int}
+        v: {B: #A & {b: 1}, later: c: error("custom")} | {d: 3 & 4}
+    "#,
+    );
+    let v = out.value.lookup_field("v").unwrap();
+    let error = v.bottom_info().unwrap();
+    assert_eq!(error.kind, BottomKind::UserError);
+    assert_eq!(error.message, "custom");
+
+    let out = eval_src(
+        r#"
+        v: {a: 1 & 2, b: error("one"), skip?: error("unused")} |
+           [3 & 4, error("two")] | error("three") | _|_
+    "#,
+    );
+    let v = out.value.lookup_field("v").unwrap();
+    assert_eq!(v.bottom_info().unwrap().message, "one\ntwo\nthree");
+
+    let success = eval_json(r#"v: {a: 1 & 2, b: error("unused")} | {k: 7}"#);
+    assert_eq!(success["v"], serde_json::json!({"k": 7}));
+}
+
+#[test]
 fn disjunctions_defaults_and_rules_u0_to_m3() {
     let j = eval_json(
         r#"

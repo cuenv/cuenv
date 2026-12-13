@@ -1028,6 +1028,7 @@ struct HirArenaData {
 #[derive(Clone, Debug, Default)]
 pub struct HirArena {
     uses_self: bool,
+    uses_error: bool,
     data: Arc<HirArenaData>,
     interner: FxInterner,
 }
@@ -1043,6 +1044,7 @@ impl HirArena {
         let est = (src_bytes / 16).max(16);
         Self {
             uses_self: false,
+            uses_error: false,
             data: Arc::new(HirArenaData {
                 exprs: VecArena::with_capacity(est),
                 structs: VecArena::with_capacity(est / 4),
@@ -1131,13 +1133,14 @@ impl HirArena {
 
     #[inline]
     pub fn alloc_expr(&mut self, expr: HirExpr) -> HirExprId {
-        self.uses_self |= matches!(
-            expr,
-            HirExpr::Ref {
-                reference: ResolvedRef::Universe(UniverseSymbol::SelfValue),
-                ..
-            }
-        );
+        if let HirExpr::Ref {
+            reference: ResolvedRef::Universe(symbol),
+            ..
+        } = &expr
+        {
+            self.uses_self |= *symbol == UniverseSymbol::SelfValue;
+            self.uses_error |= *symbol == UniverseSymbol::Error;
+        }
         Arc::make_mut(&mut self.data).exprs.alloc(expr)
     }
 
@@ -1146,6 +1149,13 @@ impl HirArena {
     pub fn uses_self(&self) -> bool {
         self.uses_self
     }
+
+    /// Whether a failed disjunction can contain a custom error.
+    #[inline]
+    pub fn uses_error(&self) -> bool {
+        self.uses_error
+    }
+
     #[inline]
     pub fn expr(&self, id: HirExprId) -> &HirExpr {
         self.data.exprs.get(id)

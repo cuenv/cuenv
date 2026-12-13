@@ -509,12 +509,16 @@ where
                 );
                 branches.push((arm.is_default, vid));
             }
-            let norm = default_resolver.normalize_disjunction_with_interner(
+            let norm = normalize_checked_disjunction(
                 branches,
                 has_defaults,
-                &mut state.arena,
-                state.hir.interner(),
                 span,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
             );
             state.arena.alloc_val(norm, span)
         }
@@ -2394,7 +2398,7 @@ where
                     ..
                 } => state
                     .arena
-                    .alloc_val(VertexValue::bottom(BottomKind::UserError, msg.clone(), span), span),
+                    .alloc_val(VertexValue::Bottom(BottomPayload::custom(msg.clone(), span)), span),
                 VertexValue::Bottom(b) => state.arena.alloc_val(VertexValue::Bottom(b.clone()), span),
                 other if is_incomplete_value(other) => state.arena.alloc_val(
                     VertexValue::bottom(
@@ -4214,6 +4218,86 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
         }
         state.arena.vertex_mut(id).mat_flags |= flags;
     }
+}
+
+// A successful alternative suppresses all custom errors. Only when every
+// alternative has failed do we need to inspect fields after the first
+// conflict. This keeps the normal short-circuit path for recursive schemas.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn normalize_checked_disjunction<R, B, C, CD, DR>(
+    branches: Vec<(bool, VertexId)>,
+    has_defaults: bool,
+    span: Span,
+    state: &mut EngineState<'_, R>,
+    unifier: &dyn Unifier,
+    bound_checker: &B,
+    closedness: &C,
+    cycle_detector: &mut CD,
+    default_resolver: &DR,
+) -> VertexValue
+where
+    R: StdlibRegistry,
+    B: BoundChecker,
+    C: ClosednessPolicy,
+    CD: CycleDetector,
+    DR: DefaultResolver,
+{
+    if state.hir.uses_error()
+        && branches.iter().all(|&(_, vid)| {
+            crate::lattice::has_any_hard_or_immediate_bottom(
+                &state.arena.vertex(vid).value,
+                &state.arena,
+            )
+        })
+    {
+        for &(_, vid) in &branches {
+            materialize_vertex_with_policies(
+                vid,
+                0,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+        }
+        let mut pending: Vec<_> = branches.iter().rev().map(|&(_, vid)| vid).collect();
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut messages = Vec::new();
+        while let Some(vid) = pending.pop() {
+            if !seen.insert(vid) {
+                continue;
+            }
+            match &state.arena.vertex(vid).value {
+                VertexValue::Bottom(err) if err.is_custom => messages.push(err),
+                VertexValue::Struct(st) => pending.extend(
+                    st.fields
+                        .iter()
+                        .rev()
+                        .filter(|f| f.constraint != FieldConstraint::Optional)
+                        .map(|f| f.value),
+                ),
+                VertexValue::List(list) => pending.extend(list.elems.iter().rev().copied()),
+                _ => {}
+            }
+        }
+        if let Some(first) = messages.first() {
+            let text = messages
+                .iter()
+                .map(|e| e.message.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return VertexValue::Bottom(BottomPayload::custom(text, first.span));
+        }
+    }
+    default_resolver.normalize_disjunction_with_interner(
+        branches,
+        has_defaults,
+        &mut state.arena,
+        state.hir.interner(),
+        span,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

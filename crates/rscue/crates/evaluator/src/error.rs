@@ -53,6 +53,8 @@ pub struct BottomPayload {
     /// `true` when produced by accessing an unset optional field or `expr?`,
     /// allowing `try` / `try x = expr` to catch and trigger `else`/`otherwise`/`fallback`.
     pub optional_miss: bool,
+    /// Originated in error(message), distinct from an explicit bottom literal.
+    pub is_custom: bool,
 }
 
 impl BottomPayload {
@@ -65,6 +67,14 @@ impl BottomPayload {
             span,
             code: None,
             optional_miss: false,
+            is_custom: false,
+        }
+    }
+
+    pub(crate) fn custom(message: String, span: Span) -> Self {
+        Self {
+            is_custom: true,
+            ..Self::new(BottomKind::UserError, message, span)
         }
     }
 
@@ -77,6 +87,7 @@ impl BottomPayload {
             span,
             code: None,
             optional_miss: true,
+            is_custom: false,
         }
     }
 

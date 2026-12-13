@@ -2926,12 +2926,16 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                                 default_resolver,
                             );
                         }
-                        let value = default_resolver.normalize_disjunction_with_interner(
+                        let value = crate::eval_ops::normalize_checked_disjunction(
                             branches,
                             false,
-                            &mut state.arena,
-                            state.hir.interner(),
                             c.span,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
                         );
                         let vm = state.arena.vertex_mut(id);
                         vm.value = value;
@@ -3427,12 +3431,16 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 branches.push((b.is_default, cand));
             }
         }
-        let norm = default_resolver.normalize_disjunction_with_interner(
+        let norm = crate::eval_ops::normalize_checked_disjunction(
             branches,
             d.has_marked_default,
-            &mut state.arena,
-            state.hir.interner(),
             span,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
         );
         if let VertexValue::Struct(ref st) = norm {
             state.arena.vertex_mut(id).origin_structs = st.origin_structs.clone();
