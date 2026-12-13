@@ -4,6 +4,8 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+mod comprehension_order;
+
 use rscue_core::{
     BottomKind, CueNumericOps, Diagnostic, FxInterner, Interner, LabelId, LabelKind, PkgId, Span,
     Spanned,
@@ -4034,7 +4036,9 @@ struct PendingEmb {
     span: Span,
 }
 
+#[derive(Clone, Copy)]
 struct PendingComp {
+    done: bool,
     comp_id: HirComprehensionId,
     env: EnvId,
     close_mode: CloseMode,
@@ -4264,8 +4268,6 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         }
     }
 
-    let mut comp_done = vec![false; pending_comps.len()];
-    let mut dyn_done_count = 0usize;
     let mut emb_idx = 0usize;
     let mut embedded_scalars: Vec<VertexValue> = Vec::new();
     type DisjunctionSplit = (Vec<(bool, VertexId)>, bool, Option<usize>, SmallVec<[LabelId; 8]>);
@@ -4283,7 +4285,9 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     type SeenEmb = (HirExprId, Option<EnvId>, Option<usize>);
     let mut seen_embs: SmallVec<[SeenEmb; 8]> = SmallVec::new();
 
-    for _pass in 0..32 {
+    // Each successful pass completes at least one pending item. Allow
+    // deep acyclic chains while retaining a guard against recursive expansion.
+    for _pass in 0..state.hir.expr_count().max(32) {
         let mut progress = false;
 
         // 1. Expand pending embeddings
@@ -4400,7 +4404,6 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         cycle_detector,
                         default_resolver,
                     );
-                    comp_done.resize(pending_comps.len(), false);
                     if let VertexValue::Struct(ref mut s_arc) =
                         state.arena.vertex_mut(target_vid).value
                     {
@@ -4579,74 +4582,77 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             }
         }
 
-        // 2. Resolve dynamic fields
-        let dyn_total = match &state.arena.vertex(target_vid).value {
-            VertexValue::Struct(s) => s.dynamic_fields.len(),
-            _ => 0,
-        };
-        while dyn_done_count < dyn_total {
-            let df = match &state.arena.vertex(target_vid).value {
-                VertexValue::Struct(s) => s.dynamic_fields[dyn_done_count].clone(),
-                _ => break,
-            };
-            let key_vid = eval_expr_with_policies(
-                df.key_expr,
-                df.env,
-                CloseMode::Open,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            );
-            let key_val =
-                unwrap_default_val(&state.arena.vertex(key_vid).value, &state.arena).clone();
-            if let VertexValue::String {
-                concrete: Some(key_str),
-                ..
-            } = key_val
-            {
-                install_resolved_dynamic_field(
-                    target_vid,
-                    dyn_done_count,
-                    key_str,
-                    df,
-                    cs_parent.as_slice(),
-                    state,
-                );
-                dyn_done_count += 1;
-                progress = true;
-            } else if let VertexValue::Bottom(b) = key_val {
-                if b.is_hard_error() {
-                    state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
-                    state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
-                    return;
-                }
-                dyn_done_count += 1;
-            } else {
-                dyn_done_count += 1;
-            }
-        }
-
-        // 3. Expand comprehensions: non-bottom-testing first, then bottom-testing
-        let mut ran_non_bt = false;
-        let pc_len_before = pending_comps.len();
-        for idx in 0..pc_len_before {
-            if comp_done[idx] || pending_comps[idx].has_bottom_test {
+        // 2. Resolve labels and guards together. Either can depend on
+        // fields introduced by the other.
+        use comprehension_order::Step;
+        let mut deferred_cycle = None;
+        let order =
+            comprehension_order::pending(&pending_comps, target_vid, state.hir, &state.arena);
+        let mut ran_ordinary = false;
+        let mut new_work = false;
+        for (step, reads_field) in order {
+            // Work emitted by this pass may affect later readers. Independent
+            // yields can still be installed together, even for a large loop.
+            if new_work && reads_field {
                 continue;
             }
-            let pc_comp = pending_comps[idx].comp_id;
-            let pc_env = pending_comps[idx].env;
-            let pc_cm = pending_comps[idx].close_mode;
-            let pc_ocs = pending_comps[idx].owner_cs;
-            let pc_root_span = pending_comps[idx]
-                .root_span
-                .unwrap_or_else(|| state.hir.comprehension(pc_comp).span);
-            match expand_comprehension_raw(
-                pc_comp,
-                pc_env,
-                pc_cm,
+            let idx = match step {
+                Step::Comp(i) => i,
+                Step::Key(i) => {
+                    let VertexValue::Struct(st) = &state.arena.vertex(target_vid).value else {
+                        break;
+                    };
+                    let field = st.dynamic_fields[i].clone();
+                    let key = eval_expr_with_policies(
+                        field.key_expr,
+                        field.env,
+                        CloseMode::Open,
+                        state,
+                        unifier,
+                        bound_checker,
+                        closedness,
+                        cycle_detector,
+                        default_resolver,
+                    );
+                    match unwrap_default_val(&state.arena.vertex(key).value, &state.arena) {
+                        VertexValue::String {
+                            concrete: Some(key),
+                            ..
+                        } => {
+                            install_resolved_dynamic_field(
+                                target_vid,
+                                i,
+                                key.clone(),
+                                field,
+                                &cs_parent,
+                                state,
+                            );
+                            progress = true;
+                        }
+                        // A still-missing label on this struct can appear
+                        // cyclic until the next key has been installed.
+                        VertexValue::Bottom(b) if b.kind == BottomKind::Cycle => {
+                            deferred_cycle.get_or_insert_with(|| b.clone());
+                        }
+                        VertexValue::Bottom(b) if b.is_hard_error() => {
+                            state.arena.vertex_mut(target_vid).value =
+                                VertexValue::Bottom(b.clone());
+                            state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                            return;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+            };
+            let pc = pending_comps[idx];
+            if pc.has_bottom_test && ran_ordinary {
+                break;
+            }
+            let yields = match expand_comprehension_raw(
+                pc.comp_id,
+                pc.env,
+                pc.close_mode,
                 state,
                 unifier,
                 bound_checker,
@@ -4654,121 +4660,76 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 cycle_detector,
                 default_resolver,
             ) {
-                Ok(yields) => {
-                    comp_done[idx] = true;
-                    ran_non_bt = true;
-                    progress = true;
-                    if let Err(b) = absorb_and_drain_comp_yields(
-                        target_vid,
-                        yields,
-                        pc_ocs,
-                        pc_root_span,
-                        &mut cs_parent,
-                        &mut dyn_done_count,
-                        &mut pending_embs,
-                        &mut pending_comps,
-                        &mut comp_done,
-                        &mut embedded_scalars,
-                        state,
-                        unifier,
-                        bound_checker,
-                        closedness,
-                        cycle_detector,
-                        default_resolver,
-                    ) {
-                        state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
-                        state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
-                        return;
+                Ok(yields) => yields,
+                // Siblings can still contribute fields. Revisit incomplete
+                // guards only after progress, never replay a completed yield.
+                Err(b) if !b.is_hard_error() => continue,
+                Err(b) => {
+                    let nested_cycle = pc.has_bottom_test
+                        && b.kind == BottomKind::Cycle
+                        && state.eval_depth > 1
+                        && matches!(&state.arena.vertex(target_vid).value,
+                            VertexValue::Struct(s) if !s.fields.is_empty());
+                    if nested_cycle
+                        || struct_has_evaluated_field_hard_bottom(target_vid, &state.arena)
+                    {
+                        pending_comps[idx].done = true;
+                        continue;
                     }
+                    state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
+                    state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                    return;
                 }
-                Err(b) if b.is_hard_error() => {
-                    if struct_has_evaluated_field_hard_bottom(target_vid, &state.arena) {
-                        comp_done[idx] = true;
-                    } else {
-                        state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
-                        state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
-                        return;
-                    }
-                }
-                Err(_) => {
-                    comp_done[idx] = true;
-                }
+            };
+            if pc.has_bottom_test && yields.is_empty() {
+                continue;
             }
-        }
-
-        if !ran_non_bt && emb_idx >= pending_embs.len() && dyn_done_count >= dyn_total {
-            let pc_len_bt = pending_comps.len();
-            for idx in 0..pc_len_bt {
-                if comp_done[idx] {
-                    continue;
-                }
-                let pc_comp = pending_comps[idx].comp_id;
-                let pc_env = pending_comps[idx].env;
-                let pc_cm = pending_comps[idx].close_mode;
-                let pc_ocs = pending_comps[idx].owner_cs;
-                let pc_root_span = pending_comps[idx]
-                    .root_span
-                    .unwrap_or_else(|| state.hir.comprehension(pc_comp).span);
-                match expand_comprehension_raw(
-                    pc_comp,
-                    pc_env,
-                    pc_cm,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                ) {
-                    Ok(yields) => {
-                        if !yields.is_empty() {
-                            comp_done[idx] = true;
-                            progress = true;
-                            if let Err(b) = absorb_and_drain_comp_yields(
-                                target_vid,
-                                yields,
-                                pc_ocs,
-                                pc_root_span,
-                                &mut cs_parent,
-                                &mut dyn_done_count,
-                                &mut pending_embs,
-                                &mut pending_comps,
-                                &mut comp_done,
-                                &mut embedded_scalars,
-                                state,
-                                unifier,
-                                bound_checker,
-                                closedness,
-                                cycle_detector,
-                                default_resolver,
-                            ) {
-                                state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
-                                state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
-                                return;
-                            }
-                        }
-                    }
-                    Err(b) if b.is_hard_error() => {
-                        let has_fields = matches!(
-                            &state.arena.vertex(target_vid).value,
-                            VertexValue::Struct(s) if !s.fields.is_empty()
-                        );
-                        if (b.kind == BottomKind::Cycle && state.eval_depth > 1 && has_fields)
-                            || struct_has_evaluated_field_hard_bottom(target_vid, &state.arena)
-                        {
-                            comp_done[idx] = true;
-                        } else {
-                            state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
-                            state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
-                            return;
-                        }
-                    }
-                    Err(_) => {}
-                }
+            pending_comps[idx].done = true;
+            ran_ordinary |= !pc.has_bottom_test;
+            progress = true;
+            let root_span = pc
+                .root_span
+                .unwrap_or_else(|| state.hir.comprehension(pc.comp_id).span);
+            let VertexValue::Struct(st) = &state.arena.vertex(target_vid).value else {
+                break;
+            };
+            let dyn_mark = st.dynamic_fields.len();
+            let comp_mark = pending_comps.len();
+            absorb_comprehension_yields(
+                target_vid,
+                yields,
+                pc.owner_cs,
+                &mut cs_parent,
+                &mut pending_embs,
+                &mut pending_comps,
+                &mut embedded_scalars,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            );
+            let VertexValue::Struct(st) = &mut state.arena.vertex_mut(target_vid).value else {
+                break;
+            };
+            for field in &mut Arc::make_mut(st).dynamic_fields[dyn_mark..] {
+                field.comp_root_span = Some(root_span);
             }
+            for nested in &mut pending_comps[comp_mark..] {
+                nested.root_span = Some(root_span);
+            }
+            new_work |= pending_embs.len() > emb_idx
+                || pending_comps.len() > comp_mark
+                || st.dynamic_fields.len() > dyn_mark;
         }
 
         if !progress {
+            if let Some(b) = deferred_cycle {
+                state.arena.vertex_mut(target_vid).value = VertexValue::Bottom(b);
+                state.arena.vertex_mut(target_vid).state = EvalState::Evaluated;
+                return;
+            }
             break;
         }
     }
@@ -5633,6 +5594,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
     for &comp_id in state.hir.comprehension_list(st_hir.comprehensions) {
         let has_bt = comprehension_tests_bottom(comp_id, state.hir);
         comps_out.push(PendingComp {
+            done: false,
             comp_id,
             env: struct_env,
             close_mode: child_cm,
@@ -5689,187 +5651,6 @@ fn install_resolved_dynamic_field<R>(
     });
     child.is_optional_field = constraint == FieldConstraint::Optional;
     child.is_required_field = constraint == FieldConstraint::Required;
-}
-
-#[allow(clippy::too_many_arguments)]
-fn absorb_and_drain_comp_yields<R, B, C, CD, DR>(
-    target_vid: VertexId,
-    yields: Vec<CompYield>,
-    pc_ocs: Option<usize>,
-    pc_root_span: Span,
-    cs_parent: &mut Vec<Option<usize>>,
-    dyn_done_count: &mut usize,
-    pending_embs: &mut Vec<PendingEmb>,
-    pending_comps: &mut Vec<PendingComp>,
-    comp_done: &mut Vec<bool>,
-    embedded_scalars: &mut Vec<VertexValue>,
-    state: &mut EngineState<'_, R>,
-    unifier: &dyn Unifier,
-    bound_checker: &B,
-    closedness: &C,
-    cycle_detector: &mut CD,
-    default_resolver: &DR,
-) -> Result<(), BottomPayload>
-where
-    R: StdlibRegistry,
-    B: BoundChecker,
-    C: ClosednessPolicy,
-    CD: CycleDetector,
-    DR: DefaultResolver,
-{
-    let multi_yield = yields.len() > 1;
-    for y in yields {
-        let dyn_mark = match &state.arena.vertex(target_vid).value {
-            VertexValue::Struct(s) => s.dynamic_fields.len(),
-            _ => 0,
-        };
-        let comp_mark = pending_comps.len();
-        absorb_comprehension_yields(
-            target_vid,
-            vec![y],
-            pc_ocs,
-            cs_parent,
-            pending_embs,
-            pending_comps,
-            embedded_scalars,
-            state,
-            unifier,
-            bound_checker,
-            closedness,
-            cycle_detector,
-            default_resolver,
-        );
-        if let VertexValue::Struct(ref mut s_arc) = state.arena.vertex_mut(target_vid).value {
-            let s = Arc::make_mut(s_arc);
-            for df in s.dynamic_fields.iter_mut().skip(dyn_mark) {
-                df.comp_root_span = Some(pc_root_span);
-            }
-        }
-        for pc in pending_comps.iter_mut().skip(comp_mark) {
-            pc.root_span = Some(pc_root_span);
-        }
-        comp_done.resize(pending_comps.len(), false);
-
-        if multi_yield {
-            for _sub in 0..8 {
-                let mut sub_prog = false;
-                let d_tot = match &state.arena.vertex(target_vid).value {
-                    VertexValue::Struct(s) => s.dynamic_fields.len(),
-                    _ => 0,
-                };
-                while *dyn_done_count < d_tot {
-                    let df = match &state.arena.vertex(target_vid).value {
-                        VertexValue::Struct(s) => s.dynamic_fields[*dyn_done_count].clone(),
-                        _ => break,
-                    };
-                    let key_vid = eval_expr_with_policies(
-                        df.key_expr,
-                        df.env,
-                        CloseMode::Open,
-                        state,
-                        unifier,
-                        bound_checker,
-                        closedness,
-                        cycle_detector,
-                        default_resolver,
-                    );
-                    let key_val =
-                        unwrap_default_val(&state.arena.vertex(key_vid).value, &state.arena)
-                            .clone();
-                    if let VertexValue::String {
-                        concrete: Some(key_str),
-                        ..
-                    } = key_val
-                    {
-                        install_resolved_dynamic_field(
-                            target_vid,
-                            *dyn_done_count,
-                            key_str,
-                            df,
-                            cs_parent.as_slice(),
-                            state,
-                        );
-                        *dyn_done_count += 1;
-                        sub_prog = true;
-                    } else if let VertexValue::Bottom(b) = key_val {
-                        if b.is_hard_error() {
-                            return Err(b);
-                        }
-                        *dyn_done_count += 1;
-                    } else {
-                        *dyn_done_count += 1;
-                    }
-                }
-                let sub_pc_len = pending_comps.len();
-                for s_idx in comp_mark..sub_pc_len {
-                    if comp_done[s_idx] {
-                        continue;
-                    }
-                    let sp_comp = pending_comps[s_idx].comp_id;
-                    let sp_env = pending_comps[s_idx].env;
-                    let sp_cm = pending_comps[s_idx].close_mode;
-                    let sp_ocs = pending_comps[s_idx].owner_cs;
-                    let sp_root = pending_comps[s_idx].root_span;
-                    match expand_comprehension_raw(
-                        sp_comp,
-                        sp_env,
-                        sp_cm,
-                        state,
-                        unifier,
-                        bound_checker,
-                        closedness,
-                        cycle_detector,
-                        default_resolver,
-                    ) {
-                        Ok(sub_y) => {
-                            comp_done[s_idx] = true;
-                            sub_prog = true;
-                            let dm = match &state.arena.vertex(target_vid).value {
-                                VertexValue::Struct(s) => s.dynamic_fields.len(),
-                                _ => 0,
-                            };
-                            let cm2 = pending_comps.len();
-                            absorb_comprehension_yields(
-                                target_vid,
-                                sub_y,
-                                sp_ocs,
-                                cs_parent,
-                                pending_embs,
-                                pending_comps,
-                                embedded_scalars,
-                                state,
-                                unifier,
-                                bound_checker,
-                                closedness,
-                                cycle_detector,
-                                default_resolver,
-                            );
-                            if let VertexValue::Struct(ref mut s_arc) =
-                                state.arena.vertex_mut(target_vid).value
-                            {
-                                let s = Arc::make_mut(s_arc);
-                                for df in s.dynamic_fields.iter_mut().skip(dm) {
-                                    df.comp_root_span = sp_root;
-                                }
-                            }
-                            for pc in pending_comps.iter_mut().skip(cm2) {
-                                pc.root_span = sp_root;
-                            }
-                            comp_done.resize(pending_comps.len(), false);
-                        }
-                        Err(b) if b.is_hard_error() => return Err(b),
-                        Err(_) => {
-                            comp_done[s_idx] = true;
-                        }
-                    }
-                }
-                if !sub_prog {
-                    break;
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

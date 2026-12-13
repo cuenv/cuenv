@@ -1,0 +1,199 @@
+//! Unification is associative and commutative. Check each order against the
+//! expected value even on machines without a Go CUE installation.
+use rscue_conformance::{
+    CueCommand, DiffOracle, GoCueOracle, RscueEvalRunner, TestCaseInput, TestCaseRunner,
+    TxtarArchive,
+};
+use serde_json::{Value, json};
+
+fn check_orders(parts: [&str; 3], separator: &str, expected: Value) {
+    let runner = RscueEvalRunner::new();
+    let oracle = GoCueOracle::discover();
+    let compare_go = oracle.version().is_ok();
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let source = order.map(|i| parts[i]).join(separator);
+        let archive = TxtarArchive::parse(&format!("-- in.cue --\n{source}\n"));
+        let case = TestCaseInput::txtar(&source, archive, "out/json", CueCommand::ExportJson);
+        let result = runner.run_case(&case).unwrap();
+        assert!(result.passed, "{source}\n{}", result.stderr);
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.stdout).unwrap(),
+            expected,
+            "{source}"
+        );
+        if compare_go {
+            let reference = oracle.run_reference(&case).unwrap();
+            let diff = oracle.compare_outcomes(&source, case.command, &result, &reference);
+            assert!(diff.matches, "{source}\n{diff:?}");
+        }
+    }
+}
+
+#[test]
+fn conditional_fields_in_any_declaration_order() {
+    check_orders(
+        ["a: true\nb?: int", "if a {b: 1}", "if b == 1 {c: 2}"],
+        "\n",
+        json!({"a": true, "b": 1, "c": 2}),
+    );
+}
+
+#[test]
+fn conditional_fields_across_struct_conjuncts() {
+    check_orders(
+        [
+            "{b?: int, if b == 1 {c: 2}}",
+            "{if true {b: 1}}",
+            "{b?: >0}",
+        ],
+        " & ",
+        json!({"b": 1, "c": 2}),
+    );
+}
+
+#[test]
+fn guard_observes_the_final_value_over_a_default() {
+    check_orders(
+        ["b: *0 | 1", "if true {b: 1}", "if b == 0 {stale: true}"],
+        "\n",
+        json!({"b": 1}),
+    );
+}
+
+#[test]
+fn unification_narrows_defaults_in_any_order() {
+    check_orders(["(*1 | 2)", "int", ">1"], " & ", json!(2));
+}
+
+#[test]
+fn reference_cycle_with_a_concrete_value() {
+    check_orders(
+        ["a: b", "b: c", "c: a & 4"],
+        "\n",
+        json!({"a": 4, "b": 4, "c": 4}),
+    );
+}
+
+#[test]
+fn sibling_contributes_to_iteration_source() {
+    // cue-lang/cue#4098: all three paths start with a, but only the write
+    // to a.items must precede the loop.
+    check_orders(
+        [
+            "a: {flag: true, items: [string]: string, results: [string]: int}",
+            "if a.flag {a: items: item: \"data\"}",
+            "for k, v in a.items {a: results: (k): 2}",
+        ],
+        "\n",
+        json!({"a": {"flag": true, "items": {"item": "data"}, "results": {"item": 2}}}),
+    );
+}
+
+#[test]
+fn guard_reads_through_a_let_and_an_intermediate_field() {
+    check_orders(
+        [
+            "b?: int\nlet B = b == 1\nenabled: B",
+            "if true {b: 1}",
+            "if enabled {c: 2}",
+        ],
+        "\n",
+        json!({"enabled": true, "b": 1, "c": 2}),
+    );
+}
+
+#[test]
+fn dynamic_label_depends_on_a_conditional_field() {
+    check_orders(
+        [
+            "name?: string",
+            "(name): 1",
+            "if true {name: \"generated\"}",
+        ],
+        "\n",
+        json!({"name": "generated", "generated": 1}),
+    );
+}
+
+#[test]
+fn multiple_yields_wait_for_a_sibling() {
+    check_orders(
+        [
+            "b?: int",
+            "for v in [\"x\", \"y\"] {if b == 1 {(v): v}}",
+            "if true {b: 1}",
+        ],
+        "\n",
+        json!({"b": 1, "x": "x", "y": "y"}),
+    );
+}
+
+#[test]
+fn retry_guard_after_a_computed_label_is_installed() {
+    check_orders(
+        [
+            "b?: int\nkey: \"b\"",
+            "if b == 1 {c: 2}",
+            "if true {(key): 1}",
+        ],
+        "\n",
+        json!({"key": "b", "b": 1, "c": 2}),
+    );
+}
+
+#[test]
+fn test_absence_after_expanding_siblings() {
+    check_orders(
+        ["b?: int", "if b == _|_ {missing: true}", "if true {b: 1}"],
+        "\n",
+        json!({"b": 1}),
+    );
+    check_orders(
+        ["a: true\nb?: int", "if a != _|_ {b: 1}", "if b == 1 {c: 2}"],
+        "\n",
+        json!({"a": true, "b": 1, "c": 2}),
+    );
+}
+
+#[test]
+fn clause_and_nested_guards_observe_a_narrowed_default() {
+    for body in [
+        r#"for v in ["x", "y"] {if b == 1 {(v): v}}"#,
+        r#"for v in ["x", "y"] if b == 1 {(v): v}"#,
+    ] {
+        check_orders(
+            ["b: *0 | 1", body, "if true {b: 1}"],
+            "\n",
+            json!({"b": 1, "x": "x", "y": "y"}),
+        );
+    }
+}
+
+#[test]
+fn nested_guard_produces_a_field() {
+    check_orders(
+        ["b: *0 | 1", "if b == 1 {c: 2}", "if true {if true {b: 1}}"],
+        "\n",
+        json!({"b": 1, "c": 2}),
+    );
+}
+
+#[test]
+fn computed_label_observes_a_narrowed_default() {
+    check_orders(
+        [
+            r#"name: *"before" | "after""#,
+            "(name): true",
+            r#"if true {name: "after"}"#,
+        ],
+        "\n",
+        json!({"name": "after", "after": true}),
+    );
+}

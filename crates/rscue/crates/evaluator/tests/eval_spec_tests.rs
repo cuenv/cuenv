@@ -234,6 +234,50 @@ fn structs_late_binding_mutual_refs_and_closedness() {
 }
 
 #[test]
+fn chained_dynamic_labels_resolve_in_either_order() {
+    // cue/testdata/definitions/dynamic.txtar, chained.x (eq:todo).
+    // The value at x.hello provides the label for the second field.
+    let first = r#"(a.b): "foo""#;
+    let second = r#"(x.hello): "true""#;
+    for (left, right) in [(first, second), (second, first)] {
+        let source = format!(r#"x: {{ {left}, {right}, a: b: "hello" }}"#);
+        assert_eq!(
+            eval_json(&source),
+            serde_json::json!({"x": {"a": {"b": "hello"}, "hello": "foo", "foo": "true"}}),
+            "{source}"
+        );
+    }
+
+    // A computed label can also replace a default before a guard reads it.
+    let value = eval_json(
+        r#"
+        b: *0 | 1
+        key: "b"
+        if b == 1 {c: 2}
+        if true {(key): 1}
+    "#,
+    );
+    assert_eq!(value, serde_json::json!({"b": 1, "key": "b", "c": 2}));
+
+    let cycle = eval_src(r#"x: { (x.missing): "value" }"#);
+    assert_eq!(
+        cycle.value.lookup_field("x").unwrap().kind(),
+        ValueKind::Bottom
+    );
+}
+
+#[test]
+fn reverse_conditional_chain_reaches_its_last_field() {
+    use std::fmt::Write;
+
+    let mut source = String::from("f0: true\n");
+    for i in (1..=40).rev() {
+        writeln!(source, "f{i}?: bool\nif f{} {{f{i}: true}}", i - 1).unwrap();
+    }
+    assert_eq!(eval_json(&source)["f40"], true);
+}
+
+#[test]
 fn resolved_dynamic_fields_merge_constraints_and_keep_metadata() {
     let out = eval_src(
         r#"

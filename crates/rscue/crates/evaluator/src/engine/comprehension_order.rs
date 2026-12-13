@@ -1,0 +1,276 @@
+//! A guard can see a concrete default, or a loop a partial collection,
+//! before a sibling comprehension contributes to the same field. Waiting
+//! for known producers avoids committing a yield we would have to retract.
+use rscue_core::LabelId;
+use rscue_hir::{HirArena, HirClause, HirExpr, HirExprId, HirFieldId, HirVisitor, ResolvedRef};
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
+
+use super::{
+    ConjunctSource, EnvId, EvalArena, PendingComp, SlotSource, VertexId, VertexValue,
+    walk_env_depth,
+};
+
+type Indices = SmallVec<[usize; 4]>;
+type Producers = FxHashMap<LabelId, SmallVec<[(usize, HirFieldId); 2]>>;
+
+#[derive(Clone, Copy)]
+pub(super) enum Step {
+    Key(usize),
+    Comp(usize),
+}
+
+pub(super) fn pending(
+    comps: &[PendingComp],
+    target: VertexId,
+    hir: &HirArena,
+    arena: &EvalArena,
+) -> SmallVec<[(Step, bool); 4]> {
+    let mut steps = SmallVec::<[(Step, bool); 4]>::new();
+    let VertexValue::Struct(st) = &arena.vertex(target).value else {
+        return steps;
+    };
+    for (i, field) in st.dynamic_fields.iter().enumerate() {
+        if field.resolved_key.is_none() {
+            steps.push((Step::Key(i), false));
+        }
+    }
+    let keys = steps.len();
+    for (i, comp) in comps.iter().enumerate() {
+        if !comp.done {
+            steps.push((Step::Comp(i), false));
+        }
+    }
+    if steps.len() < 2 || steps.len() == keys {
+        return steps;
+    }
+
+    let mut producers = Producers::default();
+
+    for (i, &(step, _)) in steps.iter().enumerate() {
+        let Step::Comp(idx) = step else { continue };
+        let comp = hir.comprehension(comps[idx].comp_id);
+        for body in [Some(comp.body), comp.fallback.map(|fb| fb.body)]
+            .into_iter()
+            .flatten()
+        {
+            if let HirExpr::Struct { struct_id, .. } = hir.expr(body) {
+                let body = hir.hir_struct(*struct_id);
+                for &field in hir.field_list(body.fields) {
+                    producers
+                        .entry(hir.field(field).label)
+                        .or_default()
+                        .push((i, field));
+                }
+            }
+        }
+    }
+    let is_late = |step: Step| matches!(step, Step::Comp(c) if comps[c].has_bottom_test);
+    let mut consumers = vec![Indices::new(); steps.len()];
+    let mut waiting = vec![0usize; steps.len()];
+    let mut ready = Indices::new();
+    let mut readers = Indices::new();
+    let mut late = Indices::new();
+    for (i, (step, reads_field)) in steps.iter_mut().enumerate() {
+        let step = *step;
+        let mut inputs = Inputs {
+            target,
+            arena,
+            env: match step {
+                Step::Comp(idx) => comps[idx].env,
+                Step::Key(idx) => st.dynamic_fields[idx].env,
+            },
+            local_scopes: 0,
+            reads_field: false,
+            producers: &producers,
+            dependencies: Indices::new(),
+            expressions: Vec::new(),
+        };
+        match step {
+            Step::Comp(idx) => {
+                let comp = hir.comprehension(comps[idx].comp_id);
+                for &clause in hir.clause_list(comp.clauses) {
+                    inputs.visit_clause(hir, clause);
+                    if matches!(
+                        hir.clause(clause),
+                        HirClause::For { .. }
+                            | HirClause::Let { .. }
+                            | HirClause::Try {
+                                binding: Some(_),
+                                ..
+                            }
+                    ) {
+                        inputs.local_scopes += 1;
+                    }
+                }
+            }
+            Step::Key(idx) => inputs.visit_expr(hir, st.dynamic_fields[idx].key_expr),
+        }
+        // Follow intermediary fields and lets without recursing on reference cycles.
+        let mut seen = FxHashSet::default();
+        inputs.local_scopes = 0;
+        while let Some((env, expr)) = inputs.expressions.pop() {
+            if seen.insert((env, expr)) {
+                inputs.env = env;
+                inputs.visit_expr(hir, expr);
+            }
+        }
+        *reads_field = inputs.reads_field;
+        for writer in inputs.dependencies {
+            if writer != i {
+                consumers[writer].push(i);
+                waiting[i] += 1;
+            }
+        }
+        if is_late(step) {
+            late.push(i);
+        } else if waiting[i] == 0 {
+            if *reads_field && matches!(step, Step::Comp(_)) {
+                readers.push(i);
+            } else {
+                ready.push(i);
+            }
+        }
+    }
+    // Expand independent yields first, including computed labels that the
+    // static graph cannot predict. Keep source order within each group.
+    ready.extend(readers);
+    // Topological traversal. Test for absence
+    // after ordinary producers. Cyclic groups use fixed-point evaluation.
+    let mut cursor = 0;
+    loop {
+        if cursor == ready.len() {
+            if late.is_empty() {
+                break;
+            }
+            ready.extend(late.drain(..).filter(|&i| waiting[i] == 0));
+            continue;
+        }
+        for &consumer in &consumers[ready[cursor]] {
+            waiting[consumer] -= 1;
+            if waiting[consumer] == 0 && (!is_late(steps[consumer].0) || late.is_empty()) {
+                ready.push(consumer);
+            }
+        }
+        cursor += 1;
+    }
+    ready.extend((0..steps.len()).filter(|&i| waiting[i] != 0));
+    ready.into_iter().map(|i| steps[i]).collect()
+}
+
+// A write to a.results cannot change a.items. Only rule out a dependency
+// when the literal's structure proves the two paths disjoint.
+fn affects(hir: &HirArena, field: HirFieldId, selectors: &[LabelId]) -> bool {
+    let Some((&next, rest)) = selectors.split_last() else {
+        return true;
+    };
+    hir.field_conjuncts(hir.field(field).conjuncts)
+        .iter()
+        .any(|c| {
+            let HirExpr::Struct { struct_id, .. } = hir.expr(c.value) else {
+                return true;
+            };
+            let st = hir.hir_struct(*struct_id);
+            !st.embeddings.is_empty()
+                || !st.dynamic_fields.is_empty()
+                || !st.comprehensions.is_empty()
+                || !st.patterns.is_empty()
+                || hir
+                    .field_list(st.fields)
+                    .iter()
+                    .any(|&f| hir.field(f).label == next && affects(hir, f, rest))
+        })
+}
+
+struct Inputs<'a> {
+    target: VertexId,
+    arena: &'a EvalArena,
+    env: EnvId,
+    local_scopes: u16,
+    reads_field: bool,
+    producers: &'a Producers,
+    dependencies: Indices,
+    expressions: Vec<(EnvId, HirExprId)>,
+}
+
+impl HirVisitor for Inputs<'_> {
+    fn visit_expr(&mut self, hir: &HirArena, mut expr: HirExprId) {
+        let mut selectors = SmallVec::<[LabelId; 2]>::new();
+        while let HirExpr::Selector { base, label, .. } = hir.expr(expr) {
+            selectors.push(*label);
+            expr = *base;
+        }
+        let reference = match hir.expr(expr) {
+            HirExpr::Ref { reference, .. } => *reference,
+            // Nested literals introduce their own scopes.
+            HirExpr::Struct { .. } | HirExpr::Comprehension { .. } => return,
+            _ => return rscue_hir::walk_expr(self, hir, expr),
+        };
+        let depth = match reference {
+            ResolvedRef::Field { depth, .. }
+            | ResolvedRef::Let { depth, .. }
+            | ResolvedRef::Alias { depth, .. } => depth,
+            _ => return,
+        };
+        let Some(env) = depth
+            .checked_sub(self.local_scopes)
+            .and_then(|d| walk_env_depth(self.env, d, self.arena))
+        else {
+            return;
+        };
+        let frame = self.arena.env(env);
+        if frame.vertex != Some(self.target) {
+            return;
+        }
+        let reference = if let ResolvedRef::Alias { slot, .. } = reference {
+            let Some((
+                _,
+                SlotSource::FieldValue {
+                    struct_vertex,
+                    label,
+                },
+            )) = frame.aliases.iter().find(|(id, _)| *id == slot)
+            else {
+                return;
+            };
+            if *struct_vertex != self.target {
+                return;
+            }
+            ResolvedRef::Field {
+                depth,
+                label: *label,
+            }
+        } else {
+            reference
+        };
+        match reference {
+            ResolvedRef::Field { label, .. } => {
+                self.reads_field = true;
+                if let Some(writers) = self.producers.get(&label) {
+                    for &(writer, field) in writers {
+                        if affects(hir, field, &selectors) {
+                            self.dependencies.push(writer);
+                        }
+                    }
+                }
+                if let VertexValue::Struct(st) = &self.arena.vertex(self.target).value
+                    && let Some(field) = st.get_field(label)
+                {
+                    for conjunct in &self.arena.vertex(field.value).conjuncts {
+                        if let ConjunctSource::Expr(expr) = conjunct.source {
+                            self.expressions.push((conjunct.env, expr));
+                        }
+                    }
+                }
+            }
+            ResolvedRef::Let { slot, .. } => {
+                if let Some((_, SlotSource::LetExpr { expr, .. })) =
+                    frame.lets.iter().find(|(id, _)| *id == slot)
+                {
+                    self.expressions.push((env, *expr));
+                }
+            }
+            _ => {}
+        }
+    }
+}
