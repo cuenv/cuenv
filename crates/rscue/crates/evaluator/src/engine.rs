@@ -3807,6 +3807,37 @@ where
                 && slot.constraint != FieldConstraint::Optional
             {
                 let slot_v = slot.value;
+                // A let can embed its own enclosing struct. Reinstalling
+                // its recipes creates a fresh let scope on each lookup.
+                // Reuse the fields already known in the original scope.
+                let source = state.arena.vertex(slot_v);
+                if matches!(source.value, VertexValue::Struct(_))
+                    && (source.state == EvalState::StructExpanding
+                        || state.active_def_lookups.contains(&slot_v))
+                {
+                    let mut scope = env;
+                    while scope != target_env {
+                        let frame = state.arena.env(scope);
+                        if frame
+                            .hir_struct
+                            .is_some_and(|sid| source.origin_structs.contains(&sid))
+                            && frame.lets.iter().any(|(_, src)| {
+                                matches!(
+                                    src,
+                                    SlotSource::LetExpr {
+                                        evaluating: true,
+                                        ..
+                                    }
+                                )
+                            })
+                        {
+                            extra_vals.push(slot_v);
+                            return true;
+                        }
+                        let Some(parent) = frame.parent else { break };
+                        scope = parent;
+                    }
+                }
                 return try_unwrap_vertex_recipes(
                     slot_v,
                     eff_close,
@@ -4288,6 +4319,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     }
     type SeenEmb = (HirExprId, Option<EnvId>, Option<usize>);
     let mut seen_embs: SmallVec<[SeenEmb; 8]> = SmallVec::new();
+    let mut closed_cycles = SmallVec::<[(usize, usize); 2]>::new();
 
     // Each successful pass completes at least one pending item. Allow
     // deep acyclic chains while retaining a guard against recursive expansion.
@@ -4315,6 +4347,22 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             let embedding_key = (emb.expr, iteration, emb.owner_cs);
             if seen_embs.contains(&embedding_key) {
                 continue;
+            }
+            // Each closed embedding gets a fresh owner. Revisiting the same
+            // expression down this chain closes a cycle, while a sibling
+            // embedding must still install its own constraints.
+            if let Some(owner) = emb.owner_cs {
+                let mut parent = cs_parent[owner];
+                while let Some(index) = parent {
+                    if seen_embs.contains(&(emb.expr, iteration, Some(index))) {
+                        closed_cycles.push((owner, index));
+                        break;
+                    }
+                    parent = cs_parent[index];
+                }
+                if parent.is_some() {
+                    continue;
+                }
             }
             seen_embs.push(embedding_key);
             progress = true;
@@ -4758,6 +4806,24 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         }
     }
 
+    // Embedding propagates admitted fields up to all enclosing sets.
+    // In a cycle the innermost set also admits its ancestor's fields.
+    if !closed_cycles.is_empty()
+        && let VertexValue::Struct(st) = &mut state.arena.vertex_mut(target_vid).value
+    {
+        let sets = &mut Arc::make_mut(st).closed_sets;
+        for (mut owner, ancestor) in closed_cycles {
+            while owner != ancestor {
+                let (parents, children) = sets.split_at_mut(owner);
+                children[0]
+                    .allowed_fields
+                    .clone_from(&parents[ancestor].allowed_fields);
+                children[0].patterns.clone_from(&parents[ancestor].patterns);
+                owner = cs_parent[owner].expect("cycle reaches ancestor");
+            }
+        }
+    }
+
     // Eagerly resolve unstarted optional fields carrying literal `_|_` conjuncts so O(1)
     // disjointness checks (`type?: _|_` vs `type: "group"`) observe the permanent hard bottom.
     if let VertexValue::Struct(st_arc) = &state.arena.vertex(target_vid).value {
@@ -5098,7 +5164,12 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 vm.mat_flags = 0;
                 return;
             }
-            st.embedded_scalar = Some(Box::new(scalar_acc));
+            // The top value imposes no restriction on regular fields.
+            if !matches!(scalar_acc, VertexValue::Top)
+                || !st.fields.iter().any(|f| f.label.is_regular())
+            {
+                st.embedded_scalar = Some(Box::new(scalar_acc));
+            }
         }
         if st.embedded_scalar.is_some() && st.fields.iter().any(|f| f.label.is_regular()) {
             let vm = state.arena.vertex_mut(target_vid);

@@ -702,6 +702,70 @@ fn comprehensions_for_if_let_try_fallback_and_patterns() {
 }
 
 #[test]
+fn self_referential_let_uses_the_known_field() {
+    // cue-lang/cue#2766. Re-expanding the let used to overflow the stack.
+    for source in [
+        "p: {let P = {p}, x: _, P.x}",
+        "p~(S): {let P = {S}, x: _, P.x}",
+        "#P: {let L = {#P}, x: _, L.x}\np: #P",
+    ] {
+        let out = eval_src(source);
+        let p = out.value.lookup_field("p").unwrap();
+        assert_eq!(p.kind(), ValueKind::Struct, "{source}");
+        assert_eq!(p.lookup_field("x").unwrap().kind(), ValueKind::Top);
+        assert!(export_json(&out.value).is_err());
+    }
+    let known = eval_json("p: {let P = {p}, x: 42, y: P.x}");
+    assert_eq!(known["p"], serde_json::json!({"x": 42, "y": 42}));
+    let conflict = eval_src("p: {let P = {p}, x: 42, P.x}");
+    assert_eq!(
+        conflict.value.lookup_field("p").unwrap().kind(),
+        ValueKind::Bottom
+    );
+}
+
+#[test]
+fn closed_embedding_cycles_share_only_admitted_fields() {
+    // cue-lang/cue#4006. Each traversal used to create another closed set.
+    let eval = |source: &str| {
+        CueEvaluator::new()
+            .eval_source(source, &EvalOptions::new().with_language_version("v0.18.0"))
+            .unwrap()
+    };
+    for (source, expected) in [
+        (
+            "#A: {#B, x: int}\n#B: {#A}\n#C: #A & {}\nout: #C & #B & {x: 1}",
+            serde_json::json!({"x": 1}),
+        ),
+        (
+            "#A: {#B, x: 1}\n#B: {#A, if true {y: 2}}\nout: #A",
+            serde_json::json!({"x": 1, "y": 2}),
+        ),
+        (
+            "#A: {#B, x: 1}\n#B: {#C, y: 2}\n#C: {#A, z: 3}\nout: #C & #A & #B",
+            serde_json::json!({"x": 1, "y": 2, "z": 3}),
+        ),
+    ] {
+        let out = eval(source);
+        let json = export_json(&out.value).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["out"],
+            expected
+        );
+    }
+    for expr in ["#A & {extra: 3}", "{#A, extra: 3}"] {
+        let out = eval(&format!("#A: {{#B, x: 1}}\n#B: {{#A, y: 2}}\nout: {expr}"));
+        assert!(
+            out.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::NotAllowedField),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
 fn cycles_and_recursive_optional_schemas() {
     let ref_cyc = eval_src("a: b, b: a");
     assert_eq!(
