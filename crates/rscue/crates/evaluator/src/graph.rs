@@ -58,6 +58,9 @@ pub enum CloseMode {
     },
     /// Explicit `close(expr)` closes only the outermost struct (`from_enclosing_def = false`).
     ShallowClosed,
+    /// Struct literals in one close call admit each other's fields, including
+    /// fields produced later by conditional declarations.
+    CloseCall { call: HirExprId, env: EnvId },
     /// Explicit `expr...` (`PostfixOpen`): opens the outermost struct and inherited closedness
     /// from its own definition, while explicit nested `#SubDef`s stay closed.
     PostfixOpened {
@@ -79,6 +82,7 @@ impl CloseMode {
                 | Self::DefinitionPart { .. }
                 | Self::InheritedClosed { .. }
                 | Self::ShallowClosed
+                | Self::CloseCall { .. }
         )
     }
 
@@ -118,7 +122,10 @@ impl CloseMode {
                 allow_embedding_siblings,
                 inherited: true,
             },
-            Self::Open | Self::ShallowClosed | Self::PostfixOpened { .. } => Self::Open,
+            Self::Open
+            | Self::ShallowClosed
+            | Self::CloseCall { .. }
+            | Self::PostfixOpened { .. } => Self::Open,
         }
     }
 }
@@ -476,6 +483,8 @@ pub struct ClosedSet {
     pub is_open: bool,
     /// Definition identity for literals contributed by separate declarations.
     pub definition: Option<VertexId>,
+    /// One specific application of close, including its iteration bindings.
+    pub close_call: Option<(HirExprId, EnvId)>,
     /// True when closedness was inherited from an enclosing `#Definition` rather than
     /// originating from a `#Definition` or `close(...)` directly on this field.
     pub from_enclosing_def: bool,

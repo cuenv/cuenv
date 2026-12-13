@@ -4877,6 +4877,7 @@ pub(crate) fn apply_inherited_closed_to_value(
                     patterns,
                     is_open: false,
                     definition: None,
+                    close_call: None,
                     from_enclosing_def: true,
                     def_env: Some(env),
                     conjunct_env: Some(env),

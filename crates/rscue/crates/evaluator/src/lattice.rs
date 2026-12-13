@@ -1060,6 +1060,7 @@ impl ClosednessPolicy for CueClosednessPolicy {
                     patterns,
                     is_open: false,
                     definition: None,
+                    close_call: None,
                     from_enclosing_def: false,
                     def_env: None,
                     conjunct_env: None,

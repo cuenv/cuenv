@@ -12,7 +12,7 @@ use rscue_core::{
 };
 use rscue_hir::{
     HirArena, HirBinaryOp, HirComprehensionId, HirExpr, HirExprId, HirPackageId, HirStructId,
-    ResolvedRef, ScopeKind,
+    ResolvedRef, ScopeKind, UniverseSymbol,
 };
 use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rscue_parser::FieldConstraint;
@@ -3573,6 +3573,62 @@ where
             }
             true
         }
+        HirExpr::Call {
+            func,
+            args,
+            ellipsis: None,
+            ..
+        } if matches!(
+            state.hir.expr(func),
+            HirExpr::Ref {
+                reference: ResolvedRef::Universe(UniverseSymbol::Close),
+                ..
+            }
+        ) && matches!(close_mode, CloseMode::Open | CloseMode::ShallowClosed) =>
+        {
+            let &[arg] = state.hir.expr_list(args) else {
+                return false;
+            };
+            // Closing an already evaluated snapshot would lose guards whose
+            // inputs become concrete only after the outer unification.
+            let start = recipes.len();
+            let extra = extra_vals.len();
+            if try_collect_struct_recipes(
+                arg,
+                env,
+                CloseMode::Open,
+                recipes,
+                extra_vals,
+                state,
+                unifier,
+                bound_checker,
+                closedness,
+                cycle_detector,
+                default_resolver,
+            ) && extra_vals.len() == extra
+                && recipes.len() > start
+            {
+                let parts = &mut recipes[start..];
+                if parts.iter().all(|r| matches!(r.2, CloseMode::Open)) {
+                    let mode = if parts.len() == 1 {
+                        CloseMode::ShallowClosed
+                    } else {
+                        CloseMode::CloseCall { call: expr_id, env }
+                    };
+                    for part in parts {
+                        part.2 = mode;
+                    }
+                    return true;
+                }
+                // Nested close calls are idempotent.
+                if parts.iter().all(|r| r.2.is_closed()) {
+                    return true;
+                }
+            }
+            recipes.truncate(start);
+            extra_vals.truncate(extra);
+            false
+        }
         HirExpr::Ref { reference, span } => try_collect_recipes_from_ref(
             reference,
             env,
@@ -5493,8 +5549,12 @@ fn install_hir_struct<R, B, C, CD, DR>(
         CloseMode::DefinitionPart { definition, .. } if !st_hir.closed_hash => Some(definition),
         _ => None,
     };
+    let close_call = match cm {
+        CloseMode::CloseCall { call, env } => Some((call, env)),
+        _ => None,
+    };
     let my_owner_cs = if (st_hir.closed_hash || cm.is_closed())
-        && (!st_hir.has_ellipsis || definition.is_some())
+        && (!st_hir.has_ellipsis || definition.is_some() || close_call.is_some())
     {
         let idx = st_data.closed_sets.len();
         let mut pgs: SmallVec<[EnvId; 2]> = SmallVec::new();
@@ -5508,6 +5568,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
             patterns: local_pat_vids,
             is_open: st_hir.has_ellipsis,
             definition,
+            close_call,
             from_enclosing_def: is_inh,
             def_env: is_inh.then_some(parent_env),
             conjunct_env: if inherited_owner_cs.is_none() {
@@ -6116,9 +6177,10 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
     let mut coalesced: SmallVec<[ClosedSet; 1]> = SmallVec::new();
     for cs in &st.closed_sets {
         if let Some(existing) = coalesced.iter_mut().find(|other| {
-            (cs.definition.is_some()
-                && cs.definition == other.definition
-                && cs.from_enclosing_def == other.from_enclosing_def)
+            (cs.close_call.is_some() && cs.close_call == other.close_call)
+                || (cs.definition.is_some()
+                    && cs.definition == other.definition
+                    && cs.from_enclosing_def == other.from_enclosing_def)
                 || (cs.from_enclosing_def
                     && other.from_enclosing_def
                     && cs.def_env.is_some()
@@ -6130,7 +6192,7 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
                 }
             }
             existing.patterns.extend(cs.patterns.iter().copied());
-            if cs.definition.is_some() {
+            if cs.definition.is_some() || cs.close_call.is_some() {
                 existing.is_open |= cs.is_open;
             }
             continue;

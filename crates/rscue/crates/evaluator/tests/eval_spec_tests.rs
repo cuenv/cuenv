@@ -453,6 +453,48 @@ fn open_definition_conjunction_in_optional_disjunction() {
 }
 
 #[test]
+fn close_preserves_conditional_fields_through_unification() {
+    // cue/testdata/builtins/closed.txtar, issue4535.
+    for expr in [
+        "close({k: int, if k == 1 {y: 1}})",
+        "close(close({k: int, if k == 1 {y: 1}}))",
+        "close(_x)",
+        "close(_x & {})",
+        "close({} & _x)",
+    ] {
+        let schema = format!("_x: {{k: int, if k == 1 {{y: 1}}}}\nv: {expr}");
+        for (k, expected) in [
+            (1, serde_json::json!({"k": 1, "y": 1})),
+            (2, serde_json::json!({"k": 2})),
+        ] {
+            let source = format!("{schema} & {{k: {k}}}");
+            assert_eq!(eval_json(&source)["v"], expected, "{source}");
+        }
+        let bad = eval_src(&format!("{schema}\nv: {{k: 1, z: 2}}"));
+        assert!(
+            bad.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::NotAllowedField),
+            "{schema}"
+        );
+    }
+    // Closing a conjunction closes its combined field set, without
+    // recursively closing children or combining independent close calls.
+    assert_eq!(
+        eval_json("v: close({a: {}} & {b: 1}) & {a: x: 2}")["v"],
+        serde_json::json!({"a": {"x": 2}, "b": 1})
+    );
+    let bad = eval_src("v: close({a: 1} & {b: 1}) & close({a: 1} & {c: 1})");
+    assert!(
+        bad.value
+            .collect_errors()
+            .iter()
+            .any(|e| e.kind == BottomKind::NotAllowedField)
+    );
+}
+
+#[test]
 fn selecting_from_a_definition_preserves_closedness() {
     // CUE v0.18, Definitions and hidden fields. The same rule applies
     // whether the selected value is read directly or its recipes replayed.
