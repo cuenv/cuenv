@@ -300,3 +300,17 @@ fn self_guard_waits_for_a_sibling() {
         );
     }
 }
+
+#[test]
+fn list_element_can_read_the_previous_iteration() {
+    // cue-lang/cue#4474. The second iteration embeds the previous result.
+    check_orders(
+        [
+            r#"seed: {st: "A"}"#,
+            r#"list: [seed, for i in [0, 1] {let prev = list[i], if prev.st == "B" {prev}, st: "B"}]"#,
+            "read: list[2].st",
+        ],
+        "\n",
+        json!({"seed": {"st":"A"}, "list": [{"st":"A"}, {"st":"B"}, {"st":"B"}], "read": "B"}),
+    );
+}

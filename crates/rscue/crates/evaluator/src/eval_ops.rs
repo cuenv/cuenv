@@ -1502,7 +1502,7 @@ where
     let mut out_elems: Vec<VertexId> = Vec::with_capacity(elem_exprs.len());
     for eid in elem_exprs {
         if let HirExpr::Comprehension { comp_id, .. } = state.hir.expr(eid).clone() {
-            match expand_comprehension_with_policies(
+            match expand_comprehension_raw(
                 comp_id,
                 env,
                 close_mode,
@@ -1513,7 +1513,27 @@ where
                 cycle_detector,
                 default_resolver,
             ) {
-                Ok(spliced) => out_elems.extend(spliced),
+                // Install every element before reading its children. A guard
+                // in one iteration can refer back to the previous element.
+                Ok(yields) => {
+                    for item in yields {
+                        let vid = match item {
+                            CompYield::HirStruct {
+                                struct_id,
+                                env,
+                                close_mode,
+                            } => state.arena.alloc_conjunct(Conjunct {
+                                env,
+                                source: ConjunctSource::Struct(struct_id),
+                                close_mode,
+                                span: state.hir.hir_struct(struct_id).span,
+                                caller_env: None,
+                            }),
+                            CompYield::Vertex(v) => v,
+                        };
+                        out_elems.push(vid);
+                    }
+                }
                 Err(b) => return state.arena.alloc_val(VertexValue::Bottom(b), span),
             }
         } else {
