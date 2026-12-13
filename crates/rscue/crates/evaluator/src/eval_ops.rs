@@ -378,14 +378,6 @@ where
                     );
                 }
             }
-            if !label.is_definition()
-                && let VertexValue::Struct(ref st) = state.arena.vertex(res).value
-                && has_inherited_closed_recursive(st, &state.arena)
-            {
-                let mut cloned = (**st).clone();
-                strip_inherited_closed_recursive(&mut cloned, &mut state.arena);
-                return state.arena.alloc_val(VertexValue::struct_val(cloned), span);
-            }
             res
         }
         HirExpr::Index { base, index, span } => eval_index(
@@ -4853,34 +4845,6 @@ fn resolve_builtin_tag_var(var: &str) -> Option<String> {
             .ok(),
         "hostname" => std::env::var("HOSTNAME").ok(),
         _ => None,
-    }
-}
-
-fn has_inherited_closed_recursive(st: &StructData, arena: &EvalArena) -> bool {
-    if st.closed_sets.iter().any(|cs| cs.from_enclosing_def) {
-        return true;
-    }
-    st.fields.iter().any(|f| {
-        f.label.is_regular()
-            && matches!(&arena.vertex(f.value).value, VertexValue::Struct(sub) if has_inherited_closed_recursive(sub, arena))
-    })
-}
-
-fn strip_inherited_closed_recursive(st: &mut StructData, arena: &mut EvalArena) {
-    st.closed_sets.retain(|cs| !cs.from_enclosing_def);
-    st.is_closed = !st.closed_sets.is_empty();
-    for f in &mut st.fields {
-        if !f.label.is_regular() {
-            continue;
-        }
-        if let VertexValue::Struct(sub_arc) = &arena.vertex(f.value).value
-            && has_inherited_closed_recursive(sub_arc, arena)
-        {
-            let mut sub = (**sub_arc).clone();
-            strip_inherited_closed_recursive(&mut sub, arena);
-            let span = arena.vertex(f.value).span;
-            f.value = arena.alloc_val(VertexValue::struct_val(sub), span);
-        }
     }
 }
 

@@ -453,6 +453,43 @@ fn open_definition_conjunction_in_optional_disjunction() {
 }
 
 #[test]
+fn selecting_from_a_definition_preserves_closedness() {
+    // CUE v0.18, Definitions and hidden fields. The same rule applies
+    // whether the selected value is read directly or its recipes replayed.
+    for source in [
+        r#"#Meta: meta: {name: "x"}, m: #Meta & {}, v: m.meta & {extra: 1}"#,
+        r#"#Meta: meta: {name: "x"}, m: {#Meta}, v: m.meta & {extra: 1}"#,
+        "#Fn: {in!: int, out: {v: in}}, v: (#Fn & {in: 1}).out & {extra: 1}",
+        r#"#D: y: z?: name: string, v: (#D & {y: z: _}).y.z & {name: "a", extra: 1}"#,
+        "#B: {x: 2}, #D: s: #B..., d: #D & {}, v: d.s & {extra: 1}",
+        "#S: {x: 2, sub: {x: 2}}, b: #S, c: {}, c: b, c: b.sub",
+    ] {
+        let out = eval_src(source);
+        assert!(
+            out.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::NotAllowedField),
+            "{source}"
+        );
+    }
+
+    for source in [
+        "#D: s: {x: 1}, d: #D, v: d.s... & {y: 2}",
+        "#D: s: {x: 1}, d: #D, v: (d...).s & {y: 2}",
+        "#D: s: {x: 1, ...}, d: #D & {s: x: 1}, v: d.s & {y: 2}",
+        "#D: {s: {x: 1}, s: {...}}, d: #D & {}, v: d.s & {y: 2}",
+        "#D: {s: {x: 1}, s: {[string]: int}}, d: #D & {}, v: d.s & {y: 2}",
+    ] {
+        assert_eq!(
+            eval_json(source)["v"],
+            serde_json::json!({"x": 1, "y": 2}),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn repeated_definition_declarations_share_closedness() {
     let actual = eval_json(
         r#"

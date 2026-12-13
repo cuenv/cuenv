@@ -3631,11 +3631,22 @@ where
                     && slot.constraint != FieldConstraint::Optional
                 {
                     let slot_v = slot.value;
-                    let strip_inherited = !label.is_definition() && !eff_close.is_closed();
-                    return try_unwrap_vertex_recipes_inner(
+                    // A selected child is a closed value in its own right.
+                    // Its former siblings no longer contribute allowed fields.
+                    let conjuncts = &state.arena.vertex(slot_v).conjuncts;
+                    let eff_close = if matches!(eff_close, CloseMode::Open)
+                        && !conjuncts.is_empty()
+                        && conjuncts.iter().all(|c| c.close_mode.is_inherited_closed())
+                    {
+                        CloseMode::RecursiveClosed {
+                            allow_embedding_siblings: current_allow_siblings(env, state),
+                        }
+                    } else {
+                        eff_close
+                    };
+                    return try_unwrap_vertex_recipes(
                         slot_v,
                         eff_close,
-                        strip_inherited,
                         span,
                         recipes,
                         extra_vals,
@@ -3821,44 +3832,6 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
-    try_unwrap_vertex_recipes_inner(
-        vid,
-        close_mode,
-        false,
-        span,
-        recipes,
-        extra_vals,
-        state,
-        unifier,
-        bound_checker,
-        closedness,
-        cycle_detector,
-        default_resolver,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn try_unwrap_vertex_recipes_inner<R, B, C, CD, DR>(
-    vid: VertexId,
-    close_mode: CloseMode,
-    strip_inherited: bool,
-    span: Span,
-    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
-    extra_vals: &mut Vec<VertexId>,
-    state: &mut EngineState<'_, R>,
-    unifier: &dyn Unifier,
-    bound_checker: &B,
-    closedness: &C,
-    cycle_detector: &mut CD,
-    default_resolver: &DR,
-) -> bool
-where
-    R: StdlibRegistry,
-    B: BoundChecker,
-    C: ClosednessPolicy,
-    CD: CycleDetector,
-    DR: DefaultResolver,
-{
     if state.active_expand.contains(&vid) || state.arena.vertex(vid).postfix_opened {
         return false;
     }
@@ -3866,8 +3839,8 @@ where
     let vertex = state.arena.vertex(vid);
     let named_definition = vertex.is_definition;
     let conjuncts = vertex.conjuncts.clone();
-    let repeated_literals = named_definition
-        && conjuncts.len() > 1
+    let repeated_literals = conjuncts.len() > 1
+        && (named_definition || conjuncts.iter().all(|c| c.close_mode.is_inherited_closed()))
         && conjuncts.iter().all(|c| match c.source {
             ConjunctSource::Struct(_) => true,
             ConjunctSource::Expr(eid) => matches!(state.hir.expr(eid), HirExpr::Struct { .. }),
@@ -3878,18 +3851,7 @@ where
         if matches!(state.arena.vertex(vid).value, VertexValue::Struct(_))
             && state.arena.vertex(vid).origin_structs.is_empty()
         {
-            let out_vid = if strip_inherited {
-                let mut v = state.arena.vertex(vid).value.clone();
-                if let VertexValue::Struct(ref mut sdata_arc) = v {
-                    let sdata = Arc::make_mut(sdata_arc);
-                    sdata.closed_sets.retain(|cs| !cs.from_enclosing_def);
-                    sdata.is_closed = !sdata.closed_sets.is_empty();
-                }
-                state.arena.alloc_val(v, span)
-            } else {
-                vid
-            };
-            extra_vals.push(out_vid);
+            extra_vals.push(vid);
             return true;
         }
         return false;
@@ -3897,11 +3859,6 @@ where
     let before_r = recipes.len();
     let before_e = extra_vals.len();
     for c in &conjuncts {
-        let base_cm = if strip_inherited && c.close_mode.is_inherited_closed() {
-            CloseMode::Open
-        } else {
-            c.close_mode
-        };
         let mut eff_cm = if matches!(
             close_mode,
             CloseMode::PostfixOpened { .. }
@@ -3909,11 +3866,11 @@ where
                 | CloseMode::RecursiveClosed { .. }
                 | CloseMode::InheritedClosed { .. }
                 | CloseMode::DefinitionPart { .. }
-        ) || (matches!(close_mode, CloseMode::ShallowClosed) && !base_cm.is_closed())
+        ) || (matches!(close_mode, CloseMode::ShallowClosed) && !c.close_mode.is_closed())
         {
             close_mode
         } else {
-            base_cm
+            c.close_mode
         };
         if repeated_literals
             && let CloseMode::RecursiveClosed { allow_embedding_siblings } = eff_cm
@@ -3938,7 +3895,7 @@ where
                 let root_expr = match state.hir.expr(*eid) {
                     // The reference closes the alias again at its own definition boundary.
                     HirExpr::PostfixOpen { expr, .. }
-                        if named_definition
+                        if (named_definition || c.close_mode.is_inherited_closed())
                             && matches!(eff_cm, CloseMode::RecursiveClosed { .. }) =>
                     {
                         *expr
@@ -3977,10 +3934,9 @@ where
                 } else {
                     c.span
                 };
-                if !try_unwrap_vertex_recipes_inner(
+                if !try_unwrap_vertex_recipes(
                     *inner_vid,
                     eff_cm,
-                    strip_inherited,
                     use_span,
                     recipes,
                     extra_vals,
@@ -3999,15 +3955,7 @@ where
             }
             ConjunctSource::Value(v) => {
                 if matches!(**v, VertexValue::Struct(_)) {
-                    let mut sv = (**v).clone();
-                    if strip_inherited
-                        && let VertexValue::Struct(ref mut sdata_arc) = sv
-                    {
-                        let sdata = Arc::make_mut(sdata_arc);
-                        sdata.closed_sets.retain(|cs| !cs.from_enclosing_def);
-                        sdata.is_closed = !sdata.closed_sets.is_empty();
-                    }
-                    let tmp = state.arena.alloc_val(sv, c.span);
+                    let tmp = state.arena.alloc_val((**v).clone(), c.span);
                     extra_vals.push(tmp);
                 } else {
                     recipes.truncate(before_r);

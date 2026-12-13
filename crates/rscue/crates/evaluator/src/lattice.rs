@@ -1090,34 +1090,26 @@ impl ClosednessPolicy for CueClosednessPolicy {
                     continue;
                 }
                 let fv = f.value;
-                let fv_state = arena.vertex(fv).state;
-                if fv_state == crate::graph::EvalState::Unstarted {
-                    let has_inh_conj = arena
-                        .vertex(fv)
-                        .conjuncts
-                        .iter()
-                        .any(|c| c.close_mode.is_inherited_closed());
-                    if has_inh_conj {
-                        let mut orig = arena.vertex(fv).clone();
-                        for c in &mut orig.conjuncts {
-                            if c.close_mode.is_inherited_closed() {
-                                c.close_mode = crate::graph::CloseMode::Open;
-                            }
+                let child = arena.vertex(fv);
+                let has_inherited = child
+                    .conjuncts
+                    .iter()
+                    .any(|c| c.close_mode.is_inherited_closed());
+                let has_closed_value = matches!(&child.value, VertexValue::Struct(s) if s.is_closed || !s.closed_sets.is_empty());
+                if has_inherited || has_closed_value {
+                    // Update both the value and the recipes. A later selection
+                    // may replay either, depending on prior evaluation order.
+                    let mut opened = child.clone();
+                    for c in &mut opened.conjuncts {
+                        if c.close_mode.is_inherited_closed() {
+                            c.close_mode = crate::graph::CloseMode::Open;
                         }
-                        let new_vid = arena.alloc_vertex(orig);
-                        f.value = new_vid;
                     }
-                } else if let VertexValue::Struct(sub_arc) = &arena.vertex(fv).value {
-                    let sub_has_closed = !sub_arc.closed_sets.is_empty() || sub_arc.is_closed;
-                    if sub_has_closed {
-                        let mut sub = (**sub_arc).clone();
-                        open_inherited(&mut sub, arena, false);
-                        let mut orig = arena.vertex(fv).clone();
-                        orig.value = VertexValue::struct_val(sub);
-                        orig.mat_flags = 0;
-                        let new_vid = arena.alloc_vertex(orig);
-                        f.value = new_vid;
+                    if let VertexValue::Struct(sub) = &mut opened.value {
+                        open_inherited(Arc::make_mut(sub), arena, false);
+                        opened.mat_flags = 0;
                     }
+                    f.value = arena.alloc_vertex(opened);
                 }
             }
         }

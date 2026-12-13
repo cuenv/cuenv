@@ -51,8 +51,8 @@ pub enum CloseMode {
         allow_embedding_siblings: bool,
         inherited: bool,
     },
-    /// Nested inside an enclosing `#Definition`: closed when reached through the enclosing `#Def`,
-    /// but opened if extracted out via a regular field selector (`x.sub`).
+    /// A field of a closed definition stays closed through ordinary selections.
+    /// A postfix spread can explicitly open it.
     InheritedClosed {
         allow_embedding_siblings: bool,
     },
