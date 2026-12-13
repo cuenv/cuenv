@@ -1012,6 +1012,7 @@ c: [for x in [1, 2] { -x }]
 fn all_universe_symbols_struct_attrs_operators_and_for_shadowing() {
     // 1. Verify every UniverseSymbol and its `__*` equivalent resolves cleanly
     let pairs = [
+        ("self", "__self", UniverseSymbol::SelfValue),
         ("bool", "__bool", UniverseSymbol::Bool),
         ("int", "__int", UniverseSymbol::Int),
         ("float", "__float", UniverseSymbol::Float),

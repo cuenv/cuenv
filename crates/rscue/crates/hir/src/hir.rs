@@ -169,6 +169,8 @@ impl ByteSpan {
 /// Predeclared CUE universe symbols (including `__*` reserved equivalents).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum UniverseSymbol {
+    /// The innermost struct, list or package, named by self or __self.
+    SelfValue,
     /// `_`
     Top,
     /// `null`
@@ -244,6 +246,7 @@ impl UniverseSymbol {
     #[inline]
     pub fn lookup(name: &str) -> Option<Self> {
         match name {
+            "self" | "__self" => Some(Self::SelfValue),
             "_" => Some(Self::Top),
             "null" => Some(Self::Null),
             "true" => Some(Self::True),
@@ -286,6 +289,7 @@ impl UniverseSymbol {
     #[inline]
     pub const fn canonical_name(self) -> &'static str {
         match self {
+            Self::SelfValue => "self",
             Self::Top => "_",
             Self::Null => "null",
             Self::True => "true",
@@ -1023,6 +1027,7 @@ struct HirArenaData {
 /// and eagerly decoded byte literals.
 #[derive(Clone, Debug, Default)]
 pub struct HirArena {
+    uses_self: bool,
     data: Arc<HirArenaData>,
     interner: FxInterner,
 }
@@ -1037,6 +1042,7 @@ impl HirArena {
     pub fn with_capacity_hint(src_bytes: usize) -> Self {
         let est = (src_bytes / 16).max(16);
         Self {
+            uses_self: false,
             data: Arc::new(HirArenaData {
                 exprs: VecArena::with_capacity(est),
                 structs: VecArena::with_capacity(est / 4),
@@ -1125,7 +1131,20 @@ impl HirArena {
 
     #[inline]
     pub fn alloc_expr(&mut self, expr: HirExpr) -> HirExprId {
+        self.uses_self |= matches!(
+            expr,
+            HirExpr::Ref {
+                reference: ResolvedRef::Universe(UniverseSymbol::SelfValue),
+                ..
+            }
+        );
         Arc::make_mut(&mut self.data).exprs.alloc(expr)
+    }
+
+    /// Whether evaluation can require an enclosing list for a self reference.
+    #[inline]
+    pub fn uses_self(&self) -> bool {
+        self.uses_self
     }
     #[inline]
     pub fn expr(&self, id: HirExprId) -> &HirExpr {

@@ -616,6 +616,15 @@ where
     DR: DefaultResolver,
 {
     match reference {
+        ResolvedRef::Universe(UniverseSymbol::SelfValue) => {
+            if let Some(v) = enclosing_value(env, &state.arena) {
+                state.resolve_speculative(v)
+            } else {
+                state
+                    .arena
+                    .alloc_val(eval_universe(UniverseSymbol::SelfValue), span)
+            }
+        }
         ResolvedRef::Universe(sym) => {
             let vv = eval_universe(sym);
             state.arena.alloc_val(vv, span)
@@ -1470,6 +1479,25 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
+    // Only self needs a list frame. Ordinary references still count
+    // lexical scopes as they did during name resolution.
+    let env = if state.hir.uses_self() {
+        let parent = state.arena.env(env);
+        state.arena.alloc_env(EnvFrame {
+            kind: ScopeKind::List,
+            parent: Some(env),
+            vertex: None,
+            pkg_id: parent.pkg_id,
+            eval_pkg: parent.eval_pkg,
+            hir_struct: None,
+            lets: SmallVec::new(),
+            aliases: SmallVec::new(),
+            close_mode,
+            closed_group: parent.closed_group,
+        })
+    } else {
+        env
+    };
     let elem_exprs: Vec<_> = state.hir.expr_list(elems).to_vec();
     let mut out_elems: Vec<VertexId> = Vec::with_capacity(elem_exprs.len());
     for eid in elem_exprs {
@@ -1516,7 +1544,7 @@ where
         (false, None)
     };
 
-    state.arena.alloc_val(
+    let list = state.arena.alloc_val(
         VertexValue::list_val(ListData {
             elems: out_elems,
             is_open,
@@ -1524,7 +1552,11 @@ where
             validators: SmallVec::new(),
         }),
         span,
-    )
+    );
+    if state.arena.env(env).kind == ScopeKind::List {
+        state.arena.env_mut(env).vertex = Some(list);
+    }
+    list
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4375,12 +4407,33 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
 // Helper Functions
 // ============================================================================
 
+/// Comprehension bindings and aliases introduce names without changing self.
+pub(crate) fn enclosing_value(mut env: EnvId, arena: &EvalArena) -> Option<VertexId> {
+    loop {
+        let frame = arena.env(env);
+        if matches!(
+            frame.kind,
+            ScopeKind::Struct | ScopeKind::List | ScopeKind::PackageRoot
+        ) {
+            return frame.vertex;
+        }
+        env = frame.parent?;
+    }
+}
+
 #[inline]
 pub(crate) fn walk_env_depth(mut env: EnvId, depth: u16, arena: &EvalArena) -> Option<EnvId> {
-    for _ in 0..depth {
-        env = arena.env(env).parent?;
+    let mut remaining = depth;
+    loop {
+        let frame = arena.env(env);
+        if frame.kind != ScopeKind::List {
+            if remaining == 0 {
+                return Some(env);
+            }
+            remaining -= 1;
+        }
+        env = frame.parent?;
     }
-    Some(env)
 }
 
 #[inline]
@@ -4605,6 +4658,11 @@ where
 pub(crate) fn eval_universe(sym: UniverseSymbol) -> VertexValue {
     let span = Span::dummy();
     match sym {
+        UniverseSymbol::SelfValue => VertexValue::bottom(
+            BottomKind::Incomplete,
+            "self requires an enclosing value",
+            span,
+        ),
         UniverseSymbol::Top => VertexValue::Top,
         UniverseSymbol::Null => VertexValue::Null,
         UniverseSymbol::True => VertexValue::Bool(Some(true)),

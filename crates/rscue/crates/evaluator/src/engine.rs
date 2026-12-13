@@ -1027,6 +1027,10 @@ fn hash_env_lexical<R>(mut env_id: EnvId, state: &EngineState<'_, R>, h: &mut Fx
                 1u8.hash(h);
                 env_id.raw().hash(h);
             }
+            ScopeKind::List => {
+                4u8.hash(h);
+                f.pkg_id.raw().hash(h);
+            }
             ScopeKind::Struct => {
                 2u8.hash(h);
                 f.hir_struct.map(|s| s.raw()).hash(h);
@@ -1526,6 +1530,7 @@ where
                             reference: ResolvedRef::Universe(sym),
                             ..
                         } = state.hir.expr(ty_eid)
+                            && *sym != UniverseSymbol::SelfValue
                         {
                             let uval = eval_universe(*sym);
                             let sub = CueSubsumer;
@@ -2655,6 +2660,67 @@ where
     Some((branches, has_defaults))
 }
 
+fn has_structural_self_reference(id: VertexId, hir: &HirArena, arena: &EvalArena) -> bool {
+    let mut pending = SmallVec::<[(HirExprId, EnvId); 4]>::new();
+    for c in &arena.vertex(id).conjuncts {
+        if let ConjunctSource::Expr(expr) = c.source {
+            pending.push((expr, c.env));
+        }
+    }
+    while let Some((expr, env)) = pending.pop() {
+        let scope = match *hir.expr(expr) {
+            HirExpr::Binary {
+                op: HirBinaryOp::And,
+                lhs,
+                rhs,
+                ..
+            } => {
+                pending.push((lhs, env));
+                pending.push((rhs, env));
+                continue;
+            }
+            HirExpr::Ref {
+                reference: ResolvedRef::Universe(UniverseSymbol::SelfValue),
+                ..
+            } => env,
+            HirExpr::Ref {
+                reference: ResolvedRef::Let { depth, slot },
+                ..
+            } => {
+                let Some(scope) = walk_env_depth(env, depth, arena) else {
+                    continue;
+                };
+                let Some((_, SlotSource::LetExpr { expr, .. })) =
+                    arena.env(scope).lets.iter().find(|(s, _)| *s == slot)
+                else {
+                    continue;
+                };
+                if !matches!(
+                    hir.expr(*expr),
+                    HirExpr::Ref {
+                        reference: ResolvedRef::Universe(UniverseSymbol::SelfValue),
+                        ..
+                    }
+                ) {
+                    continue;
+                }
+                scope
+            }
+            _ => continue,
+        };
+        if let Some(parent) = crate::eval_ops::enclosing_value(scope, arena)
+            && let VertexValue::Struct(st) = &arena.vertex(parent).value
+            && st
+                .fields
+                .iter()
+                .any(|f| f.value == id && f.constraint != FieldConstraint::Optional)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
     id: VertexId,
@@ -2675,6 +2741,15 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
     state.arena.vertex_mut(id).state = EvalState::Evaluating;
     let conj_len = state.arena.vertex(id).conjuncts.len();
 
+    // A required field directly unified with its enclosing value is a
+    // structural cycle. The parent may be shared through another vertex,
+    // so checking only the current materialization stack misses this edge.
+    if state.hir.uses_self() && has_structural_self_reference(id, state.hir, &state.arena) {
+        let vm = state.arena.vertex_mut(id);
+        vm.value = VertexValue::bottom(BottomKind::StructuralCycle, "structural cycle", span);
+        vm.state = EvalState::Evaluated;
+        return;
+    }
     if conj_len == 0 {
         state.arena.vertex_mut(id).state = EvalState::Evaluated;
         return;
@@ -4683,6 +4758,42 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     default_resolver,
                 )
             {
+                // A cyclic input to a required discriminator is still a
+                // cycle. Unifying the placeholder with each possible tag
+                // would re-enter the same unconstrained alternatives.
+                if let VertexValue::Struct(st) = &state.arena.vertex(target_vid).value {
+                    let fields = Arc::clone(st);
+                    for f in &fields.fields {
+                        let required = |&(_, branch): &(bool, VertexId)| {
+                            let VertexValue::Struct(arm) = &state.arena.vertex(branch).value else {
+                                return false;
+                            };
+                            arm.get_field(f.label)
+                                .is_some_and(|slot| slot.constraint == FieldConstraint::Required)
+                        };
+                        if f.constraint == FieldConstraint::Optional || !branches.iter().all(required) {
+                            continue;
+                        }
+                        eval_vertex_with_policies(
+                            f.value,
+                            state,
+                            unifier,
+                            bound_checker,
+                            closedness,
+                            cycle_detector,
+                            default_resolver,
+                        );
+                        if let VertexValue::Bottom(b) = &state.arena.vertex(f.value).value
+                            && b.kind == BottomKind::Cycle
+                        {
+                            let cycle = b.clone();
+                            let vm = state.arena.vertex_mut(target_vid);
+                            vm.value = VertexValue::Bottom(cycle);
+                            vm.state = EvalState::Evaluated;
+                            return;
+                        }
+                    }
+                }
                 disjunction_splits.push((branches, has_defaults, emb.owner_cs, emb.sibling_fields));
                 continue;
             }

@@ -4,6 +4,7 @@
 use rscue_core::LabelId;
 use rscue_hir::{
     HirArena, HirClause, HirExpr, HirExprId, HirFieldId, HirStructId, HirVisitor, ResolvedRef,
+    UniverseSymbol,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -86,6 +87,7 @@ pub(super) fn pending(
                 Step::Key(idx) => st.dynamic_fields[idx].env,
             },
             local_scopes: 0,
+            nested_literal: false,
             reads_field: false,
             producers: &producers,
             dependencies: Indices::new(),
@@ -201,6 +203,7 @@ struct Inputs<'a> {
     arena: &'a EvalArena,
     env: EnvId,
     local_scopes: u16,
+    nested_literal: bool,
     reads_field: bool,
     producers: &'a Producers,
     dependencies: Indices,
@@ -211,11 +214,13 @@ impl HirVisitor for Inputs<'_> {
     fn visit_struct(&mut self, hir: &HirArena, id: HirStructId) {
         // A selector can read through a literal such as cfg: {ok: enabled}.
         // Follow its references to enclosing fields, ignoring local bindings.
+        let nested = std::mem::replace(&mut self.nested_literal, true);
         self.local_scopes += 1;
         for &f in hir.field_list(hir.hir_struct(id).fields) {
             self.visit_field(hir, f);
         }
         self.local_scopes -= 1;
+        self.nested_literal = nested;
     }
 
     fn visit_expr(&mut self, hir: &HirArena, mut expr: HirExprId) {
@@ -225,7 +230,34 @@ impl HirVisitor for Inputs<'_> {
             expr = *base;
         }
         let reference = match hir.expr(expr) {
+            HirExpr::Ref {
+                reference: ResolvedRef::Universe(UniverseSymbol::SelfValue),
+                ..
+            } => {
+                if self.nested_literal {
+                    return;
+                }
+                // An unqualified self (including a let bound to self) can
+                // observe any sibling. A selector restricts that dependency.
+                let Some(label) = selectors.pop() else {
+                    self.reads_field = true;
+                    for writers in self.producers.values() {
+                        self.dependencies.extend(writers.iter().map(|&(i, _)| i));
+                    }
+                    return;
+                };
+                ResolvedRef::Field {
+                    depth: self.local_scopes,
+                    label,
+                }
+            }
             HirExpr::Ref { reference, .. } => *reference,
+            HirExpr::List { .. } => {
+                let nested = std::mem::replace(&mut self.nested_literal, true);
+                rscue_hir::walk_expr(self, hir, expr);
+                self.nested_literal = nested;
+                return;
+            }
             HirExpr::Struct { struct_id, .. } => return self.visit_struct(hir, *struct_id),
             HirExpr::Comprehension { .. } => return,
             _ => return rscue_hir::walk_expr(self, hir, expr),

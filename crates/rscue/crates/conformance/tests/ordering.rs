@@ -280,3 +280,23 @@ fn recursive_disjunction_in_either_declaration_order() {
         );
     }
 }
+
+#[test]
+fn self_guard_waits_for_a_sibling() {
+    for guard in ["self.b", "__self.b", "R.b"] {
+        let declarations = if guard == "R.b" {
+            "b: *0 | 1\nflag: true\nlet R = self"
+        } else {
+            "b: *0 | 1\nflag: true"
+        };
+        check_orders(
+            [
+                declarations,
+                "if flag {b: 1}",
+                &format!("if {guard} == 1 {{c: 2}}"),
+            ],
+            "\n",
+            json!({"b": 1, "flag": true, "c": 2}),
+        );
+    }
+}

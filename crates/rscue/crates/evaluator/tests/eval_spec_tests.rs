@@ -702,6 +702,61 @@ fn comprehensions_for_if_let_try_fallback_and_patterns() {
 }
 
 #[test]
+fn self_selects_the_innermost_value() {
+    let json = eval_json(
+        r#"
+        let Root = self
+        a: 1
+        b: {a: 2, c: self.a, d: Root.a}
+        f: [self[1], a+2, __self[0], {a: 4, c: self.a}]
+        x: {self: {a: 5}, a: 6, c: self.a, d: __self.a}
+        #Schema: {a: int, b: self.a}
+        inst: #Schema & {a: 7}
+    "#,
+    );
+    assert_eq!(json["b"], serde_json::json!({"a": 2, "c": 2, "d": 1}));
+    assert_eq!(json["f"], serde_json::json!([3, 3, 3, {"a": 4, "c": 4}]));
+    assert_eq!(json["x"]["c"], 5);
+    assert_eq!(json["x"]["d"], 6);
+    assert_eq!(json["inst"]["b"], 7);
+}
+
+#[test]
+fn recursive_discriminators_and_structural_self_cycles() {
+    // cue-lang/cue#4377. A required definition can eliminate a branch
+    // before the recursive selector in that branch is visited.
+    let json = eval_json(
+        r#"
+        #T: {
+            let F = self
+            {#type!: "leaf", out: {}} |
+            {#type!: ["list", _], out: items: (#T & {#type: F.#type[1]}).out} |
+            {#type!: ["other", _], out: other: (#T & {#type: F.#type[1]}).out}
+        }
+        out: (#T & {#type: ["list", ["other", "leaf"]]}).out
+    "#,
+    );
+    assert_eq!(json["out"], serde_json::json!({"items": {"other": {}}}));
+
+    // cue-lang/cue#3364. Copying the original struct cannot make the
+    // back-reference acyclic.
+    for source in [
+        "x: self & {a: 1}",
+        "x: [1, self]",
+        "out: _t.out\n_t: {repeater: {let L = self, L.a}, data: {let M = self, a: a: M}, out: repeater & data}",
+    ] {
+        let out = eval_src(source);
+        assert!(
+            out.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::StructuralCycle),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn self_referential_let_uses_the_known_field() {
     // cue-lang/cue#2766. Re-expanding the let used to overflow the stack.
     for source in [

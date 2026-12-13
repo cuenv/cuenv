@@ -13,6 +13,8 @@ use crate::hir::{ResolvedRef, UniverseSymbol};
 pub enum ScopeKind {
     /// Package-level root scope combining package-wide fields and active file block bindings.
     PackageRoot,
+    /// A list binds self but adds no lexical field or let bindings.
+    List,
     /// Struct literal `{ ... }` or desugared shorthand nested struct.
     Struct,
     /// Comprehension clause introducing bindings (`for`, `let`, or `try name = expr`).
