@@ -168,7 +168,7 @@ fn create_sorted(
         let mut zip = zip::ZipWriter::new(&mut output);
         for (file, size) in valid {
             let data = fs
-                .read_bytes_limited(file.source, size as usize + 1)
+                .read_bytes_limited(file.source, usize::try_from(size).unwrap_or(usize::MAX) + 1)
                 .map_err(|err| fs_error("open", &err))?;
             if data.len() as u64 > size {
                 return Err(format!(

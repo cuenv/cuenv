@@ -97,14 +97,14 @@ impl Tokens {
                 _ => MAX_MATCH_LENGTH,
             };
             len -= chunk;
-            let lc = length_code(chunk as u16);
+            let lc = length_code(u16::try_from(chunk).unwrap_or(u16::MAX));
             self.literals[LENGTH_START + lc] += 1;
             self.distances[dc] += 1;
             self.values.push(Token::Match {
-                len: chunk as u16,
+                len: u16::try_from(chunk).unwrap_or(u16::MAX),
                 distance,
-                length_code: lc as u8,
-                distance_code: dc as u8,
+                length_code: u8::try_from(lc).unwrap_or(u8::MAX),
+                distance_code: u8::try_from(dc).unwrap_or(u8::MAX),
             });
         }
     }

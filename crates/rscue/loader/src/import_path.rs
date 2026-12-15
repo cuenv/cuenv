@@ -127,6 +127,7 @@ impl ImportPath {
     }
 
     /// Returns a copy with `major_version` set.
+    #[must_use]
     pub fn with_major_version(&self, major: impl Into<String>) -> Self {
         let mut cloned = self.clone();
         cloned.major_version = Some(major.into());

@@ -77,8 +77,8 @@ impl<W: Write> ZipWriter<W> {
             descriptor.u64(compressed_size);
             descriptor.u64(size);
         } else {
-            descriptor.u32(compressed_size as u32);
-            descriptor.u32(size as u32);
+            descriptor.u32(u32::try_from(compressed_size).unwrap_or(u32::MAX));
+            descriptor.u32(u32::try_from(size).unwrap_or(u32::MAX));
         }
         self.writer.write_all(&compressed)?;
         self.writer.write_all(descriptor.bytes())?;
@@ -128,7 +128,7 @@ impl<W: Write> ZipWriter<W> {
         let mut end = Record::<22>::new();
         end.u32(CENTRAL_END);
         end.zeros(4); // disk numbers
-        let records = records.min(u64::from(u16::MAX)) as u16;
+        let records = u16::try_from(records.min(u64::from(u16::MAX))).unwrap_or(u16::MAX);
         end.u16(records);
         end.u16(records);
         end.u32(size.min(ZIP32_MAX) as u32);
@@ -157,7 +157,7 @@ impl Entry {
         let mut extra = Record::<28>::new();
         if zip64 {
             extra.u16(ZIP64_EXTRA);
-            extra.u16((8 * large_count) as u16);
+            extra.u16(u16::try_from((8 * large_count)).unwrap_or(u16::MAX));
             for size in large {
                 extra.u64(size);
             }
@@ -173,8 +173,8 @@ impl Entry {
         central.u32(self.checksum);
         central.u32(self.compressed_size.min(ZIP32_MAX) as u32);
         central.u32(self.size.min(ZIP32_MAX) as u32);
-        central.u16(self.name.len() as u16);
-        central.u16(extra.len as u16);
+        central.u16(u16::try_from(self.name.len()).unwrap_or(u16::MAX));
+        central.u16(u16::try_from(extra.len).unwrap_or(u16::MAX));
         central.zeros(10); // comment length, disk number, internal and external attributes
         central.u32(self.offset.min(ZIP32_MAX) as u32);
         writer.write_all(central.bytes())?;

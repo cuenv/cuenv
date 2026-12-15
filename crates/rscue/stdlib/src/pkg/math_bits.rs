@@ -38,7 +38,7 @@ fn lsh(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
             "math/bits.Lsh: shift count too large",
         ));
     }
-    let res = x.as_bigint().as_ref() << (n as usize);
+    let res = x.as_bigint().as_ref() << usize::try_from(n).unwrap_or(0);
     Ok(MaterializedValue::Int(Some(CueInt::from_bigint(res))))
 }
 
@@ -51,7 +51,7 @@ fn rsh(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
             "math/bits.Rsh: negative shift count",
         ));
     }
-    let res = x.as_bigint().as_ref() >> (n as usize);
+    let res = x.as_bigint().as_ref() >> usize::try_from(n).unwrap_or(0);
     Ok(MaterializedValue::Int(Some(CueInt::from_bigint(res))))
 }
 

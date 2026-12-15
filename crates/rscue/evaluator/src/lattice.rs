@@ -128,9 +128,9 @@ impl BoundChecker for CueBoundChecker {
 
         let ops = CueNumericOps::default();
         match bound.op {
-            BoundOp::Ne => check_ne_bound(&bound.rhs, val, arena, &ops, span),
+            BoundOp::Ne => check_ne_bound(&bound.rhs, val, arena, ops, span),
             BoundOp::Lt | BoundOp::Le | BoundOp::Gt | BoundOp::Ge => {
-                check_ord_bound(bound.op, &bound.rhs, val, &ops, span)
+                check_ord_bound(bound.op, &bound.rhs, val, ops, span)
             }
             BoundOp::Match | BoundOp::NotMatch => {
                 let pat = match &bound.rhs {
@@ -211,19 +211,19 @@ impl BoundChecker for CueBoundChecker {
                 BoundOp::Gt | BoundOp::Ge => {
                     lower = Some(match lower {
                         None => b.clone(),
-                        Some(prev) => pick_tighter_lower(prev, b.clone(), &ops)?,
+                        Some(prev) => pick_tighter_lower(prev, b.clone(), ops)?,
                     });
                 }
                 BoundOp::Lt | BoundOp::Le => {
                     upper = Some(match upper {
                         None => b.clone(),
-                        Some(prev) => pick_tighter_upper(prev, b.clone(), &ops)?,
+                        Some(prev) => pick_tighter_upper(prev, b.clone(), ops)?,
                     });
                 }
                 BoundOp::Ne => {
                     if !ne_bounds
                         .iter()
-                        .any(|prev| bound_rhs_equal(&prev.rhs, &b.rhs, arena, &ops))
+                        .any(|prev| bound_rhs_equal(&prev.rhs, &b.rhs, arena, ops))
                     {
                         ne_bounds.push(b.clone());
                     }
@@ -236,7 +236,7 @@ impl BoundChecker for CueBoundChecker {
                             .map_err(|e| BottomPayload::new(BottomKind::EvalError, e, span))?;
                     }
                     if !regex_bounds.iter().any(|prev| {
-                        prev.op == b.op && bound_rhs_equal(&prev.rhs, &b.rhs, arena, &ops)
+                        prev.op == b.op && bound_rhs_equal(&prev.rhs, &b.rhs, arena, ops)
                     }) {
                         regex_bounds.push(b.clone());
                     }
@@ -245,16 +245,16 @@ impl BoundChecker for CueBoundChecker {
         }
 
         if let (Some(lo), Some(hi)) = (&lower, &upper) {
-            check_lower_upper_consistent(lo, hi, is_int_only, &ops, span)?;
+            check_lower_upper_consistent(lo, hi, is_int_only, ops, span)?;
         }
 
         if let (Some(lo), Some(hi)) = (&lower, &upper)
             && lo.op == BoundOp::Ge
             && hi.op == BoundOp::Le
-            && bound_rhs_cmp(&lo.rhs, &hi.rhs, &ops) == Some(Ordering::Equal)
+            && bound_rhs_cmp(&lo.rhs, &hi.rhs, ops) == Some(Ordering::Equal)
         {
             for neb in &ne_bounds {
-                if bound_rhs_equal(&lo.rhs, &neb.rhs, arena, &ops) {
+                if bound_rhs_equal(&lo.rhs, &neb.rhs, arena, ops) {
                     return Err(BottomPayload::new(
                         BottomKind::Conflict,
                         "conflicting bounds: equality contradicts != bound",
@@ -285,7 +285,7 @@ fn check_ne_bound(
     rhs: &BoundRhs,
     val: &VertexValue,
     arena: &EvalArena,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
     span: Span,
 ) -> Result<(), BottomPayload> {
     match rhs {
@@ -364,7 +364,7 @@ fn check_ne_bound(
 fn check_ne_number(
     rhs_num: &CueNumber,
     val: &VertexValue,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
     span: Span,
 ) -> Result<(), BottomPayload> {
     match val {
@@ -412,7 +412,7 @@ fn check_ord_bound(
     op: BoundOp,
     rhs: &BoundRhs,
     val: &VertexValue,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
     span: Span,
 ) -> Result<(), BottomPayload> {
     match rhs {
@@ -472,7 +472,7 @@ fn check_ord_number(
     op: BoundOp,
     rhs_num: &CueNumber,
     val: &VertexValue,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
     span: Span,
 ) -> Result<(), BottomPayload> {
     match val {
@@ -529,7 +529,7 @@ pub fn ord_matches(op: BoundOp, ord: Ordering) -> bool {
     }
 }
 
-fn bound_rhs_cmp(a: &BoundRhs, b: &BoundRhs, ops: &CueNumericOps) -> Option<Ordering> {
+fn bound_rhs_cmp(a: &BoundRhs, b: &BoundRhs, ops: CueNumericOps) -> Option<Ordering> {
     match (a, b) {
         (BoundRhs::Int(ia), BoundRhs::Int(ib)) => Some(ia.cmp(ib)),
         (BoundRhs::Float(fa), BoundRhs::Float(fb)) => Some(fa.cmp(fb)),
@@ -545,7 +545,7 @@ fn bound_rhs_cmp(a: &BoundRhs, b: &BoundRhs, ops: &CueNumericOps) -> Option<Orde
     }
 }
 
-fn bound_rhs_equal(a: &BoundRhs, b: &BoundRhs, arena: &EvalArena, ops: &CueNumericOps) -> bool {
+fn bound_rhs_equal(a: &BoundRhs, b: &BoundRhs, arena: &EvalArena, ops: CueNumericOps) -> bool {
     match (a, b) {
         (BoundRhs::Null, BoundRhs::Null) => true,
         (BoundRhs::Bool(x), BoundRhs::Bool(y)) => x == y,
@@ -569,7 +569,7 @@ fn bound_rhs_equal(a: &BoundRhs, b: &BoundRhs, arena: &EvalArena, ops: &CueNumer
 fn pick_tighter_lower(
     a: BoundConstraint,
     b: BoundConstraint,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
 ) -> Result<BoundConstraint, BottomPayload> {
     match bound_rhs_cmp(&a.rhs, &b.rhs, ops) {
         Some(Ordering::Less) => Ok(b),
@@ -586,7 +586,7 @@ fn pick_tighter_lower(
 fn pick_tighter_upper(
     a: BoundConstraint,
     b: BoundConstraint,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
 ) -> Result<BoundConstraint, BottomPayload> {
     match bound_rhs_cmp(&a.rhs, &b.rhs, ops) {
         Some(Ordering::Greater) => Ok(b),
@@ -604,7 +604,7 @@ fn check_lower_upper_consistent(
     lo: &BoundConstraint,
     hi: &BoundConstraint,
     is_int_only: bool,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
     span: Span,
 ) -> Result<(), BottomPayload> {
     let Some(ord) = bound_rhs_cmp(&lo.rhs, &hi.rhs, ops) else {
@@ -766,7 +766,7 @@ impl Subsumer for CueSubsumer {
                         .all(|bnd| CueBoundChecker::new().check_bound_readonly(bnd, sub, arena)),
                     (None, None) => bb
                         .iter()
-                        .all(|sup_b| ba.iter().any(|sub_b| bound_subsumes(sub_b, sup_b, &ops))),
+                        .all(|sup_b| ba.iter().any(|sub_b| bound_subsumes(sub_b, sup_b, ops))),
                     (None, Some(_)) => false,
                 }
             }
@@ -792,7 +792,7 @@ impl Subsumer for CueSubsumer {
                         .all(|bnd| CueBoundChecker::new().check_bound_readonly(bnd, sub, arena)),
                     (None, None) => bb
                         .iter()
-                        .all(|sup_b| ba.iter().any(|sub_b| bound_subsumes(sub_b, sup_b, &ops))),
+                        .all(|sup_b| ba.iter().any(|sub_b| bound_subsumes(sub_b, sup_b, ops))),
                     (None, Some(_)) => false,
                 }
             }
@@ -820,7 +820,7 @@ impl Subsumer for CueSubsumer {
                         _ => unreachable!(),
                     };
                     bb.iter()
-                        .all(|sup_b| ba.iter().any(|sub_b| bound_subsumes(sub_b, sup_b, &ops)))
+                        .all(|sup_b| ba.iter().any(|sub_b| bound_subsumes(sub_b, sup_b, ops)))
                 }
             }
             (
@@ -845,7 +845,7 @@ impl Subsumer for CueSubsumer {
                         .all(|bnd| CueBoundChecker::new().check_bound_readonly(bnd, sub, arena)),
                     (None, None) => bb
                         .iter()
-                        .all(|sup_b| ba.iter().any(|sub_b| bound_subsumes(sub_b, sup_b, &ops))),
+                        .all(|sup_b| ba.iter().any(|sub_b| bound_subsumes(sub_b, sup_b, ops))),
                     (None, Some(_)) => false,
                 }
             }
@@ -867,7 +867,7 @@ impl Subsumer for CueSubsumer {
                     .all(|bnd| CueBoundChecker::new().check_bound_readonly(bnd, sub, arena)),
                 (None, None) => bb
                     .iter()
-                    .all(|sup_b| ba.iter().any(|sub_b| bound_subsumes(sub_b, sup_b, &ops))),
+                    .all(|sup_b| ba.iter().any(|sub_b| bound_subsumes(sub_b, sup_b, ops))),
                 (None, Some(_)) => false,
             },
             (VertexValue::Struct(sa), VertexValue::Struct(sb)) => {
@@ -955,9 +955,9 @@ impl CueBoundChecker {
     ) -> bool {
         let ops = CueNumericOps::default();
         match bound.op {
-            BoundOp::Ne => check_ne_bound(&bound.rhs, val, arena, &ops, Span::dummy()).is_ok(),
+            BoundOp::Ne => check_ne_bound(&bound.rhs, val, arena, ops, Span::dummy()).is_ok(),
             BoundOp::Lt | BoundOp::Le | BoundOp::Gt | BoundOp::Ge => {
-                check_ord_bound(bound.op, &bound.rhs, val, &ops, Span::dummy()).is_ok()
+                check_ord_bound(bound.op, &bound.rhs, val, ops, Span::dummy()).is_ok()
             }
             BoundOp::Match | BoundOp::NotMatch => {
                 let BoundRhs::String(pat) = &bound.rhs else {
@@ -978,7 +978,7 @@ impl CueBoundChecker {
     }
 }
 
-fn bound_subsumes(sub: &BoundConstraint, sup: &BoundConstraint, ops: &CueNumericOps) -> bool {
+fn bound_subsumes(sub: &BoundConstraint, sup: &BoundConstraint, ops: CueNumericOps) -> bool {
     match (sub.op, sup.op) {
         (BoundOp::Gt, BoundOp::Gt | BoundOp::Ge) => {
             matches!(
@@ -1309,23 +1309,23 @@ impl CueDefaultResolver {
                 // Apply Rules M0–M3
                 if let VertexValue::Disjunction(inner) = bval {
                     for v in &inner.variants {
-                        push_unique_branch(&mut flat_vals, v.vertex, arena, &ops);
+                        push_unique_branch(&mut flat_vals, v.vertex, arena, ops);
                     }
                     if is_marked {
                         // M1 / M2: keep inner default if any, else entire value
                         if let Some(idv) = inner.default_vertex {
-                            push_unique_branch(&mut default_candidates, idv, arena, &ops);
+                            push_unique_branch(&mut default_candidates, idv, arena, ops);
                         } else {
                             let whole = arena.alloc_val(VertexValue::Disjunction(inner), span);
-                            push_unique_branch(&mut default_candidates, whole, arena, &ops);
+                            push_unique_branch(&mut default_candidates, whole, arena, ops);
                         }
                     }
                     // M3: if !is_marked, strip inner defaults!
                 } else {
-                    push_unique_branch(&mut flat_vals, bid, arena, &ops);
+                    push_unique_branch(&mut flat_vals, bid, arena, ops);
                     if is_marked {
                         // M1
-                        push_unique_branch(&mut default_candidates, bid, arena, &ops);
+                        push_unique_branch(&mut default_candidates, bid, arena, ops);
                     }
                 }
             } else {
@@ -1333,16 +1333,16 @@ impl CueDefaultResolver {
                 match bval {
                     VertexValue::Disjunction(inner) => {
                         for v in &inner.variants {
-                            push_unique_branch(&mut flat_vals, v.vertex, arena, &ops);
+                            push_unique_branch(&mut flat_vals, v.vertex, arena, ops);
                         }
                         if inner.has_marked_default
                             && let Some(idv) = inner.default_vertex
                         {
-                            push_unique_branch(&mut default_candidates, idv, arena, &ops);
+                            push_unique_branch(&mut default_candidates, idv, arena, ops);
                         }
                     }
                     _ => {
-                        push_unique_branch(&mut flat_vals, bid, arena, &ops);
+                        push_unique_branch(&mut flat_vals, bid, arena, ops);
                     }
                 }
             }
@@ -1413,7 +1413,7 @@ impl CueDefaultResolver {
                         &arena.vertex(dv).value,
                         &arena.vertex(vid).value,
                         arena,
-                        &ops,
+                        ops,
                     )
             });
             variants.push(DisjunctBranch {
@@ -1467,7 +1467,7 @@ pub(crate) fn branches_equivalent(
     a: &VertexValue,
     b: &VertexValue,
     arena: &EvalArena,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
 ) -> bool {
     match (a, b) {
         (VertexValue::Struct(sa), VertexValue::Struct(sb)) => {
@@ -1706,7 +1706,7 @@ fn push_unique_branch(
     out: &mut SmallVec<[VertexId; 4]>,
     cand: VertexId,
     arena: &EvalArena,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
 ) {
     let cand_val = &arena.vertex(cand).value;
     if !out
@@ -2230,7 +2230,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                                 &ctx.arena().vertex(v.vertex).value,
                                 &ctx.arena().vertex(dv).value,
                                 ctx.arena(),
-                                &ops,
+                                ops,
                             ) == Some(true);
                     }
                 }
@@ -3312,7 +3312,7 @@ pub fn vertex_values_structurally_equal(
     a: &VertexValue,
     b: &VertexValue,
     arena: &EvalArena,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
 ) -> Option<bool> {
     let a = unwrap_default_val(a, arena);
     let b = unwrap_default_val(b, arena);

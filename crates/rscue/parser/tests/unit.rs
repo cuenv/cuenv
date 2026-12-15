@@ -182,7 +182,7 @@ fn lex_numeric_literals_and_float_si_following_rules() {
             (TokenKind::Dot, ".".into()),
             (TokenKind::Int, "2".into()),
             (TokenKind::Ident, "Ti".into()),
-            (TokenKind::Eof, "".into()),
+            (TokenKind::Eof, String::new()),
         ]
     );
 
@@ -194,7 +194,7 @@ fn lex_numeric_literals_and_float_si_following_rules() {
             (TokenKind::Dot, ".".into()),
             (TokenKind::Int, "5".into()),
             (TokenKind::Ident, "e3".into()),
-            (TokenKind::Eof, "".into()),
+            (TokenKind::Eof, String::new()),
         ]
     );
 
@@ -207,7 +207,7 @@ fn lex_numeric_literals_and_float_si_following_rules() {
             (TokenKind::Int, "3.2Ti".into()),
             (TokenKind::Plus, "+".into()),
             (TokenKind::Float, ".5e3".into()),
-            (TokenKind::Eof, "".into()),
+            (TokenKind::Eof, String::new()),
         ]
     );
 
@@ -218,7 +218,7 @@ fn lex_numeric_literals_and_float_si_following_rules() {
         vec![
             (TokenKind::Int, "1".into()),
             (TokenKind::Ellipsis, "...".into()),
-            (TokenKind::Eof, "".into()),
+            (TokenKind::Eof, String::new()),
         ]
     );
 
@@ -275,8 +275,8 @@ fn lex_auto_comma_insertion_and_bang_vs_ne_not_match() {
             (TokenKind::Ident, "a".into(), false),
             (TokenKind::Ne, "!=".into(), false),
             (TokenKind::Int, "1".into(), false),
-            (TokenKind::Comma, "".into(), true),
-            (TokenKind::Eof, "".into(), false),
+            (TokenKind::Comma, String::new(), true),
+            (TokenKind::Eof, String::new(), false),
         ]
     );
 
@@ -287,8 +287,8 @@ fn lex_auto_comma_insertion_and_bang_vs_ne_not_match() {
             (TokenKind::Ident, "a".into(), false),
             (TokenKind::NotMatch, "!~".into(), false),
             (TokenKind::String, "\"x\"".into(), false),
-            (TokenKind::Comma, "".into(), true),
-            (TokenKind::Eof, "".into(), false),
+            (TokenKind::Comma, String::new(), true),
+            (TokenKind::Eof, String::new(), false),
         ]
     );
 
@@ -301,13 +301,13 @@ fn lex_auto_comma_insertion_and_bang_vs_ne_not_match() {
             (TokenKind::Bang, "!".into(), false),
             (TokenKind::Colon, ":".into(), false),
             (TokenKind::Ident, "int".into(), false),
-            (TokenKind::Comma, "".into(), true),
+            (TokenKind::Comma, String::new(), true),
             (TokenKind::Ident, "b".into(), false),
             (TokenKind::Question, "?".into(), false),
             (TokenKind::Colon, ":".into(), false),
             (TokenKind::Ident, "string".into(), false),
-            (TokenKind::Comma, "".into(), true),
-            (TokenKind::Eof, "".into(), false),
+            (TokenKind::Comma, String::new(), true),
+            (TokenKind::Eof, String::new(), false),
         ]
     );
 
@@ -317,10 +317,10 @@ fn lex_auto_comma_insertion_and_bang_vs_ne_not_match() {
         toks_cmt,
         vec![
             (TokenKind::Ident, "foo".into(), false),
-            (TokenKind::Comma, "".into(), true),
+            (TokenKind::Comma, String::new(), true),
             (TokenKind::Ident, "bar".into(), false),
-            (TokenKind::Comma, "".into(), true),
-            (TokenKind::Eof, "".into(), false),
+            (TokenKind::Comma, String::new(), true),
+            (TokenKind::Eof, String::new(), false),
         ]
     );
 }

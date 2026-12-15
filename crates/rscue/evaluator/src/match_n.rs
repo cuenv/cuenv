@@ -86,7 +86,7 @@ impl MatchN {
                 (VertexValue::Struct(a), VertexValue::Struct(b)) => Arc::ptr_eq(a, b),
                 (VertexValue::List(a), VertexValue::List(b)) => Arc::ptr_eq(a, b),
                 _ => {
-                    vertex_values_structurally_equal(old, value, arena, &CueNumericOps::default())
+                    vertex_values_structurally_equal(old, value, arena, CueNumericOps::default())
                         == Some(true)
                 }
             };

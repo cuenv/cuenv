@@ -629,6 +629,7 @@ impl MemoryFileSystem {
     }
 
     /// Builder-style variant of [`Self::add_file`].
+    #[must_use]
     pub fn with_file(self, path: impl AsRef<Path>, content: impl AsRef<[u8]>) -> Self {
         self.add_file(path, content);
         self

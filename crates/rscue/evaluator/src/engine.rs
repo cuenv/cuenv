@@ -1746,7 +1746,7 @@ where
                         &state.arena.vertex(pa.pattern).value,
                         pb_val,
                         &state.arena,
-                        &ops,
+                        ops,
                     )
             });
             if !matched {

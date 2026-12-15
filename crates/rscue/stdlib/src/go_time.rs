@@ -779,7 +779,7 @@ pub fn parse_go_duration(s: &str) -> Result<i64, ValidatorError> {
         if total == i128::from(i64::MIN).unsigned_abs() {
             Ok(i64::MIN)
         } else {
-            Ok(-(total as i64))
+            Ok(-i64::try_from(total).unwrap_or(i64::MAX))
         }
     } else if total > i64::MAX as u128 {
         Err(err())

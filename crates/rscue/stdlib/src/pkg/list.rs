@@ -510,7 +510,7 @@ fn drop_elems(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
     if n < 0 {
         return Err(ValidatorError::new(BottomKind::EvalError, "negative index"));
     }
-    let start = (n as usize).min(elems.len());
+    let start = usize::try_from(n).unwrap_or(0).min(elems.len());
     let mut out = Vec::with_capacity(elems.len() - start);
     for elem in &elems[start..] {
         out.push(materialize_view(*elem)?);
@@ -524,7 +524,7 @@ fn take(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     if n < 0 {
         return Err(ValidatorError::new(BottomKind::EvalError, "negative index"));
     }
-    let count = (n as usize).min(elems.len());
+    let count = usize::try_from(n).unwrap_or(0).min(elems.len());
     let mut out = Vec::with_capacity(count);
     for elem in &elems[..count] {
         out.push(materialize_view(*elem)?);
@@ -545,7 +545,9 @@ fn slice(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
             format!("invalid index: {i} > {j}"),
         ));
     }
-    if (i as usize) > elems.len() || (j as usize) > elems.len() {
+    if usize::try_from(i).unwrap_or(0) > elems.len()
+        || usize::try_from(j).unwrap_or(0) > elems.len()
+    {
         return Err(ValidatorError::new(
             BottomKind::EvalError,
             "slice bounds out of range",

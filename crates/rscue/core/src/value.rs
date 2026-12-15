@@ -128,6 +128,7 @@ impl BottomData {
     }
 
     /// Attaches a diagnostic code.
+    #[must_use]
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
         self
@@ -666,6 +667,7 @@ impl MaterializedStruct {
     }
 
     /// Inserts a regular field.
+    #[must_use]
     pub fn with_field(mut self, name: impl Into<String>, value: MaterializedValue) -> Self {
         let label = name.into();
         let info = FieldInfo::regular(label.clone());

@@ -321,7 +321,7 @@ impl FxInterner {
         let mask = new_cap - 1;
         let mut new_buckets = vec![EMPTY_BUCKET; new_cap];
         for (idx, &hash) in self.hashes.iter().enumerate() {
-            let mut slot = (hash as usize) & mask;
+            let mut slot = usize::try_from(hash).unwrap_or(usize::MAX) & mask;
             while new_buckets[slot] != EMPTY_BUCKET {
                 slot = (slot + 1) & mask;
             }
@@ -345,7 +345,7 @@ impl Interner for FxInterner {
     fn intern_str(&mut self, s: &str) -> StrId {
         let hash = self.hash_str(s);
         let mask = self.buckets.len() - 1;
-        let mut slot = (hash as usize) & mask;
+        let mut slot = usize::try_from(hash).unwrap_or(usize::MAX) & mask;
         loop {
             let entry = self.buckets[slot];
             if entry == EMPTY_BUCKET {
@@ -360,7 +360,7 @@ impl Interner for FxInterner {
         if (self.spans.len() + 1) * 10 >= self.buckets.len() * 7 {
             self.rehash();
             let new_mask = self.buckets.len() - 1;
-            slot = (hash as usize) & new_mask;
+            slot = usize::try_from(hash).unwrap_or(usize::MAX) & new_mask;
             while self.buckets[slot] != EMPTY_BUCKET {
                 slot = (slot + 1) & new_mask;
             }

@@ -345,6 +345,10 @@ fn strip_go_underscores(digits: &str, base: u32) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "float and counter conversions here are intentional and bounded"
+)]
 fn parse_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strconv.ParseFloat s")?;
     let bit_size = require_i64(args[1], "strconv.ParseFloat bitSize")?;
@@ -497,6 +501,10 @@ fn format_bigint_base(val: &BigInt, base: i64) -> Result<String, ValidatorError>
     Ok(chars.into_iter().collect())
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "float and counter conversions here are intentional and bounded"
+)]
 fn format_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let f = require_f64(args[0], "strconv.FormatFloat f")?;
     let fmt_v = unwrap_default(args[1]);
@@ -607,6 +615,10 @@ fn format_go_exp(val: f64, e_char: char, prec: usize) -> String {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "float and counter conversions here are intentional and bounded"
+)]
 fn format_go_g(val: f64, upper: bool, prec: i64) -> String {
     if val == 0.0 {
         return if val.is_sign_negative() {
@@ -632,7 +644,8 @@ fn format_go_g(val: f64, upper: bool, prec: i64) -> String {
             raw
         }
     } else {
-        let frac_digits = usize::try_from(((sig as i32) - 1 - exp).max(0)).unwrap_or(0);
+        let frac_digits =
+            usize::try_from((i32::try_from(sig).unwrap_or(i32::MAX) - 1 - exp).max(0)).unwrap_or(0);
         let raw = format!("{val:.frac_digits$}");
         trim_trailing_zeros(&raw)
     }

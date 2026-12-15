@@ -676,6 +676,11 @@ impl CueFloat {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "float and counter conversions here are intentional and bounded"
+)]
 fn approx_msb_pos(bd: &BigDecimal) -> i128 {
     let (mant, scale) = bd.as_bigint_and_exponent();
     if mant.is_zero() {

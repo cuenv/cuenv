@@ -194,7 +194,7 @@ impl ValidatorConstraint for CompositeConstraint {
         }
         let ops = CueNumericOps::default();
         for (op, rhs) in &self.bounds {
-            check_materialized_bound(*op, rhs, value, &ops)?;
+            check_materialized_bound(*op, rhs, value, ops)?;
         }
         for v in &self.validators {
             v.validate(value)?;
@@ -211,7 +211,7 @@ fn check_materialized_bound(
     op: BoundOp,
     rhs: &MaterializedBoundRhs,
     val: &dyn ValueView,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
 ) -> Result<(), ValidatorError> {
     match op {
         BoundOp::Ne => {
@@ -318,7 +318,7 @@ fn check_materialized_bound(
     }
 }
 
-fn views_structurally_equal(a: &dyn ValueView, b: &dyn ValueView, ops: &CueNumericOps) -> bool {
+fn views_structurally_equal(a: &dyn ValueView, b: &dyn ValueView, ops: CueNumericOps) -> bool {
     if a.kind() != b.kind() {
         if let (Some(na), Some(nb)) = (a.as_number(), b.as_number()) {
             return ops.eq_num(&na, &nb);

@@ -73,6 +73,10 @@ fn measure_eval_curve_median<S: PerfScenario>(
         .collect()
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "float and counter conversions here are intentional and bounded"
+)]
 fn assert_near_linear_curve<S: PerfScenario, R: ScalingRunner>(
     runner: &R,
     scenario: &S,

@@ -182,18 +182,21 @@ impl DefaultStdlibPackage {
     }
 
     /// Builder helper to register a constant.
+    #[must_use]
     pub fn with_const(mut self, name: impl Into<String>, value: MaterializedValue) -> Self {
         self.insert_const(name, value);
         self
     }
 
     /// Builder helper to register a builtin.
+    #[must_use]
     pub fn with_builtin<B: BuiltinFn + 'static>(mut self, builtin: B) -> Self {
         self.insert_builtin(Arc::new(builtin));
         self
     }
 
     /// Builder helper to register a pure value-returning function.
+    #[must_use]
     pub fn with_fn<F>(
         mut self,
         symbol: &'static str,
@@ -219,6 +222,7 @@ impl DefaultStdlibPackage {
     }
 
     /// Builder helper to register a special evaluator-assisted builtin.
+    #[must_use]
     pub fn with_special<F>(
         mut self,
         symbol: &'static str,

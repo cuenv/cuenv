@@ -1426,7 +1426,7 @@ fn format_cue_float_interp(f: &rscue_core::CueFloat) -> String {
     if scale < 0 {
         let neg = mant.sign() == num_bigint::Sign::Minus;
         let digits = mant.magnitude().to_string();
-        let exp = (-scale) + (digits.len() as i64) - 1;
+        let exp = (-scale) + i64::try_from(digits.len()).unwrap_or(i64::MAX) - 1;
         let mut s = if neg { "-".to_string() } else { String::new() };
         let mut chars = digits.chars();
         if let Some(first) = chars.next() {
@@ -1894,7 +1894,7 @@ where
         i64::try_from(list.elems.len()).unwrap_or(i64::MAX)
     };
 
-    if lo < 0 || hi < lo || (hi as usize) > list.elems.len() {
+    if lo < 0 || hi < lo || usize::try_from(hi).unwrap_or(0) > list.elems.len() {
         return state.arena.alloc_val(
             VertexValue::bottom(
                 BottomKind::EvalError,
@@ -2933,7 +2933,7 @@ where
             }
             let lf = unwrap_default_val(&state.arena.vertex(lv).value, &state.arena);
             let rf = unwrap_default_val(&state.arena.vertex(rv).value, &state.arena);
-            match vertex_values_structurally_equal(lf, rf, &state.arena, &ops) {
+            match vertex_values_structurally_equal(lf, rf, &state.arena, ops) {
                 Some(eq) => VertexValue::Bool(Some(if op == HirBinaryOp::Eq { eq } else { !eq })),
                 None => VertexValue::bottom(
                     BottomKind::Incomplete,
@@ -2950,7 +2950,7 @@ where
                 HirBinaryOp::Ge => BoundOp::Ge,
                 _ => unreachable!(),
             };
-            compare_ordered(bop, &lval, &rval, &ops, span)
+            compare_ordered(bop, &lval, &rval, ops, span)
         }
         HirBinaryOp::Match | HirBinaryOp::NotMatch => {
             let want_match = op == HirBinaryOp::Match;
@@ -2985,10 +2985,10 @@ where
                 ),
             }
         }
-        HirBinaryOp::Add => eval_add(&lval, &rval, &ops, span),
-        HirBinaryOp::Sub => eval_sub(&lval, &rval, &ops, span),
-        HirBinaryOp::Mul => eval_mul(&lval, &rval, &ops, span),
-        HirBinaryOp::Div => eval_div(&lval, &rval, &ops, span),
+        HirBinaryOp::Add => eval_add(&lval, &rval, ops, span),
+        HirBinaryOp::Sub => eval_sub(&lval, &rval, ops, span),
+        HirBinaryOp::Mul => eval_mul(&lval, &rval, ops, span),
+        HirBinaryOp::Div => eval_div(&lval, &rval, ops, span),
     };
     state.arena.alloc_val(res, span)
 }
@@ -3039,7 +3039,7 @@ fn compare_ordered(
     op: BoundOp,
     lhs: &VertexValue,
     rhs: &VertexValue,
-    ops: &CueNumericOps,
+    ops: CueNumericOps,
     span: Span,
 ) -> VertexValue {
     match (lhs, rhs) {
@@ -3110,7 +3110,7 @@ fn compare_ordered(
     }
 }
 
-fn eval_add(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Span) -> VertexValue {
+fn eval_add(lhs: &VertexValue, rhs: &VertexValue, ops: CueNumericOps, span: Span) -> VertexValue {
     match (lhs, rhs) {
         (
             VertexValue::Int {
@@ -3193,7 +3193,7 @@ fn eval_add(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Spa
     }
 }
 
-fn eval_sub(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Span) -> VertexValue {
+fn eval_sub(lhs: &VertexValue, rhs: &VertexValue, ops: CueNumericOps, span: Span) -> VertexValue {
     match (lhs, rhs) {
         (
             VertexValue::Int {
@@ -3254,7 +3254,7 @@ fn eval_sub(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Spa
     }
 }
 
-fn eval_mul(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Span) -> VertexValue {
+fn eval_mul(lhs: &VertexValue, rhs: &VertexValue, ops: CueNumericOps, span: Span) -> VertexValue {
     match (lhs, rhs) {
         (
             VertexValue::Int {
@@ -3353,7 +3353,7 @@ fn eval_mul(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Spa
     }
 }
 
-fn eval_div(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Span) -> VertexValue {
+fn eval_div(lhs: &VertexValue, rhs: &VertexValue, ops: CueNumericOps, span: Span) -> VertexValue {
     match (lhs, rhs) {
         (
             VertexValue::Int {

@@ -83,12 +83,14 @@ impl EvalOptions {
     }
 
     /// Parses and adds a `-t` tag (`"key=val"` or `"key"`).
+    #[must_use]
     pub fn with_tag(mut self, raw: impl AsRef<str>) -> Self {
         self.tags.push(TagBinding::parse(raw.as_ref()));
         self
     }
 
     /// Sets the tags.
+    #[must_use]
     pub fn with_tags<I, S>(mut self, tags: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -108,12 +110,14 @@ impl EvalOptions {
     }
 
     /// Sets the expr.
+    #[must_use]
     pub fn with_expr(mut self, expr: impl Into<String>) -> Self {
         self.expression = Some(expr.into());
         self
     }
 
     /// Sets the package.
+    #[must_use]
     pub fn with_package(mut self, pkg: impl Into<String>) -> Self {
         self.package_name = Some(pkg.into());
         self
@@ -141,6 +145,7 @@ impl EvalOptions {
     }
 
     /// Sets the language version.
+    #[must_use]
     pub fn with_language_version(mut self, ver: impl Into<String>) -> Self {
         self.language_version_override = Some(ver.into());
         self

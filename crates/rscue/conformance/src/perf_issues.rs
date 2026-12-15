@@ -169,6 +169,10 @@ pub trait ScalingRunner: TestCaseRunner {
     /// Computes depth-normalized growth ratio `(last_ms / first_ms) / (last_depth / first_depth)`.
     ///
     /// Linear `O(d)` scaling yields `<= 1.0..1.5`; exponential blowup yields orders of magnitude more.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "float and counter conversions here are intentional and bounded"
+    )]
     fn normalized_growth_ratio(&self, curve: &[ScalingMeasurement]) -> Option<f64> {
         let first = curve.first()?;
         let last = curve.last()?;

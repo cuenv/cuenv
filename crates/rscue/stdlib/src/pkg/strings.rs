@@ -288,7 +288,7 @@ impl ValidatorConstraint for StringPredicateValidator {
 fn byte_at(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let b = require_bytes_or_str(args[0], "strings.ByteAt arg 0")?;
     let i = require_i64(args[1], "strings.ByteAt arg 1")?;
-    if i < 0 || (i as usize) >= b.len() {
+    if i < 0 || usize::try_from(i).unwrap_or(0) >= b.len() {
         return Err(ValidatorError::new(
             BottomKind::EvalError,
             "index out of range",
@@ -303,7 +303,7 @@ fn byte_slice(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
     let b = require_bytes_or_str(args[0], "strings.ByteSlice arg 0")?;
     let start = require_i64(args[1], "strings.ByteSlice start")?;
     let end = require_i64(args[2], "strings.ByteSlice end")?;
-    if start < 0 || start > end || (end as usize) > b.len() {
+    if start < 0 || start > end || usize::try_from(end).unwrap_or(0) > b.len() {
         return Err(ValidatorError::new(
             BottomKind::EvalError,
             "index out of range",
@@ -388,7 +388,7 @@ fn slice_runes(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
     let start = require_i64(args[1], "strings.SliceRunes start")?;
     let end = require_i64(args[2], "strings.SliceRunes end")?;
     let rune_vec: Vec<char> = s.chars().collect();
-    if start < 0 || start > end || (end as usize) > rune_vec.len() {
+    if start < 0 || start > end || usize::try_from(end).unwrap_or(0) > rune_vec.len() {
         return Err(ValidatorError::new(
             BottomKind::EvalError,
             "index out of range",

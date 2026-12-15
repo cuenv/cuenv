@@ -100,12 +100,14 @@ impl Diagnostic {
     }
 
     /// Attaches a diagnostic code (e.g. `"E0001"`).
+    #[must_use]
     pub fn with_code(mut self, code: impl Into<Cow<'static, str>>) -> Self {
         self.code = Some(code.into());
         self
     }
 
     /// Attaches a labeled secondary span.
+    #[must_use]
     pub fn with_secondary(mut self, span: Span, message: impl Into<String>) -> Self {
         self.secondary.push(SecondarySpan::new(span, message));
         self
@@ -119,6 +121,7 @@ impl Diagnostic {
     }
 
     /// Attaches a trailing note.
+    #[must_use]
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(note.into());
         self
