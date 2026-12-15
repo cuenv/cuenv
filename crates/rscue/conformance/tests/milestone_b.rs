@@ -1,4 +1,8 @@
 //! Tests.
+#![expect(
+    clippy::print_stderr,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 use std::collections::BTreeMap;
 use std::path::Path;
 

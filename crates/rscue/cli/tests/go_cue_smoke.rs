@@ -1,4 +1,9 @@
 //! Tests.
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 use std::path::Path;
 use std::process::Command;
 

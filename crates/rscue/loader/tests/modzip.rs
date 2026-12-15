@@ -1,4 +1,9 @@
 //! Tests.
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 

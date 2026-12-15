@@ -1,4 +1,8 @@
 //! Tests.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};

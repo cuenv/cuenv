@@ -1,4 +1,8 @@
 //! Expectations recorded from Go CUE v0.18.0's `cue mod tidy`.
+#![expect(
+    clippy::expect_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 use std::path::Path;
 
 use rscue_loader::{CueModFileParser, ModFileParser};

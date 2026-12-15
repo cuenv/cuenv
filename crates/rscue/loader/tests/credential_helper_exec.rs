@@ -1,5 +1,9 @@
 //! Runs real `docker-credential-*` programs (shell scripts on a private `PATH`), like Go
 //! `ociauth.ExecHelperWithEnv`. Unix-only: the fake helpers are `sh` scripts.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;

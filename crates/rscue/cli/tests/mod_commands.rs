@@ -1,5 +1,10 @@
 //! Module commands end to end. Expected files, output, wording and exit
 //! codes were recorded from Go `cue` v0.18.0 on the same inputs.
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::path::Path;
 use std::process::{Command, Output};

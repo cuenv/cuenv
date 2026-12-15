@@ -1,4 +1,9 @@
 //! Tests.
+#![expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 use std::path::{Path, PathBuf};
 
 use rscue_core::{

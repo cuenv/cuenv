@@ -1,6 +1,10 @@
 //! Arguments that are not valid UTF-8 keep their bytes, as in cue v0.18.0: `%q` messages
 //! escape them (`\xff`), other messages print them raw, and values written to files or
 //! injected as tags become U+FFFD. Expected output captured from cue.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 #![cfg(unix)]
 
 use std::ffi::OsStr;

@@ -1,4 +1,8 @@
 //! Tests.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 use rscue_loader::mirror::{MirrorOptions, mirror};
 use rscue_loader::module::parse_version;
 use rscue_loader::publish::put_module;

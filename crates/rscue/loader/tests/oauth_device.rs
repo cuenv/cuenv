@@ -1,4 +1,8 @@
 //! Device authorization responses, served raw so that their exact JSON is under test.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;

@@ -1,5 +1,9 @@
 //! Unification is associative and commutative. Check each order against the
 //! expected value even on machines without a Go CUE installation.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 use rscue_conformance::{
     CueCommand, DiffOracle, GoCueOracle, RscueEvalRunner, TestCaseInput, TestCaseRunner,
     TxtarArchive,

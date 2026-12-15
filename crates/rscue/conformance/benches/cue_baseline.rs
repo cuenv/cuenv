@@ -1,5 +1,9 @@
 //! Criterion benchmark harness comparing `RscueEvalRunner`, compiled `rscue` CLI,
 //! and `/go/bin/cue` across `baseline.json` packages and CUE `testdata`.
+#![expect(
+    clippy::expect_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::path::Path;
 

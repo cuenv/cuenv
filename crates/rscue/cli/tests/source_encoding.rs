@@ -1,6 +1,10 @@
 //! Source files are decoded as cue v0.18.0's `internal/encoding` does: a UTF-8 or UTF-16
 //! byte order mark selects the encoding, and invalid UTF-8 becomes U+FFFD. Expected
 //! output captured from cue.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::fs;
 use std::path::Path;

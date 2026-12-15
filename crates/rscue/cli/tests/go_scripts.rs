@@ -4,6 +4,12 @@
 //! Each `_registry<id>` directory is served by a [`MockRegistry`], with `CUE_REGISTRY<id>`
 //! pointing at it, as Go's `cuetestscript.Setup` does. `memregistry` starts an empty registry
 //! with immutable tags for publish tests.
+#![expect(
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

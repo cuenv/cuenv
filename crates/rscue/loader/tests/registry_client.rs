@@ -1,4 +1,8 @@
 //! `UreqOciRegistryClient` against the in-process [`MockRegistry`] under `inline:` / `file:` configs.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use rscue_loader::auth::Environment;
 use rscue_loader::testing::MockRegistry;

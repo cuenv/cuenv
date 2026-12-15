@@ -1,5 +1,9 @@
 //! Number literals outside the decimal exponent range are errors on their field, as in
 //! cue v0.18.0 (cue/testdata/compile/numlit.txtar); expected messages captured from cue.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::fs;
 use std::path::Path;

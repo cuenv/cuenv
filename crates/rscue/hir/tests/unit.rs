@@ -1,4 +1,8 @@
 //! Tests.
+#![expect(
+    clippy::panic,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 use rscue_core::{
     Arena, AttrTarget, BoundOp, CueInt, DiagnosticSink, FileId, FxInterner, Interner, LabelKind,
     PkgId, Span, VecDiagnosticSink, parse_cue_float,

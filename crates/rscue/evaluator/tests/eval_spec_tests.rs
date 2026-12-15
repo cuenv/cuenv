@@ -1,4 +1,8 @@
 //! Tests.
+#![expect(
+    clippy::expect_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 use rscue_core::{BottomKind, MemoryFileSystem, ValueKind, ValueView};
 use rscue_evaluator::{
     CueEvaluator, CueSubsumer, EvalArena, EvalOptions, Subsumer, VertexValue, translate_re2_pattern,

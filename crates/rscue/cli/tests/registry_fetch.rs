@@ -1,5 +1,9 @@
 //! Module fetches from faulty registries. Expected output captured from cue v0.18.0
 //! behind a fault-injecting proxy in front of a Go ocimem registry.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::fs;
 use std::process::Command;

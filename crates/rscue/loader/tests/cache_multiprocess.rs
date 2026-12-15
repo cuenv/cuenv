@@ -3,6 +3,10 @@
 //!
 //! The test re-runs this test binary as child processes (`child_loads_shared_module`), each of
 //! which loads a package through `CuePackageLoader` + `UreqOciRegistryClient` + `MockRegistry`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::path::Path;
 use std::process::{Command, Stdio};

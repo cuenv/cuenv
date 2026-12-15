@@ -1,5 +1,9 @@
 //! `CueCacheLayout::ensure_extracted`: Go `cue` `modcache.Fetch` parity (lock, `.partial`,
 //! `.mod` / `.zip` reuse, read-only extracted directories).
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};

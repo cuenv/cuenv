@@ -1,5 +1,9 @@
 //! `rscue mod fix` and `rscue mod edit` errors and edge cases. Expected output
 //! captured from cue v0.18.0; Go's own scripts are run by go_scripts.rs.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::fs;
 use std::path::Path;

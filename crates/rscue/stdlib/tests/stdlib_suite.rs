@@ -1,4 +1,9 @@
 //! Comprehensive integration tests for all 22 CUE stdlib & universe packages in `rscue-stdlib`.
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::sync::Arc;
 

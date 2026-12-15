@@ -1,4 +1,10 @@
 //! Tests.
+#![expect(
+    clippy::expect_used,
+    clippy::print_stderr,
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 use std::time::Duration;
 
 use rscue_conformance::{

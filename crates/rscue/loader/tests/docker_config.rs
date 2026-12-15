@@ -1,5 +1,9 @@
 //! Docker/OCI credential lookup (`ociauth` parity): config file precedence, `auths` decoding and
 //! normalisation, and `credsStore` / `credHelpers` dispatch, with a fake credential helper.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::collections::HashMap;
 use std::path::Path;

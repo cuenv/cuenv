@@ -1,6 +1,10 @@
 //! Criterion benchmark harness for upstream `cue-lang/cue` scaling issues
 //! (`#4512`, `#4513`, `#4540`), comparing `RscueEvalRunner`, `RscueBinaryRunner`,
 //! and `/go/bin/cue` (`GoCueOracle`) via static dispatch.
+#![expect(
+    clippy::expect_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::time::Duration;
 

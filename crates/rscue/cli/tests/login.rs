@@ -1,4 +1,8 @@
 //! `rscue login` end to end (expected output and files checked against Go `cue` v0.18.0).
+#![expect(
+    clippy::expect_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::path::Path;
 use std::process::{Command, Output};

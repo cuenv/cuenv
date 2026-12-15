@@ -1,6 +1,10 @@
 //! Registry authentication end to end: `UreqOciRegistryClient` against the [`MockRegistry`], with
 //! `logins.json` and Docker config passed in through an [`Environment`] (Go `modconfig` +
 //! `ociauth` parity).
+#![expect(
+    clippy::unwrap_used,
+    reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
+)]
 
 use std::path::{Path, PathBuf};
 
