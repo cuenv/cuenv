@@ -15,6 +15,9 @@ use crate::modload_error::TidyError;
 use crate::module::go_quote;
 use crate::registry::DownloadedModuleArchive;
 
+/// A cached file path with its bytes.
+type ExtractedEntry = (PathBuf, Vec<u8>);
+
 /// Resolves and manages the CUE module cache directory layout (`mod/extract` and `mod/download`).
 ///
 /// Matches official Go `cue` cache conventions:
@@ -687,9 +690,7 @@ fn fold_case(s: &str) -> String {
 /// # Errors
 ///
 /// Returns an error if read validated zip entries fails.
-pub fn read_validated_zip_entries(
-    zip_bytes: &[u8],
-) -> Result<Vec<(PathBuf, Vec<u8>)>, LoaderError> {
+pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<ExtractedEntry>, LoaderError> {
     const MAX_TOTAL_UNCOMPRESSED: u64 = 500 * 1024 * 1024;
     let mut archive = open_zip(zip_bytes).map_err(|e| LoaderError::ZipError {
         message: format!("invalid zip archive: {e}"),

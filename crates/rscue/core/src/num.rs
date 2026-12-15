@@ -1050,15 +1050,16 @@ pub fn parse_cue_number(s: &str) -> Result<CueNumber, NumericError> {
 ///
 /// Returns an error if check cue decimal range fails.
 pub fn check_cue_decimal_range(literal: &str) -> Result<(), NumericError> {
+    fn digits(s: &str) -> impl Iterator<Item = u8> + '_ {
+        s.bytes().filter(u8::is_ascii_digit)
+    }
+
     const MAX_EXPONENT: i64 = 100_000;
 
     let literal = literal.strip_prefix(['-', '+']).unwrap_or(literal);
     // The shortest out-of-range spelling is eight bytes, for example `1e100001`.
     if literal.len() < 8 || matches!(literal.as_bytes(), [b'0', b'x' | b'X' | b'o' | b'b', ..]) {
         return Ok(());
-    }
-    fn digits(s: &str) -> impl Iterator<Item = u8> + '_ {
-        s.bytes().filter(u8::is_ascii_digit)
     }
     let (mantissa, written) = literal.split_once(['e', 'E']).unwrap_or((literal, "0"));
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));

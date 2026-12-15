@@ -519,6 +519,13 @@ fn skip_unknown_value<'a, 'b>(args: &'a [&'b str]) -> &'a [&'b str] {
 
 // Help text from CUE v0.18.0's cmd/cue/cmd/mod*.go and Cobra's usage template.
 fn help(command: &str) -> String {
+    const GLOBAL_HELP: &str = "
+Global Flags:
+  -E, --all-errors[=true|false]   print all available errors
+  -C, --chdir string              change working directory before running command (must be the first flag)
+  -i, --ignore[=true|false]       proceed in the presence of errors
+";
+
     let (body, footer) = match command {
         "edit" => (
             r"Edit provides a command-line interface for editing cue.mod/module.cue.
@@ -787,11 +794,5 @@ Flags:
             "\nUse \"cue mod [command] --help\" for more information about a command.\n",
         ),
     };
-    const GLOBAL_HELP: &str = "
-Global Flags:
-  -E, --all-errors[=true|false]   print all available errors
-  -C, --chdir string              change working directory before running command (must be the first flag)
-  -i, --ignore[=true|false]       proceed in the presence of errors
-";
     format!("{body}{GLOBAL_HELP}{footer}")
 }

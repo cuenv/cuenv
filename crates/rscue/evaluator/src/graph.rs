@@ -16,6 +16,9 @@ use smallvec::SmallVec;
 
 use crate::error::BottomPayload;
 
+/// Process-wide cache of compiled regular expressions.
+type GlobalRegexCache = RwLock<FxHashMap<String, Result<Regex, String>>>;
+
 define_idx! {
     /// Typed index into [`EvalArena`] for a CUE lattice vertex.
     pub struct VertexId;
@@ -179,8 +182,7 @@ pub struct Conjunct {
 }
 
 fn global_compile_regex(pattern: &str) -> Result<Regex, String> {
-    static GLOBAL_REGEX_CACHE: OnceLock<RwLock<FxHashMap<String, Result<Regex, String>>>> =
-        OnceLock::new();
+    static GLOBAL_REGEX_CACHE: OnceLock<GlobalRegexCache> = OnceLock::new();
     let lock = GLOBAL_REGEX_CACHE.get_or_init(Default::default);
     if let Some(hit) = lock
         .read()
@@ -671,6 +673,40 @@ impl StructData {
     /// Returns an empty `Vec` when insertion order in `self.fields` already matches export order.
     #[must_use]
     pub fn compute_export_order(&self, interner: &rscue_core::FxInterner) -> Vec<usize> {
+        #[expect(
+            clippy::unwrap_used,
+            reason = "invariant checked by the surrounding code; the message names it"
+        )]
+        fn strongconnect(v: usize, adj: &[SmallVec<[usize; 2]>], st: &mut TarjanState) {
+            let v_idx = st.index;
+            st.indices[v] = Some(v_idx);
+            st.lowlink[v] = v_idx;
+            st.index += 1;
+            st.stack.push(v);
+            st.on_stack[v] = true;
+
+            for &w in &adj[v] {
+                if st.indices[w].is_none() {
+                    strongconnect(w, adj, st);
+                    st.lowlink[v] = st.lowlink[v].min(st.lowlink[w]);
+                } else if st.on_stack[w] {
+                    st.lowlink[v] = st.lowlink[v].min(st.indices[w].unwrap());
+                }
+            }
+
+            if st.lowlink[v] == v_idx {
+                let mut comp = Vec::new();
+                while let Some(w) = st.stack.pop() {
+                    st.on_stack[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                st.sccs.push(comp);
+            }
+        }
+
         use rscue_core::{FileId, Interner};
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
@@ -805,39 +841,6 @@ impl StructData {
             on_stack: Vec<bool>,
             stack: Vec<usize>,
             sccs: Vec<Vec<usize>>,
-        }
-        #[expect(
-            clippy::unwrap_used,
-            reason = "invariant checked by the surrounding code; the message names it"
-        )]
-        fn strongconnect(v: usize, adj: &[SmallVec<[usize; 2]>], st: &mut TarjanState) {
-            let v_idx = st.index;
-            st.indices[v] = Some(v_idx);
-            st.lowlink[v] = v_idx;
-            st.index += 1;
-            st.stack.push(v);
-            st.on_stack[v] = true;
-
-            for &w in &adj[v] {
-                if st.indices[w].is_none() {
-                    strongconnect(w, adj, st);
-                    st.lowlink[v] = st.lowlink[v].min(st.lowlink[w]);
-                } else if st.on_stack[w] {
-                    st.lowlink[v] = st.lowlink[v].min(st.indices[w].unwrap());
-                }
-            }
-
-            if st.lowlink[v] == v_idx {
-                let mut comp = Vec::new();
-                while let Some(w) = st.stack.pop() {
-                    st.on_stack[w] = false;
-                    comp.push(w);
-                    if w == v {
-                        break;
-                    }
-                }
-                st.sccs.push(comp);
-            }
         }
 
         let mut tj = TarjanState {

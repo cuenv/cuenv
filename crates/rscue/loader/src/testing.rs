@@ -23,6 +23,9 @@ use crate::registry::{
     IMAGE_MANIFEST_MEDIA_TYPE, ZIP_MEDIA_TYPE, sha256_digest,
 };
 
+/// Predicate deciding which request paths a mock registry allows.
+type AllowFn = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -109,7 +112,7 @@ impl State {
 }
 
 struct RepositoryAccess {
-    allowed: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    allowed: AllowFn,
     deny_with_unauthorized: bool,
 }
 

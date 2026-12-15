@@ -44,7 +44,7 @@ impl CliCommand for ModEditCommand {
             return Ok(0);
         }
         let local_path = root.join(LOCAL_MODULE_FILE);
-        let old_local = read_optional(&fs, &local_path)?;
+        let old_local = read_optional(fs, &local_path)?;
         let source = old_local.as_deref().map(decode_source);
         let change = edit_local_module_file(&root, &base, source.as_deref(), &self.args.edits)
             .map_err(plain)?;
@@ -54,7 +54,7 @@ impl CliCommand for ModEditCommand {
             }
             // Go removes the file whenever no replacement remains, which also clears a
             // dangling symlink that read as missing.
-            LocalChange::Unchanged | LocalChange::Remove => remove_local_file(&fs, &local_path)?,
+            LocalChange::Unchanged | LocalChange::Remove => remove_local_file(fs, &local_path)?,
         }
         Ok(0)
     }

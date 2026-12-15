@@ -25,6 +25,9 @@ use crate::traits::{
 };
 use crate::value_view::ArenaView;
 
+/// The best hard bottom found so far: score, path segments and payload.
+type BestBottom = (usize, SmallVec<[HardBottomSegment; 8]>, BottomPayload);
+
 // ============================================================================
 // CueBoundChecker
 // ============================================================================
@@ -956,6 +959,7 @@ impl Subsumer for CueSubsumer {
 
 impl CueBoundChecker {
     #[expect(
+        clippy::trivially_copy_pass_by_ref,
         clippy::unused_self,
         reason = "kept for readability or API shape; see the lint's documentation"
     )]
@@ -1298,6 +1302,7 @@ pub struct CueDefaultResolver;
 
 impl CueDefaultResolver {
     #[expect(
+        clippy::trivially_copy_pass_by_ref,
         clippy::unused_self,
         reason = "kept for readability or API shape; see the lint's documentation"
     )]
@@ -2784,6 +2789,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     }
 
     #[expect(
+        clippy::trivially_copy_pass_by_ref,
         clippy::unused_self,
         reason = "kept for readability or API shape; see the lint's documentation"
     )]
@@ -3250,6 +3256,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     }
 
     #[expect(
+        clippy::trivially_copy_pass_by_ref,
         clippy::unused_self,
         reason = "kept for readability or API shape; see the lint's documentation"
     )]
@@ -3560,7 +3567,7 @@ pub(crate) fn extract_deepest_hard_bottom(
 ) -> Option<(usize, BottomPayload)> {
     let mut visited: Option<FxHashSet<usize>> = None;
     let mut path: SmallVec<[HardBottomSegment; 8]> = SmallVec::new();
-    let mut best: Option<(usize, SmallVec<[HardBottomSegment; 8]>, BottomPayload)> = None;
+    let mut best: Option<BestBottom> = None;
     extract_deepest_hard_bottom_inner(val, arena, &mut visited, 0, &mut path, &mut best);
     best.map(|(depth, segs, mut bot)| {
         if depth > 0
@@ -3583,7 +3590,7 @@ fn extract_deepest_hard_bottom_inner(
     visited: &mut Option<FxHashSet<usize>>,
     depth: usize,
     path: &mut SmallVec<[HardBottomSegment; 8]>,
-    best: &mut Option<(usize, SmallVec<[HardBottomSegment; 8]>, BottomPayload)>,
+    best: &mut Option<BestBottom>,
 ) {
     match val {
         VertexValue::Bottom(b) if b.is_hard_error() => {

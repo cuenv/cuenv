@@ -37,7 +37,7 @@ impl ModTidyCommand {
     fn execute_with(
         &self,
         ctx: &mut CliContext<'_>,
-        fs: &OsFileSystem,
+        fs: OsFileSystem,
         parser: &impl ModFileParser,
     ) -> Result<i32, CliError> {
         let check = parse_bool_flag("--check", self.args.check.as_deref())?;
@@ -50,18 +50,18 @@ impl ModTidyCommand {
                 self.args.args.len()
             )));
         }
-        let root = find_module_root(fs, &ctx.work_dir)?;
+        let root = find_module_root(&fs, &ctx.work_dir)?;
         let registry = LazyRegistry {
             parser,
             inner: OnceCell::new(),
         };
         if check {
-            modload::check_tidy(fs, parser, &root, &registry, Some(&options))
+            modload::check_tidy(&fs, parser, &root, &registry, Some(&options))
                 .map_err(suggest_mod_command)?;
             return Ok(0);
         }
 
-        let result = modload::tidy(fs, parser, &root, &registry, Some(&options))
+        let result = modload::tidy(&fs, parser, &root, &registry, Some(&options))
             .map_err(suggest_mod_command)?;
         let module_path = root.join(MODULE_FILE);
         if let Some(module) = &result.module {
@@ -98,7 +98,7 @@ impl CliCommand for ModTidyCommand {
     }
 
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError> {
-        self.execute_with(ctx, &OsFileSystem, &CueModFileParser)
+        self.execute_with(ctx, OsFileSystem, &CueModFileParser)
     }
 }
 
@@ -125,7 +125,7 @@ fn invalid_generated_file(path: &Path, error: ModFileError) -> CliError {
 }
 
 /// Go `writeModuleFile`, including creation of a new local file.
-fn write_module_file(fs: &OsFileSystem, path: &Path, data: &str) -> Result<(), CliError> {
+fn write_module_file(fs: OsFileSystem, path: &Path, data: &str) -> Result<(), CliError> {
     let old = read_optional(fs, path)?;
     write_file_if_changed(path, old.as_deref(), data)
 }

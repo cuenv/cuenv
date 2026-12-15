@@ -13,6 +13,9 @@ use crate::helpers::{
 };
 use crate::traits::{DefaultStdlibPackage, StdlibPackage};
 
+/// A parsed variable assignment: names, whether it declares, and its pipeline.
+type Assignment = (Vec<String>, bool, Pipeline);
+
 /// Builds the `"text/template"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("text/template")
@@ -430,7 +433,7 @@ fn parse_template_call(s: &str) -> Result<(String, Option<Pipeline>), ValidatorE
     ))
 }
 
-fn try_parse_assign(act: &str) -> Result<Option<(Vec<String>, bool, Pipeline)>, ValidatorError> {
+fn try_parse_assign(act: &str) -> Result<Option<Assignment>, ValidatorError> {
     if !act.starts_with('$') {
         return Ok(None);
     }

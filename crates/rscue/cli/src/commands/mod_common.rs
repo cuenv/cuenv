@@ -54,7 +54,7 @@ pub(super) fn write_file_if_changed(
 }
 
 /// Reads a file that may not exist.
-pub(super) fn read_optional(fs: &OsFileSystem, path: &Path) -> Result<Option<Vec<u8>>, CliError> {
+pub(super) fn read_optional(fs: OsFileSystem, path: &Path) -> Result<Option<Vec<u8>>, CliError> {
     match fs.read_bytes(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind == VfsErrorKind::NotFound => Ok(None),
@@ -64,7 +64,7 @@ pub(super) fn read_optional(fs: &OsFileSystem, path: &Path) -> Result<Option<Vec
 
 /// Go `os.Remove` of `local-module.cue`, which also removes an empty directory;
 /// a missing file is not an error.
-pub(super) fn remove_local_file(fs: &OsFileSystem, path: &Path) -> Result<(), CliError> {
+pub(super) fn remove_local_file(fs: OsFileSystem, path: &Path) -> Result<(), CliError> {
     let result = if fs.is_dir_no_follow(path) {
         std::fs::remove_dir(path)
     } else {

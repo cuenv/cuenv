@@ -84,6 +84,16 @@ impl ExecCredentialHelper {
 
 impl CredentialHelper for ExecCredentialHelper {
     fn get(&self, helper: &str, server: &str) -> Result<CredentialEntry, CredentialHelperError> {
+        #[derive(Deserialize)]
+        struct HelperCredentials {
+            #[serde(default, alias = "username")]
+            #[serde(rename = "Username")]
+            username: String,
+            #[serde(default, alias = "secret")]
+            #[serde(rename = "Secret")]
+            secret: String,
+        }
+
         let mut command = Command::new(format!("docker-credential-{helper}"));
         command
             .arg("get")
@@ -116,15 +126,6 @@ impl CredentialHelper for ExecCredentialHelper {
             return Err(CredentialHelperError::Failed(format!(
                 "error getting credentials: {text}"
             )));
-        }
-        #[derive(Deserialize)]
-        struct HelperCredentials {
-            #[serde(default, alias = "username")]
-            #[serde(rename = "Username")]
-            username: String,
-            #[serde(default, alias = "secret")]
-            #[serde(rename = "Secret")]
-            secret: String,
         }
         let creds: HelperCredentials = serde_json::from_slice(&output.stdout)
             .map_err(|e| CredentialHelperError::Failed(e.to_string()))?;

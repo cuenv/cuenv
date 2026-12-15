@@ -9,6 +9,9 @@ use std::process::{Command, Output};
 
 use rscue_loader::testing::{DeviceLogin, MockRegistry};
 
+/// Registry argument, extra arguments and expected message.
+type Case<'a> = (Option<&'a str>, &'a [&'a str], &'a str);
+
 fn rscue_login(config_dir: &Path, registry: Option<&str>, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rscue"));
     command
@@ -64,7 +67,7 @@ fn token_flag_stores_logins_like_go() {
 #[test]
 fn login_errors_match_go() {
     let dir = tempfile::tempdir().unwrap();
-    let cases: [(Option<&str>, &[&str], &str); 5] = [
+    let cases: [Case; 5] = [
         (
             None,
             &["a.example", "--token="],
@@ -138,7 +141,7 @@ fn login_reports_an_unavailable_config_directory() {
 #[test]
 fn registry_errors_match_go() {
     let dir = tempfile::tempdir().unwrap();
-    let cases: [(Option<&str>, &[&str], &str); 4] = [
+    let cases: [Case; 4] = [
         (
             None,
             &["example.com/x=a.example"],

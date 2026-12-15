@@ -46,6 +46,9 @@ use crate::replacement::{
 use crate::scanner::{FastHeaderScanner, HeaderScanner, ScannedFileHeader};
 use crate::semver;
 
+/// Module cache key: directory and optional module version.
+type ModuleCacheKey = (PathBuf, Option<String>);
+
 const NO_MODULE_IMPORTS: &str =
     "imports are unavailable because there is no cue.mod/module.cue file";
 const MODULE_PROVIDING_PACKAGE: &str = "cannot find module providing package";
@@ -292,7 +295,7 @@ pub struct CueModuleRegistry<F, M, R> {
     validate_main_module: bool,
     /// Parsed `cue.mod/module.cue` contexts keyed by `(root, version)`; module files are
     /// consulted once per import, so caching avoids re-reading and re-parsing them.
-    module_cache: Mutex<FxHashMap<(PathBuf, Option<String>), ModuleContext>>,
+    module_cache: Mutex<FxHashMap<ModuleCacheKey, ModuleContext>>,
     /// Validated directory replacements, shared by graph expansion and package loading.
     replacement_files: Mutex<FxHashMap<PathBuf, ModuleFile>>,
     /// Expanded build lists keyed by main-module root, computed at most once per load.

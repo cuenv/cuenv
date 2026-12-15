@@ -1023,6 +1023,18 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
+    enum FieldLookupPlan {
+        Bottom(BottomPayload),
+        StructHit { is_optional: bool, value: VertexId },
+        StructMiss { is_eval_err: bool },
+        DisjunctionDefault(VertexId),
+        DisjunctionAmbig,
+        StdlibPkg(String),
+        CuePkg(VertexId),
+        IncompleteOther,
+        ConflictOther(&'static str),
+    }
+
     let struct_vertex = state.resolve_speculative(struct_vertex);
     if state.arena.vertex(struct_vertex).state == EvalState::Unstarted {
         eval_vertex_with_policies(
@@ -1039,18 +1051,6 @@ where
             VertexValue::bottom(BottomKind::Cycle, "reference cycle detected", span),
             span,
         );
-    }
-
-    enum FieldLookupPlan {
-        Bottom(BottomPayload),
-        StructHit { is_optional: bool, value: VertexId },
-        StructMiss { is_eval_err: bool },
-        DisjunctionDefault(VertexId),
-        DisjunctionAmbig,
-        StdlibPkg(String),
-        CuePkg(VertexId),
-        IncompleteOther,
-        ConflictOther(&'static str),
     }
 
     let plan = match &state.arena.vertex(struct_vertex).value {
@@ -4049,6 +4049,12 @@ pub fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     CD: CycleDetector,
     DR: DefaultResolver,
 {
+    enum MatFullItem {
+        Struct(Arc<StructData>),
+        List(Arc<ListData>),
+        Disj(Option<VertexId>),
+    }
+
     if depth > 1024 {
         return;
     }
@@ -4118,11 +4124,6 @@ pub fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     }
 
     let mut did_full = true;
-    enum MatFullItem {
-        Struct(Arc<StructData>),
-        List(Arc<ListData>),
-        Disj(Option<VertexId>),
-    }
     let item = match &state.arena.vertex(id).value {
         VertexValue::Struct(st) => MatFullItem::Struct(Arc::clone(st)),
         VertexValue::List(list) => MatFullItem::List(Arc::clone(list)),
@@ -4350,6 +4351,11 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
     CD: CycleDetector,
     DR: DefaultResolver,
 {
+    enum MatRegItem {
+        Struct(Arc<StructData>),
+        List(Arc<ListData>),
+    }
+
     if depth > 1024 {
         return;
     }
@@ -4421,10 +4427,6 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
     }
 
     let mut early_break = false;
-    enum MatRegItem {
-        Struct(Arc<StructData>),
-        List(Arc<ListData>),
-    }
     let item = match &state.arena.vertex(id).value {
         VertexValue::Struct(st) => MatRegItem::Struct(Arc::clone(st)),
         VertexValue::List(list) => MatRegItem::List(Arc::clone(list)),

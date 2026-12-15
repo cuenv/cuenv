@@ -37,6 +37,18 @@ fn classify_milestone_a_mismatch(
 
 #[test]
 fn milestone_a_baseline_differential_sweep() {
+    #[derive(Default)]
+    struct RepoStats {
+        total: usize,
+        go_pass: usize,
+        go_fail: usize,
+        match_pass: usize,
+        match_fail: usize,
+        mismatches: Vec<String>,
+        rscue_ms: f64,
+        go_ms: f64,
+    }
+
     let baseline_path = Path::new("/home/antigravity/fixtures/baseline.json");
     if !baseline_path.exists() {
         return;
@@ -49,18 +61,6 @@ fn milestone_a_baseline_differential_sweep() {
     let report = BaselineReport::load_from_path(baseline_path).expect("baseline.json should parse");
     let cases = all_baseline_export_cases(&report);
     let runner = RscueEvalRunner::new();
-
-    #[derive(Default)]
-    struct RepoStats {
-        total: usize,
-        go_pass: usize,
-        go_fail: usize,
-        match_pass: usize,
-        match_fail: usize,
-        mismatches: Vec<String>,
-        rscue_ms: f64,
-        go_ms: f64,
-    }
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)

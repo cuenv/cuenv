@@ -31,7 +31,7 @@ impl RichDiagnosticRenderer {
         self
     }
 
-    fn write_header(&self, diag: &Diagnostic, out: &mut dyn fmt::Write) -> fmt::Result {
+    fn write_header(self, diag: &Diagnostic, out: &mut dyn fmt::Write) -> fmt::Result {
         let (color_start, label, color_end) = match (self.use_color, diag.severity) {
             (true, Severity::Error) => ("\x1b[1;31m", "error", "\x1b[0m"),
             (true, Severity::Warning) => ("\x1b[1;33m", "warning", "\x1b[0m"),
@@ -54,7 +54,7 @@ impl RichDiagnosticRenderer {
     }
 
     fn write_snippet(
-        &self,
+        self,
         span: Span,
         arrow: &str,
         caret_char: char,

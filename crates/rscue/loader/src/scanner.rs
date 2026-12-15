@@ -10,6 +10,9 @@ use crate::error::LoaderError;
 use crate::import_path::{ImportPath, is_valid_cue_package_ident};
 use crate::scan_cursor::{ByteCursor, EscapeError};
 
+/// An attribute name, body and byte range.
+type ScannedAttr = (String, String, (u32, u32));
+
 /// File-level build attribute appearing before the `package` clause (or first decl).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildAttr {
@@ -103,6 +106,7 @@ pub(crate) struct TidyHeader {
 impl FastHeaderScanner {
     /// Scan imports for modimports, leaving import path validation to modpkgload.
     #[expect(
+        clippy::trivially_copy_pass_by_ref,
         clippy::unused_self,
         reason = "kept for readability or API shape; see the lint's documentation"
     )]
@@ -381,7 +385,7 @@ impl<'a> Scanner<'a> {
         rest
     }
 
-    fn scan_attr(&mut self) -> Result<(String, String, (u32, u32)), LoaderError> {
+    fn scan_attr(&mut self) -> Result<ScannedAttr, LoaderError> {
         let start = self.cursor.pos;
         debug_assert_eq!(self.cursor.peek(), Some(b'@'));
         self.cursor.pos += 1;

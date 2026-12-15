@@ -474,6 +474,8 @@ fn format_uint(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
 }
 
 fn format_bigint_base(val: &BigInt, base: i64) -> Result<String, ValidatorError> {
+    const DIGITS: &[u8; 62] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
     if !(2..=62).contains(&base) {
         return Err(ValidatorError::new(
             BottomKind::EvalError,
@@ -483,7 +485,6 @@ fn format_bigint_base(val: &BigInt, base: i64) -> Result<String, ValidatorError>
     if val.is_zero() {
         return Ok("0".to_string());
     }
-    const DIGITS: &[u8; 62] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
     let neg = val.is_negative();
     let mut n = val.abs();
     let radix = BigInt::from(base);

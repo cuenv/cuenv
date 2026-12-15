@@ -19,6 +19,9 @@ use rscue_stdlib::yaml::parse_yaml_documents;
 use crate::error::CliError;
 use crate::traits::CliContext;
 
+/// Callback receiving each evaluated document.
+type ValueVisitor<'a> = &'a mut dyn FnMut(&EvaluatedValue);
+
 /// Non-CUE data file formats supported alongside CUE packages/files.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DataFormat {
@@ -494,7 +497,7 @@ fn evaluate_inputs<F: FileSystem + 'static>(
     fs: &F,
     evaluator: &CueEvaluator,
     req: &EvalRequest<'_>,
-    mut visit: Option<&mut dyn FnMut(&EvaluatedValue)>,
+    mut visit: Option<ValueVisitor<'_>>,
 ) -> Result<EvalBatch, CliError> {
     // The CUE lexer takes UTF-8. Report the first invalid byte before passing
     // flags to it, even if that byte is inside a string literal or comment.
@@ -822,7 +825,7 @@ fn eval_data_against_schemas(
     schemas: &[String],
     expressions: &[String],
     data_docs: Vec<DataDocument>,
-    mut visit: Option<&mut dyn FnMut(&EvaluatedValue)>,
+    mut visit: Option<ValueVisitor<'_>>,
 ) -> Result<EvalBatch, CliError> {
     let schema_expr = if schemas.len() == 1 {
         format!("({})", schemas[0])

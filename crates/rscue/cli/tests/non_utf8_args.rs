@@ -13,6 +13,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
+/// Argument list and expected output.
+type Case<'a> = (&'a [&'a [u8]], &'a [u8]);
+
 const MODULE: &str = "module: \"main.org@v0\"\nlanguage: version: \"v0.18.0\"\n";
 
 fn workspace() -> tempfile::TempDir {
@@ -69,7 +72,7 @@ fn assert_failure_containing(output: &Output, message: &[u8]) {
 
 #[test]
 fn invalid_arguments_report_their_bytes_as_cue_does() {
-    let cases: &[(&[&[u8]], &[u8])] = &[
+    let cases: &[Case] = &[
         (
             &[b"mod", b"edit", b"--source", b"\xff"],
             b"invalid argument \"\\xff\" for \"--source\" flag: unrecognized source kind \"\\xff\"\n",

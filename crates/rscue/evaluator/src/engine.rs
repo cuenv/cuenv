@@ -41,6 +41,17 @@ use crate::traits::{
     EvalContext, Evaluator, Subsumer, Unifier, UnifyHelper,
 };
 
+/// A struct literal recipe: source struct, environment, closedness, span and two flags.
+type Recipe = (HirStructId, EnvId, CloseMode, Span, bool, bool);
+/// Cache of synthetic parent-group tags.
+type ParentGroupTagCache = FxHashMap<(VertexId, u32, SmallVec<[EnvId; 2]>), VertexId>;
+/// A struct branch under construction with its flag and source vertices.
+type Branch = (StructData, bool, SmallVec<[VertexId; 2]>);
+/// An installed struct with its environment and optional closed-set index.
+type InstalledStruct = (HirStructId, EnvId, Option<usize>);
+/// Candidate vertices with their default flags, plus whether a default exists.
+type EmbeddingChoice = (Vec<(bool, VertexId)>, bool);
+
 /// CLI / API `-t` tag injection entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TagBinding {
@@ -95,7 +106,7 @@ pub(crate) struct EngineSnapshot {
     unify_memo: FxHashMap<(VertexId, u32, VertexId, u32), VertexId>,
     applied_def_memo: FxHashMap<(VertexId, u32, VertexId, u32), bool>,
     vertex_parent_groups: FxHashMap<VertexId, SmallVec<[EnvId; 2]>>,
-    parent_group_tag_cache: FxHashMap<(VertexId, u32, SmallVec<[EnvId; 2]>), VertexId>,
+    parent_group_tag_cache: ParentGroupTagCache,
     embedding_hosts: FxHashMap<EnvId, EnvId>,
 }
 
@@ -142,7 +153,7 @@ pub struct EngineState<'hir, R> {
     pub(crate) applied_def_memo: FxHashMap<(VertexId, u32, VertexId, u32), bool>,
     pub(crate) active_parent_groups: SmallVec<[EnvId; 4]>,
     pub(crate) vertex_parent_groups: FxHashMap<VertexId, SmallVec<[EnvId; 2]>>,
-    pub(crate) parent_group_tag_cache: FxHashMap<(VertexId, u32, SmallVec<[EnvId; 2]>), VertexId>,
+    pub(crate) parent_group_tag_cache: ParentGroupTagCache,
     embedding_hosts: FxHashMap<EnvId, EnvId>,
 }
 
@@ -1103,7 +1114,7 @@ pub(crate) fn compute_conjunct_key<R>(conjuncts: &[Conjunct], state: &EngineStat
 }
 
 pub(crate) fn compute_recipes_conjunct_key<R>(
-    recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+    recipes: &[Recipe],
     extra: &[VertexId],
     state: &EngineState<'_, R>,
 ) -> u64 {
@@ -2649,7 +2660,7 @@ fn literal_struct_arms<R, B, C, CD, DR>(
     closedness: &C,
     cycle_detector: &mut CD,
     default_resolver: &DR,
-) -> Option<(Vec<(bool, VertexId)>, bool)>
+) -> Option<EmbeddingChoice>
 where
     R: StdlibRegistry,
     B: BoundChecker,
@@ -3177,7 +3188,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         })
         && conjuncts.iter().any(|c| is_spread(c, state.hir));
     let tc_mark = state.transient_cycles.len();
-    let mut recipes: Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)> = Vec::new();
+    let mut recipes: Vec<Recipe> = Vec::new();
     let mut recipe_caller_envs: Vec<Option<EnvId>> = Vec::new();
     let mut extra_vals: Vec<VertexId> = Vec::new();
     let mut hard_err: Option<BottomPayload> = None;
@@ -3681,7 +3692,7 @@ pub(crate) fn try_collect_struct_recipes<R, B, C, CD, DR>(
     expr_id: HirExprId,
     env: EnvId,
     close_mode: CloseMode,
-    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
+    recipes: &mut Vec<Recipe>,
     extra_vals: &mut Vec<VertexId>,
     state: &mut EngineState<'_, R>,
     unifier: &dyn Unifier,
@@ -4043,7 +4054,7 @@ fn try_collect_recipes_from_ref<R, B, C, CD, DR>(
     env: EnvId,
     close_mode: CloseMode,
     span: Span,
-    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
+    recipes: &mut Vec<Recipe>,
     extra_vals: &mut Vec<VertexId>,
     state: &mut EngineState<'_, R>,
     unifier: &dyn Unifier,
@@ -4192,7 +4203,7 @@ pub(crate) fn try_unwrap_vertex_recipes<R, B, C, CD, DR>(
     vid: VertexId,
     close_mode: CloseMode,
     span: Span,
-    recipes: &mut Vec<(HirStructId, EnvId, CloseMode, Span, bool, bool)>,
+    recipes: &mut Vec<Recipe>,
     extra_vals: &mut Vec<VertexId>,
     state: &mut EngineState<'_, R>,
     unifier: &dyn Unifier,
@@ -4400,7 +4411,7 @@ struct PendingComp {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_struct_recipes_with_policies<R, B, C, CD, DR>(
     target_vid: VertexId,
-    recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+    recipes: &[Recipe],
     extra_struct_vals: &[VertexId],
     span: Span,
     state: &mut EngineState<'_, R>,
@@ -4434,7 +4445,7 @@ pub(crate) fn eval_struct_recipes_with_policies<R, B, C, CD, DR>(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_struct_recipes_with_caller_env<R, B, C, CD, DR>(
     target_vid: VertexId,
-    recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+    recipes: &[Recipe],
     extra_struct_vals: &[VertexId],
     caller_env: Option<EnvId>,
     span: Span,
@@ -4474,7 +4485,7 @@ pub(crate) fn eval_struct_recipes_with_caller_env<R, B, C, CD, DR>(
 )]
 pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     target_vid: VertexId,
-    recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],
+    recipes: &[Recipe],
     extra_struct_vals: &[VertexId],
     caller_envs: &[Option<EnvId>],
     span: Span,
@@ -4491,6 +4502,10 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     CD: CycleDetector,
     DR: DefaultResolver,
 {
+    let mut emb_idx = 0usize;
+
+    type SeenEmb = (HirExprId, Option<EnvId>, Option<usize>);
+
     {
         let vm = state.arena.vertex_mut(target_vid);
         vm.state = EvalState::StructExpanding;
@@ -4621,7 +4636,6 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         }
     }
 
-    let mut emb_idx = 0usize;
     let mut embedded_scalars: Vec<VertexValue> = Vec::new();
     type DisjunctionSplit = (
         Vec<(bool, VertexId)>,
@@ -4636,11 +4650,10 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     };
     let mut cs_parent: Vec<Option<usize>> = vec![None; init_cs_len];
 
-    let mut installed_sids: SmallVec<[(HirStructId, EnvId, Option<usize>); 8]> = SmallVec::new();
+    let mut installed_sids: SmallVec<[InstalledStruct; 8]> = SmallVec::new();
     for &(sid, penv, ..) in recipes {
         installed_sids.push((sid, penv, None));
     }
-    type SeenEmb = (HirExprId, Option<EnvId>, Option<usize>);
     let mut seen_embs: SmallVec<[SeenEmb; 8]> = SmallVec::new();
     let mut closed_cycles = SmallVec::<[(usize, usize); 2]>::new();
 
@@ -4648,6 +4661,10 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     // deep acyclic chains while retaining a guard against recursive expansion.
     let max_passes = state.hir.expr_count().max(32);
     for pass in 0..max_passes {
+        // 2. Resolve labels and guards together. Either can depend on
+        // fields introduced by the other.
+        use comprehension_order::Step;
+
         let mut progress = false;
 
         // 1. Expand pending embeddings
@@ -5026,9 +5043,6 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             }
         }
 
-        // 2. Resolve labels and guards together. Either can depend on
-        // fields introduced by the other.
-        use comprehension_order::Step;
         let mut deferred_cycle = None;
         let mut incomplete = false;
         let order =
@@ -5282,14 +5296,14 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             }
         }
         let any_marked_default = disjunction_splits.iter().any(|s| s.1);
-        let mut current_branches: Vec<(StructData, bool, SmallVec<[VertexId; 2]>)> =
+        let mut current_branches: Vec<Branch> =
             vec![(base_st, any_marked_default, SmallVec::new())];
         let mut failed_u_vids: SmallVec<[VertexId; 4]> = SmallVec::new();
 
         for (split_idx, (split, split_has_marked, split_owner_cs, split_siblings)) in
             disjunction_splits.iter().enumerate()
         {
-            let mut next_branches: Vec<(StructData, bool, SmallVec<[VertexId; 2]>)> = Vec::new();
+            let mut next_branches: Vec<Branch> = Vec::new();
             let mut split_failed: SmallVec<[VertexId; 4]> = SmallVec::new();
             for (cur_base, cur_def, cur_chosen) in &current_branches {
                 for &(b_def, b_vid) in split {

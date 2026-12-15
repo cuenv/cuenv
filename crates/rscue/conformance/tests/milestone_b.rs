@@ -83,11 +83,12 @@ fn run_go_with_v090_compat(
     oracle: &GoCueOracle,
     archive: &TxtarArchive,
 ) -> Option<rscue_conformance::CaseOutcome> {
+    const MODULE_FILE: &str = "cue.mod/module.cue";
+
     let mut files: Vec<_> = archive
         .input_files()
         .map(|file| (file.name.clone(), file.data.clone()))
         .collect();
-    const MODULE_FILE: &str = "cue.mod/module.cue";
     if let Some((_, module)) = files.iter_mut().rfind(|(name, _)| name == MODULE_FILE) {
         if !module.contains("language:") {
             module.push_str("\nlanguage: { version: \"v0.9.0\" }\n");

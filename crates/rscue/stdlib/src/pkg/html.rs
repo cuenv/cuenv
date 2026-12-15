@@ -89,6 +89,13 @@ fn decode_named_entity(s: &str) -> Option<(usize, &'static str)> {
 }
 
 fn decode_numeric_entity(s: &str) -> Option<(usize, char)> {
+    // HTML numeric references retain the legacy Windows-1252 mappings.
+    const WINDOWS_1252: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+
     // Go requires at least four bytes from the ampersand, even for a
     // one-digit decimal reference at the end of the string.
     if s.len() < 4 {
@@ -114,12 +121,6 @@ fn decode_numeric_entity(s: &str) -> Option<(usize, char)> {
         return None;
     }
 
-    // HTML numeric references retain the legacy Windows-1252 mappings.
-    const WINDOWS_1252: [char; 32] = [
-        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
-        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
-        'ž', 'Ÿ',
-    ];
     let ch = match code {
         0 => char::REPLACEMENT_CHARACTER,
         0x80..=0x9f => WINDOWS_1252[(code - 0x80) as usize],

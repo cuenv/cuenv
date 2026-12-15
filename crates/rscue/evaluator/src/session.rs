@@ -516,7 +516,7 @@ impl CueEvaluator {
                 lpkg.module_root.as_deref(),
                 options.language_version_override.as_deref(),
                 fs,
-                &mod_parser,
+                mod_parser,
                 &mut mod_allow_siblings_cache,
             );
             compiled_pkgs.push((idx, pkg_id, hir_pkg, allow_siblings));
@@ -1022,7 +1022,7 @@ fn determine_allow_embedding_siblings<F: FileSystem>(
     module_root: Option<&Path>,
     override_ver: Option<&str>,
     fs: &F,
-    parser: &CueModFileParser,
+    parser: CueModFileParser,
     cache: &mut FxHashMap<PathBuf, bool>,
 ) -> bool {
     if let Some(v) = override_ver {

@@ -71,6 +71,13 @@ fn find_nearest_mod_root(dir: &Path, repo_root: &Path) -> PathBuf {
 }
 
 fn compile_corpus(root: &str, expected_count: usize) {
+    struct ParsedEntry {
+        path: PathBuf,
+        file: File,
+        ast: AstArena,
+        pkg_name: Option<String>,
+    }
+
     let root_path = Path::new(root);
     if !root_path.is_dir() {
         return;
@@ -87,13 +94,6 @@ fn compile_corpus(root: &str, expected_count: usize) {
 
     let mut source_map = InMemorySourceMap::new();
     let mut parser = CueParser::new();
-
-    struct ParsedEntry {
-        path: PathBuf,
-        file: File,
-        ast: AstArena,
-        pkg_name: Option<String>,
-    }
 
     let mut parsed_entries = Vec::with_capacity(files.len());
     for path in &files {

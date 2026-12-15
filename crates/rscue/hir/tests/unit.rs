@@ -1086,6 +1086,39 @@ fn diagnostics_on_unbound_duplicate_conflicts_and_permissive_mode() {
 
 #[test]
 fn static_dispatch_traits_arena_and_hir_visitor() {
+    impl HirVisitor for StatsVisitor {
+        fn visit_struct(&mut self, arena: &HirArena, struct_id: HirStructId) {
+            self.structs += 1;
+            walk_struct(self, arena, struct_id);
+        }
+        fn visit_field(&mut self, arena: &HirArena, field_id: HirFieldId) {
+            self.fields += 1;
+            walk_field(self, arena, field_id);
+        }
+        fn visit_expr(&mut self, arena: &HirArena, expr_id: HirExprId) {
+            self.exprs += 1;
+            match arena.expr(expr_id) {
+                HirExpr::Unary {
+                    op: HirUnaryOp::Neg,
+                    ..
+                } => self.unaries += 1,
+                HirExpr::Bound {
+                    op: BoundOp::Ne, ..
+                } => self.bounds += 1,
+                _ => {}
+            }
+            walk_expr(self, arena, expr_id);
+        }
+        fn visit_ref(
+            &mut self,
+            _arena: &HirArena,
+            _reference: ResolvedRef,
+            _span: rscue_core::Span,
+        ) {
+            self.refs += 1;
+        }
+    }
+
     fn compile_via_traits<C: Compiler>(
         compiler: &mut C,
         file: &rscue_parser::File,
@@ -1122,39 +1155,6 @@ c: [for x in [1, 2] { -x }]
         refs: usize,
         unaries: usize,
         bounds: usize,
-    }
-
-    impl HirVisitor for StatsVisitor {
-        fn visit_struct(&mut self, arena: &HirArena, struct_id: HirStructId) {
-            self.structs += 1;
-            walk_struct(self, arena, struct_id);
-        }
-        fn visit_field(&mut self, arena: &HirArena, field_id: HirFieldId) {
-            self.fields += 1;
-            walk_field(self, arena, field_id);
-        }
-        fn visit_expr(&mut self, arena: &HirArena, expr_id: HirExprId) {
-            self.exprs += 1;
-            match arena.expr(expr_id) {
-                HirExpr::Unary {
-                    op: HirUnaryOp::Neg,
-                    ..
-                } => self.unaries += 1,
-                HirExpr::Bound {
-                    op: BoundOp::Ne, ..
-                } => self.bounds += 1,
-                _ => {}
-            }
-            walk_expr(self, arena, expr_id);
-        }
-        fn visit_ref(
-            &mut self,
-            _arena: &HirArena,
-            _reference: ResolvedRef,
-            _span: rscue_core::Span,
-        ) {
-            self.refs += 1;
-        }
     }
 
     let mut stats = StatsVisitor {

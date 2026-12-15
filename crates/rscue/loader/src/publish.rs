@@ -28,6 +28,9 @@ use crate::registry::{
 };
 use crate::semver;
 
+/// A zip central-directory entry's name and external attributes.
+type ZipEntry<'a> = (&'a [u8], u32);
+
 type ModuleZip<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
 /// The result of publishing a module to its resolved OCI location.
@@ -473,7 +476,7 @@ fn check_zip_entries(
     clippy::expect_used,
     reason = "invariant checked by the surrounding code; the message names it"
 )]
-fn read_zip_entry<'a>(directory: &mut &'a [u8]) -> Result<Option<(&'a [u8], u32)>, String> {
+fn read_zip_entry<'a>(directory: &mut &'a [u8]) -> Result<Option<ZipEntry<'a>>, String> {
     if !directory.starts_with(b"PK\x01\x02") {
         return Ok(None);
     }
