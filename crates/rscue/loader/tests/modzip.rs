@@ -50,7 +50,7 @@ fn raw_level_five_matches_go_across_block_and_window_boundaries() {
 }
 
 fn random(n: usize) -> Vec<u8> {
-    random_words(0xc0ffee42)
+    random_words(0xc0ff_ee42)
         .take(n)
         .map(|word| u8::try_from(word & 0xff).unwrap_or(u8::MAX))
         .collect()

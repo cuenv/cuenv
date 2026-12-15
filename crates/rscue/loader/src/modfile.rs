@@ -172,8 +172,8 @@ impl ModuleDep {
 impl ModuleFile {
     pub(crate) fn set_module(&mut self, module: &str) {
         let (base, major) = split_module_version(module);
-        self.module = module.to_owned();
-        self.base_module = base.to_owned();
+        module.clone_into(&mut self.module);
+        base.clone_into(&mut self.base_module);
         self.major_version = major.map(str::to_owned);
     }
 

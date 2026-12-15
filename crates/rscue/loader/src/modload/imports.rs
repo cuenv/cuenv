@@ -37,7 +37,10 @@ fn walk_module(
         let path = dir.join(entry.path.file_name().unwrap_or_default());
         if entry.is_dir {
             children.push(path);
-        } else if text.ends_with(".cue") {
+        } else if std::path::Path::new(text)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+        {
             let header = read_header(fs, root, &path)?;
             if should_include(&path, &header, false) {
                 add_imports(&path, header, imports)?;
@@ -73,7 +76,11 @@ pub(super) fn package_imports(
         let in_module_root = entries.iter().any(|entry| entry.file_name == "cue.mod");
         for entry in entries {
             let text = &entry.file_name;
-            if is_hidden(text) || !text.ends_with(".cue") {
+            if is_hidden(text)
+                || !std::path::Path::new(text)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+            {
                 continue;
             }
             let path = dir.join(entry.path.file_name().unwrap_or_default());

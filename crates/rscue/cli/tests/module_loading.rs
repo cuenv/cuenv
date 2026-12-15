@@ -4,6 +4,7 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -1495,7 +1496,7 @@ fn absolute_wildcard_reports_each_excluded_file_in_filename_order() {
         let mut expected =
             "build constraints exclude all CUE files in example.com/ign2@v0:*:\n".to_owned();
         for (path, reason) in reasons {
-            expected.push_str(&format!("    ../{prefix}/{path}: {reason}\n"));
+            let _ = write!(expected, "    ../{prefix}/{path}: {reason}\n");
         }
         assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
     }

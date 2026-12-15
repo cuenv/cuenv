@@ -167,9 +167,12 @@ impl TxtarArchive {
 
     /// Iterates over all `.cue` input files in the archive (excluding `out/*` golden sections).
     pub fn cue_files(&self) -> impl Iterator<Item = &TxtarFile> {
-        self.files
-            .iter()
-            .filter(|f| !f.name.starts_with("out/") && f.name.ends_with(".cue"))
+        self.files.iter().filter(|f| {
+            !f.name.starts_with("out/")
+                && std::path::Path::new(&f.name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+        })
     }
 
     /// Returns the CLI target for this archive's original file layout.

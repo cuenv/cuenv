@@ -216,7 +216,10 @@ pub trait FileSystem: Send + Sync {
                 continue;
             }
             if !entry.is_dir {
-                if name.ends_with(".cue") {
+                if std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+                {
                     scan.has_cue = true;
                 } else if options.prune_build_dirs {
                     match name {

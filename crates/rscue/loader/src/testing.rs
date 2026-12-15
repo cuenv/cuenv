@@ -6,6 +6,7 @@
 //! `/login/device/code`). Every request is recorded.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1050,7 +1051,7 @@ fn bearer_challenge(addr: SocketAddr, repository: &str, write: bool, unscoped: b
     let mut challenge = format!("Bearer realm=\"http://{addr}/token\",service=\"mock\"");
     if !unscoped {
         let actions = if write { "pull,push" } else { "pull" };
-        challenge.push_str(&format!(",scope=\"repository:{repository}:{actions}\""));
+        let _ = write!(challenge, ",scope=\"repository:{repository}:{actions}\"");
     }
     response.headers.push(("WWW-Authenticate", challenge));
     response

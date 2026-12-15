@@ -745,8 +745,8 @@ fn attach_parent_groups_inner<R: StdlibRegistry>(
             let mut new_v = Vertex::new(span);
             new_v.value = VertexValue::struct_val(st);
             new_v.state = EvalState::Evaluated;
-            new_v.conjuncts = orig_v.conjuncts.clone();
-            new_v.origin_structs = orig_v.origin_structs.clone();
+            new_v.conjuncts.clone_from(&orig_v.conjuncts);
+            new_v.origin_structs.clone_from(&orig_v.origin_structs);
             state.arena.alloc_vertex(new_v)
         }
         VertexValue::List(list_arc) => {
@@ -796,8 +796,8 @@ fn attach_parent_groups_inner<R: StdlibRegistry>(
             let mut new_v = Vertex::new(span);
             new_v.value = new_val;
             new_v.state = EvalState::Evaluated;
-            new_v.conjuncts = orig_v.conjuncts.clone();
-            new_v.origin_structs = orig_v.origin_structs.clone();
+            new_v.conjuncts.clone_from(&orig_v.conjuncts);
+            new_v.origin_structs.clone_from(&orig_v.origin_structs);
             state.arena.alloc_vertex(new_v)
         }
         VertexValue::Disjunction(d_arc) => {
@@ -836,8 +836,8 @@ fn attach_parent_groups_inner<R: StdlibRegistry>(
             let mut new_v = Vertex::new(span);
             new_v.value = new_val;
             new_v.state = EvalState::Evaluated;
-            new_v.conjuncts = orig_v.conjuncts.clone();
-            new_v.origin_structs = orig_v.origin_structs.clone();
+            new_v.conjuncts.clone_from(&orig_v.conjuncts);
+            new_v.origin_structs.clone_from(&orig_v.origin_structs);
             state.arena.alloc_vertex(new_v)
         }
         _ => vid,
@@ -2443,7 +2443,11 @@ where
             default_resolver,
         );
         if let VertexValue::Struct(ref st) = unified {
-            state.arena.vertex_mut(combined).origin_structs = st.origin_structs.clone();
+            state
+                .arena
+                .vertex_mut(combined)
+                .origin_structs
+                .clone_from(&st.origin_structs);
         }
         state.arena.vertex_mut(combined).value = unified;
         state.arena.vertex_mut(combined).state = EvalState::Evaluated;
@@ -2863,8 +2867,8 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                         }
                     }
                     state.arena.vertex_mut(id).value = val;
-                    state.arena.vertex_mut(id).origin_structs =
-                        state.arena.vertex(target).origin_structs.clone();
+                    let origin_structs = state.arena.vertex(target).origin_structs.clone();
+                    state.arena.vertex_mut(id).origin_structs = origin_structs;
                     state.arena.vertex_mut(id).state = EvalState::Evaluated;
                     return;
                 }
@@ -2978,8 +2982,8 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                     );
                     let val = state.arena.vertex(res_vid).value.clone();
                     state.arena.vertex_mut(id).value = val;
-                    state.arena.vertex_mut(id).origin_structs =
-                        state.arena.vertex(res_vid).origin_structs.clone();
+                    let origin_structs = state.arena.vertex(res_vid).origin_structs.clone();
+                    state.arena.vertex_mut(id).origin_structs = origin_structs;
                     state.arena.vertex_mut(id).state = EvalState::Evaluated;
                     return;
                 }
@@ -3469,7 +3473,11 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
             default_resolver,
         );
         if let VertexValue::Struct(ref st) = norm {
-            state.arena.vertex_mut(id).origin_structs = st.origin_structs.clone();
+            state
+                .arena
+                .vertex_mut(id)
+                .origin_structs
+                .clone_from(&st.origin_structs);
         }
         state.arena.vertex_mut(id).value = norm;
         state.arena.vertex_mut(id).state = EvalState::Evaluated;
@@ -4509,7 +4517,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
         }
     }
     if let VertexValue::Struct(ref mut st_arc) = state.arena.vertex_mut(target_vid).value {
-        Arc::make_mut(st_arc).origin_structs = origin_ids.clone();
+        Arc::make_mut(st_arc).origin_structs.clone_from(&origin_ids);
     }
     state.arena.vertex_mut(target_vid).origin_structs = origin_ids;
 
@@ -5426,7 +5434,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         }
                     }
                 }
-                st.origin_structs = origins.clone();
+                st.origin_structs.clone_from(&origins);
                 let vid = state.arena.alloc_val(VertexValue::struct_val(st), span);
                 let mut conjs = orig_conjs.clone();
                 for b_vid in chosen {
@@ -6704,7 +6712,7 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
             }
         }
     }
-    st.closed_sets = coalesced.clone();
+    st.closed_sets.clone_from(&coalesced);
     let closed_sets = coalesced;
     for field in &mut st.fields {
         if !field.label.is_regular() || field.constraint == FieldConstraint::Optional {

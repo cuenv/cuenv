@@ -1,6 +1,7 @@
 //! Module file validation for the Go-compatible module commands.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::Path;
 
 use rscue_core::{CueNumber, Span, Spanned, parse_cue_number};
@@ -415,9 +416,10 @@ impl<'a> ModuleSource<'a> {
             if index > 0 {
                 error.push('\n');
             }
-            error.push_str(&format!(
+            let _ = write!(
+                error,
                 "{field}: conflicting values {repr} and {expected_value} (mismatched types {kind} and {expected_kind}):"
-            ));
+            );
             if !schema_first {
                 error.push_str(&position);
             }

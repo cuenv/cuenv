@@ -940,7 +940,7 @@ import (
             .scan_header(Path::new("data.cue"), src)
             .unwrap();
         assert_eq!(h.package, None);
-        assert!(h.imports.is_empty());
+        assert_eq!(h.imports, [] as [ScannedImport; 0]);
     }
 }
 

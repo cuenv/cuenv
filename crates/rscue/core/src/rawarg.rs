@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-const BASE: u32 = 0x10ff00;
+const BASE: u32 = 0x0010_ff00;
 
 /// Copies valid UTF-8 and escapes each invalid byte individually.
 #[must_use]

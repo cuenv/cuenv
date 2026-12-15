@@ -11,7 +11,7 @@ use rscue_core::{
 use rscue_hir::{HirExprId, HirPackageId, HirStructId, ScopeKind, UniverseSymbol};
 use rscue_parser::FieldConstraint;
 use rscue_stdlib::BuiltinFn;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use smallvec::SmallVec;
 
 use crate::error::BottomPayload;
@@ -693,7 +693,7 @@ impl StructData {
         }
 
         let mut lbl_to_idx: FxHashMap<LabelId, usize> =
-            FxHashMap::with_capacity_and_hasher(n, Default::default());
+            FxHashMap::with_capacity_and_hasher(n, FxBuildHasher::default());
         for (i, &orig_idx) in reg_orig_indices.iter().enumerate() {
             lbl_to_idx.insert(self.fields[orig_idx].label, i);
         }
@@ -965,7 +965,7 @@ impl StructData {
         let mut map = self.field_index.take().unwrap_or_else(|| {
             Box::new(FxHashMap::with_capacity_and_hasher(
                 self.fields.len(),
-                Default::default(),
+                FxBuildHasher::default(),
             ))
         });
         map.clear();

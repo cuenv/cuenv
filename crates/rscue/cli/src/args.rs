@@ -552,7 +552,7 @@ mod tests {
         };
         assert_eq!(args.output_format(), ExportFormat::Cue);
         assert!(!args.is_concrete());
-        assert!(args.inputs.is_empty());
+        assert_eq!(args.inputs, [] as [std::string::String; 0]);
 
         let cli_full = Cli::try_parse_from([
             "rscue",

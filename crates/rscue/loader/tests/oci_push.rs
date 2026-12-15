@@ -74,10 +74,10 @@ fn read_request(stream: &mut TcpStream) -> Request {
         }
         let (name, value) = line.split_once(':').unwrap();
         match name.to_ascii_lowercase().as_str() {
-            "content-type" => content_type = value.trim().to_owned(),
-            "content-range" | "range" => range = value.trim().to_owned(),
-            "expect" => expect = value.trim().to_owned(),
-            "authorization" => authorization = value.trim().to_owned(),
+            "content-type" => value.trim().clone_into(&mut content_type),
+            "content-range" | "range" => value.trim().clone_into(&mut range),
+            "expect" => value.trim().clone_into(&mut expect),
+            "authorization" => value.trim().clone_into(&mut authorization),
             "content-length" => length = value.trim().parse().unwrap(),
             _ => {}
         }

@@ -16,7 +16,7 @@ use rscue_core::{
     ValueKind, ValueView,
 };
 use rscue_parser::FieldConstraint;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::error::BottomPayload;
@@ -1379,7 +1379,7 @@ fn freeze_value_impl(
             let mut field_index = if !export_only && st.fields.len() > 8 {
                 Some(FxHashMap::with_capacity_and_hasher(
                     st.fields.len(),
-                    Default::default(),
+                    FxBuildHasher::default(),
                 ))
             } else {
                 None

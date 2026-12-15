@@ -739,7 +739,7 @@ pub fn read_validated_zip_entries(
         }
 
         if let Some(mode) = file.unix_mode()
-            && (mode & 0o170000) == 0o120000
+            && (mode & 0o170_000) == 0o120_000
         {
             return Err(LoaderError::ZipError {
                 message: format!("symlinks are disallowed in module zips: '{raw_name}'"),

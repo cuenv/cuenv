@@ -280,6 +280,9 @@ mod tests {
             passing.len()
         );
         let failing = report.failing_export_targets();
-        assert!(!failing.is_empty());
+        assert_ne!(
+            failing,
+            [] as [(BaselineTarget, std::option::Option<std::string::String>); 0]
+        );
     }
 }

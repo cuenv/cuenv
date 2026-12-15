@@ -462,7 +462,9 @@ fn is_dir_with_cue_files(fs: &impl FileSystem, root: &Path, dir: &Path) -> Resul
         Err(error) => return Err(read_error(&relative_dir(dir), error)),
     };
     Ok(entries.iter().any(|entry| {
-        entry.file_name.ends_with(".cue")
+        std::path::Path::new(&entry.file_name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
             && (entry.is_file || (!entry.is_dir && fs.is_regular_file(&entry.path)))
     }))
 }

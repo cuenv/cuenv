@@ -620,9 +620,12 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         let Ok(entries) = self.fs.read_dir(dir) else {
             return false;
         };
-        entries
-            .iter()
-            .any(|e| !e.is_dir && e.file_name.ends_with(".cue"))
+        entries.iter().any(|e| {
+            !e.is_dir
+                && std::path::Path::new(&e.file_name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+        })
     }
 
     fn find_local_cue_mod_pkg_dirs(
@@ -2862,7 +2865,10 @@ fn is_file_arg<F: FileSystem>(fs: &F, working_dir: &Path, arg: &str) -> bool {
     if fs.is_dir(&resolved) {
         return false;
     }
-    arg.ends_with(".cue") || fs.is_file(&resolved)
+    std::path::Path::new(arg)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+        || fs.is_file(&resolved)
 }
 
 fn compute_display_import_path(

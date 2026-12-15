@@ -16,7 +16,7 @@ use rscue_loader::{
 };
 use rscue_parser::parse_file;
 use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::engine::{CueEvalEngine, EngineSnapshot, TagBinding};
 use crate::error::EvalError;
@@ -393,8 +393,10 @@ impl CueEvaluator {
                 }
             }
         }
-        let mut parsed_files_by_id: FxHashMap<FileId, _> =
-            FxHashMap::with_capacity_and_hasher(unique_file_ids.len() + 1, Default::default());
+        let mut parsed_files_by_id: FxHashMap<FileId, _> = FxHashMap::with_capacity_and_hasher(
+            unique_file_ids.len() + 1,
+            FxBuildHasher::default(),
+        );
         if loaded.roots.len() >= PARALLEL_ROOTS_MIN
             && unique_file_ids.len() >= PARALLEL_PARSE_MIN_FILES
         {

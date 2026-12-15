@@ -3,6 +3,7 @@
     clippy::expect_used,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use std::fmt::Write as _;
 use std::path::Path;
 
 use rscue_loader::{CueModFileParser, ModFileParser};
@@ -119,7 +120,7 @@ fn duplicate_fields_report_go_conflicts() {
     ] {
         let mut expected = format!("{field}: invalid module file syntax: {message}:");
         for position in positions {
-            expected.push_str(&format!("\n    cue.mod/module.cue:{position}"));
+            let _ = write!(expected, "\n    cue.mod/module.cue:{position}");
         }
         check(&format!("{header}{body}\n"), &expected);
     }

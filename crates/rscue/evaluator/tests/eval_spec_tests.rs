@@ -467,7 +467,13 @@ fn closed_definition_lookup_observes_a_new_conjunct() {
         .intern_label("#Def", LabelKind::Definition, None);
     let stdlib = DefaultStdlibRegistry::new();
     let mut engine = CueEvalEngine::new(&mut hir, &stdlib, Vec::new(), false, false);
-    let index = engine.register_package("test".into(), pkg_id, package, false, Default::default());
+    let index = engine.register_package(
+        "test".into(),
+        pkg_id,
+        package,
+        false,
+        std::collections::HashMap::default(),
+    );
     let pkg = &engine.state.packages[index];
     let (root, env) = (pkg.root_vertex, pkg.root_env);
     engine.eval_vertex(root);

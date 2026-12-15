@@ -132,10 +132,10 @@ impl RscueEvalRunner {
         opts.concrete |= extra.eval.concrete;
         opts.all_definitions |= extra.eval.all_definitions;
         if extra.eval.expression.is_some() {
-            opts.expression = extra.eval.expression.clone();
+            opts.expression.clone_from(&extra.eval.expression);
         }
         if extra.eval.package_name.is_some() {
-            opts.package_name = extra.eval.package_name.clone();
+            opts.package_name.clone_from(&extra.eval.package_name);
         }
         opts.load_options.build.include_tests |= opts.include_tests;
         opts.load_options.build.include_tools |= opts.include_tools;

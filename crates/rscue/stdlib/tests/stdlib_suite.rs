@@ -1299,7 +1299,12 @@ fn official_cue_txtar_parity() {
             .is_ok()
     );
     assert_eq!(
-        call_pkg(&reg, "time", "Unix", &[&int_v(1500000000), &int_v(123456)]),
+        call_pkg(
+            &reg,
+            "time",
+            "Unix",
+            &[&int_v(1_500_000_000), &int_v(123_456)]
+        ),
         str_v("2017-07-14T02:40:00.000123456Z")
     );
 

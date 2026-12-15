@@ -1224,7 +1224,7 @@ mod tests {
         ),
         (
             "x.y'/z",
-            r#"invalid char '\''"#,
+            r"invalid char '\''",
             r#"malformed import path "x.y'/z": invalid char '\''"#,
             r#"malformed file path "x.y'/z": invalid char '\''"#,
         ),
@@ -1310,7 +1310,7 @@ mod tests {
         ),
         (
             "x.y\\/z",
-            r#"invalid char '\\'"#,
+            r"invalid char '\\'",
             r#"malformed import path "x.y\\/z": invalid char '\\'"#,
             r#"malformed file path "x.y\\/z": invalid char '\\'"#,
         ),
@@ -1384,7 +1384,7 @@ mod tests {
         ),
         (
             "x.y/z'",
-            r#"invalid char '\''"#,
+            r"invalid char '\''",
             r#"malformed import path "x.y/z'": invalid char '\''"#,
             r#"malformed file path "x.y/z'": invalid char '\''"#,
         ),
@@ -1466,7 +1466,7 @@ mod tests {
         ),
         (
             "x.y/z\\",
-            r#"invalid char '\\'"#,
+            r"invalid char '\\'",
             r#"malformed import path "x.y/z\\": invalid char '\\'"#,
             r#"malformed file path "x.y/z\\": invalid char '\\'"#,
         ),
@@ -1584,7 +1584,7 @@ mod tests {
         ),
         (
             "\\temp\\foo",
-            r#"invalid char '\\'"#,
+            r"invalid char '\\'",
             r#"malformed import path "\\temp\\foo": invalid char '\\'"#,
             r#"malformed file path "\\temp\\foo": invalid char '\\'"#,
         ),

@@ -17,6 +17,7 @@ use rscue_hir::{
     compile_expr, compile_file, compile_package,
 };
 use rscue_parser::{AstArena, FallbackKind, FieldConstraint, parse_expr, parse_file};
+use std::fmt::Write as _;
 
 fn compile_single(src: &str) -> (HirPackageId, HirArena, VecDiagnosticSink) {
     let mut diags = VecDiagnosticSink::new();
@@ -1212,7 +1213,7 @@ fn all_universe_symbols_struct_attrs_operators_and_for_shadowing() {
 
     let mut src = String::from("package uni\n");
     for (i, (plain, dbl, _)) in pairs.iter().enumerate() {
-        src.push_str(&format!("p{i}: {plain}\nd{i}: {dbl}\n"));
+        let _ = write!(src, "p{i}: {plain}\nd{i}: {dbl}\n");
     }
     let (pkg_id, hir, diags) = compile_single(&src);
     assert!(!diags.has_errors(), "{:?}", diags.diagnostics());

@@ -143,7 +143,7 @@ fn has_required(val: &VertexValue, arena: &EvalArena, seen: &mut FxHashSet<Verte
         VertexValue::Struct(st) => st.fields.iter().any(|f| match f.constraint {
             FieldConstraint::Optional => false,
             FieldConstraint::Required => true,
-            _ => child(f.value),
+            FieldConstraint::None => child(f.value),
         }),
         VertexValue::List(list) => list.elems.iter().copied().any(child),
         _ => false,

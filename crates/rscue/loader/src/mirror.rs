@@ -266,7 +266,7 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
             || format!("tag {}@{digest}\n", location.reference(tag)),
             |destination| {
                 let mut location = location.clone();
-                location.tag = tag.unwrap_or(digest).to_owned();
+                tag.unwrap_or(digest).clone_into(&mut location.tag);
                 destination.push_manifest_with_media_type(&location, &raw.bytes, &raw.media_type)
             },
         )
@@ -299,7 +299,7 @@ fn fetch_module<'a>(
     validate_module_manifest(version, &manifest, &raw.media_type)
         .map_err(|error| registry_message(&error))?;
     // Go tags the top-level module with the OCI image manifest media type.
-    raw.media_type = IMAGE_MANIFEST_MEDIA_TYPE.to_owned();
+    IMAGE_MANIFEST_MEDIA_TYPE.clone_into(&mut raw.media_type);
     Ok(FetchedModule {
         version,
         manifest,

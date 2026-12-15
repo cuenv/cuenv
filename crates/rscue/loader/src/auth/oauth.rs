@@ -265,7 +265,7 @@ impl RegistryOAuth {
         if token.refresh_token.is_empty()
             && let Some((_, refresh)) = form.iter().find(|(k, _)| *k == "refresh_token")
         {
-            token.refresh_token = (*refresh).to_owned();
+            (*refresh).clone_into(&mut token.refresh_token);
         }
         Ok(token)
     }

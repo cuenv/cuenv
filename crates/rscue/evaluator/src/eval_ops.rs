@@ -1,6 +1,7 @@
 //! Expression evaluation, operators, stdlib/universe calls, comprehensions,
 //! and demand-driven deep materialization for `CueEvalEngine`.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use rscue_core::{
@@ -1436,7 +1437,7 @@ fn format_cue_float_interp(f: &rscue_core::CueFloat) -> String {
             s.push('.');
             s.push_str(&rest);
         }
-        s.push_str(&format!("E+{exp}"));
+        let _ = write!(s, "E+{exp}");
         s
     } else {
         f.to_string()

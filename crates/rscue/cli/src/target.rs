@@ -953,7 +953,7 @@ mod tests {
         // Empty defaults to "."
         let def = classify_inputs(Path::new("/repo"), &[], &fs);
         assert_eq!(def.cue_targets, vec!["."]);
-        assert!(def.data_files.is_empty());
+        assert_eq!(def.data_files, Vec::<DataFileSpec>::new());
 
         // Directory with dot in name is NOT treated as data file
         let mixed = classify_inputs(

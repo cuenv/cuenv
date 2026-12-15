@@ -267,7 +267,12 @@ pub trait TestCaseRunner {
         fs.read_dir(dir).map_or(0, |entries| {
             entries
                 .into_iter()
-                .filter(|e| e.is_file && e.file_name.ends_with(".cue"))
+                .filter(|e| {
+                    e.is_file
+                        && std::path::Path::new(&e.file_name)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+                })
                 .count()
         })
     }
