@@ -213,7 +213,7 @@ fn mirror_rejects_invalid_oci_repository_names_for_canonical_versions() {
             ),
         );
     }
-    assert!(source.requests().is_empty());
+    assert_eq!(source.requests(), [] as [std::string::String; 0]);
 }
 
 #[test]

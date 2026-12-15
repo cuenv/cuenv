@@ -244,11 +244,13 @@ pub struct CueLexer<'src> {
 
 impl<'src> CueLexer<'src> {
     /// Creates a new [`CueLexer`] with default configuration (`scan_comments = false`, `insert_commas = true`).
+    #[must_use]
     pub fn new(file_id: FileId, src: &'src str) -> Self {
         Self::with_config(file_id, src, LexerConfig::default())
     }
 
     /// Creates a new [`CueLexer`] with explicit [`LexerConfig`].
+    #[must_use]
     pub fn with_config(file_id: FileId, src: &'src str, config: LexerConfig) -> Self {
         let pos = if src.starts_with('\u{FEFF}') { 3 } else { 0 };
         Self {
@@ -831,7 +833,7 @@ impl<'src> CueLexer<'src> {
                 );
                 return EscapeOutcome::Invalid;
             }
-            val = val * (radix as u32) + (d as u32);
+            val = val * u32::from(radix) + u32::from(d);
             self.pos += 1;
         }
         if val > max_val {
@@ -1013,7 +1015,10 @@ impl<'src> CueLexer<'src> {
                 if self.has_hashes_at(self.pos, state.num_hashes) {
                     state.flags = state.flags.with(TokenFlags::HAS_ESCAPE);
                     self.pos += state.num_hashes;
-                    if let EscapeOutcome::Interpolation = self.scan_escape(&mut state, diags) {
+                    if matches!(
+                        self.scan_escape(&mut state, diags),
+                        EscapeOutcome::Interpolation
+                    ) {
                         self.quote_stack.push(state);
                         self.insert_eol = false;
                         self.allow_float_or_si = true;

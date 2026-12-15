@@ -17,6 +17,7 @@ pub struct VetCommand {
 }
 
 impl VetCommand {
+    #[must_use]
     pub fn new(args: VetArgs, all_errors: bool) -> Self {
         Self { args, all_errors }
     }

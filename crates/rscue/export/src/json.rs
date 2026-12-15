@@ -22,18 +22,21 @@ pub struct JsonExporter {
 impl JsonExporter {
     /// Creates a [`JsonExporter`] with the specified [`JsonOptions`].
     #[inline]
+    #[must_use]
     pub const fn new(options: JsonOptions) -> Self {
         Self { options }
     }
 
     /// Creates a pretty-printed [`JsonExporter`] matching `cue export --out json` defaults.
     #[inline]
+    #[must_use]
     pub const fn pretty() -> Self {
         Self::new(JsonOptions::pretty())
     }
 
     /// Creates a compact single-line [`JsonExporter`].
     #[inline]
+    #[must_use]
     pub const fn compact() -> Self {
         Self::new(JsonOptions::compact())
     }

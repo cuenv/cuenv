@@ -1,11 +1,11 @@
 #[derive(Clone, Copy)]
-pub(super) struct ByteCursor<'a> {
+pub struct ByteCursor<'a> {
     pub(super) src: &'a str,
     pub(super) bytes: &'a [u8],
     pub(super) pos: usize,
 }
 
-pub(super) enum EscapeError<'a> {
+pub enum EscapeError<'a> {
     Unterminated,
     Unknown(u8),
     ShortHex,

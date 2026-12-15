@@ -245,7 +245,7 @@ fn path_dir(path: &str, os: OsKind) -> String {
     let body = &path[vol_len..];
     let i = body.rfind(|c: char| os.is_sep(c as u8));
     let prefix = match i {
-        Some(pos) => &body[..pos + 1],
+        Some(pos) => &body[..=pos],
         None => "",
     };
     let dir = path_clean(prefix, os);
@@ -530,12 +530,12 @@ fn match_chunk<'a>(
         let b0 = chunk.as_bytes()[0];
         match b0 {
             b'[' => {
-                let r = if !failed {
+                let r = if failed {
+                    '\0'
+                } else {
                     let ch = s.chars().next().expect("non-empty");
                     s = &s[ch.len_utf8()..];
                     ch
-                } else {
-                    '\0'
                 };
                 chunk = &chunk[1..];
                 let negated = if let Some(rest) = chunk.strip_prefix('^') {

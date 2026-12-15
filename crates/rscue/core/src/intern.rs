@@ -15,12 +15,14 @@ impl PkgId {
 
     /// Creates a [`PkgId`] from a raw `u32`.
     #[inline]
+    #[must_use]
     pub const fn new(raw: u32) -> Self {
         Self(raw)
     }
 
     /// Returns the underlying `u32` value.
     #[inline]
+    #[must_use]
     pub const fn raw(self) -> u32 {
         self.0
     }
@@ -42,18 +44,21 @@ impl StrId {
 
     /// Creates a [`StrId`] from a raw `u32`.
     #[inline]
+    #[must_use]
     pub const fn new(raw: u32) -> Self {
         Self(raw)
     }
 
     /// Returns the underlying `u32` value.
     #[inline]
+    #[must_use]
     pub const fn raw(self) -> u32 {
         self.0
     }
 
     /// Returns the index as `usize`.
     #[inline]
+    #[must_use]
     pub const fn index(self) -> usize {
         self.0 as usize
     }
@@ -82,24 +87,28 @@ pub enum LabelKind {
 impl LabelKind {
     /// Returns `true` if this is a definition (`#...` or `_#...`).
     #[inline]
+    #[must_use]
     pub const fn is_definition(self) -> bool {
         matches!(self, Self::Definition | Self::HiddenDefinition)
     }
 
     /// Returns `true` if this is a package-private hidden label (`_...` or `_#...`).
     #[inline]
+    #[must_use]
     pub const fn is_hidden(self) -> bool {
         matches!(self, Self::Hidden | Self::HiddenDefinition)
     }
 
     /// Returns `true` if this is a regular data field.
     #[inline]
+    #[must_use]
     pub const fn is_regular(self) -> bool {
         matches!(self, Self::Regular)
     }
 
     /// Returns `true` if this label is visible across package boundaries.
     #[inline]
+    #[must_use]
     pub const fn is_exported(self) -> bool {
         matches!(self, Self::Regular | Self::Definition)
     }
@@ -144,18 +153,21 @@ impl LabelId {
 
     /// Returns the raw packed `u32`.
     #[inline]
+    #[must_use]
     pub const fn raw(self) -> u32 {
         self.0
     }
 
     /// Returns `true` if this is not [`LabelId::INVALID`].
     #[inline]
+    #[must_use]
     pub const fn is_valid(self) -> bool {
         (self.0 >> KIND_SHIFT) != INVALID_KIND_BITS
     }
 
     /// Returns the [`LabelKind`] encoded in the top 3 bits.
     #[inline]
+    #[must_use]
     pub const fn kind(self) -> LabelKind {
         match LabelKind::from_bits(self.0 >> KIND_SHIFT) {
             Some(kind) => kind,
@@ -170,24 +182,28 @@ impl LabelId {
 
     /// Returns `true` if this label is a definition (`#...` or `_#...`).
     #[inline]
+    #[must_use]
     pub const fn is_definition(self) -> bool {
         self.kind().is_definition()
     }
 
     /// Returns `true` if this label is package-hidden (`_...` or `_#...`).
     #[inline]
+    #[must_use]
     pub const fn is_hidden(self) -> bool {
         self.kind().is_hidden()
     }
 
     /// Returns `true` if this label is a regular data field.
     #[inline]
+    #[must_use]
     pub const fn is_regular(self) -> bool {
         self.kind().is_regular()
     }
 
     /// Returns `true` if this label is exported across packages (`Regular` or `Definition`).
     #[inline]
+    #[must_use]
     pub const fn is_exported(self) -> bool {
         self.kind().is_exported()
     }
@@ -195,10 +211,10 @@ impl LabelId {
 
 impl fmt::Display for LabelId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if !self.is_valid() {
-            f.write_str("<invalid-label>")
-        } else {
+        if self.is_valid() {
             write!(f, "label({:?}:{})", self.kind(), self.payload())
+        } else {
+            f.write_str("<invalid-label>")
         }
     }
 }
@@ -250,11 +266,13 @@ pub struct FxInterner {
 
 impl FxInterner {
     /// Creates a new [`FxInterner`] with default capacity.
+    #[must_use]
     pub fn new() -> Self {
         Self::with_capacity(64)
     }
 
     /// Creates a new [`FxInterner`] pre-sized for `expected_strings` unique strings.
+    #[must_use]
     pub fn with_capacity(expected_strings: usize) -> Self {
         let bucket_cap = (expected_strings.max(16) * 2).next_power_of_two();
         Self {
@@ -269,12 +287,14 @@ impl FxInterner {
 
     /// Returns the number of unique interned strings.
     #[inline]
+    #[must_use]
     pub fn str_count(&self) -> usize {
         self.spans.len()
     }
 
     /// Returns the number of unique package-scoped hidden labels.
     #[inline]
+    #[must_use]
     pub fn hidden_label_count(&self) -> usize {
         self.hidden_entries.len()
     }

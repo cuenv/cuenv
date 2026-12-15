@@ -40,12 +40,14 @@ pub struct CueBoundChecker {
 }
 
 impl CueBoundChecker {
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             promote_float_bounds: false,
         }
     }
 
+    #[must_use]
     pub const fn with_float_promotion(promote: bool) -> Self {
         Self {
             promote_float_bounds: promote,
@@ -63,6 +65,7 @@ pub enum BoundDomain {
 }
 
 impl BoundDomain {
+    #[must_use]
     pub fn unify(self, other: Self) -> Option<Self> {
         match (self, other) {
             (Self::Any, x) | (x, Self::Any) => Some(x),
@@ -72,6 +75,7 @@ impl BoundDomain {
     }
 }
 
+#[must_use]
 pub fn bound_domain(b: &BoundConstraint) -> BoundDomain {
     match b.op {
         BoundOp::Match | BoundOp::NotMatch => BoundDomain::String,
@@ -503,6 +507,7 @@ fn check_ord_number(
 }
 
 #[inline]
+#[must_use]
 pub fn ord_matches(op: BoundOp, ord: Ordering) -> bool {
     match op {
         BoundOp::Lt => ord == Ordering::Less,
@@ -1143,6 +1148,7 @@ pub struct CueCycleDetector {
 }
 
 impl CueCycleDetector {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -1289,28 +1295,25 @@ impl CueDefaultResolver {
 
             if is_marked_disjunction {
                 // Apply Rules M0–M3
-                match bval {
-                    VertexValue::Disjunction(inner) => {
-                        for v in &inner.variants {
-                            push_unique_branch(&mut flat_vals, v.vertex, arena, &ops);
-                        }
-                        if is_marked {
-                            // M1 / M2: keep inner default if any, else entire value
-                            if let Some(idv) = inner.default_vertex {
-                                push_unique_branch(&mut default_candidates, idv, arena, &ops);
-                            } else {
-                                let whole = arena.alloc_val(VertexValue::Disjunction(inner), span);
-                                push_unique_branch(&mut default_candidates, whole, arena, &ops);
-                            }
-                        }
-                        // M3: if !is_marked, strip inner defaults!
+                if let VertexValue::Disjunction(inner) = bval {
+                    for v in &inner.variants {
+                        push_unique_branch(&mut flat_vals, v.vertex, arena, &ops);
                     }
-                    _ => {
-                        push_unique_branch(&mut flat_vals, bid, arena, &ops);
-                        if is_marked {
-                            // M1
-                            push_unique_branch(&mut default_candidates, bid, arena, &ops);
+                    if is_marked {
+                        // M1 / M2: keep inner default if any, else entire value
+                        if let Some(idv) = inner.default_vertex {
+                            push_unique_branch(&mut default_candidates, idv, arena, &ops);
+                        } else {
+                            let whole = arena.alloc_val(VertexValue::Disjunction(inner), span);
+                            push_unique_branch(&mut default_candidates, whole, arena, &ops);
                         }
+                    }
+                    // M3: if !is_marked, strip inner defaults!
+                } else {
+                    push_unique_branch(&mut flat_vals, bid, arena, &ops);
+                    if is_marked {
+                        // M1
+                        push_unique_branch(&mut default_candidates, bid, arena, &ops);
                     }
                 }
             } else {
@@ -1359,13 +1362,16 @@ impl CueDefaultResolver {
                     consider_bottom(depth, bot);
                 }
             }
-            return VertexValue::Bottom(best_bottom.map(|(_, b)| b).unwrap_or_else(|| {
-                BottomPayload::new(
-                    BottomKind::Conflict,
-                    "empty disjunction (all branches failed)",
-                    span,
-                )
-            }));
+            return VertexValue::Bottom(best_bottom.map_or_else(
+                || {
+                    BottomPayload::new(
+                        BottomKind::Conflict,
+                        "empty disjunction (all branches failed)",
+                        span,
+                    )
+                },
+                |(_, b)| b,
+            ));
         }
 
         if flat_vals.len() == 1 {
@@ -1515,27 +1521,7 @@ pub(crate) fn branches_equivalent(
                     return false;
                 }
             }
-            if sa.closed_sets.len() != sb.closed_sets.len() {
-                if sa.is_closed {
-                    // Check that effective closedness constraints allow the exact same field set.
-                    let all_allowed_match = sa.closed_sets.iter().all(|csa| {
-                        sb.closed_sets.iter().any(|csb| {
-                            csa.is_open == csb.is_open
-                                && csa.allowed_fields.len() == csb.allowed_fields.len()
-                                && csa
-                                    .allowed_fields
-                                    .iter()
-                                    .all(|l| csb.allowed_fields.contains(l))
-                                && csa.patterns.len() == csb.patterns.len()
-                        })
-                    });
-                    if !all_allowed_match {
-                        return false;
-                    }
-                } else {
-                    return false;
-                }
-            } else {
+            if sa.closed_sets.len() == sb.closed_sets.len() {
                 for (csa, csb) in sa.closed_sets.iter().zip(sb.closed_sets.iter()) {
                     if csa.is_open != csb.is_open
                         || csa.allowed_fields.len() != csb.allowed_fields.len()
@@ -1548,6 +1534,24 @@ pub(crate) fn branches_equivalent(
                         return false;
                     }
                 }
+            } else if sa.is_closed {
+                // Check that effective closedness constraints allow the exact same field set.
+                let all_allowed_match = sa.closed_sets.iter().all(|csa| {
+                    sb.closed_sets.iter().any(|csb| {
+                        csa.is_open == csb.is_open
+                            && csa.allowed_fields.len() == csb.allowed_fields.len()
+                            && csa
+                                .allowed_fields
+                                .iter()
+                                .all(|l| csb.allowed_fields.contains(l))
+                            && csa.patterns.len() == csb.patterns.len()
+                    })
+                });
+                if !all_allowed_match {
+                    return false;
+                }
+            } else {
+                return false;
             }
             for slot_a in &sa.fields {
                 let Some(slot_b) = sb.get_field(slot_a.label) else {
@@ -1715,6 +1719,7 @@ pub struct CueUnifier<B = CueBoundChecker, C = CueClosednessPolicy, D = CueDefau
 }
 
 impl CueUnifier<CueBoundChecker, CueClosednessPolicy, CueDefaultResolver> {
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             bounds: CueBoundChecker::new(),
@@ -2074,28 +2079,28 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let lhs_id = lhs_vid.unwrap_or_else(|| ctx.arena_mut().alloc_val(lhs.clone(), span));
         let rhs_id = rhs_vid.unwrap_or_else(|| ctx.arena_mut().alloc_val(rhs.clone(), span));
 
-        let (lhs_variants, lhs_def): (SmallVec<[DisjunctBranch; 4]>, Option<VertexId>) = match lhs {
-            VertexValue::Disjunction(d) => (d.variants.clone(), d.default_vertex),
-            _ => {
+        let (lhs_variants, lhs_def): (SmallVec<[DisjunctBranch; 4]>, Option<VertexId>) =
+            if let VertexValue::Disjunction(d) = lhs {
+                (d.variants.clone(), d.default_vertex)
+            } else {
                 let mut v = SmallVec::new();
                 v.push(DisjunctBranch {
                     is_default: false,
                     vertex: lhs_id,
                 });
                 (v, None)
-            }
-        };
-        let (rhs_variants, rhs_def): (SmallVec<[DisjunctBranch; 4]>, Option<VertexId>) = match rhs {
-            VertexValue::Disjunction(d) => (d.variants.clone(), d.default_vertex),
-            _ => {
+            };
+        let (rhs_variants, rhs_def): (SmallVec<[DisjunctBranch; 4]>, Option<VertexId>) =
+            if let VertexValue::Disjunction(d) = rhs {
+                (d.variants.clone(), d.default_vertex)
+            } else {
                 let mut v = SmallVec::new();
                 v.push(DisjunctBranch {
                     is_default: false,
                     vertex: rhs_id,
                 });
                 (v, None)
-            }
-        };
+            };
 
         let total_pairs = lhs_variants.len() * rhs_variants.len();
         let mut unified_branches = Vec::with_capacity(total_pairs);
@@ -2641,8 +2646,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     | (rscue_core::ValueKind::Bool, VertexValue::Bool(_))
                     | (rscue_core::ValueKind::List, VertexValue::List(_))
                     | (rscue_core::ValueKind::Struct, VertexValue::Struct(_))
-                    | (_, VertexValue::Validator(_))
-                    | (_, VertexValue::Bound(_))
+                    | (_, VertexValue::Validator(_) | VertexValue::Bound(_))
             );
             if mismatch {
                 return VertexValue::bottom(
@@ -3028,10 +3032,10 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
 
         ctx.check_closedness_on_struct(&mut out, span);
         let res = VertexValue::struct_val(out);
-        if !combined_validators.is_empty() {
-            self.validate_concrete_against_list(&res, &combined_validators, span, ctx)
-        } else {
+        if combined_validators.is_empty() {
             res
+        } else {
+            self.validate_concrete_against_list(&res, &combined_validators, span, ctx)
         }
     }
 
@@ -3258,8 +3262,7 @@ fn lazy_unify_list_elem(
         .conjuncts
         .first()
         .or_else(|| ctx.arena().vertex(eb).conjuncts.first())
-        .map(|c| c.env)
-        .unwrap_or_else(|| crate::graph::EnvId::from_raw(0));
+        .map_or_else(|| crate::graph::EnvId::from_raw(0), |c| c.env);
     let mut conjs = smallvec::SmallVec::new();
     conjs.push(crate::graph::Conjunct {
         env,
@@ -3287,6 +3290,7 @@ fn lazy_unify_list_elem(
 
 /// Structural equality (`==` semantics) for two [`VertexValue`]s.
 /// Returns `None` if either value is incomplete/non-concrete (`==` requires concrete values).
+#[must_use]
 pub fn vertex_values_structurally_equal(
     a: &VertexValue,
     b: &VertexValue,
@@ -3419,6 +3423,7 @@ pub fn vertex_values_structurally_equal(
 }
 
 #[inline]
+#[must_use]
 pub fn unwrap_default_val<'a>(mut v: &'a VertexValue, arena: &'a EvalArena) -> &'a VertexValue {
     while let VertexValue::Disjunction(d) = v {
         match d.default_vertex {
@@ -3430,6 +3435,7 @@ pub fn unwrap_default_val<'a>(mut v: &'a VertexValue, arena: &'a EvalArena) -> &
 }
 
 #[inline]
+#[must_use]
 pub fn is_incomplete_value(v: &VertexValue) -> bool {
     matches!(
         v,
@@ -3448,14 +3454,17 @@ pub fn is_incomplete_value(v: &VertexValue) -> bool {
 }
 
 /// Checks whether `val` or any non-optional regular child/element contains a hard error bottom.
+#[must_use]
 pub fn has_hard_bottom_recursive(val: &VertexValue, arena: &EvalArena) -> bool {
     extract_first_hard_bottom(val, arena).is_some()
 }
 
+#[must_use]
 pub fn has_any_hard_or_immediate_bottom(val: &VertexValue, arena: &EvalArena) -> bool {
     matches!(val, VertexValue::Bottom(_)) || has_hard_bottom_recursive(val, arena)
 }
 
+#[must_use]
 pub fn extract_first_hard_bottom(val: &VertexValue, arena: &EvalArena) -> Option<BottomPayload> {
     let mut visited: Option<FxHashSet<usize>> = None;
     extract_first_hard_bottom_inner(val, arena, &mut visited, 0)
@@ -3701,6 +3710,7 @@ fn extract_first_hard_bottom_inner(
     }
 }
 
+#[must_use]
 pub fn kind_label(v: &VertexValue) -> &'static str {
     match v {
         VertexValue::Top => "_",

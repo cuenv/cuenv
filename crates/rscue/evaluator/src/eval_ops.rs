@@ -35,7 +35,7 @@ use crate::lattice::{
 use crate::traits::{BoundChecker, ClosednessPolicy, CycleDetector, DefaultResolver, Unifier};
 use crate::value_view::{ArenaView, materialized_to_vertex_value};
 
-pub(crate) enum CompYield {
+pub enum CompYield {
     HirStruct {
         struct_id: HirStructId,
         env: EnvId,
@@ -49,7 +49,7 @@ pub(crate) enum CompYield {
 // ============================================================================
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn eval_expr_with_policies<R, B, C, CD, DR>(
+pub fn eval_expr_with_policies<R, B, C, CD, DR>(
     expr_id: HirExprId,
     env: EnvId,
     close_mode: CloseMode,
@@ -1246,7 +1246,7 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
-    let part_list: SmallVec<[_; 8]> = state.hir.interp_parts(parts).iter().cloned().collect();
+    let part_list: SmallVec<[_; 8]> = state.hir.interp_parts(parts).iter().copied().collect();
     if is_bytes {
         let mut buf: Vec<u8> = Vec::new();
         for p in part_list {
@@ -1848,56 +1848,49 @@ where
         None => 0,
     };
 
-    let hi = match high {
-        Some(he) => {
-            let hv = eval_expr_with_policies(
-                he,
-                env,
-                CloseMode::Open,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            );
-            match unwrap_default_val(&state.arena.vertex(hv).value, &state.arena) {
-                VertexValue::Int {
-                    concrete: Some(i), ..
-                } => i.to_i64().unwrap_or(-1),
-                VertexValue::Bottom(b)
-                    if matches!(
-                        b.kind,
-                        BottomKind::Cycle | BottomKind::Incomplete | BottomKind::StructuralCycle
-                    ) =>
-                {
-                    return state.arena.alloc_val(VertexValue::Bottom(b.clone()), span);
-                }
-                _ => {
-                    return state.arena.alloc_val(
-                        VertexValue::bottom(
-                            BottomKind::EvalError,
-                            "invalid slice high bound",
-                            span,
-                        ),
-                        span,
-                    );
-                }
+    let hi = if let Some(he) = high {
+        let hv = eval_expr_with_policies(
+            he,
+            env,
+            CloseMode::Open,
+            state,
+            unifier,
+            bound_checker,
+            closedness,
+            cycle_detector,
+            default_resolver,
+        );
+        match unwrap_default_val(&state.arena.vertex(hv).value, &state.arena) {
+            VertexValue::Int {
+                concrete: Some(i), ..
+            } => i.to_i64().unwrap_or(-1),
+            VertexValue::Bottom(b)
+                if matches!(
+                    b.kind,
+                    BottomKind::Cycle | BottomKind::Incomplete | BottomKind::StructuralCycle
+                ) =>
+            {
+                return state.arena.alloc_val(VertexValue::Bottom(b.clone()), span);
             }
-        }
-        None => {
-            if list.is_open {
+            _ => {
                 return state.arena.alloc_val(
-                    VertexValue::bottom(
-                        BottomKind::Incomplete,
-                        "cannot omit high bound on open list",
-                        span,
-                    ),
+                    VertexValue::bottom(BottomKind::EvalError, "invalid slice high bound", span),
                     span,
                 );
             }
-            list.elems.len() as i64
         }
+    } else {
+        if list.is_open {
+            return state.arena.alloc_val(
+                VertexValue::bottom(
+                    BottomKind::Incomplete,
+                    "cannot omit high bound on open list",
+                    span,
+                ),
+                span,
+            );
+        }
+        list.elems.len() as i64
     };
 
     if lo < 0 || hi < lo || (hi as usize) > list.elems.len() {
@@ -3431,7 +3424,7 @@ fn eval_div(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Spa
 // ============================================================================
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn expand_comprehension_with_policies<R, B, C, CD, DR>(
+pub fn expand_comprehension_with_policies<R, B, C, CD, DR>(
     comp_id: HirComprehensionId,
     env: EnvId,
     close_mode: CloseMode,
@@ -3491,7 +3484,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn expand_comprehension_raw<R, B, C, CD, DR>(
+pub fn expand_comprehension_raw<R, B, C, CD, DR>(
     comp_id: HirComprehensionId,
     env: EnvId,
     close_mode: CloseMode,
@@ -4026,7 +4019,7 @@ fn embeds_default(field: &Vertex, hir: &HirArena) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
+pub fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     id: VertexId,
     depth: usize,
     state: &mut EngineState<'_, R>,
@@ -4219,7 +4212,7 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
 // alternative has failed do we need to inspect fields after the first
 // conflict. This keeps the normal short-circuit path for recursive schemas.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn normalize_checked_disjunction<R, B, C, CD, DR>(
+pub fn normalize_checked_disjunction<R, B, C, CD, DR>(
     branches: Vec<(bool, VertexId)>,
     has_defaults: bool,
     span: Span,
@@ -4296,7 +4289,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
+pub fn materialize_regular_for_disjunction<R, B, C, CD, DR>(
     id: VertexId,
     depth: usize,
     state: &mut EngineState<'_, R>,
@@ -4510,7 +4503,7 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
 // ============================================================================
 
 /// Comprehension bindings and aliases introduce names without changing self.
-pub(crate) fn enclosing_value(mut env: EnvId, arena: &EvalArena) -> Option<VertexId> {
+pub fn enclosing_value(mut env: EnvId, arena: &EvalArena) -> Option<VertexId> {
     loop {
         let frame = arena.env(env);
         if matches!(
@@ -4524,7 +4517,7 @@ pub(crate) fn enclosing_value(mut env: EnvId, arena: &EvalArena) -> Option<Verte
 }
 
 #[inline]
-pub(crate) fn walk_env_depth(mut env: EnvId, depth: u16, arena: &EvalArena) -> Option<EnvId> {
+pub fn walk_env_depth(mut env: EnvId, depth: u16, arena: &EvalArena) -> Option<EnvId> {
     let mut remaining = depth;
     loop {
         let frame = arena.env(env);
@@ -4539,7 +4532,7 @@ pub(crate) fn walk_env_depth(mut env: EnvId, depth: u16, arena: &EvalArena) -> O
 }
 
 #[inline]
-pub(crate) fn current_allow_siblings<R>(mut env: EnvId, state: &EngineState<'_, R>) -> bool {
+pub fn current_allow_siblings<R>(mut env: EnvId, state: &EngineState<'_, R>) -> bool {
     loop {
         let frame = state.arena.env(env);
         if let Some(ep) = frame.eval_pkg {
@@ -4553,7 +4546,7 @@ pub(crate) fn current_allow_siblings<R>(mut env: EnvId, state: &EngineState<'_, 
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn lookup_let_slot<R, B, C, CD, DR>(
+pub fn lookup_let_slot<R, B, C, CD, DR>(
     env: EnvId,
     slot: u32,
     span: Span,
@@ -4755,7 +4748,7 @@ where
     }
 }
 
-pub(crate) fn eval_universe(sym: UniverseSymbol) -> VertexValue {
+pub fn eval_universe(sym: UniverseSymbol) -> VertexValue {
     let span = Span::dummy();
     match sym {
         UniverseSymbol::SelfValue => VertexValue::bottom(
@@ -4927,7 +4920,7 @@ fn float_range_type(lo: &str, hi: &str, span: Span) -> VertexValue {
     }
 }
 
-pub(crate) fn comprehension_tests_bottom(comp_id: HirComprehensionId, hir: &HirArena) -> bool {
+pub fn comprehension_tests_bottom(comp_id: HirComprehensionId, hir: &HirArena) -> bool {
     let comp = hir.comprehension(comp_id);
     for &cid in hir.clause_list(comp.clauses) {
         if let HirClause::If { cond, .. } = hir.clause(cid)
@@ -4950,7 +4943,7 @@ fn expr_has_bottom_test(expr_id: HirExprId, hir: &HirArena) -> bool {
     }
 }
 
-pub(crate) fn resolve_tag_attr_value(
+pub fn resolve_tag_attr_value(
     body: &str,
     tags: &[TagBinding],
     inject_vars: bool,
@@ -5065,7 +5058,7 @@ fn resolve_builtin_tag_var(var: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn apply_inherited_closed_to_value(
+pub fn apply_inherited_closed_to_value(
     val: &mut VertexValue,
     env: EnvId,
     span: Span,

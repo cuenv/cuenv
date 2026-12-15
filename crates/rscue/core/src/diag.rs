@@ -40,6 +40,7 @@ impl SecondarySpan {
     }
 
     /// Creates a secondary span without an explanatory label.
+    #[must_use]
     pub fn bare(span: Span) -> Self {
         Self {
             span,
@@ -100,6 +101,7 @@ impl Diagnostic {
     }
 
     /// Attaches an unlabeled secondary span.
+    #[must_use]
     pub fn with_secondary_span(mut self, span: Span) -> Self {
         self.secondary.push(SecondarySpan::bare(span));
         self
@@ -113,6 +115,7 @@ impl Diagnostic {
 
     /// Returns the primary span if it is not a dummy span.
     #[inline]
+    #[must_use]
     pub fn primary_span(&self) -> Option<Span> {
         (!self.span.is_dummy()).then_some(self.span)
     }
@@ -199,18 +202,21 @@ pub struct VecDiagnosticSink {
 
 impl VecDiagnosticSink {
     /// Creates an empty [`VecDiagnosticSink`].
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Returns all recorded diagnostics in emission order.
     #[inline]
+    #[must_use]
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
 
     /// Consumes the sink and returns the collected diagnostics.
     #[inline]
+    #[must_use]
     pub fn into_diagnostics(self) -> Vec<Diagnostic> {
         self.diagnostics
     }
@@ -302,6 +308,6 @@ mod tests {
         let drained = sink.take();
         assert_eq!(drained.len(), 4);
         assert!(!sink.has_errors());
-        assert!(sink.diagnostics().is_empty());
+        assert_eq!(sink.diagnostics(), []);
     }
 }

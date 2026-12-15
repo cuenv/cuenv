@@ -22,6 +22,7 @@ use rscue_core::value::{
 use crate::helpers::{check_not_bottom, is_incomplete_kind, unify_values, unwrap_default};
 
 /// Returns `true` if `src` is valid YAML (single document or stream).
+#[must_use]
 pub fn is_valid_yaml(src: &[u8]) -> bool {
     unmarshal_yaml_stream(src).is_ok()
 }
@@ -158,10 +159,10 @@ fn emit_yaml_value(
                 match elem_u.kind() {
                     ValueKind::Struct => {
                         let has_fields = elem_u.iter_fields().any(|(i, _)| i.is_exported_data());
-                        if !has_fields {
-                            out.push_str("{}");
-                        } else {
+                        if has_fields {
                             emit_yaml_value(elem_u, indent + 2, false, out)?;
+                        } else {
+                            out.push_str("{}");
                         }
                     }
                     ValueKind::List if elem_u.list_len() == 0 => {

@@ -13,7 +13,7 @@ use crate::runner::{
     CaseOutcome, CaseSource, ConformanceError, CueCommand, TestCaseInput, exec_command_with_timeout,
 };
 
-pub(crate) fn run_cli_case(
+pub fn run_cli_case(
     bin: &Path,
     case: &TestCaseInput,
     timeout: Option<Duration>,

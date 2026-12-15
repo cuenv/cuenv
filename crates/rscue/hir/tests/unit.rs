@@ -787,7 +787,7 @@ fn alias_and_let_collisions_keep_scope_specific_diagnostics() {
 
 #[test]
 fn eager_literals_interpolations_numbers_postfix_and_disjunctions() {
-    let src = r###"
+    let src = r##"
 package literals
 
 iDec: 42
@@ -821,7 +821,7 @@ sliceCall: fn(xs[1:3], xs...)
 fn: _
 xs: [1, 2, 3, 4]
 base: { a: 1 }
-"###;
+"##;
 
     let (pkg_id, hir, diags) = compile_single(src);
     assert!(
@@ -1086,12 +1086,12 @@ fn static_dispatch_traits_arena_and_hir_visitor() {
         compiler.compile_file(file, ast, PkgId::new(42), hir, diags)
     }
 
-    let src = r#"
+    let src = r"
 package trait_test
 
 a: b: !=0
 c: [for x in [1, 2] { -x }]
-"#;
+";
     let mut diags = VecDiagnosticSink::new();
     let (file, ast) = parse_file(FileId::new(0), src, &mut diags);
     let mut hir = HirArena::new();

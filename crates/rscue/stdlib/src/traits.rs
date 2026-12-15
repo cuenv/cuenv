@@ -57,6 +57,7 @@ pub enum StdlibMember {
 impl StdlibMember {
     /// Returns the builtin handle if this member is a [`StdlibMember::Builtin`].
     #[inline]
+    #[must_use]
     pub fn as_builtin(&self) -> Option<&Arc<dyn BuiltinFn>> {
         match self {
             Self::Builtin(b) => Some(b),
@@ -66,6 +67,7 @@ impl StdlibMember {
 
     /// Returns the constant value if this member is a [`StdlibMember::Constant`].
     #[inline]
+    #[must_use]
     pub fn as_constant(&self) -> Option<&MaterializedValue> {
         match self {
             Self::Constant(v) => Some(v),
@@ -305,6 +307,7 @@ pub struct DefaultStdlibRegistry {
 
 impl DefaultStdlibRegistry {
     /// Creates an empty [`DefaultStdlibRegistry`] without any pre-registered packages.
+    #[must_use]
     pub fn empty() -> Self {
         Self {
             packages: FxHashMap::default(),
@@ -314,6 +317,7 @@ impl DefaultStdlibRegistry {
 
     /// Creates a [`DefaultStdlibRegistry`] pre-populated with universe builtins (`""`)
     /// and all standard library packages.
+    #[must_use]
     pub fn new() -> Self {
         let mut reg = Self::empty();
         crate::pkg::register_all_packages(&mut reg);
@@ -361,12 +365,14 @@ impl DefaultStdlibRegistry {
 
     /// Returns the number of registered packages (including `""` universe if present).
     #[inline]
+    #[must_use]
     pub fn len(&self) -> usize {
         self.packages.len()
     }
 
     /// Returns `true` if no packages are registered.
     #[inline]
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.packages.is_empty()
     }

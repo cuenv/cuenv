@@ -281,13 +281,13 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum FetchMode {
+pub enum FetchMode {
     CacheOnly,
     AllowDownload,
 }
 
 /// Selects candidate modules and locates their sources for package lookup.
-pub(crate) trait PackageLookup {
+pub trait PackageLookup {
     fn version_for_module(&self, prefix: &str, query: &str) -> Result<Option<Version>, TidyError>;
     fn fetch(
         &self,
@@ -350,7 +350,7 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements, Q: PackageRequirements>
 }
 
 /// Ports Go's `modload.ResolveAbsolutePackage`, independently of the working module.
-pub(crate) fn resolve_absolute_package(
+pub fn resolve_absolute_package(
     fs: &impl FileSystem,
     package: &str,
     lookup: &impl PackageLookup,
@@ -466,7 +466,7 @@ impl PackageLocation {
 }
 
 /// Ports Go's `modpkgload.Packages.load` diagnostic for a missing package qualifier match.
-pub(crate) fn missing_package_files(qualifier: &str, excluded: usize) -> String {
+pub fn missing_package_files(qualifier: &str, excluded: usize) -> String {
     let mut reason = format!(
         "no files in package directory with package name {}",
         go_quote(qualifier, '"')
@@ -478,7 +478,7 @@ pub(crate) fn missing_package_files(qualifier: &str, excluded: usize) -> String 
 }
 
 /// Ports Go's modpkgload.AmbiguousImportError.Error.
-pub(crate) fn ambiguous_import<'a>(
+pub fn ambiguous_import<'a>(
     import: &str,
     locations: impl Iterator<Item = (&'a Version, &'a Path)>,
 ) -> LoaderError {

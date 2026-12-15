@@ -372,7 +372,7 @@ pub(super) fn modfile_from_requirements(
     defaults: &BTreeMap<String, String>,
     replaces: Option<&ModuleFile>,
 ) -> ModuleFile {
-    let directives = replaces.map(output_directives).unwrap_or_default();
+    let directives = replaces.map_or_default(output_directives);
     let deps = roots
         .versions
         .iter()

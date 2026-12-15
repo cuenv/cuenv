@@ -43,6 +43,7 @@ pub struct DataDocument {
 }
 
 impl DataDocument {
+    #[must_use]
     pub fn display_name(&self) -> String {
         if self.doc_index == 0 {
             rawarg::decode(self.path.as_os_str()).into_owned()
@@ -248,6 +249,7 @@ pub fn parse_data_file<F: FileSystem>(
 }
 
 /// Converts a [`MaterializedValue`] into a standalone CUE source file string.
+#[must_use]
 pub fn materialized_to_cue_file(val: &MaterializedValue, package_name: Option<&str>) -> String {
     let mut out = String::new();
     if let Some(pkg) = package_name
@@ -273,6 +275,7 @@ pub fn materialized_to_cue_file(val: &MaterializedValue, package_name: Option<&s
 }
 
 /// Converts a [`MaterializedValue`] into a CUE expression string (structs keep `{ ... }`).
+#[must_use]
 pub fn materialized_to_cue_expr(val: &MaterializedValue) -> String {
     let mut out = String::new();
     write_cue_expr(val, 0, &mut out);
@@ -901,6 +904,7 @@ fn run_eval_loaded(
 }
 
 /// Checks whether `batch.diagnostics` has any `Severity::Error` diagnostics.
+#[must_use]
 pub fn has_diagnostic_errors(diags: &[Diagnostic]) -> bool {
     diags.iter().any(|d| d.severity == Severity::Error)
 }

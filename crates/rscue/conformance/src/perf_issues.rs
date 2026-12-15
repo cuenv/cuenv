@@ -337,6 +337,7 @@ pub fn verify_export_parity_at_depth<S: PerfScenario, R: TestCaseRunner, O: Diff
 }
 
 /// Formats a compact single-measurement cell (`"1.23 ms"` or `">1500 ms (TO)"` or `"ERR"`).
+#[must_use]
 pub fn format_measurement_cell(m: Option<&ScalingMeasurement>) -> String {
     match m {
         None => "-".to_string(),
@@ -348,6 +349,7 @@ pub fn format_measurement_cell(m: Option<&ScalingMeasurement>) -> String {
 
 /// Renders an aligned ASCII/Markdown table comparing `rscue-evaluator`, `rscue-cli`, and `go-cue`
 /// across a scenario's depths.
+#[must_use]
 pub fn format_scaling_table(
     scenario_id: &str,
     eval_curve: &[ScalingMeasurement],
@@ -569,11 +571,13 @@ pub struct Issue4513OrderScenario {
 
 impl Issue4513OrderScenario {
     /// `pipelines` declared before `tasks` (triggers exponential blowup in unfixed Go `cue`).
+    #[must_use]
     pub const fn forward() -> Self {
         Self { forward: true }
     }
 
     /// `pipelines` declared after `tasks` (control).
+    #[must_use]
     pub const fn reverse() -> Self {
         Self { forward: false }
     }
@@ -663,6 +667,7 @@ pub struct Issue4540InlineUnionScenario {
 }
 
 impl Issue4540InlineUnionScenario {
+    #[must_use]
     pub const fn inline() -> Self {
         Self {
             inline: true,
@@ -670,6 +675,7 @@ impl Issue4540InlineUnionScenario {
         }
     }
 
+    #[must_use]
     pub const fn inline_reversed() -> Self {
         Self {
             inline: true,
@@ -677,6 +683,7 @@ impl Issue4540InlineUnionScenario {
         }
     }
 
+    #[must_use]
     pub const fn named() -> Self {
         Self {
             inline: false,
@@ -684,6 +691,7 @@ impl Issue4540InlineUnionScenario {
         }
     }
 
+    #[must_use]
     pub const fn named_reversed() -> Self {
         Self {
             inline: false,
@@ -843,6 +851,7 @@ impl Issue4548LetConflictSuite {
     pub const ISSUE_URL: &'static str = "https://github.com/cue-lang/cue/issues/4548";
 
     /// Constructs the canonical 11 `let`-conflict cases from `cue-lang/cue#4548`.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             cases: [
@@ -928,11 +937,13 @@ impl Issue4548LetConflictSuite {
     }
 
     /// Returns all 11 canonical `cue export` cases in issue order.
+    #[must_use]
     pub fn cases(&self) -> &[Issue4548Case] {
         &self.cases
     }
 
     /// Additional `eval` and `vet -c` subcommands checked for `compare.cue` in `#4548`.
+    #[must_use]
     pub fn compare_extra_commands(&self) -> [Issue4548Case; 2] {
         let base = self.cases[0];
         [

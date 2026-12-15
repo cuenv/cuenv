@@ -17,6 +17,7 @@ pub struct ModResolveCommand {
 }
 
 impl ModResolveCommand {
+    #[must_use]
     pub fn new(args: ModResolveArgs) -> Self {
         Self { args }
     }
@@ -78,15 +79,12 @@ impl ModResolveCommand {
                 arg
             };
             let invalid = |e: module::Error| plain(format!("invalid module path: {e}"));
-            let (base, version) = match arg.split_once('@') {
-                Some((base, version)) => {
-                    module::parse_version(arg).map_err(invalid)?;
-                    (base, version)
-                }
-                None => {
-                    module::check_path_without_version(arg).map_err(invalid)?;
-                    (arg, "")
-                }
+            let (base, version) = if let Some((base, version)) = arg.split_once('@') {
+                module::parse_version(arg).map_err(invalid)?;
+                (base, version)
+            } else {
+                module::check_path_without_version(arg).map_err(invalid)?;
+                (arg, "")
             };
             let reference = reference(&config, base, version, arg).map_err(plain)?;
             ctx.stdout.write_str(&format!("{reference}\n"))?;

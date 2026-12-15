@@ -82,8 +82,7 @@ fn parse_corpus(root: &str, expected_count: usize) {
             for d in diags.diagnostics() {
                 let lc = source_map
                     .lookup_line_col(d.span.file, d.span.start)
-                    .map(|lc| format!("{lc}"))
-                    .unwrap_or_else(|| "?:?".into());
+                    .map_or_else(|| "?:?".into(), |lc| format!("{lc}"));
                 failures.push(format!("{}:{}: {}", path.display(), lc, d.message));
             }
         } else {

@@ -48,6 +48,7 @@ impl From<ModFileError> for CliError {
 
 /// A loader error's own message, without the category prefix `LoaderError` displays, so the
 /// wording matches Go `cue`.
+#[must_use]
 pub fn plain_message(err: LoaderError) -> String {
     match err {
         LoaderError::AuthError { message } | LoaderError::RegistryError { message, .. } => message,

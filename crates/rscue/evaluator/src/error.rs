@@ -34,6 +34,7 @@ pub enum EvalError {
 
 impl EvalError {
     /// Converts this error into a [`rscue_core::Diagnostic`].
+    #[must_use]
     pub fn to_diagnostic(&self) -> Diagnostic {
         match self {
             Self::Loader(e) => e.to_diagnostic(),
@@ -93,6 +94,7 @@ impl BottomPayload {
 
     /// Attaches a diagnostic error code.
     #[inline]
+    #[must_use]
     pub fn with_code(mut self, code: &'static str) -> Self {
         self.code = Some(code);
         self
@@ -100,6 +102,7 @@ impl BottomPayload {
 
     /// Marks whether this bottom is catchable as a missing optional by `try`.
     #[inline]
+    #[must_use]
     pub fn with_optional_miss(mut self, is_miss: bool) -> Self {
         self.optional_miss = is_miss;
         self
@@ -108,11 +111,13 @@ impl BottomPayload {
     /// Returns `true` if this is a hard non-incomplete bottom (`Conflict`, `Cycle`,
     /// `StructuralCycle`, `NotAllowedField`, `UserError`, `EvalError`).
     #[inline]
+    #[must_use]
     pub fn is_hard_error(&self) -> bool {
         !self.kind.is_incomplete()
     }
 
     /// Converts into [`rscue_core::BottomData`].
+    #[must_use]
     pub fn to_bottom_data(&self) -> BottomData {
         let mut data = BottomData::new(self.kind, self.message.clone()).with_span(self.span);
         if let Some(code) = self.code {
@@ -122,6 +127,7 @@ impl BottomPayload {
     }
 
     /// Converts into a [`Diagnostic`].
+    #[must_use]
     pub fn to_diagnostic(&self) -> Diagnostic {
         let mut d = Diagnostic::error(self.span, self.message.clone());
         if let Some(code) = self.code {

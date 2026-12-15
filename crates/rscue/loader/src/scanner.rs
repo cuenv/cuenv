@@ -443,15 +443,14 @@ impl<'a> Scanner<'a> {
 
     fn skip_any_string_or_hash(&mut self) -> Result<(), LoaderError> {
         let hashes = self.cursor.take_hashes();
-        let quote = match self.cursor.peek() {
-            Some(q @ (b'"' | b'\'')) => q,
-            _ => {
-                // Standalone `#` (e.g. `#Def` inside attribute)
-                if hashes == 0 {
-                    self.cursor.pos += 1;
-                }
-                return Ok(());
+        let quote = if let Some(q @ (b'"' | b'\'')) = self.cursor.peek() {
+            q
+        } else {
+            // Standalone `#` (e.g. `#Def` inside attribute)
+            if hashes == 0 {
+                self.cursor.pos += 1;
             }
+            return Ok(());
         };
         let quotes = if self.cursor.take_delimiter(quote, 3, 0) {
             3
@@ -668,9 +667,9 @@ fn is_ident_continue(ch: char) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildExpr {
     Tag(String),
-    Not(Box<BuildExpr>),
-    And(Box<BuildExpr>, Box<BuildExpr>),
-    Or(Box<BuildExpr>, Box<BuildExpr>),
+    Not(Box<Self>),
+    And(Box<Self>, Box<Self>),
+    Or(Box<Self>, Box<Self>),
 }
 
 /// Parses a CUE `@if(...)` build expression (`tag`, `!expr`, `a && b`, `a || b`, `(expr)`).
@@ -717,7 +716,7 @@ struct BuildExprParser<'a> {
     pos: usize,
 }
 
-impl<'a> BuildExprParser<'a> {
+impl BuildExprParser<'_> {
     fn skip_ws(&mut self) {
         while let Some(&b) = self.bytes.get(self.pos) {
             if b.is_ascii_whitespace() {

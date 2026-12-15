@@ -524,6 +524,7 @@ pub fn parse_go_time(layout: &str, value: &str) -> Result<DateTime<Utc>, Validat
 }
 
 /// Formats a `DateTime<Utc>` as Go `time.RFC3339Nano` (`"2006-01-02T15:04:05.999999999Z"`).
+#[must_use]
 pub fn format_rfc3339_nano(dt: &DateTime<Utc>) -> String {
     let mut out = format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
@@ -548,6 +549,7 @@ pub fn format_rfc3339_nano(dt: &DateTime<Utc>) -> String {
 }
 
 /// Formats a `DateTime<Utc>` according to a Go `layout` string.
+#[must_use]
 pub fn format_go_time(layout: &str, dt: &DateTime<Utc>) -> String {
     let tokens = tokenize_layout(layout);
     let mut out = String::new();
@@ -569,10 +571,10 @@ pub fn format_go_time(layout: &str, dt: &DateTime<Utc>) -> String {
                 let _ = write!(out, "{}", dt.month());
             }
             Token::WeekdayFull => {
-                out.push_str(WEEKDAYS_FULL[dt.weekday().num_days_from_sunday() as usize])
+                out.push_str(WEEKDAYS_FULL[dt.weekday().num_days_from_sunday() as usize]);
             }
             Token::WeekdayAbbr => {
-                out.push_str(WEEKDAYS_ABBR[dt.weekday().num_days_from_sunday() as usize])
+                out.push_str(WEEKDAYS_ABBR[dt.weekday().num_days_from_sunday() as usize]);
             }
             Token::Day2 => {
                 let _ = write!(out, "{:02}", dt.day());
@@ -697,7 +699,7 @@ pub fn parse_go_duration(s: &str) -> Result<i64, ValidatorError> {
             has_int = true;
             int_part = int_part
                 .checked_mul(10)
-                .and_then(|v| v.checked_add((bytes[idx] - b'0') as u128))
+                .and_then(|v| v.checked_add(u128::from(bytes[idx] - b'0')))
                 .ok_or_else(err)?;
             idx += 1;
         }
@@ -710,7 +712,7 @@ pub fn parse_go_duration(s: &str) -> Result<i64, ValidatorError> {
                     if let Some(ns) = frac_scale.checked_mul(10)
                         && let Some(np) = frac_part
                             .checked_mul(10)
-                            .and_then(|v| v.checked_add((bytes[idx] - b'0') as u128))
+                            .and_then(|v| v.checked_add(u128::from(bytes[idx] - b'0')))
                     {
                         frac_scale = ns;
                         frac_part = np;
@@ -753,10 +755,10 @@ pub fn parse_go_duration(s: &str) -> Result<i64, ValidatorError> {
     }
 
     if neg {
-        if total > (i64::MIN as i128).unsigned_abs() {
+        if total > i128::from(i64::MIN).unsigned_abs() {
             return Err(err());
         }
-        if total == (i64::MIN as i128).unsigned_abs() {
+        if total == i128::from(i64::MIN).unsigned_abs() {
             Ok(i64::MIN)
         } else {
             Ok(-(total as i64))
@@ -769,6 +771,7 @@ pub fn parse_go_duration(s: &str) -> Result<i64, ValidatorError> {
 }
 
 /// Formats nanoseconds as a Go `time.Duration.String()` (e.g. `"1h30m0s"`, `"500ms"`, `"0s"`).
+#[must_use]
 pub fn format_go_duration(d: i64) -> String {
     if d == 0 {
         return "0s".to_string();
@@ -901,12 +904,12 @@ fn read_1_or_2_digits(s: &str, pos: &mut usize) -> Option<u32> {
         return None;
     }
     *pos += 1;
-    let mut val = (b0 - b'0') as u32;
+    let mut val = u32::from(b0 - b'0');
     if let Some(&b1) = s.as_bytes().get(*pos)
         && b1.is_ascii_digit()
     {
         *pos += 1;
-        val = val * 10 + (b1 - b'0') as u32;
+        val = val * 10 + u32::from(b1 - b'0');
     }
     Some(val)
 }
@@ -924,7 +927,7 @@ fn read_fractional_nanos(s: &str, pos: &mut usize, exact_digits: Option<usize>) 
             break;
         }
         if count < 9 {
-            nano += (bytes[*pos] - b'0') as u32 * mul;
+            nano += u32::from(bytes[*pos] - b'0') * mul;
             mul /= 10;
         }
         *pos += 1;

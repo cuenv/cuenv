@@ -109,11 +109,13 @@ pub struct RscueEvalRunner {
 
 impl RscueEvalRunner {
     /// Creates a [`RscueEvalRunner`] with default [`EvalOptions`].
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Creates a [`RscueEvalRunner`] with custom base [`EvalOptions`].
+    #[must_use]
     pub fn with_options(base_options: EvalOptions) -> Self {
         Self {
             evaluator: CueEvaluator::new(),
@@ -214,10 +216,7 @@ fn finish_parse_only(
     let mut parsed_files = Vec::new();
     for pkg in &loaded.packages {
         for lf in &pkg.files {
-            let src = source_map
-                .get_file(lf.file_id)
-                .map(|sf| sf.source())
-                .unwrap_or("");
+            let src = source_map.get_file(lf.file_id).map_or("", |sf| sf.source());
             let (file, arena) = parse_file(lf.file_id, src, &mut diags);
             parsed_files.push((file, arena));
         }
@@ -241,8 +240,7 @@ fn finish_parse_only(
         let summary = diagnostics
             .iter()
             .find(|d| d.severity == Severity::Error)
-            .map(|d| d.message.clone())
-            .unwrap_or_else(|| "parse/compile error".to_string());
+            .map_or_else(|| "parse/compile error".to_string(), |d| d.message.clone());
         CaseOutcome {
             passed: false,
             skipped: false,
@@ -277,10 +275,10 @@ fn format_eval_output(
             .map(|d| d.message.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let reason = diag_errors
-            .first()
-            .map(|d| d.message.clone())
-            .unwrap_or_else(|| "evaluation diagnostic error".to_string());
+        let reason = diag_errors.first().map_or_else(
+            || "evaluation diagnostic error".to_string(),
+            |d| d.message.clone(),
+        );
         return CaseOutcome {
             passed: false,
             skipped: false,
@@ -351,10 +349,10 @@ fn format_eval_output(
         CueCommand::Eval => {
             let errs = out.value.collect_errors();
             if out.has_errors() || !errs.is_empty() {
-                let msg = errs
-                    .first()
-                    .map(|e| e.message.clone().into_owned())
-                    .unwrap_or_else(|| "evaluation error (_|_)".to_string());
+                let msg = errs.first().map_or_else(
+                    || "evaluation error (_|_)".to_string(),
+                    |e| e.message.clone().into_owned(),
+                );
                 return CaseOutcome {
                     passed: false,
                     skipped: false,
@@ -378,8 +376,8 @@ fn format_eval_output(
                     JsonExporter::new(JsonOptions::pretty().with_escape_html(extra.escape_html))
                         .export_to_string(&out.value)
                 }
-                Some("yaml") | Some("yml") => YamlExporter::default().export_to_string(&out.value),
-                Some("text") | Some("txt") => TextExporter::default().export_to_string(&out.value),
+                Some("yaml" | "yml") => YamlExporter::default().export_to_string(&out.value),
+                Some("text" | "txt") => TextExporter::default().export_to_string(&out.value),
                 _ => CueExporter::new(opts).export_to_string(&out.value),
             };
             match res {
@@ -411,10 +409,10 @@ fn format_eval_output(
         CueCommand::Vet => {
             let errs = out.value.collect_errors();
             if out.has_errors() || !errs.is_empty() {
-                let msg = errs
-                    .first()
-                    .map(|e| e.message.clone().into_owned())
-                    .unwrap_or_else(|| "validation error (_|_)".to_string());
+                let msg = errs.first().map_or_else(
+                    || "validation error (_|_)".to_string(),
+                    |e| e.message.clone().into_owned(),
+                );
                 return CaseOutcome {
                     passed: false,
                     skipped: false,
@@ -574,6 +572,7 @@ pub struct RscueBinaryRunner {
 
 impl RscueBinaryRunner {
     /// Discovers `RSCUE_BIN`, then `target/release/rscue`, then `target/debug/rscue`, else `"rscue"`.
+    #[must_use]
     pub fn discover() -> Option<Self> {
         if let Ok(explicit) = std::env::var("RSCUE_BIN")
             && !explicit.is_empty()
@@ -603,6 +602,7 @@ impl RscueBinaryRunner {
         }
     }
 
+    #[must_use]
     pub fn bin_path(&self) -> &Path {
         &self.rscue_bin
     }
@@ -639,6 +639,7 @@ impl TestCaseRunner for RscueBinaryRunner {
 }
 
 /// Loads all non-empty targets (both passing and failing) from a [`crate::BaselineReport`].
+#[must_use]
 pub fn all_baseline_export_cases(
     report: &crate::BaselineReport,
 ) -> Vec<(TestCaseInput, bool, Option<String>)> {

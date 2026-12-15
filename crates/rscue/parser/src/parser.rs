@@ -3,7 +3,14 @@
 use rscue_core::{DiagnosticSink, FileId, IdxRange, Span, Spanned};
 use smallvec::SmallVec;
 
-use crate::ast::*;
+use crate::ast::{
+    AstArena, Attr, AttrId, AttrItemId, BinaryOp, ByteSpan, BytesLit, Comment, Comprehension, Decl,
+    DeclId, EllipsisDecl, EmbeddingDecl, EmbeddingKind, Expr, ExprId, FallbackClause, FallbackKind,
+    Field, FieldConstraint, FieldLabel, FieldLabelKind, File, FloatLit, ForClause, Ident, IfClause,
+    ImportDecl, ImportDeclId, ImportSpec, ImportSpecId, IntLit, InterpLit, InterpPart, LetClause,
+    LetDecl, ListEllipsis, ListLit, PackageClause, PostfixAlias, PostfixOp, Selector, Stmt, StmtId,
+    StmtItemId, StringLit, StructLit, TryClause, UnaryOp,
+};
 use crate::lexer::{CueLexer, CueTokenStream, LexerConfig, TokenStream};
 use crate::literal::{self, LiteralError, SegmentKind};
 use crate::token::{Token, TokenKind};
@@ -75,6 +82,7 @@ pub struct CueParser {
 impl CueParser {
     /// Creates a [`CueParser`] with default configuration.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self {
             config: ParserConfig::default(),
@@ -83,12 +91,14 @@ impl CueParser {
 
     /// Creates a [`CueParser`] with explicit [`ParserConfig`].
     #[inline]
+    #[must_use]
     pub fn with_config(config: ParserConfig) -> Self {
         Self { config }
     }
 
     /// Returns the active [`ParserConfig`].
     #[inline]
+    #[must_use]
     pub const fn config(&self) -> ParserConfig {
         self.config
     }
@@ -760,11 +770,11 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         };
 
         let attrs = self.parse_attributes();
-        let end_span = if !attrs.is_empty() {
+        let end_span = if attrs.is_empty() {
+            self.arena.expr(value).span()
+        } else {
             let last_attr = *self.arena.attr_list(attrs).last().unwrap();
             self.arena.attr(last_attr).span
-        } else {
-            self.arena.expr(value).span()
         };
 
         self.consume_decl_comma(stop, "struct literal");
@@ -1160,22 +1170,18 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             }
             let val = self.parse_rhs();
             let val_span = self.arena.expr(val).span();
-            match self.arena.expr(lhs).clone() {
-                Expr::Ident(ident) => {
-                    self.check_decl_ident(ident);
-                    let span = ident.span.merge(val_span);
-                    return self.arena.alloc_expr(Expr::Alias {
-                        name: ident,
-                        value: val,
-                        eq_span: eq.span,
-                        span,
-                    });
-                }
-                _ => {
-                    self.error(eq.span, "expected identifier for alias");
-                    return val;
-                }
+            if let Expr::Ident(ident) = self.arena.expr(lhs).clone() {
+                self.check_decl_ident(ident);
+                let span = ident.span.merge(val_span);
+                return self.arena.alloc_expr(Expr::Alias {
+                    name: ident,
+                    value: val,
+                    eq_span: eq.span,
+                    span,
+                });
             }
+            self.error(eq.span, "expected identifier for alias");
+            return val;
         }
         lhs
     }
@@ -1237,13 +1243,13 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             if closed_hash {
                 self.error(ell.span, "closed list literal cannot end in an ellipsis");
             }
-            let ty = if !matches!(
+            let ty = if matches!(
                 self.cur().kind,
                 TokenKind::Comma | TokenKind::RBracket | TokenKind::Eof
             ) {
-                Some(self.parse_rhs())
-            } else {
                 None
+            } else {
+                Some(self.parse_rhs())
             };
             if self.cur().kind == TokenKind::Comma {
                 self.bump();
@@ -1520,21 +1526,21 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             });
         }
 
-        let first = if self.cur().kind != TokenKind::Colon {
-            Some(self.parse_rhs())
-        } else {
+        let first = if self.cur().kind == TokenKind::Colon {
             None
+        } else {
+            Some(self.parse_rhs())
         };
 
         if self.cur().kind == TokenKind::Colon {
             self.bump();
-            let high = if !matches!(
+            let high = if matches!(
                 self.cur().kind,
                 TokenKind::Colon | TokenKind::RBracket | TokenKind::Eof
             ) {
-                Some(self.parse_rhs())
-            } else {
                 None
+            } else {
+                Some(self.parse_rhs())
             };
             let rbrack = self.expect_closing(TokenKind::RBracket, "slice expression");
             return self.arena.alloc_expr(Expr::Slice {
@@ -1825,25 +1831,20 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                         value: bspan,
                         span: tok.span,
                     }
+                } else if let Ok(s) = String::from_utf8(bytes) {
+                    let value = self.arena.intern(&s);
+                    InterpPart::Str {
+                        raw,
+                        value,
+                        span: tok.span,
+                    }
                 } else {
-                    match String::from_utf8(bytes) {
-                        Ok(s) => {
-                            let value = self.arena.intern(&s);
-                            InterpPart::Str {
-                                raw,
-                                value,
-                                span: tok.span,
-                            }
-                        }
-                        Err(_) => {
-                            self.error(tok.span, "invalid UTF-8 encoding in string literal");
-                            let value = self.arena.intern("");
-                            InterpPart::Str {
-                                raw,
-                                value,
-                                span: tok.span,
-                            }
-                        }
+                    self.error(tok.span, "invalid UTF-8 encoding in string literal");
+                    let value = self.arena.intern("");
+                    InterpPart::Str {
+                        raw,
+                        value,
+                        span: tok.span,
                     }
                 }
             }

@@ -18,6 +18,7 @@ pub struct ModInitCommand {
 }
 
 impl ModInitCommand {
+    #[must_use]
     pub fn new(args: ModInitArgs) -> Self {
         Self { args }
     }

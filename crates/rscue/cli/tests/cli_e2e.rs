@@ -147,8 +147,8 @@ inc: int
     // 3. `-c` fails on `inc: int`, succeeds with `-e b`
     let out_c_fail = run_rscue(dir.path(), &["eval", "-t", "env=dev", "-T", "-c"]);
     assert!(!out_c_fail.status.success());
-    assert!(out_c_fail.stdout.is_empty());
-    assert!(!out_c_fail.stderr.is_empty());
+    assert_eq!(out_c_fail.stdout, [] as [u8; 0]);
+    assert_ne!(out_c_fail.stderr, [] as [u8; 0]);
 
     let out_expr_c = run_rscue(
         dir.path(),
@@ -188,7 +188,7 @@ inc: int
         ],
     );
     assert!(out_file.status.success());
-    assert!(out_file.stdout.is_empty());
+    assert_eq!(out_file.stdout, [] as [u8; 0]);
     assert_eq!(
         std::fs::read_to_string(dir.path().join("result.json")).unwrap(),
         "\"dev\"\n"
@@ -237,7 +237,7 @@ inc: int
     dir.write("bad.cue", "x: 1 & 2\ny: \"a\" & \"b\"\n");
     let out_bad = run_rscue(dir.path(), &["eval", "-E", "bad.cue"]);
     assert!(!out_bad.status.success());
-    assert!(out_bad.stdout.is_empty());
+    assert_eq!(out_bad.stdout, [] as [u8; 0]);
     let err_s = String::from_utf8_lossy(&out_bad.stderr);
     assert!(err_s.contains("bad.cue:"), "stderr: {err_s}");
     assert!(err_s.contains("conflicting"), "stderr: {err_s}");
@@ -372,9 +372,9 @@ fn e2e_vet_valid_invalid_and_mixed_json_yaml() {
     let dir = FixtureDir::new("vet");
     dir.write(
         "schema.cue",
-        r#"name: string
+        r"name: string
 port: int & >=1 & <=65535
-"#,
+",
     );
     dir.write("ok1.json", r#"{"name": "api", "port": 8080}"#);
     dir.write("ok2.json", r#"{"name": "web", "port": 443}"#);
@@ -400,8 +400,8 @@ port: int & >=1 & <=65535
 
     let v_cf = run_rscue(dir.path(), &["vet", "-c=false", "inc.cue"]);
     assert!(v_cf.status.success());
-    assert!(v_cf.stdout.is_empty());
-    assert!(v_cf.stderr.is_empty());
+    assert_eq!(v_cf.stdout, [] as [u8; 0]);
+    assert_eq!(v_cf.stderr, [] as [u8; 0]);
 
     // Multiple JSON files validated independently against schema.cue
     let v_ok = run_rscue(dir.path(), &["vet", "schema.cue", "ok1.json", "ok2.json"]);
@@ -420,7 +420,7 @@ port: int & >=1 & <=65535
 
     let v_bad = run_rscue(dir.path(), &["vet", "schema.cue", "bad.json"]);
     assert!(!v_bad.status.success());
-    assert!(!v_bad.stderr.is_empty());
+    assert_ne!(v_bad.stderr, [] as [u8; 0]);
 
     // `-d #Cfg` against defs.cue
     let v_def_ok = run_rscue(dir.path(), &["vet", "-d", "#Cfg", "defs.cue", "ok1.json"]);
@@ -595,7 +595,7 @@ fn eval_and_export_render_multiple_expressions_as_a_batch() {
         let output = run_rscue(dir.path(), &args);
         assert!(output.status.success(), "{:?}", output.stderr);
         assert_eq!(output.stdout, expected.as_bytes());
-        assert!(output.stderr.is_empty());
+        assert_eq!(output.stderr, [] as [u8; 0]);
     }
 
     dir.write("output.json", "existing\n");
@@ -614,7 +614,7 @@ fn eval_and_export_render_multiple_expressions_as_a_batch() {
         command.extend_from_slice(args);
         let output = run_rscue(dir.path(), &command);
         assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(output.stderr, error.as_bytes());
         assert_eq!(
             std::fs::read(dir.path().join("output.json")).unwrap(),

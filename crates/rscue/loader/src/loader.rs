@@ -210,11 +210,13 @@ pub struct LoadResult {
 
 impl LoadResult {
     /// Returns the primary root package (first root loaded).
+    #[must_use]
     pub fn primary(&self) -> Option<&LoadedPackage> {
         self.roots.first().and_then(|&idx| self.packages.get(idx))
     }
 
     /// Looks up a package by its canonical key (`import_path`).
+    #[must_use]
     pub fn get(&self, key: &str) -> Option<&LoadedPackage> {
         self.by_key.get(key).and_then(|&idx| self.packages.get(idx))
     }
@@ -290,6 +292,7 @@ impl<F: FileSystem> CueModuleRegistry<F, CueModFileParser, OfflineRegistryClient
 
 impl CueModuleRegistry<OsFileSystem, CueModFileParser, UreqOciRegistryClient> {
     /// Creates a standard OS + OCI registry [`CueModuleRegistry`].
+    #[must_use]
     pub fn os_default() -> Self {
         Self {
             fs: OsFileSystem,
@@ -1127,22 +1130,22 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
                 .chain(std::iter::once((main_defaults, false)));
             for (defaults, external) in default_sources {
                 // Go tries the main module's roots before expanding the graph.
-                let found =
-                    match self.find_import_package(main, defaults, import_path, None, options)? {
-                        Some(found) => Some(found),
-                        None => {
-                            if build_list.is_none() {
-                                build_list = Some(self.build_list(main, options)?);
-                            }
-                            self.find_import_package(
-                                main,
-                                defaults,
-                                import_path,
-                                build_list.as_ref(),
-                                options,
-                            )?
-                        }
-                    };
+                let found = if let Some(found) =
+                    self.find_import_package(main, defaults, import_path, None, options)?
+                {
+                    Some(found)
+                } else {
+                    if build_list.is_none() {
+                        build_list = Some(self.build_list(main, options)?);
+                    }
+                    self.find_import_package(
+                        main,
+                        defaults,
+                        import_path,
+                        build_list.as_ref(),
+                        options,
+                    )?
+                };
                 if let Some(found) = found {
                     // Go rewrites an external unqualified import only when the
                     // selected version supplies a major. Otherwise it retries
@@ -1662,27 +1665,23 @@ where
                         id
                     } else {
                         let path_str = rawarg::decode(cand.path.as_os_str()).into_owned();
-                        let id = match session.source_map.file_by_path(&path_str) {
-                            Some(id) => {
-                                cached.source = None;
-                                id
-                            }
-                            None => {
-                                let src = cached.source.take().unwrap_or_default();
-                                session.source_map.add_file(path_str, src)
-                            }
+                        let id = if let Some(id) = session.source_map.file_by_path(&path_str) {
+                            cached.source = None;
+                            id
+                        } else {
+                            let src = cached.source.take().unwrap_or_default();
+                            session.source_map.add_file(path_str, src)
                         };
                         cached.file_id = Some(id);
                         id
                     }
                 } else {
                     let path_str = rawarg::decode(cand.path.as_os_str()).into_owned();
-                    match session.source_map.file_by_path(&path_str) {
-                        Some(id) => id,
-                        None => {
-                            let src = self.registry.fs().read_source(&cand.path)?;
-                            session.source_map.add_file(path_str, src)
-                        }
+                    if let Some(id) = session.source_map.file_by_path(&path_str) {
+                        id
+                    } else {
+                        let src = self.registry.fs().read_source(&cand.path)?;
+                        session.source_map.add_file(path_str, src)
                     }
                 };
                 for imp in &cand.header.imports {
@@ -1987,9 +1986,7 @@ where
 
         for dir in matched_dirs {
             let active_mod = mod_ctx.as_ref();
-            let bound = active_mod
-                .map(|m| m.root.clone())
-                .unwrap_or_else(|| dir.clone());
+            let bound = active_mod.map_or_else(|| dir.clone(), |m| m.root.clone());
             let display = compute_display_import_path(active_mod, &dir, requested_pkg);
             let instance_import = local_package_import_path(active_mod, &display);
 
@@ -2417,8 +2414,7 @@ where
             let mod_ctx = self.registry.find_module_root(&resolved_dir)?;
             let bound = mod_ctx
                 .as_ref()
-                .map(|m| m.root.clone())
-                .unwrap_or_else(|| resolved_dir.clone());
+                .map_or_else(|| resolved_dir.clone(), |m| m.root.clone());
             let display = compute_display_import_path(mod_ctx.as_ref(), &resolved_dir, None);
             let instance_import = local_package_import_path(mod_ctx.as_ref(), &display);
 

@@ -11,6 +11,7 @@ use std::path::Path;
 const BASE: u32 = 0x10ff00;
 
 /// Copies valid UTF-8 and escapes each invalid byte individually.
+#[must_use]
 pub fn decode(arg: &OsStr) -> Cow<'_, str> {
     if let Some(text) = arg.to_str() {
         return Cow::Borrowed(text);
@@ -34,6 +35,7 @@ pub fn decode(arg: &OsStr) -> Cow<'_, str> {
 }
 
 /// Decodes a private-use marker following the NUL introducer.
+#[must_use]
 pub fn escaped_byte(marker: char) -> Option<u8> {
     let value = u32::from(marker);
     (BASE + 0x80..=BASE + 0xff)
@@ -42,6 +44,7 @@ pub fn escaped_byte(marker: char) -> Option<u8> {
 }
 
 /// Decodes an escape at the start of `text` and returns the remaining text.
+#[must_use]
 pub fn take_escaped_byte(text: &str) -> Option<(u8, &str)> {
     let mut chars = text.strip_prefix('\0')?.chars();
     let byte = escaped_byte(chars.next()?)?;
@@ -49,16 +52,19 @@ pub fn take_escaped_byte(text: &str) -> Option<(u8, &str)> {
 }
 
 /// Returns the encoded offset of the first invalid byte.
+#[must_use]
 pub fn first_escaped_byte(text: &str) -> Option<usize> {
     text.match_indices('\0')
         .find_map(|(offset, _)| take_escaped_byte(&text[offset..]).map(|_| offset))
 }
 
+#[must_use]
 pub fn has_escaped_bytes(text: &str) -> bool {
     first_escaped_byte(text).is_some()
 }
 
 /// Restores escaped bytes, borrowing when the text contains no escapes.
+#[must_use]
 pub fn to_bytes(text: &str) -> Cow<'_, [u8]> {
     let Some(first) = first_escaped_byte(text) else {
         return Cow::Borrowed(text.as_bytes());
@@ -76,6 +82,7 @@ pub fn to_bytes(text: &str) -> Cow<'_, [u8]> {
     Cow::Owned(bytes)
 }
 
+#[must_use]
 pub fn to_os_string(text: &str) -> OsString {
     #[cfg(unix)]
     {
@@ -87,6 +94,7 @@ pub fn to_os_string(text: &str) -> OsString {
 }
 
 /// Views an argument as a filesystem path with its original bytes.
+#[must_use]
 pub fn path(text: &str) -> Cow<'_, Path> {
     if has_escaped_bytes(text) {
         Cow::Owned(to_os_string(text).into())
@@ -96,11 +104,13 @@ pub fn path(text: &str) -> Cow<'_, Path> {
 }
 
 /// Replaces each invalid byte with U+FFFD.
+#[must_use]
 pub fn lossy(text: &str) -> Cow<'_, str> {
     replace(text, false)
 }
 
 /// Replaces each run of invalid bytes with one U+FFFD, as Go's `strings.ToValidUTF8` does.
+#[must_use]
 pub fn to_valid_utf8(text: &str) -> Cow<'_, str> {
     replace(text, true)
 }

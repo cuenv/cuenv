@@ -532,6 +532,7 @@ pub struct MemoryFileSystem {
 
 impl MemoryFileSystem {
     /// Creates an empty [`MemoryFileSystem`] rooted at `/`.
+    #[must_use]
     pub fn new() -> Self {
         let mut dirs = BTreeSet::new();
         dirs.insert(PathBuf::from("/"));
@@ -664,8 +665,7 @@ impl FileSystem for MemoryFileSystem {
             if dir_path != &norm && dir_path.parent() == Some(norm.as_path()) {
                 let file_name = dir_path
                     .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                    .map_or_default(|n| n.to_string_lossy().into_owned());
                 entries.push(DirEntry {
                     path: dir_path.clone(),
                     file_name,
@@ -678,8 +678,7 @@ impl FileSystem for MemoryFileSystem {
             if file_path.parent() == Some(norm.as_path()) {
                 let file_name = file_path
                     .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                    .map_or_default(|n| n.to_string_lossy().into_owned());
                 entries.push(DirEntry {
                     path: file_path.clone(),
                     file_name,

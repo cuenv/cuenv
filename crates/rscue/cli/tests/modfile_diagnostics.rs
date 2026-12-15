@@ -79,8 +79,8 @@ fn tidy_preserves_raw_bytes_in_custom_data() {
     let dir = fixture(&contents);
     let output = cue(dir.path(), &["mod", "tidy"]);
     assert!(output.status.success(), "{output:?}");
-    assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stderr, [] as [u8; 0]);
     assert_eq!(
         std::fs::read(dir.path().join("cue.mod/module.cue")).unwrap(),
         contents.as_bytes()

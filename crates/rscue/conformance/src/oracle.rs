@@ -75,6 +75,7 @@ pub struct GoCueOracle {
 
 impl GoCueOracle {
     /// Resolves `CUE_BIN` if set, otherwise `/go/bin/cue` if executable, else `"cue"` on `PATH`.
+    #[must_use]
     pub fn discover() -> Self {
         if let Ok(explicit) = std::env::var("CUE_BIN")
             && !explicit.is_empty()
@@ -96,6 +97,7 @@ impl GoCueOracle {
     }
 
     /// Returns the path of the `cue` executable used by this oracle.
+    #[must_use]
     pub fn bin_path(&self) -> &Path {
         &self.cue_bin
     }

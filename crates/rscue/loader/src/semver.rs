@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 
 /// Ports Go's `semver.IsValid` and reports whether the version is well formed.
+#[must_use]
 pub fn is_valid(version: &str) -> bool {
     parse(version).is_some()
 }
@@ -23,6 +24,7 @@ pub(crate) fn is_canonical(version: &str) -> bool {
 
 /// Ports Go's `semver.Canonical`, filling omitted numbers and dropping build
 /// metadata. Invalid versions have an empty canonical form.
+#[must_use]
 pub fn canonical(version: &str) -> Cow<'_, str> {
     let Some(parsed) = parse(version) else {
         return Cow::Borrowed("");
@@ -36,18 +38,21 @@ pub fn canonical(version: &str) -> Cow<'_, str> {
 
 /// Ports Go's `semver.Major` and returns the `vMAJOR` prefix, or an empty
 /// string for an invalid version.
+#[must_use]
 pub fn major(version: &str) -> &str {
-    parse(version).map_or("", |parsed| &version[..1 + parsed.major.len()])
+    parse(version).map_or("", |parsed| &version[..=parsed.major.len()])
 }
 
 /// Ports Go's `semver.IsMajor`, which reports whether the major prefix equals
 /// the original string, including for the empty string.
+#[must_use]
 pub fn is_major(version: &str) -> bool {
     major(version) == version
 }
 
 /// Ports Go's `semver.MajorMinor` and returns the `vMAJOR.MINOR` prefix,
 /// filling an omitted minor with zero. Invalid versions return an empty string.
+#[must_use]
 pub fn major_minor(version: &str) -> Cow<'_, str> {
     let Some(parsed) = parse(version) else {
         return Cow::Borrowed("");
@@ -61,18 +66,21 @@ pub fn major_minor(version: &str) -> Cow<'_, str> {
 
 /// Ports Go's `semver.Prerelease` and returns the suffix including its leading
 /// hyphen, or an empty string when absent or when the version is invalid.
+#[must_use]
 pub fn prerelease(version: &str) -> &str {
     parse(version).map_or("", |parsed| parsed.prerelease)
 }
 
 /// Ports Go's `semver.Build` and returns the suffix including its leading
 /// plus sign, or an empty string when absent or when the version is invalid.
+#[must_use]
 pub fn build(version: &str) -> &str {
     parse(version).map_or("", |parsed| parsed.build)
 }
 
 /// Ports Go's `semver.Compare` and orders versions by precedence. Invalid
 /// versions compare equal to one another and below all valid versions.
+#[must_use]
 pub fn compare(left: &str, right: &str) -> Ordering {
     match (parse(left), parse(right)) {
         (Some(left), Some(right)) => compare_numbers(left.major, right.major)
@@ -87,6 +95,7 @@ pub fn compare(left: &str, right: &str) -> Ordering {
 
 /// Ports Go's `golang.org/x/mod/semver.Max` and returns the canonical form
 /// of the version with greater precedence.
+#[must_use]
 pub fn max<'a>(left: &'a str, right: &'a str) -> Cow<'a, str> {
     canonical(if compare(left, right).is_gt() {
         left

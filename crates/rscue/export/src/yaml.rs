@@ -28,6 +28,7 @@ pub struct YamlExporter {
 impl YamlExporter {
     /// Creates a [`YamlExporter`] with the given [`YamlOptions`].
     #[inline]
+    #[must_use]
     pub const fn new(options: YamlOptions) -> Self {
         Self { options }
     }

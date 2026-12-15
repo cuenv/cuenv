@@ -62,7 +62,7 @@ struct ScopedToken {
     expires: Option<Instant>,
 }
 
-pub(crate) struct RegistryAuth {
+pub struct RegistryAuth {
     env: Environment,
     agent: Agent,
     sources: OnceLock<Result<Sources, String>>,
@@ -87,7 +87,7 @@ fn registry_error(host: &str, status: Option<u16>, message: impl Into<String>) -
     }
 }
 
-pub(crate) fn transport_error(uri: &Uri, error: &ureq::Error) -> String {
+pub fn transport_error(uri: &Uri, error: &ureq::Error) -> String {
     if let Some(host) = uri.host() {
         match error {
             // rustls rejects the HTTP status line as an invalid TLS record.

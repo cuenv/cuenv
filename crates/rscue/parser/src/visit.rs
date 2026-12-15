@@ -1,6 +1,11 @@
 //! Visitor trait and default AST traversal functions for `rscue-parser`.
 
-use crate::ast::*;
+use crate::ast::{
+    AstArena, AttrId, Comment, Comprehension, Decl, DeclId, EllipsisDecl, EmbeddingDecl,
+    EmbeddingKind, Expr, ExprId, FallbackClause, FieldId, FieldLabel, FieldLabelKind, File,
+    ForClause, Ident, IfClause, ImportDecl, ImportSpec, InterpLit, InterpPart, LetClause, LetDecl,
+    ListLit, PackageClause, Selector, Stmt, StmtId, StructLit, TryClause,
+};
 
 /// Static-dispatch AST visitor trait with default traversal hooks.
 pub trait AstVisitor {

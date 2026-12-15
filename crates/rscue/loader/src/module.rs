@@ -343,6 +343,7 @@ fn is_oci_repository_component(mut component: &str) -> bool {
 /// Ports Go's SplitPackageVersion, splitting at the first `@`.
 ///
 /// A trailing `@` returns the prefix and an empty version with the flag set to false.
+#[must_use]
 pub fn split_package_version(path: &str) -> (&str, &str, bool) {
     let (prefix, version) = path.split_once('@').unwrap_or((path, ""));
     (prefix, version, !version.is_empty())
@@ -374,6 +375,7 @@ pub struct ImportPath<'a> {
 }
 
 /// Ports Go's ParseImportPath, splitting an import path without validating it.
+#[must_use]
 pub fn parse_import_path(raw: &str) -> ImportPath<'_> {
     let (path, version, qualifier) = split_import_components(raw);
     ImportPath {
@@ -386,11 +388,13 @@ pub fn parse_import_path(raw: &str) -> ImportPath<'_> {
 
 impl ImportPath<'_> {
     /// Returns whether the version suffix makes a CLI argument a package target.
+    #[must_use]
     pub fn has_target_version(&self) -> bool {
         !self.version.is_empty() && !self.version.contains('/')
     }
 
     /// Ports Go's ImportPath.Canonical, using the implied qualifier where appropriate.
+    #[must_use]
     pub fn canonical(mut self) -> Self {
         let implied = implied_qualifier(self.path);
         if implied.is_empty() {
@@ -406,6 +410,7 @@ impl ImportPath<'_> {
     }
 
     /// Ports Go's ImportPath.Unqualified, clearing the package qualifier.
+    #[must_use]
     pub fn unqualified(self) -> Self {
         Self {
             qualifier: "",
@@ -462,11 +467,13 @@ pub struct Version {
 
 impl Version {
     /// Ports Go's Version.Path, which includes the major version suffix.
+    #[must_use]
     pub fn path(&self) -> &str {
         &self.path
     }
 
     /// Ports Go's Version.BasePath, which omits the major version suffix.
+    #[must_use]
     pub fn base_path(&self) -> &str {
         if self.is_local() {
             return self.path();
@@ -481,26 +488,31 @@ impl Version {
     }
 
     /// Ports Go's Version.Version, returning the stored version.
+    #[must_use]
     pub fn version(&self) -> &str {
         &self.version
     }
 
     /// Ports Go's Version.IsValid, reporting whether the path is nonempty.
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         !self.path.is_empty()
     }
 
     /// Ports Go's Version.IsCanonical, reporting whether the version is a canonical SemVer.
+    #[must_use]
     pub fn is_canonical(&self) -> bool {
         self.is_valid() && !matches!(self.version(), "" | "none")
     }
 
     /// Ports Go's Version.IsLocal, identifying the special module `local`.
+    #[must_use]
     pub fn is_local(&self) -> bool {
         self.path == "local"
     }
 
     /// Ports Go's Version.Compare, ordering by path, SemVer, then an optional file suffix.
+    #[must_use]
     pub fn compare(&self, other: &Self) -> Ordering {
         self.path.cmp(&other.path).then_with(|| {
             let (left, left_file) = self.version.split_once('/').unwrap_or((self.version(), ""));

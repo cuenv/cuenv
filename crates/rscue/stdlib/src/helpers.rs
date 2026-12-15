@@ -36,6 +36,7 @@ pub fn check_not_bottom(v: &dyn ValueView) -> Result<(), ValidatorError> {
 
 /// Returns `true` if `kind` represents an unresolved/incomplete lattice value rather than a type mismatch.
 #[inline]
+#[must_use]
 pub fn is_incomplete_kind(kind: ValueKind) -> bool {
     matches!(
         kind,

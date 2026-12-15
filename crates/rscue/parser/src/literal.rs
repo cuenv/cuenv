@@ -39,24 +39,28 @@ pub struct QuoteInfo<'a> {
 impl<'a> QuoteInfo<'a> {
     /// Returns `true` if this literal is double-quoted (`"` -> UTF-8 `string`).
     #[inline]
+    #[must_use]
     pub const fn is_double(&self) -> bool {
         self.quote_char == b'"'
     }
 
     /// Returns `true` if this literal is single-quoted (`'` -> `bytes`).
     #[inline]
+    #[must_use]
     pub const fn is_bytes(&self) -> bool {
         self.quote_char == b'\''
     }
 
     /// Returns `true` if this literal uses triple quotes (`"""` or `'''`).
     #[inline]
+    #[must_use]
     pub const fn is_multiline(&self) -> bool {
         self.multiline
     }
 
     /// Returns the closing delimiter's indentation whitespace prefix for multiline literals.
     #[inline]
+    #[must_use]
     pub const fn whitespace(&self) -> &'a str {
         self.indent
     }
@@ -478,7 +482,7 @@ fn decode_escape(
             if d1 > 7 || d2 > 7 {
                 return Err(LiteralError::InvalidEscape);
             }
-            let val = ((esc - b'0') as u16) * 64 + (d1 as u16) * 8 + (d2 as u16);
+            let val = u16::from(esc - b'0') * 64 + u16::from(d1) * 8 + u16::from(d2);
             if val > 255 {
                 return Err(LiteralError::InvalidEscape);
             }
@@ -548,9 +552,9 @@ fn parse_hex_digits(s: &str, count: usize) -> Result<(u32, usize), LiteralError>
     let mut val = 0u32;
     for &ch in &b[..count] {
         let d = match ch {
-            b'0'..=b'9' => (ch - b'0') as u32,
-            b'a'..=b'f' => (ch - b'a' + 10) as u32,
-            b'A'..=b'F' => (ch - b'A' + 10) as u32,
+            b'0'..=b'9' => u32::from(ch - b'0'),
+            b'a'..=b'f' => u32::from(ch - b'a' + 10),
+            b'A'..=b'F' => u32::from(ch - b'A' + 10),
             _ => return Err(LiteralError::InvalidEscape),
         };
         val = (val << 4) | d;
@@ -562,6 +566,7 @@ fn parse_hex_digits(s: &str, count: usize) -> Result<(u32, usize), LiteralError>
 ///
 /// Returns `None` if `raw` is malformed (e.g., error-recovered attribute without `)`).
 #[inline]
+#[must_use]
 pub fn split_attr(raw: &str) -> Option<(&str, &str)> {
     let rest = raw.strip_prefix('@')?;
     let lparen = rest.find('(')?;

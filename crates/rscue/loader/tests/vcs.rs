@@ -71,10 +71,10 @@ fn git_lists_only_tracked_files_relative_to_the_requested_directory() {
             .unwrap(),
         [PathBuf::from("LICENSE")]
     );
-    assert!(
+    assert_eq!(
         vcs.list_files(&root.join("nested"), &[Path::new("ignored.cue")])
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [] as [std::path::PathBuf; 0]
     );
 }
 

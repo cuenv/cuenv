@@ -12,7 +12,7 @@ use crate::lattice::{has_any_hard_or_immediate_bottom, vertex_values_structurall
 use crate::traits::UnifyHelper;
 
 #[derive(Debug)]
-pub(crate) struct MatchN {
+pub struct MatchN {
     description: Box<str>,
     count: VertexId,
     schemas: VertexId,
@@ -38,7 +38,7 @@ impl ValidatorConstraint for MatchN {
     }
 }
 
-pub(crate) fn constraint(
+pub fn constraint(
     args: &[VertexId],
     arena: &EvalArena,
     span: Span,

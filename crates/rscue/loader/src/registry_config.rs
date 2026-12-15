@@ -36,6 +36,7 @@ pub struct RegistryLocation {
 
 impl RegistryLocation {
     /// Formats the OCI repository reference with an optional tag.
+    #[must_use]
     pub fn reference(&self, tag: Option<&str>) -> String {
         let mut reference = if self.host.is_empty() {
             self.repository.clone()
@@ -262,6 +263,7 @@ impl CueRegistryConfig {
     }
 
     /// Every host modules can resolve to, sorted by name (Go `Resolver.AllHosts`).
+    #[must_use]
     pub fn hosts(&self) -> Vec<RegistryHost> {
         let mut hosts: Vec<RegistryHost> = std::iter::once(&self.default_registry)
             .chain(self.module_registries.iter().map(|(_, target)| target))
@@ -280,12 +282,14 @@ impl CueRegistryConfig {
     ///
     /// Returns `None` for an empty module path or a matching `none` rule.
     /// With an empty `version`, the returned tag is the prefix shared by all of the module's version tags.
+    #[must_use]
     pub fn resolve(&self, base_module: &str, version: &str) -> Option<RegistryLocation> {
         self.resolve_inner(base_module, version, false)
     }
 
     /// Matches the reference printed by Go `cue mod resolve`, including the empty
     /// prefix separator for hashAsRepo. Use [Self::resolve] for registry requests.
+    #[must_use]
     pub fn resolve_for_display(
         &self,
         base_module: &str,

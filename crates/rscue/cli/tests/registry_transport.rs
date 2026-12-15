@@ -20,7 +20,7 @@ fn assert_registry_failure(registry: &str, query: &str, expected: &str) {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
     assert_eq!(fs::read_to_string(module).unwrap(), MAIN);
 }

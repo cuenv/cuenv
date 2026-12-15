@@ -26,7 +26,9 @@ fn encoded_len(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
             "negative length in hex.EncodedLen",
         ));
     }
-    Ok(MaterializedValue::Int(Some(CueInt::Small(n as i128 * 2))))
+    Ok(MaterializedValue::Int(Some(CueInt::Small(
+        i128::from(n) * 2,
+    ))))
 }
 
 fn decoded_len(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
@@ -37,7 +39,9 @@ fn decoded_len(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
             "negative length in hex.DecodedLen",
         ));
     }
-    Ok(MaterializedValue::Int(Some(CueInt::Small(x as i128 / 2))))
+    Ok(MaterializedValue::Int(Some(CueInt::Small(
+        i128::from(x) / 2,
+    ))))
 }
 
 fn encode(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {

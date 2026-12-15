@@ -43,6 +43,7 @@ impl CueCacheLayout {
     }
 
     /// Discovers the CUE module cache directory from environment variables.
+    #[must_use]
     pub fn discover_from_env() -> Option<Self> {
         if let Ok(dir) = std::env::var("CUE_CACHE_DIR")
             && !dir.is_empty()
@@ -97,11 +98,13 @@ impl CueCacheLayout {
     }
 
     /// Returns `<mod_dir>/extract`.
+    #[must_use]
     pub fn extract_root(&self) -> PathBuf {
         self.mod_dir.join("extract")
     }
 
     /// Returns `<mod_dir>/download`.
+    #[must_use]
     pub fn download_root(&self) -> PathBuf {
         self.mod_dir.join("download")
     }
@@ -209,18 +212,17 @@ impl CueCacheLayout {
         let cached = std::fs::read(&zip_path)
             .ok()
             .and_then(|bytes| read_validated_zip_entries(&bytes).ok());
-        let entries = match cached {
-            Some(entries) => entries,
-            None => {
-                let (mod_bytes, zip_bytes) = download()?;
-                // Validate before caching so a corrupt archive is never reused.
-                let entries = read_validated_zip_entries(&zip_bytes)?;
-                if let Some(mod_bytes) = mod_bytes {
-                    write_atomic(&mod_path, &mod_bytes)?;
-                }
-                write_atomic(&zip_path, &zip_bytes)?;
-                entries
+        let entries = if let Some(entries) = cached {
+            entries
+        } else {
+            let (mod_bytes, zip_bytes) = download()?;
+            // Validate before caching so a corrupt archive is never reused.
+            let entries = read_validated_zip_entries(&zip_bytes)?;
+            if let Some(mod_bytes) = mod_bytes {
+                write_atomic(&mod_path, &mod_bytes)?;
             }
+            write_atomic(&zip_path, &zip_bytes)?;
+            entries
         };
 
         // Safe under the lock: anything at `dir` was left by a writer that is gone.

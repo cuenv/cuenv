@@ -693,7 +693,7 @@ fn cmp_ip(a: IpAddr, b: IpAddr) -> Ordering {
 fn ip_bytes_list(bytes: &[u8]) -> MaterializedValue {
     let elems = bytes
         .iter()
-        .map(|&b| MaterializedValue::int(b as i64))
+        .map(|&b| MaterializedValue::int(i64::from(b)))
         .collect();
     MaterializedValue::List(MaterializedList::closed(elems))
 }
@@ -811,7 +811,7 @@ fn parse_cidr(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
                     "prefix_mask",
                     MaterializedValue::string(mask_ip.to_string()),
                 )
-                .with_field("prefix_len", MaterializedValue::int(cidr.bits as i64))
+                .with_field("prefix_len", MaterializedValue::int(i64::from(cidr.bits)))
                 .with_field("prefix_addr", MaterializedValue::string(v4.to_string()))
                 .with_field(
                     "broadcast_addr",
@@ -830,7 +830,7 @@ fn parse_cidr(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
                     "prefix_mask",
                     MaterializedValue::string(mask_ip.to_string()),
                 )
-                .with_field("prefix_len", MaterializedValue::int(cidr.bits as i64))
+                .with_field("prefix_len", MaterializedValue::int(i64::from(cidr.bits)))
                 .with_field("prefix_addr", MaterializedValue::string(v6.to_string()));
         }
     }

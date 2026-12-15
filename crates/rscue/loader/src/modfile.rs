@@ -31,6 +31,7 @@ pub enum ModFileError {
 impl ModFileError {
     /// Go's `Error()` for a CUE error list, as `%v` prints it when wrapping: the first
     /// error without its positions, then the number of further errors.
+    #[must_use]
     pub fn summary(&self) -> String {
         let text = self.to_string();
         let mut lines = text.lines().peekable();
@@ -95,6 +96,7 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Self_ => "self",
@@ -172,6 +174,7 @@ impl ModuleFile {
 
     /// This file as Go `cue` writes it (`modfile.Format`): canonical field order and layout.
     /// `description` is not written, as Go's module file has no such field.
+    #[must_use]
     pub fn format(&self) -> String {
         format::module_file(self)
     }
@@ -196,6 +199,7 @@ impl ModuleFile {
     }
 
     /// Returns the module path with major version suffix if declared, otherwise `base_module`.
+    #[must_use]
     pub fn qualified_module(&self) -> String {
         match &self.major_version {
             Some(maj) if !self.base_module.is_empty() => format!("{}@{}", self.base_module, maj),
@@ -205,6 +209,7 @@ impl ModuleFile {
 
     /// Returns `Some(sub_path)` if `import_path` belongs to this module (`base_module` or `base_module/...`),
     /// respecting optional `explicit_major` when this module declares one.
+    #[must_use]
     pub fn match_self_import<'a>(
         &self,
         import_path: &'a str,
@@ -615,8 +620,8 @@ pub(crate) fn parse_legacy_cue(
 /// A data value read from a static CUE file such as `cue.mod/module.cue`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModValue {
-    Struct(BTreeMap<String, ModValue>),
-    List(Vec<ModValue>),
+    Struct(BTreeMap<String, Self>),
+    List(Vec<Self>),
     Str(String),
     /// A bytes literal (`'...'`), escapes decoded.
     Bytes(Vec<u8>),
@@ -629,6 +634,7 @@ pub enum ModValue {
 }
 
 impl ModValue {
+    #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s.as_str()),
@@ -636,7 +642,8 @@ impl ModValue {
         }
     }
 
-    pub fn as_struct(&self) -> Option<&BTreeMap<String, ModValue>> {
+    #[must_use]
+    pub fn as_struct(&self) -> Option<&BTreeMap<String, Self>> {
         match self {
             Self::Struct(m) => Some(m),
             _ => None,

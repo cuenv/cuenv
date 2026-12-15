@@ -109,7 +109,7 @@ fn resolve_update_versions(
 }
 
 /// Ports Go's `modload.resolveModuleVersion`, using explicit defaults for bare queries.
-pub(crate) fn resolve_module_version(
+pub fn resolve_module_version(
     list_versions: impl FnOnce(&str) -> Result<Vec<String>, TidyError>,
     defaults: Option<&BTreeMap<String, String>>,
     query: &str,

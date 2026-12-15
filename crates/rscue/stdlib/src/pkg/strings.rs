@@ -294,9 +294,9 @@ fn byte_at(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>
             "index out of range",
         ));
     }
-    Ok(MaterializedValue::Int(Some(CueInt::Small(
-        b[i as usize] as i128,
-    ))))
+    Ok(MaterializedValue::Int(Some(CueInt::Small(i128::from(
+        b[i as usize],
+    )))))
 }
 
 fn byte_slice(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
@@ -318,7 +318,7 @@ fn runes(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strings.Runes arg 0")?;
     let elems = s
         .chars()
-        .map(|c| MaterializedValue::Int(Some(CueInt::Small(c as u32 as i128))))
+        .map(|c| MaterializedValue::Int(Some(CueInt::Small(i128::from(c as u32)))))
         .collect();
     Ok(MaterializedValue::List(MaterializedList::closed(elems)))
 }

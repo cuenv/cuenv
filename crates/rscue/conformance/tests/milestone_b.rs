@@ -362,7 +362,7 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
         eprintln!(
             "    {bucket}: {} (e.g. {})",
             items.len(),
-            items.first().map(String::as_str).unwrap_or("")
+            items.first().map_or("", String::as_str)
         );
     }
 

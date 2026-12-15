@@ -42,6 +42,7 @@ pub struct TxtarDirectives {
 
 impl TxtarDirectives {
     /// Returns `true` if boolean flag `name` (without leading `#`) is present.
+    #[must_use]
     pub fn has_flag(&self, name: &str) -> bool {
         self.flags.iter().any(|f| f == name)
     }
@@ -52,6 +53,7 @@ impl TxtarDirectives {
     }
 
     /// Returns `true` if this archive should be skipped for `runner_name` (`#skip` or `#skip-<runner>`).
+    #[must_use]
     pub fn is_skipped_for(&self, runner_name: &str) -> bool {
         if self.has_flag("skip") || self.key_values.contains_key("skip") {
             return true;
@@ -61,6 +63,7 @@ impl TxtarDirectives {
     }
 
     /// Returns `true` if this archive is marked `#todo-<runner>` or `#todo`.
+    #[must_use]
     pub fn is_todo_for(&self, runner_name: &str) -> bool {
         if self.has_flag("todo") || self.key_values.contains_key("todo") {
             return true;
@@ -80,6 +83,7 @@ pub struct TxtarArchive {
 
 impl TxtarArchive {
     /// Parses a `txtar` archive from raw UTF-8 text using `golang.org/x/tools/txtar` rules.
+    #[must_use]
     pub fn parse(input: &str) -> Self {
         let mut comment = String::new();
         let mut files: Vec<TxtarFile> = Vec::new();
@@ -130,11 +134,13 @@ impl TxtarArchive {
     }
 
     /// Returns the file section with exact name `name`, if present.
+    #[must_use]
     pub fn file(&self, name: &str) -> Option<&TxtarFile> {
         self.files.iter().find(|f| f.name == name)
     }
 
     /// Returns the content of section `name`, if present.
+    #[must_use]
     pub fn section(&self, name: &str) -> Option<&str> {
         self.file(name).map(|f| f.data.as_str())
     }
@@ -147,6 +153,7 @@ impl TxtarArchive {
     }
 
     /// Returns the CLI target for this archive's original file layout.
+    #[must_use]
     pub fn cli_target(&self) -> String {
         let mut files = self.cue_files();
         match (files.next(), files.next()) {
@@ -165,6 +172,7 @@ impl TxtarArchive {
     }
 
     /// Returns golden output section content for `out/<section>` (or exact name).
+    #[must_use]
     pub fn golden_out(&self, section: &str) -> Option<&str> {
         if let Some(exact) = self.section(section) {
             return Some(exact);
@@ -187,6 +195,7 @@ impl TxtarArchive {
     }
 
     /// Formats the archive back into canonical `txtar` text.
+    #[must_use]
     pub fn format(&self) -> String {
         let mut out = String::new();
         out.push_str(&fix_trailing_newline(self.comment.clone()));

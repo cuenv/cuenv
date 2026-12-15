@@ -78,6 +78,7 @@ impl std::fmt::Debug for Environment {
 
 impl Environment {
     /// This process's environment.
+    #[must_use]
     pub fn process() -> Self {
         Self::default()
     }
@@ -97,6 +98,7 @@ impl Environment {
     }
 
     /// A variable's value; empty counts as unset, as in Go `cue`.
+    #[must_use]
     pub fn var(&self, key: &str) -> Option<String> {
         match &self.vars {
             Some(vars) => vars.get(key).cloned(),

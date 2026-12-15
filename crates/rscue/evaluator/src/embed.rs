@@ -168,7 +168,7 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
             let fields: Vec<_> = self.hir.field_list(st.fields).to_vec();
             for field_id in fields {
                 let conjuncts_range = self.hir.field(field_id).conjuncts;
-                for conjunct_id in conjuncts_range.iter() {
+                for conjunct_id in conjuncts_range {
                     let conjunct = *self.hir.field_conjunct(conjunct_id);
                     if let Some((body, span)) = self.find_embed_attr(conjunct.attrs) {
                         let embedded_expr = self.resolve_embed(&body, span)?;

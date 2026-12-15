@@ -92,6 +92,7 @@ impl OciModuleManifest {
     }
 
     /// Returns the `cue.mod/module.cue` blob descriptor (`application/vnd.cue.modulefile.v1`).
+    #[must_use]
     pub fn modfile_layer(&self) -> Option<&OciDescriptor> {
         self.layers.iter().find(|l| {
             l.media_type == CUE_MODULE_FILE_MEDIA_TYPE
@@ -421,12 +422,14 @@ impl Default for UreqOciRegistryClient {
 impl UreqOciRegistryClient {
     /// Creates an OCI client using the supplied [`CueRegistryConfig`], with credentials from
     /// this process's environment (`cue login` tokens, then Docker config).
+    #[must_use]
     pub fn new(config: CueRegistryConfig) -> Self {
         Self::with_environment(config, Environment::process())
     }
 
     /// Creates an OCI client whose credentials come from `env`: `logins.json` in
     /// `$CUE_CONFIG_DIR` (or the OS config directory), then the Docker config it names.
+    #[must_use]
     pub fn with_environment(config: CueRegistryConfig, env: Environment) -> Self {
         Self::with_config(OnceLock::from(Ok(config)), env)
     }
@@ -1427,8 +1430,10 @@ fn read_raw_manifest(
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .filter(|value| !value.is_empty())
-        .map(normalize_media_type)
-        .unwrap_or_else(|| "application/octet-stream".to_owned());
+        .map_or_else(
+            || "application/octet-stream".to_owned(),
+            normalize_media_type,
+        );
     // A registry may return a digest computed using a different algorithm.
     // Verify both independently, hashing only once if the values coincide.
     if !digest_matches(reference, &bytes)

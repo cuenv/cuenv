@@ -199,7 +199,7 @@ fn create_rejects_empty_input_with_go_error() {
         err.to_string(),
         include_str!("fixtures/modzip/empty-module.txt").trim_end()
     );
-    assert!(output.is_empty());
+    assert_eq!(output, [] as [u8; 0]);
 }
 
 const DIRECTORY_EXTRAS: [(&str, &str); 12] = [
@@ -281,7 +281,7 @@ fn check_files_matches_go_validation_and_omission_errors() {
         "Cue.Mod/x",
         "cue.mod/Module.cue",
         "foo/K.cue",
-        "foo/K.cue",
+        "foo/\u{212A}.cue",
         "İ.cue",
         "i.cue",
         "repeat",

@@ -64,6 +64,7 @@ pub struct CheckedFiles {
 
 impl CheckedFiles {
     /// Returns the error in the same order of precedence as Go's CheckedFiles.Err.
+    #[must_use]
     pub fn error(&self) -> Option<String> {
         self.size_error.clone().or_else(|| {
             if self.invalid.is_empty() {

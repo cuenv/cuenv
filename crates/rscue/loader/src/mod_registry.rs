@@ -39,8 +39,8 @@ impl<R: OciRegistryClient, P: ModFileParser> CacheRegistry<R, P> {
     pub fn new(client: R, cache: CueCacheLayout, parser: P) -> Self {
         Self {
             client,
-            cache,
             parser,
+            cache,
         }
     }
 
@@ -132,7 +132,7 @@ fn check_cache_version(m: &Version, invalid: &str) -> Result<(), TidyError> {
 }
 
 /// Ports Go's `modregistry.ModuleError` formatting.
-pub(crate) fn registry_error(module: &str, source: LoaderError) -> TidyError {
+pub fn registry_error(module: &str, source: LoaderError) -> TidyError {
     TidyError::RegistryFailure {
         module: module.to_owned(),
         source,
@@ -140,7 +140,7 @@ pub(crate) fn registry_error(module: &str, source: LoaderError) -> TidyError {
 }
 
 /// Ports Go's `modregistry.WrapModuleError`, retaining existing module context.
-pub(crate) fn wrap_module_error(action: &str, module: &Version, error: TidyError) -> TidyError {
+pub fn wrap_module_error(action: &str, module: &Version, error: TidyError) -> TidyError {
     if error.has_registry_context() {
         error
     } else {
@@ -149,7 +149,7 @@ pub(crate) fn wrap_module_error(action: &str, module: &Version, error: TidyError
 }
 
 /// Validates the OCI manifest conventions shared by fetch and mirror.
-pub(crate) fn validate_module_manifest(
+pub fn validate_module_manifest(
     m: &Version,
     manifest: &crate::OciModuleManifest,
     media_type: &str,

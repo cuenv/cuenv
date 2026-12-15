@@ -69,6 +69,7 @@ pub enum CloseMode {
 
 impl CloseMode {
     #[inline]
+    #[must_use]
     pub const fn is_closed(self) -> bool {
         matches!(
             self,
@@ -81,6 +82,7 @@ impl CloseMode {
     }
 
     #[inline]
+    #[must_use]
     pub const fn is_inherited_closed(self) -> bool {
         matches!(
             self,
@@ -94,6 +96,7 @@ impl CloseMode {
 
     /// Mode propagated into child fields of a struct evaluated with `self`.
     #[inline]
+    #[must_use]
     pub const fn child_mode(self) -> Self {
         match self {
             Self::RecursiveClosed {
@@ -175,6 +178,7 @@ pub struct RegexCache {
 }
 
 impl RegexCache {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -226,6 +230,7 @@ pub(crate) fn cached_regex_match(pattern: &str, text: &str) -> Result<bool, Stri
 }
 
 /// Translates Go RE2 escape sequences (`\v`, `\f`, `\a`, unbraced `\pX`/`\PX`) into Rust `regex` equivalents.
+#[must_use]
 pub fn translate_re2_pattern(pattern: &str) -> Cow<'_, str> {
     let bytes = pattern.as_bytes();
     let mut needs_rewrite = false;
@@ -542,6 +547,7 @@ impl StructData {
 
     /// Computes Go CUE's topological merge order (`internal/core/toposort`) without mutating `&self`.
     /// Returns an empty `Vec` when insertion order in `self.fields` already matches export order.
+    #[must_use]
     pub fn compute_export_order(&self, interner: &rscue_core::FxInterner) -> Vec<usize> {
         use rscue_core::{FileId, Interner};
         use std::cmp::Reverse;
@@ -898,6 +904,7 @@ impl StructData {
     }
 
     #[inline]
+    #[must_use]
     pub fn get_field(&self, label: LabelId) -> Option<&FieldSlot> {
         if let Some(ref map) = self.field_index {
             map.get(&label).map(|&i| &self.fields[i])
@@ -920,6 +927,7 @@ impl StructData {
 /// `None` (regular) overrides `Required` (`!`) and `Optional` (`?`),
 /// `Required` (`!`) overrides `Optional` (`?`).
 #[inline]
+#[must_use]
 pub const fn merge_field_constraint(a: FieldConstraint, b: FieldConstraint) -> FieldConstraint {
     match (a, b) {
         (FieldConstraint::None, _) | (_, FieldConstraint::None) => FieldConstraint::None,
@@ -996,31 +1004,37 @@ pub enum VertexValue {
 
 impl VertexValue {
     #[inline]
+    #[must_use]
     pub fn struct_val(st: StructData) -> Self {
         Self::Struct(Arc::new(st))
     }
 
     #[inline]
+    #[must_use]
     pub fn list_val(list: ListData) -> Self {
         Self::List(Arc::new(list))
     }
 
     #[inline]
+    #[must_use]
     pub fn disj_val(disj: DisjunctionData) -> Self {
         Self::Disjunction(Arc::new(disj))
     }
 
     #[inline]
+    #[must_use]
     pub fn bound_val(bound: BoundData) -> Self {
         Self::Bound(Box::new(bound))
     }
 
     #[inline]
+    #[must_use]
     pub fn into_struct_owned(arc: Arc<StructData>) -> StructData {
         Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone())
     }
 
     #[inline]
+    #[must_use]
     pub fn into_disjunction_owned(arc: Arc<DisjunctionData>) -> DisjunctionData {
         Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone())
     }
@@ -1031,6 +1045,7 @@ impl VertexValue {
     }
 
     #[inline]
+    #[must_use]
     pub fn int_type() -> Self {
         Self::Int {
             concrete: None,
@@ -1040,6 +1055,7 @@ impl VertexValue {
     }
 
     #[inline]
+    #[must_use]
     pub fn int(v: CueInt) -> Self {
         Self::Int {
             concrete: Some(v),
@@ -1049,6 +1065,7 @@ impl VertexValue {
     }
 
     #[inline]
+    #[must_use]
     pub fn float_type() -> Self {
         Self::Float {
             concrete: None,
@@ -1058,6 +1075,7 @@ impl VertexValue {
     }
 
     #[inline]
+    #[must_use]
     pub fn float(v: CueFloat) -> Self {
         Self::Float {
             concrete: Some(v),
@@ -1067,6 +1085,7 @@ impl VertexValue {
     }
 
     #[inline]
+    #[must_use]
     pub fn number_type() -> Self {
         Self::Number {
             bounds: Vec::new(),
@@ -1075,6 +1094,7 @@ impl VertexValue {
     }
 
     #[inline]
+    #[must_use]
     pub fn string_type() -> Self {
         Self::String {
             concrete: None,
@@ -1093,6 +1113,7 @@ impl VertexValue {
     }
 
     #[inline]
+    #[must_use]
     pub fn bytes_type() -> Self {
         Self::Bytes {
             concrete: None,
@@ -1111,22 +1132,26 @@ impl VertexValue {
     }
 
     #[inline]
+    #[must_use]
     pub fn is_bottom(&self) -> bool {
         matches!(self, Self::Bottom(_))
     }
 
     #[inline]
+    #[must_use]
     pub fn is_hard_bottom(&self) -> bool {
         matches!(self, Self::Bottom(b) if b.is_hard_error())
     }
 
     #[inline]
+    #[must_use]
     pub fn is_top(&self) -> bool {
         matches!(self, Self::Top)
     }
 
     /// Returns `true` if `self` is a concrete scalar (not incomplete/type/bound).
     #[inline]
+    #[must_use]
     pub fn is_concrete_scalar(&self) -> bool {
         matches!(
             self,
@@ -1185,6 +1210,7 @@ pub struct Vertex {
 }
 
 impl Vertex {
+    #[must_use]
     pub fn new(span: Span) -> Self {
         Self {
             conjuncts: SmallVec::new(),
@@ -1204,6 +1230,7 @@ impl Vertex {
         }
     }
 
+    #[must_use]
     pub fn with_value(value: VertexValue, span: Span) -> Self {
         Self {
             conjuncts: SmallVec::new(),
@@ -1302,6 +1329,7 @@ impl Clone for EvalArena {
 }
 
 impl EvalArena {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             vertices: VecArena::with_capacity(256),
@@ -1311,6 +1339,7 @@ impl EvalArena {
         }
     }
 
+    #[must_use]
     pub fn with_capacity_hint(hir_expr_count: usize) -> Self {
         Self {
             vertices: VecArena::with_capacity(hir_expr_count.clamp(256, 4096)),
@@ -1338,6 +1367,7 @@ impl EvalArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn vertex(&self, id: VertexId) -> &Vertex {
         self.vertices.get(id)
     }
@@ -1353,6 +1383,7 @@ impl EvalArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn env(&self, id: EnvId) -> &EnvFrame {
         self.envs.get(id)
     }

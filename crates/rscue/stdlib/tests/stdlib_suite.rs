@@ -129,7 +129,7 @@ fn registry_and_traits_smoke() {
         assert!(reg.has_package(p), "missing package '{p}'");
         let pkg: &dyn StdlibPackage = reg.get_package(p).unwrap();
         assert_eq!(pkg.import_path(), p);
-        assert!(!pkg.symbol_names().is_empty());
+        assert_ne!(pkg.symbol_names(), [] as [&str; 0]);
     }
     assert_eq!(reg.len(), 22);
 

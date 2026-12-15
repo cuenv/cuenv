@@ -13,12 +13,12 @@ use super::{
     ModPublishArgs, ModResolveArgs, ModTidyArgs,
 };
 
-pub(crate) struct ModInvocation {
+pub struct ModInvocation {
     pub chdir: Option<PathBuf>,
     pub parsed: Result<Cli, (i32, String)>,
 }
 
-pub(crate) fn try_parse_mod(args: &[OsString]) -> Option<ModInvocation> {
+pub fn try_parse_mod(args: &[OsString]) -> Option<ModInvocation> {
     let mut args = args
         .iter()
         .skip(1)
@@ -198,7 +198,7 @@ fn parse_help_topic(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
     )))
 }
 
-const HELP_HELP: &str = r#"show help text for a command or topic
+const HELP_HELP: &str = r"show help text for a command or topic
 
 Usage:
   cue help [command] [flags]
@@ -222,7 +222,7 @@ Additional help topics:
   cue help inputs         package list, patterns, and files
   cue help modules        module support
   cue help registryconfig module registry configuration
-"#;
+";
 
 /// Cobra's help command omits the `-h` flag line, and a `Flags:` section it leaves empty.
 fn without_help_flag(help: &str) -> String {
@@ -490,7 +490,7 @@ fn drop_source(value: &str) -> Result<ModuleEdit, String> {
     }
 }
 
-pub(crate) fn pflag_bool(value: &str) -> Result<bool, &'static str> {
+pub fn pflag_bool(value: &str) -> Result<bool, &'static str> {
     match value {
         "1" | "t" | "T" | "true" | "TRUE" | "True" => Ok(true),
         "0" | "f" | "F" | "false" | "FALSE" | "False" => Ok(false),
@@ -509,7 +509,7 @@ fn skip_unknown_value<'a, 'b>(args: &'a [&'b str]) -> &'a [&'b str] {
 fn help(command: &str) -> String {
     let (body, footer) = match command {
         "edit" => (
-            r#"Edit provides a command-line interface for editing cue.mod/module.cue.
+            r"Edit provides a command-line interface for editing cue.mod/module.cue.
 It reads only that file; it does not look up information about the modules
 involved.
 
@@ -546,11 +546,11 @@ Flags:
       --replace string             add a module replace (path@majorversion=replacement) to local-module.cue
       --require string             add a required module@version
       --source string              set the source field
-"#,
+",
             "",
         ),
         "fix" => (
-            r#"Fix provides a way to migrate from a legacy module.cue file
+            r"Fix provides a way to migrate from a legacy module.cue file
 to the new standard syntax. It
 
 - adds a language.version field
@@ -567,7 +567,7 @@ Usage:
 
 Flags:
   -h, --help[=true|false]   help for fix
-"#,
+",
             "",
         ),
         "get" => (
@@ -744,7 +744,7 @@ Flags:
             "",
         ),
         _ => (
-            r#"Mod groups commands which operate on CUE modules.
+            r"Mod groups commands which operate on CUE modules.
 
 Note that support for modules is built into all the cue commands, not
 just 'cue mod'.
@@ -771,7 +771,7 @@ Available Commands:
 
 Flags:
   -h, --help[=true|false]   help for mod
-"#,
+",
             "\nUse \"cue mod [command] --help\" for more information about a command.\n",
         ),
     };

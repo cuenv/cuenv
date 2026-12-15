@@ -26,7 +26,7 @@ pub(super) fn merge_local(
     local: Option<ModuleFile>,
 ) -> Result<Option<ModuleFile>, TidyError> {
     let mut effective = ModuleFile {
-        deps: local.map(|file| file.deps).unwrap_or_default(),
+        deps: local.map_or_default(|file| file.deps),
         ..base.clone()
     };
     for (path, base_dep) in &base.deps {

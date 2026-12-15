@@ -4,13 +4,13 @@ use std::collections::HashMap;
 
 /// A parsed challenge: lower-case scheme and parameters (keys lower-cased).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Challenge {
+pub struct Challenge {
     pub(crate) scheme: String,
     pub(crate) params: HashMap<String, String>,
 }
 
 /// Picks the challenge to answer: Basic or Bearer only, preferring Basic.
-pub(crate) fn from_headers<'a>(headers: impl IntoIterator<Item = &'a str>) -> Option<Challenge> {
+pub fn from_headers<'a>(headers: impl IntoIterator<Item = &'a str>) -> Option<Challenge> {
     let mut chosen: Option<Challenge> = None;
     for challenge in headers.into_iter().flat_map(challenges).filter_map(parse) {
         if challenge.scheme != "basic" && challenge.scheme != "bearer" {

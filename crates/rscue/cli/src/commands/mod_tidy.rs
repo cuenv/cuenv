@@ -27,6 +27,7 @@ pub struct ModTidyCommand {
 }
 
 impl ModTidyCommand {
+    #[must_use]
     pub fn new(args: ModTidyArgs) -> Self {
         Self { args }
     }
@@ -71,14 +72,13 @@ impl ModTidyCommand {
         }
         let local_path = root.join(LOCAL_MODULE_FILE);
         if let Some(local) = &result.local {
-            let base = match result.module {
-                Some(module) => module,
-                None => {
-                    let source = fs
-                        .read_source(&module_path)
-                        .map_err(|error| read_path_error(&module_path, error))?;
-                    parser.parse_non_strict(Path::new(MODULE_FILE), &source)?
-                }
+            let base = if let Some(module) = result.module {
+                module
+            } else {
+                let source = fs
+                    .read_source(&module_path)
+                    .map_err(|error| read_path_error(&module_path, error))?;
+                parser.parse_non_strict(Path::new(MODULE_FILE), &source)?
             };
             let data = local
                 .format_local(&base, parser)

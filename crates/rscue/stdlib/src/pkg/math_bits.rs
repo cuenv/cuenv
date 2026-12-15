@@ -58,7 +58,7 @@ fn rsh(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
 fn at(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let x = require_int(args[0], "math/bits.At x")?;
     let i = require_i64(args[1], "math/bits.At i")?;
-    if i < 0 || i > i32::MAX as i64 {
+    if i < 0 || i > i64::from(i32::MAX) {
         return Err(ValidatorError::new(
             BottomKind::EvalError,
             "bit index out of range",
@@ -66,7 +66,7 @@ fn at(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     }
     let bi = x.as_bigint();
     let mag = bi.magnitude();
-    let bit = if mag.bit(i as u64) { 1 } else { 0 };
+    let bit = i64::from(mag.bit(i as u64));
     Ok(MaterializedValue::int(bit))
 }
 
@@ -74,7 +74,7 @@ fn set(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let x = require_int(args[0], "math/bits.Set x")?;
     let i = require_i64(args[1], "math/bits.Set i")?;
     let bit = require_i64(args[2], "math/bits.Set bit")?;
-    if i < 0 || i > i32::MAX as i64 {
+    if i < 0 || i > i64::from(i32::MAX) {
         return Err(ValidatorError::new(
             BottomKind::EvalError,
             "bit index out of range",
@@ -134,13 +134,17 @@ fn ones_count(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
         .magnitude()
         .to_u64_digits()
         .into_iter()
-        .map(|w| w.count_ones() as u64)
+        .map(|w| u64::from(w.count_ones()))
         .sum();
-    Ok(MaterializedValue::Int(Some(CueInt::Small(count as i128))))
+    Ok(MaterializedValue::Int(Some(CueInt::Small(i128::from(
+        count,
+    )))))
 }
 
 fn bit_len(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let x = require_int(args[0], "math/bits.Len x")?;
     let bits = x.as_bigint().bits();
-    Ok(MaterializedValue::Int(Some(CueInt::Small(bits as i128))))
+    Ok(MaterializedValue::Int(Some(CueInt::Small(i128::from(
+        bits,
+    )))))
 }

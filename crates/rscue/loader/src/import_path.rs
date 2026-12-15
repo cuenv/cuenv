@@ -95,6 +95,7 @@ impl ImportPath {
     /// Returns `true` if this path refers to a CUE standard library package
     /// (first path component contains no `.`, and path is not relative/absolute).
     #[inline]
+    #[must_use]
     pub fn is_stdlib(&self) -> bool {
         if self.path.starts_with('.') || self.path.starts_with('/') {
             return false;
@@ -109,6 +110,7 @@ impl ImportPath {
     /// segment (stripped of `@version`). Returns `None` if the inferred last
     /// segment contains a `.` or is not a valid CUE identifier (requiring an
     /// explicit `:pkg` qualifier per CUE rules).
+    #[must_use]
     pub fn effective_package_name(&self) -> Option<&str> {
         if let Some(q) = &self.qualifier {
             return Some(q.as_str());
@@ -129,6 +131,7 @@ impl ImportPath {
 
     /// Returns the canonical string form, dropping a redundant `:qualifier`
     /// when it matches the default last path segment.
+    #[must_use]
     pub fn canonical_string(&self) -> String {
         let mut out = self.path.clone();
         if let Some(maj) = &self.major_version {
@@ -146,6 +149,7 @@ impl ImportPath {
     }
 
     /// Returns the unqualified import path (`path[@major]`).
+    #[must_use]
     pub fn unqualified(&self) -> String {
         match &self.major_version {
             Some(maj) => format!("{}@{}", self.path, maj),
@@ -174,6 +178,7 @@ impl From<crate::module::ImportPath<'_>> for ImportPath {
 
 /// Returns `true` if `raw` is a local relative package reference (`.`, `..`, `./...`, `../...`).
 #[inline]
+#[must_use]
 pub fn is_local_relative_path(raw: &str) -> bool {
     raw == "."
         || raw == ".."
@@ -184,6 +189,7 @@ pub fn is_local_relative_path(raw: &str) -> bool {
 }
 
 /// Splits a module path with optional `@version` suffix (e.g. `"github.com/cuenv/cuenv@v0"`).
+#[must_use]
 pub fn split_module_version(s: &str) -> (&str, Option<&str>) {
     let last_slash = s.rfind('/');
     if let Some(at_idx) = s.rfind('@')
@@ -224,6 +230,7 @@ pub fn is_valid_major_version(v: &str) -> bool {
 }
 
 /// Extracts the major version prefix from a SemVer tag (e.g. `"v0.86.0"` -> `Some("v0")`).
+#[must_use]
 pub fn semver_major(v: &str) -> Option<&str> {
     let rest = v.strip_prefix('v')?;
     let dot_pos = rest.find('.')?;
@@ -234,12 +241,13 @@ pub fn semver_major(v: &str) -> Option<&str> {
     {
         return None;
     }
-    Some(&v[..1 + dot_pos])
+    Some(&v[..=dot_pos])
 }
 
 /// Compares two canonical CUE SemVer strings (`v0.86.0`, `v1.0.0-alpha.1`, etc.).
 ///
 /// Falls back to lexical ordering if either string is not valid SemVer.
+#[must_use]
 pub fn compare_semver(a: &str, b: &str) -> Ordering {
     match (parse_semver(a), parse_semver(b)) {
         (Some(pa), Some(pb)) => pa.cmp_precedence(&pb),
@@ -252,6 +260,7 @@ fn parse_semver(v: &str) -> Option<semver::Version> {
 }
 
 /// Checks if `s` is a valid CUE package identifier (`[_$a-zA-Z][_$a-zA-Z0-9]*` or unicode letter/digit).
+#[must_use]
 pub fn is_valid_cue_package_ident(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
@@ -264,6 +273,7 @@ pub fn is_valid_cue_package_ident(s: &str) -> bool {
 }
 
 /// Lexically cleans a path (resolving `.` and `..` components without filesystem I/O).
+#[must_use]
 pub fn clean_path(path: &Path) -> PathBuf {
     let mut is_abs = false;
     let mut stack: Vec<&std::ffi::OsStr> = Vec::new();
@@ -312,6 +322,7 @@ pub fn clean_path(path: &Path) -> PathBuf {
 }
 
 /// Resolves `target` relative to `base_dir` and lexically cleans the result.
+#[must_use]
 pub fn resolve_path(base_dir: &Path, target: &Path) -> PathBuf {
     if target.is_absolute() {
         clean_path(target)
@@ -321,6 +332,7 @@ pub fn resolve_path(base_dir: &Path, target: &Path) -> PathBuf {
 }
 
 /// Expresses `target` relative to `base_dir` when they share an ancestor.
+#[must_use]
 pub fn relative_path(base_dir: &Path, target: &Path) -> Option<PathBuf> {
     let (levels, suffix) = base_dir
         .ancestors()
@@ -332,6 +344,7 @@ pub fn relative_path(base_dir: &Path, target: &Path) -> Option<PathBuf> {
 }
 
 /// Joins a slash-separated relative CUE sub-path onto `root`.
+#[must_use]
 pub fn join_slash_subpath(root: &Path, subpath: &str) -> PathBuf {
     let mut out = root.to_path_buf();
     for seg in subpath.split('/').filter(|s| !s.is_empty() && *s != ".") {

@@ -16,6 +16,7 @@ pub struct LoginCommand {
 }
 
 impl LoginCommand {
+    #[must_use]
     pub fn new(args: LoginArgs) -> Self {
         Self { args }
     }

@@ -2,7 +2,12 @@
 
 use rscue_core::Span;
 
-use crate::hir::*;
+use crate::hir::{
+    HirAliasId, HirArena, HirAttrId, HirBinding, HirClause, HirClauseId, HirComprehensionId,
+    HirDecl, HirDeclId, HirDynamicFieldId, HirEllipsisId, HirExpr, HirExprId, HirFieldConjunctId,
+    HirFieldId, HirImportId, HirInterpPart, HirLetId, HirModuleId, HirPackageId, HirPatternId,
+    HirStructId, ResolvedRef,
+};
 
 /// Static-dispatch HIR visitor trait with default traversal hooks.
 pub trait HirVisitor {

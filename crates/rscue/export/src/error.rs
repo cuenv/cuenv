@@ -61,6 +61,7 @@ impl ExportError {
     /// (including required fields, ambiguous disjunctions, or incomplete bottoms)
     /// rather than a hard conflict or I/O failure.
     #[inline]
+    #[must_use]
     pub fn is_incomplete(&self) -> bool {
         match self {
             Self::Incomplete { .. }
@@ -76,6 +77,7 @@ impl ExportError {
 
     /// Returns the CUE field/element path where the error occurred, if any.
     #[inline]
+    #[must_use]
     pub fn path(&self) -> Option<&str> {
         match self {
             Self::Bottom { path, .. }
@@ -90,6 +92,7 @@ impl ExportError {
 
     /// Returns the [`BottomKind`] if this error originated from a bottom value.
     #[inline]
+    #[must_use]
     pub fn bottom_kind(&self) -> Option<BottomKind> {
         match self {
             Self::Bottom { kind, .. } => Some(*kind),
@@ -99,6 +102,7 @@ impl ExportError {
 
     /// Returns the source [`Span`] if this error originated from a spanned bottom value.
     #[inline]
+    #[must_use]
     pub fn span(&self) -> Option<Span> {
         match self {
             Self::Bottom { span, .. } if !span.is_dummy() => Some(*span),
@@ -125,13 +129,13 @@ pub(crate) enum PathSegment<'a> {
 /// Linked stack frame tracking the current traversal path with zero heap allocations unless an error occurs.
 #[derive(Copy, Clone)]
 pub(crate) struct PathNode<'a> {
-    parent: Option<&'a PathNode<'a>>,
+    parent: Option<&'a Self>,
     segment: PathSegment<'a>,
 }
 
 impl<'a> PathNode<'a> {
     #[inline]
-    pub(crate) const fn field(parent: Option<&'a PathNode<'a>>, name: &'a str) -> Self {
+    pub(crate) const fn field(parent: Option<&'a Self>, name: &'a str) -> Self {
         Self {
             parent,
             segment: PathSegment::Field(name),
@@ -139,7 +143,7 @@ impl<'a> PathNode<'a> {
     }
 
     #[inline]
-    pub(crate) const fn index(parent: Option<&'a PathNode<'a>>, idx: usize) -> Self {
+    pub(crate) const fn index(parent: Option<&'a Self>, idx: usize) -> Self {
         Self {
             parent,
             segment: PathSegment::Index(idx),

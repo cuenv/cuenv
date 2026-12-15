@@ -37,6 +37,7 @@ pub struct ParsedFile<'a> {
 impl<'a> ParsedFile<'a> {
     /// Pairs a parsed [`ast::File`] with its [`AstArena`].
     #[inline]
+    #[must_use]
     pub const fn new(file: &'a ast::File, ast: &'a AstArena) -> Self {
         Self { file, ast }
     }
@@ -109,6 +110,7 @@ pub struct CueCompiler<R: ScopeResolver = CueScopeResolver> {
 
 impl CueCompiler<CueScopeResolver> {
     /// Creates a [`CueCompiler`] with default configuration and [`CueScopeResolver`].
+    #[must_use]
     pub fn new() -> Self {
         Self {
             config: CompilerConfig::default(),
@@ -117,6 +119,7 @@ impl CueCompiler<CueScopeResolver> {
     }
 
     /// Creates a [`CueCompiler`] with explicit [`CompilerConfig`].
+    #[must_use]
     pub fn with_config(config: CompilerConfig) -> Self {
         Self {
             config,
@@ -377,7 +380,7 @@ const fn combine_constraints(
     a: ast::FieldConstraint,
     b: ast::FieldConstraint,
 ) -> ast::FieldConstraint {
-    use ast::FieldConstraint::*;
+    use ast::FieldConstraint::{None, Optional, Required};
     match (a, b) {
         (Required, _) | (_, Required) => Required,
         (None, _) | (_, None) => None,
@@ -552,19 +555,16 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                         infer_import_pkg_name(path_str)
                     };
 
-                    let ident_str = match resolved_ident {
-                        Some(s) => s,
-                        None => {
-                            emit_error(
-                                diags,
-                                E_INVALID_IMPORT,
-                                spec.span,
-                                format!(
-                                    "cannot determine package identifier for import '{path_str}'"
-                                ),
-                            );
-                            ""
-                        }
+                    let ident_str = if let Some(s) = resolved_ident {
+                        s
+                    } else {
+                        emit_error(
+                            diags,
+                            E_INVALID_IMPORT,
+                            spec.span,
+                            format!("cannot determine package identifier for import '{path_str}'"),
+                        );
+                        ""
                     };
 
                     let alias_or_pkg_name = hir.intern_str(ident_str);
@@ -1421,10 +1421,10 @@ impl<R: ScopeResolver> CueCompiler<R> {
             acc.ensure_field(label, false, str_lit.span);
         }
 
-        let aliases = if !matches!(first.kind, ast::FieldLabelKind::Pattern(_)) {
-            self.register_single_label_aliases(first, ctx.ast, hir, diags)
-        } else {
+        let aliases = if matches!(first.kind, ast::FieldLabelKind::Pattern(_)) {
             PredeclaredFieldAliases::default()
+        } else {
+            self.register_single_label_aliases(first, ctx.ast, hir, diags)
         };
 
         let mut leaf_attr_ids: SmallVec<[HirAttrId; 4]> = SmallVec::new();

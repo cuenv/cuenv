@@ -17,6 +17,7 @@ const LITERAL_COUNT: usize = LENGTH_START + 29;
 const DISTANCE_COUNT: usize = 30;
 
 /// Compress a file as if written to a Go level-5 writer and then closed.
+#[must_use]
 pub fn deflate(input: &[u8]) -> Vec<u8> {
     let mut writer = BlockWriter::default();
     let mut block_end = 0;

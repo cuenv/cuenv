@@ -15,6 +15,7 @@ use rscue_core::value::{
 use crate::helpers::{check_not_bottom, is_incomplete_kind, unwrap_default};
 
 /// Returns `true` if `src` is a single valid RFC 8259 JSON value (with optional whitespace).
+#[must_use]
 pub fn is_valid_json(src: &[u8]) -> bool {
     let Ok(s) = std::str::from_utf8(src) else {
         return false;
@@ -47,6 +48,7 @@ pub fn indent_json(src: &[u8], prefix: &str, indent: &str) -> Result<String, Val
 }
 
 /// Escapes `<`, `>`, `&`, U+2028, and U+2029 inside `src`, matching Go `encoding/json.HTMLEscape`.
+#[must_use]
 pub fn html_escape_json(src: &[u8]) -> String {
     let s = String::from_utf8_lossy(src);
     let mut out = String::with_capacity(s.len() + 16);
@@ -692,7 +694,8 @@ impl<'a> JsonParser<'a> {
                                     && (0xdc00..=0xdfff).contains(&low)
                                 {
                                     let combined = 0x10000
-                                        + (((code as u32 - 0xd800) << 10) | (low as u32 - 0xdc00));
+                                        + (((u32::from(code) - 0xd800) << 10)
+                                            | (u32::from(low) - 0xdc00));
                                     out.push(char::from_u32(combined).unwrap_or('\u{FFFD}'));
                                     chunk_start = self.pos;
                                     continue;
@@ -703,7 +706,7 @@ impl<'a> JsonParser<'a> {
                         } else if (0xdc00..=0xdfff).contains(&code) {
                             out.push('\u{FFFD}');
                         } else {
-                            out.push(char::from_u32(code as u32).unwrap_or('\u{FFFD}'));
+                            out.push(char::from_u32(u32::from(code)).unwrap_or('\u{FFFD}'));
                         }
                     }
                     _ => return Err(self.err("invalid escape sequence")),

@@ -19,11 +19,13 @@ pub struct RichDiagnosticRenderer {
 
 impl RichDiagnosticRenderer {
     /// Creates a plain-text [`RichDiagnosticRenderer`].
+    #[must_use]
     pub const fn new() -> Self {
         Self { use_color: false }
     }
 
     /// Enables or disables ANSI color escapes in rendered output.
+    #[must_use]
     pub const fn with_color(mut self, use_color: bool) -> Self {
         self.use_color = use_color;
         self
@@ -219,6 +221,7 @@ pub fn export_error_to_diagnostic(err: &ExportError) -> Diagnostic {
 }
 
 /// Converts a [`BottomInfo`] at `path` into a [`Diagnostic`].
+#[must_use]
 pub fn bottom_info_to_diagnostic(path: &str, info: &BottomInfo<'_>) -> Diagnostic {
     let mut diag = Diagnostic::error(info.span, format_path_message(path, &info.message));
     if let Some(code) = &info.code {
@@ -243,14 +246,17 @@ pub struct CollectedValidation {
 }
 
 impl CollectedValidation {
+    #[must_use]
     pub fn is_clean(&self) -> bool {
         self.hard_errors.is_empty() && self.incomplete_errors.is_empty()
     }
 
+    #[must_use]
     pub fn has_hard_errors(&self) -> bool {
         !self.hard_errors.is_empty()
     }
 
+    #[must_use]
     pub fn has_incomplete_errors(&self) -> bool {
         !self.incomplete_errors.is_empty()
     }
@@ -299,7 +305,7 @@ fn collect_rec(
             }
         }
         ValueKind::Struct => {
-            let ptr = (val as *const dyn ValueView).cast::<()>() as usize;
+            let ptr = std::ptr::from_ref::<dyn ValueView>(val).cast::<()>() as usize;
             if !visited.insert((ptr, in_exported_data)) {
                 return;
             }
@@ -335,7 +341,7 @@ fn collect_rec(
             }
         }
         ValueKind::List => {
-            let ptr = (val as *const dyn ValueView).cast::<()>() as usize;
+            let ptr = std::ptr::from_ref::<dyn ValueView>(val).cast::<()>() as usize;
             if !visited.insert((ptr, in_exported_data)) {
                 return;
             }
@@ -375,8 +381,7 @@ fn collect_rec(
                     ValueKind::Number => "number".to_string(),
                     ValueKind::Validator => val
                         .validator()
-                        .map(|v| v.describe())
-                        .unwrap_or_else(|| "validator".to_string()),
+                        .map_or_else(|| "validator".to_string(), |v| v.describe()),
                     ValueKind::Bound => "bound".to_string(),
                     _ => unreachable!(),
                 };

@@ -24,6 +24,7 @@ pub enum ExportFormat {
 impl ExportFormat {
     /// Returns the canonical lowercase CLI name for this format.
     #[inline]
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Json => "json",
@@ -35,6 +36,7 @@ impl ExportFormat {
 
     /// Returns `true` if this format requires concrete data values by default.
     #[inline]
+    #[must_use]
     pub const fn requires_concrete(self) -> bool {
         matches!(self, Self::Json | Self::Yaml | Self::Text)
     }
@@ -93,6 +95,7 @@ pub struct JsonOptions {
 impl JsonOptions {
     /// Default `cue export --out json` style (4-space indent, trailing newline, no HTML escape).
     #[inline]
+    #[must_use]
     pub const fn pretty() -> Self {
         Self {
             indent: 4,
@@ -105,6 +108,7 @@ impl JsonOptions {
 
     /// Compact single-line JSON without trailing newline.
     #[inline]
+    #[must_use]
     pub const fn compact() -> Self {
         Self {
             indent: 0,
@@ -117,6 +121,7 @@ impl JsonOptions {
 
     /// Sets the number of spaces per indentation level (enables `pretty` if `indent > 0`).
     #[inline]
+    #[must_use]
     pub const fn with_indent(mut self, indent: usize) -> Self {
         self.indent = indent;
         self.pretty = indent > 0;
@@ -125,6 +130,7 @@ impl JsonOptions {
 
     /// Enables or disables pretty-printed indentation.
     #[inline]
+    #[must_use]
     pub const fn with_pretty(mut self, pretty: bool) -> Self {
         self.pretty = pretty;
         self
@@ -132,6 +138,7 @@ impl JsonOptions {
 
     /// Enables or disables Go-style HTML escaping (`<`, `>`, `&`, `\u2028`, `\u2029`).
     #[inline]
+    #[must_use]
     pub const fn with_escape_html(mut self, escape_html: bool) -> Self {
         self.escape_html = escape_html;
         self
@@ -139,6 +146,7 @@ impl JsonOptions {
 
     /// Enables or disables the trailing newline `\n`.
     #[inline]
+    #[must_use]
     pub const fn with_trailing_newline(mut self, trailing_newline: bool) -> Self {
         self.trailing_newline = trailing_newline;
         self
@@ -146,6 +154,7 @@ impl JsonOptions {
 
     /// Enables or disables lenient mode (`null` for incomplete values and cycles).
     #[inline]
+    #[must_use]
     pub const fn with_lenient(mut self, lenient: bool) -> Self {
         self.lenient = lenient;
         self
@@ -187,6 +196,7 @@ pub struct YamlOptions {
 impl YamlOptions {
     /// Creates default YAML options matching `cue export --out yaml` (2-space indent).
     #[inline]
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             indent: 2,
@@ -198,6 +208,7 @@ impl YamlOptions {
 
     /// Sets spaces per indentation level (clamped to at least 1).
     #[inline]
+    #[must_use]
     pub const fn with_indent(mut self, indent: usize) -> Self {
         self.indent = if indent == 0 { 1 } else { indent };
         self
@@ -205,6 +216,7 @@ impl YamlOptions {
 
     /// Enables or disables the trailing newline `\n`.
     #[inline]
+    #[must_use]
     pub const fn with_trailing_newline(mut self, trailing_newline: bool) -> Self {
         self.trailing_newline = trailing_newline;
         self
@@ -212,6 +224,7 @@ impl YamlOptions {
 
     /// Enables or disables the `---\n` document start marker.
     #[inline]
+    #[must_use]
     pub const fn with_document_start(mut self, document_start: bool) -> Self {
         self.document_start = document_start;
         self
@@ -219,6 +232,7 @@ impl YamlOptions {
 
     /// Controls whether sequence items under a map key are indented relative to the key.
     #[inline]
+    #[must_use]
     pub const fn with_indent_sequences(mut self, indent_sequences: bool) -> Self {
         self.indent_sequences = indent_sequences;
         self
@@ -274,6 +288,7 @@ pub struct CueOptions {
 impl CueOptions {
     /// Default `cue eval` options (definitions included; symbolic/incomplete allowed).
     #[inline]
+    #[must_use]
     pub const fn eval() -> Self {
         Self {
             include_definitions: true,
@@ -292,6 +307,7 @@ impl CueOptions {
 
     /// `cue eval -a` preset (includes definitions, hidden fields, and optional fields).
     #[inline]
+    #[must_use]
     pub const fn all() -> Self {
         Self {
             include_definitions: true,
@@ -310,6 +326,7 @@ impl CueOptions {
 
     /// `cue export --out cue` / concrete data preset (regular concrete fields only, defaults resolved).
     #[inline]
+    #[must_use]
     pub const fn export() -> Self {
         Self {
             include_definitions: false,
@@ -328,6 +345,7 @@ impl CueOptions {
 
     /// Enables or disables `--all` (`include_hidden` and `include_optional`).
     #[inline]
+    #[must_use]
     pub const fn with_all(mut self, all: bool) -> Self {
         self.include_hidden = all;
         self.include_optional = all;
@@ -336,6 +354,7 @@ impl CueOptions {
 
     /// Includes or excludes definitions (`#Def`).
     #[inline]
+    #[must_use]
     pub const fn with_definitions(mut self, include: bool) -> Self {
         self.include_definitions = include;
         self
@@ -343,6 +362,7 @@ impl CueOptions {
 
     /// Includes or excludes hidden fields (`-H`).
     #[inline]
+    #[must_use]
     pub const fn with_hidden(mut self, include: bool) -> Self {
         self.include_hidden = include;
         self
@@ -350,6 +370,7 @@ impl CueOptions {
 
     /// Includes or excludes optional fields (`-O`).
     #[inline]
+    #[must_use]
     pub const fn with_optional(mut self, include: bool) -> Self {
         self.include_optional = include;
         self
@@ -357,6 +378,7 @@ impl CueOptions {
 
     /// Includes or excludes `@attr(...)` attributes (`-A`).
     #[inline]
+    #[must_use]
     pub const fn with_attributes(mut self, include: bool) -> Self {
         self.include_attributes = include;
         self
@@ -364,6 +386,7 @@ impl CueOptions {
 
     /// Requires concrete values (`-c`), resolving unique disjunction defaults.
     #[inline]
+    #[must_use]
     pub const fn with_concrete_only(mut self, concrete_only: bool) -> Self {
         self.concrete_only = concrete_only;
         if concrete_only {
@@ -374,6 +397,7 @@ impl CueOptions {
 
     /// Controls whether disjunctions with unique defaults collapse to their default branch.
     #[inline]
+    #[must_use]
     pub const fn with_resolve_defaults(mut self, resolve: bool) -> Self {
         self.resolve_defaults = resolve;
         self
@@ -381,6 +405,7 @@ impl CueOptions {
 
     /// Controls whether `_|_` renders an explanatory `// message` comment.
     #[inline]
+    #[must_use]
     pub const fn with_bottom_comments(mut self, show: bool) -> Self {
         self.show_bottom_comments = show;
         self
@@ -388,6 +413,7 @@ impl CueOptions {
 
     /// Sets indentation width in spaces.
     #[inline]
+    #[must_use]
     pub const fn with_indent(mut self, indent: usize) -> Self {
         self.indent = indent;
         self
@@ -395,6 +421,7 @@ impl CueOptions {
 
     /// Uses `\t` indentation instead of spaces.
     #[inline]
+    #[must_use]
     pub const fn with_use_tabs(mut self, use_tabs: bool) -> Self {
         self.use_tabs = use_tabs;
         self
@@ -402,6 +429,7 @@ impl CueOptions {
 
     /// Controls whether to append a trailing newline `\n`.
     #[inline]
+    #[must_use]
     pub const fn with_trailing_newline(mut self, trailing_newline: bool) -> Self {
         self.trailing_newline = trailing_newline;
         self
@@ -409,6 +437,7 @@ impl CueOptions {
 
     /// Controls whether top-level structs are wrapped in `{ ... }`.
     #[inline]
+    #[must_use]
     pub const fn with_top_level_braces(mut self, braces: bool) -> Self {
         self.top_level_braces = braces;
         self
@@ -444,6 +473,7 @@ pub struct TextOptions {
 impl TextOptions {
     /// Default `cue export --out text` options (appends `\n`).
     #[inline]
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             trailing_newline: true,
@@ -452,6 +482,7 @@ impl TextOptions {
 
     /// Raw string output without appending an extra trailing newline `\n`.
     #[inline]
+    #[must_use]
     pub const fn verbatim() -> Self {
         Self {
             trailing_newline: false,
@@ -460,6 +491,7 @@ impl TextOptions {
 
     /// Enables or disables the trailing newline `\n`.
     #[inline]
+    #[must_use]
     pub const fn with_trailing_newline(mut self, trailing_newline: bool) -> Self {
         self.trailing_newline = trailing_newline;
         self

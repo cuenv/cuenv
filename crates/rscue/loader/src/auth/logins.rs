@@ -53,6 +53,7 @@ impl fmt::Debug for RegistryLogin {
 
 impl RegistryLogin {
     /// Has an access token that is not about to expire (Go `oauth2.Token.Valid`).
+    #[must_use]
     pub fn is_valid(&self, now: DateTime<Utc>) -> bool {
         !self.access_token.is_empty()
             && self
@@ -69,6 +70,7 @@ impl RegistryLogin {
     }
 
     /// The `Authorization` header value (Go `oauth2.Token.SetAuthHeader`).
+    #[must_use]
     pub fn authorization(&self) -> String {
         let kind = match self.token_type.to_ascii_lowercase().as_str() {
             "" | "bearer" => "Bearer",

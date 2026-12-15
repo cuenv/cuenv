@@ -147,7 +147,7 @@ fn failed_disjunction_keeps_custom_errors_after_the_first_conflict() {
 #[test]
 fn disjunctions_defaults_and_rules_u0_to_m3() {
     let j = eval_json(
-        r#"
+        r"
         d2: (*1 | 2) & int
         d3: (*1 | 2) & (*2 | 3)
         d5: (*1 | 2) | *3
@@ -158,7 +158,7 @@ fn disjunctions_defaults_and_rules_u0_to_m3() {
         sel: (*{ y: 1 } | { y: 2 }).y
         prune_incomp: (_x + 1) | 2
         _x: int
-        "#,
+        ",
     );
     assert_eq!(j["d2"], serde_json::json!(1));
     assert_eq!(j["d3"], serde_json::json!(2));
@@ -443,7 +443,7 @@ fn closed_definition_lookup_observes_a_new_conjunct() {
     let (file, ast) = parse_file(FileId::new(0), source, &mut diagnostics);
     let pkg_id = PkgId::new(0);
     let (package, mut hir) = compile_file(&file, &ast, pkg_id, &mut diagnostics);
-    assert!(diagnostics.diagnostics().is_empty());
+    assert_eq!(diagnostics.diagnostics(), []);
 
     let root = hir.hir_struct(hir.package(package).root_struct);
     let conjunct_for = |label| {
@@ -763,7 +763,7 @@ fn comprehensions_for_if_let_try_fallback_and_patterns() {
 #[test]
 fn self_selects_the_innermost_value() {
     let json = eval_json(
-        r#"
+        r"
         let Root = self
         a: 1
         b: {a: 2, c: self.a, d: Root.a}
@@ -771,7 +771,7 @@ fn self_selects_the_innermost_value() {
         x: {self: {a: 5}, a: 6, c: self.a, d: __self.a}
         #Schema: {a: int, b: self.a}
         inst: #Schema & {a: 7}
-    "#,
+    ",
     );
     assert_eq!(json["b"], serde_json::json!({"a": 2, "c": 2, "d": 1}));
     assert_eq!(json["f"], serde_json::json!([3, 3, 3, {"a": 4, "c": 4}]));
@@ -901,10 +901,10 @@ fn cycles_and_recursive_optional_schemas() {
     );
 
     let list_ok = eval_json(
-        r#"
+        r"
         #List: { head: int, tail?: #List }
         x: #List & { head: 1, tail: { head: 2, tail: { head: 3 } } }
-        "#,
+        ",
     );
     assert_eq!(
         list_ok["x"],
@@ -964,7 +964,7 @@ fn tags_build_filtering_expr_selection_and_exporters() {
         fs.add_dir(root);
         fs.add_file(
             root.join("base.cue"),
-            br#"
+            br"
             package app
             env: string @tag(env,short=prod|staging)
             port: int @tag(port,type=int)
@@ -974,7 +974,7 @@ fn tags_build_filtering_expr_selection_and_exporters() {
                 listen: port
                 isDebug: debug
             }
-            "#,
+            ",
         );
         fs.add_file(
             root.join("prod.cue"),
@@ -1105,7 +1105,7 @@ fn milestone_a_closedness_comprehensions_lists_and_imports() {
 
     // 2. PostfixOpen (`#Base...`) inside a `#Def` with sibling comprehension + external rejection
     let j2 = eval_json(
-        r#"
+        r"
         #Base: { a: int, sub: { x: int } }
         #Outer: {
             #Base...
@@ -1115,15 +1115,15 @@ fn milestone_a_closedness_comprehensions_lists_and_imports() {
             }
         }
         ok: #Outer & { a: 1, sub: x: 2 }
-        "#,
+        ",
     );
     assert_eq!(j2["ok"]["sub"]["extra"], serde_json::json!(3));
     let bad2 = eval_src(
-        r#"
+        r"
         #Base: { a: int, sub: { x: int } }
         #Outer: { #Base..., a: int }
         bad: #Outer & { a: 1, sub: { x: 2, bogus: 4 } }
-        "#,
+        ",
     );
     assert!(
         bad2.value
@@ -1258,19 +1258,22 @@ fn milestone_a_closedness_comprehensions_lists_and_imports() {
 fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
     // 1. Structural self-embedding cycle (`e2`) & recursive list cycle (`a1`) terminate cleanly without hanging
     let cyc_e2 = eval_src(
-        r#"
+        r"
         e2: {
             a: { a }
             a: { c: a }
         }
-        "#,
+        ",
     );
-    assert!(!cyc_e2.value.collect_errors().is_empty());
+    assert_ne!(
+        cyc_e2.value.collect_errors(),
+        [] as [rscue_core::BottomInfo<'_>; 0]
+    );
 
     let cyc_list = eval_src(
-        r#"
+        r"
         a1: { f: [f] }
-        "#,
+        ",
     );
     assert!(
         cyc_list
@@ -1282,17 +1285,17 @@ fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
 
     // 2. Partial-value self-referential slice (`issue494` `a.ben`) converges cleanly
     let j_494 = eval_json(
-        r#"
+        r"
         _Q: [{pos: 0}, {pos: 1}]
         a: [rn=string]: _Q[0:len(a[rn])]
         a: ben: [{}]
-        "#,
+        ",
     );
     assert_eq!(j_494["a"]["ben"], serde_json::json!([{"pos": 0}]));
 
     // 3. Resolved mutual reference cycles (`eval/cycles_ref`, `basicrewrite/019`, `cycle/builtins`)
     let j_cyc = eval_json(
-        r#"
+        r"
         a: b + 100
         b: a - 100
         a: 200
@@ -1303,7 +1306,7 @@ fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
         s1: s2 & { a: 1 }
         s2: s3 & { b: 2 }
         s3: s1 & { c: 3 }
-        "#,
+        ",
     );
     assert_eq!(j_cyc["a"], serde_json::json!(200));
     assert_eq!(j_cyc["b"], serde_json::json!(100));
@@ -1330,22 +1333,22 @@ fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
 
     // 4. Embedded disjunction defaults preserved in comprehension yields (`fulleval/053_issue312`)
     let j_53 = eval_json(
-        r#"
+        r"
         for x in [1] {
             *close({}) | {[_]: null}
         }
-        "#,
+        ",
     );
     assert_eq!(j_53, serde_json::json!({}));
 
     // 5. Open untyped list equality (`lists/021_list_equality`)
     let j_eq = eval_json(
-        r#"
+        r"
         eq1: [...] == []
         eq5: [1, ...] == [1]
         feq1: [...] == [1]
         ne1: [...] != []
-        "#,
+        ",
     );
     assert_eq!(j_eq["eq1"], serde_json::json!(true));
     assert_eq!(j_eq["eq5"], serde_json::json!(true));
@@ -1396,33 +1399,33 @@ fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
 
     // 9. Disjunction-valued #Definitions closing & identical pattern-bearing arm deduplication
     let j_036 = eval_json(
-        r#"
+        r"
         #d1: { a?: 2, b: 4 } | { a?: 3, c: 5 }
         v1: #d1 & { a?: 3, b: 4 }
-        "#,
+        ",
     );
     assert_eq!(j_036["v1"], serde_json::json!({"b": 4}));
 
     let j_493 = eval_json(
-        r#"
+        r"
         #Artifact: { body: _, other: [string]: int }
         #App: #Artifact
         #Atom: #Artifact
         #Both: #App | #Atom
         t1: #Both & { body: 3 }
-        "#,
+        ",
     );
     assert_eq!(j_493["t1"], serde_json::json!({"body": 3, "other": {}}));
 
     // 10. Structural cycle inside #Definition disjunction arm prunes cleanly (`export/027`, `export/030`)
     let j_027 = eval_json(
-        r#"
+        r"
         {
             #Foo: {
                 #Bar: #Foo | string
             }
         }
-        "#,
+        ",
     );
     assert_eq!(j_027, serde_json::json!({}));
 
@@ -1479,10 +1482,10 @@ fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
     // 13. v0.18.0 language_version disallows embedding siblings inside closed #Defs (`export/023`)
     let v18_emb = CueEvaluator::new()
         .eval_source(
-            r#"
+            r"
             #emb: { a: 1 }
             #def: { #emb, b: 2 }
-            "#,
+            ",
             &EvalOptions::default().with_language_version("v0.18.0"),
         )
         .unwrap();
@@ -1540,7 +1543,10 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
     }
     fanin.push_str("}\n");
     let out_fanin = eval_src(&fanin);
-    assert!(out_fanin.value.collect_errors().is_empty());
+    assert_eq!(
+        out_fanin.value.collect_errors(),
+        [] as [rscue_core::BottomInfo<'_>; 0]
+    );
     assert!(out_fanin.value.is_concrete());
 
     // #4512 embedded disjunction chain (d=40)
@@ -1553,7 +1559,10 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
     }
     embedded.push_str("}\n");
     let out_embedded = eval_src(&embedded);
-    assert!(out_embedded.value.collect_errors().is_empty());
+    assert_eq!(
+        out_embedded.value.collect_errors(),
+        [] as [rscue_core::BottomInfo<'_>; 0]
+    );
 
     // #4512 union chain (d=30) + invalid negative rejections
     let mut union_src = String::from(
@@ -1565,7 +1574,10 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
     }
     union_src.push_str("}\n");
     let out_union = eval_src(&union_src);
-    assert!(out_union.value.collect_errors().is_empty());
+    assert_eq!(
+        out_union.value.collect_errors(),
+        [] as [rscue_core::BottomInfo<'_>; 0]
+    );
 
     let bad_dep = eval_src(
         r#"
@@ -1607,7 +1619,10 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
         }
         "#,
     );
-    assert!(!bad_conflict.value.collect_errors().is_empty());
+    assert_ne!(
+        bad_conflict.value.collect_errors(),
+        [] as [rscue_core::BottomInfo<'_>; 0]
+    );
 
     let bad_group_field = eval_src(
         r#"
@@ -1628,7 +1643,10 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
         }
         "#,
     );
-    assert!(!bad_group_field.value.collect_errors().is_empty());
+    assert_ne!(
+        bad_group_field.value.collect_errors(),
+        [] as [rscue_core::BottomInfo<'_>; 0]
+    );
 
     // #4513 forward order at d=50 and d=100
     for d in [50usize, 100] {
@@ -1641,7 +1659,10 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
         }
         s4513.push_str("\t}\n}\n");
         let out = eval_src(&s4513);
-        assert!(out.value.collect_errors().is_empty());
+        assert_eq!(
+            out.value.collect_errors(),
+            [] as [rscue_core::BottomInfo<'_>; 0]
+        );
     }
 
     // #4540 inline-rev at d=100
@@ -1654,11 +1675,14 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
     }
     s4540.push_str("\tn0: {cmd: \"x\"}\n}\n");
     let out_4540 = eval_src(&s4540);
-    assert!(out_4540.value.collect_errors().is_empty());
+    assert_eq!(
+        out_4540.value.collect_errors(),
+        [] as [rscue_core::BottomInfo<'_>; 0]
+    );
 
     // True structural cycles still detected promptly
     let cyc_out = eval_src(
-        r#"
+        r"
         #list: {
             tail: #list
             if tail != null {
@@ -1671,7 +1695,7 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
                 tail: {}
             }
         }
-        "#,
+        ",
     );
     assert!(
         cyc_out
@@ -1682,12 +1706,12 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
     );
 
     let same_def_unroll_out = eval_src(
-        r#"
+        r"
         _Q: [{pos: 0}, {pos: 1}]
         #d: [rn=string]: [...{pos: uint}] & _Q[0:len(#d[rn])]
         #d: ben: [{}]
         d: #d
-        "#,
+        ",
     );
     assert!(
         same_def_unroll_out
@@ -1699,10 +1723,10 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
 
     // Mutual cyclic disjunction terminates rapidly without overflowing stack
     let mutual_disj_out = eval_src(
-        r#"
+        r"
         b1: (*0 | 1) & b2
         b2: (0 | *1) & b1
-        "#,
+        ",
     );
     assert!(export_json(&mutual_disj_out.value).is_err());
 }
@@ -1766,11 +1790,11 @@ fn cuenv_compat_regressions_bugs_1_to_4() {
 
     // Direct `#Cfg` refinement without `...` still rejects extra sibling fields on closed sub-structs.
     let bug2_bad_cfg = eval_src(
-        r#"
+        r"
         #Cfg: { _u: { a: 1 } }
         #Infra: #Cfg & { _u: { b: 2 } }
         out: #Infra
-        "#,
+        ",
     );
     assert!(
         bug2_bad_cfg
@@ -1784,7 +1808,7 @@ fn cuenv_compat_regressions_bugs_1_to_4() {
 
     // Bug #3A: Comprehension inside a closed definition shares `closed_group` with a `PostfixOpened` embedding.
     let bug3a_ok = eval_json(
-        r#"
+        r"
         #Cfg: { _u: { if false { a: 1 } } }
         #Infra: {
             #Cfg...
@@ -1793,12 +1817,12 @@ fn cuenv_compat_regressions_bugs_1_to_4() {
             }
         }
         out: #Infra
-        "#,
+        ",
     );
     assert_eq!(bug3a_ok["out"], serde_json::json!({}));
 
     let bug3a_bad = eval_src(
-        r#"
+        r"
         #Cfg: { _u: { if false { a: 1 } } }
         #Infra: {
             #Cfg...
@@ -1807,7 +1831,7 @@ fn cuenv_compat_regressions_bugs_1_to_4() {
             }
         }
         out: #Infra & { _u: bogus: 3 }
-        "#,
+        ",
     );
     assert!(
         bug3a_bad

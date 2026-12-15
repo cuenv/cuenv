@@ -123,6 +123,7 @@ fn seconds(value: Option<&serde_json::Value>) -> u64 {
 
 impl RegistryOAuth {
     /// The endpoints of `host` (`host[:port]`), over plain HTTP if `insecure`.
+    #[must_use]
     pub fn new(host: &str, insecure: bool) -> Self {
         Self::with_agent(http_agent(), if insecure { "http" } else { "https" }, host)
     }

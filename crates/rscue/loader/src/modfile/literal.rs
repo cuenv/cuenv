@@ -10,7 +10,7 @@ use crate::import_path::is_valid_cue_package_ident;
 use crate::module::go_is_print;
 
 /// CUE's `ast.NewStringLabel` keeps regular identifiers bare.
-pub(crate) fn label(name: &str) -> String {
+pub fn label(name: &str) -> String {
     if !name.starts_with('_') && is_valid_cue_package_ident(name) {
         name.to_owned()
     } else {
@@ -19,12 +19,12 @@ pub(crate) fn label(name: &str) -> String {
 }
 
 /// CUE's `exporter.string` uses multiline form for values containing a newline.
-pub(crate) fn string(value: &str) -> String {
+pub fn string(value: &str) -> String {
     quote(value.as_bytes(), '"', value.contains('\n'))
 }
 
 /// CUE's `exporter.bytes` uses single quotes and the same multiline rule.
-pub(crate) fn bytes(value: &[u8]) -> String {
+pub fn bytes(value: &[u8]) -> String {
     quote(value, '\'', value.contains(&b'\n'))
 }
 
@@ -108,7 +108,7 @@ fn required_hash_count(value: &[u8], delimiter: u8) -> usize {
 
 /// CUE's `decoder.interfaceValue` and `exporter.num` round-trip integers
 /// exactly and re-encode ordinary floats through binary64.
-pub(crate) fn number(source: &str) -> String {
+pub fn number(source: &str) -> String {
     let decimal = if source.contains('_') {
         Cow::Owned(source.replace('_', ""))
     } else {
@@ -126,7 +126,7 @@ pub(crate) fn number(source: &str) -> String {
 }
 
 /// Numeric types used when Go decodes a CUE value into an interface.
-pub(crate) fn go_number_type(source: &str) -> &'static str {
+pub fn go_number_type(source: &str) -> &'static str {
     match parse_cue_number(source) {
         Ok(CueNumber::Int(value)) if value.to_i64().is_some() => "int64",
         Ok(CueNumber::Int(_)) => "*big.Int",

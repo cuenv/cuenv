@@ -17,6 +17,7 @@ pub struct ModEditCommand {
 }
 
 impl ModEditCommand {
+    #[must_use]
     pub fn new(args: ModEditArgs) -> Self {
         Self { args }
     }

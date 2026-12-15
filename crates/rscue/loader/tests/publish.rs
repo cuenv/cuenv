@@ -275,7 +275,7 @@ fn dry_run_returns_the_reference_and_sends_no_registry_requests() {
         panic!("expected dry-run publish result");
     };
     assert_eq!(published.manifest_digest, DIGEST);
-    assert!(registry.requests().is_empty());
+    assert_eq!(registry.requests(), [] as [std::string::String; 0]);
 }
 
 #[test]

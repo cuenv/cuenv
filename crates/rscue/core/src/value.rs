@@ -48,12 +48,14 @@ impl BottomKind {
     /// Returns `true` if the error represents an unresolved/incomplete dependency
     /// rather than a hard conflict.
     #[inline]
+    #[must_use]
     pub const fn is_incomplete(self) -> bool {
         matches!(self, Self::Incomplete | Self::NotConcrete)
     }
 
     /// Returns `true` if the error represents an evaluation cycle.
     #[inline]
+    #[must_use]
     pub const fn is_cycle(self) -> bool {
         matches!(self, Self::Cycle | Self::StructuralCycle)
     }
@@ -89,6 +91,7 @@ impl BottomData {
     }
 
     /// Attaches a source [`Span`].
+    #[must_use]
     pub fn with_span(mut self, span: Span) -> Self {
         self.span = span;
         self
@@ -169,12 +172,14 @@ impl Attr {
     }
 
     /// Overrides the attribute target (`Field`, `Struct`, or `Package`).
+    #[must_use]
     pub fn with_target(mut self, target: AttrTarget) -> Self {
         self.target = target;
         self
     }
 
     /// Attaches a source [`Span`].
+    #[must_use]
     pub fn with_span(mut self, span: Span) -> Self {
         self.span = span;
         self
@@ -182,6 +187,7 @@ impl Attr {
 
     /// Returns the raw attribute string used for deduplication per the CUE spec.
     #[inline]
+    #[must_use]
     pub fn dedup_key(&self) -> &str {
         &self.raw
     }
@@ -236,18 +242,21 @@ impl FieldInfo {
     }
 
     /// Marks the field as optional (`foo?: ...`).
+    #[must_use]
     pub fn optional(mut self, optional: bool) -> Self {
         self.is_optional = optional;
         self
     }
 
     /// Marks the field as required (`foo!: ...`).
+    #[must_use]
     pub fn required(mut self, required: bool) -> Self {
         self.is_required = required;
         self
     }
 
     /// Attaches field attributes.
+    #[must_use]
     pub fn with_attrs(mut self, attrs: Vec<Attr>) -> Self {
         self.attrs = attrs;
         self
@@ -255,6 +264,7 @@ impl FieldInfo {
 
     /// Returns `true` if this field should be emitted during data export (JSON/YAML/etc.).
     #[inline]
+    #[must_use]
     pub fn is_exported_data(&self) -> bool {
         self.label_kind.is_regular() && !self.is_optional && !self.is_definition && !self.is_hidden
     }
@@ -572,11 +582,13 @@ pub struct MaterializedStruct {
 
 impl MaterializedStruct {
     /// Creates an empty open struct.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Marks the struct as closed.
+    #[must_use]
     pub fn closed(mut self, closed: bool) -> Self {
         self.is_closed = closed;
         self
@@ -591,12 +603,14 @@ impl MaterializedStruct {
     }
 
     /// Inserts a field with explicit [`FieldInfo`].
+    #[must_use]
     pub fn with_field_info(mut self, info: FieldInfo, value: MaterializedValue) -> Self {
         self.fields.insert(info.label.clone(), (info, value));
         self
     }
 
     /// Adds a pattern constraint `[pattern]: constraint`.
+    #[must_use]
     pub fn with_pattern(
         mut self,
         pattern: MaterializedValue,
@@ -607,6 +621,7 @@ impl MaterializedStruct {
     }
 
     /// Adds a struct-level attribute.
+    #[must_use]
     pub fn with_attr(mut self, attr: Attr) -> Self {
         self.attrs.push(attr);
         self
@@ -623,6 +638,7 @@ pub struct MaterializedList {
 
 impl MaterializedList {
     /// Creates a closed list from concrete/symbolic elements.
+    #[must_use]
     pub fn closed(elements: Vec<MaterializedValue>) -> Self {
         Self {
             elements,
@@ -662,7 +678,7 @@ pub enum MaterializedValue {
     Bytes(Option<Vec<u8>>),
     Struct(MaterializedStruct),
     List(MaterializedList),
-    Bound(Vec<(BoundOp, MaterializedValue)>),
+    Bound(Vec<(BoundOp, Self)>),
     Disjunction {
         variants: Vec<DisjunctionVariant>,
         default_index: Option<usize>,
@@ -673,12 +689,14 @@ pub enum MaterializedValue {
 impl MaterializedValue {
     /// Concrete boolean constructor.
     #[inline]
+    #[must_use]
     pub const fn bool(v: bool) -> Self {
         Self::Bool(Some(v))
     }
 
     /// Concrete integer constructor from `i64`.
     #[inline]
+    #[must_use]
     pub const fn int(v: i64) -> Self {
         Self::Int(Some(CueInt::Small(v as i128)))
     }
@@ -703,11 +721,13 @@ impl MaterializedValue {
 
     /// Single bound constructor.
     #[inline]
-    pub fn bound(op: BoundOp, rhs: MaterializedValue) -> Self {
+    #[must_use]
+    pub fn bound(op: BoundOp, rhs: Self) -> Self {
         Self::Bound(vec![(op, rhs)])
     }
 
     /// Disjunction constructor, automatically resolving a unique default if present.
+    #[must_use]
     pub fn disjunction(variants: Vec<DisjunctionVariant>) -> Self {
         let mut default_idx = None;
         let mut default_count = 0usize;

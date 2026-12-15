@@ -160,6 +160,7 @@ pub enum TokenCredential {
 }
 
 impl TokenCredential {
+    #[must_use]
     pub fn basic(username: &str, password: &str) -> Self {
         Self::Basic {
             username: username.to_owned(),
@@ -198,6 +199,7 @@ pub struct MockRegistry {
 
 impl MockRegistry {
     /// Starts the registry on a background thread.
+    #[must_use]
     pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock registry");
         let addr = listener.local_addr().expect("mock registry address");
@@ -228,6 +230,7 @@ impl MockRegistry {
     }
 
     /// `127.0.0.1:<port>`, usable directly in `CUE_REGISTRY` (localhost defaults to insecure).
+    #[must_use]
     pub fn host(&self) -> String {
         self.addr.to_string()
     }
@@ -426,6 +429,7 @@ impl MockRegistry {
     }
 
     /// Request lines received so far, as `"<METHOD> <target>"`.
+    #[must_use]
     pub fn requests(&self) -> Vec<String> {
         self.lock()
             .requests
@@ -435,11 +439,13 @@ impl MockRegistry {
     }
 
     /// Requests received so far, with their `Authorization` header and body.
+    #[must_use]
     pub fn recorded_requests(&self) -> Vec<RecordedRequest> {
         self.lock().requests.clone()
     }
 
     /// Returns the original manifest bytes for a repository tag or digest.
+    #[must_use]
     pub fn manifest_bytes(&self, repository: &str, reference: &str) -> Option<Vec<u8>> {
         self.lock()
             .manifests

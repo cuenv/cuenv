@@ -198,7 +198,10 @@ fn basic_challenge_is_answered_with_docker_credentials() {
         .filter(|r| r.authorization.is_none())
         .count();
     assert_eq!(unauthorized, 1, "{requests:?}");
-    assert!(setup.requests_to("/token").is_empty());
+    assert_eq!(
+        setup.requests_to("/token"),
+        [] as [rscue_loader::testing::RecordedRequest; 0]
+    );
 }
 
 #[test]

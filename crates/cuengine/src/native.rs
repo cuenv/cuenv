@@ -13,7 +13,13 @@ pub(crate) fn export_dir(dir: &Path, package: &str) -> Result<String, String> {
     let mut diags = VecDiagnosticSink::new();
     let target = format!(".:{package}");
     let loaded = DefaultCueLoader::default()
-        .load_args(dir, &[target.as_str()], &LoadOptions::default(), &mut source_map, &mut diags)
+        .load_args(
+            dir,
+            &[target.as_str()],
+            &LoadOptions::default(),
+            &mut source_map,
+            &mut diags,
+        )
         .map_err(|e| e.to_string())?;
     let options = EvalOptions {
         concrete: true,

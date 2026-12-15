@@ -89,6 +89,7 @@ impl ByteSpan {
     pub const EMPTY: Self = Self { start: 0, len: 0 };
 
     #[inline]
+    #[must_use]
     pub const fn is_empty(self) -> bool {
         self.len == 0
     }
@@ -232,6 +233,7 @@ impl Spanned for Decl {
 impl Decl {
     /// Resolves the exact source [`Span`] of this declaration using `arena`.
     #[inline]
+    #[must_use]
     pub fn resolve_span(&self, arena: &AstArena) -> Span {
         match self {
             Self::Field(id) => arena.field(*id).span,
@@ -711,6 +713,7 @@ pub enum BinaryOp {
 impl BinaryOp {
     /// Returns the CUE operator precedence (`1..=7`).
     #[inline]
+    #[must_use]
     pub const fn precedence(self) -> u8 {
         match self {
             Self::Or => 1,
@@ -868,11 +871,13 @@ pub struct AstArena {
 
 impl AstArena {
     /// Creates an empty [`AstArena`].
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Creates an [`AstArena`] pre-sized for a source file of approximately `src_bytes` bytes.
+    #[must_use]
     pub fn with_source_hint(src_bytes: usize) -> Self {
         let est_nodes = (src_bytes / 16).max(16);
         Self {
@@ -905,11 +910,13 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn str(&self, id: StrId) -> &str {
         self.interner.resolve_str(id)
     }
 
     #[inline]
+    #[must_use]
     pub fn interner(&self) -> &FxInterner {
         &self.interner
     }
@@ -930,6 +937,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn bytes(&self, span: ByteSpan) -> &[u8] {
         if span.is_empty() {
             return &[];
@@ -946,11 +954,13 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn expr(&self, id: ExprId) -> &Expr {
         self.exprs.get(id)
     }
 
     #[inline]
+    #[must_use]
     pub fn expr_count(&self) -> usize {
         self.exprs.len()
     }
@@ -961,11 +971,13 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn stmt(&self, id: StmtId) -> &Stmt {
         self.stmts.get(id)
     }
 
     #[inline]
+    #[must_use]
     pub fn stmt_count(&self) -> usize {
         self.stmts.len()
     }
@@ -976,11 +988,13 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn decl(&self, id: DeclId) -> &Decl {
         self.decls.get(id)
     }
 
     #[inline]
+    #[must_use]
     pub fn decl_count(&self) -> usize {
         self.decls.len()
     }
@@ -991,11 +1005,13 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn field(&self, id: FieldId) -> &Field {
         self.fields.get(id)
     }
 
     #[inline]
+    #[must_use]
     pub fn field_count(&self) -> usize {
         self.fields.len()
     }
@@ -1006,6 +1022,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn attr(&self, id: AttrId) -> &Attr {
         self.attrs.get(id)
     }
@@ -1016,6 +1033,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn import_spec(&self, id: ImportSpecId) -> &ImportSpec {
         self.import_specs.get(id)
     }
@@ -1026,6 +1044,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn import_decl(&self, id: ImportDeclId) -> &ImportDecl {
         self.import_decls.get(id)
     }
@@ -1036,6 +1055,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn comment(&self, id: CommentId) -> &Comment {
         self.comments.get(id)
     }
@@ -1051,6 +1071,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn expr_list(&self, range: IdxRange<ExprItemId>) -> &[ExprId] {
         self.expr_items.get_slice(range)
     }
@@ -1064,6 +1085,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn stmt_list(&self, range: IdxRange<StmtItemId>) -> &[StmtId] {
         self.stmt_items.get_slice(range)
     }
@@ -1077,6 +1099,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn decl_list(&self, range: IdxRange<DeclItemId>) -> &[DeclId] {
         self.decl_items.get_slice(range)
     }
@@ -1090,6 +1113,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn attr_list(&self, range: IdxRange<AttrItemId>) -> &[AttrId] {
         self.attr_items.get_slice(range)
     }
@@ -1103,6 +1127,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn import_specs(&self, range: IdxRange<ImportSpecItemId>) -> &[ImportSpecId] {
         self.import_spec_items.get_slice(range)
     }
@@ -1116,6 +1141,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn import_decls(&self, range: IdxRange<ImportDeclItemId>) -> &[ImportDeclId] {
         self.import_decl_items.get_slice(range)
     }
@@ -1129,6 +1155,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn field_labels(&self, range: IdxRange<FieldLabelId>) -> &[FieldLabel] {
         self.field_labels.get_slice(range)
     }
@@ -1142,6 +1169,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn interp_parts(&self, range: IdxRange<InterpPartId>) -> &[InterpPart] {
         self.interp_parts.get_slice(range)
     }
@@ -1155,6 +1183,7 @@ impl AstArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn comments(&self, range: IdxRange<CommentId>) -> &[Comment] {
         self.comments.get_slice(range)
     }

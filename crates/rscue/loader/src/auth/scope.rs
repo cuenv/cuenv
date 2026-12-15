@@ -7,7 +7,7 @@ const PUSH: u8 = 2;
 
 /// A set of resource scopes, or the unlimited scope.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Scope {
+pub struct Scope {
     /// The text this scope was parsed from, which `to_string` keeps verbatim, as Go does.
     original: Option<String>,
     unlimited: bool,

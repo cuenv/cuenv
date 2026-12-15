@@ -35,6 +35,7 @@ impl ModuleEdit {
         Ok(Self(Edit::Source(Some(arg.parse()?))))
     }
 
+    #[must_use]
     pub fn drop_source() -> Self {
         Self(Edit::Source(None))
     }
@@ -87,6 +88,7 @@ impl ModuleEdit {
     }
 
     /// Whether this edit targets `local-module.cue`.
+    #[must_use]
     pub fn is_local(&self) -> bool {
         matches!(&self.0, Edit::Replace { .. } | Edit::DropReplace(_))
     }

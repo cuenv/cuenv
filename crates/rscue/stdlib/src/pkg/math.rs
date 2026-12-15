@@ -83,20 +83,20 @@ pub fn build_package() -> impl StdlibPackage {
         .with_const("Above", MaterializedValue::int(1))
         .with_const("MaxBase", MaterializedValue::int(62))
         // Integer limit constants
-        .with_const("MaxInt8", MaterializedValue::int(i8::MAX as i64))
-        .with_const("MinInt8", MaterializedValue::int(i8::MIN as i64))
-        .with_const("MaxInt16", MaterializedValue::int(i16::MAX as i64))
-        .with_const("MinInt16", MaterializedValue::int(i16::MIN as i64))
-        .with_const("MaxInt32", MaterializedValue::int(i32::MAX as i64))
-        .with_const("MinInt32", MaterializedValue::int(i32::MIN as i64))
+        .with_const("MaxInt8", MaterializedValue::int(i64::from(i8::MAX)))
+        .with_const("MinInt8", MaterializedValue::int(i64::from(i8::MIN)))
+        .with_const("MaxInt16", MaterializedValue::int(i64::from(i16::MAX)))
+        .with_const("MinInt16", MaterializedValue::int(i64::from(i16::MIN)))
+        .with_const("MaxInt32", MaterializedValue::int(i64::from(i32::MAX)))
+        .with_const("MinInt32", MaterializedValue::int(i64::from(i32::MIN)))
         .with_const("MaxInt64", MaterializedValue::int(i64::MAX))
         .with_const("MinInt64", MaterializedValue::int(i64::MIN))
-        .with_const("MaxUint8", MaterializedValue::int(u8::MAX as i64))
-        .with_const("MaxUint16", MaterializedValue::int(u16::MAX as i64))
-        .with_const("MaxUint32", MaterializedValue::int(u32::MAX as i64))
+        .with_const("MaxUint8", MaterializedValue::int(i64::from(u8::MAX)))
+        .with_const("MaxUint16", MaterializedValue::int(i64::from(u16::MAX)))
+        .with_const("MaxUint32", MaterializedValue::int(i64::from(u32::MAX)))
         .with_const(
             "MaxUint64",
-            MaterializedValue::Int(Some(CueInt::Small(u64::MAX as i128))),
+            MaterializedValue::Int(Some(CueInt::Small(i128::from(u64::MAX)))),
         )
         // Arbitrary-precision exact decimal / integer operations
         .with_fn("Abs", 1, 1, abs_val)
@@ -367,15 +367,15 @@ fn dim(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
         .sub(&x, &y)
         .map_err(|e| ValidatorError::new(BottomKind::EvalError, e.to_string()))?;
     let zero = CueNumber::Int(CueInt::zero());
-    if ops.cmp_num(&diff, &zero) != Ordering::Greater {
-        Ok(match diff {
-            CueNumber::Int(_) => MaterializedValue::Int(Some(CueInt::zero())),
-            CueNumber::Float(_) => MaterializedValue::Float(Some(CueFloat::zero())),
-        })
-    } else {
+    if ops.cmp_num(&diff, &zero) == Ordering::Greater {
         Ok(match diff {
             CueNumber::Int(i) => MaterializedValue::Int(Some(i)),
             CueNumber::Float(f) => MaterializedValue::Float(Some(f)),
+        })
+    } else {
+        Ok(match diff {
+            CueNumber::Int(_) => MaterializedValue::Int(Some(CueInt::zero())),
+            CueNumber::Float(_) => MaterializedValue::Float(Some(CueFloat::zero())),
         })
     }
 }
@@ -502,10 +502,10 @@ where
 fn ilogb(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let x = require_f64(args[0], "math.Ilogb")?;
     if x == 0.0 {
-        return Ok(MaterializedValue::int(i32::MIN as i64));
+        return Ok(MaterializedValue::int(i64::from(i32::MIN)));
     }
     if x.is_infinite() || x.is_nan() {
-        return Ok(MaterializedValue::int(i32::MAX as i64));
+        return Ok(MaterializedValue::int(i64::from(i32::MAX)));
     }
     let bits = x.abs().to_bits();
     let exp = ((bits >> 52) & 0x7ff) as i32;
@@ -515,7 +515,7 @@ fn ilogb(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     } else {
         exp - 1023
     };
-    Ok(MaterializedValue::int(ilogb as i64))
+    Ok(MaterializedValue::int(i64::from(ilogb)))
 }
 
 fn logb(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
@@ -530,9 +530,9 @@ fn logb(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let exp = ((bits >> 52) & 0x7ff) as i32;
     let res = if exp == 0 {
         let mant = bits & ((1u64 << 52) - 1);
-        (-1022 - (52 - (64 - mant.leading_zeros() as i32 - 1))) as f64
+        f64::from(-1022 - (52 - (64 - mant.leading_zeros() as i32 - 1)))
     } else {
-        (exp - 1023) as f64
+        f64::from(exp - 1023)
     };
     f64_to_cue_value(res, "math.Logb")
 }
@@ -540,7 +540,7 @@ fn logb(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
 fn ldexp(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let frac = require_f64(args[0], "math.Ldexp frac")?;
     let exp = require_i64(args[1], "math.Ldexp exp")?;
-    let clamped = exp.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    let clamped = exp.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     let val = frac * (2.0f64).powi(clamped);
     f64_to_cue_value(val, "math.Ldexp")
 }
@@ -555,5 +555,5 @@ fn ieee_remainder(args: &[&dyn ValueView]) -> Result<MaterializedValue, Validato
         ));
     }
     let q = (x / y).round_ties_even();
-    f64_to_cue_value(x - q * y, "math.Remainder")
+    f64_to_cue_value(f64::mul_add(q, -y, x), "math.Remainder")
 }

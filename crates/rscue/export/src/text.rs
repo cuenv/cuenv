@@ -17,12 +17,14 @@ pub struct TextExporter {
 impl TextExporter {
     /// Creates a [`TextExporter`] with the specified [`TextOptions`].
     #[inline]
+    #[must_use]
     pub const fn new(options: TextOptions) -> Self {
         Self { options }
     }
 
     /// Creates a raw [`TextExporter`] that emits string bytes without appending `\n`.
     #[inline]
+    #[must_use]
     pub const fn verbatim() -> Self {
         Self::new(TextOptions::verbatim())
     }

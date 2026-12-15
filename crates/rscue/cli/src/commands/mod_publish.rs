@@ -32,6 +32,7 @@ pub struct ModPublishCommand {
 }
 
 impl ModPublishCommand {
+    #[must_use]
     pub fn new(args: ModPublishArgs) -> Self {
         Self { args }
     }

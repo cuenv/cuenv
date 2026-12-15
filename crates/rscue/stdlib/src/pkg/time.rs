@@ -233,13 +233,16 @@ fn split(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let value = require_str(args[0], "time.Split")?;
     let dt = parse_go_time(RFC3339_NANO_LAYOUT, value)?;
     let st = MaterializedStruct::new()
-        .with_field("year", MaterializedValue::int(dt.year() as i64))
-        .with_field("month", MaterializedValue::int(dt.month() as i64))
-        .with_field("day", MaterializedValue::int(dt.day() as i64))
-        .with_field("hour", MaterializedValue::int(dt.hour() as i64))
-        .with_field("minute", MaterializedValue::int(dt.minute() as i64))
-        .with_field("second", MaterializedValue::int(dt.second() as i64))
-        .with_field("nanosecond", MaterializedValue::int(dt.nanosecond() as i64));
+        .with_field("year", MaterializedValue::int(i64::from(dt.year())))
+        .with_field("month", MaterializedValue::int(i64::from(dt.month())))
+        .with_field("day", MaterializedValue::int(i64::from(dt.day())))
+        .with_field("hour", MaterializedValue::int(i64::from(dt.hour())))
+        .with_field("minute", MaterializedValue::int(i64::from(dt.minute())))
+        .with_field("second", MaterializedValue::int(i64::from(dt.second())))
+        .with_field(
+            "nanosecond",
+            MaterializedValue::int(i64::from(dt.nanosecond())),
+        );
     Ok(MaterializedValue::Struct(st))
 }
 

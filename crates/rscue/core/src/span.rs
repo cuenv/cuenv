@@ -15,24 +15,28 @@ impl FileId {
 
     /// Creates a [`FileId`] from a raw `u32` index.
     #[inline]
+    #[must_use]
     pub const fn new(raw: u32) -> Self {
         Self(raw)
     }
 
     /// Returns the underlying `u32` identifier.
     #[inline]
+    #[must_use]
     pub const fn raw(self) -> u32 {
         self.0
     }
 
     /// Returns the index as `usize`.
     #[inline]
+    #[must_use]
     pub const fn index(self) -> usize {
         self.0 as usize
     }
 
     /// Returns `true` if this is the dummy sentinel [`FileId::DUMMY`].
     #[inline]
+    #[must_use]
     pub const fn is_dummy(self) -> bool {
         self.0 == u32::MAX
     }
@@ -59,12 +63,14 @@ pub struct Span {
 impl Span {
     /// Creates a new [`Span`] in `file` covering `[start, end)`.
     #[inline]
+    #[must_use]
     pub const fn new(file: FileId, start: u32, end: u32) -> Self {
         Self { file, start, end }
     }
 
     /// Returns a synthetic dummy span with no source file.
     #[inline]
+    #[must_use]
     pub const fn dummy() -> Self {
         Self {
             file: FileId::DUMMY,
@@ -75,24 +81,28 @@ impl Span {
 
     /// Returns `true` if this span has no associated source file.
     #[inline]
+    #[must_use]
     pub const fn is_dummy(self) -> bool {
         self.file.is_dummy()
     }
 
     /// Returns the byte length of the span.
     #[inline]
+    #[must_use]
     pub const fn len(self) -> u32 {
         self.end.saturating_sub(self.start)
     }
 
     /// Returns `true` if the span covers zero bytes.
     #[inline]
+    #[must_use]
     pub const fn is_empty(self) -> bool {
         self.end <= self.start
     }
 
     /// Returns `true` if byte `offset` lies within `[self.start, self.end)`.
     #[inline]
+    #[must_use]
     pub const fn contains_offset(self, offset: u32) -> bool {
         offset >= self.start && offset < self.end
     }
@@ -102,6 +112,7 @@ impl Span {
     /// If either span is dummy, the non-dummy span is returned. If the spans
     /// originate from different files, `self` is returned unchanged.
     #[inline]
+    #[must_use]
     pub const fn merge(self, other: Self) -> Self {
         if self.is_dummy() {
             return other;
@@ -146,6 +157,7 @@ pub struct LineCol {
 impl LineCol {
     /// Creates a 1-based [`LineCol`].
     #[inline]
+    #[must_use]
     pub const fn new(line: u32, col: u32) -> Self {
         Self { line, col }
     }
@@ -220,8 +232,7 @@ pub trait SourceFile: Send + Sync {
         let start = *starts.get(idx)? as usize;
         let end = starts
             .get(idx + 1)
-            .map(|&n| n as usize)
-            .unwrap_or_else(|| self.source().len());
+            .map_or_else(|| self.source().len(), |&n| n as usize);
         let raw = &self.source()[start..end];
         Some(raw.trim_end_matches(['\r', '\n']))
     }
@@ -362,11 +373,13 @@ pub struct InMemorySourceMap {
 
 impl InMemorySourceMap {
     /// Creates an empty [`InMemorySourceMap`].
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Iterates over all registered source files in [`FileId`] order.
+    #[must_use]
     pub fn files(&self) -> &[InMemorySourceFile] {
         &self.files
     }

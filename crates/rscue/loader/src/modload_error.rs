@@ -82,6 +82,7 @@ impl From<module::InvalidPathError> for TidyError {
 
 impl TidyError {
     /// Whether the module command should suggest fixing a missing language version.
+    #[must_use]
     pub fn is_no_language_version(&self) -> bool {
         match self {
             Self::ModFile(ModFileError::NoLanguageVersion(_)) => true,
@@ -145,11 +146,11 @@ impl TidyError {
     }
 }
 
-pub(crate) const LOCAL_ONLY_HINT: &str =
+pub const LOCAL_ONLY_HINT: &str =
     "\n\t(if a replaced module is not available in a registry, use 'cue mod tidy --local-only')";
 
 /// Go uses the short CUE error when an enclosing module error supplies its own context.
-pub(crate) fn concise(error: &impl Display) -> String {
+pub fn concise(error: &impl Display) -> String {
     let message = error.to_string();
     let Some((first, details)) = message.split_once('\n') else {
         return message;
@@ -193,7 +194,7 @@ fn registry_failure(module: &str, error: &LoaderError) -> String {
     }
 }
 
-pub(crate) fn registry_message(error: &LoaderError) -> String {
+pub fn registry_message(error: &LoaderError) -> String {
     match error {
         LoaderError::RegistryError { message, .. } | LoaderError::AuthError { message } => {
             message.clone()
@@ -202,7 +203,7 @@ pub(crate) fn registry_message(error: &LoaderError) -> String {
     }
 }
 
-pub(crate) fn read_error(path: &str, error: VfsError) -> TidyError {
+pub fn read_error(path: &str, error: VfsError) -> TidyError {
     let operation = if error.kind == VfsErrorKind::IsADirectory {
         "read"
     } else {
@@ -216,11 +217,13 @@ pub(crate) fn read_error(path: &str, error: VfsError) -> TidyError {
 }
 
 /// Formats a virtual filesystem error like Go's module commands.
+#[must_use]
 pub fn format_vfs_path_error(operation: &str, path: &str, error: &VfsError) -> String {
     format_path_message(operation, path, &error.message)
 }
 
 /// Formats an operating system error like Go's module commands.
+#[must_use]
 pub fn format_path_error(operation: &str, path: &str, error: &std::io::Error) -> String {
     format_path_message(operation, path, &error.to_string())
 }

@@ -91,19 +91,19 @@ enum Node {
     },
     If {
         cond: Pipeline,
-        then_body: Vec<Node>,
-        else_body: Vec<Node>,
+        then_body: Vec<Self>,
+        else_body: Vec<Self>,
     },
     With {
         pipe: Pipeline,
-        then_body: Vec<Node>,
-        else_body: Vec<Node>,
+        then_body: Vec<Self>,
+        else_body: Vec<Self>,
     },
     Range {
         vars: Vec<String>,
         pipe: Pipeline,
-        body: Vec<Node>,
-        else_body: Vec<Node>,
+        body: Vec<Self>,
+        else_body: Vec<Self>,
     },
     Template {
         name: String,
@@ -246,7 +246,7 @@ struct TplParser<'a> {
     defines: HashMap<String, Vec<Node>>,
 }
 
-impl<'a> TplParser<'a> {
+impl TplParser<'_> {
     fn parse_list(&mut self, stop_keywords: &[&str]) -> Result<Vec<Node>, ValidatorError> {
         let mut nodes = Vec::new();
         while self.pos < self.tokens.len() {
@@ -691,7 +691,7 @@ struct EvalCtx<'a> {
     vars: Vec<HashMap<String, MaterializedValue>>,
 }
 
-impl<'a> EvalCtx<'a> {
+impl EvalCtx<'_> {
     fn get_var(&self, name: &str) -> Option<&MaterializedValue> {
         if name == "$" {
             return Some(self.root);
@@ -1126,8 +1126,7 @@ fn call_tpl_fn(
                         cur = s
                             .fields
                             .get(k)
-                            .map(|(_, v)| v.clone())
-                            .unwrap_or(MaterializedValue::Null);
+                            .map_or(MaterializedValue::Null, |(_, v)| v.clone());
                     }
                     _ => {
                         return Err(ValidatorError::new(

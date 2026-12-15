@@ -24,6 +24,7 @@ use crate::output::{StderrSink, StdoutSink};
 use crate::traits::{CliContext, OutputSink};
 
 /// Runs the `rscue` CLI using process arguments, stdout, stderr, and working directory.
+#[must_use]
 pub fn run() -> i32 {
     let use_color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let renderer = RichDiagnosticRenderer::new().with_color(use_color);

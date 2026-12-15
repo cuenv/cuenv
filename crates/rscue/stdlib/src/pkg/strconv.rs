@@ -361,12 +361,12 @@ fn parse_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
     };
     let val: f64 = if let Some(parsed) = parse_hex_float(&clean) {
         if bit_size == 32 {
-            (parsed as f32) as f64
+            f64::from(parsed as f32)
         } else {
             parsed
         }
     } else if bit_size == 32 {
-        clean.parse::<f32>().map(|v| v as f64).map_err(|_| {
+        clean.parse::<f32>().map(f64::from).map_err(|_| {
             ValidatorError::new(
                 BottomKind::EvalError,
                 format!("strconv.ParseFloat: invalid syntax {s:?}"),
@@ -421,13 +421,13 @@ fn parse_hex_float(s: &str) -> Option<f64> {
     }
     let mut mant = 0.0f64;
     for b in int_hex.bytes() {
-        let d = (b as char).to_digit(16)? as f64;
-        mant = mant * 16.0 + d;
+        let d = f64::from((b as char).to_digit(16)?);
+        mant = mant.mul_add(16.0, d);
     }
     let mut scale = 1.0f64 / 16.0;
     for b in frac_hex.bytes() {
-        let d = (b as char).to_digit(16)? as f64;
-        mant += d * scale;
+        let d = f64::from((b as char).to_digit(16)?);
+        mant = d.mul_add(scale, mant);
         scale /= 16.0;
     }
     let res = mant * (2.0f64).powi(exp);
@@ -544,7 +544,11 @@ fn format_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorE
             format!("strconv.FormatFloat: invalid bitSize {bit_size}"),
         ));
     }
-    let val = if bit_size == 32 { (f as f32) as f64 } else { f };
+    let val = if bit_size == 32 {
+        f64::from(f as f32)
+    } else {
+        f
+    };
 
     let res = match fmt_byte {
         b'f' => {

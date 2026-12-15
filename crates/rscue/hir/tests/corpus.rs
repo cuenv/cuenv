@@ -138,8 +138,7 @@ fn compile_corpus(root: &str, expected_count: usize) {
             for d in diags.diagnostics() {
                 let lc = source_map
                     .lookup_line_col(d.span.file, d.span.start)
-                    .map(|lc| format!("{lc}"))
-                    .unwrap_or_else(|| "?:?".into());
+                    .map_or_else(|| "?:?".into(), |lc| format!("{lc}"));
                 file_failures.push(format!(
                     "[permissive] {}:{}: {:?} {}",
                     entry.path.display(),
@@ -242,12 +241,10 @@ fn compile_corpus(root: &str, expected_count: usize) {
             for d in diags.diagnostics() {
                 let lc = source_map
                     .lookup_line_col(d.span.file, d.span.start)
-                    .map(|lc| format!("{lc}"))
-                    .unwrap_or_else(|| "?:?".into());
+                    .map_or_else(|| "?:?".into(), |lc| format!("{lc}"));
                 let file_path = source_map
                     .get_file(d.span.file)
-                    .map(|f| f.path().to_string())
-                    .unwrap_or_else(|| pkg_dir.display().to_string());
+                    .map_or_else(|| pkg_dir.display().to_string(), |f| f.path().to_string());
                 strict_failures.push(format!(
                     "[strict pkg {pkg_name} @ {}] {}:{}: {:?} {}",
                     pkg_dir.display(),

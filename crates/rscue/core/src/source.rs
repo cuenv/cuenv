@@ -4,6 +4,7 @@ const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// Decodes a source file as UTF-8 or BOM-marked UTF-16, replacing malformed input with U+FFFD.
 /// A leading BOM is consumed. Valid UTF-8 is borrowed from the input.
+#[must_use]
 pub fn decode_source(bytes: &[u8]) -> Cow<'_, str> {
     let from_bytes = match bytes {
         [0xff, 0xfe, ..] => u16::from_le_bytes,
@@ -35,7 +36,7 @@ pub fn decode_source(bytes: &[u8]) -> Cow<'_, str> {
     )
 }
 
-pub(crate) fn decode_owned_source(bytes: Vec<u8>) -> String {
+pub fn decode_owned_source(bytes: Vec<u8>) -> String {
     if bytes.starts_with(UTF8_BOM) {
         return decode_source(&bytes).into_owned();
     }

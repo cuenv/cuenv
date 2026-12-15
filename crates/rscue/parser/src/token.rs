@@ -121,6 +121,7 @@ pub enum TokenKind {
 impl TokenKind {
     /// Returns the canonical textual representation for fixed tokens/operators/keywords.
     #[inline]
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Eof => "<eof>",
@@ -179,6 +180,7 @@ impl TokenKind {
 
     /// Returns `true` if this token is one of CUE's keywords.
     #[inline]
+    #[must_use]
     pub const fn is_keyword(self) -> bool {
         matches!(
             self,
@@ -196,12 +198,14 @@ impl TokenKind {
 
     /// Returns `true` if this keyword represents a literal value (`null`, `true`, `false`).
     #[inline]
+    #[must_use]
     pub const fn is_value_keyword(self) -> bool {
         matches!(self, Self::KwNull | Self::KwTrue | Self::KwFalse)
     }
 
     /// Returns `true` if this token is an identifier or non-value keyword usable as an ident reference.
     #[inline]
+    #[must_use]
     pub const fn is_ident_like(self) -> bool {
         matches!(
             self,
@@ -217,6 +221,7 @@ impl TokenKind {
 
     /// Returns `true` if this token is any identifier, keyword, or literal.
     #[inline]
+    #[must_use]
     pub const fn is_literal(self) -> bool {
         matches!(
             self,
@@ -235,6 +240,7 @@ impl TokenKind {
 
     /// Returns `true` if this token can appear as a prefix unary operator.
     #[inline]
+    #[must_use]
     pub const fn is_unary_op(self) -> bool {
         matches!(
             self,
@@ -263,6 +269,7 @@ impl TokenKind {
     /// - `2`: `&`
     /// - `1`: `|`
     #[inline]
+    #[must_use]
     pub const fn binary_precedence(self) -> u8 {
         match self {
             Self::Pipe => 1,
@@ -288,6 +295,7 @@ impl TokenKind {
     /// Matches the CUE spec + required marker `!` handling (distinct from `!=` and `!~`):
     /// identifier, keyword, `_|_`, number, string/bytes (closing segment), `)`, `]`, `}`, `?`, `!`, `...`, `@attr(...)`, `;`.
     #[inline]
+    #[must_use]
     pub const fn triggers_comma(self) -> bool {
         matches!(
             self,
@@ -323,6 +331,7 @@ impl TokenKind {
     /// expressions like `if .5 < 1` or `if 1.5 > 0`, whereas value-ending tokens disallow
     /// a directly following `float_lit` or `si_lit`.
     #[inline]
+    #[must_use]
     pub const fn disallows_float_or_si(self) -> bool {
         matches!(
             self,
@@ -372,12 +381,14 @@ impl TokenFlags {
 
     /// Returns `true` if `flag` is set.
     #[inline]
+    #[must_use]
     pub const fn contains(self, flag: Self) -> bool {
         (self.0 & flag.0) == flag.0
     }
 
     /// Returns `self` with `flag` set.
     #[inline]
+    #[must_use]
     pub const fn with(self, flag: Self) -> Self {
         Self(self.0 | flag.0)
     }
@@ -395,6 +406,7 @@ pub struct Token<'src> {
 impl<'src> Token<'src> {
     /// Constructs a new [`Token`].
     #[inline]
+    #[must_use]
     pub const fn new(kind: TokenKind, slice: &'src str, span: Span, flags: TokenFlags) -> Self {
         Self {
             kind,
@@ -406,30 +418,35 @@ impl<'src> Token<'src> {
 
     /// Returns `true` if this token is an automatically inserted newline/EOF comma.
     #[inline]
+    #[must_use]
     pub const fn is_elided_comma(&self) -> bool {
         self.kind as u8 == TokenKind::Comma as u8 && self.flags.contains(TokenFlags::ELIDED_COMMA)
     }
 
     /// Returns `true` if this token is an explicit `,` in source.
     #[inline]
+    #[must_use]
     pub const fn is_explicit_comma(&self) -> bool {
         self.kind as u8 == TokenKind::Comma as u8 && !self.flags.contains(TokenFlags::ELIDED_COMMA)
     }
 
     /// Returns `true` if this string/interpolation token originates from single-quoted bytes (`'...'`).
     #[inline]
+    #[must_use]
     pub const fn is_bytes(&self) -> bool {
         self.flags.contains(TokenFlags::BYTES)
     }
 
     /// Returns `true` if this string/bytes/interpolation token uses multiline triple quotes.
     #[inline]
+    #[must_use]
     pub const fn is_multiline(&self) -> bool {
         self.flags.contains(TokenFlags::MULTILINE)
     }
 
     /// Returns `true` if a plain single-line string/bytes token has no escapes, hashes, or CRs.
     #[inline]
+    #[must_use]
     pub const fn is_simple_string(&self) -> bool {
         !self.flags.contains(TokenFlags::MULTILINE)
             && !self.flags.contains(TokenFlags::HASH_DELIM)
@@ -447,6 +464,7 @@ impl Spanned for Token<'_> {
 
 /// Maps an identifier slice to its keyword [`TokenKind`] or [`TokenKind::Ident`].
 #[inline]
+#[must_use]
 pub fn lookup_keyword(ident: &str) -> TokenKind {
     match ident.as_bytes() {
         b"package" => TokenKind::KwPackage,

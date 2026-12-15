@@ -11,6 +11,7 @@ pub struct VersionCommand;
 
 impl VersionCommand {
     /// Formats the complete version banner string.
+    #[must_use]
     pub fn format_version_info() -> String {
         let pkg_ver = env!("CARGO_PKG_VERSION");
         let target = option_env!("RSCUE_TARGET").unwrap_or("unknown");

@@ -136,6 +136,7 @@ impl LoaderError {
     }
 
     /// Returns whether this error already includes its diagnostic presentation.
+    #[must_use]
     pub fn is_plain(&self) -> bool {
         self.diagnostic_code().is_none()
     }

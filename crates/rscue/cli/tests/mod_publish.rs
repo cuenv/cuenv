@@ -74,7 +74,7 @@ fn publish_dry_run_prints_short_reference_without_contacting_registry() {
             "",
         );
     }
-    assert!(registry.requests().is_empty());
+    assert_eq!(registry.requests(), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn publish_out_writes_a_readable_oci_image_layout() {
         let blob = fs::read(image.join("blobs/sha256").join(digest)).unwrap();
         assert_eq!(blob.len() as u64, descriptor["size"].as_u64().unwrap());
     }
-    assert!(registry.requests().is_empty());
+    assert_eq!(registry.requests(), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn publish_rejects_a_dirty_git_tree() {
 
     let output = run(dir.path(), &registry, &["mod", "publish", "-n", VERSION]);
     assert_output(output, 1, "", "VCS state is not clean\n");
-    assert!(registry.requests().is_empty());
+    assert_eq!(registry.requests(), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -193,7 +193,7 @@ fn publish_json_matches_go_format_and_escaping() {
         registry.host()
     );
     assert_output(output, 0, &expected, "");
-    assert!(registry.requests().is_empty());
+    assert_eq!(registry.requests(), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -331,7 +331,7 @@ fn publish_dry_run_surfaces_invalid_registry_logins() {
             ),
         );
     }
-    assert!(registry.requests().is_empty());
+    assert_eq!(registry.requests(), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn publish_reports_failure_to_create_the_temporary_zip() {
     let prefix = format!("open {}/cue-publish-", missing.display());
     let suffix = ": no such file or directory\n";
     assert_eq!(output.status.code(), Some(1), "{stderr:?}");
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     let name = stderr
         .strip_prefix(&prefix)
         .and_then(|stderr| stderr.strip_suffix(suffix))

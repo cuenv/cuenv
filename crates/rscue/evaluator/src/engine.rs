@@ -52,6 +52,7 @@ pub enum TagBinding {
 
 impl TagBinding {
     /// Parses a CLI `-t` argument (`"key=val"` or `"key"`).
+    #[must_use]
     pub fn parse(raw: &str) -> Self {
         if let Some((k, v)) = raw.split_once('=') {
             Self::KeyValue {
@@ -121,7 +122,7 @@ pub struct EngineState<'hir, R> {
     embedding_hosts: FxHashMap<EnvId, EnvId>,
 }
 
-impl<'hir, R> EngineState<'hir, R> {
+impl<R> EngineState<'_, R> {
     pub(crate) fn cached_closed_def(
         &self,
         source: VertexId,
@@ -309,7 +310,7 @@ impl<'hir, R: StdlibRegistry>
     }
 }
 
-impl<'hir, R, U, B, C, CD, DR> EvalContext for CueEvalEngine<'hir, R, U, B, C, CD, DR>
+impl<R, U, B, C, CD, DR> EvalContext for CueEvalEngine<'_, R, U, B, C, CD, DR>
 where
     R: StdlibRegistry,
 {
@@ -352,7 +353,7 @@ where
     }
 }
 
-impl<'hir, R, U, B, C, CD, DR> Evaluator for CueEvalEngine<'hir, R, U, B, C, CD, DR>
+impl<R, U, B, C, CD, DR> Evaluator for CueEvalEngine<'_, R, U, B, C, CD, DR>
 where
     R: StdlibRegistry,
     U: Unifier,
@@ -831,7 +832,7 @@ fn struct_has_evaluated_field_hard_bottom(target_vid: VertexId, arena: &EvalAren
     })
 }
 
-impl<'hir, R, U, B, C, CD, DR> CueEvalEngine<'hir, R, U, B, C, CD, DR>
+impl<R, U, B, C, CD, DR> CueEvalEngine<'_, R, U, B, C, CD, DR>
 where
     R: StdlibRegistry,
     U: Unifier,
@@ -927,7 +928,7 @@ where
     }
 }
 
-impl<'hir, R, U, B, C, CD, DR> ComprehensionEngine for CueEvalEngine<'hir, R, U, B, C, CD, DR>
+impl<R, U, B, C, CD, DR> ComprehensionEngine for CueEvalEngine<'_, R, U, B, C, CD, DR>
 where
     R: StdlibRegistry,
     U: Unifier,
@@ -1082,10 +1083,7 @@ pub(crate) fn compute_recipes_conjunct_key<R>(
         sid.raw().hash(&mut h);
         hash_env_lexical(env, state, &mut h);
     }
-    let fallback_env = recipes
-        .first()
-        .map(|r| r.1)
-        .unwrap_or_else(|| EnvId::from_raw(0));
+    let fallback_env = recipes.first().map_or_else(|| EnvId::from_raw(0), |r| r.1);
     for &ev in extra {
         2u8.hash(&mut h);
         ev.raw().hash(&mut h);
@@ -1094,8 +1092,7 @@ pub(crate) fn compute_recipes_conjunct_key<R>(
             .vertex(ev)
             .conjuncts
             .first()
-            .map(|c| c.env)
-            .unwrap_or(fallback_env);
+            .map_or(fallback_env, |c| c.env);
         hash_env_lexical(ev_env, state, &mut h);
     }
     h.finish()
@@ -1777,7 +1774,20 @@ where
                     return false;
                 }
             }
-            if !csb.from_enclosing_def {
+            if csb.from_enclosing_def {
+                let has_matching = sa.closed_sets.iter().any(|csa| {
+                    !csa.is_open
+                        && ((csa.def_env.is_some() && csa.def_env == csb.def_env)
+                            || (csa.allowed_fields.len() <= csb.allowed_fields.len()
+                                && csa
+                                    .allowed_fields
+                                    .iter()
+                                    .all(|al| csb.allowed_fields.contains(al))))
+                });
+                if !has_matching {
+                    return false;
+                }
+            } else {
                 let has_enforcing_csa = sa.closed_sets.iter().any(|csa| {
                     !csa.is_open
                         && !csa.from_enclosing_def
@@ -1820,19 +1830,6 @@ where
                         })
                 });
                 if !has_enforcing_csa {
-                    return false;
-                }
-            } else {
-                let has_matching = sa.closed_sets.iter().any(|csa| {
-                    !csa.is_open
-                        && ((csa.def_env.is_some() && csa.def_env == csb.def_env)
-                            || (csa.allowed_fields.len() <= csb.allowed_fields.len()
-                                && csa
-                                    .allowed_fields
-                                    .iter()
-                                    .all(|al| csb.allowed_fields.contains(al))))
-                });
-                if !has_matching {
                     return false;
                 }
             }
@@ -2336,8 +2333,7 @@ where
                 .vertex(lhs)
                 .conjuncts
                 .first()
-                .map(|c| c.env)
-                .unwrap_or_else(|| state.arena.vertex(rhs).conjuncts[0].env);
+                .map_or_else(|| state.arena.vertex(rhs).conjuncts[0].env, |c| c.env);
             state.arena.vertex_mut(combined).conjuncts.push(Conjunct {
                 env: lhs_env,
                 source: ConjunctSource::Vertex(lhs),
@@ -2977,7 +2973,49 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
             cycle_detector,
             default_resolver,
         );
-        if !matches!(&state.arena.vertex(eb).value, VertexValue::Disjunction(_)) {
+        if matches!(&state.arena.vertex(eb).value, VertexValue::Disjunction(_)) {
+            let ea_is_ref_or_eval = {
+                let ev = state.arena.vertex(ea);
+                ev.state == EvalState::Evaluated
+                    || (ev.conjuncts.len() == 1
+                        && matches!(
+                            ev.conjuncts[0].source,
+                            ConjunctSource::Expr(eid)
+                                if matches!(
+                                    state.hir.expr(eid),
+                                    HirExpr::Ref { .. } | HirExpr::Selector { .. }
+                                )
+                        ))
+            };
+            if ea_is_ref_or_eval {
+                eval_vertex_with_policies(
+                    ea,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+                if let Some(reused) = try_fast_reuse_pure_def(
+                    ea,
+                    eb,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                ) {
+                    let val = state.arena.vertex(reused).value.clone();
+                    let origins = state.arena.vertex(reused).origin_structs.clone();
+                    state.arena.vertex_mut(id).origin_structs = origins;
+                    state.arena.vertex_mut(id).value = val;
+                    state.arena.vertex_mut(id).state = EvalState::Evaluated;
+                    return;
+                }
+            }
+        } else {
             eval_vertex_with_policies(
                 ea,
                 state,
@@ -3026,48 +3064,6 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
             }
             state.arena.vertex_mut(id).state = EvalState::Evaluated;
             return;
-        } else {
-            let ea_is_ref_or_eval = {
-                let ev = state.arena.vertex(ea);
-                ev.state == EvalState::Evaluated
-                    || (ev.conjuncts.len() == 1
-                        && matches!(
-                            ev.conjuncts[0].source,
-                            ConjunctSource::Expr(eid)
-                                if matches!(
-                                    state.hir.expr(eid),
-                                    HirExpr::Ref { .. } | HirExpr::Selector { .. }
-                                )
-                        ))
-            };
-            if ea_is_ref_or_eval {
-                eval_vertex_with_policies(
-                    ea,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                );
-                if let Some(reused) = try_fast_reuse_pure_def(
-                    ea,
-                    eb,
-                    state,
-                    unifier,
-                    bound_checker,
-                    closedness,
-                    cycle_detector,
-                    default_resolver,
-                ) {
-                    let val = state.arena.vertex(reused).value.clone();
-                    let origins = state.arena.vertex(reused).origin_structs.clone();
-                    state.arena.vertex_mut(id).origin_structs = origins;
-                    state.arena.vertex_mut(id).value = val;
-                    state.arena.vertex_mut(id).state = EvalState::Evaluated;
-                    return;
-                }
-            }
         }
     }
 
@@ -3363,8 +3359,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                         .vertex(use_ev)
                         .conjuncts
                         .first()
-                        .map(|c| c.env)
-                        .unwrap_or_else(|| recipes[0].1);
+                        .map_or_else(|| recipes[0].1, |c| c.env);
                     state.arena.vertex_mut(cand).conjuncts.push(Conjunct {
                         env: ev_env,
                         source: ConjunctSource::Vertex(use_ev),
@@ -3497,11 +3492,7 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
             deferred_cyclic.push(ev);
             continue;
         }
-        if !has_acc {
-            acc = ev_val;
-            acc_vid = Some(ev);
-            has_acc = true;
-        } else {
+        if has_acc {
             if let Some(aid) = acc_vid
                 && matches!(
                     (&acc, &ev_val),
@@ -3537,6 +3528,10 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                 default_resolver,
             );
             acc_vid = None;
+        } else {
+            acc = ev_val;
+            acc_vid = Some(ev);
+            has_acc = true;
         }
         if acc.is_bottom() {
             break;
@@ -4460,8 +4455,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 .vertex(ev_id)
                 .conjuncts
                 .first()
-                .map(|c| c.env)
-                .unwrap_or(recipes[0].1);
+                .map_or(recipes[0].1, |c| c.env);
             init_conjs.push(Conjunct {
                 env: ev_env,
                 source: ConjunctSource::Vertex(ev_id),
@@ -5361,13 +5355,16 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     }
                 }
                 let vm = state.arena.vertex_mut(target_vid);
-                vm.value = VertexValue::Bottom(best_bot.map(|(_, b)| b).unwrap_or_else(|| {
-                    BottomPayload::new(
-                        BottomKind::Conflict,
-                        "empty disjunction (all branches failed)",
-                        span,
-                    )
-                }));
+                vm.value = VertexValue::Bottom(best_bot.map_or_else(
+                    || {
+                        BottomPayload::new(
+                            BottomKind::Conflict,
+                            "empty disjunction (all branches failed)",
+                            span,
+                        )
+                    },
+                    |(_, b)| b,
+                ));
                 vm.state = EvalState::Evaluated;
                 vm.mat_flags = 0;
                 return;
@@ -5400,10 +5397,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 for b_vid in chosen {
                     let b_conjs = state.arena.vertex(b_vid).conjuncts.clone();
                     if b_conjs.is_empty() {
-                        let env_guess = conjs
-                            .first()
-                            .map(|c| c.env)
-                            .unwrap_or_else(|| EnvId::from_raw(0));
+                        let env_guess = conjs.first().map_or_else(|| EnvId::from_raw(0), |c| c.env);
                         conjs.push(Conjunct {
                             env: env_guess,
                             source: ConjunctSource::Vertex(b_vid),
@@ -6408,8 +6402,7 @@ fn merge_struct_data_into_vertex<R, B, C, CD, DR>(
                 let fallback_env = lhs_conjs
                     .first()
                     .or_else(|| rhs_conjs.first())
-                    .map(|c| c.env)
-                    .unwrap_or_else(|| EnvId::from_raw(0));
+                    .map_or_else(|| EnvId::from_raw(0), |c| c.env);
                 if lhs_conjs.is_empty() || !st_groups.is_empty() {
                     state.arena.vertex_mut(cv).conjuncts.push(Conjunct {
                         env: fallback_env,

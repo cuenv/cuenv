@@ -177,190 +177,190 @@ custom: "tool.example/x": false
 language: version: "v0.18.0"
 custom: a: {#def: 1}
 "#,
-        r#"invalid module file syntax: definitions not allowed in data mode:
-    cue.mod/module.cue:3:13"#,
+        r"invalid module file syntax: definitions not allowed in data mode:
+    cue.mod/module.cue:3:13",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {_#def: 1}
 "#,
-        r#"invalid module file syntax: definitions not allowed in data mode:
-    cue.mod/module.cue:3:13"#,
+        r"invalid module file syntax: definitions not allowed in data mode:
+    cue.mod/module.cue:3:13",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {l: [1, ...]}
 "#,
-        r#"invalid module file syntax: ellipsis not allowed in data mode:
-    cue.mod/module.cue:3:20"#,
+        r"invalid module file syntax: ellipsis not allowed in data mode:
+    cue.mod/module.cue:3:20",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {l: [1, ...int]}
 "#,
-        r#"invalid module file syntax: ellipsis not allowed in data mode:
-    cue.mod/module.cue:3:20"#,
+        r"invalid module file syntax: ellipsis not allowed in data mode:
+    cue.mod/module.cue:3:20",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {...}
 "#,
-        r#"invalid module file syntax: ellipsis not allowed in data mode:
-    cue.mod/module.cue:3:13"#,
+        r"invalid module file syntax: ellipsis not allowed in data mode:
+    cue.mod/module.cue:3:13",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {first: x, second: y.z}
 "#,
-        r#"invalid module file syntax: references not allowed in data mode:
+        r"invalid module file syntax: references not allowed in data mode:
     cue.mod/module.cue:3:20
 invalid module file syntax: references not allowed in data mode:
-    cue.mod/module.cue:3:31"#,
+    cue.mod/module.cue:3:31",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {x: 1 + 2}
 "#,
-        r#"invalid module file syntax: expressions not allowed in data mode:
-    cue.mod/module.cue:3:16"#,
+        r"invalid module file syntax: expressions not allowed in data mode:
+    cue.mod/module.cue:3:16",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {x: [for v in [1] {v}]}
 "#,
-        r#"invalid module file syntax: expressions not allowed in data mode:
-    cue.mod/module.cue:3:17"#,
+        r"invalid module file syntax: expressions not allowed in data mode:
+    cue.mod/module.cue:3:17",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: close({x: 1})
 "#,
-        r#"invalid module file syntax: expressions not allowed in data mode:
-    cue.mod/module.cue:3:12"#,
+        r"invalid module file syntax: expressions not allowed in data mode:
+    cue.mod/module.cue:3:12",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: #{x: 1}
 "#,
-        r#"invalid module file syntax: closed literals require @experiment(openlists):
-    cue.mod/module.cue:3:12"#,
+        r"invalid module file syntax: closed literals require @experiment(openlists):
+    cue.mod/module.cue:3:12",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {x: (1)}
 "#,
-        r#"invalid module file syntax: expressions not allowed in data mode:
-    cue.mod/module.cue:3:16"#,
+        r"invalid module file syntax: expressions not allowed in data mode:
+    cue.mod/module.cue:3:16",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {[string]: 1}
 "#,
-        r#"invalid module file syntax: optional fields not allowed in data mode:
-    cue.mod/module.cue:3:13"#,
+        r"invalid module file syntax: optional fields not allowed in data mode:
+    cue.mod/module.cue:3:13",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {let z = 1, x: z}
 "#,
-        r#"invalid module file syntax: references not allowed in data mode:
+        r"invalid module file syntax: references not allowed in data mode:
     cue.mod/module.cue:3:13
 invalid module file syntax: references not allowed in data mode:
-    cue.mod/module.cue:3:27"#,
+    cue.mod/module.cue:3:27",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {x: "\(1)"}
 "#,
-        r#"invalid module file syntax: expressions not allowed in data mode:
-    cue.mod/module.cue:3:16"#,
+        r"invalid module file syntax: expressions not allowed in data mode:
+    cue.mod/module.cue:3:16",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {x: _|_}
 "#,
-        r#"invalid module file syntax: explicit error (_|_ literal) in source:
-    cue.mod/module.cue:3:16"#,
+        r"invalid module file syntax: explicit error (_|_ literal) in source:
+    cue.mod/module.cue:3:16",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {x!: 1}
 "#,
-        r#"custom.a.x: invalid module file value: field is required but not present:
-    cue.mod/module.cue:3:13"#,
+        r"custom.a.x: invalid module file value: field is required but not present:
+    cue.mod/module.cue:3:13",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {l: [{x!: 1}]}
 "#,
-        r#"custom.a.l.0.x: invalid module file value: field is required but not present:
-    cue.mod/module.cue:3:18"#,
+        r"custom.a.l.0.x: invalid module file value: field is required but not present:
+    cue.mod/module.cue:3:18",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {x: -true}
 "#,
-        r#"custom.a.x: invalid module file syntax: invalid operation -true (- bool):
-    cue.mod/module.cue:3:16"#,
+        r"custom.a.x: invalid module file syntax: invalid operation -true (- bool):
+    cue.mod/module.cue:3:16",
     );
 }
 
 #[test]
 fn reports_common_syntax_errors_like_go() {
     check(
-        r#"this is not CUE {{{
-"#,
-        r#"invalid module file syntax: expected label or ':', found 'IDENT' is:
-    cue.mod/module.cue:1:6"#,
+        r"this is not CUE {{{
+",
+        r"invalid module file syntax: expected label or ':', found 'IDENT' is:
+    cue.mod/module.cue:1:6",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 deps:
 "#,
-        r#"invalid module file syntax: expected operand, found 'EOF':
-    cue.mod/module.cue:3:7"#,
+        r"invalid module file syntax: expected operand, found 'EOF':
+    cue.mod/module.cue:3:7",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: {
 "#,
-        r#"invalid module file syntax: expected '}', found 'EOF':
-    cue.mod/module.cue:3:11"#,
+        r"invalid module file syntax: expected '}', found 'EOF':
+    cue.mod/module.cue:3:11",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {x: 1 y: 2}
 "#,
-        r#"invalid module file syntax: missing ',' in struct literal:
-    cue.mod/module.cue:3:18"#,
+        r"invalid module file syntax: missing ',' in struct literal:
+    cue.mod/module.cue:3:18",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 custom: a: {x: "foo
 "#,
-        r#"invalid module file syntax: string literal not terminated:
-    cue.mod/module.cue:3:16"#,
+        r"invalid module file syntax: string literal not terminated:
+    cue.mod/module.cue:3:16",
     );
 }
 
@@ -383,24 +383,24 @@ module: conflicting values 123 and string (mismatched types int and string):
         r#"module: "test.example/root"
 language: 123
 "#,
-        r#"language: cannot determine language version: cannot use value 123 (type int) as struct:
-    cue.mod/module.cue:2:11"#,
+        r"language: cannot determine language version: cannot use value 123 (type int) as struct:
+    cue.mod/module.cue:2:11",
     );
     check(
         r#"module: "test.example/root"
 language: version: 123
 "#,
-        r#"language.version: cannot determine language version: cannot use value 123 (type int) as string:
-    cue.mod/module.cue:2:20"#,
+        r"language.version: cannot determine language version: cannot use value 123 (type int) as string:
+    cue.mod/module.cue:2:20",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 deps: false
 "#,
-        r#"deps: conflicting values false and {[#Module]:#Dep} (mismatched types bool and struct):
+        r"deps: conflicting values false and {[#Module]:#Dep} (mismatched types bool and struct):
     cue.mod/module.cue:3:7
-    cuelang.org/go/mod/modfile/schema.cue:89:10"#,
+    cuelang.org/go/mod/modfile/schema.cue:89:10",
     );
     check(
         r#"module: "test.example/root"
@@ -478,17 +478,17 @@ source.kind: conflicting values 4 and "self" (mismatched types int and string):
 language: version: "v0.18.0"
 description: {}
 "#,
-        r#"description: conflicting values {} and string (mismatched types struct and string):
+        r"description: conflicting values {} and string (mismatched types struct and string):
     cue.mod/module.cue:3:14
-    cuelang.org/go/mod/modfile/schema.cue:86:17"#,
+    cuelang.org/go/mod/modfile/schema.cue:86:17",
     );
     check(
         r#"module: "test.example/root"
 language: version: "v0.18.0"
 unknown: true
 "#,
-        r#"unknown: field not allowed:
-    cue.mod/module.cue:3:1"#,
+        r"unknown: field not allowed:
+    cue.mod/module.cue:3:1",
     );
     check(
         r#"module: "local"

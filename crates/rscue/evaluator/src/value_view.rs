@@ -383,28 +383,28 @@ pub enum EvalNode {
     String(Option<String>),
     Bytes(Option<Vec<u8>>),
     Struct {
-        fields: Vec<(FieldInfo, Arc<EvalNode>)>,
+        fields: Vec<(FieldInfo, Arc<Self>)>,
         field_index: Option<FxHashMap<String, usize>>,
-        patterns: Vec<(Arc<EvalNode>, Arc<EvalNode>)>,
+        patterns: Vec<(Arc<Self>, Arc<Self>)>,
         attrs: Vec<Attr>,
         is_closed: bool,
         has_pending_fields: bool,
     },
     List {
-        elems: Vec<Arc<EvalNode>>,
+        elems: Vec<Arc<Self>>,
         is_open: bool,
-        open_elem: Option<Arc<EvalNode>>,
+        open_elem: Option<Arc<Self>>,
     },
     Bound {
-        bounds: Vec<(BoundOp, Arc<EvalNode>)>,
+        bounds: Vec<(BoundOp, Arc<Self>)>,
     },
     Disjunction {
-        variants: Vec<(bool, Arc<EvalNode>)>,
-        default_node: Option<Arc<EvalNode>>,
+        variants: Vec<(bool, Arc<Self>)>,
+        default_node: Option<Arc<Self>>,
     },
     Validator {
         constraint: Arc<dyn ValidatorConstraint>,
-        bounds: Vec<(BoundOp, Arc<EvalNode>)>,
+        bounds: Vec<(BoundOp, Arc<Self>)>,
     },
 }
 
@@ -413,15 +413,15 @@ impl EvalNode {
         rhs: &BoundRhs,
         arena: &EvalArena,
         interner: &FxInterner,
-        memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
-    ) -> Arc<EvalNode> {
+        memo: &mut FxHashMap<VertexId, Arc<Self>>,
+    ) -> Arc<Self> {
         match rhs {
-            BoundRhs::Null => Arc::new(EvalNode::Null),
-            BoundRhs::Bool(b) => Arc::new(EvalNode::Bool(Some(*b))),
-            BoundRhs::Int(i) => Arc::new(EvalNode::Int(Some(i.clone()))),
-            BoundRhs::Float(f) => Arc::new(EvalNode::Float(Some(f.clone()))),
-            BoundRhs::String(s) => Arc::new(EvalNode::String(Some(s.clone()))),
-            BoundRhs::Bytes(b) => Arc::new(EvalNode::Bytes(Some(b.clone()))),
+            BoundRhs::Null => Arc::new(Self::Null),
+            BoundRhs::Bool(b) => Arc::new(Self::Bool(Some(*b))),
+            BoundRhs::Int(i) => Arc::new(Self::Int(Some(i.clone()))),
+            BoundRhs::Float(f) => Arc::new(Self::Float(Some(f.clone()))),
+            BoundRhs::String(s) => Arc::new(Self::String(Some(s.clone()))),
+            BoundRhs::Bytes(b) => Arc::new(Self::Bytes(Some(b.clone()))),
             BoundRhs::Vertex(vid) => freeze_vertex(*vid, arena, interner, memo),
         }
     }
@@ -462,7 +462,7 @@ impl ValueView for EvalNode {
                     ..
                 } => false,
                 EvalNode::Struct { fields, .. } => {
-                    let key = (node as *const EvalNode) as usize;
+                    let key = std::ptr::from_ref::<EvalNode>(node) as usize;
                     if let Some(&cached) = memo.get(&key) {
                         return cached;
                     }
@@ -478,7 +478,7 @@ impl ValueView for EvalNode {
                     if *is_open {
                         return false;
                     }
-                    let key = (node as *const EvalNode) as usize;
+                    let key = std::ptr::from_ref::<EvalNode>(node) as usize;
                     if let Some(&cached) = memo.get(&key) {
                         return cached;
                     }
@@ -755,11 +755,13 @@ pub struct EvalValueView<'a> {
 
 impl<'a> EvalValueView<'a> {
     #[inline]
+    #[must_use]
     pub const fn new(node: &'a EvalNode) -> Self {
         Self { node }
     }
 
     #[inline]
+    #[must_use]
     pub const fn inner(self) -> &'a EvalNode {
         self.node
     }
@@ -881,26 +883,31 @@ pub struct EvaluatedValue {
 }
 
 impl EvaluatedValue {
+    #[must_use]
     pub fn new(root: Arc<EvalNode>, diagnostics: Vec<Diagnostic>) -> Self {
         Self { root, diagnostics }
     }
 
     #[inline]
+    #[must_use]
     pub fn as_view(&self) -> EvalValueView<'_> {
         EvalValueView::new(&self.root)
     }
 
     #[inline]
+    #[must_use]
     pub fn root_node(&self) -> &EvalNode {
         &self.root
     }
 
     #[inline]
+    #[must_use]
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
 
     #[inline]
+    #[must_use]
     pub fn has_errors(&self) -> bool {
         self.diagnostics
             .iter()
@@ -909,6 +916,7 @@ impl EvaluatedValue {
     }
 
     /// Recursively collects all hard bottom errors reachable in non-optional exported/hidden fields.
+    #[must_use]
     pub fn collect_errors(&self) -> Vec<BottomInfo<'_>> {
         let mut out = Vec::new();
         let mut visited = FxHashSet::default();
@@ -927,7 +935,7 @@ fn collect_node_errors<'a>(
             out.push(b.as_info());
         }
         EvalNode::Struct { fields, .. } => {
-            if !visited.insert((node as *const EvalNode) as usize) {
+            if !visited.insert(std::ptr::from_ref::<EvalNode>(node) as usize) {
                 return;
             }
             for (info, child) in fields {
@@ -938,7 +946,7 @@ fn collect_node_errors<'a>(
             }
         }
         EvalNode::List { elems, .. } => {
-            if !visited.insert((node as *const EvalNode) as usize) {
+            if !visited.insert(std::ptr::from_ref::<EvalNode>(node) as usize) {
                 return;
             }
             for elem in elems {
@@ -949,7 +957,7 @@ fn collect_node_errors<'a>(
             default_node: Some(def),
             ..
         } => {
-            if !visited.insert((node as *const EvalNode) as usize) {
+            if !visited.insert(std::ptr::from_ref::<EvalNode>(node) as usize) {
                 return;
             }
             collect_node_errors(def, visited, out);
@@ -1530,22 +1538,22 @@ pub enum ArenaView<'a> {
     String(Option<&'a str>),
     Bytes(Option<&'a [u8]>),
     Struct {
-        fields: Vec<(FieldInfo, ArenaView<'a>)>,
+        fields: Vec<(FieldInfo, Self)>,
         attrs: &'a [Attr],
         is_closed: bool,
         has_pending_fields: bool,
     },
     List {
-        elems: Vec<ArenaView<'a>>,
+        elems: Vec<Self>,
         is_open: bool,
-        open_elem: Option<Box<ArenaView<'a>>>,
+        open_elem: Option<Box<Self>>,
     },
     Bound {
-        bounds: SmallVec<[(BoundOp, Box<ArenaView<'a>>); 4]>,
+        bounds: SmallVec<[(BoundOp, Box<Self>); 4]>,
     },
     Disjunction {
-        variants: SmallVec<[(bool, Box<ArenaView<'a>>); 4]>,
-        default_view: Option<Box<ArenaView<'a>>>,
+        variants: SmallVec<[(bool, Box<Self>); 4]>,
+        default_view: Option<Box<Self>>,
     },
     Validator(&'a dyn ValidatorConstraint),
     OwnedNode(Arc<EvalNode>),
@@ -1553,10 +1561,12 @@ pub enum ArenaView<'a> {
 
 impl<'a> ArenaView<'a> {
     /// Builds a zero-`Arc` borrowed [`ArenaView`] from a [`VertexId`].
+    #[must_use]
     pub fn from_vertex(id: VertexId, arena: &'a EvalArena, interner: &'a FxInterner) -> Self {
         Self::from_value(&arena.vertex(id).value, arena, interner)
     }
 
+    #[must_use]
     pub fn from_value(
         val: &'a VertexValue,
         arena: &'a EvalArena,

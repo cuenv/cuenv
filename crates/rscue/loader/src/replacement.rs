@@ -56,13 +56,13 @@ impl ReplacementError {
     }
 }
 
-pub(crate) enum Replacement {
+pub enum Replacement {
     Directory(PathBuf),
     Module(Version),
 }
 
 /// Ports Replacements.CanonicalImportPath using the reverse module replacement map.
-pub(crate) fn canonical_import_path(
+pub fn canonical_import_path(
     reverse: &BTreeMap<String, String>,
     import: module::ImportPath<'_>,
 ) -> Option<String> {
@@ -82,13 +82,13 @@ pub(crate) fn canonical_import_path(
     None
 }
 
-pub(crate) enum Target<'a> {
+pub enum Target<'a> {
     Directory(&'a str),
     Module { base: &'a str, version: &'a str },
 }
 
 /// Ports modpkgload.ReplaceTarget.
-pub(crate) fn replace_target(value: &str) -> Result<Target<'_>, ReplacementError> {
+pub fn replace_target(value: &str) -> Result<Target<'_>, ReplacementError> {
     if value.starts_with(['.', '/']) || has_windows_volume(value) {
         return Ok(Target::Directory(value));
     }
@@ -144,16 +144,16 @@ fn has_windows_volume(value: &str) -> bool {
     }
 }
 
-pub(crate) fn directive(dep: &ModuleDep) -> Option<&str> {
+pub fn directive(dep: &ModuleDep) -> Option<&str> {
     dep.replace_with.as_deref().filter(|s| !s.is_empty())
 }
 
-pub(crate) fn version(dep: &ModuleDep) -> Option<&str> {
+pub fn version(dep: &ModuleDep) -> Option<&str> {
     dep.v.as_deref().filter(|s| !s.is_empty())
 }
 
 /// Ports modfile.DefaultMajorVersions.
-pub(crate) fn default_majors(file: &ModuleFile) -> BTreeMap<String, String> {
+pub fn default_majors(file: &ModuleFile) -> BTreeMap<String, String> {
     let main = tidy_module_path(file);
     let (base, major, _) = module::split_package_version(&main);
     let mut defaults = BTreeMap::from([(base.to_owned(), major.to_owned())]);
@@ -168,7 +168,7 @@ pub(crate) fn default_majors(file: &ModuleFile) -> BTreeMap<String, String> {
 }
 
 /// Ports modpkgload.resolveReplacement.
-pub(crate) fn resolve_replacement_with_defaults(
+pub fn resolve_replacement_with_defaults(
     file: &ModuleFile,
     defaults: &BTreeMap<String, String>,
     value: &str,
@@ -198,7 +198,7 @@ pub(crate) fn resolve_replacement_with_defaults(
     Ok(Replacement::Module(module::new_version(&path, selected)?))
 }
 
-pub(crate) fn resolve_replacement(
+pub fn resolve_replacement(
     main_file: &ModuleFile,
     module: &Version,
 ) -> Result<Option<Replacement>, ReplacementError> {

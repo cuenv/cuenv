@@ -24,10 +24,10 @@ impl From<OutputFormatArg> for ExportFormat {
     #[inline]
     fn from(arg: OutputFormatArg) -> Self {
         match arg {
-            OutputFormatArg::Cue => ExportFormat::Cue,
-            OutputFormatArg::Json => ExportFormat::Json,
-            OutputFormatArg::Yaml => ExportFormat::Yaml,
-            OutputFormatArg::Text => ExportFormat::Text,
+            OutputFormatArg::Cue => Self::Cue,
+            OutputFormatArg::Json => Self::Json,
+            OutputFormatArg::Yaml => Self::Yaml,
+            OutputFormatArg::Text => Self::Text,
         }
     }
 }
@@ -390,6 +390,7 @@ impl EvalArgs {
 
     /// Returns whether `-c` / `--concrete` is enabled.
     #[inline]
+    #[must_use]
     pub fn is_concrete(&self) -> bool {
         self.concrete.unwrap_or(false)
     }
@@ -467,6 +468,7 @@ impl ExportArgs {
 
     /// Returns whether `--escape` is enabled.
     #[inline]
+    #[must_use]
     pub fn escape_html(&self) -> bool {
         self.escape.unwrap_or(false)
     }

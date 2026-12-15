@@ -166,8 +166,7 @@ pub(crate) fn incomplete_error<V: ValueView + ?Sized>(
         ValueKind::Bytes => "bytes".to_string(),
         ValueKind::Validator => value
             .validator()
-            .map(|v| v.describe())
-            .unwrap_or_else(|| "validator".to_string()),
+            .map_or_else(|| "validator".to_string(), |v| v.describe()),
         ValueKind::Bound => format_bounds_summary(value),
         ValueKind::Disjunction => "disjunction without default".to_string(),
         ValueKind::Bottom => "_|_".to_string(),

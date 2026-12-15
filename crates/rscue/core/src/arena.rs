@@ -19,7 +19,7 @@ pub trait Idx: Copy + Clone + Eq + Ord + Hash + fmt::Debug + 'static {
 impl Idx for u32 {
     #[inline]
     fn from_usize(idx: usize) -> Self {
-        u32::try_from(idx).expect("arena index exceeds u32::MAX")
+        Self::try_from(idx).expect("arena index exceeds u32::MAX")
     }
 
     #[inline]
@@ -43,24 +43,24 @@ impl Idx for usize {
 impl Idx for FileId {
     #[inline]
     fn from_usize(idx: usize) -> Self {
-        FileId::new(u32::try_from(idx).expect("FileId index exceeds u32::MAX"))
+        Self::new(u32::try_from(idx).expect("FileId index exceeds u32::MAX"))
     }
 
     #[inline]
     fn index(self) -> usize {
-        FileId::index(self)
+        Self::index(self)
     }
 }
 
 impl Idx for StrId {
     #[inline]
     fn from_usize(idx: usize) -> Self {
-        StrId::new(u32::try_from(idx).expect("StrId index exceeds u32::MAX"))
+        Self::new(u32::try_from(idx).expect("StrId index exceeds u32::MAX"))
     }
 
     #[inline]
     fn index(self) -> usize {
-        StrId::index(self)
+        Self::index(self)
     }
 }
 
@@ -117,6 +117,7 @@ impl<I: Idx> IdxRange<I> {
 
     /// Returns an empty [`IdxRange`].
     #[inline]
+    #[must_use]
     pub fn empty() -> Self {
         let zero = I::from_usize(0);
         Self {
@@ -232,6 +233,7 @@ pub struct VecArena<I: Idx, T> {
 
 impl<I: Idx, T> VecArena<I, T> {
     /// Creates an empty [`VecArena`].
+    #[must_use]
     pub fn new() -> Self {
         Self {
             items: Vec::new(),
@@ -240,6 +242,7 @@ impl<I: Idx, T> VecArena<I, T> {
     }
 
     /// Creates a [`VecArena`] with pre-allocated capacity.
+    #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             items: Vec::with_capacity(capacity),
@@ -249,6 +252,7 @@ impl<I: Idx, T> VecArena<I, T> {
 
     /// Returns the underlying slice of allocated elements.
     #[inline]
+    #[must_use]
     pub fn as_slice(&self) -> &[T] {
         &self.items
     }

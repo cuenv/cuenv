@@ -55,18 +55,21 @@ pub enum CueInt {
 impl CueInt {
     /// Returns `CueInt(0)`.
     #[inline]
+    #[must_use]
     pub const fn zero() -> Self {
         Self::Small(0)
     }
 
     /// Returns `CueInt(1)`.
     #[inline]
+    #[must_use]
     pub const fn one() -> Self {
         Self::Small(1)
     }
 
     /// Constructs a [`CueInt`] from a [`BigInt`], demoting to `Small` when it fits in `i128`.
     #[inline]
+    #[must_use]
     pub fn from_bigint(val: BigInt) -> Self {
         match i128::try_from(&val) {
             Ok(small) => Self::Small(small),
@@ -76,6 +79,7 @@ impl CueInt {
 
     /// Returns the `i128` value if it fits in `i128`.
     #[inline]
+    #[must_use]
     pub fn to_i128(&self) -> Option<i128> {
         match self {
             Self::Small(v) => Some(*v),
@@ -85,12 +89,14 @@ impl CueInt {
 
     /// Returns the `i64` value if it fits in `i64`.
     #[inline]
+    #[must_use]
     pub fn to_i64(&self) -> Option<i64> {
         self.to_i128().and_then(|v| i64::try_from(v).ok())
     }
 
     /// Returns a borrowed or owned [`BigInt`] representation.
     #[inline]
+    #[must_use]
     pub fn as_bigint(&self) -> Cow<'_, BigInt> {
         match self {
             Self::Small(v) => Cow::Owned(BigInt::from(*v)),
@@ -100,6 +106,7 @@ impl CueInt {
 
     /// Returns `true` if the integer equals zero.
     #[inline]
+    #[must_use]
     pub fn is_zero(&self) -> bool {
         match self {
             Self::Small(v) => *v == 0,
@@ -109,6 +116,7 @@ impl CueInt {
 
     /// Returns `true` if the integer is strictly negative.
     #[inline]
+    #[must_use]
     pub fn is_negative(&self) -> bool {
         match self {
             Self::Small(v) => *v < 0,
@@ -118,6 +126,7 @@ impl CueInt {
 
     /// Returns `true` if the integer is strictly positive.
     #[inline]
+    #[must_use]
     pub fn is_positive(&self) -> bool {
         match self {
             Self::Small(v) => *v > 0,
@@ -127,6 +136,7 @@ impl CueInt {
 
     /// Returns `-1`, `0`, or `1` indicating the sign.
     #[inline]
+    #[must_use]
     pub fn signum(&self) -> i8 {
         match self {
             Self::Small(v) => v.signum() as i8,
@@ -140,6 +150,7 @@ impl CueInt {
 
     /// Returns the absolute value.
     #[inline]
+    #[must_use]
     pub fn abs(&self) -> Self {
         match self {
             Self::Small(v) => match v.checked_abs() {
@@ -152,6 +163,7 @@ impl CueInt {
 
     /// Negates the integer, automatically promoting `i128::MIN` to `Big`.
     #[inline]
+    #[must_use]
     pub fn checked_neg(&self) -> Self {
         match self {
             Self::Small(v) => match v.checked_neg() {
@@ -164,6 +176,7 @@ impl CueInt {
 
     /// Adds two [`CueInt`]s with automatic promotion on `i128` overflow.
     #[inline]
+    #[must_use]
     pub fn add_int(&self, rhs: &Self) -> Self {
         match (self, rhs) {
             (Self::Small(a), Self::Small(b)) => match a.checked_add(*b) {
@@ -176,6 +189,7 @@ impl CueInt {
 
     /// Subtracts `rhs` from `self` with automatic promotion on `i128` overflow.
     #[inline]
+    #[must_use]
     pub fn sub_int(&self, rhs: &Self) -> Self {
         match (self, rhs) {
             (Self::Small(a), Self::Small(b)) => match a.checked_sub(*b) {
@@ -188,6 +202,7 @@ impl CueInt {
 
     /// Multiplies two [`CueInt`]s with automatic promotion on `i128` overflow.
     #[inline]
+    #[must_use]
     pub fn mul_int(&self, rhs: &Self) -> Self {
         match (self, rhs) {
             (Self::Small(a), Self::Small(b)) => match a.checked_mul(*b) {
@@ -439,6 +454,7 @@ pub struct CueFloat(BigDecimal);
 impl CueFloat {
     /// Returns `CueFloat(0)`.
     #[inline]
+    #[must_use]
     pub fn zero() -> Self {
         Self(BigDecimal::zero())
     }
@@ -457,6 +473,7 @@ impl CueFloat {
 
     /// Exact conversion from [`CueInt`] to [`CueFloat`].
     #[inline]
+    #[must_use]
     pub fn from_cue_int(val: &CueInt) -> Self {
         match val {
             CueInt::Small(v) => Self(BigDecimal::from(*v)),
@@ -466,48 +483,56 @@ impl CueFloat {
 
     /// Returns a reference to the underlying [`BigDecimal`].
     #[inline]
+    #[must_use]
     pub fn as_bigdecimal(&self) -> &BigDecimal {
         &self.0
     }
 
     /// Consumes self and returns the underlying [`BigDecimal`].
     #[inline]
+    #[must_use]
     pub fn into_bigdecimal(self) -> BigDecimal {
         self.0
     }
 
     /// Returns a normalized copy with trailing fractional zeros stripped.
     #[inline]
+    #[must_use]
     pub fn normalized(&self) -> Self {
         Self(self.0.normalized())
     }
 
     /// Returns `true` if the value equals zero.
     #[inline]
+    #[must_use]
     pub fn is_zero(&self) -> bool {
         self.0.is_zero()
     }
 
     /// Returns `true` if the value is strictly negative.
     #[inline]
+    #[must_use]
     pub fn is_negative(&self) -> bool {
         self.0.is_negative()
     }
 
     /// Returns the absolute value.
     #[inline]
+    #[must_use]
     pub fn abs(&self) -> Self {
         Self(self.0.abs())
     }
 
     /// Negates the float.
     #[inline]
+    #[must_use]
     pub fn neg_float(&self) -> Self {
         Self(-&self.0)
     }
 
     /// Compares this float mathematically against a [`CueInt`].
     #[inline]
+    #[must_use]
     pub fn cmp_int(&self, rhs: &CueInt) -> Ordering {
         let rhs_float = Self::from_cue_int(rhs);
         self.cmp(&rhs_float)
@@ -593,6 +618,7 @@ impl CueFloat {
     }
 
     /// Formats the float as a plain decimal string (no scientific notation unless huge).
+    #[must_use]
     pub fn to_plain_string(&self) -> String {
         self.0.to_plain_string()
     }
@@ -651,18 +677,21 @@ pub enum CueNumber {
 impl CueNumber {
     /// Returns `true` if this number is an integer (`int`).
     #[inline]
+    #[must_use]
     pub const fn is_int(&self) -> bool {
         matches!(self, Self::Int(_))
     }
 
     /// Returns `true` if this number is a decimal float (`float`).
     #[inline]
+    #[must_use]
     pub const fn is_float(&self) -> bool {
         matches!(self, Self::Float(_))
     }
 
     /// Converts to [`CueFloat`] (losslessly promoting `Int` when needed).
     #[inline]
+    #[must_use]
     pub fn to_float(&self) -> CueFloat {
         match self {
             Self::Int(i) => CueFloat::from_cue_int(i),
@@ -672,6 +701,7 @@ impl CueNumber {
 
     /// Returns `&CueInt` if `self` is `Int`.
     #[inline]
+    #[must_use]
     pub const fn as_int(&self) -> Option<&CueInt> {
         match self {
             Self::Int(i) => Some(i),
@@ -681,6 +711,7 @@ impl CueNumber {
 
     /// Returns `&CueFloat` if `self` is `Float`.
     #[inline]
+    #[must_use]
     pub const fn as_float(&self) -> Option<&CueFloat> {
         match self {
             Self::Float(f) => Some(f),
@@ -737,6 +768,7 @@ impl CueNumericOps {
     ///
     /// Precision is clamped to at least 78 decimal digits (~259 bits) to uphold
     /// CUE's >=256-bit mantissa guarantee.
+    #[must_use]
     pub const fn with_precision(precision: u64) -> Self {
         let clamped = if precision < 78 { 78 } else { precision };
         Self { precision: clamped }
@@ -744,6 +776,7 @@ impl CueNumericOps {
 
     /// Returns the configured decimal precision for inexact float operations.
     #[inline]
+    #[must_use]
     pub const fn precision(&self) -> u64 {
         self.precision
     }
@@ -1145,18 +1178,18 @@ fn parse_float_body(rest: &str, neg: bool, orig: &str) -> Result<CueFloat, Numer
         if frac_s.contains('.') || (int_s.is_empty() && frac_s.is_empty()) {
             return Err(NumericError::InvalidLiteral(orig.to_string()));
         }
-        if !int_s.is_empty() {
+        if int_s.is_empty() {
+            clean.push('0');
+        } else {
             let ic = validate_and_strip_underscores(int_s, |c| c.is_ascii_digit(), orig)?;
             clean.push_str(&ic);
-        } else {
-            clean.push('0');
         }
         clean.push('.');
-        if !frac_s.is_empty() {
+        if frac_s.is_empty() {
+            clean.push('0');
+        } else {
             let fc = validate_and_strip_underscores(frac_s, |c| c.is_ascii_digit(), orig)?;
             clean.push_str(&fc);
-        } else {
-            clean.push('0');
         }
     } else {
         // Must have exponent if there is no '.'

@@ -32,6 +32,7 @@ pub struct StdoutSink {
 
 impl StdoutSink {
     /// Creates a new [`StdoutSink`].
+    #[must_use]
     pub fn new() -> Self {
         Self {
             writer: BufWriter::new(io::stdout()),
@@ -55,6 +56,7 @@ pub struct StderrSink {
 
 impl StderrSink {
     /// Creates a new [`StderrSink`].
+    #[must_use]
     pub fn new() -> Self {
         Self {
             writer: BufWriter::new(io::stderr()),
@@ -89,6 +91,7 @@ impl FileSink {
     }
 
     /// Returns the destination file path.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -104,11 +107,13 @@ pub struct BufferSink {
 
 impl BufferSink {
     /// Creates an empty [`BufferSink`].
+    #[must_use]
     pub fn new() -> Self {
         Self { buf: Vec::new() }
     }
 
     /// Creates an empty [`BufferSink`] with preallocated capacity.
+    #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             buf: Vec::with_capacity(capacity),
@@ -116,11 +121,13 @@ impl BufferSink {
     }
 
     /// Returns captured bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.buf
     }
 
     /// Returns captured text as lossy UTF-8 string.
+    #[must_use]
     pub fn to_string_lossy(&self) -> String {
         String::from_utf8_lossy(&self.buf).into_owned()
     }
@@ -131,6 +138,7 @@ impl BufferSink {
     }
 
     /// Consumes the sink and returns the underlying byte vector.
+    #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {
         self.buf
     }
@@ -141,11 +149,13 @@ impl BufferSink {
     }
 
     /// Returns `true` if no bytes have been written.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.buf.is_empty()
     }
 
     /// Returns the number of captured bytes.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.buf.len()
     }

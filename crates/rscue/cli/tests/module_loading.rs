@@ -36,7 +36,7 @@ fn assert_result(root: &Path, registry: &str, expected: &str) {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(output.stdout, expected.as_bytes());
-        assert!(output.stderr.is_empty());
+        assert_eq!(output.stderr, [] as [u8; 0]);
     }
 }
 
@@ -44,7 +44,7 @@ fn assert_load_error(root: &Path, expected: &str) {
     for command in ["export", "eval"] {
         let output = run(root, "none", &[command, "-e", "result"]);
         assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
     }
 }
@@ -161,7 +161,7 @@ fn cached_dependency_requires_a_language_version() {
     for command in ["export", "eval"] {
         let output = run_with_cache(&work, "none", &cache, &[command, "."]);
         assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
             "import failed: example.com/baddep@v0.1.0: no language version declared in module.cue:\n    ./main.cue:2:8\n"
@@ -169,7 +169,7 @@ fn cached_dependency_requires_a_language_version() {
     }
     let output = run_with_cache(&work, "none", &cache, &["export", "example.com/baddep"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "example.com/baddep@v0.1.0: no language version declared in module.cue\n"
@@ -197,7 +197,7 @@ fn graph_metadata_requires_a_language_version_on_download_and_cache_hits() {
         // Resolving an unlisted package expands the graph without fetching dep's source.
         let output = run_with_cache(&work, host, &cache, &["export", "example.com/missing"]);
         assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
             "cannot find package \"example.com/missing\": cannot expand module graph: module example.com/dep@v0.1.0: no language version declared in module.cue\n",
@@ -397,7 +397,7 @@ fn replace_only_dependency_has_no_implicit_major() {
     for command in ["export", "eval"] {
         let output = run(root, "none", &[command, "-e", "result"]);
         assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
             "example.com/main@v0: import failed: cannot find package \"example.com/localdep\": cannot find module providing package example.com/localdep:\n    ./main.cue:2:8\n"
@@ -468,7 +468,7 @@ fn module_replacement_resolves_imports_in_the_replacement_namespace() {
         let output = run_with_cache(&root, "none", &cache, &[command]);
         assert_eq!(output.status.code(), Some(0), "{command}: {output:?}");
         assert_eq!(output.stdout, expected.as_bytes());
-        assert!(output.stderr.is_empty());
+        assert_eq!(output.stderr, [] as [u8; 0]);
     }
 }
 
@@ -598,7 +598,7 @@ fn import_rejects_a_manifest_with_the_wrong_config_media_type() {
     );
     let output = run(root, &host, &["export", "."]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
 }
 
@@ -633,7 +633,7 @@ fn missing_transitive_import_reports_the_package_stack_and_positions() {
     );
     let output = run_with_cache(&root, &host, &root.join("cache"), &["export", "."]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
 }
 
@@ -709,7 +709,7 @@ fn import_diagnostics_use_the_import_paths_of_the_package_instances() {
         );
         let output = run_with_cache(&work, "none", &cache, &["export", target]);
         assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         let root_position = if target == "." {
             "    ./main.cue:2:8\n"
         } else {
@@ -888,7 +888,7 @@ fn module_package_qualifiers_follow_cue_lookup_rules() {
     let cache = base.join("cache");
     let output = run_with_cache(&root, &host, &cache, &["export", "example.com/dep:*"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         concat!(
@@ -915,7 +915,7 @@ fn registry_lookup_errors_on_package_arguments_use_the_unqualified_path() {
     ] {
         let output = run(root, "none", &["export", package]);
         assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
     }
 }
@@ -944,7 +944,7 @@ fn registry_rate_limit_on_import_keeps_the_registry_message() {
     );
     let output = run(root, &host, &["export", "."]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
 }
 
@@ -974,7 +974,7 @@ fn malformed_registry_is_checked_only_when_a_dependency_is_loaded() {
     let cache = tempfile::tempdir_in(root).unwrap();
     let cached = run_with_cache(root, &host, cache.path(), &["export", "-e", "result"]);
     assert_eq!(cached.status.code(), Some(0));
-    assert!(cached.stderr.is_empty());
+    assert_eq!(cached.stderr, [] as [u8; 0]);
     assert_eq!(cached.stdout, b"2\n");
     let output = run_with_cache(
         root,
@@ -983,7 +983,7 @@ fn malformed_registry_is_checked_only_when_a_dependency_is_loaded() {
         &["export", "-e", "result"],
     );
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         concat!(
@@ -1144,7 +1144,7 @@ fn absolute_package_resolves_exact_version_in_subdirectory() {
         let output = run_with_cache(tmp.path(), registry, cache.path(), &args);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert_eq!(output.stdout, b"1\n");
-        assert!(output.stderr.is_empty());
+        assert_eq!(output.stderr, [] as [u8; 0]);
     }
 }
 
@@ -1157,7 +1157,7 @@ fn package_major_only_requires_working_module() {
         &["export", "example.com/versioned/sub@v0:lib"],
     );
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "package example.com/versioned/sub@v0:lib: v0 is not a valid version to use as an argument; use a fully qualified version like v0.0.0, v0.latest, or @latest\n"
@@ -1173,7 +1173,7 @@ fn absolute_package_cannot_be_combined_with_another_package() {
         &["export", "example.com/versioned/sub@v0.1.0:lib", "."],
     );
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "only a single package with absolute version may be specified\n"
@@ -1192,7 +1192,7 @@ fn absolute_package_reports_a_missing_qualifier_match() {
         &["export", "example.com/versioned/sub@v0.1.0:bad"],
     );
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "cannot find package \"example.com/versioned/sub@v0\": no files in package directory with package name \"bad\"\n"
@@ -1326,7 +1326,7 @@ fn absolute_package_validates_the_published_module_file() {
     );
     let output = run(tmp.path(), &host, &["export", "example.com/broken@v0.1.0"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "invalid module file cue.mod/module.cue: empty module path\n"
@@ -1354,7 +1354,7 @@ fn absolute_package_suggests_mod_fix_for_a_missing_language_version() {
         &["export", "example.com/badmod@v0.1.0"],
     );
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         output.stderr,
         b"no language version declared in module.cue; run 'cue mod fix'\n"
@@ -1373,7 +1373,7 @@ fn absolute_package_reports_an_invalid_working_module_file_before_fetching() {
     );
     let output = run(&root, "none", &["export", "example.com/dep@v0.1.0:lib"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         format!(
@@ -1426,7 +1426,7 @@ fn absolute_package_rejects_a_wildcard_as_a_package_name() {
     let args = ["export", "example.com/versioned/sub@v0.1.0:*"];
     let output = run_with_cache(&work, &host, &cache, &args);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         concat!(
@@ -1486,7 +1486,7 @@ fn absolute_wildcard_reports_each_excluded_file_in_filename_order() {
             &["export", "-t", "foo", "example.com/ign2@v0.1.0:*"],
         );
         assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         let prefix = dep.strip_prefix(&root).unwrap().display();
         let mut expected =
             "build constraints exclude all CUE files in example.com/ign2@v0:*:\n".to_owned();
@@ -1597,7 +1597,7 @@ fn main_module_requires_a_language_version() {
     );
     let output = run(root, "none", &["vet"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         output.stderr,
         b"no language version declared in module.cue; run 'cue mod fix'\n"
@@ -1652,7 +1652,7 @@ fn a_misplaced_package_version_reports_module_lookup_context() {
     module(root, "main", "");
     let output = run(root, "none", &["export", "example.com/dep/lib:lib@v0.1.0"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         output.stderr,
         b"cannot find package \"example.com/dep/lib\": malformed import path \"example.com/dep/lib:lib@v0.1.0\": package qualifier must not contain a version; use path@version:qualifier syntax\n"
@@ -1673,7 +1673,7 @@ fn an_empty_version_reports_the_missing_package_name_first() {
     for expected in [standalone, in_module] {
         let output = run(root, "none", &["export", target]);
         assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
         module(root, "main", "");
     }
@@ -1688,7 +1688,7 @@ fn an_absolute_filesystem_path_is_normalized_before_version_resolution() {
         format!("malformed import path \"./{parent_steps}abs/path\": invalid path element \".\"\n");
     let output = run(&root, "none", &["export", "/abs/path@v0.1.0"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
 }
 
@@ -1702,7 +1702,7 @@ fn a_slash_after_a_version_is_a_file_argument() {
         }
         let output = run(dir.path(), "none", &["export", target]);
         assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
             format!("no encoding specified for file \"{target}\"\n")
@@ -1736,7 +1736,7 @@ fn a_wildcard_after_a_version_is_a_file_argument() {
     let output = run(dir.path(), "none", &["export", target]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(output.stdout, b"{\n    \"x\": 3\n}\n");
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
 }
 
 #[test]
@@ -1816,7 +1816,7 @@ fn invalid_working_module_is_reported_for_nested_packages_and_data_files() {
     for target in ["./sub", "sub/main.cue", "data.json"] {
         let output = run(root, "none", &["export", target]);
         assert_eq!(output.status.code(), Some(1), "{target}: {output:?}");
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
             "no language version declared in module.cue; run 'cue mod fix'\n",

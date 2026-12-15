@@ -24,6 +24,7 @@ pub enum CueCommand {
 
 impl CueCommand {
     /// Returns the official Go `cue` CLI subcommand and flags for this mode.
+    #[must_use]
     pub fn cue_cli_args(self) -> &'static [&'static str] {
         match self {
             Self::ExportJson => &["export", "--out", "json"],
@@ -106,6 +107,7 @@ impl TestCaseInput {
     }
 
     /// Materializes inline/txtar inputs into a [`MemoryFileSystem`] rooted at `/case`.
+    #[must_use]
     pub fn materialize_vfs(&self) -> Option<(MemoryFileSystem, PathBuf)> {
         let fs = MemoryFileSystem::new();
         let root = PathBuf::from("/case");
@@ -219,14 +221,12 @@ pub trait TestCaseRunner {
 
     /// Helper verifying filesystem access via `rscue_core::vfs::FileSystem`.
     fn count_cue_files<F: FileSystem>(&self, fs: &F, dir: &Path) -> usize {
-        fs.read_dir(dir)
-            .map(|entries| {
-                entries
-                    .into_iter()
-                    .filter(|e| e.is_file && e.file_name.ends_with(".cue"))
-                    .count()
-            })
-            .unwrap_or(0)
+        fs.read_dir(dir).map_or(0, |entries| {
+            entries
+                .into_iter()
+                .filter(|e| e.is_file && e.file_name.ends_with(".cue"))
+                .count()
+        })
     }
 }
 

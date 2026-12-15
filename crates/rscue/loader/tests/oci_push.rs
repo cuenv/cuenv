@@ -326,8 +326,8 @@ fn push_redirects_that_change_method_drop_the_body_for_later_hops() {
         assert_eq!(requests[1].start, "GET /redirected");
         assert_eq!(requests[2].start, "GET /final");
         for request in &requests[1..] {
-            assert!(request.body.is_empty());
-            assert!(request.content_type.is_empty());
+            assert_eq!(request.body, [] as [u8; 0]);
+            assert_eq!(request.content_type, "");
         }
     }
 }
@@ -370,11 +370,11 @@ fn download_follows_storage_redirects_with_credentials_for_each_authority() {
     let storage = serve(storage, &["200 OK\r\nContent-Length: 0"]);
     let digest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-    assert!(
+    assert_eq!(
         client
             .download_blob("example.test/pkg", "v0.0.1", digest)
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        [] as [u8; 0]
     );
 
     let origin = origin.join().unwrap();
@@ -383,5 +383,5 @@ fn download_follows_storage_redirects_with_credentials_for_each_authority() {
     assert_eq!(origin[1].authorization, "Bearer origin");
     let storage = storage.join().unwrap();
     assert_eq!(storage[0].start, "GET /blob");
-    assert!(storage[0].authorization.is_empty());
+    assert_eq!(storage[0].authorization, "");
 }

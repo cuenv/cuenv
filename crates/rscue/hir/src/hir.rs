@@ -157,6 +157,7 @@ impl ByteSpan {
     pub const EMPTY: Self = Self { start: 0, len: 0 };
 
     #[inline]
+    #[must_use]
     pub const fn is_empty(self) -> bool {
         self.len == 0
     }
@@ -244,6 +245,7 @@ pub enum UniverseSymbol {
 impl UniverseSymbol {
     /// Looks up a CUE predeclared universe identifier (including `__*` reserved equivalents).
     #[inline]
+    #[must_use]
     pub fn lookup(name: &str) -> Option<Self> {
         match name {
             "self" | "__self" => Some(Self::SelfValue),
@@ -287,6 +289,7 @@ impl UniverseSymbol {
 
     /// Returns the canonical non-underscored CUE name for this universe symbol.
     #[inline]
+    #[must_use]
     pub const fn canonical_name(self) -> &'static str {
         match self {
             Self::SelfValue => "self",
@@ -371,11 +374,13 @@ pub struct HirAttr {
 impl HirAttr {
     /// Returns the raw attribute string used as the CUE spec deduplication key.
     #[inline]
+    #[must_use]
     pub fn dedup_key<'a>(&self, arena: &'a HirArena) -> &'a str {
         arena.str(self.raw)
     }
 
     /// Materializes a [`rscue_core::Attr`] for [`rscue_core::ValueView`] / export.
+    #[must_use]
     pub fn to_core_attr(&self, arena: &HirArena) -> CoreAttr {
         CoreAttr::new(
             arena.str(self.name),
@@ -410,6 +415,7 @@ pub struct HirBinding {
 impl HirBinding {
     /// Returns `true` if this binding is the blank identifier `_` (does not bind in scope).
     #[inline]
+    #[must_use]
     pub const fn is_blank(self) -> bool {
         self.slot == u32::MAX
     }
@@ -1005,11 +1011,13 @@ pub struct HirArena {
 
 impl HirArena {
     /// Creates an empty [`HirArena`].
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Creates a [`HirArena`] pre-sized for approximately `src_bytes` of CUE source.
+    #[must_use]
     pub fn with_capacity_hint(src_bytes: usize) -> Self {
         let est = (src_bytes / 16).max(16);
         Self {
@@ -1060,16 +1068,19 @@ impl HirArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn str(&self, id: StrId) -> &str {
         self.interner.resolve_str(id)
     }
 
     #[inline]
+    #[must_use]
     pub fn label(&self, id: LabelId) -> &str {
         self.interner.resolve(id)
     }
 
     #[inline]
+    #[must_use]
     pub fn interner(&self) -> &FxInterner {
         &self.interner
     }
@@ -1091,6 +1102,7 @@ impl HirArena {
     }
 
     #[inline]
+    #[must_use]
     pub fn bytes(&self, span: ByteSpan) -> &[u8] {
         if span.is_empty() {
             return &[];
@@ -1116,21 +1128,25 @@ impl HirArena {
 
     /// Whether evaluation can require an enclosing list for a self reference.
     #[inline]
+    #[must_use]
     pub fn uses_self(&self) -> bool {
         self.uses_self
     }
 
     /// Whether a failed disjunction can contain a custom error.
     #[inline]
+    #[must_use]
     pub fn uses_error(&self) -> bool {
         self.uses_error
     }
 
     #[inline]
+    #[must_use]
     pub fn expr(&self, id: HirExprId) -> &HirExpr {
         self.data.exprs.get(id)
     }
     #[inline]
+    #[must_use]
     pub fn expr_count(&self) -> usize {
         self.data.exprs.len()
     }
@@ -1140,10 +1156,12 @@ impl HirArena {
         Arc::make_mut(&mut self.data).structs.alloc(st)
     }
     #[inline]
+    #[must_use]
     pub fn hir_struct(&self, id: HirStructId) -> &HirStruct {
         self.data.structs.get(id)
     }
     #[inline]
+    #[must_use]
     pub fn struct_count(&self) -> usize {
         self.data.structs.len()
     }
@@ -1153,10 +1171,12 @@ impl HirArena {
         Arc::make_mut(&mut self.data).fields.alloc(field)
     }
     #[inline]
+    #[must_use]
     pub fn field(&self, id: HirFieldId) -> &HirField {
         self.data.fields.get(id)
     }
     #[inline]
+    #[must_use]
     pub fn field_count(&self) -> usize {
         self.data.fields.len()
     }
@@ -1171,10 +1191,12 @@ impl HirArena {
             .alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn field_conjunct(&self, id: HirFieldConjunctId) -> &HirFieldConjunct {
         self.data.field_conjuncts.get(id)
     }
     #[inline]
+    #[must_use]
     pub fn field_conjuncts(&self, range: IdxRange<HirFieldConjunctId>) -> &[HirFieldConjunct] {
         self.data.field_conjuncts.get_slice(range)
     }
@@ -1184,6 +1206,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).dynamic_fields.alloc(df)
     }
     #[inline]
+    #[must_use]
     pub fn dynamic_field(&self, id: HirDynamicFieldId) -> &HirDynamicField {
         self.data.dynamic_fields.get(id)
     }
@@ -1197,6 +1220,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).decls.alloc(decl)
     }
     #[inline]
+    #[must_use]
     pub fn decl(&self, id: HirDeclId) -> &HirDecl {
         self.data.decls.get(id)
     }
@@ -1206,6 +1230,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).clauses.alloc(clause)
     }
     #[inline]
+    #[must_use]
     pub fn clause(&self, id: HirClauseId) -> &HirClause {
         self.data.clauses.get(id)
     }
@@ -1215,6 +1240,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).comprehensions.alloc(comp)
     }
     #[inline]
+    #[must_use]
     pub fn comprehension(&self, id: HirComprehensionId) -> &HirComprehension {
         self.data.comprehensions.get(id)
     }
@@ -1224,6 +1250,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).patterns.alloc(pat)
     }
     #[inline]
+    #[must_use]
     pub fn pattern(&self, id: HirPatternId) -> &HirPattern {
         self.data.patterns.get(id)
     }
@@ -1233,6 +1260,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).ellipses.alloc(ell)
     }
     #[inline]
+    #[must_use]
     pub fn ellipsis(&self, id: HirEllipsisId) -> &HirEllipsis {
         self.data.ellipses.get(id)
     }
@@ -1242,6 +1270,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).lets.alloc(l)
     }
     #[inline]
+    #[must_use]
     pub fn hir_let(&self, id: HirLetId) -> &HirLet {
         self.data.lets.get(id)
     }
@@ -1251,6 +1280,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).aliases.alloc(a)
     }
     #[inline]
+    #[must_use]
     pub fn alias(&self, id: HirAliasId) -> &HirAlias {
         self.data.aliases.get(id)
     }
@@ -1260,6 +1290,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).attrs.alloc(attr)
     }
     #[inline]
+    #[must_use]
     pub fn attr(&self, id: HirAttrId) -> &HirAttr {
         self.data.attrs.get(id)
     }
@@ -1276,14 +1307,17 @@ impl HirArena {
         Arc::make_mut(&mut self.data).imports.alloc(imp)
     }
     #[inline]
+    #[must_use]
     pub fn import(&self, id: HirImportId) -> &ImportRef {
         self.data.imports.get(id)
     }
     #[inline]
+    #[must_use]
     pub fn import_by_raw(&self, import_id: u32) -> &ImportRef {
         self.data.imports.get(HirImportId::from_raw(import_id))
     }
     #[inline]
+    #[must_use]
     pub fn imports(&self, range: IdxRange<HirImportId>) -> &[ImportRef] {
         self.data.imports.get_slice(range)
     }
@@ -1293,6 +1327,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).modules.alloc(module)
     }
     #[inline]
+    #[must_use]
     pub fn module(&self, id: HirModuleId) -> &HirModule {
         self.data.modules.get(id)
     }
@@ -1306,6 +1341,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).packages.alloc(pkg)
     }
     #[inline]
+    #[must_use]
     pub fn package(&self, id: HirPackageId) -> &HirPackage {
         self.data.packages.get(id)
     }
@@ -1320,6 +1356,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).interp_parts.alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn interp_parts(&self, range: IdxRange<HirInterpPartId>) -> &[HirInterpPart] {
         self.data.interp_parts.get_slice(range)
     }
@@ -1334,6 +1371,7 @@ impl HirArena {
             .alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn disjunction_arms(&self, range: IdxRange<HirDisjunctionArmId>) -> &[HirDisjunctionArm] {
         self.data.disjunction_arms.get_slice(range)
     }
@@ -1346,6 +1384,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).expr_items.alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn expr_list(&self, range: IdxRange<HirExprItemId>) -> &[HirExprId] {
         self.data.expr_items.get_slice(range)
     }
@@ -1358,6 +1397,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).decl_items.alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn decl_list(&self, range: IdxRange<HirDeclItemId>) -> &[HirDeclId] {
         self.data.decl_items.get_slice(range)
     }
@@ -1370,6 +1410,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).field_items.alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn field_list(&self, range: IdxRange<HirFieldItemId>) -> &[HirFieldId] {
         self.data.field_items.get_slice(range)
     }
@@ -1384,6 +1425,7 @@ impl HirArena {
             .alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn dynamic_field_list(
         &self,
         range: IdxRange<HirDynamicFieldItemId>,
@@ -1399,6 +1441,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).clause_items.alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn clause_list(&self, range: IdxRange<HirClauseItemId>) -> &[HirClauseId] {
         self.data.clause_items.get_slice(range)
     }
@@ -1413,6 +1456,7 @@ impl HirArena {
             .alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn comprehension_list(
         &self,
         range: IdxRange<HirComprehensionItemId>,
@@ -1430,6 +1474,7 @@ impl HirArena {
             .alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn pattern_list(&self, range: IdxRange<HirPatternItemId>) -> &[HirPatternId] {
         self.data.pattern_items.get_slice(range)
     }
@@ -1444,6 +1489,7 @@ impl HirArena {
             .alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn ellipsis_list(&self, range: IdxRange<HirEllipsisItemId>) -> &[HirEllipsisId] {
         self.data.ellipsis_items.get_slice(range)
     }
@@ -1456,6 +1502,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).let_items.alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn let_list(&self, range: IdxRange<HirLetItemId>) -> &[HirLetId] {
         self.data.let_items.get_slice(range)
     }
@@ -1468,6 +1515,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).alias_items.alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn alias_list(&self, range: IdxRange<HirAliasItemId>) -> &[HirAliasId] {
         self.data.alias_items.get_slice(range)
     }
@@ -1480,6 +1528,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).attr_items.alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn attr_list(&self, range: IdxRange<HirAttrItemId>) -> &[HirAttrId] {
         self.data.attr_items.get_slice(range)
     }
@@ -1492,6 +1541,7 @@ impl HirArena {
         Arc::make_mut(&mut self.data).module_items.alloc_slice(iter)
     }
     #[inline]
+    #[must_use]
     pub fn module_list(&self, range: IdxRange<HirModuleItemId>) -> &[HirModuleId] {
         self.data.module_items.get_slice(range)
     }

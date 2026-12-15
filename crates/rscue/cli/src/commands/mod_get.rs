@@ -17,6 +17,7 @@ pub struct ModGetCommand {
 }
 
 impl ModGetCommand {
+    #[must_use]
     pub fn new(args: ModGetArgs) -> Self {
         Self { args }
     }

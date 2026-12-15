@@ -39,11 +39,13 @@ pub struct PublishedModule {
 
 impl PublishedModule {
     /// The OCI reference with both the tag and manifest digest.
+    #[must_use]
     pub fn reference(&self) -> String {
         format!("{}@{}", self.short_reference(), self.manifest_digest)
     }
 
     /// The OCI reference without the manifest digest.
+    #[must_use]
     pub fn short_reference(&self) -> String {
         self.location.reference(Some(&self.location.tag))
     }
@@ -397,16 +399,15 @@ fn check_zip_entries(
     let mut total = 0_u64;
     let mut module_file = false;
     while let Some((raw_name, size)) = read_zip_entry(&mut directory)? {
-        let raw_name = match std::str::from_utf8(raw_name) {
-            Ok(name) => name,
-            Err(_) => {
-                let name = String::from_utf8_lossy(raw_name);
-                invalid.push(format!(
-                    "{name}: malformed file path {}: invalid UTF-8",
-                    go_quote(&name, '"')
-                ));
-                continue;
-            }
+        let raw_name = if let Ok(name) = std::str::from_utf8(raw_name) {
+            name
+        } else {
+            let name = String::from_utf8_lossy(raw_name);
+            invalid.push(format!(
+                "{name}: malformed file path {}: invalid UTF-8",
+                go_quote(&name, '"')
+            ));
+            continue;
         };
         if record_files {
             files.push(raw_name.to_owned());

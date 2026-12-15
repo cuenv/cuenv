@@ -67,6 +67,7 @@ pub struct ExecCredentialHelper {
 }
 
 impl ExecCredentialHelper {
+    #[must_use]
     pub fn new(env: Environment) -> Self {
         Self { env }
     }

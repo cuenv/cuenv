@@ -17,6 +17,7 @@ pub struct EvalCommand {
 }
 
 impl EvalCommand {
+    #[must_use]
     pub fn new(args: EvalArgs, all_errors: bool) -> Self {
         Self { args, all_errors }
     }

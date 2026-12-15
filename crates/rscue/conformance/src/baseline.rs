@@ -144,6 +144,7 @@ impl BaselineReport {
     }
 
     /// Returns all package targets where Go `cue export --out json` succeeded.
+    #[must_use]
     pub fn passing_export_targets(&self) -> Vec<BaselineTarget> {
         let mut out = Vec::new();
         for (repo_name, repo) in &self.repos {
@@ -167,6 +168,7 @@ impl BaselineReport {
     }
 
     /// Returns all package targets where Go `cue export --out json` failed, paired with reason.
+    #[must_use]
     pub fn failing_export_targets(&self) -> Vec<(BaselineTarget, Option<String>)> {
         let mut out = Vec::new();
         for (repo_name, repo) in &self.repos {

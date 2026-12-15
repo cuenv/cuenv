@@ -76,6 +76,7 @@ pub struct EvalOptions {
 }
 
 impl EvalOptions {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -97,6 +98,7 @@ impl EvalOptions {
         self
     }
 
+    #[must_use]
     pub fn with_inject_vars(mut self, inject_vars: bool) -> Self {
         self.inject_vars = inject_vars;
         self
@@ -112,16 +114,19 @@ impl EvalOptions {
         self
     }
 
+    #[must_use]
     pub fn with_concrete(mut self, concrete: bool) -> Self {
         self.concrete = concrete;
         self
     }
 
+    #[must_use]
     pub fn with_all_definitions(mut self, all: bool) -> Self {
         self.all_definitions = all;
         self
     }
 
+    #[must_use]
     pub fn with_promote_float_bounds(mut self, promote: bool) -> Self {
         self.promote_float_bounds = promote;
         self
@@ -165,6 +170,7 @@ pub struct EvalOutput {
 
 impl EvalOutput {
     #[inline]
+    #[must_use]
     pub fn has_errors(&self) -> bool {
         self.value.has_errors()
             || self
@@ -187,6 +193,7 @@ impl Default for CueEvaluator {
 }
 
 impl CueEvaluator {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             stdlib: DefaultStdlibRegistry::shared(),
@@ -355,7 +362,7 @@ impl CueEvaluator {
             let parsed_batch: Vec<_> = unique_file_ids
                 .par_iter()
                 .map(|&fid| {
-                    let src = source_map.get_file(fid).map(|sf| sf.source()).unwrap_or("");
+                    let src = source_map.get_file(fid).map_or("", |sf| sf.source());
                     let mut local_diags = VecDiagnosticSink::new();
                     let parsed = parse_file(fid, src, &mut local_diags);
                     (fid, parsed, local_diags.into_diagnostics())
@@ -369,7 +376,7 @@ impl CueEvaluator {
             }
         } else {
             for fid in unique_file_ids {
-                let src = source_map.get_file(fid).map(|sf| sf.source()).unwrap_or("");
+                let src = source_map.get_file(fid).map_or("", |sf| sf.source());
                 parsed_files_by_id.insert(fid, parse_file(fid, src, &mut diags));
             }
         }
@@ -461,8 +468,7 @@ impl CueEvaluator {
             .sum();
 
         let workers = std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(1)
+            .map_or(1, std::num::NonZeroUsize::get)
             .min(loaded.roots.len())
             .min(PARALLEL_EVAL_MAX_WORKERS);
         if expr_file_id.is_none() && workers > 1 && loaded.roots.len() >= PARALLEL_ROOTS_MIN {
@@ -639,31 +645,30 @@ impl CueEvaluator {
         let shared_hir: &HirArena = &*hir;
         let worker = || {
             let mut local_hir = shared_hir.clone();
-            let mut engine = match base_snapshot {
-                Some(ref snap) => CueEvalEngine::from_snapshot(
+            let mut engine = if let Some(ref snap) = base_snapshot {
+                CueEvalEngine::from_snapshot(
                     &mut local_hir,
                     self.stdlib,
                     snap,
                     options.tags.clone(),
                     options.inject_vars,
                     options.promote_float_bounds,
-                ),
-                None => {
-                    let mut e = CueEvalEngine::new(
-                        &mut local_hir,
-                        self.stdlib,
-                        options.tags.clone(),
-                        options.inject_vars,
-                        options.promote_float_bounds,
-                    );
-                    register_packages_with_targets(
-                        &mut e,
-                        loaded,
-                        compiled_pkgs,
-                        &import_targets_by_pkg,
-                    );
-                    e
-                }
+                )
+            } else {
+                let mut e = CueEvalEngine::new(
+                    &mut local_hir,
+                    self.stdlib,
+                    options.tags.clone(),
+                    options.inject_vars,
+                    options.promote_float_bounds,
+                );
+                register_packages_with_targets(
+                    &mut e,
+                    loaded,
+                    compiled_pkgs,
+                    &import_targets_by_pkg,
+                );
+                e
             };
             engine.state.sources = Some(sources);
             let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
@@ -892,6 +897,7 @@ pub struct EvalSession {
 }
 
 impl EvalSession {
+    #[must_use]
     pub fn new(options: EvalOptions) -> Self {
         Self {
             evaluator: CueEvaluator::new(),

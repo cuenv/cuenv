@@ -8,6 +8,7 @@ use crate::helpers::{require_i64, require_str, require_struct};
 use crate::traits::{DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage};
 
 /// Builds the `"struct"` standard library package.
+#[must_use]
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("struct")
         .with_builtin(ParameterizedValidatorBuiltin::new(

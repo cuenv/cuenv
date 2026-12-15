@@ -26,7 +26,7 @@ fn encoded_len(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
             "negative length in base64.EncodedLen",
         ));
     }
-    let len = (n as i128 + 2) / 3 * 4;
+    let len = (i128::from(n) + 2) / 3 * 4;
     Ok(MaterializedValue::Int(Some(CueInt::Small(len))))
 }
 
@@ -39,7 +39,7 @@ fn decoded_len(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
             "negative length in base64.DecodedLen",
         ));
     }
-    let len = (x as i128) / 4 * 3;
+    let len = i128::from(x) / 4 * 3;
     Ok(MaterializedValue::Int(Some(CueInt::Small(len))))
 }
 

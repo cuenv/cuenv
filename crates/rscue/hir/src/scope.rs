@@ -227,6 +227,7 @@ pub struct CueScopeResolver {
 
 impl CueScopeResolver {
     /// Creates a new [`CueScopeResolver`].
+    #[must_use]
     pub fn new() -> Self {
         Self {
             pkg_id: PkgId::ROOT,
@@ -487,12 +488,14 @@ impl ScopeResolver for CueScopeResolver {
                 DeclareOutcome::Bound
             }
             Some(ScopeEntry::Field { .. }) => DeclareOutcome::Bound,
-            Some(ScopeEntry::Let {
-                span: prev_span, ..
-            })
-            | Some(ScopeEntry::Alias {
-                span: prev_span, ..
-            }) => {
+            Some(
+                ScopeEntry::Let {
+                    span: prev_span, ..
+                }
+                | ScopeEntry::Alias {
+                    span: prev_span, ..
+                },
+            ) => {
                 emit_error_with_prev(
                     diags,
                     E_FIELD_ALIAS_CONFLICT,

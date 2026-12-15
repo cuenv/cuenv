@@ -225,7 +225,7 @@ fn init_validates_the_formatted_module_before_creating_it() {
     let dir = tempfile::tempdir().unwrap();
     let out = rscue(dir.path(), Some("r.example"), &["mod", "init", "local"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, [] as [u8; 0]);
     assert_eq!(
         stderr(&out),
         "module path \"local\" is not valid: missing dot in first path element\n"
@@ -332,7 +332,7 @@ fn resolve_hash_as_repo_keeps_an_empty_prefix() {
         &["mod", "resolve", "a.example/x@v1.2.3", "a.example/x"],
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(out.stderr.is_empty());
+    assert_eq!(out.stderr, [] as [u8; 0]);
     assert_eq!(
         stdout(&out),
         "r.example//787dfc968ff5bde6600d8cf53d72526a84e9d8cee34bf5761226c490845f22d0:p-v1.2.3\n\
@@ -349,7 +349,7 @@ fn resolve_requires_language_version_but_accepts_unqualified_dependencies() {
     for args in [&["mod", "resolve"][..], &["mod", "resolve", "--deps"]] {
         let out = rscue(dir.path(), Some("r.example"), args);
         assert_eq!(out.status.code(), Some(1));
-        assert!(out.stdout.is_empty());
+        assert_eq!(out.stdout, [] as [u8; 0]);
         assert_eq!(stderr(&out), "no language version declared in module.cue\n");
     }
 
@@ -360,7 +360,7 @@ fn resolve_requires_language_version_but_accepts_unqualified_dependencies() {
     .unwrap();
     let out = rscue(dir.path(), Some("r.example"), &["mod", "resolve", "--deps"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(out.stderr.is_empty());
+    assert_eq!(out.stderr, [] as [u8; 0]);
     assert_eq!(stdout(&out), "a.example/x: r.example/a.example/x:v0.1.0\n");
 }
 
@@ -386,7 +386,7 @@ fn mod_commands_report_module_file_io_errors() {
         ] {
             let out = rscue(&root, Some("r.example"), &["mod", command]);
             assert_eq!(out.status.code(), Some(1));
-            assert!(out.stdout.is_empty());
+            assert_eq!(out.stdout, [] as [u8; 0]);
             assert_eq!(stderr(&out), expected);
         }
     };
@@ -409,7 +409,7 @@ fn mod_commands_report_module_file_io_errors() {
     symlink("cue.mod", root.join("cue.mod")).unwrap();
     let out = rscue(&root, Some("r.example"), &["mod", "init", "test.org"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, [] as [u8; 0]);
     assert_eq!(
         stderr(&out),
         format!(
@@ -454,7 +454,7 @@ fn tidy_replacement_errors_skip_the_unversioned_dependency_prefix() {
         .unwrap();
         let out = rscue(dir.path(), Some("none"), &["mod", "tidy", "--local-only"]);
         assert_eq!(out.status.code(), Some(1));
-        assert!(out.stdout.is_empty());
+        assert_eq!(out.stdout, [] as [u8; 0]);
         assert_eq!(
             stderr(&out),
             format!(
@@ -493,7 +493,7 @@ fn tidy_keeps_replacement_module_file_diagnostics_on_one_line() {
         std::fs::write(root.join("other/cue.mod/module.cue"), source).unwrap();
         let out = rscue(root, Some("none"), &["mod", "tidy", "--local-only"]);
         assert_eq!(out.status.code(), Some(1));
-        assert!(out.stdout.is_empty());
+        assert_eq!(out.stdout, [] as [u8; 0]);
         assert_eq!(
             stderr(&out),
             format!(
@@ -526,7 +526,7 @@ fn tidy_reports_invalid_docker_config_when_fetching_a_dependency() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, [] as [u8; 0]);
     assert_eq!(
         stderr(&out),
         "failed to resolve \"foo.example/bar\": cannot fetch foo.example/bar@v0.1.0: cannot load OCI auth configuration: invalid config file at $DOCKER_CONFIG: decode failed: invalid character 's' looking for beginning of value\n"

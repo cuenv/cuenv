@@ -35,6 +35,7 @@ use crate::args::{Cli, Command, ModCommand};
 use crate::traits::CliCommand;
 
 /// Converts parsed [`Cli`] into a boxed [`CliCommand`] trait object.
+#[must_use]
 pub fn build_command(cli: Cli) -> Box<dyn CliCommand> {
     let all_errors = cli.all_errors;
     match cli.command {

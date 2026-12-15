@@ -67,6 +67,7 @@ pub enum BuildDecision {
 
 impl BuildDecision {
     #[inline]
+    #[must_use]
     pub fn is_included(&self) -> bool {
         matches!(self, Self::Include)
     }

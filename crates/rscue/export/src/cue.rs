@@ -23,24 +23,28 @@ pub struct CueExporter {
 impl CueExporter {
     /// Creates a [`CueExporter`] with the specified [`CueOptions`].
     #[inline]
+    #[must_use]
     pub const fn new(options: CueOptions) -> Self {
         Self { options }
     }
 
     /// Creates a [`CueExporter`] configured for `cue eval` defaults.
     #[inline]
+    #[must_use]
     pub const fn eval() -> Self {
         Self::new(CueOptions::eval())
     }
 
     /// Creates a [`CueExporter`] configured for `cue eval -a` (`--all`).
     #[inline]
+    #[must_use]
     pub const fn all() -> Self {
         Self::new(CueOptions::all())
     }
 
     /// Creates a [`CueExporter`] configured for concrete `--out cue` export.
     #[inline]
+    #[must_use]
     pub const fn concrete() -> Self {
         Self::new(CueOptions::export())
     }
@@ -626,14 +630,14 @@ fn collect_dedup_attrs(attrs: &[Attr]) -> Vec<&Attr> {
 }
 
 fn write_attr<W: FormatWriter + ?Sized>(w: &mut W, attr: &Attr) -> Result<(), ExportError> {
-    if !attr.raw.is_empty() {
-        w.write_str(&attr.raw)
-    } else {
+    if attr.raw.is_empty() {
         w.write_byte(b'@')?;
         w.write_str(&attr.name)?;
         w.write_byte(b'(')?;
         w.write_str(&attr.body)?;
         w.write_byte(b')')
+    } else {
+        w.write_str(&attr.raw)
     }
 }
 

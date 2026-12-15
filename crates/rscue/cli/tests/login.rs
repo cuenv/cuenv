@@ -120,7 +120,7 @@ fn login_reports_an_unavailable_config_directory() {
         "neither $XDG_CONFIG_HOME nor $HOME are defined"
     };
     assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, [] as [u8; 0]);
     assert_eq!(
         stderr(&out),
         format!(

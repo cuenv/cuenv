@@ -89,7 +89,7 @@ fn init_with_path(path: &Path, file: &ModuleFile, strict: bool) -> Result<(), Mo
 }
 
 /// Returns the module path, defaulting an omitted major version to `@v0`.
-pub(crate) fn tidy_module_path(file: &ModuleFile) -> String {
+pub fn tidy_module_path(file: &ModuleFile) -> String {
     if file.module.is_empty() || file.module.contains('@') {
         file.module.clone()
     } else {
@@ -99,12 +99,12 @@ pub(crate) fn tidy_module_path(file: &ModuleFile) -> String {
 
 /// Ports the validation done by modfile.File.InitNonStrict.
 /// Dependency versions and defaults are derived by modload requirements.
-pub(crate) fn init_non_strict(file: &ModuleFile) -> Result<(), ModFileError> {
+pub fn init_non_strict(file: &ModuleFile) -> Result<(), ModFileError> {
     init(file, false).map_err(Into::into)
 }
 
 /// Validates a decoded module file for loading a published package.
-pub(crate) fn validate_strict(path: &Path, file: &ModuleFile) -> Result<(), ModFileError> {
+pub fn validate_strict(path: &Path, file: &ModuleFile) -> Result<(), ModFileError> {
     init_with_path(path, file, true)
 }
 

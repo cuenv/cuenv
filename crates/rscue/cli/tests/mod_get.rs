@@ -44,7 +44,7 @@ fn get_requires_at_least_one_argument() {
     let dir = tempfile::tempdir().unwrap();
     let output = get(dir.path(), &[]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         output.stderr,
         b"requires at least 1 arg(s), only received 0\n"
@@ -56,14 +56,14 @@ fn get_uses_cobra_help_and_flags() {
     let dir = tempfile::tempdir().unwrap();
     let output = get(dir.path(), &["--help"]);
     assert_eq!(output.status.code(), Some(0));
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
     assert!(String::from_utf8(output.stdout).unwrap().contains(
         "Usage:\n  cue mod get [flags]\n\nFlags:\n  -h, --help[=true|false]   help for get\n"
     ));
 
     let output = get(dir.path(), &["--check"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(output.stderr, b"unknown flag: --check\n");
 }
 
@@ -75,7 +75,7 @@ fn get_suggests_mod_fix_for_a_missing_language_version() {
 
     let output = get(dir.path(), &["example.com/dep@v0.1.0"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         output.stderr,
         b"no language version declared in module.cue; run 'cue mod fix'\n"
@@ -96,7 +96,7 @@ fn get_reports_an_invalid_dependency_in_graph_context() {
 
     let output = get_with_registry(dir.path(), &registry.host(), &["example.com/dep@v0.1.0"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         output.stderr,
         b"cannot determine new module graph: module example.com/dep@v0.1.0: no language version declared in module.cue\n"
@@ -201,7 +201,7 @@ fn get_treats_an_unversioned_default_as_a_latest_query() {
     let output = get(dir.path(), &["example.com/dep"]);
 
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         output.stderr,
         b"no versions found for module example.com/dep\n"
@@ -222,7 +222,7 @@ fn get_leaves_module_file_unchanged_after_a_blocked_downgrade() {
 
     let output = get_with_registry(dir.path(), &registry.host(), &["example.com/leaf@v0.1.0"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         output.stderr,
         b"other requirements prevent changing module example.com/leaf@v0 to version v0.1.0 (actual selected version: v0.2.0)\n"
@@ -247,8 +247,8 @@ fn get_can_replace_a_version_missing_from_the_registry() {
         &["example.com/dep@v1.2.0", "example.com/other@v0.1.0"],
     );
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stderr, [] as [u8; 0]);
     assert_eq!(
         std::fs::read_to_string(path).unwrap(),
         format!(
@@ -352,6 +352,6 @@ fn get_reports_cache_setup_errors_before_module_root_lookup() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(output.stderr, b"\"cache\" is not a directory\n");
 }

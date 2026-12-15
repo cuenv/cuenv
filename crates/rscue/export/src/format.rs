@@ -117,6 +117,7 @@ pub enum AnyExporter {
 impl AnyExporter {
     /// Constructs an [`AnyExporter`] with default options for `format`.
     #[inline]
+    #[must_use]
     pub const fn from_format(format: ExportFormat) -> Self {
         match format {
             ExportFormat::Json => Self::Json(JsonExporter::new(JsonOptions::pretty())),
@@ -128,6 +129,7 @@ impl AnyExporter {
 
     /// Returns the target [`ExportFormat`].
     #[inline]
+    #[must_use]
     pub const fn format(&self) -> ExportFormat {
         match self {
             Self::Json(_) => ExportFormat::Json,
@@ -206,7 +208,7 @@ impl From<TextExporter> for AnyExporter {
 impl DynExporter for AnyExporter {
     #[inline]
     fn format(&self) -> ExportFormat {
-        AnyExporter::format(self)
+        Self::format(self)
     }
 
     #[inline]
@@ -232,6 +234,7 @@ impl DynExporter for AnyExporter {
 impl ExportFormat {
     /// Builds a boxed [`DynExporter`] with default options for this format.
     #[inline]
+    #[must_use]
     pub fn into_boxed_exporter(self) -> Box<dyn DynExporter> {
         match self {
             Self::Json => Box::new(JsonExporter::default()),
@@ -243,6 +246,7 @@ impl ExportFormat {
 
     /// Builds a stack-allocated [`AnyExporter`] dispatch wrapper with default options.
     #[inline]
+    #[must_use]
     pub const fn into_exporter(self) -> AnyExporter {
         AnyExporter::from_format(self)
     }
