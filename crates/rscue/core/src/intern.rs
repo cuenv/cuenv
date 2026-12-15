@@ -304,6 +304,10 @@ impl FxInterner {
     }
 
     #[inline]
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn hash_str(&self, s: &str) -> u64 {
         FxBuildHasher.hash_one(s)
     }

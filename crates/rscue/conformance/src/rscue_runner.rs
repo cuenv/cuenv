@@ -142,6 +142,10 @@ impl RscueEvalRunner {
         opts
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn run_parse_only_dir(&self, work_dir: &Path, target: &str, opts: &EvalOptions) -> CaseOutcome {
         let t0 = Instant::now();
         let mut loader = DefaultCueLoader::default();
@@ -162,6 +166,10 @@ impl RscueEvalRunner {
         finish_parse_only(res, &source_map, diags, t0.elapsed().as_secs_f64() * 1000.0)
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn run_parse_only_fs(
         &self,
         fs: MemoryFileSystem,

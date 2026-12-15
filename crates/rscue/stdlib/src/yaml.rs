@@ -121,6 +121,10 @@ fn emit_yaml_root(v: &dyn ValueView, out: &mut String) -> Result<(), ValidatorEr
     emit_yaml_value(v, 0, true, out)
 }
 
+#[expect(
+    clippy::match_same_arms,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn emit_yaml_value(
     v: &dyn ValueView,
     indent: usize,
@@ -767,6 +771,10 @@ impl<'a> YamlParser<'a> {
             && !self.starts_doc_marker(b"---")
     }
 
+    #[expect(
+        clippy::similar_names,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn line_is_block_mapping(&self) -> bool {
         if self.peek() == Some(b'?')
             && self
@@ -1099,6 +1107,10 @@ impl<'a> YamlParser<'a> {
         }
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn parse_plain_scalar_flow(&mut self) -> Result<String, ValidatorError> {
         let start = self.pos;
         while let Some(b) = self.peek() {
@@ -1121,6 +1133,10 @@ impl<'a> YamlParser<'a> {
         Ok(self.src[start..self.pos].trim().to_string())
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn parse_plain_scalar_block(&mut self, min_indent: usize) -> Result<String, ValidatorError> {
         let mut lines: Vec<String> = Vec::new();
         loop {

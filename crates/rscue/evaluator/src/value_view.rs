@@ -484,6 +484,10 @@ impl ValueView for EvalNode {
     }
 
     fn is_concrete(&self) -> bool {
+        #[expect(
+            clippy::match_same_arms,
+            reason = "kept for readability or API shape; see the lint's documentation"
+        )]
         fn is_concrete_memo(node: &EvalNode, memo: &mut FxHashMap<usize, bool>) -> bool {
             match node {
                 EvalNode::Null => true,
@@ -1892,6 +1896,10 @@ impl ValueView for ArenaView<'_> {
         }
     }
 
+    #[expect(
+        clippy::match_same_arms,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn is_concrete(&self) -> bool {
         match self {
             Self::Null => true,

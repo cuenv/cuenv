@@ -52,6 +52,10 @@ impl VfsError {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn from_io(path: &Path, err: std::io::Error) -> Self {
         let kind = match err.kind() {
             std::io::ErrorKind::NotFound => VfsErrorKind::NotFound,

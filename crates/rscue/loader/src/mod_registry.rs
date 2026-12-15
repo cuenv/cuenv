@@ -118,6 +118,10 @@ impl<R: OciRegistryClient, P: ModFileParser> Registry for CacheRegistry<R, P> {
 /// # Errors
 ///
 /// Returns an error if module versions fails.
+#[expect(
+    clippy::match_same_arms,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub fn module_versions(
     client: &(impl OciRegistryClient + ?Sized),
     path: &str,

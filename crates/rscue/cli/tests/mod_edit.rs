@@ -319,6 +319,10 @@ fn local_module_file(dir: &Path) -> Option<String> {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn module_edits_are_written_before_the_local_module_file_is_checked() {
     let cases = [
         (

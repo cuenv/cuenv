@@ -518,6 +518,10 @@ fn allows_source(version: &str) -> bool {
 
 /// A schema conflict on a field whose `error(...)` version gate also fails: Go then
 /// reports both, the gate with its schema position.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn with_gate(error: ModFileError, field: &str, need: &str, schema_pos: &str) -> ModFileError {
     format!(
         "{error}\n{field}: not allowed at this language version; need at least {need}:\n    cuelang.org/go/mod/modfile/schema.cue:{schema_pos}"

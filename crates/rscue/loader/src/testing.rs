@@ -556,6 +556,10 @@ fn form_pairs(body: &str) -> impl Iterator<Item = (String, String)> {
         .map(move |(k, v)| (decode(k), decode(v)))
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn json_response(status: &'static str, body: serde_json::Value) -> Response {
     Response::new(status, "application/json", body.to_string().into_bytes())
 }
@@ -944,6 +948,10 @@ fn put_manifest(
 #[expect(
     clippy::expect_used,
     reason = "invariant checked by the surrounding code; the message names it"
+)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
 )]
 fn upload(
     state: &mut State,

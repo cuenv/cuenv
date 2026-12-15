@@ -2063,6 +2063,10 @@ fn has_builtin_cmp_attr(val: &VertexValue) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn eval_custom_list_sort<R, B, C, CD, DR>(
     is_check_only: bool,
     list_vid: VertexId,
@@ -2627,6 +2631,10 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn eval_binary<R, B, C, CD, DR>(
     expr_id: HirExprId,
     op: HirBinaryOp,
@@ -4651,6 +4659,10 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::match_same_arms,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn lookup_alias_slot<R, B, C, CD, DR>(
     env: EnvId,
     slot: u32,

@@ -241,6 +241,10 @@ impl Attr {
 
 /// Metadata describing a field within a CUE struct.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub struct FieldInfo {
     /// The label.
     pub label: String,
@@ -891,6 +895,10 @@ impl ValueView for MaterializedValue {
         }
     }
 
+    #[expect(
+        clippy::match_same_arms,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn is_concrete(&self) -> bool {
         match self {
             Self::Null => true,

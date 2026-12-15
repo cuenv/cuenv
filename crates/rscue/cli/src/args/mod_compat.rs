@@ -174,6 +174,10 @@ const HELP_COMMANDS: [&str; 8] = [
     clippy::unwrap_used,
     reason = "invariant checked by the surrounding code; the message names it"
 )]
+#[expect(
+    clippy::match_same_arms,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn parse_help_topic(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
     if !args.contains(&"mod") {
         return None;

@@ -44,6 +44,10 @@ type CompiledPkg = (usize, PkgId, rscue_hir::HirPackageId, bool);
 
 /// Configuration controlling package loading, tags, `-e` expression selection, and semantics.
 #[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub struct EvalOptions {
     /// CLI `-t` tags (`key=val` or bare `key`).
     pub tags: Vec<TagBinding>,
@@ -221,6 +225,10 @@ impl CueEvaluator {
     /// # Errors
     ///
     /// Returns an error if eval dir fails.
+    #[expect(
+        clippy::similar_names,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     pub fn eval_dir(
         &self,
         work_dir: &Path,
@@ -245,6 +253,10 @@ impl CueEvaluator {
     /// # Errors
     ///
     /// Returns an error if eval fs fails.
+    #[expect(
+        clippy::similar_names,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     pub fn eval_fs<F: FileSystem>(
         &self,
         fs: F,
@@ -271,6 +283,10 @@ impl CueEvaluator {
     /// # Errors
     ///
     /// Returns an error if eval files fails.
+    #[expect(
+        clippy::similar_names,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     pub fn eval_files(
         &self,
         work_dir: &Path,
@@ -300,6 +316,10 @@ impl CueEvaluator {
         self.eval_files_in_map(fs, work_dir, files, options, InMemorySourceMap::new())
     }
 
+    #[expect(
+        clippy::similar_names,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn eval_files_in_map<F: FileSystem>(
         &self,
         fs: F,

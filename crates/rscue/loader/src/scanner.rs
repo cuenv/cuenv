@@ -102,6 +102,10 @@ pub(crate) struct TidyHeader {
 
 impl FastHeaderScanner {
     /// Scan imports for modimports, leaving import path validation to modpkgload.
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     pub(crate) fn scan_tidy_header(&self, path: &Path, source: &str) -> TidyHeader {
         Scanner::new(path, source).scan_tidy()
     }

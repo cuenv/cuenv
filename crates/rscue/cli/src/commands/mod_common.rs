@@ -12,6 +12,10 @@ use rscue_loader::{
 
 use crate::error::{CliError, path_error, plain_message, read_path_error};
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub(super) fn plain(error: impl ToString) -> CliError {
     CliError::Plain(error.to_string())
 }

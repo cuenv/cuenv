@@ -169,6 +169,10 @@ pub(super) fn has_fractional_scaled_value(source: &str) -> bool {
 }
 
 /// CUE's `Value.Float64` checks the decimal endpoints before rounding.
+#[expect(
+    clippy::float_cmp,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn fits_binary64(decimal: &CueFloat, binary: f64) -> bool {
     let binary = binary.abs();
     if binary == 0.0 || !binary.is_finite() {

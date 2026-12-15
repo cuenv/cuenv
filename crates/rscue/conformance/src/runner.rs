@@ -30,6 +30,10 @@ pub enum CueCommand {
 impl CueCommand {
     /// Returns the official Go `cue` CLI subcommand and flags for this mode.
     #[must_use]
+    #[expect(
+        clippy::match_same_arms,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     pub fn cue_cli_args(self) -> &'static [&'static str] {
         match self {
             Self::ExportJson => &["export", "--out", "json"],

@@ -827,6 +827,10 @@ fn recursive_discriminators_and_structural_self_cycles() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn self_referential_let_uses_the_known_field() {
     // cue-lang/cue#2766. Re-expanding the let used to overflow the stack.
     for source in [

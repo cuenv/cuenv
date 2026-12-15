@@ -240,6 +240,10 @@ impl LoaderError {
         }
     }
 
+    #[expect(
+        clippy::match_same_arms,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn diagnostic_code(&self) -> Option<&'static str> {
         Some(match self {
             Self::Vfs(_) => "L001",

@@ -428,6 +428,10 @@ impl<'a> JsonScanner<'a> {
         }
     }
 
+    #[expect(
+        clippy::branches_sharing_code,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn scan_string(&mut self) -> Result<(), ()> {
         if self.bytes.get(self.pos) != Some(&b'"') {
             return Err(());
@@ -584,6 +588,10 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn err(&self, msg: impl Into<String>) -> ValidatorError {
         ValidatorError::new(BottomKind::EvalError, format!("json: {}", msg.into()))
     }

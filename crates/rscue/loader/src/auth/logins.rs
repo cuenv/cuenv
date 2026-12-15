@@ -229,6 +229,10 @@ impl CueLogins {
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn logins_decode_error(bytes: &[u8], path: &Path, error: serde_json::Error) -> String {
     use serde_json::Value;
 
@@ -254,6 +258,10 @@ fn logins_decode_error(bytes: &[u8], path: &Path, error: serde_json::Error) -> S
     format!("invalid {}: {error}", path.display())
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn io_error(path: &Path, err: std::io::Error) -> LoaderError {
     auth_error(format!("{}: {err}", path.display()))
 }

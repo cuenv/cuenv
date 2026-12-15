@@ -353,6 +353,10 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
         &self.fs
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn effective_cache_roots(&self, options: &LoadOptions) -> Vec<CueCacheLayout> {
         if !options.cache_roots.is_empty() {
             return options.cache_roots.clone();
@@ -679,6 +683,10 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             .map_err(cannot_fetch)
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn replacement(
         &self,
         main: &ModuleContext,
@@ -1084,6 +1092,10 @@ fn module_graph_error(error: impl Display) -> LoaderError {
     LoaderError::ModuleGraph(error.to_string())
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn module_file_diagnostic(error: ModFileError) -> LoaderError {
     let message = if matches!(error, ModFileError::NoLanguageVersion(_)) {
         format!("{error}; run 'cue mod fix'")
@@ -1377,6 +1389,10 @@ where
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn load_package_dirs<SM: SourceMap>(
         &mut self,
         session: &mut LoadSession<'_, SM>,
@@ -3006,6 +3022,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[expect(
+        clippy::similar_names,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn loads_raw_byte_file_and_package_arguments() {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt as _;

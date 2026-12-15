@@ -128,6 +128,10 @@ pub struct ModGetArgs {
 
 /// Arguments for `rscue mod mirror [module...]`.
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub struct ModMirrorArgs {
     /// The modules.
     pub modules: Vec<String>,
@@ -324,6 +328,10 @@ impl std::fmt::Debug for LoginArgs {
 
 /// Arguments for `rscue eval`.
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub struct EvalArgs {
     /// Evaluate only these CUE expressions (repeatable).
     #[arg(short = 'e', long = "expression", value_name = "EXPR")]
@@ -415,6 +423,10 @@ impl EvalArgs {
 
 /// Arguments for `rscue export`.
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub struct ExportArgs {
     /// Output format (`json` default, `yaml`, `cue`, `text`).
     #[arg(

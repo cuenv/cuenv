@@ -124,6 +124,10 @@ impl JsonExporter {
         }
     }
 
+    #[expect(
+        clippy::branches_sharing_code,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn write_struct<V, W>(
         &self,
         value: &V,

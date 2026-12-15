@@ -301,6 +301,10 @@ pub fn materialized_to_cue_expr(val: &MaterializedValue) -> String {
     out
 }
 
+#[expect(
+    clippy::match_same_arms,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn write_cue_expr(val: &MaterializedValue, indent: usize, out: &mut String) {
     match val {
         MaterializedValue::Top => out.push('_'),

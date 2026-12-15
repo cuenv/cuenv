@@ -878,6 +878,10 @@ fn match_segment(pat: &str, text: &str) -> bool {
     match_segment_chars(&p, &t)
 }
 
+#[expect(
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn match_segment_chars(p: &[char], t: &[char]) -> bool {
     let mut pi = 0usize;
     let mut ti = 0usize;

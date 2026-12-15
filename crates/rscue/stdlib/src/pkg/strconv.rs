@@ -768,6 +768,10 @@ fn quote_with(s: &str, ascii_only: bool, graphic: bool) -> String {
     out
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn quote_rune_with(r: i64, ascii_only: bool, graphic: bool) -> Result<String, ValidatorError> {
     let ch = u32::try_from(r)
         .ok()

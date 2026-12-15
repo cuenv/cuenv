@@ -113,6 +113,10 @@ fn parse_bool_flag(flag: &str, value: Option<&str>) -> Result<bool, CliError> {
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn invalid_generated_file(path: &Path, error: ModFileError) -> CliError {
     plain(format!(
         "internal error: invalid module file generated for {}: {error}",

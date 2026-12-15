@@ -649,6 +649,10 @@ fn lex_exprs(s: &str) -> Result<Vec<Expr>, ValidatorError> {
     Ok(exprs)
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn parse_atom_token(tok: &str) -> Result<Expr, ValidatorError> {
     if tok == "." {
         return Ok(Expr::Dot);
@@ -741,6 +745,10 @@ fn render_template(templ: &str, data: &MaterializedValue) -> Result<String, Vali
     Ok(out)
 }
 
+#[expect(
+    clippy::branches_sharing_code,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn eval_nodes(
     nodes: &[Node],
     dot: &MaterializedValue,
@@ -1219,6 +1227,10 @@ fn call_tpl_fn(
     }
 }
 
+#[expect(
+    clippy::match_same_arms,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn go_printf(fmt: &str, args: &[MaterializedValue]) -> String {
     let mut out = String::new();
     let mut chars = fmt.chars().peekable();
@@ -1274,6 +1286,10 @@ fn go_printf(fmt: &str, args: &[MaterializedValue]) -> String {
     out
 }
 
+#[expect(
+    clippy::match_same_arms,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn is_truthy(v: &MaterializedValue) -> bool {
     match v {
         MaterializedValue::Null => false,

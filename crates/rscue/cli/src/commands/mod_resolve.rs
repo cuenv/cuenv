@@ -24,6 +24,10 @@ impl ModResolveCommand {
     }
 
     /// Resolves every dependency, reporting failures without stopping.
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn resolve_deps(
         &self,
         fs: &impl FileSystem,

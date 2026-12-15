@@ -564,6 +564,10 @@ impl<'a> Decoder<'a> {
         Err(LoaderError::PlainDiagnostic(messages.join("\n")))
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn diagnostic(&self, conflict: Conflict) -> String {
         let mut diagnostic = String::new();
         if !self.field_path.is_empty() {

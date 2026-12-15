@@ -495,6 +495,10 @@ fn invalid_zip() -> String {
     "zip: not a valid zip file".to_owned()
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn zip_error(error: ZipError) -> String {
     match error {
         ZipError::InvalidArchive(_) | ZipError::FileNotFound => invalid_zip(),

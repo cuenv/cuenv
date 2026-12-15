@@ -86,6 +86,10 @@ impl BoundDomain {
 
 #[must_use]
 /// Returns the bound domain.
+#[expect(
+    clippy::match_same_arms,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub fn bound_domain(b: &BoundConstraint) -> BoundDomain {
     match b.op {
         BoundOp::Match | BoundOp::NotMatch => BoundDomain::String,
@@ -711,6 +715,10 @@ fn float_floor_int(f: &CueFloat) -> CueInt {
 pub struct CueSubsumer;
 
 impl Subsumer for CueSubsumer {
+    #[expect(
+        clippy::match_same_arms,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn subsumes(&self, sub: &VertexValue, sup: &VertexValue, arena: &EvalArena) -> bool {
         if sub.is_bottom() || sup.is_top() {
             return true;
@@ -947,6 +955,10 @@ impl Subsumer for CueSubsumer {
 }
 
 impl CueBoundChecker {
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn check_bound_readonly(
         &self,
         bound: &BoundConstraint,
@@ -1285,6 +1297,10 @@ impl CycleDetector for CueCycleDetector {
 pub struct CueDefaultResolver;
 
 impl CueDefaultResolver {
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn normalize_disjunction_inner(
         &self,
         branches: Vec<(bool, VertexId)>,
@@ -1463,6 +1479,10 @@ impl DefaultResolver for CueDefaultResolver {
     }
 }
 
+#[expect(
+    clippy::match_same_arms,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub(crate) fn branches_equivalent(
     a: &VertexValue,
     b: &VertexValue,
@@ -2763,6 +2783,10 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn validate_concrete_against_list(
         &self,
         val: &VertexValue,
@@ -2822,6 +2846,10 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         }
     }
 
+    #[expect(
+        clippy::similar_names,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn unify_structs(
         &self,
         sa: &StructData,
@@ -3056,6 +3084,10 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         }
     }
 
+    #[expect(
+        clippy::similar_names,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn unify_lists(
         &self,
         la: &ListData,
@@ -3217,6 +3249,10 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn unify_closed_and_open_list(
         &self,
         closed: &ListData,

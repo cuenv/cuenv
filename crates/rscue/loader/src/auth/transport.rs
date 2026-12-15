@@ -320,6 +320,10 @@ impl OciHost {
 
     /// The header to retry with after a 401 challenge, and whether a token was acquired for it
     /// (Go `setAuthorizationFromChallenge`).
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn answer_challenge(
         &mut self,
         agent: &Agent,

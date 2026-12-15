@@ -48,6 +48,10 @@ fn preserves_regular_labels_before_optional_or_hidden_labels() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn duplicate_fields_report_go_conflicts() {
     let header = "module: \"example.com/a@v0\"\nlanguage: version: \"v0.18.0\"\n";
     for (body, field, message, positions) in [

@@ -236,6 +236,10 @@ fn lex_numeric_literals_and_float_si_following_rules() {
 }
 
 #[test]
+#[expect(
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn lex_auto_comma_insertion_and_bang_vs_ne_not_match() {
     // Tokens that trigger automatic comma at EOL/EOF
     for (src, expected_first) in [
@@ -444,6 +448,10 @@ d: 'bytes \x00\(1)!'
 }
 
 #[test]
+#[expect(
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn parse_operator_precedence_unary_and_postfix_ellipsis() {
     let mut diags = VecDiagnosticSink::new();
     // `|` < `&` < `||` < `&&` < `==` < `+` < `*`

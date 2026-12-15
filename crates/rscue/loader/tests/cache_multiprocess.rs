@@ -27,6 +27,10 @@ const CHILDREN: usize = 6;
 
 /// Child-process entry point; a no-op unless spawned by the parent test.
 #[test]
+#[expect(
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn child_loads_shared_module() {
     let Ok(spec) = std::env::var(CHILD_ENV) else {
         return;

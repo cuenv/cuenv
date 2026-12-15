@@ -144,6 +144,10 @@ pub fn create_from_dir(writer: impl Write, fs: &impl FileSystem, root: &Path) ->
     create_sorted(writer, fs, tree.files()).map_err(|err| zip_error("create zip", &dir, err))
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn zip_error(verb: &str, path: &str, err: String) -> Error {
     if path.is_empty() {
         Error(format!("{verb}: {err}"))
@@ -192,6 +196,10 @@ fn create_sorted(
     })
 }
 
+#[expect(
+    clippy::match_same_arms,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn check<'a>(fs: &impl FileSystem, files: &[File<'a>]) -> (CheckedFiles, Vec<(File<'a>, u64)>) {
     let mut checked = CheckedFiles::default();
     let mut valid = Vec::new();

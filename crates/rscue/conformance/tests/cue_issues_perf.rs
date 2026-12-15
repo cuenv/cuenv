@@ -279,6 +279,10 @@ fn cue_issues_export_parity_at_depth_4() {
     );
 }
 
+#[expect(
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn run_all_scaling_curves() {
     let eval_runner = RscueEvalRunner::new();
     let bin_runner = RscueBinaryRunner::discover();

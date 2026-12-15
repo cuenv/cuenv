@@ -48,6 +48,10 @@ fn find_field<'a>(
 }
 
 #[test]
+#[expect(
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn multi_file_package_hidden_scoping_and_file_vs_package_blocks() {
     let src1 = r#"
 @extern(embed)

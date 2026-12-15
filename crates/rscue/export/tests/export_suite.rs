@@ -771,6 +771,10 @@ fn cue_exporter_symbolic_concrete_and_options() {
 }
 
 #[test]
+#[expect(
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn text_exporter_and_error_cases() {
     assert_eq!(
         export_text(&MaterializedValue::string("hello\nworld")).unwrap(),

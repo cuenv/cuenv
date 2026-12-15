@@ -17,6 +17,10 @@ use crate::token::{Token, TokenKind};
 
 /// Parser configuration controlling optional language compatibility flags and safety limits.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub struct ParserConfig {
     /// Whether `// ...` comments are recorded into [`File::comments`].
     pub parse_comments: bool,

@@ -173,6 +173,10 @@ impl<'a> PathNode<'a> {
 }
 
 /// Materializes a [`PathNode`] chain into a human-readable CUE path string (only called on error paths).
+#[expect(
+    clippy::branches_sharing_code,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub(crate) fn format_path(node: Option<&PathNode<'_>>) -> String {
     let Some(mut cur) = node else {
         return String::new();

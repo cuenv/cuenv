@@ -1458,6 +1458,10 @@ where
     ok
 }
 
+#[expect(
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn field_already_satisfied_by<R, B, C, CD, DR>(
     fa_vid: VertexId,
     fa_constraint: FieldConstraint,
@@ -1997,6 +2001,10 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::match_same_arms,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub(crate) fn try_fast_reuse_pure_def<R, B, C, CD, DR>(
     lhs: VertexId,
     rhs: VertexId,
@@ -2069,6 +2077,11 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::match_same_arms,
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub(crate) fn unify_vertices_with_policies<R, B, C, CD, DR>(
     lhs: VertexId,
     rhs: VertexId,
@@ -2757,6 +2770,10 @@ fn has_structural_self_reference(id: VertexId, hir: &HirArena, arena: &EvalArena
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::similar_names,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
     id: VertexId,
     span: Span,

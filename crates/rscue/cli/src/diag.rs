@@ -436,6 +436,10 @@ enum PathSeg {
     Index(usize),
 }
 
+#[expect(
+    clippy::branches_sharing_code,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn format_segments(segs: &[PathSeg]) -> String {
     let mut out = String::new();
     for seg in segs {

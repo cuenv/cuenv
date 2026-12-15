@@ -10,6 +10,10 @@ use rscue_conformance::{
 };
 use serde_json::{Value, json};
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn check_orders(parts: [&str; 3], separator: &str, expected: Value) {
     let runner = RscueEvalRunner::new();
     let oracle = GoCueOracle::discover();

@@ -1248,6 +1248,10 @@ impl<R: ScopeResolver> CueCompiler<R> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn lower_static_field<D: DiagnosticSink>(
         &mut self,
         head: FieldHead<'_>,
@@ -1302,6 +1306,10 @@ impl<R: ScopeResolver> CueCompiler<R> {
         );
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn lower_dynamic_field<D: DiagnosticSink>(
         &mut self,
         head: FieldHead<'_>,

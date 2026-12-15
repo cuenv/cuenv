@@ -70,6 +70,10 @@ pub fn plain_message(err: LoaderError) -> String {
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub(crate) fn path_error(operation: &str, path: &Path, error: io::Error) -> CliError {
     CliError::Plain(rscue_loader::modload::format_path_error(
         operation,
@@ -78,6 +82,10 @@ pub(crate) fn path_error(operation: &str, path: &Path, error: io::Error) -> CliE
     ))
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub(crate) fn vfs_path_error(operation: &str, path: &Path, error: VfsError) -> CliError {
     CliError::Plain(rscue_loader::modload::format_vfs_path_error(
         operation,

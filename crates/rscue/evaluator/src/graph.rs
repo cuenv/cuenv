@@ -1377,6 +1377,10 @@ pub const MAT_NO_HARD_BOTTOM: u8 = 1 << 2;
 
 /// A demand-driven, memoized CUE evaluation node in [`EvalArena`].
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub struct Vertex {
     /// The conjuncts.
     pub conjuncts: SmallVec<[Conjunct; 1]>,

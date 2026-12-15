@@ -47,6 +47,10 @@ fn rscue(dir: &Path, args: &[&str]) -> Output {
 }
 
 #[track_caller]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn assert_stdout(output: Output, stdout: &str) {
     assert_eq!(
         (
@@ -60,6 +64,10 @@ fn assert_stdout(output: Output, stdout: &str) {
 }
 
 #[track_caller]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn assert_failure_containing(output: Output, message: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");

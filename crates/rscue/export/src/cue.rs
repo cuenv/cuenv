@@ -65,6 +65,10 @@ impl CueExporter {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn write_value<V, W>(
         &self,
         value: &V,

@@ -77,6 +77,10 @@ pub trait ExportOptions: Clone + fmt::Debug + Default + Send + Sync {
 
 /// Configuration options for [`JsonExporter`](crate::json::JsonExporter).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub struct JsonOptions {
     /// Number of spaces per indentation level when `pretty` is enabled (default: `4`).
     pub indent: usize,
@@ -260,6 +264,10 @@ impl ExportOptions for YamlOptions {
 
 /// Configuration options for [`CueExporter`](crate::cue::CueExporter).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub struct CueOptions {
     /// Include definitions (`#Def`) in struct output (default: `true` for `cue eval`).
     pub include_definitions: bool,

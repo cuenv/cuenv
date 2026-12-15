@@ -666,6 +666,10 @@ pub fn materialize_view(v: &dyn ValueView) -> Result<MaterializedValue, Validato
     clippy::expect_used,
     reason = "invariant checked by the surrounding code; the message names it"
 )]
+#[expect(
+    clippy::branches_sharing_code,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 pub fn validate_against_schema(
     val: &dyn ValueView,
     schema: &dyn ValueView,

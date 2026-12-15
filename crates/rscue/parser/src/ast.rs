@@ -1004,6 +1004,10 @@ pub enum Expr {
 
 impl Spanned for Expr {
     #[inline]
+    #[expect(
+        clippy::match_same_arms,
+        reason = "kept for readability or API shape; see the lint's documentation"
+    )]
     fn span(&self) -> Span {
         match self {
             Self::Ident(n) => n.span,

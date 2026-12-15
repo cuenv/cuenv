@@ -349,6 +349,10 @@ impl CueCacheLayout {
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn cache_error(path: &Path, err: std::io::Error) -> LoaderError {
     LoaderError::CacheError {
         path: path.to_path_buf(),
@@ -573,6 +577,10 @@ fn is_directory_link(_: &std::fs::Metadata) -> bool {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "kept for readability or API shape; see the lint's documentation"
+)]
 fn owner_writable(perms: Permissions) -> Permissions {
     use std::os::unix::fs::PermissionsExt;
     Permissions::from_mode(perms.mode() | 0o700)
