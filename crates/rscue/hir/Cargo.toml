@@ -1,13 +1,13 @@
 [package]
 name = "rscue-hir"
 description = "Lexical, package, and universe scope resolution and arena HIR compiler for rscue"
-version.workspace = true
+version = "0.18.0"
 edition.workspace = true
-license.workspace = true
+license = "MIT OR Apache-2.0"
 rust-version.workspace = true
-repository.workspace = true
-readme.workspace = true
-keywords.workspace = true
+repository = "https://github.com/cuenv/cuenv"
+readme = "../README.md"
+keywords = ["cue", "config", "configuration", "evaluator", "parser"]
 categories.workspace = true
 
 [dependencies]
@@ -16,3 +16,6 @@ rscue-parser.workspace = true
 rustc-hash.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

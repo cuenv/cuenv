@@ -41,6 +41,16 @@ members = [
     "crates/tools/nix",
     "crates/tools/rustup",
     "crates/tools/url",
+    # rscue: the Rust CUE evaluator that replaces the Go bridge
+    "crates/rscue/core",
+    "crates/rscue/parser",
+    "crates/rscue/loader",
+    "crates/rscue/stdlib",
+    "crates/rscue/export",
+    "crates/rscue/hir",
+    "crates/rscue/evaluator",
+    "crates/rscue/cli",
+    "crates/rscue/conformance",
 ]
 
 [workspace.package]
@@ -57,6 +67,25 @@ keywords = ["cue", "configuration", "validation", "ffi"]
 categories = ["config", "development-tools", "parsing"]
 
 [workspace.dependencies]
+# rscue (Rust CUE evaluator)
+rscue-core = { path = "crates/rscue/core", version = "0.18.0" }
+rscue-parser = { path = "crates/rscue/parser", version = "0.18.0" }
+rscue-loader = { path = "crates/rscue/loader", version = "0.18.0" }
+rscue-stdlib = { path = "crates/rscue/stdlib", version = "0.18.0" }
+rscue-export = { path = "crates/rscue/export", version = "0.18.0" }
+rscue-hir = { path = "crates/rscue/hir", version = "0.18.0" }
+rscue-evaluator = { path = "crates/rscue/evaluator", version = "0.18.0" }
+rustc-hash = "2"
+smallvec = "1"
+memchr = "2"
+num-bigint = "0.4"
+num-traits = "0.2"
+bigdecimal = "0.4"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+unicode-width = "0.2"
+md-5 = "0.11"
+csv = "1"
+mimalloc = { version = "0.1", default-features = false }
 cuenv-events = { path = "crates/events", version = "0.89.0" }
 cuenv-secrets = { path = "crates/secrets", version = "0.89.0" }
 cuenv-core = { path = "crates/core", version = "0.89.0" }
@@ -273,6 +302,41 @@ lto = "thin"
 codegen-units = 16
 panic = "abort"
 strip = true
+
+
+# rscue is the evaluator on every command; it needs speed, not the size-optimised
+# profile the rest of the workspace ships with.
+[profile.release.package.rscue-core]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.rscue-parser]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.rscue-loader]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.rscue-stdlib]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.rscue-export]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.rscue-hir]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.rscue-evaluator]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.rscue-cli]
+opt-level = 3
+codegen-units = 1
 
 [profile.ci]
 inherits = "dev"

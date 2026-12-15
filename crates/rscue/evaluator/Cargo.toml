@@ -1,13 +1,13 @@
 [package]
 name = "rscue-evaluator"
 description = "High-performance demand-driven CUE lattice evaluator and unification engine for rscue"
-version.workspace = true
+version = "0.18.0"
 edition.workspace = true
-license.workspace = true
+license = "MIT OR Apache-2.0"
 rust-version.workspace = true
-repository.workspace = true
-readme.workspace = true
-keywords.workspace = true
+repository = "https://github.com/cuenv/cuenv"
+readme = "../README.md"
+keywords = ["cue", "config", "configuration", "evaluator", "parser"]
 categories.workspace = true
 
 [dependencies]
@@ -27,3 +27,6 @@ thiserror.workspace = true
 [dev-dependencies]
 rscue-export.workspace = true
 serde_json.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

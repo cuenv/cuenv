@@ -1,13 +1,13 @@
 [package]
 name = "rscue-cli"
 description = "High-performance Rust CUE evaluator, exporter, and validator CLI (rscue)"
-version.workspace = true
+version = "0.18.0"
 edition.workspace = true
-license.workspace = true
+license = "MIT OR Apache-2.0"
 rust-version.workspace = true
-repository.workspace = true
-readme.workspace = true
-keywords.workspace = true
+repository = "https://github.com/cuenv/cuenv"
+readme = "../README.md"
+keywords = ["cue", "config", "configuration", "evaluator", "parser"]
 categories = ["command-line-utilities", "config", "development-tools"]
 
 [[bin]]
@@ -31,3 +31,6 @@ regex.workspace = true
 rscue-loader = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 tempfile.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

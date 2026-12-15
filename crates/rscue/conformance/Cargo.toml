@@ -2,9 +2,9 @@
 name = "rscue-conformance"
 description = "Internal conformance, differential oracle, and benchmark suite for rscue"
 publish = false
-version.workspace = true
+version = "0.18.0"
 edition.workspace = true
-license.workspace = true
+license = "MIT OR Apache-2.0"
 rust-version.workspace = true
 
 [dependencies]
@@ -30,3 +30,6 @@ harness = false
 [[bench]]
 name = "cue_issues_perf"
 harness = false
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

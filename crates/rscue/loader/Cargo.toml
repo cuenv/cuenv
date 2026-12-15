@@ -1,13 +1,13 @@
 [package]
 name = "rscue-loader"
 description = "CUE module discovery, ancestor inheritance, build filtering, and OCI registry loader for rscue"
-version.workspace = true
+version = "0.18.0"
 edition.workspace = true
-license.workspace = true
+license = "MIT OR Apache-2.0"
 rust-version.workspace = true
-repository.workspace = true
-readme.workspace = true
-keywords.workspace = true
+repository = "https://github.com/cuenv/cuenv"
+readme = "../README.md"
+keywords = ["cue", "config", "configuration", "evaluator", "parser"]
 categories.workspace = true
 
 [dependencies]
@@ -26,7 +26,7 @@ sha2.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
-zip.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [features]
 # Exposes `rscue_loader::testing` (in-process mock OCI registry) for integration tests.
@@ -39,3 +39,6 @@ tempfile.workspace = true
 # rscue-parser stays pre-wired while Wave 1 HeaderScanner decouples syntax parsing.
 [lints.cargo]
 unused_dependencies = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
