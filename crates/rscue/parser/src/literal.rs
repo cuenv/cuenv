@@ -116,7 +116,10 @@ pub enum SegmentKind {
 /// literal segment as `end`. Returns `(QuoteInfo, n_start, n_end)` where `n_start` is the byte
 /// offset into `start` after the opening delimiter (and opening newline + first-line indent for
 /// multiline strings), and `n_end` is the closing delimiter byte length.
-pub fn parse_quotes<'a>(start: &'a str, end: &'a str) -> Result<(QuoteInfo<'a>, usize, usize), LiteralError> {
+pub fn parse_quotes<'a>(
+    start: &'a str,
+    end: &'a str,
+) -> Result<(QuoteInfo<'a>, usize, usize), LiteralError> {
     let start_b = start.as_bytes();
     let mut num_hashes = 0usize;
     while num_hashes < start_b.len() && start_b[num_hashes] == b'#' {
@@ -387,8 +390,7 @@ fn has_closing_delim(slice: &[u8], info: &QuoteInfo<'_>) -> bool {
         return false;
     }
     let nq = info.num_quotes as usize;
-    slice[..nq].iter().all(|&b| b == info.quote_char)
-        && slice[nq..].iter().all(|&b| b == b'#')
+    slice[..nq].iter().all(|&b| b == info.quote_char) && slice[nq..].iter().all(|&b| b == b'#')
 }
 
 fn skip_ws_after_newline<'a>(s: &'a str, info: &QuoteInfo<'_>) -> Result<&'a str, LiteralError> {
@@ -429,7 +431,7 @@ fn decode_escape(
             Ok((1, 0))
         }
         b'f' => {
-            out.push(0x0C);
+            out.push(0x0c);
             Ok((1, 0))
         }
         b'n' => {
@@ -445,7 +447,7 @@ fn decode_escape(
             Ok((1, 0))
         }
         b'v' => {
-            out.push(0x0B);
+            out.push(0x0b);
             Ok((1, 0))
         }
         b'/' => {
@@ -494,7 +496,7 @@ fn decode_escape(
         b'u' => {
             let (code, used) = parse_hex_digits(after, 4)?;
             let mut total_used = used;
-            let ch = if (0xD800..=0xDBFF).contains(&code) {
+            let ch = if (0xd800..=0xdbff).contains(&code) {
                 // High surrogate must be followed immediately by `\...u` low surrogate.
                 let rem = &after[used..];
                 let prefix_len = 2 + info.num_hashes;
@@ -507,13 +509,13 @@ fn decode_escape(
                     return Err(LiteralError::UnmatchedSurrogate);
                 }
                 let (low, used2) = parse_hex_digits(&rem[prefix_len..], 4)?;
-                if !(0xDC00..=0xDFFF).contains(&low) {
+                if !(0xdc00..=0xdfff).contains(&low) {
                     return Err(LiteralError::UnmatchedSurrogate);
                 }
                 total_used += prefix_len + used2;
-                let combined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                let combined = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
                 char::from_u32(combined).ok_or(LiteralError::UnmatchedSurrogate)?
-            } else if (0xDC00..=0xDFFF).contains(&code) {
+            } else if (0xdc00..=0xdfff).contains(&code) {
                 return Err(LiteralError::UnmatchedSurrogate);
             } else {
                 char::from_u32(code).ok_or(LiteralError::InvalidEscape)?
@@ -525,7 +527,7 @@ fn decode_escape(
         }
         b'U' => {
             let (code, used) = parse_hex_digits(after, 8)?;
-            if code > 0x10_FFFF || (0xD800..=0xDFFF).contains(&code) {
+            if code > 0x10_ffff || (0xd800..=0xdfff).contains(&code) {
                 return Err(LiteralError::InvalidEscape);
             }
             let ch = char::from_u32(code).ok_or(LiteralError::InvalidEscape)?;

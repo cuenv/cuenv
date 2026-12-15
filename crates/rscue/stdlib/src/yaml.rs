@@ -42,7 +42,9 @@ pub fn marshal_yaml_stream(v: &dyn ValueView) -> Result<String, ValidatorError> 
     check_not_bottom(v)?;
     if v.kind() != ValueKind::List {
         if is_incomplete_kind(v.kind()) {
-            return Err(ValidatorError::incomplete("incomplete list in yaml.MarshalStream"));
+            return Err(ValidatorError::incomplete(
+                "incomplete list in yaml.MarshalStream",
+            ));
         }
         return Err(ValidatorError::new(
             BottomKind::EvalError,
@@ -84,9 +86,8 @@ pub fn unmarshal_yaml_stream(src: &[u8]) -> Result<MaterializedValue, ValidatorE
 
 /// Decodes a YAML 1.2 stream into a `Vec<MaterializedValue>` of documents.
 pub fn parse_yaml_documents(src: &[u8]) -> Result<Vec<MaterializedValue>, ValidatorError> {
-    let s = std::str::from_utf8(src).map_err(|_| {
-        ValidatorError::new(BottomKind::EvalError, "yaml: invalid UTF-8 input")
-    })?;
+    let s = std::str::from_utf8(src)
+        .map_err(|_| ValidatorError::new(BottomKind::EvalError, "yaml: invalid UTF-8 input"))?;
     let mut parser = YamlParser::new(s);
     parser.parse_stream()
 }
@@ -111,35 +112,35 @@ fn emit_yaml_value(
     match v.kind() {
         ValueKind::Null => out.push_str("null"),
         ValueKind::Bool => {
-            let b = v.as_bool().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete bool in yaml.Marshal")
-            })?;
+            let b = v
+                .as_bool()
+                .ok_or_else(|| ValidatorError::incomplete("non-concrete bool in yaml.Marshal"))?;
             out.push_str(if b { "true" } else { "false" });
         }
         ValueKind::Int => {
-            let i = v.as_int().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete int in yaml.Marshal")
-            })?;
+            let i = v
+                .as_int()
+                .ok_or_else(|| ValidatorError::incomplete("non-concrete int in yaml.Marshal"))?;
             let _ = write!(out, "{i}");
         }
         ValueKind::Float => {
-            let f = v.as_float().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete float in yaml.Marshal")
-            })?;
+            let f = v
+                .as_float()
+                .ok_or_else(|| ValidatorError::incomplete("non-concrete float in yaml.Marshal"))?;
             let s = f.to_string();
             out.push_str(&s);
         }
         ValueKind::Bytes => {
-            let b = v.as_bytes().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete bytes in yaml.Marshal")
-            })?;
+            let b = v
+                .as_bytes()
+                .ok_or_else(|| ValidatorError::incomplete("non-concrete bytes in yaml.Marshal"))?;
             out.push_str("!!binary ");
             out.push_str(&BASE64_STD.encode(b));
         }
         ValueKind::String => {
-            let s = v.as_str().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete string in yaml.Marshal")
-            })?;
+            let s = v
+                .as_str()
+                .ok_or_else(|| ValidatorError::incomplete("non-concrete string in yaml.Marshal"))?;
             emit_yaml_string(s, indent, is_root_or_after_newline, out);
         }
         ValueKind::List => {
@@ -156,9 +157,7 @@ fn emit_yaml_value(
                 let elem_u = unwrap_default(elem);
                 match elem_u.kind() {
                     ValueKind::Struct => {
-                        let has_fields = elem_u
-                            .iter_fields()
-                            .any(|(i, _)| i.is_exported_data());
+                        let has_fields = elem_u.iter_fields().any(|(i, _)| i.is_exported_data());
                         if !has_fields {
                             out.push_str("{}");
                         } else {
@@ -180,9 +179,7 @@ fn emit_yaml_value(
         ValueKind::Struct => {
             let fields: Vec<_> = v
                 .iter_fields()
-                .filter(|(info, _)| {
-                    info.is_required || info.is_exported_data()
-                })
+                .filter(|(info, _)| info.is_required || info.is_exported_data())
                 .collect();
             for (info, _) in &fields {
                 if info.is_required {
@@ -262,13 +259,11 @@ fn emit_yaml_key(key: &str, out: &mut String) {
     }
 }
 
-fn emit_yaml_string(
-    s: &str,
-    indent: usize,
-    _at_line_start: bool,
-    out: &mut String,
-) {
-    if s.contains('\n') && !s.contains('\r') && !s.chars().any(|c| c != '\n' && c != '\t' && c.is_control()) {
+fn emit_yaml_string(s: &str, indent: usize, _at_line_start: bool, out: &mut String) {
+    if s.contains('\n')
+        && !s.contains('\r')
+        && !s.chars().any(|c| c != '\n' && c != '\t' && c.is_control())
+    {
         // Use YAML literal block scalar (`|`, `|-`, or `|+`).
         let trailing_newlines = s.bytes().rev().take_while(|&b| b == b'\n').count();
         let chomp = match trailing_newlines {
@@ -324,7 +319,11 @@ fn looks_like_yaml_number(s: &str) -> bool {
     if rest.is_empty() {
         return false;
     }
-    if rest.starts_with("0x") || rest.starts_with("0X") || rest.starts_with("0o") || rest.starts_with("0O") {
+    if rest.starts_with("0x")
+        || rest.starts_with("0X")
+        || rest.starts_with("0o")
+        || rest.starts_with("0O")
+    {
         return true;
     }
     let first = rest.as_bytes()[0];
@@ -425,7 +424,8 @@ impl<'a> YamlParser<'a> {
                     while look < self.bytes.len() && matches!(self.bytes[look], b' ' | b'\t') {
                         look += 1;
                     }
-                    if look >= self.bytes.len() || matches!(self.bytes[look], b'\r' | b'\n' | b'#') {
+                    if look >= self.bytes.len() || matches!(self.bytes[look], b'\r' | b'\n' | b'#')
+                    {
                         self.pos = look;
                         break;
                     }
@@ -534,7 +534,8 @@ impl<'a> YamlParser<'a> {
             saw_any_doc = true;
             self.skip_blank_and_comment_lines()?;
             if self.at_eof()
-                || (explicit_start && (self.starts_doc_marker(b"---") || self.starts_doc_marker(b"...")))
+                || (explicit_start
+                    && (self.starts_doc_marker(b"---") || self.starts_doc_marker(b"...")))
             {
                 docs.push(MaterializedValue::Null);
                 continue;
@@ -585,7 +586,10 @@ impl<'a> YamlParser<'a> {
                         tag = Some(self.src[start..self.pos].to_string());
                     } else {
                         while let Some(b) = self.peek() {
-                            if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b'[' | b']' | b'{' | b'}') {
+                            if matches!(
+                                b,
+                                b' ' | b'\t' | b'\r' | b'\n' | b',' | b'[' | b']' | b'{' | b'}'
+                            ) {
                                 break;
                             }
                             self.pos += 1;
@@ -597,7 +601,10 @@ impl<'a> YamlParser<'a> {
                     self.pos += 1;
                     let start = self.pos;
                     while let Some(b) = self.peek() {
-                        if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b'[' | b']' | b'{' | b'}') {
+                        if matches!(
+                            b,
+                            b' ' | b'\t' | b'\r' | b'\n' | b',' | b'[' | b']' | b'{' | b'}'
+                        ) {
                             break;
                         }
                         self.pos += 1;
@@ -635,7 +642,9 @@ impl<'a> YamlParser<'a> {
 
         if ctx == NodeCtx::Block {
             self.skip_spaces_and_comment();
-            if self.peek().is_some_and(|b| b == b'\r' || b == b'\n') && (tag.is_some() || anchor.is_some()) {
+            if self.peek().is_some_and(|b| b == b'\r' || b == b'\n')
+                && (tag.is_some() || anchor.is_some())
+            {
                 self.skip_newline();
                 self.skip_blank_and_comment_lines()?;
             }
@@ -648,7 +657,10 @@ impl<'a> YamlParser<'a> {
             self.pos += 1;
             let start = self.pos;
             while let Some(b) = self.peek() {
-                if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b'[' | b']' | b'{' | b'}' | b':') {
+                if matches!(
+                    b,
+                    b' ' | b'\t' | b'\r' | b'\n' | b',' | b'[' | b']' | b'{' | b'}' | b':'
+                ) {
                     break;
                 }
                 self.pos += 1;
@@ -827,9 +839,7 @@ impl<'a> YamlParser<'a> {
             if self.at_eof() || self.peek().is_some_and(|b| b == b'\r' || b == b'\n') {
                 self.skip_newline();
                 self.skip_blank_and_comment_lines()?;
-                if self.at_eof()
-                    || self.starts_doc_marker(b"---")
-                    || self.starts_doc_marker(b"...")
+                if self.at_eof() || self.starts_doc_marker(b"---") || self.starts_doc_marker(b"...")
                 {
                     items.push(MaterializedValue::Null);
                 } else {
@@ -889,9 +899,7 @@ impl<'a> YamlParser<'a> {
             let val = if self.at_eof() || self.peek().is_some_and(|b| b == b'\r' || b == b'\n') {
                 self.skip_newline();
                 self.skip_blank_and_comment_lines()?;
-                if self.at_eof()
-                    || self.starts_doc_marker(b"---")
-                    || self.starts_doc_marker(b"...")
+                if self.at_eof() || self.starts_doc_marker(b"---") || self.starts_doc_marker(b"...")
                 {
                     MaterializedValue::Null
                 } else {
@@ -1076,7 +1084,12 @@ impl<'a> YamlParser<'a> {
             if matches!(b, b',' | b']' | b'}' | b'\r' | b'\n') {
                 break;
             }
-            if b == b':' && self.bytes.get(self.pos + 1).is_some_and(|&c| matches!(c, b' ' | b'\t' | b',' | b']' | b'}')) {
+            if b == b':'
+                && self
+                    .bytes
+                    .get(self.pos + 1)
+                    .is_some_and(|&c| matches!(c, b' ' | b'\t' | b',' | b']' | b'}'))
+            {
                 break;
             }
             if b == b'#' && self.pos > start && self.bytes[self.pos - 1] == b' ' {
@@ -1193,7 +1206,9 @@ impl<'a> YamlParser<'a> {
                         }
                         b'U' => {
                             let c = self.parse_hex_digits(8)?;
-                            out.push(char::from_u32(c).ok_or_else(|| self.err("invalid \\U scalar"))?);
+                            out.push(
+                                char::from_u32(c).ok_or_else(|| self.err("invalid \\U scalar"))?,
+                            );
                         }
                         b'\r' | b'\n' => {
                             if esc == b'\r' && self.peek() == Some(b'\n') {
@@ -1247,8 +1262,8 @@ impl<'a> YamlParser<'a> {
             .src
             .get(self.pos..self.pos + count)
             .ok_or_else(|| self.err("truncated hex escape"))?;
-        let val = u32::from_str_radix(slice, 16)
-            .map_err(|_| self.err("invalid hex digit in escape"))?;
+        let val =
+            u32::from_str_radix(slice, 16).map_err(|_| self.err("invalid hex digit in escape"))?;
         self.pos += count;
         Ok(val)
     }
@@ -1497,7 +1512,10 @@ fn insert_map_field(
     Ok(())
 }
 
-fn apply_merge_key(st: &mut MaterializedStruct, val: MaterializedValue) -> Result<(), ValidatorError> {
+fn apply_merge_key(
+    st: &mut MaterializedStruct,
+    val: MaterializedValue,
+) -> Result<(), ValidatorError> {
     match val {
         MaterializedValue::Struct(m) => {
             for (k, (info, v)) in m.fields {
@@ -1555,9 +1573,9 @@ fn apply_tag(
         },
         "!!float" | "tag:yaml.org,2002:float" => match val {
             MaterializedValue::Float(_) => Ok(val),
-            MaterializedValue::Int(Some(i)) => {
-                Ok(MaterializedValue::Float(Some(rscue_core::num::CueFloat::from_cue_int(&i))))
-            }
+            MaterializedValue::Int(Some(i)) => Ok(MaterializedValue::Float(Some(
+                rscue_core::num::CueFloat::from_cue_int(&i),
+            ))),
             MaterializedValue::String(Some(ref s)) => parse_yaml_float(s)
                 .map(|f| MaterializedValue::Float(Some(f)))
                 .ok_or_else(|| parser.err(format!("invalid !!float value {s:?}"))),
@@ -1692,11 +1710,16 @@ mod tests {
             MaterializedStruct::new()
                 .with_field(&medium_key, MaterializedValue::string("2025-05-01"))
                 .with_field(&long_key, MaterializedValue::string("on"))
-                .with_field("key:part", MaterializedValue::string("a\x00\u{85}\u{2028}\u{2029}z"))
+                .with_field(
+                    "key:part",
+                    MaterializedValue::string("a\x00\u{85}\u{2028}\u{2029}z"),
+                ),
         );
         assert_eq!(
             marshal_yaml(&value).unwrap(),
-            format!("{medium_key}: 2025-05-01\n\"{long_key}\": \"on\"\nkey:part: \"a\\0\\x85\u{2028}\u{2029}z\"\n")
+            format!(
+                "{medium_key}: 2025-05-01\n\"{long_key}\": \"on\"\nkey:part: \"a\\0\\x85\u{2028}\u{2029}z\"\n"
+            )
         );
     }
 }

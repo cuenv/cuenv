@@ -57,7 +57,11 @@ fn lex_all_operators_keywords_identifiers_and_attributes() {
         "// trailing comment\n",
     );
     let (toks, diags) = lex_no_commas(src);
-    assert!(!diags.has_errors(), "unexpected errors: {:?}", diags.diagnostics());
+    assert!(
+        !diags.has_errors(),
+        "unexpected errors: {:?}",
+        diags.diagnostics()
+    );
 
     let expected = vec![
         (TokenKind::KwPackage, "package"),
@@ -127,7 +131,11 @@ fn lex_all_operators_keywords_identifiers_and_attributes() {
 fn lex_numeric_literals_and_float_si_following_rules() {
     let src = "0, 42, 1_000_000, 0xBad_Face, 0Xff_00, 0o755, 0b1010_0101, .5, 1., 1e6, 2.718e-2, 1.5G, 1.3Ki, .5K, 0M, 0Ki";
     let (toks, diags) = lex_no_commas(src);
-    assert!(!diags.has_errors(), "unexpected errors: {:?}", diags.diagnostics());
+    assert!(
+        !diags.has_errors(),
+        "unexpected errors: {:?}",
+        diags.diagnostics()
+    );
 
     let got_non_comma: Vec<(TokenKind, &str)> = toks
         .iter()
@@ -247,7 +255,11 @@ fn lex_auto_comma_insertion_and_bang_vs_ne_not_match() {
         (";\n", TokenKind::Semicolon),
     ] {
         let (toks, diags) = lex(src);
-        assert!(!diags.has_errors(), "src={src:?}: {:?}", diags.diagnostics());
+        assert!(
+            !diags.has_errors(),
+            "src={src:?}: {:?}",
+            diags.diagnostics()
+        );
         assert_eq!(toks[0].0, expected_first, "src={src:?}");
         assert_eq!(toks[1].0, TokenKind::Comma, "missing comma for {src:?}");
         assert!(toks[1].2, "expected elided comma for {src:?}");
@@ -330,7 +342,7 @@ fn strings_bytes_multiline_hash_and_escapes() {
     // Bytes escapes (octal and hex)
     assert_eq!(
         unquote_bytes(r"'a\000\377\xab\xff\'\/\u00FF'").unwrap(),
-        vec![b'a', 0x00, 0xFF, 0xAB, 0xFF, b'\'', b'/', 0xC3, 0xBF]
+        vec![b'a', 0x00, 0xff, 0xab, 0xff, b'\'', b'/', 0xc3, 0xbf]
     );
     // Hex & octal escapes rejected in double-quoted string literals
     assert!(unquote_string(r#""\xab""#).is_err());
@@ -434,7 +446,11 @@ d: 'bytes \x00\(1)!'
 fn parse_operator_precedence_unary_and_postfix_ellipsis() {
     let mut diags = VecDiagnosticSink::new();
     // `|` < `&` < `||` < `&&` < `==` < `+` < `*`
-    let (expr, arena) = parse_expr(FileId::new(0), "a | b & c || d && e == f + g * h", &mut diags);
+    let (expr, arena) = parse_expr(
+        FileId::new(0),
+        "a | b & c || d && e == f + g * h",
+        &mut diags,
+    );
     assert!(!diags.has_errors(), "{:?}", diags.diagnostics());
 
     let Expr::Binary {
@@ -522,7 +538,10 @@ div: 42
     assert_eq!(specs.len(), 2);
     let cf = arena.import_spec(specs[1]);
     assert_eq!(arena.str(cf.alias.unwrap().name), "cf");
-    assert_eq!(arena.str(cf.path), "registry.terraform.io/cloudflare/cloudflare");
+    assert_eq!(
+        arena.str(cf.path),
+        "registry.terraform.io/cloudflare/cloudflare"
+    );
     assert_eq!(arena.str(cf.pkg_qualifier.unwrap()), "cloudflare_provider");
 
     let decls = arena.decl_list(file.decls);
@@ -815,7 +834,12 @@ fn trait_static_dispatch_arena_and_visitor() {
     let mut diags2 = VecDiagnosticSink::new();
     let mut arena2 = AstArena::new();
     let mut stream2 = CueTokenStream::new(CueLexer::new(fid, "1 + 2"), &mut diags2);
-    let eid = parse_expr_from_stream(&mut stream2, ParserConfig::default(), &mut arena2, &mut diags2);
+    let eid = parse_expr_from_stream(
+        &mut stream2,
+        ParserConfig::default(),
+        &mut arena2,
+        &mut diags2,
+    );
     assert!(!diags2.has_errors());
     assert!(matches!(arena2.expr(eid), Expr::Binary { .. }));
 }
@@ -861,7 +885,10 @@ fn error_recovery_and_invalid_syntax_diagnostics() {
             diags.has_errors(),
             "expected diagnostic for invalid case #{idx}: {src:?}"
         );
-        assert_eq!(file.span, Span::new(FileId::new(idx as u32), 0, src.len() as u32));
+        assert_eq!(
+            file.span,
+            Span::new(FileId::new(idx as u32), 0, src.len() as u32)
+        );
     }
 
     // Verify recovery continues parsing valid subsequent declarations after an error!
@@ -927,7 +954,11 @@ tryBlock: {
 "#;
     let mut diags = VecDiagnosticSink::new();
     let (file, arena) = parse_file(FileId::new(0), src, &mut diags);
-    assert!(!diags.has_errors(), "unexpected errors: {:?}", diags.diagnostics());
+    assert!(
+        !diags.has_errors(),
+        "unexpected errors: {:?}",
+        diags.diagnostics()
+    );
     assert!(arena.decl_list(file.decls).len() >= 25);
 }
 
@@ -979,11 +1010,13 @@ rawQuotes: {
 "###;
     let mut diags = VecDiagnosticSink::new();
     let (file, arena) = parse_file(FileId::new(0), src, &mut diags);
-    assert!(!diags.has_errors(), "unexpected errors: {:?}", diags.diagnostics());
+    assert!(
+        !diags.has_errors(),
+        "unexpected errors: {:?}",
+        diags.diagnostics()
+    );
     assert_eq!(arena.decl_list(file.decls).len(), 8);
 }
-
-
 
 #[test]
 fn complete_file_followed_by_unmatched_closing_brace_expects_eof() {

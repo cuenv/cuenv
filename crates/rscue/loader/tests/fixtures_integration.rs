@@ -42,7 +42,11 @@ fn rawkode_academy_root_and_cuenv_v0_86_0_resolution() {
     let res = loader
         .load_package(root, ".", &opts, &mut sm, &mut diags)
         .unwrap();
-    assert!(!diags.has_errors(), "diagnostics: {:?}", diags.diagnostics());
+    assert!(
+        !diags.has_errors(),
+        "diagnostics: {:?}",
+        diags.diagnostics()
+    );
 
     let pkg = res.primary().unwrap();
     assert_eq!(pkg.package_name.as_deref(), Some("cuenv"));
@@ -64,9 +68,7 @@ fn rawkode_academy_root_and_cuenv_v0_86_0_resolution() {
             .contains(&"github.com/cuenv/cuenv/schema/codegen@v0".to_owned())
     );
 
-    let codegen = res
-        .get("github.com/cuenv/cuenv/schema/codegen@v0")
-        .unwrap();
+    let codegen = res.get("github.com/cuenv/cuenv/schema/codegen@v0").unwrap();
     assert_eq!(codegen.module_version.as_deref(), Some("v0.86.0"));
     assert_eq!(codegen.files.len(), 1);
 
@@ -104,7 +106,11 @@ fn rawkode_academy_projects_rawkode_academy_ancestor_inheritance() {
         let res = loader
             .load_package(root, target, &opts, &mut sm, &mut diags)
             .unwrap();
-        assert!(!diags.has_errors(), "diagnostics: {:?}", diags.diagnostics());
+        assert!(
+            !diags.has_errors(),
+            "diagnostics: {:?}",
+            diags.diagnostics()
+        );
 
         let pkg = res.primary().unwrap();
         assert_eq!(pkg.package_name.as_deref(), Some("cuenv"));
@@ -163,7 +169,10 @@ fn rawkode_academy_tartan_submodule_isolation_and_self_import() {
         Some("tartan.rawkode.academy/types@v0")
     );
     assert_eq!(
-        pkg.files.iter().map(|f| f.path.as_path()).collect::<Vec<_>>(),
+        pkg.files
+            .iter()
+            .map(|f| f.path.as_path())
+            .collect::<Vec<_>>(),
         vec![tartan_root.join("types.cue").as_path()]
     );
     assert_eq!(
@@ -238,7 +247,11 @@ fn cuenv_packages_pkg_selectors_dotfiles_and_self_imports() {
     let cuenv_res = loader
         .load_package(root, ".:cuenv", &opts, &mut sm, &mut diags)
         .unwrap();
-    assert!(!diags.has_errors(), "diagnostics: {:?}", diags.diagnostics());
+    assert!(
+        !diags.has_errors(),
+        "diagnostics: {:?}",
+        diags.diagnostics()
+    );
     let cuenv_pkg = cuenv_res.primary().unwrap();
     assert_eq!(cuenv_pkg.package_name.as_deref(), Some("cuenv"));
     assert_eq!(
@@ -296,7 +309,9 @@ fn cuenv_packages_pkg_selectors_dotfiles_and_self_imports() {
             .collect::<Vec<_>>(),
         vec![root.join(".rules.cue").as_path()]
     );
-    let schema_rules = rules_res.get("github.com/cuenv/cuenv/schema/rules").unwrap();
+    let schema_rules = rules_res
+        .get("github.com/cuenv/cuenv/schema/rules")
+        .unwrap();
     assert_eq!(schema_rules.files.len(), 4);
 
     // `./examples/env-basic` loads `env.cue` and excludes `.rules.cue`
@@ -313,5 +328,12 @@ fn cuenv_packages_pkg_selectors_dotfiles_and_self_imports() {
             .collect::<Vec<_>>(),
         vec![root.join("examples/env-basic/env.cue").as_path()]
     );
-    assert_eq!(ex_res.get("github.com/cuenv/cuenv/schema").unwrap().files.len(), 27);
+    assert_eq!(
+        ex_res
+            .get("github.com/cuenv/cuenv/schema")
+            .unwrap()
+            .files
+            .len(),
+        27
+    );
 }

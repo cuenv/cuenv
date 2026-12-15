@@ -4,14 +4,12 @@ use std::sync::Arc;
 
 use rscue_core::num::CueInt;
 use rscue_core::value::{
-    BottomKind, MaterializedList, MaterializedValue, ValidatorConstraint, ValidatorError, ValueKind,
-    ValueView,
+    BottomKind, MaterializedList, MaterializedValue, ValidatorConstraint, ValidatorError,
+    ValueKind, ValueView,
 };
 
 use crate::helpers::{require_bytes_or_str, require_i64, require_str, require_string_list};
-use crate::traits::{
-    DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage,
-};
+use crate::traits::{DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage};
 
 const MAX_REPEAT_COUNT: i64 = 10_000_000;
 
@@ -329,10 +327,7 @@ fn repeat(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> 
     let s = require_str(args[0], "strings.Repeat arg 0")?;
     let count = require_i64(args[1], "strings.Repeat count")?;
     if count < 0 {
-        return Err(ValidatorError::new(
-            BottomKind::EvalError,
-            "negative count",
-        ));
+        return Err(ValidatorError::new(BottomKind::EvalError, "negative count"));
     }
     if count > MAX_REPEAT_COUNT {
         return Err(ValidatorError::new(
@@ -640,7 +635,8 @@ fn replace(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>
     }
     if old.is_empty() {
         let max_repl = if n < 0 { usize::MAX } else { n as usize };
-        let mut out = String::with_capacity(s.len() + new.len() * (s.chars().count() + 1).min(max_repl));
+        let mut out =
+            String::with_capacity(s.len() + new.len() * (s.chars().count() + 1).min(max_repl));
         let mut count = 0usize;
         if count < max_repl {
             out.push_str(new);

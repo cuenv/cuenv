@@ -153,10 +153,12 @@ pub(crate) use tidy::{init_non_strict, tidy_module_path, validate_strict};
 
 impl ModuleDep {
     pub(crate) fn import_version(&self) -> Option<&str> {
-        self.v
-            .as_deref()
-            .filter(|v| !v.is_empty())
-            .or_else(|| self.replace_with.as_deref().filter(|v| !v.is_empty()).map(|_| ""))
+        self.v.as_deref().filter(|v| !v.is_empty()).or_else(|| {
+            self.replace_with
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .map(|_| "")
+        })
     }
 }
 
@@ -260,11 +262,13 @@ impl ModuleFile {
                     .1
                     .or_else(|| dep.v.as_deref().and_then(semver_major))
                     .unwrap_or("v0");
-                let version = dep.import_version().ok_or_else(|| LoaderError::ModuleNotFound {
-                    module: prefix.to_owned(),
-                    version: major.to_owned(),
-                    reason: "dependency version is null".to_owned(),
-                })?;
+                let version = dep
+                    .import_version()
+                    .ok_or_else(|| LoaderError::ModuleNotFound {
+                        module: prefix.to_owned(),
+                        version: major.to_owned(),
+                        reason: "dependency version is null".to_owned(),
+                    })?;
                 return Ok(Some(ResolvedDep {
                     module_key: key.clone(),
                     base_module: prefix.to_owned(),
@@ -300,7 +304,10 @@ impl ModuleFile {
         if let (Some(default), None) = (defaults.next(), defaults.next()) {
             return Ok(Some(default));
         }
-        Err(candidates.into_iter().map(|(path, _)| path.clone()).collect())
+        Err(candidates
+            .into_iter()
+            .map(|(path, _)| path.clone())
+            .collect())
     }
 
     pub(crate) fn dependency_for_major(&self, path: &str) -> Option<&ModuleDep> {
@@ -324,7 +331,10 @@ impl ModuleFile {
     /// Combines another module's `deps` into an MVS-style version map (choosing the
     /// maximum version per `<module>@<major>` key). An empty version takes precedence
     /// because a replace-only root is selected without a registry version.
-    pub fn merge_mvs_versions(acc: &mut BTreeMap<String, String>, deps: &BTreeMap<String, ModuleDep>) {
+    pub fn merge_mvs_versions(
+        acc: &mut BTreeMap<String, String>,
+        deps: &BTreeMap<String, ModuleDep>,
+    ) {
         for (key, dep) in deps {
             let Some(ver) = dep.import_version() else {
                 continue;
@@ -480,7 +490,9 @@ impl CueModFileParser {
                         span: None,
                     })?;
                 mf.source = Some(SourceConfig {
-                    kind: doc.source_kind(kind).map_err(LoaderError::PlainDiagnostic)?,
+                    kind: doc
+                        .source_kind(kind)
+                        .map_err(LoaderError::PlainDiagnostic)?,
                 });
             }
         }
@@ -526,13 +538,14 @@ impl CueModFileParser {
                     span: None,
                 })?;
             for (dep_key, dep_val) in deps_map {
-                let dep_obj = dep_val
-                    .as_struct()
-                    .ok_or_else(|| LoaderError::InvalidModuleFile {
-                        path: path.to_path_buf(),
-                        message: format!("dependency '{dep_key}' must be a struct"),
-                        span: None,
-                    })?;
+                let dep_obj =
+                    dep_val
+                        .as_struct()
+                        .ok_or_else(|| LoaderError::InvalidModuleFile {
+                            path: path.to_path_buf(),
+                            message: format!("dependency '{dep_key}' must be a struct"),
+                            span: None,
+                        })?;
                 let v = match dep_obj.get("v") {
                     Some(ModValue::Str(s)) => Some(s.clone()),
                     Some(ModValue::Null) | None => None,
@@ -561,9 +574,7 @@ impl CueModFileParser {
                     Some(_) => {
                         return Err(LoaderError::InvalidModuleFile {
                             path: path.to_path_buf(),
-                            message: format!(
-                                "dependency '{dep_key}.replaceWith' must be a string"
-                            ),
+                            message: format!("dependency '{dep_key}.replaceWith' must be a string"),
                             span: None,
                         });
                     }
@@ -721,7 +732,10 @@ deps: {
         let mf = CueModFileParser
             .parse_mod_file(Path::new("cue.mod/module.cue"), src)
             .unwrap();
-        let def = mf.resolve_dep("example.com/lib/sub", None).unwrap().unwrap();
+        let def = mf
+            .resolve_dep("example.com/lib/sub", None)
+            .unwrap()
+            .unwrap();
         assert_eq!(def.major_version, "v1");
         assert_eq!(def.version, "v1.2.0");
 

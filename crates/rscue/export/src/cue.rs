@@ -139,9 +139,7 @@ impl CueExporter {
                 None if !self.options.concrete_only => w.write_str("bytes"),
                 None => Err(incomplete_error(value, path)),
             },
-            ValueKind::Struct => {
-                self.write_struct(value, w, depth, path, is_root, in_definition)
-            }
+            ValueKind::Struct => self.write_struct(value, w, depth, path, is_root, in_definition),
             ValueKind::List => self.write_list(value, w, depth, path),
             ValueKind::Bound => {
                 if self.options.concrete_only {
@@ -205,8 +203,7 @@ impl CueExporter {
         if self.options.concrete_only && value.struct_has_pending_fields() {
             return Err(incomplete_error(value, path));
         }
-        let emit_close =
-            !self.options.concrete_only && value.struct_is_closed() && !in_definition;
+        let emit_close = !self.options.concrete_only && value.struct_is_closed() && !in_definition;
 
         let visible_attrs = if self.options.include_attributes {
             collect_dedup_attrs(value.struct_attrs())
@@ -528,16 +525,7 @@ impl CueExporter {
             if needs_parens {
                 w.write_byte(b'(')?;
             }
-            self.write_value(
-                branch,
-                w,
-                depth,
-                path,
-                false,
-                in_definition,
-                false,
-                false,
-            )?;
+            self.write_value(branch, w, depth, path, false, in_definition, false, false)?;
             if needs_parens {
                 w.write_byte(b')')?;
             }
@@ -619,9 +607,7 @@ fn element_prefers_multiline(v: &dyn ValueView) -> bool {
         ValueKind::Struct => v.struct_len() > 0 || v.pattern_constraint_len() > 0,
         ValueKind::List => v.list_len() > 0,
         ValueKind::String => v.as_str().is_some_and(|s| s.contains('\n')),
-        ValueKind::Disjunction => v
-            .default_view()
-            .is_some_and(element_prefers_multiline),
+        ValueKind::Disjunction => v.default_view().is_some_and(element_prefers_multiline),
         _ => false,
     }
 }
@@ -629,7 +615,10 @@ fn element_prefers_multiline(v: &dyn ValueView) -> bool {
 fn collect_dedup_attrs(attrs: &[Attr]) -> Vec<&Attr> {
     let mut out: Vec<&Attr> = Vec::with_capacity(attrs.len());
     for attr in attrs {
-        if !out.iter().any(|existing| existing.dedup_key() == attr.dedup_key()) {
+        if !out
+            .iter()
+            .any(|existing| existing.dedup_key() == attr.dedup_key())
+        {
             out.push(attr);
         }
     }
@@ -909,7 +898,10 @@ mod tests {
         assert!(is_valid_unquoted_label("#Def", LabelKind::Definition));
         assert!(is_valid_unquoted_label("_h1", LabelKind::Hidden));
         assert!(!is_valid_unquoted_label("__reserved", LabelKind::Hidden));
-        assert!(is_valid_unquoted_label("_#HDef", LabelKind::HiddenDefinition));
+        assert!(is_valid_unquoted_label(
+            "_#HDef",
+            LabelKind::HiddenDefinition
+        ));
 
         assert_eq!(required_hash_count("hello\nworld"), 0);
         assert_eq!(required_hash_count("a\n\"\"\"\nb"), 1);
@@ -926,6 +918,9 @@ mod tests {
         assert_eq!(without_comment, "_|_");
 
         let empty_root = MaterializedValue::Struct(MaterializedStruct::new());
-        assert_eq!(CueExporter::eval().export_to_string(&empty_root).unwrap(), "{}\n");
+        assert_eq!(
+            CueExporter::eval().export_to_string(&empty_root).unwrap(),
+            "{}\n"
+        );
     }
 }

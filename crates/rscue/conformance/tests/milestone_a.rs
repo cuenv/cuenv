@@ -7,7 +7,11 @@ use rscue_conformance::{
     RscueEvalRunner, TestCaseInput, TestCaseRunner, all_baseline_export_cases,
 };
 
-fn classify_milestone_a_mismatch(case_id: &str, kind: DiffKind, rscue_err: Option<&str>) -> &'static str {
+fn classify_milestone_a_mismatch(
+    case_id: &str,
+    kind: DiffKind,
+    rscue_err: Option<&str>,
+) -> &'static str {
     let err = rscue_err.unwrap_or("");
     if err.contains("NotAllowedField") && case_id.contains("/platform/") {
         "eval_closedness_for_comprehension_in_def"
@@ -148,7 +152,8 @@ fn milestone_a_baseline_differential_sweep() {
         eprintln!("    {bucket}: {} (e.g. {})", ids.len(), ids[0]);
     }
 
-    let courses_dir = Path::new("/home/antigravity/fixtures/rawkode-academy/courses/global-reach-bgp");
+    let courses_dir =
+        Path::new("/home/antigravity/fixtures/rawkode-academy/courses/global-reach-bgp");
     if courses_dir.exists() {
         let mut cue_count = 0usize;
         if let Ok(entries) = std::fs::read_dir(courses_dir) {
@@ -190,13 +195,17 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
         .expect("rayon pool");
 
     // 1. Tartan cue/types valid (13) & invalid (52)
-    let tartan_dir = Path::new("/home/antigravity/fixtures/rawkode-academy/projects/tartan/cue/types");
+    let tartan_dir =
+        Path::new("/home/antigravity/fixtures/rawkode-academy/projects/tartan/cue/types");
     if tartan_dir.exists() {
         let mut valid_files = Vec::new();
         for entry in std::fs::read_dir(tartan_dir.join("testdata/valid")).unwrap() {
             let p = entry.unwrap().path();
             if p.extension().and_then(|s| s.to_str()) == Some("cue") {
-                valid_files.push(format!("./testdata/valid/{}", p.file_name().unwrap().to_string_lossy()));
+                valid_files.push(format!(
+                    "./testdata/valid/{}",
+                    p.file_name().unwrap().to_string_lossy()
+                ));
             }
         }
         valid_files.sort();
@@ -204,11 +213,20 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             valid_files
                 .par_iter()
                 .filter(|rel| {
-                    let case = TestCaseInput::disk(format!("tartan-valid:{rel}"), tartan_dir, *rel, CueCommand::ExportJson);
+                    let case = TestCaseInput::disk(
+                        format!("tartan-valid:{rel}"),
+                        tartan_dir,
+                        *rel,
+                        CueCommand::ExportJson,
+                    );
                     let cand = runner.run_case(&case).unwrap();
                     let ref_out = oracle.run_reference(&case).unwrap();
                     let diff = oracle.compare_outcomes(&case.id, case.command, &cand, &ref_out);
-                    assert!(diff.matches, "tartan valid mismatch {rel}: {:?}", diff.diff_summary);
+                    assert!(
+                        diff.matches,
+                        "tartan valid mismatch {rel}: {:?}",
+                        diff.diff_summary
+                    );
                     true
                 })
                 .count()
@@ -218,7 +236,10 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
         for entry in std::fs::read_dir(tartan_dir.join("testdata/invalid")).unwrap() {
             let p = entry.unwrap().path();
             if p.extension().and_then(|s| s.to_str()) == Some("cue") {
-                invalid_files.push(format!("./testdata/invalid/{}", p.file_name().unwrap().to_string_lossy()));
+                invalid_files.push(format!(
+                    "./testdata/invalid/{}",
+                    p.file_name().unwrap().to_string_lossy()
+                ));
             }
         }
         invalid_files.sort();
@@ -226,9 +247,17 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             invalid_files
                 .par_iter()
                 .filter(|rel| {
-                    let case = TestCaseInput::disk(format!("tartan-invalid:{rel}"), tartan_dir, *rel, CueCommand::Vet);
+                    let case = TestCaseInput::disk(
+                        format!("tartan-invalid:{rel}"),
+                        tartan_dir,
+                        *rel,
+                        CueCommand::Vet,
+                    );
                     let cand = runner.run_case(&case).unwrap();
-                    assert!(!cand.passed, "tartan invalid {rel} should have been rejected by vet");
+                    assert!(
+                        !cand.passed,
+                        "tartan invalid {rel} should have been rejected by vet"
+                    );
                     true
                 })
                 .count()
@@ -251,7 +280,10 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
         for entry in std::fs::read_dir(compat_root.join("accept")).unwrap() {
             let p = entry.unwrap().path();
             if p.is_dir() {
-                accept_targets.push(format!("./tests/schema-compat/testdata/accept/{}", p.file_name().unwrap().to_string_lossy()));
+                accept_targets.push(format!(
+                    "./tests/schema-compat/testdata/accept/{}",
+                    p.file_name().unwrap().to_string_lossy()
+                ));
             }
         }
         accept_targets.sort();
@@ -259,11 +291,20 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             accept_targets
                 .par_iter()
                 .filter(|rel| {
-                    let case = TestCaseInput::disk(format!("cuenv-accept:{rel}"), cuenv_root, *rel, CueCommand::ExportJson);
+                    let case = TestCaseInput::disk(
+                        format!("cuenv-accept:{rel}"),
+                        cuenv_root,
+                        *rel,
+                        CueCommand::ExportJson,
+                    );
                     let cand = runner.run_case(&case).unwrap();
                     let ref_out = oracle.run_reference(&case).unwrap();
                     let diff = oracle.compare_outcomes(&case.id, case.command, &cand, &ref_out);
-                    assert!(diff.matches, "cuenv accept mismatch {rel}: {:?}", diff.diff_summary);
+                    assert!(
+                        diff.matches,
+                        "cuenv accept mismatch {rel}: {:?}",
+                        diff.diff_summary
+                    );
                     true
                 })
                 .count()
@@ -273,7 +314,10 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
         for entry in std::fs::read_dir(compat_root.join("reject")).unwrap() {
             let p = entry.unwrap().path();
             if p.is_dir() {
-                reject_targets.push(format!("./tests/schema-compat/testdata/reject/{}", p.file_name().unwrap().to_string_lossy()));
+                reject_targets.push(format!(
+                    "./tests/schema-compat/testdata/reject/{}",
+                    p.file_name().unwrap().to_string_lossy()
+                ));
             }
         }
         reject_targets.sort();
@@ -281,9 +325,17 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             reject_targets
                 .par_iter()
                 .filter(|rel| {
-                    let case = TestCaseInput::disk(format!("cuenv-reject:{rel}"), cuenv_root, *rel, CueCommand::Vet);
+                    let case = TestCaseInput::disk(
+                        format!("cuenv-reject:{rel}"),
+                        cuenv_root,
+                        *rel,
+                        CueCommand::Vet,
+                    );
                     let cand = runner.run_case(&case).unwrap();
-                    assert!(!cand.passed, "cuenv reject {rel} should have been rejected by vet");
+                    assert!(
+                        !cand.passed,
+                        "cuenv reject {rel} should have been rejected by vet"
+                    );
                     true
                 })
                 .count()
@@ -342,25 +394,50 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
         let eval_match = checks.iter().filter(|(e, _)| *e).count();
         let vet_match = checks.iter().filter(|(_, v)| *v).count();
         let total = checks.len();
-        eprintln!("  baseline eval status parity: {eval_match}/{total}, vet status parity: {vet_match}/{total}");
+        eprintln!(
+            "  baseline eval status parity: {eval_match}/{total}, vet status parity: {vet_match}/{total}"
+        );
         assert_eq!(total, 155);
-        assert!(eval_match >= 154, "eval status parity regressed below 154/155: {eval_match}/{total}");
-        assert!(vet_match >= 154, "vet status parity regressed below 154/155: {vet_match}/{total}");
+        assert!(
+            eval_match >= 154,
+            "eval status parity regressed below 154/155: {eval_match}/{total}"
+        );
+        assert!(
+            vet_match >= 154,
+            "vet status parity regressed below 154/155: {vet_match}/{total}"
+        );
     }
 
     // 4. Compiled `rscue` CLI binary differential parity check
     if let Some(bin_runner) = RscueBinaryRunner::discover() {
         for (repo, dir, target) in [
-            ("rawkode-academy", "/home/antigravity/fixtures/rawkode-academy", "."),
-            ("rawkode-academy", "/home/antigravity/fixtures/rawkode-academy", "./projects/rawkode.academy/"),
-            ("rawkode-academy", "/home/antigravity/fixtures/rawkode-academy", "./projects/tartan"),
+            (
+                "rawkode-academy",
+                "/home/antigravity/fixtures/rawkode-academy",
+                ".",
+            ),
+            (
+                "rawkode-academy",
+                "/home/antigravity/fixtures/rawkode-academy",
+                "./projects/rawkode.academy/",
+            ),
+            (
+                "rawkode-academy",
+                "/home/antigravity/fixtures/rawkode-academy",
+                "./projects/tartan",
+            ),
             ("intar-dev", "/home/antigravity/fixtures/intar-dev", "."),
         ] {
             let p = Path::new(dir);
             if !p.exists() {
                 continue;
             }
-            let case = TestCaseInput::disk(format!("cli:{repo}:{target}"), p, target, CueCommand::ExportJson);
+            let case = TestCaseInput::disk(
+                format!("cli:{repo}:{target}"),
+                p,
+                target,
+                CueCommand::ExportJson,
+            );
             let cand = bin_runner.run_case(&case).unwrap();
             let go = oracle.run_reference(&case).unwrap();
             let diff = oracle.compare_outcomes(&case.id, CueCommand::ExportJson, &cand, &go);

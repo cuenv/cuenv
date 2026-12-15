@@ -137,8 +137,11 @@ pub fn config_dir(env: &Environment) -> Result<PathBuf, LoaderError> {
                 .ok_or("neither $XDG_CONFIG_HOME nor $HOME are defined"),
         }
     };
-    base.map(|dir| dir.join("cue"))
-        .map_err(|e| auth_error(format!("cannot determine system config directory (consider setting $CUE_CONFIG_DIR): {e}")))
+    base.map(|dir| dir.join("cue")).map_err(|e| {
+        auth_error(format!(
+            "cannot determine system config directory (consider setting $CUE_CONFIG_DIR): {e}"
+        ))
+    })
 }
 
 /// `logins.json` in [`config_dir`].
@@ -221,7 +224,9 @@ fn logins_decode_error(bytes: &[u8], path: &Path, error: serde_json::Error) -> S
             _ => None,
         };
         if let Some(kind) = kind {
-            return format!("json: cannot unmarshal {kind} into Go struct field Logins.registries of type map[string]cueconfig.RegistryLogin");
+            return format!(
+                "json: cannot unmarshal {kind} into Go struct field Logins.registries of type map[string]cueconfig.RegistryLogin"
+            );
         }
     }
     format!("invalid {}: {error}", path.display())

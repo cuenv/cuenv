@@ -192,9 +192,18 @@ impl DefaultStdlibPackage {
     }
 
     /// Builder helper to register a pure value-returning function.
-    pub fn with_fn<F>(mut self, symbol: &'static str, min_arity: usize, max_arity: usize, func: F) -> Self
+    pub fn with_fn<F>(
+        mut self,
+        symbol: &'static str,
+        min_arity: usize,
+        max_arity: usize,
+        func: F,
+    ) -> Self
     where
-        F: Fn(&[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> + Send + Sync + 'static,
+        F: Fn(&[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>
+            + Send
+            + Sync
+            + 'static,
     {
         let pkg = self.import_path.clone();
         self.insert_builtin(Arc::new(FnBuiltin::new(
@@ -216,7 +225,10 @@ impl DefaultStdlibPackage {
         func: F,
     ) -> Self
     where
-        F: Fn(&[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> + Send + Sync + 'static,
+        F: Fn(&[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>
+            + Send
+            + Sync
+            + 'static,
     {
         let pkg = self.import_path.clone();
         self.insert_builtin(Arc::new(FnBuiltin::new(
@@ -276,7 +288,10 @@ impl fmt::Debug for PackageSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Loaded(pkg) => f.debug_tuple("Loaded").field(pkg).finish(),
-            Self::Lazy { cell, .. } => f.debug_struct("Lazy").field("loaded", &cell.get().is_some()).finish(),
+            Self::Lazy { cell, .. } => f
+                .debug_struct("Lazy")
+                .field("loaded", &cell.get().is_some())
+                .finish(),
         }
     }
 }
@@ -522,7 +537,7 @@ impl<C: ValidatorConstraint + 'static> ValidatorFn for ZeroArgValidatorBuiltin<C
     fn call(&self, args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
         match args {
             [] => Ok(MaterializedValue::Validator(
-                Arc::clone(&self.constraint) as Arc<dyn ValidatorConstraint>,
+                Arc::clone(&self.constraint) as Arc<dyn ValidatorConstraint>
             )),
             [val] => match self.constraint.validate(*val) {
                 Ok(()) => Ok(MaterializedValue::bool(true)),
@@ -603,9 +618,7 @@ pub struct ParameterizedValidatorBuiltin<F> {
 
 impl<F> ParameterizedValidatorBuiltin<F>
 where
-    F: Fn(&[&dyn ValueView]) -> Result<Arc<dyn ValidatorConstraint>, ValidatorError>
-        + Send
-        + Sync,
+    F: Fn(&[&dyn ValueView]) -> Result<Arc<dyn ValidatorConstraint>, ValidatorError> + Send + Sync,
 {
     pub fn new(
         package_path: impl Into<String>,
@@ -638,9 +651,7 @@ impl<F> fmt::Debug for ParameterizedValidatorBuiltin<F> {
 
 impl<F> ValidatorFn for ParameterizedValidatorBuiltin<F>
 where
-    F: Fn(&[&dyn ValueView]) -> Result<Arc<dyn ValidatorConstraint>, ValidatorError>
-        + Send
-        + Sync,
+    F: Fn(&[&dyn ValueView]) -> Result<Arc<dyn ValidatorConstraint>, ValidatorError> + Send + Sync,
 {
     #[inline]
     fn name(&self) -> &str {
@@ -696,9 +707,7 @@ where
 
 impl<F> BuiltinFn for ParameterizedValidatorBuiltin<F>
 where
-    F: Fn(&[&dyn ValueView]) -> Result<Arc<dyn ValidatorConstraint>, ValidatorError>
-        + Send
-        + Sync,
+    F: Fn(&[&dyn ValueView]) -> Result<Arc<dyn ValidatorConstraint>, ValidatorError> + Send + Sync,
 {
     #[inline]
     fn symbol_name(&self) -> &str {

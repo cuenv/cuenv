@@ -134,9 +134,9 @@ impl CueRegistryConfig {
                 .strip_prefix("invalid module file syntax: ")
                 .and_then(|diagnostic| diagnostic.split_once(":\n"))
             {
-                Some((message, _)) => config_error(format!(
-                    "invalid registry configuration file: {message}"
-                )),
+                Some((message, _)) => {
+                    config_error(format!("invalid registry configuration file: {message}"))
+                }
                 None => LoaderError::PlainDiagnostic(diagnostic),
             },
             LoaderError::InvalidModuleFile { message, .. } => config_error(format!(
@@ -286,7 +286,11 @@ impl CueRegistryConfig {
 
     /// Matches the reference printed by Go `cue mod resolve`, including the empty
     /// prefix separator for hashAsRepo. Use [Self::resolve] for registry requests.
-    pub fn resolve_for_display(&self, base_module: &str, version: &str) -> Option<RegistryLocation> {
+    pub fn resolve_for_display(
+        &self,
+        base_module: &str,
+        version: &str,
+    ) -> Option<RegistryLocation> {
         self.resolve_inner(base_module, version, true)
     }
 
@@ -553,7 +557,10 @@ pub(crate) fn is_valid_repository(path: &str) -> bool {
 
 fn check_module_prefix(prefix: &str) -> Result<(), LoaderError> {
     check_path_without_version(prefix).map_err(|err| {
-        config_error(format!("invalid module path {}: {err}", go_quote(prefix, '"')))
+        config_error(format!(
+            "invalid module path {}: {err}",
+            go_quote(prefix, '"')
+        ))
     })
 }
 

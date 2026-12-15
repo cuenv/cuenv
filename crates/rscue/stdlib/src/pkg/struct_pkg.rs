@@ -2,9 +2,7 @@
 
 use std::sync::Arc;
 
-use rscue_core::value::{
-    ValidatorConstraint, ValidatorError, ValueKind, ValueView, ValueViewExt,
-};
+use rscue_core::value::{ValidatorConstraint, ValidatorError, ValueKind, ValueView, ValueViewExt};
 
 use crate::helpers::{require_i64, require_str, require_struct};
 use crate::traits::{DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage};

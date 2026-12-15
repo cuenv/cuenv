@@ -5,9 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use rscue_core::num::CueInt;
-use rscue_core::value::{
-    BottomKind, MaterializedValue, ValidatorError, ValueKind, ValueView,
-};
+use rscue_core::value::{BottomKind, MaterializedValue, ValidatorError, ValueKind, ValueView};
 
 use crate::helpers::{
     check_not_bottom, cue_values_cmp, cue_values_equal, materialize_view, require_str,
@@ -481,7 +479,10 @@ fn split_assign_outside_quotes<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a
             b'(' if !in_dq && !in_bt => depth += 1,
             b')' if !in_dq && !in_bt => depth = depth.saturating_sub(1),
             _ if !in_dq && !in_bt && depth == 0 && s[i..].starts_with(op) => {
-                if op == "=" && (bytes.get(i + 1) == Some(&b'=') || (i > 0 && matches!(bytes[i - 1], b':' | b'!' | b'<' | b'>' | b'='))) {
+                if op == "="
+                    && (bytes.get(i + 1) == Some(&b'=')
+                        || (i > 0 && matches!(bytes[i - 1], b':' | b'!' | b'<' | b'>' | b'=')))
+                {
                     i += 1;
                     continue;
                 }
@@ -711,7 +712,9 @@ impl<'a> EvalCtx<'a> {
             return;
         }
         for scope in self.vars.iter_mut().rev() {
-            if let std::collections::hash_map::Entry::Occupied(mut entry) = scope.entry(name.clone()) {
+            if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                scope.entry(name.clone())
+            {
                 entry.insert(val);
                 return;
             }
@@ -824,7 +827,8 @@ fn eval_nodes(
                             && count > 0
                         {
                             for i in 0..count {
-                                entries.push((MaterializedValue::int(i), MaterializedValue::int(i)));
+                                entries
+                                    .push((MaterializedValue::int(i), MaterializedValue::int(i)));
                             }
                         }
                     }
@@ -978,7 +982,10 @@ fn lookup_chain(
             _ => {
                 return Err(ValidatorError::new(
                     BottomKind::EvalError,
-                    format!("text/template: can't evaluate field {f} in type {:?}", cur.kind()),
+                    format!(
+                        "text/template: can't evaluate field {f} in type {:?}",
+                        cur.kind()
+                    ),
                 ));
             }
         }
@@ -986,7 +993,10 @@ fn lookup_chain(
     materialize_view(cur)
 }
 
-fn call_tpl_fn(name: &str, args: &[MaterializedValue]) -> Result<MaterializedValue, ValidatorError> {
+fn call_tpl_fn(
+    name: &str,
+    args: &[MaterializedValue],
+) -> Result<MaterializedValue, ValidatorError> {
     match name {
         "and" => {
             let mut last = MaterializedValue::bool(false);
@@ -1096,11 +1106,20 @@ fn call_tpl_fn(name: &str, args: &[MaterializedValue]) -> Result<MaterializedVal
             for idx_val in &args[1..] {
                 match (&cur, idx_val) {
                     (MaterializedValue::List(l), MaterializedValue::Int(Some(i))) => {
-                        let idx = i.to_i64().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| {
-                            ValidatorError::new(BottomKind::EvalError, "text/template: index out of range")
-                        })?;
+                        let idx = i
+                            .to_i64()
+                            .and_then(|v| usize::try_from(v).ok())
+                            .ok_or_else(|| {
+                                ValidatorError::new(
+                                    BottomKind::EvalError,
+                                    "text/template: index out of range",
+                                )
+                            })?;
                         cur = l.elements.get(idx).cloned().ok_or_else(|| {
-                            ValidatorError::new(BottomKind::EvalError, "text/template: index out of range")
+                            ValidatorError::new(
+                                BottomKind::EvalError,
+                                "text/template: index out of range",
+                            )
                         })?;
                     }
                     (MaterializedValue::Struct(s), MaterializedValue::String(Some(k))) => {
@@ -1258,10 +1277,7 @@ fn is_truthy(v: &MaterializedValue) -> bool {
         MaterializedValue::String(Some(s)) => !s.is_empty(),
         MaterializedValue::Bytes(Some(b)) => !b.is_empty(),
         MaterializedValue::List(l) => !l.elements.is_empty(),
-        MaterializedValue::Struct(s) => s
-            .fields
-            .values()
-            .any(|(i, _)| i.is_exported_data()),
+        MaterializedValue::Struct(s) => s.fields.values().any(|(i, _)| i.is_exported_data()),
         _ => false,
     }
 }

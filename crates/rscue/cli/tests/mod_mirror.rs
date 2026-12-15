@@ -192,9 +192,17 @@ fn mirror_rejects_invalid_oci_repository_names_for_canonical_versions() {
     let source = MockRegistry::start();
     let destination = MockRegistry::start();
 
-    for module in ["Example.COM/c", "example.com/Foo", "example.com/c_", "example.com/-c"] {
+    for module in [
+        "Example.COM/c",
+        "example.com/Foo",
+        "example.com/c_",
+        "example.com/-c",
+    ] {
         let version = format!("{module}@v0.0.1");
-        let output = mirror(&source.host(), &["-n", "--to", &destination.host(), &version]);
+        let output = mirror(
+            &source.host(),
+            &["-n", "--to", &destination.host(), &version],
+        );
         assert_output(
             output,
             1,
@@ -212,7 +220,10 @@ fn mirror_rejects_invalid_oci_repository_names_for_canonical_versions() {
 fn mirror_reports_an_empty_module_path_as_not_found() {
     let source = MockRegistry::start();
     let destination = MockRegistry::start();
-    let output = mirror(&source.host(), &["-n", "--to", &destination.host(), "@v0.0.1"]);
+    let output = mirror(
+        &source.host(),
+        &["-n", "--to", &destination.host(), "@v0.0.1"],
+    );
     assert_output(output, 1, "", "module @v0.0.1 not found\n");
 }
 

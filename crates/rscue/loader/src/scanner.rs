@@ -203,13 +203,12 @@ impl<'a> Scanner<'a> {
                     self.cursor.pos = checkpoint;
                     return Ok(());
                 }
-                let (ident, ident_range) = self.scan_ident().ok_or_else(|| {
-                    LoaderError::SyntaxError {
+                let (ident, ident_range) =
+                    self.scan_ident().ok_or_else(|| LoaderError::SyntaxError {
                         path: self.path.to_path_buf(),
                         message: "expected identifier after 'package'".to_owned(),
                         span: None,
-                    }
-                })?;
+                    })?;
                 header.package = Some(ident.to_owned());
                 header.package_range = Some(ident_range);
                 break;
@@ -288,13 +287,11 @@ impl<'a> Scanner<'a> {
             && b != b'#'
             && b != b'\''
         {
-            let (ident, _) = self
-                .scan_ident()
-                .ok_or_else(|| LoaderError::SyntaxError {
-                    path: self.path.to_path_buf(),
-                    message: "expected import alias or string path".to_owned(),
-                    span: None,
-                })?;
+            let (ident, _) = self.scan_ident().ok_or_else(|| LoaderError::SyntaxError {
+                path: self.path.to_path_buf(),
+                message: "expected import alias or string path".to_owned(),
+                span: None,
+            })?;
             self.cursor.skip_trivia(false);
             return Ok(Some(ident.to_owned()));
         }

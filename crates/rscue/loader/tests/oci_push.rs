@@ -243,14 +243,20 @@ fn push_follows_redirects_for_an_empty_post_and_a_replayable_put() {
     client.push_manifest(&loc, b"{}").unwrap();
 
     let requests = server.join().unwrap();
-    assert_eq!(requests[0].start, "POST /v2/example.test/pkg/blobs/uploads/");
+    assert_eq!(
+        requests[0].start,
+        "POST /v2/example.test/pkg/blobs/uploads/"
+    );
     assert_eq!(requests[1].start, "POST /redirected/start");
     assert_eq!(
         requests[2].start,
         "PUT /redirected/finish?state=abc&digest=sha256%3A44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
     );
     assert_eq!(requests[3].start, "PUT /redirected/finish?state=def");
-    assert_eq!(requests[4].start, "PUT /v2/example.test/pkg/manifests/v0.0.1");
+    assert_eq!(
+        requests[4].start,
+        "PUT /v2/example.test/pkg/manifests/v0.0.1"
+    );
     assert_eq!(requests[5].start, "PUT /redirected/tag");
     for request in &requests[2..] {
         assert_eq!(request.body, b"{}");
@@ -258,7 +264,10 @@ fn push_follows_redirects_for_an_empty_post_and_a_replayable_put() {
     }
     assert_eq!(requests[3].range, "0-1");
     assert_eq!(requests[3].content_type, "application/octet-stream");
-    assert_eq!(requests[5].content_type, "application/vnd.oci.image.manifest.v1+json");
+    assert_eq!(
+        requests[5].content_type,
+        "application/vnd.oci.image.manifest.v1+json"
+    );
 }
 
 #[test]
@@ -351,14 +360,22 @@ fn download_follows_storage_redirects_with_credentials_for_each_authority() {
         CueRegistryConfig::parse(&format!("{origin_addr}+insecure")).unwrap(),
         Environment::from_vars([("DOCKER_AUTH_CONFIG", auth_config)]),
     );
-    let origin = serve(origin, &[
-        "302 Found\r\nLocation: /local",
-        &format!("307 Temporary Redirect\r\nLocation: http://{storage_addr}/blob"),
-    ]);
+    let origin = serve(
+        origin,
+        &[
+            "302 Found\r\nLocation: /local",
+            &format!("307 Temporary Redirect\r\nLocation: http://{storage_addr}/blob"),
+        ],
+    );
     let storage = serve(storage, &["200 OK\r\nContent-Length: 0"]);
     let digest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-    assert!(client.download_blob("example.test/pkg", "v0.0.1", digest).unwrap().is_empty());
+    assert!(
+        client
+            .download_blob("example.test/pkg", "v0.0.1", digest)
+            .unwrap()
+            .is_empty()
+    );
 
     let origin = origin.join().unwrap();
     assert_eq!(origin[1].start, "GET /local");

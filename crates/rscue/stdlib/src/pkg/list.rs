@@ -131,11 +131,7 @@ fn ascending_template() -> MaterializedValue {
     ]);
     MaterializedValue::Struct(
         MaterializedStruct::new()
-            .with_attr(Attr::new(
-                "rscue_cmp",
-                "ascending",
-                "@rscue_cmp(ascending)",
-            ))
+            .with_attr(Attr::new("rscue_cmp", "ascending", "@rscue_cmp(ascending)"))
             .with_field("T", number_or_string.clone())
             .with_field("x", number_or_string.clone())
             .with_field("y", number_or_string)
@@ -512,10 +508,7 @@ fn drop_elems(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
     let elems = require_closed_list(args[0], "list.Drop")?;
     let n = require_i64(args[1], "list.Drop n")?;
     if n < 0 {
-        return Err(ValidatorError::new(
-            BottomKind::EvalError,
-            "negative index",
-        ));
+        return Err(ValidatorError::new(BottomKind::EvalError, "negative index"));
     }
     let start = (n as usize).min(elems.len());
     let mut out = Vec::with_capacity(elems.len() - start);
@@ -529,10 +522,7 @@ fn take(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let elems = require_closed_list(args[0], "list.Take")?;
     let n = require_i64(args[1], "list.Take n")?;
     if n < 0 {
-        return Err(ValidatorError::new(
-            BottomKind::EvalError,
-            "negative index",
-        ));
+        return Err(ValidatorError::new(BottomKind::EvalError, "negative index"));
     }
     let count = (n as usize).min(elems.len());
     let mut out = Vec::with_capacity(count);
@@ -547,10 +537,7 @@ fn slice(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let i = require_i64(args[1], "list.Slice i")?;
     let j = require_i64(args[2], "list.Slice j")?;
     if i < 0 {
-        return Err(ValidatorError::new(
-            BottomKind::EvalError,
-            "negative index",
-        ));
+        return Err(ValidatorError::new(BottomKind::EvalError, "negative index"));
     }
     if i > j {
         return Err(ValidatorError::new(
@@ -575,10 +562,7 @@ fn repeat(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> 
     let elems = require_closed_list(args[0], "list.Repeat")?;
     let count = require_i64(args[1], "list.Repeat count")?;
     if count < 0 {
-        return Err(ValidatorError::new(
-            BottomKind::EvalError,
-            "negative count",
-        ));
+        return Err(ValidatorError::new(BottomKind::EvalError, "negative count"));
     }
     if count > MAX_REPEAT_COUNT {
         return Err(ValidatorError::new(

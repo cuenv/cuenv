@@ -103,9 +103,12 @@ fn reference(
     version: &str,
     arg: &str,
 ) -> Result<String, String> {
-    let location = config
-        .resolve_for_display(base, version)
-        .ok_or_else(|| format!("no registry found for module {}", module::go_quote(arg, '"')))?;
+    let location = config.resolve_for_display(base, version).ok_or_else(|| {
+        format!(
+            "no registry found for module {}",
+            module::go_quote(arg, '"')
+        )
+    })?;
     let mut reference = format!("{}/{}", location.host, location.repository);
     if !version.is_empty() {
         reference.push(':');

@@ -395,7 +395,11 @@ impl ValidatorConstraint for FqdnValidator {
         } else {
             Err(ValidatorError::conflict(format!(
                 "{s:?} is not a valid {}",
-                if self.abs_only { "absolute domain" } else { "FQDN" }
+                if self.abs_only {
+                    "absolute domain"
+                } else {
+                    "FQDN"
+                }
             )))
         }
     }
@@ -803,7 +807,10 @@ fn parse_cidr(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
             let mask_ip = Ipv4Addr::from(mask_u32);
             let bcast_ip = Ipv4Addr::from(u32::from(v4) | !mask_u32);
             st = st
-                .with_field("prefix_mask", MaterializedValue::string(mask_ip.to_string()))
+                .with_field(
+                    "prefix_mask",
+                    MaterializedValue::string(mask_ip.to_string()),
+                )
                 .with_field("prefix_len", MaterializedValue::int(cidr.bits as i64))
                 .with_field("prefix_addr", MaterializedValue::string(v4.to_string()))
                 .with_field(
@@ -819,7 +826,10 @@ fn parse_cidr(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
             };
             let mask_ip = Ipv6Addr::from(mask_u128);
             st = st
-                .with_field("prefix_mask", MaterializedValue::string(mask_ip.to_string()))
+                .with_field(
+                    "prefix_mask",
+                    MaterializedValue::string(mask_ip.to_string()),
+                )
                 .with_field("prefix_len", MaterializedValue::int(cidr.bits as i64))
                 .with_field("prefix_addr", MaterializedValue::string(v6.to_string()));
         }
@@ -889,7 +899,9 @@ fn join_host_port(args: &[&dyn ValueView]) -> Result<MaterializedValue, Validato
                 .to_string()
         }
         k if is_incomplete_kind(k) => {
-            return Err(ValidatorError::incomplete("incomplete host in JoinHostPort"));
+            return Err(ValidatorError::incomplete(
+                "incomplete host in JoinHostPort",
+            ));
         }
         k => {
             return Err(ValidatorError::new(
@@ -910,7 +922,9 @@ fn join_host_port(args: &[&dyn ValueView]) -> Result<MaterializedValue, Validato
         }
         ValueKind::Int => require_i64(p_view, "net.JoinHostPort port")?.to_string(),
         k if is_incomplete_kind(k) => {
-            return Err(ValidatorError::incomplete("incomplete port in JoinHostPort"));
+            return Err(ValidatorError::incomplete(
+                "incomplete port in JoinHostPort",
+            ));
         }
         k => {
             return Err(ValidatorError::new(
@@ -973,16 +987,28 @@ fn percent_unescape(s: &str, plus_as_space: bool) -> Result<String, ValidatorErr
             }
             b'%' => {
                 let h1 = bytes.get(i + 1).copied().ok_or_else(|| {
-                    ValidatorError::new(BottomKind::EvalError, format!("invalid URL escape in {s:?}"))
+                    ValidatorError::new(
+                        BottomKind::EvalError,
+                        format!("invalid URL escape in {s:?}"),
+                    )
                 })?;
                 let h2 = bytes.get(i + 2).copied().ok_or_else(|| {
-                    ValidatorError::new(BottomKind::EvalError, format!("invalid URL escape in {s:?}"))
+                    ValidatorError::new(
+                        BottomKind::EvalError,
+                        format!("invalid URL escape in {s:?}"),
+                    )
                 })?;
                 let d1 = (h1 as char).to_digit(16).ok_or_else(|| {
-                    ValidatorError::new(BottomKind::EvalError, format!("invalid URL escape in {s:?}"))
+                    ValidatorError::new(
+                        BottomKind::EvalError,
+                        format!("invalid URL escape in {s:?}"),
+                    )
                 })?;
                 let d2 = (h2 as char).to_digit(16).ok_or_else(|| {
-                    ValidatorError::new(BottomKind::EvalError, format!("invalid URL escape in {s:?}"))
+                    ValidatorError::new(
+                        BottomKind::EvalError,
+                        format!("invalid URL escape in {s:?}"),
+                    )
                 })?;
                 out.push(((d1 << 4) | d2) as u8);
                 i += 3;

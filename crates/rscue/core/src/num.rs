@@ -784,9 +784,7 @@ impl NumericOps for CueNumericOps {
     fn mul(&self, lhs: &CueNumber, rhs: &CueNumber) -> Result<CueNumber, NumericError> {
         match (lhs, rhs) {
             (CueNumber::Int(a), CueNumber::Int(b)) => Ok(CueNumber::Int(a.mul_int(b))),
-            _ => Ok(CueNumber::Float(
-                lhs.to_float().mul_exact(&rhs.to_float())?,
-            )),
+            _ => Ok(CueNumber::Float(lhs.to_float().mul_exact(&rhs.to_float())?)),
         }
     }
 
@@ -1008,7 +1006,11 @@ fn split_multiplier(rest: &str) -> Option<(&str, Multiplier)> {
     None
 }
 
-fn validate_and_strip_underscores<F>(s: &str, is_digit: F, orig: &str) -> Result<String, NumericError>
+fn validate_and_strip_underscores<F>(
+    s: &str,
+    is_digit: F,
+    orig: &str,
+) -> Result<String, NumericError>
 where
     F: Fn(char) -> bool,
 {
@@ -1073,8 +1075,8 @@ fn parse_decimal_int(rest: &str, neg: bool, orig: &str) -> Result<CueInt, Numeri
     {
         return Ok(CueInt::Small(if neg { -val } else { val }));
     }
-    let big = BigInt::from_str(&clean)
-        .map_err(|_| NumericError::InvalidLiteral(orig.to_string()))?;
+    let big =
+        BigInt::from_str(&clean).map_err(|_| NumericError::InvalidLiteral(orig.to_string()))?;
     Ok(CueInt::from_bigint(if neg { -big } else { big }))
 }
 
@@ -1193,8 +1195,8 @@ fn parse_float_body(rest: &str, neg: bool, orig: &str) -> Result<CueFloat, Numer
         clean.push_str(&ec);
     }
 
-    let bd = BigDecimal::from_str(&clean)
-        .map_err(|_| NumericError::InvalidLiteral(orig.to_string()))?;
+    let bd =
+        BigDecimal::from_str(&clean).map_err(|_| NumericError::InvalidLiteral(orig.to_string()))?;
     if bd.fractional_digit_count().unsigned_abs() > MAX_FLOAT_EXPONENT as u64 && bd.is_zero() {
         return Ok(CueFloat::zero());
     }
@@ -1207,18 +1209,21 @@ mod tests {
 
     #[test]
     fn parse_cue_numbers_radices_and_multipliers() {
-        assert_eq!(parse_cue_number("0").unwrap(), CueNumber::Int(CueInt::Small(0)));
+        assert_eq!(
+            parse_cue_number("0").unwrap(),
+            CueNumber::Int(CueInt::Small(0))
+        );
         assert_eq!(
             parse_cue_number("1_000_000").unwrap(),
             CueNumber::Int(CueInt::Small(1_000_000))
         );
         assert_eq!(
             parse_cue_number("0xBad_Face").unwrap(),
-            CueNumber::Int(CueInt::Small(0x00BA_DFACE))
+            CueNumber::Int(CueInt::Small(0x00ba_dface))
         );
         assert_eq!(
             parse_cue_number("0Xff_00").unwrap(),
-            CueNumber::Int(CueInt::Small(0xFF00))
+            CueNumber::Int(CueInt::Small(0xff00))
         );
         assert_eq!(
             parse_cue_number("0o7_5_5").unwrap(),
@@ -1271,7 +1276,9 @@ mod tests {
         assert!(parse_cue_number("1e3").unwrap().is_float());
 
         // Invalid literals
-        for bad in ["", "01", "1_", "_1", "1__0", "0x_1", "1.K", "1e", "1e_2", "-"] {
+        for bad in [
+            "", "01", "1_", "_1", "1__0", "0x_1", "1.K", "1e", "1e_2", "-",
+        ] {
             assert!(
                 parse_cue_number(bad).is_err(),
                 "expected '{bad}' to be rejected"
@@ -1375,7 +1382,10 @@ mod tests {
         let min = CueInt::Small(i128::MIN);
         let neg_min = min.checked_neg();
         assert!(matches!(neg_min, CueInt::Big(_)));
-        assert_eq!(neg_min.to_string(), "170141183460469231731687303715884105728");
+        assert_eq!(
+            neg_min.to_string(),
+            "170141183460469231731687303715884105728"
+        );
 
         // Multiplication overflow promotes
         let big_prod = CueInt::Small(1_i128 << 100).mul_int(&CueInt::Small(1_i128 << 100));
@@ -1459,7 +1469,11 @@ mod tests {
         let one = CueNumber::Int(CueInt::Small(1));
         let three = CueNumber::Int(CueInt::Small(3));
         let third = ops.div_float(&one, &three).unwrap();
-        assert!(third.to_plain_string().starts_with("0.333333333333333333333333333333"));
+        assert!(
+            third
+                .to_plain_string()
+                .starts_with("0.333333333333333333333333333333")
+        );
         assert!(third.to_plain_string().len() >= 100);
     }
 
@@ -1483,7 +1497,8 @@ mod tests {
             "340282366920938463463374607431768211456"
         );
 
-        let huge_dec = parse_cue_number("1_000_000_000_000_000_000_000_000_000_000_000_000_000").unwrap();
+        let huge_dec =
+            parse_cue_number("1_000_000_000_000_000_000_000_000_000_000_000_000_000").unwrap();
         assert!(matches!(huge_dec, CueNumber::Int(CueInt::Big(_))));
 
         // Additional fractional SI/IEC truncation cases

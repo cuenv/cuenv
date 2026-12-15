@@ -22,7 +22,8 @@ fn go_cue_export_json(work_dir: &Path, target: &str) -> Result<serde_json::Value
 
 #[test]
 fn real_world_tartan_types_valid_and_invalid_and_differential_oracle() {
-    let tartan_dir = Path::new("/home/antigravity/fixtures/rawkode-academy/projects/tartan/cue/types");
+    let tartan_dir =
+        Path::new("/home/antigravity/fixtures/rawkode-academy/projects/tartan/cue/types");
     if !tartan_dir.exists() {
         return;
     }
@@ -126,7 +127,8 @@ fn real_world_rawkode_academy_and_intar_dev_differential() {
         // `./infrastructure/bootstrap` imports dynamically generated Terraform provider schemas
         // (`registry.terraform.io/...`) that are not present in `cue.mod`; both Rscue and Go `cue`
         // must fail loading it with a missing-module error.
-        let bootstrap_rscue = evaluator.eval_dir(rawkode_root, &["./infrastructure/bootstrap"], &opts);
+        let bootstrap_rscue =
+            evaluator.eval_dir(rawkode_root, &["./infrastructure/bootstrap"], &opts);
         assert!(bootstrap_rscue.is_err());
         if has_go_cue {
             let bootstrap_go = go_cue_export_json(rawkode_root, "./infrastructure/bootstrap");
@@ -159,7 +161,11 @@ fn print_json_diff(path: &str, lhs: &serde_json::Value, rhs: &serde_json::Value)
     match (lhs, rhs) {
         (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
             for (k, va) in a {
-                let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                let p = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
                 if let Some(vb) = b.get(k) {
                     print_json_diff(&p, va, vb);
                 } else {
@@ -168,7 +174,11 @@ fn print_json_diff(path: &str, lhs: &serde_json::Value, rhs: &serde_json::Value)
             }
             for (k, vb) in b {
                 if !a.contains_key(k) {
-                    let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                    let p = if path.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{path}.{k}")
+                    };
                     eprintln!("DIFF MISSING IN RSCUE at {p}: {vb}");
                 }
             }

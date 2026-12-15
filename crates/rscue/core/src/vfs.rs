@@ -107,7 +107,11 @@ pub trait FileSystem: Send + Sync {
 
     /// Reads metadata without opening the file or following a final symlink.
     fn symlink_metadata(&self, path: &Path) -> Result<FileMetadata, VfsError> {
-        Err(VfsError::new(VfsErrorKind::Io, path, "metadata not supported"))
+        Err(VfsError::new(
+            VfsErrorKind::Io,
+            path,
+            "metadata not supported",
+        ))
     }
 
     /// Reads at most `limit` bytes from a file.
@@ -372,7 +376,9 @@ impl FileSystem for OsFileSystem {
         let metadata = std::fs::symlink_metadata(path).map_err(|e| VfsError::from_io(path, e))?;
         let kind = metadata.file_type();
         Ok(if kind.is_file() {
-            FileMetadata::File { len: metadata.len() }
+            FileMetadata::File {
+                len: metadata.len(),
+            }
         } else if kind.is_dir() {
             FileMetadata::Directory
         } else if kind.is_symlink() {
@@ -420,7 +426,9 @@ impl FileSystem for OsFileSystem {
         for item in read_dir {
             let entry = item.map_err(|e| VfsError::from_io(path, e))?;
             let entry_path = entry.path();
-            let file_type = entry.file_type().map_err(|e| VfsError::from_io(&entry_path, e))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|e| VfsError::from_io(&entry_path, e))?;
             let file_name = entry.file_name().to_string_lossy().into_owned();
             entries.push(DirEntry {
                 path: entry_path,
@@ -495,8 +503,10 @@ impl FileSystem for OsFileSystem {
             scan.subdirs.push(entry.path());
         }
         if has_target_marker && saw_target_dir {
-            scan.subdirs
-                .retain(|p| p.file_name().is_none_or(|n| n.as_encoded_bytes() != b"target"));
+            scan.subdirs.retain(|p| {
+                p.file_name()
+                    .is_none_or(|n| n.as_encoded_bytes() != b"target")
+            });
         }
         if has_zig_marker && saw_zig_dir {
             scan.subdirs.retain(|p| {
@@ -605,12 +615,18 @@ impl FileSystem for MemoryFileSystem {
         let norm = normalize_virtual_path(path);
         let guard = self.inner.read().expect("MemoryFileSystem lock poisoned");
         if let Some(data) = guard.files.get(&norm) {
-            return Ok(FileMetadata::File { len: data.len() as u64 });
+            return Ok(FileMetadata::File {
+                len: data.len() as u64,
+            });
         }
         if guard.dirs.contains(&norm) {
             return Ok(FileMetadata::Directory);
         }
-        Err(VfsError::new(VfsErrorKind::NotFound, path, "file not found"))
+        Err(VfsError::new(
+            VfsErrorKind::NotFound,
+            path,
+            "file not found",
+        ))
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -788,7 +804,8 @@ mod tests {
         assert!(fs.is_file(Path::new("/pkg/main.cue")));
 
         assert_eq!(
-            fs.read_to_string(Path::new("/pkg/./sub/../main.cue")).unwrap(),
+            fs.read_to_string(Path::new("/pkg/./sub/../main.cue"))
+                .unwrap(),
             "package pkg\na: 1\n"
         );
         assert_eq!(
@@ -796,7 +813,9 @@ mod tests {
             PathBuf::from("/pkg/main.cue")
         );
         assert_eq!(
-            fs.canonicalize(Path::new("/does/not/exist")).unwrap_err().kind,
+            fs.canonicalize(Path::new("/does/not/exist"))
+                .unwrap_err()
+                .kind,
             VfsErrorKind::NotFound
         );
 
@@ -814,7 +833,9 @@ mod tests {
             vec![0xff, 0xfe]
         );
         assert_eq!(
-            fs.read_to_string(Path::new("/bin/raw.dat")).unwrap_err().kind,
+            fs.read_to_string(Path::new("/bin/raw.dat"))
+                .unwrap_err()
+                .kind,
             VfsErrorKind::InvalidUtf8
         );
 

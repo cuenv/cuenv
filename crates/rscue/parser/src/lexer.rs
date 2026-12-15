@@ -41,17 +41,69 @@ static ASCII_IDENT_CONT: [bool; 256] = {
 
 /// Unicode General Category `Nd` (Decimal_Number) code point ranges (`>= 0x80`).
 static UNICODE_ND_RANGES: [(u32, u32); 63] = [
-    (0x0660, 0x0669), (0x06F0, 0x06F9), (0x07C0, 0x07C9), (0x0966, 0x096F), (0x09E6, 0x09EF), (0x0A66, 0x0A6F),
-    (0x0AE6, 0x0AEF), (0x0B66, 0x0B6F), (0x0BE6, 0x0BEF), (0x0C66, 0x0C6F), (0x0CE6, 0x0CEF), (0x0D66, 0x0D6F),
-    (0x0DE6, 0x0DEF), (0x0E50, 0x0E59), (0x0ED0, 0x0ED9), (0x0F20, 0x0F29), (0x1040, 0x1049), (0x1090, 0x1099),
-    (0x17E0, 0x17E9), (0x1810, 0x1819), (0x1946, 0x194F), (0x19D0, 0x19D9), (0x1A80, 0x1A89), (0x1A90, 0x1A99),
-    (0x1B50, 0x1B59), (0x1BB0, 0x1BB9), (0x1C40, 0x1C49), (0x1C50, 0x1C59), (0xA620, 0xA629), (0xA8D0, 0xA8D9),
-    (0xA900, 0xA909), (0xA9D0, 0xA9D9), (0xA9F0, 0xA9F9), (0xAA50, 0xAA59), (0xABF0, 0xABF9), (0xFF10, 0xFF19),
-    (0x104A0, 0x104A9), (0x10D30, 0x10D39), (0x11066, 0x1106F), (0x110F0, 0x110F9), (0x11136, 0x1113F), (0x111D0, 0x111D9),
-    (0x112F0, 0x112F9), (0x11450, 0x11459), (0x114D0, 0x114D9), (0x11650, 0x11659), (0x116C0, 0x116C9), (0x11730, 0x11739),
-    (0x118E0, 0x118E9), (0x11950, 0x11959), (0x11C50, 0x11C59), (0x11D50, 0x11D59), (0x11DA0, 0x11DA9), (0x11F50, 0x11F59),
-    (0x16A60, 0x16A69), (0x16AC0, 0x16AC9), (0x16B50, 0x16B59), (0x1D7CE, 0x1D7FF), (0x1E140, 0x1E149), (0x1E2F0, 0x1E2F9),
-    (0x1E4F0, 0x1E4F9), (0x1E950, 0x1E959), (0x1FBF0, 0x1FBF9),
+    (0x0660, 0x0669),
+    (0x06f0, 0x06f9),
+    (0x07c0, 0x07c9),
+    (0x0966, 0x096f),
+    (0x09e6, 0x09ef),
+    (0x0a66, 0x0a6f),
+    (0x0ae6, 0x0aef),
+    (0x0b66, 0x0b6f),
+    (0x0be6, 0x0bef),
+    (0x0c66, 0x0c6f),
+    (0x0ce6, 0x0cef),
+    (0x0d66, 0x0d6f),
+    (0x0de6, 0x0def),
+    (0x0e50, 0x0e59),
+    (0x0ed0, 0x0ed9),
+    (0x0f20, 0x0f29),
+    (0x1040, 0x1049),
+    (0x1090, 0x1099),
+    (0x17e0, 0x17e9),
+    (0x1810, 0x1819),
+    (0x1946, 0x194f),
+    (0x19d0, 0x19d9),
+    (0x1a80, 0x1a89),
+    (0x1a90, 0x1a99),
+    (0x1b50, 0x1b59),
+    (0x1bb0, 0x1bb9),
+    (0x1c40, 0x1c49),
+    (0x1c50, 0x1c59),
+    (0xa620, 0xa629),
+    (0xa8d0, 0xa8d9),
+    (0xa900, 0xa909),
+    (0xa9d0, 0xa9d9),
+    (0xa9f0, 0xa9f9),
+    (0xaa50, 0xaa59),
+    (0xabf0, 0xabf9),
+    (0xff10, 0xff19),
+    (0x104a0, 0x104a9),
+    (0x10d30, 0x10d39),
+    (0x11066, 0x1106f),
+    (0x110f0, 0x110f9),
+    (0x11136, 0x1113f),
+    (0x111d0, 0x111d9),
+    (0x112f0, 0x112f9),
+    (0x11450, 0x11459),
+    (0x114d0, 0x114d9),
+    (0x11650, 0x11659),
+    (0x116c0, 0x116c9),
+    (0x11730, 0x11739),
+    (0x118e0, 0x118e9),
+    (0x11950, 0x11959),
+    (0x11c50, 0x11c59),
+    (0x11d50, 0x11d59),
+    (0x11da0, 0x11da9),
+    (0x11f50, 0x11f59),
+    (0x16a60, 0x16a69),
+    (0x16ac0, 0x16ac9),
+    (0x16b50, 0x16b59),
+    (0x1d7ce, 0x1d7ff),
+    (0x1e140, 0x1e149),
+    (0x1e2f0, 0x1e2f9),
+    (0x1e4f0, 0x1e4f9),
+    (0x1e950, 0x1e959),
+    (0x1fbf0, 0x1fbf9),
 ];
 
 #[inline]
@@ -97,7 +149,7 @@ fn digit_val(b: u8) -> u8 {
         b'0'..=b'9' => b - b'0',
         b'a'..=b'f' => b - b'a' + 10,
         b'A'..=b'F' => b - b'A' + 10,
-        _ => 0xFF,
+        _ => 0xff,
     }
 }
 
@@ -217,7 +269,13 @@ impl<'src> CueLexer<'src> {
     }
 
     #[inline]
-    fn emit_token(&mut self, kind: TokenKind, start: usize, end: usize, flags: TokenFlags) -> Token<'src> {
+    fn emit_token(
+        &mut self,
+        kind: TokenKind,
+        start: usize,
+        end: usize,
+        flags: TokenFlags,
+    ) -> Token<'src> {
         if self.config.insert_commas {
             self.insert_eol = kind.triggers_comma();
         }
@@ -300,7 +358,10 @@ impl<'src> CueLexer<'src> {
         }
         if self.bytes.get(start + 1) == Some(&b'|') {
             self.pos = start + 2;
-            diags.error(self.span(start, self.pos), "illegal token '_|'; expected '_'");
+            diags.error(
+                self.span(start, self.pos),
+                "illegal token '_|'; expected '_'",
+            );
             return Token::new(
                 TokenKind::Illegal,
                 &self.src[start..self.pos],
@@ -329,10 +390,7 @@ impl<'src> CueLexer<'src> {
             self.pos += 1;
             self.scan_ascii_or_unicode_ident(start);
             let bad = &self.src[start..self.pos];
-            diags.error(
-                self.span(start, self.pos),
-                format!("illegal token {bad:?}"),
-            );
+            diags.error(self.span(start, self.pos), format!("illegal token {bad:?}"));
             return Token::new(
                 TokenKind::Illegal,
                 bad,
@@ -358,7 +416,8 @@ impl<'src> CueLexer<'src> {
             if self.pos < self.bytes.len() {
                 let b = self.bytes[self.pos];
                 if !b.is_ascii_digit()
-                    && !(b >= 0x80 && is_unicode_digit(self.src[self.pos..].chars().next().unwrap()))
+                    && !(b >= 0x80
+                        && is_unicode_digit(self.src[self.pos..].chars().next().unwrap()))
                 {
                     self.scan_ascii_or_unicode_ident(start);
                 }
@@ -486,8 +545,8 @@ impl<'src> CueLexer<'src> {
                 return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
             }
 
-            let next_is_frac_or_exp = self.pos < self.bytes.len()
-                && matches!(self.bytes[self.pos], b'.' | b'e' | b'E');
+            let next_is_frac_or_exp =
+                self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b'.' | b'e' | b'E');
             if allow_float_or_si && next_is_frac_or_exp {
                 return self.scan_number_fraction_and_suffix(start, diags);
             }
@@ -577,10 +636,7 @@ impl<'src> CueLexer<'src> {
         }
 
         let mut quote_count = 1usize;
-        while quote_count < 3
-            && self.pos < self.bytes.len()
-            && self.bytes[self.pos] == quote_char
-        {
+        while quote_count < 3 && self.pos < self.bytes.len() && self.bytes[self.pos] == quote_char {
             quote_count += 1;
             self.pos += 1;
         }
@@ -643,9 +699,7 @@ impl<'src> CueLexer<'src> {
         if pos + num_hashes > self.bytes.len() {
             return false;
         }
-        self.bytes[pos..pos + num_hashes]
-            .iter()
-            .all(|&b| b == b'#')
+        self.bytes[pos..pos + num_hashes].iter().all(|&b| b == b'#')
     }
 
     #[inline]
@@ -680,7 +734,10 @@ impl<'src> CueLexer<'src> {
         }
 
         if self.pos >= self.bytes.len() {
-            diags.error(self.span(self.pos, self.pos), "escape sequence not terminated");
+            diags.error(
+                self.span(self.pos, self.pos),
+                "escape sequence not terminated",
+            );
             return EscapeOutcome::Invalid;
         }
 
@@ -726,11 +783,11 @@ impl<'src> CueLexer<'src> {
             }
             b'u' => {
                 self.pos += 1;
-                self.scan_escape_digits(esc_pos, 4, 16, 0x10_FFFF, true, diags)
+                self.scan_escape_digits(esc_pos, 4, 16, 0x10_ffff, true, diags)
             }
             b'U' => {
                 self.pos += 1;
-                self.scan_escape_digits(esc_pos, 8, 16, 0x10_FFFF, true, diags)
+                self.scan_escape_digits(esc_pos, 8, 16, 0x10_ffff, true, diags)
             }
             _ => {
                 diags.error(self.span(esc_pos, esc_pos + 1), "unknown escape sequence");
@@ -751,7 +808,10 @@ impl<'src> CueLexer<'src> {
         let mut val = 0u32;
         for _ in 0..count {
             if self.pos >= self.bytes.len() {
-                diags.error(self.span(self.pos, self.pos), "escape sequence not terminated");
+                diags.error(
+                    self.span(self.pos, self.pos),
+                    "escape sequence not terminated",
+                );
                 return EscapeOutcome::Invalid;
             }
             let b = self.bytes[self.pos];
@@ -760,7 +820,10 @@ impl<'src> CueLexer<'src> {
                 let ch_len = if b < 0x80 {
                     1
                 } else {
-                    self.src[self.pos..].chars().next().map_or(1, |c| c.len_utf8())
+                    self.src[self.pos..]
+                        .chars()
+                        .next()
+                        .map_or(1, |c| c.len_utf8())
                 };
                 diags.error(
                     self.span(self.pos, self.pos + ch_len),
@@ -974,7 +1037,7 @@ impl<'src> CueLexer<'src> {
             diags.error(self.span(p, p + 1), "illegal character NUL");
         }
         // Check for UTF-8 BOM (0xEF 0xBB 0xBF) inside non-zero offset slices
-        if memchr(0xEF, slice).is_some()
+        if memchr(0xef, slice).is_some()
             && let Some(rel) = self.src[from..to].find('\u{FEFF}')
         {
             let p = from + rel;
@@ -1193,7 +1256,10 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
                             );
                         }
                         self.pos = start + 2;
-                        diags.error(self.span(start, self.pos), "illegal token '..'; expected '.'");
+                        diags.error(
+                            self.span(start, self.pos),
+                            "illegal token '..'; expected '.'",
+                        );
                         return Token::new(
                             TokenKind::Illegal,
                             &self.src[start..self.pos],
@@ -1298,7 +1364,12 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
                     }
                     if self.bytes.get(start + 1) == Some(&b'~') {
                         self.pos = start + 2;
-                        return self.emit_token(TokenKind::Match, start, self.pos, TokenFlags::NONE);
+                        return self.emit_token(
+                            TokenKind::Match,
+                            start,
+                            self.pos,
+                            TokenFlags::NONE,
+                        );
                     }
                     self.pos = start + 1;
                     return self.emit_token(TokenKind::Eq, start, self.pos, TokenFlags::NONE);
@@ -1364,7 +1435,12 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
                     if is_unicode_letter(ch) {
                         self.pos = start + ch.len_utf8();
                         self.scan_ascii_or_unicode_ident(start);
-                        return self.emit_token(TokenKind::Ident, start, self.pos, TokenFlags::NONE);
+                        return self.emit_token(
+                            TokenKind::Ident,
+                            start,
+                            self.pos,
+                            TokenFlags::NONE,
+                        );
                     }
                     self.pos = start + ch.len_utf8();
                     let msg = match ch {

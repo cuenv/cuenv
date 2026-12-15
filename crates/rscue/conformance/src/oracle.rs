@@ -160,8 +160,8 @@ impl DiffOracle for GoCueOracle {
         candidate: &CaseOutcome,
         reference: &CaseOutcome,
     ) -> DiffResult {
-        let speedup_ratio = (candidate.elapsed_ms > 0.0)
-            .then_some(reference.elapsed_ms / candidate.elapsed_ms);
+        let speedup_ratio =
+            (candidate.elapsed_ms > 0.0).then_some(reference.elapsed_ms / candidate.elapsed_ms);
 
         if candidate.skipped || reference.skipped {
             return DiffResult {
@@ -323,7 +323,9 @@ pub fn json_diff(path: &str, expected: &Value, actual: &Value) -> Option<String>
                         }
                     }
                     (Some(_), None) => return Some(format!("{child}: missing key in candidate")),
-                    (None, Some(_)) => return Some(format!("{child}: unexpected key in candidate")),
+                    (None, Some(_)) => {
+                        return Some(format!("{child}: unexpected key in candidate"));
+                    }
                     (None, None) => {}
                 }
             }
@@ -366,16 +368,22 @@ mod tests {
         assert!(outcome.passed, "stderr: {}", outcome.stderr);
 
         let expected = CaseOutcome::ok("{\"b\":\"hi\",\"a\":3}\n", 1.0);
-        let diff = oracle.compare_outcomes("inline_sum", CueCommand::ExportJson, &expected, &outcome);
+        let diff =
+            oracle.compare_outcomes("inline_sum", CueCommand::ExportJson, &expected, &outcome);
         assert!(diff.matches, "diff: {:?}", diff.diff_summary);
         assert_eq!(diff.kind, DiffKind::JsonStructuralMatch);
 
         // Verify disk fixture against intar-dev if present
         let intar_dir = Path::new("/home/antigravity/fixtures/intar-dev");
         if intar_dir.exists() {
-            let disk_case = TestCaseInput::disk("intar_root", intar_dir, ".", CueCommand::ExportJson);
+            let disk_case =
+                TestCaseInput::disk("intar_root", intar_dir, ".", CueCommand::ExportJson);
             let disk_out = oracle.run_reference(&disk_case).unwrap();
-            assert!(disk_out.passed, "intar-dev export failed: {}", disk_out.stderr);
+            assert!(
+                disk_out.passed,
+                "intar-dev export failed: {}",
+                disk_out.stderr
+            );
         }
     }
 }

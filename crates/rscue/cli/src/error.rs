@@ -90,7 +90,10 @@ pub(crate) fn relative_module_locations(message: &str, cwd: &Path) -> String {
             let path = rawarg::path(file);
             let path = path.as_ref();
             if !path.is_absolute()
-                || !matches!(path.file_name()?.to_str()?, "module.cue" | "local-module.cue")
+                || !matches!(
+                    path.file_name()?.to_str()?,
+                    "module.cue" | "local-module.cue"
+                )
             {
                 return None;
             }

@@ -136,7 +136,11 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
                 .map(|descriptor| self.copy_blob(&target, descriptor)),
         )?;
         let digest = sha256_digest(&module.raw.bytes);
-        if !self.destination.tag_matches(&target.location, &digest).unwrap_or(false) {
+        if !self
+            .destination
+            .tag_matches(&target.location, &digest)
+            .unwrap_or(false)
+        {
             self.write_manifest(
                 &target.location,
                 Some(&target.location.tag),
@@ -159,7 +163,9 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
             // Repair a missing index even when all referenced manifests already exist.
             self.destination
                 .index_referrers(&target.location, &digest, &referrers)
-                .map_err(|error| format!("failed to index referrers: {}", registry_message(&error)))?;
+                .map_err(|error| {
+                    format!("failed to index referrers: {}", registry_message(&error))
+                })?;
         }
         Ok(())
     }
@@ -167,9 +173,15 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
     fn copy_referrer(&mut self, target: &CopyTarget<'_>, digest: &str) -> Result<(), TidyError> {
         // A descriptor cannot name a mutable tag in the destination repository.
         if !is_valid_digest(digest) {
-            return Err(format!("failed to get referrer manifest {digest}: {INVALID_REFERENCE}").into());
+            return Err(
+                format!("failed to get referrer manifest {digest}: {INVALID_REFERENCE}").into(),
+            );
         }
-        if self.destination.manifest_exists(&target.location, digest).unwrap_or(false) {
+        if self
+            .destination
+            .manifest_exists(&target.location, digest)
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         let raw = self
@@ -222,10 +234,13 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
             }
         })?;
         self.write_or_report(
-            || format!(
-                "push {}@{digest} [{} bytes]\n",
-                location.reference(None), descriptor.size,
-            ),
+            || {
+                format!(
+                    "push {}@{digest} [{} bytes]\n",
+                    location.reference(None),
+                    descriptor.size,
+                )
+            },
             |destination| destination.push_blob(location, descriptor, &data),
         )
     }
@@ -270,13 +285,16 @@ fn fetch_module<'a>(
             ManifestFetchError::Request(error) => registry_error(&version.to_string(), error),
             ManifestFetchError::Read(message) => message.into(),
         })?;
-    let manifest = decode_manifest(&raw)
-        .map_err(|error| format!("module {version}: {error}"))?;
+    let manifest = decode_manifest(&raw).map_err(|error| format!("module {version}: {error}"))?;
     validate_module_manifest(version, &manifest, &raw.media_type)
         .map_err(|error| registry_message(&error))?;
     // Go tags the top-level module with the OCI image manifest media type.
     raw.media_type = IMAGE_MANIFEST_MEDIA_TYPE.to_owned();
-    Ok(FetchedModule { version, manifest, raw })
+    Ok(FetchedModule {
+        version,
+        manifest,
+        raw,
+    })
 }
 
 /// Runs every copy and returns the first error, as Go's `errgroup.Group` does.

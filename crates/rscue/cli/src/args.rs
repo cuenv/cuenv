@@ -276,14 +276,16 @@ pub struct ModTidyArgs {
 
 /// Arguments for `rscue login`.
 #[derive(Clone, Default, Args, PartialEq, Eq)]
-#[command(long_about = "Log into a CUE registry via the OAuth 2.0 Device Authorization Grant.
+#[command(
+    long_about = "Log into a CUE registry via the OAuth 2.0 Device Authorization Grant.
 Without an argument, CUE_REGISTRY is used if it points to a single registry.
 
 Use the --token flag to provide a token generated via the web interface,
 removing the need for a human to interact with the OAuth device flow.
 
 Once the authorization is successful, a token is stored in a logins.json file
-inside $CUE_CONFIG_DIR; see 'cue help environment'.")]
+inside $CUE_CONFIG_DIR; see 'cue help environment'."
+)]
 pub struct LoginArgs {
     /// Registry to log into, in `CUE_REGISTRY` syntax.
     pub registry: Option<String>,
@@ -319,7 +321,12 @@ pub struct EvalArgs {
     pub inject_vars: bool,
 
     /// Output format (`cue`, `json`, `yaml`, `text`).
-    #[arg(long = "out", value_name = "FMT", default_value = "cue", ignore_case = true)]
+    #[arg(
+        long = "out",
+        value_name = "FMT",
+        default_value = "cue",
+        ignore_case = true
+    )]
     pub out: Option<OutputFormatArg>,
 
     /// Show optional and hidden fields as well as definitions.
@@ -392,7 +399,12 @@ impl EvalArgs {
 #[derive(Clone, Debug, Default, Args, PartialEq, Eq)]
 pub struct ExportArgs {
     /// Output format (`json` default, `yaml`, `cue`, `text`).
-    #[arg(long = "out", value_name = "FMT", default_value = "json", ignore_case = true)]
+    #[arg(
+        long = "out",
+        value_name = "FMT",
+        default_value = "json",
+        ignore_case = true
+    )]
     pub out: Option<OutputFormatArg>,
 
     /// Use Go-style HTML escaping (`<`, `>`, `&`, `\u2028`, `\u2029`) in JSON output.
@@ -678,6 +690,9 @@ mod login_args_tests {
             token: Some("appv1_secret".into()),
         };
         let printed = format!("{args:?}");
-        assert!(!printed.contains("secret") && printed.contains("r.example"), "{printed}");
+        assert!(
+            !printed.contains("secret") && printed.contains("r.example"),
+            "{printed}"
+        );
     }
 }

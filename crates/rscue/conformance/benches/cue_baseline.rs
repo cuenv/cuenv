@@ -80,7 +80,11 @@ fn bench_rscue_vs_go_cue_export(c: &mut Criterion) {
                 let res = rscue_eval
                     .run_case(&case)
                     .expect("rscue_eval should execute");
-                assert!(res.passed, "rscue_eval failed on {id}: {:?}", res.failure_reason);
+                assert!(
+                    res.passed,
+                    "rscue_eval failed on {id}: {:?}",
+                    res.failure_reason
+                );
                 std::hint::black_box(res.stdout.len())
             });
         });
@@ -89,7 +93,11 @@ fn bench_rscue_vs_go_cue_export(c: &mut Criterion) {
             group.bench_function(format!("rscue_cli/{id}"), |b| {
                 b.iter(|| {
                     let res = bin.run_case(&case).expect("rscue_cli should execute");
-                    assert!(res.passed, "rscue_cli failed on {id}: {:?}", res.failure_reason);
+                    assert!(
+                        res.passed,
+                        "rscue_cli failed on {id}: {:?}",
+                        res.failure_reason
+                    );
                     std::hint::black_box(res.stdout.len())
                 });
             });
@@ -100,7 +108,11 @@ fn bench_rscue_vs_go_cue_export(c: &mut Criterion) {
                 let res = oracle
                     .run_reference(&case)
                     .expect("go cue sample target should run");
-                assert!(res.passed, "go cue failed on {id}: {:?}", res.failure_reason);
+                assert!(
+                    res.passed,
+                    "go cue failed on {id}: {:?}",
+                    res.failure_reason
+                );
                 std::hint::black_box(res.stdout.len())
             });
         });

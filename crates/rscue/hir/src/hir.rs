@@ -9,8 +9,8 @@ use std::ops::{Index, IndexMut};
 use std::sync::Arc;
 
 use rscue_core::{
-    Arena, Attr as CoreAttr, AttrTarget, BoundOp, CueFloat, CueInt, FileId, FxInterner,
-    IdxRange, Interner, LabelId, PkgId, SliceArena, Span, Spanned, StrId, VecArena, define_idx,
+    Arena, Attr as CoreAttr, AttrTarget, BoundOp, CueFloat, CueInt, FileId, FxInterner, IdxRange,
+    Interner, LabelId, PkgId, SliceArena, Span, Spanned, StrId, VecArena, define_idx,
 };
 use rscue_parser::{FallbackKind, FieldConstraint};
 
@@ -500,44 +500,23 @@ impl Spanned for HirListEllipsis {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HirExpr {
     /// Pre-resolved identifier reference (`Field`, `Let`, `Alias`, `Import`, or `Universe`).
-    Ref {
-        reference: ResolvedRef,
-        span: Span,
-    },
+    Ref { reference: ResolvedRef, span: Span },
     /// Unresolved identifier produced only when `CompilerConfig::permissive_unresolved` is enabled.
-    Unresolved {
-        name: StrId,
-        span: Span,
-    },
+    Unresolved { name: StrId, span: Span },
     /// Explicit bottom literal `_|_`.
     Bottom(Span),
     /// `null` literal.
     Null(Span),
     /// Boolean literal `true` or `false`.
-    Bool {
-        value: bool,
-        span: Span,
-    },
+    Bool { value: bool, span: Span },
     /// Eagerly parsed CUE integer constant (`CueInt`).
-    Int {
-        value: CueInt,
-        span: Span,
-    },
+    Int { value: CueInt, span: Span },
     /// Eagerly parsed arbitrary-precision decimal float constant (`CueFloat`).
-    Float {
-        value: CueFloat,
-        span: Span,
-    },
+    Float { value: CueFloat, span: Span },
     /// Eagerly unquoted/dedented UTF-8 string constant.
-    String {
-        value: StrId,
-        span: Span,
-    },
+    String { value: StrId, span: Span },
     /// Eagerly unquoted/dedented byte sequence stored in [`HirArena`].
-    Bytes {
-        value: ByteSpan,
-        span: Span,
-    },
+    Bytes { value: ByteSpan, span: Span },
     /// Pre-decoded string or bytes interpolation.
     Interpolate {
         is_bytes: bool,
@@ -552,10 +531,7 @@ pub enum HirExpr {
         span: Span,
     },
     /// Struct literal or desugared shorthand nested struct.
-    Struct {
-        struct_id: HirStructId,
-        span: Span,
-    },
+    Struct { struct_id: HirStructId, span: Span },
     /// Comprehension expression (`for`/`if`/`let`/`try` ... `{ ... }`).
     Comprehension {
         comp_id: HirComprehensionId,
@@ -613,15 +589,9 @@ pub enum HirExpr {
         span: Span,
     },
     /// Postfix explicit open ellipsis (`expr...`).
-    PostfixOpen {
-        expr: HirExprId,
-        span: Span,
-    },
+    PostfixOpen { expr: HirExprId, span: Span },
     /// Postfix optional reference (`expr?`, e.g. `a?`, `x.y?`, `l[0]?`).
-    PostfixOptional {
-        expr: HirExprId,
-        span: Span,
-    },
+    PostfixOptional { expr: HirExprId, span: Span },
     /// Value alias wrapper (`foo: X=expr`), binding `alias` in an inner frame around `expr`.
     ValueAlias {
         alias: HirBinding,
@@ -1414,7 +1384,10 @@ impl HirArena {
             .alloc_slice(iter)
     }
     #[inline]
-    pub fn dynamic_field_list(&self, range: IdxRange<HirDynamicFieldItemId>) -> &[HirDynamicFieldId] {
+    pub fn dynamic_field_list(
+        &self,
+        range: IdxRange<HirDynamicFieldItemId>,
+    ) -> &[HirDynamicFieldId] {
         self.data.dynamic_field_items.get_slice(range)
     }
 
@@ -1452,7 +1425,9 @@ impl HirArena {
         &mut self,
         iter: I,
     ) -> IdxRange<HirPatternItemId> {
-        Arc::make_mut(&mut self.data).pattern_items.alloc_slice(iter)
+        Arc::make_mut(&mut self.data)
+            .pattern_items
+            .alloc_slice(iter)
     }
     #[inline]
     pub fn pattern_list(&self, range: IdxRange<HirPatternItemId>) -> &[HirPatternId] {
@@ -1464,7 +1439,9 @@ impl HirArena {
         &mut self,
         iter: I,
     ) -> IdxRange<HirEllipsisItemId> {
-        Arc::make_mut(&mut self.data).ellipsis_items.alloc_slice(iter)
+        Arc::make_mut(&mut self.data)
+            .ellipsis_items
+            .alloc_slice(iter)
     }
     #[inline]
     pub fn ellipsis_list(&self, range: IdxRange<HirEllipsisItemId>) -> &[HirEllipsisId] {

@@ -210,14 +210,62 @@ fn cue_issues_export_parity_at_depth_4() {
     let go_oracle = GoCueOracle::discover();
     let oracle = go_oracle.bin_path().exists().then_some(&go_oracle);
 
-    assert_scenario_export_parity(&Issue4512FanInScenario, 4, &eval_runner, bin_runner.as_ref(), oracle);
-    assert_scenario_export_parity(&Issue4512EmbeddedScenario, 4, &eval_runner, bin_runner.as_ref(), oracle);
-    assert_scenario_export_parity(&Issue4512UnionScenario, 4, &eval_runner, bin_runner.as_ref(), oracle);
-    assert_scenario_export_parity(&Issue4513OrderScenario::forward(), 4, &eval_runner, bin_runner.as_ref(), oracle);
-    assert_scenario_export_parity(&Issue4513OrderScenario::reverse(), 4, &eval_runner, bin_runner.as_ref(), oracle);
-    assert_scenario_export_parity(&Issue4540InlineUnionScenario::inline(), 4, &eval_runner, bin_runner.as_ref(), oracle);
-    assert_scenario_export_parity(&Issue4540InlineUnionScenario::inline_reversed(), 4, &eval_runner, bin_runner.as_ref(), oracle);
-    assert_scenario_export_parity(&Issue4540InlineUnionScenario::named(), 4, &eval_runner, bin_runner.as_ref(), oracle);
+    assert_scenario_export_parity(
+        &Issue4512FanInScenario,
+        4,
+        &eval_runner,
+        bin_runner.as_ref(),
+        oracle,
+    );
+    assert_scenario_export_parity(
+        &Issue4512EmbeddedScenario,
+        4,
+        &eval_runner,
+        bin_runner.as_ref(),
+        oracle,
+    );
+    assert_scenario_export_parity(
+        &Issue4512UnionScenario,
+        4,
+        &eval_runner,
+        bin_runner.as_ref(),
+        oracle,
+    );
+    assert_scenario_export_parity(
+        &Issue4513OrderScenario::forward(),
+        4,
+        &eval_runner,
+        bin_runner.as_ref(),
+        oracle,
+    );
+    assert_scenario_export_parity(
+        &Issue4513OrderScenario::reverse(),
+        4,
+        &eval_runner,
+        bin_runner.as_ref(),
+        oracle,
+    );
+    assert_scenario_export_parity(
+        &Issue4540InlineUnionScenario::inline(),
+        4,
+        &eval_runner,
+        bin_runner.as_ref(),
+        oracle,
+    );
+    assert_scenario_export_parity(
+        &Issue4540InlineUnionScenario::inline_reversed(),
+        4,
+        &eval_runner,
+        bin_runner.as_ref(),
+        oracle,
+    );
+    assert_scenario_export_parity(
+        &Issue4540InlineUnionScenario::named(),
+        4,
+        &eval_runner,
+        bin_runner.as_ref(),
+        oracle,
+    );
 }
 
 fn run_all_scaling_curves() {
@@ -383,18 +431,13 @@ fn cue_issue_4548_let_conflicts_all_rejected() {
         assert!(
             res.rejected_with_conflict,
             "rscue-evaluator must reject {} with 'conflicting values', got passed={}, stderr={:?}, reason={:?}",
-            res.case.filename,
-            res.outcome.passed,
-            res.outcome.stderr,
-            res.outcome.failure_reason
+            res.case.filename, res.outcome.passed, res.outcome.stderr, res.outcome.failure_reason
         );
         if let Some(ref cli) = cli_results {
             assert!(
                 cli[idx].rejected_with_conflict,
                 "rscue-cli must reject {} with 'conflicting values', got passed={}, stderr={:?}",
-                cli[idx].case.filename,
-                cli[idx].outcome.passed,
-                cli[idx].outcome.stderr
+                cli[idx].case.filename, cli[idx].outcome.passed, cli[idx].outcome.stderr
             );
         }
     }

@@ -39,7 +39,10 @@ fn parse_extra_args(case: &TestCaseInput) -> ParsedExtraArgs {
     let args = &case.extra_args;
     while i < args.len() {
         let arg = args[i].as_str();
-        if let Some(val) = arg.strip_prefix("-t=").or_else(|| arg.strip_prefix("--inject=")) {
+        if let Some(val) = arg
+            .strip_prefix("-t=")
+            .or_else(|| arg.strip_prefix("--inject="))
+        {
             out.eval = out.eval.with_tag(val);
         } else if arg == "-t" || arg == "--inject" {
             if i + 1 < args.len() {
@@ -142,8 +145,18 @@ impl RscueEvalRunner {
         let mut loader = DefaultCueLoader::default();
         let mut source_map = InMemorySourceMap::new();
         let mut diags = VecDiagnosticSink::new();
-        let targets = if target.is_empty() { vec!["."] } else { vec![target] };
-        let res = loader.load_args(work_dir, &targets, &opts.load_options, &mut source_map, &mut diags);
+        let targets = if target.is_empty() {
+            vec!["."]
+        } else {
+            vec![target]
+        };
+        let res = loader.load_args(
+            work_dir,
+            &targets,
+            &opts.load_options,
+            &mut source_map,
+            &mut diags,
+        );
         finish_parse_only(res, &source_map, diags, t0.elapsed().as_secs_f64() * 1000.0)
     }
 
@@ -158,8 +171,18 @@ impl RscueEvalRunner {
         let mut loader = CuePackageLoader::with_offline_fs(fs);
         let mut source_map = InMemorySourceMap::new();
         let mut diags = VecDiagnosticSink::new();
-        let targets = if target.is_empty() { vec!["."] } else { vec![target] };
-        let res = loader.load_args(work_dir, &targets, &opts.load_options, &mut source_map, &mut diags);
+        let targets = if target.is_empty() {
+            vec!["."]
+        } else {
+            vec![target]
+        };
+        let res = loader.load_args(
+            work_dir,
+            &targets,
+            &opts.load_options,
+            &mut source_map,
+            &mut diags,
+        );
         finish_parse_only(res, &source_map, diags, t0.elapsed().as_secs_f64() * 1000.0)
     }
 }
@@ -207,10 +230,7 @@ fn finish_parse_only(
         let count = pkg.files.len();
         let slice = &parsed_files[idx_cursor..idx_cursor + count];
         idx_cursor += count;
-        let pfs: Vec<ParsedFile<'_>> = slice
-            .iter()
-            .map(|(f, a)| ParsedFile::new(f, a))
-            .collect();
+        let pfs: Vec<ParsedFile<'_>> = slice.iter().map(|(f, a)| ParsedFile::new(f, a)).collect();
         let _ = compiler.compile_package(&pfs, PkgId::new(pidx as u32), &mut hir, &mut diags);
     }
 
@@ -275,7 +295,8 @@ fn format_eval_output(
 
     match command {
         CueCommand::ExportJson => {
-            let exporter = JsonExporter::new(JsonOptions::pretty().with_escape_html(extra.escape_html));
+            let exporter =
+                JsonExporter::new(JsonOptions::pretty().with_escape_html(extra.escape_html));
             match exporter.export_to_string(&out.value) {
                 Ok(stdout) => CaseOutcome {
                     passed: true,
@@ -353,8 +374,10 @@ fn format_eval_output(
                 CueOptions::eval()
             };
             let res = match extra.out_format.as_deref() {
-                Some("json") => JsonExporter::new(JsonOptions::pretty().with_escape_html(extra.escape_html))
-                    .export_to_string(&out.value),
+                Some("json") => {
+                    JsonExporter::new(JsonOptions::pretty().with_escape_html(extra.escape_html))
+                        .export_to_string(&out.value)
+                }
                 Some("yaml") | Some("yml") => YamlExporter::default().export_to_string(&out.value),
                 Some("text") | Some("txt") => TextExporter::default().export_to_string(&out.value),
                 _ => CueExporter::new(opts).export_to_string(&out.value),
@@ -616,7 +639,9 @@ impl TestCaseRunner for RscueBinaryRunner {
 }
 
 /// Loads all non-empty targets (both passing and failing) from a [`crate::BaselineReport`].
-pub fn all_baseline_export_cases(report: &crate::BaselineReport) -> Vec<(TestCaseInput, bool, Option<String>)> {
+pub fn all_baseline_export_cases(
+    report: &crate::BaselineReport,
+) -> Vec<(TestCaseInput, bool, Option<String>)> {
     let mut cases = Vec::new();
     for (repo_name, repo) in &report.repos {
         for pkg in &repo.packages {
@@ -625,7 +650,8 @@ pub fn all_baseline_export_cases(report: &crate::BaselineReport) -> Vec<(TestCas
                 None => repo.path.clone(),
             };
             let id = format!("{repo_name}:{}", pkg.target);
-            let case = TestCaseInput::disk(id, work_dir, pkg.target.clone(), CueCommand::ExportJson);
+            let case =
+                TestCaseInput::disk(id, work_dir, pkg.target.clone(), CueCommand::ExportJson);
             cases.push((case, pkg.export.ok, pkg.failure_category.clone()));
         }
     }

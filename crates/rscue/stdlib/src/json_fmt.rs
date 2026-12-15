@@ -30,9 +30,8 @@ pub fn is_valid_json(src: &[u8]) -> bool {
 
 /// Elides insignificant whitespace from JSON `src`, matching Go `encoding/json.Compact`.
 pub fn compact_json(src: &[u8]) -> Result<String, ValidatorError> {
-    let s = std::str::from_utf8(src).map_err(|_| {
-        ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input")
-    })?;
+    let s = std::str::from_utf8(src)
+        .map_err(|_| ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input"))?;
     let mut out = String::with_capacity(s.len());
     format_json_tokens(s, None, &mut out)?;
     Ok(out)
@@ -40,9 +39,8 @@ pub fn compact_json(src: &[u8]) -> Result<String, ValidatorError> {
 
 /// Indents JSON `src` with `prefix` and `indent`, matching Go `encoding/json.Indent`.
 pub fn indent_json(src: &[u8], prefix: &str, indent: &str) -> Result<String, ValidatorError> {
-    let s = std::str::from_utf8(src).map_err(|_| {
-        ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input")
-    })?;
+    let s = std::str::from_utf8(src)
+        .map_err(|_| ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input"))?;
     let mut out = String::with_capacity(s.len() * 2);
     format_json_tokens(s, Some((prefix, indent)), &mut out)?;
     Ok(out)
@@ -69,7 +67,9 @@ pub fn marshal_json_stream(v: &dyn ValueView) -> Result<String, ValidatorError> 
     check_not_bottom(v)?;
     if v.kind() != ValueKind::List {
         if is_incomplete_kind(v.kind()) {
-            return Err(ValidatorError::incomplete("incomplete list in MarshalStream"));
+            return Err(ValidatorError::incomplete(
+                "incomplete list in MarshalStream",
+            ));
         }
         return Err(ValidatorError::new(
             BottomKind::EvalError,
@@ -87,9 +87,8 @@ pub fn marshal_json_stream(v: &dyn ValueView) -> Result<String, ValidatorError> 
 /// Unmarshals a single strict JSON value into a [`MaterializedValue`],
 /// preserving arbitrary-precision integers vs base-10 floats.
 pub fn unmarshal_json(src: &[u8]) -> Result<MaterializedValue, ValidatorError> {
-    let s = std::str::from_utf8(src).map_err(|_| {
-        ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input")
-    })?;
+    let s = std::str::from_utf8(src)
+        .map_err(|_| ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input"))?;
     let mut p = JsonParser::new(s);
     p.skip_ws();
     let val = p.parse_value()?;
@@ -105,9 +104,8 @@ pub fn unmarshal_json(src: &[u8]) -> Result<MaterializedValue, ValidatorError> {
 
 /// Unmarshals a whitespace-separated stream of JSON values into [`MaterializedValue::List`].
 pub fn unmarshal_json_stream(src: &[u8]) -> Result<MaterializedValue, ValidatorError> {
-    let s = std::str::from_utf8(src).map_err(|_| {
-        ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input")
-    })?;
+    let s = std::str::from_utf8(src)
+        .map_err(|_| ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input"))?;
     let mut p = JsonParser::new(s);
     let mut items = Vec::new();
     loop {
@@ -126,33 +124,33 @@ fn write_value_json(v: &dyn ValueView, out: &mut String) -> Result<(), Validator
     match v.kind() {
         ValueKind::Null => out.push_str("null"),
         ValueKind::Bool => {
-            let b = v.as_bool().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete bool in json.Marshal")
-            })?;
+            let b = v
+                .as_bool()
+                .ok_or_else(|| ValidatorError::incomplete("non-concrete bool in json.Marshal"))?;
             out.push_str(if b { "true" } else { "false" });
         }
         ValueKind::Int => {
-            let i = v.as_int().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete int in json.Marshal")
-            })?;
+            let i = v
+                .as_int()
+                .ok_or_else(|| ValidatorError::incomplete("non-concrete int in json.Marshal"))?;
             let _ = write!(out, "{i}");
         }
         ValueKind::Float => {
-            let f = v.as_float().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete float in json.Marshal")
-            })?;
+            let f = v
+                .as_float()
+                .ok_or_else(|| ValidatorError::incomplete("non-concrete float in json.Marshal"))?;
             let _ = write!(out, "{f}");
         }
         ValueKind::String => {
-            let s = v.as_str().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete string in json.Marshal")
-            })?;
+            let s = v
+                .as_str()
+                .ok_or_else(|| ValidatorError::incomplete("non-concrete string in json.Marshal"))?;
             write_json_string(s, out);
         }
         ValueKind::Bytes => {
-            let b = v.as_bytes().ok_or_else(|| {
-                ValidatorError::incomplete("non-concrete bytes in json.Marshal")
-            })?;
+            let b = v
+                .as_bytes()
+                .ok_or_else(|| ValidatorError::incomplete("non-concrete bytes in json.Marshal"))?;
             out.push('"');
             BASE64_STD.encode_string(b, out);
             out.push('"');
@@ -264,9 +262,7 @@ fn format_json_tokens(
                 i += 1;
             }
             b'"' => {
-                if need_indent
-                    && let Some((prefix, indent)) = indent_cfg
-                {
+                if need_indent && let Some((prefix, indent)) = indent_cfg {
                     write_newline_indent(out, depth, prefix, indent);
                 }
                 need_indent = false;
@@ -285,9 +281,7 @@ fn format_json_tokens(
                 out.push_str(&src[start_pos + str_start..start_pos + i]);
             }
             b'{' | b'[' => {
-                if need_indent
-                    && let Some((prefix, indent)) = indent_cfg
-                {
+                if need_indent && let Some((prefix, indent)) = indent_cfg {
                     write_newline_indent(out, depth, prefix, indent);
                 }
                 need_indent = false;
@@ -333,9 +327,7 @@ fn format_json_tokens(
                 i += 1;
             }
             _ => {
-                if need_indent
-                    && let Some((prefix, indent)) = indent_cfg
-                {
+                if need_indent && let Some((prefix, indent)) = indent_cfg {
                     write_newline_indent(out, depth, prefix, indent);
                 }
                 need_indent = false;
@@ -343,7 +335,16 @@ fn format_json_tokens(
                 while i < bytes.len()
                     && !matches!(
                         bytes[i],
-                        b' ' | b'\t' | b'\r' | b'\n' | b',' | b':' | b'{' | b'}' | b'[' | b']' | b'"'
+                        b' ' | b'\t'
+                            | b'\r'
+                            | b'\n'
+                            | b','
+                            | b':'
+                            | b'{'
+                            | b'}'
+                            | b'['
+                            | b']'
+                            | b'"'
                     )
                 {
                     i += 1;
@@ -605,7 +606,9 @@ impl<'a> JsonParser<'a> {
             bytes: self.bytes,
             pos: self.pos,
         };
-        scanner.scan_number().map_err(|()| self.err("invalid number"))?;
+        scanner
+            .scan_number()
+            .map_err(|()| self.err("invalid number"))?;
         self.pos = scanner.pos;
         let num_str = &self.src[start..self.pos];
         if num_str.contains(['.', 'e', 'E']) {
@@ -681,15 +684,15 @@ impl<'a> JsonParser<'a> {
                     b'u' => {
                         self.pos += 1;
                         let code = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code) {
+                        if (0xd800..=0xdbff).contains(&code) {
                             if self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u") {
                                 let saved = self.pos;
                                 self.pos += 2;
                                 if let Ok(low) = self.parse_hex4()
-                                    && (0xDC00..=0xDFFF).contains(&low)
+                                    && (0xdc00..=0xdfff).contains(&low)
                                 {
                                     let combined = 0x10000
-                                        + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                                        + (((code as u32 - 0xd800) << 10) | (low as u32 - 0xdc00));
                                     out.push(char::from_u32(combined).unwrap_or('\u{FFFD}'));
                                     chunk_start = self.pos;
                                     continue;
@@ -697,7 +700,7 @@ impl<'a> JsonParser<'a> {
                                 self.pos = saved;
                             }
                             out.push('\u{FFFD}');
-                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                        } else if (0xdc00..=0xdfff).contains(&code) {
                             out.push('\u{FFFD}');
                         } else {
                             out.push(char::from_u32(code as u32).unwrap_or('\u{FFFD}'));

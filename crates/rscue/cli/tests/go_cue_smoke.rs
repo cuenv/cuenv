@@ -43,7 +43,8 @@ fn go_cue_differential_smoke() {
 #[test]
 #[ignore = "requires the pinned Go CUE executable; run explicitly in differential CI"]
 fn go_cue_batch_validation() {
-    let oracle = std::env::var_os("GO_CUE_BIN").expect("set GO_CUE_BIN to the pinned Go CUE binary");
+    let oracle =
+        std::env::var_os("GO_CUE_BIN").expect("set GO_CUE_BIN to the pinned Go CUE binary");
     let rscue = Path::new(env!("CARGO_BIN_EXE_rscue"));
     let tmp = tempfile::tempdir().unwrap();
     for (name, ty) in [("a", "int"), ("b", "string")] {
@@ -72,7 +73,8 @@ fn go_cue_batch_validation() {
                     .output()
                     .unwrap();
                 assert_eq!(
-                    out.status.success(), expected,
+                    out.status.success(),
+                    expected,
                     "{program:?} {schema:?} {target} {file}: {}",
                     String::from_utf8_lossy(&out.stderr)
                 );

@@ -379,7 +379,8 @@ fn can_use_block_scalar(s: &str) -> bool {
     s.chars().all(|ch| {
         ch == '\n'
             || ch == '\t'
-            || (!ch.is_control() && !matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}' | '\u{007f}'))
+            || (!ch.is_control()
+                && !matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}' | '\u{007f}'))
     })
 }
 
@@ -407,11 +408,16 @@ mod tests {
             MaterializedStruct::new()
                 .with_field(&medium_key, MaterializedValue::string("2025-05-01"))
                 .with_field(&long_key, MaterializedValue::string("on"))
-                .with_field("key:part", MaterializedValue::string("a\x00\u{85}\u{2028}\u{2029}z")),
+                .with_field(
+                    "key:part",
+                    MaterializedValue::string("a\x00\u{85}\u{2028}\u{2029}z"),
+                ),
         );
         assert_eq!(
             YamlExporter::default().export_to_string(&value).unwrap(),
-            format!("\"{medium_key}\": \"2025-05-01\"\n\"{long_key}\": \"on\"\n\"key:part\": \"a\\0\\N\\L\\Pz\"\n")
+            format!(
+                "\"{medium_key}\": \"2025-05-01\"\n\"{long_key}\": \"on\"\n\"key:part\": \"a\\0\\N\\L\\Pz\"\n"
+            )
         );
     }
 

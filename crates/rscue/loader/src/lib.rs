@@ -16,9 +16,9 @@ pub mod filter;
 pub mod import_path;
 pub mod loader;
 pub mod mirror;
+mod mod_registry;
 pub mod modedit;
 pub mod modfile;
-mod mod_registry;
 pub mod modload;
 mod modload_error;
 pub mod module;
@@ -35,7 +35,8 @@ pub mod testing;
 pub mod vcs;
 
 pub use cache::{
-    CueCacheLayout, escape_cue_path, escape_cue_version, read_validated_zip_entries, remove_cache_dir,
+    CueCacheLayout, escape_cue_path, escape_cue_version, read_validated_zip_entries,
+    remove_cache_dir,
 };
 pub use error::LoaderError;
 pub use filter::{
@@ -43,8 +44,7 @@ pub use filter::{
 };
 pub use import_path::{
     ImportPath, clean_path, compare_semver, is_local_relative_path, is_valid_cue_package_ident,
-    is_valid_major_version, join_slash_subpath, resolve_path, semver_major,
-    split_module_version,
+    is_valid_major_version, join_slash_subpath, resolve_path, semver_major, split_module_version,
 };
 pub use loader::{
     CueModuleRegistry, CuePackageLoader, DefaultCueLoader, IgnoredFile, LoadOptions, LoadResult,

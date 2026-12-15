@@ -298,7 +298,9 @@ impl TestCaseRunner for RscueStubRunner {
     fn run_case(&self, case: &TestCaseInput) -> Result<CaseOutcome, ConformanceError> {
         let t0 = Instant::now();
         let file_count = match &case.source {
-            CaseSource::DiskTarget { work_dir, .. } => self.count_cue_files(&OsFileSystem, work_dir),
+            CaseSource::DiskTarget { work_dir, .. } => {
+                self.count_cue_files(&OsFileSystem, work_dir)
+            }
             _ => {
                 if let Some((vfs, root)) = case.materialize_vfs() {
                     self.count_cue_files(&vfs, &root)
@@ -378,7 +380,12 @@ pub(crate) fn exec_command_with_timeout(
             match child.try_wait() {
                 Ok(Some(status)) => {
                     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                    break Ok((status.code().unwrap_or(-1), status.success(), false, elapsed_ms));
+                    break Ok((
+                        status.code().unwrap_or(-1),
+                        status.success(),
+                        false,
+                        elapsed_ms,
+                    ));
                 }
                 Ok(None) => {
                     let elapsed = t0.elapsed();

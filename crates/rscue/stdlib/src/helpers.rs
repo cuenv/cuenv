@@ -61,7 +61,10 @@ pub fn require_bool(v: &dyn ValueView, arg_desc: &str) -> Result<bool, Validator
     }
     Err(ValidatorError::new(
         BottomKind::EvalError,
-        format!("cannot use value of kind {:?} as bool for {arg_desc}", v.kind()),
+        format!(
+            "cannot use value of kind {:?} as bool for {arg_desc}",
+            v.kind()
+        ),
     ))
 }
 
@@ -79,7 +82,10 @@ pub fn require_int<'a>(v: &'a dyn ValueView, arg_desc: &str) -> Result<&'a CueIn
     }
     Err(ValidatorError::new(
         BottomKind::EvalError,
-        format!("cannot use value of kind {:?} as int for {arg_desc}", v.kind()),
+        format!(
+            "cannot use value of kind {:?} as int for {arg_desc}",
+            v.kind()
+        ),
     ))
 }
 
@@ -149,9 +155,8 @@ pub fn f64_to_cue_value(x: f64, fn_name: &str) -> Result<MaterializedValue, Vali
     if !s.contains(['.', 'e', 'E']) {
         s.push_str(".0");
     }
-    let fl = rscue_core::parse_cue_float(&s).map_err(|e| {
-        ValidatorError::new(BottomKind::EvalError, format!("{fn_name}: {e}"))
-    })?;
+    let fl = rscue_core::parse_cue_float(&s)
+        .map_err(|e| ValidatorError::new(BottomKind::EvalError, format!("{fn_name}: {e}")))?;
     Ok(MaterializedValue::Float(Some(fl)))
 }
 
@@ -217,7 +222,10 @@ pub fn require_null(v: &dyn ValueView, arg_desc: &str) -> Result<(), ValidatorEr
     }
     Err(ValidatorError::new(
         BottomKind::EvalError,
-        format!("cannot use value of kind {:?} as null for {arg_desc}", v.kind()),
+        format!(
+            "cannot use value of kind {:?} as null for {arg_desc}",
+            v.kind()
+        ),
     ))
 }
 
@@ -313,7 +321,11 @@ pub fn require_concrete(v: &dyn ValueView, ctx: &str) -> Result<(), ValidatorErr
     check_not_bottom(v)?;
     match v.kind() {
         ValueKind::Null => Ok(()),
-        ValueKind::Bool | ValueKind::Int | ValueKind::Float | ValueKind::String | ValueKind::Bytes => {
+        ValueKind::Bool
+        | ValueKind::Int
+        | ValueKind::Float
+        | ValueKind::String
+        | ValueKind::Bytes => {
             if v.is_concrete() {
                 Ok(())
             } else {
@@ -458,9 +470,9 @@ pub fn cue_values_cmp(a: &dyn ValueView, b: &dyn ValueView) -> Result<Ordering, 
             let bb = require_bytes_or_str(b, "comparison")?;
             Ok(ba.cmp(bb))
         }
-        _ if is_incomplete_kind(a.kind()) || is_incomplete_kind(b.kind()) => {
-            Err(ValidatorError::incomplete("non-concrete value in comparison"))
-        }
+        _ if is_incomplete_kind(a.kind()) || is_incomplete_kind(b.kind()) => Err(
+            ValidatorError::incomplete("non-concrete value in comparison"),
+        ),
         _ => Err(ValidatorError::conflict(format!(
             "cannot compare {:?} and {:?}",
             a.kind(),
@@ -666,7 +678,10 @@ pub fn validate_against_schema(
             }
         }
         ValueKind::Number => {
-            if !matches!(val.kind(), ValueKind::Int | ValueKind::Float | ValueKind::Number) {
+            if !matches!(
+                val.kind(),
+                ValueKind::Int | ValueKind::Float | ValueKind::Number
+            ) {
                 if !concrete_required && is_incomplete_kind(val.kind()) {
                     return Ok(());
                 }
@@ -1015,7 +1030,8 @@ pub fn unify_values(
         }
         (_, ValueKind::Disjunction) => unify_values(b, a),
         (ValueKind::Struct, ValueKind::Struct) => {
-            let mut out = MaterializedStruct::new().closed(a.struct_is_closed() || b.struct_is_closed());
+            let mut out =
+                MaterializedStruct::new().closed(a.struct_is_closed() || b.struct_is_closed());
             out.attrs = a.struct_attrs().to_vec();
             out.attrs.extend(b.struct_attrs().iter().cloned());
 

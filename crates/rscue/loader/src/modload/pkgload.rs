@@ -162,14 +162,14 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
                     excluded += files.excluded;
                 }
                 Err(error) => {
-                    package.error =
-                        Some(error.with_context("cannot get imports: ").into());
+                    package.error = Some(error.with_context("cannot get imports: ").into());
                     return;
                 }
             }
         }
         if !found {
-            package.error = Some(TidyError::from(missing_package_files(qualifier, excluded)).into());
+            package.error =
+                Some(TidyError::from(missing_package_files(qualifier, excluded)).into());
             return;
         }
 
@@ -224,7 +224,10 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
             1 => Ok(locations.pop().expect("one package location")),
             _ => Err(TidyError::from(ambiguous_import(
                 import,
-                locations.iter().rev().map(PackageLocation::display_location),
+                locations
+                    .iter()
+                    .rev()
+                    .map(PackageLocation::display_location),
             ))
             .into()),
         }
@@ -243,7 +246,12 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
             importing,
             full_graph,
         };
-        find_package_locations(self.fs, parse_import_path(import), &lookup, FetchMode::AllowDownload)
+        find_package_locations(
+            self.fs,
+            parse_import_path(import),
+            &lookup,
+            FetchMode::AllowDownload,
+        )
     }
 
     /// Ports Go's modpkgload.Packages.findLocalPackage.
@@ -303,7 +311,9 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements, Q: PackageRequirements>
         let major = if !query.is_empty() {
             query
         } else if let Some(importing) = self.importing {
-            dependency_major = self.requirements.dependency_default_major(importing, prefix)?;
+            dependency_major = self
+                .requirements
+                .dependency_default_major(importing, prefix)?;
             let Some(major) = dependency_major.as_deref() else {
                 return Ok(None);
             };
@@ -349,7 +359,10 @@ pub(crate) fn resolve_absolute_package(
         return Err(format!("{} is not a package path", go_quote(package, '"')).into());
     }
     let import = parse_import_path(package);
-    let unversioned = ImportPath { version: "", ..import };
+    let unversioned = ImportPath {
+        version: "",
+        ..import
+    };
     check_import_path(&unversioned.to_string())?;
 
     let try_resolve = |mode| {
@@ -408,7 +421,12 @@ fn find_package_locations(
 }
 
 /// Ports Go's modpkgload.locInModule after computing the path suffix.
-fn loc_in_module(fs: &impl FileSystem, root: &Path, dir: &Path, local: bool) -> Result<bool, TidyError> {
+fn loc_in_module(
+    fs: &impl FileSystem,
+    root: &Path,
+    dir: &Path,
+    local: bool,
+) -> Result<bool, TidyError> {
     if local
         && dir
             .ancestors()
@@ -425,7 +443,12 @@ fn is_dir_with_cue_files(fs: &impl FileSystem, root: &Path, dir: &Path) -> Resul
     let path = root.join(dir);
     let entries = match fs.read_dir(&path) {
         Ok(entries) => entries,
-        Err(error) if matches!(error.kind, VfsErrorKind::NotFound | VfsErrorKind::NotADirectory) => {
+        Err(error)
+            if matches!(
+                error.kind,
+                VfsErrorKind::NotFound | VfsErrorKind::NotADirectory
+            ) =>
+        {
             return Ok(false);
         }
         Err(error) => return Err(read_error(&relative_dir(dir), error)),

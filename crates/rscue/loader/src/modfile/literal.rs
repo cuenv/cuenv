@@ -94,7 +94,10 @@ fn required_hash_count(value: &[u8], delimiter: u8) -> usize {
     let mut remaining = value;
     while let Some(start) = remaining.windows(3).position(|run| run == [delimiter; 3]) {
         remaining = &remaining[start + 3..];
-        let quotes = remaining.iter().take_while(|&&byte| byte == delimiter).count();
+        let quotes = remaining
+            .iter()
+            .take_while(|&&byte| byte == delimiter)
+            .count();
         remaining = &remaining[quotes..];
         let hashes = remaining.iter().take_while(|&&byte| byte == b'#').count();
         remaining = &remaining[hashes..];

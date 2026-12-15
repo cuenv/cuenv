@@ -75,11 +75,7 @@ impl BuildDecision {
 /// Trait governing filename and `@if(...)`/`@ignore()` build filtering.
 pub trait BuildFilter: Send + Sync {
     /// Fast pre-read check based only on filename conventions (`.cue`, `.`, `_`, `_test.cue`, `_tool.cue`).
-    fn check_filename(
-        &self,
-        file_path: &Path,
-        ctx: &BuildFilterContext<'_>,
-    ) -> BuildDecision;
+    fn check_filename(&self, file_path: &Path, ctx: &BuildFilterContext<'_>) -> BuildDecision;
 
     /// Evaluates file-level build attributes (`@if(...)`, `@ignore()`) from a scanned header.
     fn check_header(

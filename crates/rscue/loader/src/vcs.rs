@@ -126,9 +126,7 @@ pub fn new(
     }
 
     let cleaned = clean_path(dir);
-    let root = cleaned
-        .ancestors()
-        .find(|dir| fs.exists(&dir.join(".git")));
+    let root = cleaned.ancestors().find(|dir| fs.exists(&dir.join(".git")));
     match root {
         Some(root) => Ok(GitVcs {
             root: if root.as_os_str().is_empty() {

@@ -1043,7 +1043,10 @@ impl AstArena {
     // Slice allocators & accessors
 
     #[inline]
-    pub fn alloc_expr_list<I: IntoIterator<Item = ExprId>>(&mut self, iter: I) -> IdxRange<ExprItemId> {
+    pub fn alloc_expr_list<I: IntoIterator<Item = ExprId>>(
+        &mut self,
+        iter: I,
+    ) -> IdxRange<ExprItemId> {
         self.expr_items.alloc_slice(iter)
     }
 
@@ -1053,7 +1056,10 @@ impl AstArena {
     }
 
     #[inline]
-    pub fn alloc_stmt_list<I: IntoIterator<Item = StmtId>>(&mut self, iter: I) -> IdxRange<StmtItemId> {
+    pub fn alloc_stmt_list<I: IntoIterator<Item = StmtId>>(
+        &mut self,
+        iter: I,
+    ) -> IdxRange<StmtItemId> {
         self.stmt_items.alloc_slice(iter)
     }
 
@@ -1063,7 +1069,10 @@ impl AstArena {
     }
 
     #[inline]
-    pub fn alloc_decl_list<I: IntoIterator<Item = DeclId>>(&mut self, iter: I) -> IdxRange<DeclItemId> {
+    pub fn alloc_decl_list<I: IntoIterator<Item = DeclId>>(
+        &mut self,
+        iter: I,
+    ) -> IdxRange<DeclItemId> {
         self.decl_items.alloc_slice(iter)
     }
 
@@ -1073,7 +1082,10 @@ impl AstArena {
     }
 
     #[inline]
-    pub fn alloc_attr_list<I: IntoIterator<Item = AttrId>>(&mut self, iter: I) -> IdxRange<AttrItemId> {
+    pub fn alloc_attr_list<I: IntoIterator<Item = AttrId>>(
+        &mut self,
+        iter: I,
+    ) -> IdxRange<AttrItemId> {
         self.attr_items.alloc_slice(iter)
     }
 
@@ -1135,7 +1147,10 @@ impl AstArena {
     }
 
     #[inline]
-    pub fn alloc_comments<I: IntoIterator<Item = Comment>>(&mut self, iter: I) -> IdxRange<CommentId> {
+    pub fn alloc_comments<I: IntoIterator<Item = Comment>>(
+        &mut self,
+        iter: I,
+    ) -> IdxRange<CommentId> {
         self.comments.alloc_slice(iter)
     }
 

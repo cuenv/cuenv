@@ -10,23 +10,21 @@ pub mod token;
 pub mod visit;
 
 pub use ast::{
-    AstArena, Attr, AttrId, AttrItemId, ByteSpan, BytesLit, Clause, ClauseId, Comment, CommentId,
-    Comprehension, Decl, DeclId, DeclItemId, EllipsisDecl, EmbeddingDecl, EmbeddingKind, Expr,
-    ExprId, ExprItemId, FallbackClause, FallbackKind, Field, FieldConstraint, FieldId, FieldLabel,
-    FieldLabelId, FieldLabelKind, File, FloatLit, ForClause, Ident, IfClause, ImportDecl,
-    ImportDeclId, ImportDeclItemId, ImportSpec, ImportSpecId, ImportSpecItemId, IntLit, InterpLit,
-    InterpPart, InterpPartId, LetClause, LetDecl, ListEllipsis, ListLit, PackageClause,
+    AstArena, Attr, AttrId, AttrItemId, BinaryOp, ByteSpan, BytesLit, Clause, ClauseId, Comment,
+    CommentId, Comprehension, Decl, DeclId, DeclItemId, EllipsisDecl, EmbeddingDecl, EmbeddingKind,
+    Expr, ExprId, ExprItemId, FallbackClause, FallbackKind, Field, FieldConstraint, FieldId,
+    FieldLabel, FieldLabelId, FieldLabelKind, File, FloatLit, ForClause, Ident, IfClause,
+    ImportDecl, ImportDeclId, ImportDeclItemId, ImportSpec, ImportSpecId, ImportSpecItemId, IntLit,
+    InterpLit, InterpPart, InterpPartId, LetClause, LetDecl, ListEllipsis, ListLit, PackageClause,
     PostfixAlias, PostfixOp, Selector, Stmt, StmtId, StmtItemId, StringLit, StructLit, TryClause,
-    UnaryOp, BinaryOp,
+    UnaryOp,
 };
 pub use lexer::{CueLexer, CueTokenStream, Lexer, LexerConfig, TokenStream, tokenize_all};
 pub use literal::{
     LiteralError, QuoteInfo, SegmentKind, parse_quotes, split_attr, unquote_any_bytes,
     unquote_bytes, unquote_segment_bytes, unquote_string,
 };
-pub use parser::{
-    CueParser, Parser, ParserConfig, parse_expr_from_stream, parse_file_from_stream,
-};
+pub use parser::{CueParser, Parser, ParserConfig, parse_expr_from_stream, parse_file_from_stream};
 pub use token::{Token, TokenFlags, TokenKind, lookup_keyword};
 pub use visit::AstVisitor;
 

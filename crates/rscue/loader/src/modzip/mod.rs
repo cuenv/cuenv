@@ -30,8 +30,7 @@ pub const MAX_LICENSE: u64 = 16 << 20;
 
 const VENDORED: &str = "file is in vendor directory";
 const NOT_REGULAR: &str = "not a regular file";
-const LOCAL_MODULE_OMITTED: &str =
-    "cue.mod/local-module.cue holds development-time configuration and is never part of a published module";
+const LOCAL_MODULE_OMITTED: &str = "cue.mod/local-module.cue holds development-time configuration and is never part of a published module";
 
 /// A slash-separated archive path and its source in the supplied filesystem.
 #[derive(Clone, Copy, Debug)]

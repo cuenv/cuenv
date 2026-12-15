@@ -14,8 +14,8 @@ use rscue_hir::{
     HirArena, HirBinaryOp, HirComprehensionId, HirExpr, HirExprId, HirPackageId, HirStructId,
     ResolvedRef, ScopeKind, UniverseSymbol,
 };
-use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rscue_parser::FieldConstraint;
+use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rustc_hash::{FxHashMap, FxHasher};
 use smallvec::SmallVec;
 
@@ -548,12 +548,7 @@ where
         );
     }
 
-    fn propagate_parent_groups(
-        &mut self,
-        vid: VertexId,
-        groups: &[EnvId],
-        span: Span,
-    ) -> VertexId {
+    fn propagate_parent_groups(&mut self, vid: VertexId, groups: &[EnvId], span: Span) -> VertexId {
         attach_parent_groups_to_vertex(vid, groups, self.state, span)
     }
 }
@@ -680,9 +675,7 @@ fn attach_parent_groups_inner<R: StdlibRegistry>(
                 let maybe_container = child_state != EvalState::Evaluated
                     || matches!(
                         &state.arena.vertex(f.value).value,
-                        VertexValue::Struct(_)
-                            | VertexValue::List(_)
-                            | VertexValue::Disjunction(_)
+                        VertexValue::Struct(_) | VertexValue::List(_) | VertexValue::Disjunction(_)
                     );
                 if !maybe_container {
                     continue;
@@ -696,8 +689,7 @@ fn attach_parent_groups_inner<R: StdlibRegistry>(
                     depth.saturating_add(1),
                 );
                 if mapped_child != f.value {
-                    let fields_vec =
-                        new_fields.get_or_insert_with(|| st_arc.fields.clone());
+                    let fields_vec = new_fields.get_or_insert_with(|| st_arc.fields.clone());
                     fields_vec[idx].value = mapped_child;
                 }
             }
@@ -872,13 +864,17 @@ where
             close_mode: CloseMode::Open,
             closed_group: None,
         });
-        self.state.arena.vertex_mut(root_vertex).conjuncts.push(Conjunct {
-            env: root_env,
-            source: ConjunctSource::Struct(pkg.root_struct),
-            close_mode: CloseMode::Open,
-            span: pkg.span,
-            caller_env: None,
-        });
+        self.state
+            .arena
+            .vertex_mut(root_vertex)
+            .conjuncts
+            .push(Conjunct {
+                env: root_env,
+                source: ConjunctSource::Struct(pkg.root_struct),
+                close_mode: CloseMode::Open,
+                span: pkg.span,
+                caller_env: None,
+            });
         self.state.packages.push(EvalPackageEntry {
             canonical_key,
             pkg_id,
@@ -1205,11 +1201,7 @@ fn resolve_pure_def_expr_vertex<R>(
                     if let Some(cached) = state.cached_closed_def(def_vid, allow_sib) {
                         return Some(cached);
                     }
-                    if dst.is_closed {
-                        Some(def_vid)
-                    } else {
-                        None
-                    }
+                    if dst.is_closed { Some(def_vid) } else { None }
                 }
                 _ => None,
             }
@@ -1232,11 +1224,11 @@ fn resolve_pure_def_expr_vertex<R>(
                     loop {
                         let f = state.arena.env(cur);
                         if let Some(pkg_idx) = f.eval_pkg {
-                            if let Some(ResolvedImportEntry::Package(target_idx)) =
-                                state.packages[pkg_idx]
-                                    .import_targets
-                                    .get(&lookup_key)
-                                    .or_else(|| state.packages[pkg_idx].import_targets.get(base_path))
+                            if let Some(ResolvedImportEntry::Package(target_idx)) = state.packages
+                                [pkg_idx]
+                                .import_targets
+                                .get(&lookup_key)
+                                .or_else(|| state.packages[pkg_idx].import_targets.get(base_path))
                             {
                                 found = Some(state.packages[*target_idx].root_vertex);
                             }
@@ -1268,11 +1260,7 @@ fn resolve_pure_def_expr_vertex<R>(
                     if let Some(cached) = state.cached_closed_def(def_vid, allow_sib) {
                         return Some(cached);
                     }
-                    if dst.is_closed {
-                        Some(def_vid)
-                    } else {
-                        None
-                    }
+                    if dst.is_closed { Some(def_vid) } else { None }
                 }
                 _ => None,
             }
@@ -1327,10 +1315,9 @@ where
         && state.transient_cycles.is_empty()
         && state.pending_cycle_checks.is_empty();
     if can_cache
-        && let Some(&cached) =
-            state
-                .applied_def_memo
-                .get(&(elem_vid, elem_epoch, def_vid, def_epoch))
+        && let Some(&cached) = state
+            .applied_def_memo
+            .get(&(elem_vid, elem_epoch, def_vid, def_epoch))
     {
         return cached;
     }
@@ -1345,7 +1332,11 @@ where
         (VertexValue::List(la), VertexValue::List(lb)) => {
             let la = la.clone();
             let lb = lb.clone();
-            if lb.is_open && lb.elems.is_empty() && lb.validators.is_empty() && la.validators.is_empty() {
+            if lb.is_open
+                && lb.elems.is_empty()
+                && lb.validators.is_empty()
+                && la.validators.is_empty()
+            {
                 if let Some(open_b) = lb.open_elem {
                     let all_elems = la.elems.iter().all(|&e| {
                         vertex_already_satisfied_by_def(e, open_b, state, policies, depth + 1)
@@ -1388,7 +1379,11 @@ where
                         all_ok = false;
                         break;
                     }
-                } else if !quick_branches_disjoint(&state.arena.vertex(elem_vid).value, &bv.value, &state.arena) {
+                } else if !quick_branches_disjoint(
+                    &state.arena.vertex(elem_vid).value,
+                    &bv.value,
+                    &state.arena,
+                ) {
                     all_ok = false;
                     break;
                 }
@@ -2077,35 +2072,34 @@ where
         return lhs;
     }
 
-    let eval_if_unstarted_ref = |vid: VertexId,
-                                 state: &mut EngineState<'_, R>,
-                                 cycle_detector: &mut CD| {
-        let should_eval = {
-            let v = state.arena.vertex(vid);
-            v.state == EvalState::Unstarted
-                && v.conjuncts.len() == 1
-                && !state.active_expand.contains(&vid)
-                && matches!(
-                    v.conjuncts[0].source,
-                    ConjunctSource::Expr(eid)
-                        if matches!(
-                            state.hir.expr(eid),
-                            HirExpr::Ref { .. } | HirExpr::Selector { .. }
-                        ) || is_pure_def_disj_expr(eid, state.hir)
-                )
+    let eval_if_unstarted_ref =
+        |vid: VertexId, state: &mut EngineState<'_, R>, cycle_detector: &mut CD| {
+            let should_eval = {
+                let v = state.arena.vertex(vid);
+                v.state == EvalState::Unstarted
+                    && v.conjuncts.len() == 1
+                    && !state.active_expand.contains(&vid)
+                    && matches!(
+                        v.conjuncts[0].source,
+                        ConjunctSource::Expr(eid)
+                            if matches!(
+                                state.hir.expr(eid),
+                                HirExpr::Ref { .. } | HirExpr::Selector { .. }
+                            ) || is_pure_def_disj_expr(eid, state.hir)
+                    )
+            };
+            if should_eval {
+                eval_vertex_with_policies(
+                    vid,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                );
+            }
         };
-        if should_eval {
-            eval_vertex_with_policies(
-                vid,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            );
-        }
-    };
     eval_if_unstarted_ref(lhs, state, cycle_detector);
     eval_if_unstarted_ref(rhs, state, cycle_detector);
 
@@ -2127,9 +2121,7 @@ where
     if can_memo_unify
         && lhs_was_eval
         && rhs_was_eval
-        && let Some(&cached) = state
-            .unify_memo
-            .get(&(lhs, lhs_epoch, rhs, rhs_epoch))
+        && let Some(&cached) = state.unify_memo.get(&(lhs, lhs_epoch, rhs, rhs_epoch))
     {
         return cached;
     }
@@ -2859,7 +2851,11 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
                     return;
                 }
                 ConjunctSource::Expr(eid) => {
-                    if let HirExpr::Struct { struct_id, span: st_span } = state.hir.expr(*eid) {
+                    if let HirExpr::Struct {
+                        struct_id,
+                        span: st_span,
+                    } = state.hir.expr(*eid)
+                    {
                         let sid = *struct_id;
                         let encloses = c.span.file == st_span.file
                             && c.span.start <= st_span.start
@@ -2966,7 +2962,8 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
 
     let conjuncts = state.arena.vertex(id).conjuncts.clone();
 
-    if state.arena.vertex(id).lazy_list_pair && conjuncts.len() == 2
+    if state.arena.vertex(id).lazy_list_pair
+        && conjuncts.len() == 2
         && let (ConjunctSource::Vertex(ea), ConjunctSource::Vertex(eb)) =
             (&conjuncts[0].source, &conjuncts[1].source)
     {
@@ -2992,7 +2989,10 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
             );
             let a_val = state.arena.vertex(ea).value.clone();
             let b_val = state.arena.vertex(eb).value.clone();
-            if matches!((&a_val, &b_val), (VertexValue::Struct(_), VertexValue::Struct(_))) {
+            if matches!(
+                (&a_val, &b_val),
+                (VertexValue::Struct(_), VertexValue::Struct(_))
+            ) {
                 let unified_vid = unify_vertices_with_policies(
                     ea,
                     eb,
@@ -3595,15 +3595,14 @@ fn eval_vertex_with_policies_body<R, B, C, CD, DR>(
         }
         state.speculative_redirects.pop();
         if !still_cyclic.is_empty() && !acc.is_bottom() {
-            let post_reset: SmallVec<[VertexId; 16]> = state.transient_cycles.drain(tc_mark..).collect();
+            let post_reset: SmallVec<[VertexId; 16]> =
+                state.transient_cycles.drain(tc_mark..).collect();
             for tv in post_reset {
                 if tv != id && state.arena.vertex(tv).state == EvalState::Evaluated {
                     state.arena.vertex_mut(tv).reset_unstarted();
                 }
             }
-            state
-                .pending_cycle_checks
-                .push((id, span, still_cyclic));
+            state.pending_cycle_checks.push((id, span, still_cyclic));
         }
     } else if !deferred_cyclic.is_empty() && (!has_acc || !acc.is_bottom()) {
         acc = state.arena.vertex(deferred_cyclic[0]).value.clone();
@@ -3661,7 +3660,10 @@ where
         } => {
             let before_r = recipes.len();
             let before_e = extra_vals.len();
-            if let CloseMode::RecursiveClosed { allow_embedding_siblings } = close_mode {
+            if let CloseMode::RecursiveClosed {
+                allow_embedding_siblings,
+            } = close_mode
+            {
                 let mut pending: SmallVec<[HirExprId; 4]> = smallvec::smallvec![rhs, lhs];
                 let mut local_literals: SmallVec<[usize; 4]> = SmallVec::new();
                 while let Some(operand) = pending.pop() {
@@ -3678,7 +3680,9 @@ where
                         }
                         HirExpr::Struct { .. } => {
                             local_literals.push(recipes.len());
-                            CloseMode::InheritedClosed { allow_embedding_siblings }
+                            CloseMode::InheritedClosed {
+                                allow_embedding_siblings,
+                            }
                         }
                         _ => close_mode,
                     };
@@ -4565,7 +4569,12 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
 
     let mut emb_idx = 0usize;
     let mut embedded_scalars: Vec<VertexValue> = Vec::new();
-    type DisjunctionSplit = (Vec<(bool, VertexId)>, bool, Option<usize>, SmallVec<[LabelId; 8]>);
+    type DisjunctionSplit = (
+        Vec<(bool, VertexId)>,
+        bool,
+        Option<usize>,
+        SmallVec<[LabelId; 8]>,
+    );
     let mut disjunction_splits: Vec<DisjunctionSplit> = Vec::new();
     let init_cs_len = match &state.arena.vertex(target_vid).value {
         VertexValue::Struct(s) => s.closed_sets.len(),
@@ -4640,19 +4649,21 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             // reinstalling their recipes into the shared comprehension result.
             let selected_iteration_value = iteration.is_some()
                 && matches!(state.hir.expr(emb.expr), HirExpr::Selector { label, .. } if !label.is_definition());
-            if !selected_iteration_value && try_collect_struct_recipes(
-                emb.expr,
-                emb.env,
-                emb.close_mode,
-                &mut sub_recipes,
-                &mut sub_extra,
-                state,
-                unifier,
-                bound_checker,
-                closedness,
-                cycle_detector,
-                default_resolver,
-            ) {
+            if !selected_iteration_value
+                && try_collect_struct_recipes(
+                    emb.expr,
+                    emb.env,
+                    emb.close_mode,
+                    &mut sub_recipes,
+                    &mut sub_extra,
+                    state,
+                    unifier,
+                    bound_checker,
+                    closedness,
+                    cycle_detector,
+                    default_resolver,
+                )
+            {
                 let allow_sib = match emb.close_mode {
                     CloseMode::RecursiveClosed {
                         allow_embedding_siblings,
@@ -4681,7 +4692,12 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         }
                     }
                     let (eff_s_cm, emb_cg) = match (emb.close_mode.is_closed(), s_cm) {
-                        (true, CloseMode::PostfixOpened { allow_embedding_siblings }) => (
+                        (
+                            true,
+                            CloseMode::PostfixOpened {
+                                allow_embedding_siblings,
+                            },
+                        ) => (
                             CloseMode::InheritedChildren {
                                 allow_embedding_siblings,
                             },
@@ -4693,7 +4709,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     let eff_ref_span = target_ref_span.or_else(|| {
                         (sr_span != Span::dummy()
                             && (sr_span.file != st_span.file || (force_ref && sr_span != st_span)))
-                        .then_some(sr_span)
+                            .then_some(sr_span)
                     });
                     install_hir_struct(
                         target_vid,
@@ -4837,7 +4853,9 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                             arm.get_field(f.label)
                                 .is_some_and(|slot| slot.constraint == FieldConstraint::Required)
                         };
-                        if f.constraint == FieldConstraint::Optional || !branches.iter().all(required) {
+                        if f.constraint == FieldConstraint::Optional
+                            || !branches.iter().all(required)
+                        {
                             continue;
                         }
                         eval_vertex_with_policies(
@@ -4927,8 +4945,11 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     }
                 }
                 VertexValue::Disjunction(disj) => {
-                    let branch_ids: Vec<(bool, VertexId)> =
-                        disj.variants.iter().map(|b| (b.is_default, b.vertex)).collect();
+                    let branch_ids: Vec<(bool, VertexId)> = disj
+                        .variants
+                        .iter()
+                        .map(|b| (b.is_default, b.vertex))
+                        .collect();
                     disjunction_splits.push((
                         branch_ids,
                         disj.has_marked_default,
@@ -5243,16 +5264,18 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                                     }
                                 }
                                 // Re-enable closedness on `ocs` once all later splits sharing `ocs` have also run.
-                                let used_later = disjunction_splits[split_idx + 1..].iter().any(|&(_, _, o2, _)| {
-                                    let mut c2 = o2;
-                                    while let Some(x) = c2 {
-                                        if x == ocs {
-                                            return true;
+                                let used_later = disjunction_splits[split_idx + 1..].iter().any(
+                                    |&(_, _, o2, _)| {
+                                        let mut c2 = o2;
+                                        while let Some(x) = c2 {
+                                            if x == ocs {
+                                                return true;
+                                            }
+                                            c2 = cs_parent.get(x).copied().flatten();
                                         }
-                                        c2 = cs_parent.get(x).copied().flatten();
-                                    }
-                                    false
-                                });
+                                        false
+                                    },
+                                );
                                 if !used_later
                                     && let Some(&(_, orig_open)) =
                                         saved_open_flags.iter().find(|&&(idx, _)| idx == ocs)
@@ -5282,7 +5305,8 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                             let b_span = state.arena.vertex(b_vid).span;
                             let b_conjs = state.arena.vertex(b_vid).conjuncts.clone();
                             let b_origins = state.arena.vertex(b_vid).origin_structs.clone();
-                            eff_b_vid = state.arena.alloc_val(VertexValue::struct_val(b_st), b_span);
+                            eff_b_vid =
+                                state.arena.alloc_val(VertexValue::struct_val(b_st), b_span);
                             state.arena.vertex_mut(eff_b_vid).conjuncts = b_conjs;
                             state.arena.vertex_mut(eff_b_vid).origin_structs = b_origins;
                         }
@@ -5337,15 +5361,13 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                     }
                 }
                 let vm = state.arena.vertex_mut(target_vid);
-                vm.value = VertexValue::Bottom(
-                    best_bot.map(|(_, b)| b).unwrap_or_else(|| {
-                        BottomPayload::new(
-                            BottomKind::Conflict,
-                            "empty disjunction (all branches failed)",
-                            span,
-                        )
-                    }),
-                );
+                vm.value = VertexValue::Bottom(best_bot.map(|(_, b)| b).unwrap_or_else(|| {
+                    BottomPayload::new(
+                        BottomKind::Conflict,
+                        "empty disjunction (all branches failed)",
+                        span,
+                    )
+                }));
                 vm.state = EvalState::Evaluated;
                 vm.mat_flags = 0;
                 return;
@@ -5553,12 +5575,12 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                 }
                 let gspan = df.comp_root_span.unwrap_or(df.span);
                 if let Some((fidx, lbl)) = st.fields.iter().enumerate().find_map(|(i, f)| {
-                    (f.label.is_regular() && state.hir.label(f.label) == key_str).then_some((i, f.label))
+                    (f.label.is_regular() && state.hir.label(f.label) == key_str)
+                        .then_some((i, f.label))
                 }) {
-                    if let Some(g) = dyn_groups
-                        .iter_mut()
-                        .find(|(s, f, _)| s.file == gspan.file && s.start == gspan.start && *f == is_for)
-                    {
+                    if let Some(g) = dyn_groups.iter_mut().find(|(s, f, _)| {
+                        s.file == gspan.file && s.start == gspan.start && *f == is_for
+                    }) {
                         if !g.2.iter().any(|&(_, l)| l == lbl) {
                             g.2.push((fidx, lbl));
                         }
@@ -5851,7 +5873,12 @@ fn install_hir_struct<R, B, C, CD, DR>(
 
     // Patterns `[pat]: val`
     let mut local_pat_vids: SmallVec<[VertexId; 2]> = SmallVec::new();
-    let pat_ids: SmallVec<[_; 4]> = state.hir.pattern_list(st_hir.patterns).iter().copied().collect();
+    let pat_ids: SmallVec<[_; 4]> = state
+        .hir
+        .pattern_list(st_hir.patterns)
+        .iter()
+        .copied()
+        .collect();
     if !pat_ids.is_empty() {
         state.arena.vertex_mut(target_vid).value = VertexValue::struct_val(st_data);
         for pid in pat_ids {
@@ -6147,13 +6174,18 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                     cycle_detector,
                     default_resolver,
                 );
-                if let VertexValue::Struct(ref mut s_arc) = state.arena.vertex_mut(target_vid).value {
+                if let VertexValue::Struct(ref mut s_arc) = state.arena.vertex_mut(target_vid).value
+                {
                     let s = Arc::make_mut(s_arc);
                     if s.closed_sets.len() > cs_parent.len() {
                         cs_parent.resize(s.closed_sets.len(), owner_cs);
                     }
-                    let added_pats: SmallVec<[VertexId; 2]> =
-                        s.patterns.iter().skip(prev_pat_len).map(|p| p.pattern).collect();
+                    let added_pats: SmallVec<[VertexId; 2]> = s
+                        .patterns
+                        .iter()
+                        .skip(prev_pat_len)
+                        .map(|p| p.pattern)
+                        .collect();
                     let mut cur_ocs = owner_cs;
                     while let Some(ocs) = cur_ocs {
                         if let Some(owner) = s.closed_sets.get_mut(ocs) {

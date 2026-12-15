@@ -185,10 +185,22 @@ fn universe_builtins() {
     );
 
     // div, mod, quo, rem matching Go CUE
-    assert_eq!(call_pkg(&reg, "", "div", &[&int_v(-15), &int_v(4)]), int_v(-4));
-    assert_eq!(call_pkg(&reg, "", "mod", &[&int_v(-15), &int_v(4)]), int_v(1));
-    assert_eq!(call_pkg(&reg, "", "quo", &[&int_v(-15), &int_v(4)]), int_v(-3));
-    assert_eq!(call_pkg(&reg, "", "rem", &[&int_v(-15), &int_v(4)]), int_v(-3));
+    assert_eq!(
+        call_pkg(&reg, "", "div", &[&int_v(-15), &int_v(4)]),
+        int_v(-4)
+    );
+    assert_eq!(
+        call_pkg(&reg, "", "mod", &[&int_v(-15), &int_v(4)]),
+        int_v(1)
+    );
+    assert_eq!(
+        call_pkg(&reg, "", "quo", &[&int_v(-15), &int_v(4)]),
+        int_v(-3)
+    );
+    assert_eq!(
+        call_pkg(&reg, "", "rem", &[&int_v(-15), &int_v(4)]),
+        int_v(-3)
+    );
     assert_eq!(
         call_pkg_err(&reg, "", "div", &[&int_v(1), &int_v(0)]).kind,
         BottomKind::EvalError
@@ -197,7 +209,10 @@ fn universe_builtins() {
     // close, and, or, error
     let closed = call_pkg(&reg, "", "close", &[&st]);
     assert!(closed.struct_is_closed());
-    assert_eq!(call_pkg(&reg, "", "and", &[&list_v(vec![])]), MaterializedValue::Top);
+    assert_eq!(
+        call_pkg(&reg, "", "and", &[&list_v(vec![])]),
+        MaterializedValue::Top
+    );
 
     let b1 = MaterializedValue::Bound(vec![(BoundOp::Ge, int_v(1))]);
     let b2 = MaterializedValue::Bound(vec![(BoundOp::Le, int_v(5))]);
@@ -223,7 +238,10 @@ fn strings_package_and_validators() {
     let reg = DefaultStdlibRegistry::new();
 
     // Go CUE ToTitle & ToCamel semantics (CRITICAL for platform-service.cue!)
-    assert_eq!(call_pkg(&reg, "strings", "ToTitle", &[&str_v("foo")]), str_v("Foo"));
+    assert_eq!(
+        call_pkg(&reg, "strings", "ToTitle", &[&str_v("foo")]),
+        str_v("Foo")
+    );
     assert_eq!(
         call_pkg(&reg, "strings", "ToTitle", &[&str_v("foo bar baz")]),
         str_v("Foo Bar Baz")
@@ -300,11 +318,21 @@ fn strings_package_and_validators() {
         list_v(vec![str_v("a"), str_v("b"), str_v("c")])
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "SplitAfter", &[&str_v("a,b,"), &str_v(",")]),
+        call_pkg(
+            &reg,
+            "strings",
+            "SplitAfter",
+            &[&str_v("a,b,"), &str_v(",")]
+        ),
         list_v(vec![str_v("a,"), str_v("b,"), str_v("")])
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "SplitN", &[&str_v("a,b,c"), &str_v(","), &int_v(2)]),
+        call_pkg(
+            &reg,
+            "strings",
+            "SplitN",
+            &[&str_v("a,b,c"), &str_v(","), &int_v(2)]
+        ),
         list_v(vec![str_v("a"), str_v("b,c")])
     );
     assert_eq!(
@@ -312,7 +340,12 @@ fn strings_package_and_validators() {
         int_v(4)
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "Replace", &[&str_v("aaa"), &str_v(""), &str_v("x"), &int_v(2)]),
+        call_pkg(
+            &reg,
+            "strings",
+            "Replace",
+            &[&str_v("aaa"), &str_v(""), &str_v("x"), &int_v(2)]
+        ),
         str_v("xaxaa")
     );
     assert_eq!(
@@ -320,11 +353,21 @@ fn strings_package_and_validators() {
         int_v(98)
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "ByteSlice", &[&str_v("hello"), &int_v(1), &int_v(4)]),
+        call_pkg(
+            &reg,
+            "strings",
+            "ByteSlice",
+            &[&str_v("hello"), &int_v(1), &int_v(4)]
+        ),
         bytes_v(b"ell")
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "SliceRunes", &[&str_v("héllo"), &int_v(1), &int_v(4)]),
+        call_pkg(
+            &reg,
+            "strings",
+            "SliceRunes",
+            &[&str_v("héllo"), &int_v(1), &int_v(4)]
+        ),
         str_v("éll")
     );
     assert_eq!(
@@ -336,7 +379,12 @@ fn strings_package_and_validators() {
         list_v(vec![str_v("a"), str_v("b"), str_v("c")])
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "TrimPrefix", &[&str_v("./foo"), &str_v("./")]),
+        call_pkg(
+            &reg,
+            "strings",
+            "TrimPrefix",
+            &[&str_v("./foo"), &str_v("./")]
+        ),
         str_v("foo")
     );
     assert_eq!(
@@ -353,7 +401,12 @@ fn list_and_struct_packages() {
     assert_eq!(call_pkg(&reg, "list", "Avg", &[&nums]), float_v("2"));
     assert_eq!(call_pkg(&reg, "list", "Sum", &[&nums]), int_v(4));
     assert_eq!(
-        call_pkg(&reg, "list", "Product", &[&list_v(vec![int_v(2), int_v(5)])]),
+        call_pkg(
+            &reg,
+            "list",
+            "Product",
+            &[&list_v(vec![int_v(2), int_v(5)])]
+        ),
         int_v(10)
     );
     assert_eq!(
@@ -382,11 +435,21 @@ fn list_and_struct_packages() {
         ])
     );
     assert_eq!(
-        call_pkg(&reg, "list", "Reverse", &[&list_v(vec![int_v(1), int_v(2), int_v(3)])]),
+        call_pkg(
+            &reg,
+            "list",
+            "Reverse",
+            &[&list_v(vec![int_v(1), int_v(2), int_v(3)])]
+        ),
         list_v(vec![int_v(3), int_v(2), int_v(1)])
     );
     assert_eq!(
-        call_pkg(&reg, "list", "Contains", &[&list_v(vec![int_v(1)]), &float_v("1.0")]),
+        call_pkg(
+            &reg,
+            "list",
+            "Contains",
+            &[&list_v(vec![int_v(1)]), &float_v("1.0")]
+        ),
         MaterializedValue::bool(true)
     );
     assert!(
@@ -398,7 +461,11 @@ fn list_and_struct_packages() {
     // UniqueItems
     let uniq_v = make_validator(&reg, "list", "UniqueItems", &[]);
     assert!(uniq_v.validate(&list_v(vec![int_v(1), int_v(2)])).is_ok());
-    assert!(uniq_v.validate(&list_v(vec![int_v(1), float_v("1.0")])).is_err());
+    assert!(
+        uniq_v
+            .validate(&list_v(vec![int_v(1), float_v("1.0")]))
+            .is_err()
+    );
 
     // Sort with Ascending/Descending and custom comparator callback
     let asc = reg.lookup_constant("list", "Ascending").unwrap();
@@ -421,8 +488,11 @@ fn list_and_struct_packages() {
     .unwrap();
     assert_eq!(custom, list_v(vec![int_v(3), int_v(2), int_v(1)]));
     assert!(
-        is_sorted_with_comparator(&custom, |a, b| Ok(a.as_int().unwrap() > b.as_int().unwrap()))
-            .unwrap()
+        is_sorted_with_comparator(
+            &custom,
+            |a, b| Ok(a.as_int().unwrap() > b.as_int().unwrap())
+        )
+        .unwrap()
     );
 
     // MatchN validator
@@ -455,11 +525,31 @@ fn list_and_struct_packages() {
             .with_field_info(FieldInfo::definition("#C"), int_v(3))
             .with_field_info(hidden_info("_d"), int_v(4)),
     );
-    assert!(make_validator(&reg, "struct", "MinFields", &[&int_v(1)]).validate(&obj).is_ok());
-    assert!(make_validator(&reg, "struct", "MinFields", &[&int_v(2)]).validate(&obj).is_err());
-    assert!(make_validator(&reg, "struct", "MaxFields", &[&int_v(1)]).validate(&obj).is_ok());
-    assert!(make_validator(&reg, "struct", "HasField", &[&str_v("a")]).validate(&obj).is_ok());
-    assert!(make_validator(&reg, "struct", "HasField", &[&str_v("b")]).validate(&obj).is_err());
+    assert!(
+        make_validator(&reg, "struct", "MinFields", &[&int_v(1)])
+            .validate(&obj)
+            .is_ok()
+    );
+    assert!(
+        make_validator(&reg, "struct", "MinFields", &[&int_v(2)])
+            .validate(&obj)
+            .is_err()
+    );
+    assert!(
+        make_validator(&reg, "struct", "MaxFields", &[&int_v(1)])
+            .validate(&obj)
+            .is_ok()
+    );
+    assert!(
+        make_validator(&reg, "struct", "HasField", &[&str_v("a")])
+            .validate(&obj)
+            .is_ok()
+    );
+    assert!(
+        make_validator(&reg, "struct", "HasField", &[&str_v("b")])
+            .validate(&obj)
+            .is_err()
+    );
 }
 
 #[test]
@@ -480,12 +570,21 @@ fn encoding_json_and_yaml() {
             &reg,
             "encoding/json",
             "Indent",
-            &[&str_v("{\"a\":{},\"b\":[1,2]}\n"), &str_v(">>"), &str_v("  ")]
+            &[
+                &str_v("{\"a\":{},\"b\":[1,2]}\n"),
+                &str_v(">>"),
+                &str_v("  ")
+            ]
         ),
         str_v("{\n>>  \"a\": {},\n>>  \"b\": [\n>>    1,\n>>    2\n>>  ]\n>>}\n")
     );
     assert_eq!(
-        call_pkg(&reg, "encoding/json", "HTMLEscape", &[&str_v("<a>&\u{2028}")]),
+        call_pkg(
+            &reg,
+            "encoding/json",
+            "HTMLEscape",
+            &[&str_v("<a>&\u{2028}")]
+        ),
         str_v("\\u003ca\\u003e\\u0026\\u2028")
     );
 
@@ -634,9 +733,7 @@ fn regexp_and_strconv_packages() {
             "FindNamedSubmatch",
             &[&str_v(r"Hello (?P<person>\w*)!"), &str_v("Hello World!")]
         ),
-        MaterializedValue::Struct(
-            MaterializedStruct::new().with_field("person", str_v("World"))
-        )
+        MaterializedValue::Struct(MaterializedStruct::new().with_field("person", str_v("World")))
     );
     assert_eq!(
         call_pkg(
@@ -653,13 +750,26 @@ fn regexp_and_strconv_packages() {
     );
 
     // strconv
-    assert_eq!(call_pkg(&reg, "strconv", "Atoi", &[&str_v("-42")]), int_v(-42));
     assert_eq!(
-        call_pkg(&reg, "strconv", "ParseInt", &[&str_v("0x1_f"), &int_v(0), &int_v(64)]),
+        call_pkg(&reg, "strconv", "Atoi", &[&str_v("-42")]),
+        int_v(-42)
+    );
+    assert_eq!(
+        call_pkg(
+            &reg,
+            "strconv",
+            "ParseInt",
+            &[&str_v("0x1_f"), &int_v(0), &int_v(64)]
+        ),
         int_v(31)
     );
     assert_eq!(
-        call_pkg(&reg, "strconv", "ParseFloat", &[&str_v("0x1.fp3"), &int_v(64)]),
+        call_pkg(
+            &reg,
+            "strconv",
+            "ParseFloat",
+            &[&str_v("0x1.fp3"), &int_v(64)]
+        ),
         float_v("15.5")
     );
     assert_eq!(
@@ -770,7 +880,12 @@ fn math_and_bits_packages() {
     let reg = DefaultStdlibRegistry::new();
     // Exact decimal MultipleOf!
     assert_eq!(
-        call_pkg(&reg, "math", "MultipleOf", &[&float_v("0.3"), &float_v("0.1")]),
+        call_pkg(
+            &reg,
+            "math",
+            "MultipleOf",
+            &[&float_v("0.3"), &float_v("0.1")]
+        ),
         MaterializedValue::bool(true)
     );
     assert!(
@@ -779,8 +894,14 @@ fn math_and_bits_packages() {
             .is_ok()
     );
     assert_eq!(call_pkg(&reg, "math", "Abs", &[&int_v(-7)]), int_v(7));
-    assert_eq!(call_pkg(&reg, "math", "Pow10", &[&int_v(-2)]), float_v("0.01"));
-    assert_eq!(call_pkg(&reg, "math", "Jacobi", &[&int_v(5), &int_v(9)]), int_v(1));
+    assert_eq!(
+        call_pkg(&reg, "math", "Pow10", &[&int_v(-2)]),
+        float_v("0.01")
+    );
+    assert_eq!(
+        call_pkg(&reg, "math", "Jacobi", &[&int_v(5), &int_v(9)]),
+        int_v(1)
+    );
 
     // math/bits arbitrary precision
     let big = MaterializedValue::Int(Some(CueInt::from_bigint(BigInt::from(1u128 << 70))));
@@ -791,7 +912,12 @@ fn math_and_bits_packages() {
         big
     );
     assert_eq!(
-        call_pkg(&reg, "math/bits", "Clear", &[&int_v(0b1111), &int_v(0b0101)]),
+        call_pkg(
+            &reg,
+            "math/bits",
+            "Clear",
+            &[&int_v(0b1111), &int_v(0b0101)]
+        ),
         int_v(0b1010)
     );
 }
@@ -806,15 +932,31 @@ fn path_net_and_time_packages() {
         str_v("/a/c/d")
     );
     assert_eq!(
-        call_pkg(&reg, "path", "Join", &[&list_v(vec![str_v("a"), str_v("b/c")])]),
+        call_pkg(
+            &reg,
+            "path",
+            "Join",
+            &[&list_v(vec![str_v("a"), str_v("b/c")])]
+        ),
         str_v("a/b/c")
     );
     assert_eq!(
-        call_pkg(&reg, "path", "Match", &[&str_v("*.cue"), &str_v("main.cue")]),
+        call_pkg(
+            &reg,
+            "path",
+            "Match",
+            &[&str_v("*.cue"), &str_v("main.cue")]
+        ),
         MaterializedValue::bool(true)
     );
     assert_eq!(
-        call_pkg_err(&reg, "path", "Match", &[&str_v("**/*.cue"), &str_v("a/b.cue")]).kind,
+        call_pkg_err(
+            &reg,
+            "path",
+            "Match",
+            &[&str_v("**/*.cue"), &str_v("a/b.cue")]
+        )
+        .kind,
         BottomKind::EvalError
     );
     assert_eq!(
@@ -853,7 +995,12 @@ fn path_net_and_time_packages() {
         str_v("[::1]:8080")
     );
     assert_eq!(
-        call_pkg(&reg, "net", "InCIDR", &[&str_v("10.20.30.40"), &str_v("10.20.0.0/16")]),
+        call_pkg(
+            &reg,
+            "net",
+            "InCIDR",
+            &[&str_v("10.20.30.40"), &str_v("10.20.0.0/16")]
+        ),
         MaterializedValue::bool(true)
     );
     let cidr_info = call_pkg(&reg, "net", "ParseCIDR", &[&str_v("10.20.30.5/24")]);
@@ -887,7 +1034,10 @@ fn path_net_and_time_packages() {
             &reg,
             "time",
             "Parse",
-            &[&str_v("2006-01-02T15:04:05Z07:00"), &str_v("2024-05-01T12:00:00+02:00")]
+            &[
+                &str_v("2006-01-02T15:04:05Z07:00"),
+                &str_v("2024-05-01T12:00:00+02:00")
+            ]
         ),
         str_v("2024-05-01T10:00:00Z")
     );
@@ -896,7 +1046,10 @@ fn path_net_and_time_packages() {
             &reg,
             "time",
             "Parse",
-            &[&str_v("Mon Jan _2 15:04:05 2006"), &str_v("Wed May  1 03:04:05 2024")]
+            &[
+                &str_v("Mon Jan _2 15:04:05 2006"),
+                &str_v("Wed May  1 03:04:05 2024")
+            ]
         ),
         str_v("2024-05-01T03:04:05Z")
     );
@@ -1002,7 +1155,12 @@ fn encoding_crypto_uuid_html_template_packages() {
         str_v("&lt;a href=&#34;x&#34;&gt;&amp;&#39;")
     );
     assert_eq!(
-        call_pkg(&reg, "html", "Unescape", &[&str_v("&lt;a&gt;&#225;&#xE1;&apos;&quot;")]),
+        call_pkg(
+            &reg,
+            "html",
+            "Unescape",
+            &[&str_v("&lt;a&gt;&#225;&#xE1;&apos;&quot;")]
+        ),
         str_v("<a>áá'\"")
     );
 
@@ -1060,11 +1218,21 @@ fn official_cue_txtar_parity() {
 
     // math/testdata/round.txtar
     assert_eq!(
-        call_pkg(&reg, "math", "MultipleOf", &[&float_v("100e100"), &int_v(10)]),
+        call_pkg(
+            &reg,
+            "math",
+            "MultipleOf",
+            &[&float_v("100e100"), &int_v(10)]
+        ),
         MaterializedValue::bool(true)
     );
     assert_eq!(
-        call_pkg(&reg, "math", "MultipleOf", &[&int_v(100), &float_v("1.00001")]),
+        call_pkg(
+            &reg,
+            "math",
+            "MultipleOf",
+            &[&int_v(100), &float_v("1.00001")]
+        ),
         MaterializedValue::bool(false)
     );
     assert_eq!(
@@ -1083,7 +1251,9 @@ fn official_cue_txtar_parity() {
             &reg,
             "net",
             "FQDN",
-            &[&str_v("foo.bararararararararararararararararararararararararararararararararara")]
+            &[&str_v(
+                "foo.bararararararararararararararararararararararararararararararararara"
+            )]
         ),
         MaterializedValue::bool(false)
     );
@@ -1096,7 +1266,10 @@ fn official_cue_txtar_parity() {
             &reg,
             "net",
             "JoinHostPort",
-            &[&list_v(vec![int_v(192), int_v(30), int_v(4), int_v(2)]), &int_v(80)]
+            &[
+                &list_v(vec![int_v(192), int_v(30), int_v(4), int_v(2)]),
+                &int_v(80)
+            ]
         ),
         str_v("192.30.4.2:80")
     );
@@ -1140,7 +1313,10 @@ fn official_cue_txtar_parity() {
             &reg,
             "path",
             "Join",
-            &[&list_v(vec![str_v("C:"), str_v("a"), str_v("b")]), &str_v("windows")]
+            &[
+                &list_v(vec![str_v("C:"), str_v("a"), str_v("b")]),
+                &str_v("windows")
+            ]
         ),
         str_v(r"C:a\b")
     );
@@ -1158,7 +1334,10 @@ fn official_cue_txtar_parity() {
             &reg,
             "path",
             "Join",
-            &[&list_v(vec![str_v(r"\\host\share"), str_v("foo")]), &str_v("windows")]
+            &[
+                &list_v(vec![str_v(r"\\host\share"), str_v("foo")]),
+                &str_v("windows")
+            ]
         ),
         str_v(r"\\host\share\foo")
     );
@@ -1378,4 +1557,3 @@ fn open_list_and_yaml_plain_scalar_parity() {
     assert_eq!(field(&roundtrip, "g"), str_v(": bar"));
     assert_eq!(field(&roundtrip, "h"), str_v("? bar"));
 }
-

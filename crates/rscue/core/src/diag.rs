@@ -288,7 +288,10 @@ mod tests {
         assert_eq!(sink.warning_count(), 1);
         assert_eq!(sink.diagnostics().len(), 3);
         assert_eq!(sink.diagnostics()[0].code.as_deref(), Some("E001"));
-        assert_eq!(sink.diagnostics()[0].primary_span(), Some(Span::new(f, 0, 5)));
+        assert_eq!(
+            sink.diagnostics()[0].primary_span(),
+            Some(Span::new(f, 0, 5))
+        );
         assert_eq!(sink.diagnostics()[2].primary_span(), None);
 
         // Object-safe sink dispatch

@@ -26,7 +26,7 @@ sha2.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [features]
 # Exposes `rscue_loader::testing` (in-process mock OCI registry) for integration tests.

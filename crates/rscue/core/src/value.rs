@@ -591,7 +591,11 @@ impl MaterializedStruct {
     }
 
     /// Adds a pattern constraint `[pattern]: constraint`.
-    pub fn with_pattern(mut self, pattern: MaterializedValue, constraint: MaterializedValue) -> Self {
+    pub fn with_pattern(
+        mut self,
+        pattern: MaterializedValue,
+        constraint: MaterializedValue,
+    ) -> Self {
         self.patterns.push((pattern, constraint));
         self
     }
@@ -1111,12 +1115,18 @@ mod tests {
         assert_eq!(s.struct_len(), 3);
         assert_eq!(s.struct_attrs().len(), 1);
         assert_eq!(s.struct_attrs()[0].dedup_key(), "@pkg(demo)");
-        assert_eq!(s.lookup_field("name").and_then(ValueView::as_str), Some("rscue"));
+        assert_eq!(
+            s.lookup_field("name").and_then(ValueView::as_str),
+            Some("rscue")
+        );
         assert_eq!(s.pattern_constraint_len(), 1);
         let (pat, val) = s.pattern_constraint(0).unwrap();
         assert_eq!(pat.kind(), ValueKind::String);
         assert_eq!(val.bound_info().unwrap().0, BoundOp::Ge);
-        assert_eq!(val.bound_info().unwrap().1.as_int(), Some(&CueInt::Small(0)));
+        assert_eq!(
+            val.bound_info().unwrap().1.as_int(),
+            Some(&CueInt::Small(0))
+        );
 
         let open_list = MaterializedValue::List(MaterializedList::open(
             vec![MaterializedValue::int(1), MaterializedValue::int(2)],
@@ -1140,7 +1150,10 @@ mod tests {
         ]);
         assert_eq!(disj.kind(), ValueKind::Disjunction);
         assert_eq!(disj.disjunction_len(), 2);
-        assert_eq!(disj.default_view().and_then(ValueView::as_str), Some("prod"));
+        assert_eq!(
+            disj.default_view().and_then(ValueView::as_str),
+            Some("prod")
+        );
 
         let err = MaterializedValue::bottom(BottomKind::Conflict, "mismatched types");
         let info = err.bottom_info().unwrap();
@@ -1172,7 +1185,10 @@ mod tests {
         let s = MaterializedValue::Struct(
             MaterializedStruct::new()
                 .with_field("a", MaterializedValue::int(1))
-                .with_field_info(FieldInfo::definition("#Def"), MaterializedValue::String(None)),
+                .with_field_info(
+                    FieldInfo::definition("#Def"),
+                    MaterializedValue::String(None),
+                ),
         );
         assert!(s.is_concrete());
         let labels: Vec<String> = s.iter_fields().map(|(info, _)| info.label).collect();

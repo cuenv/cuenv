@@ -190,8 +190,13 @@ fn format_import_diagnostic(
     working_dir: &Path,
     reasons: &[String],
 ) -> String {
-    let path = packages.iter().rev().filter(|pkg| !pkg.is_empty())
-        .map(String::as_str).collect::<Vec<_>>().join(".");
+    let path = packages
+        .iter()
+        .rev()
+        .filter(|pkg| !pkg.is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(".");
     let mut prefix = String::new();
     if !path.is_empty() {
         let _ = write!(prefix, "{path}: ");
@@ -202,7 +207,10 @@ fn format_import_diagnostic(
     let mut locations = String::new();
     if let Some((primary, rest)) = positions.split_last() {
         locations.push(':');
-        let mut rest = rest.iter().filter(|pos| *pos != primary).collect::<Vec<_>>();
+        let mut rest = rest
+            .iter()
+            .filter(|pos| *pos != primary)
+            .collect::<Vec<_>>();
         rest.sort_unstable();
         rest.dedup();
         for (file, line, col) in std::iter::once(primary).chain(rest) {
@@ -221,10 +229,18 @@ fn format_import_diagnostic(
 }
 
 pub(crate) fn diagnostic_filename(working_dir: &Path, file: &Path) -> String {
-    working_dir.ancestors().enumerate().find_map(|(depth, base)| {
-        file.strip_prefix(base).ok().map(|relative| {
-            let prefix = if depth == 0 { "./".into() } else { "../".repeat(depth) };
-            format!("{prefix}{}", rawarg::decode(relative.as_os_str()))
+    working_dir
+        .ancestors()
+        .enumerate()
+        .find_map(|(depth, base)| {
+            file.strip_prefix(base).ok().map(|relative| {
+                let prefix = if depth == 0 {
+                    "./".into()
+                } else {
+                    "../".repeat(depth)
+                };
+                format!("{prefix}{}", rawarg::decode(relative.as_os_str()))
+            })
         })
-    }).unwrap_or_else(|| rawarg::decode(file.as_os_str()).into_owned())
+        .unwrap_or_else(|| rawarg::decode(file.as_os_str()).into_owned())
 }

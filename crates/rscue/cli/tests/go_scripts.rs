@@ -184,9 +184,12 @@ impl Script {
             }
             // These standalone smoke checks cover commands outside the module CLI scope.
             if name == "registry_nocache"
-                && let Some(command @ ("fmt" | "def")) = line.strip_prefix("exec cue ")
+                && let Some(command @ ("fmt" | "def")) = line
+                    .strip_prefix("exec cue ")
                     .and_then(|args| args.split_whitespace().next())
-                && rscue_cli::args::Cli::command().find_subcommand(command).is_none()
+                && rscue_cli::args::Cli::command()
+                    .find_subcommand(command)
+                    .is_none()
             {
                 eprintln!("{name}:{number}: skipped unsupported `{line}`");
                 continue;
@@ -337,10 +340,8 @@ impl Script {
                     .map(|_| ())
                     .map_err(|e| format!("cp {from} {to}: {e}"))
             }
-            ("mv", [from, to]) if !negated => {
-                std::fs::rename(self.path(from), self.path(to))
-                    .map_err(|e| format!("mv {from} {to}: {e}"))
-            }
+            ("mv", [from, to]) if !negated => std::fs::rename(self.path(from), self.path(to))
+                .map_err(|e| format!("mv {from} {to}: {e}")),
             #[cfg(unix)]
             ("chmod", [mode, path]) => {
                 use std::os::unix::fs::PermissionsExt;
@@ -408,7 +409,11 @@ impl Script {
     }
 
     fn exec(&mut self, program: &str, args: &[&str], negated: bool) -> Result<(), String> {
-        let executable = if program == "cue" { env!("CARGO_BIN_EXE_rscue") } else { program };
+        let executable = if program == "cue" {
+            env!("CARGO_BIN_EXE_rscue")
+        } else {
+            program
+        };
         let mut child = Command::new(executable);
         // rscue accepts JSON files. Keep the input outside the module under test so the
         // script's pipe checks the publish output without affecting later Git status.
@@ -478,7 +483,9 @@ impl Script {
     }
 
     fn get_manifest(&self, reference: &str, file: &str) -> Result<(), String> {
-        let (host, target) = reference.split_once('/').ok_or("expected an OCI reference")?;
+        let (host, target) = reference
+            .split_once('/')
+            .ok_or("expected an OCI reference")?;
         let (repository, tag) = target.rsplit_once(':').ok_or("expected an OCI tag")?;
         let registry = self
             .registries
@@ -602,7 +609,10 @@ fn configure_auth(registry: &MockRegistry, path: &Path) {
         registry.require_token_credentials(TokenCredential::RefreshToken(
             "registrytest-refresh".to_owned(),
         ));
-    } else if let Some(token) = config["bearerToken"].as_str().filter(|token| !token.is_empty()) {
+    } else if let Some(token) = config["bearerToken"]
+        .as_str()
+        .filter(|token| !token.is_empty())
+    {
         registry.require_static_bearer_token(token);
     } else {
         registry.require_basic_auth(
@@ -646,7 +656,9 @@ fn push_modules(publisher: &UreqOciRegistryClient, dir: &Path) {
             continue;
         }
         let module_file = std::fs::read_to_string(module_dir.join("cue.mod/module.cue"))
-            .unwrap_or_else(|error| panic!("reading module.cue in {}: {error}", module_dir.display()));
+            .unwrap_or_else(|error| {
+                panic!("reading module.cue in {}: {error}", module_dir.display())
+            });
         let module = &module_line.captures(&module_file).unwrap()[1];
         let base = module.split_once('@').map_or(module, |(base, _)| base);
         let dir_name = module_dir.file_name().unwrap().to_string_lossy();

@@ -91,11 +91,7 @@ pub fn walk_package<V: HirVisitor + ?Sized>(
     visitor.visit_struct(arena, pkg.root_struct);
 }
 
-pub fn walk_module<V: HirVisitor + ?Sized>(
-    visitor: &mut V,
-    arena: &HirArena,
-    mod_id: HirModuleId,
-) {
+pub fn walk_module<V: HirVisitor + ?Sized>(visitor: &mut V, arena: &HirArena, mod_id: HirModuleId) {
     let module = arena.module(mod_id);
     for &attr_id in arena.attr_list(module.attrs) {
         visitor.visit_attr(arena, attr_id);
@@ -154,11 +150,7 @@ pub fn walk_decl<V: HirVisitor + ?Sized>(visitor: &mut V, arena: &HirArena, decl
     }
 }
 
-pub fn walk_field<V: HirVisitor + ?Sized>(
-    visitor: &mut V,
-    arena: &HirArena,
-    field_id: HirFieldId,
-) {
+pub fn walk_field<V: HirVisitor + ?Sized>(visitor: &mut V, arena: &HirArena, field_id: HirFieldId) {
     let field = arena.field(field_id);
     for &attr_id in arena.attr_list(field.attrs) {
         visitor.visit_attr(arena, attr_id);
@@ -266,11 +258,7 @@ pub fn walk_clause<V: HirVisitor + ?Sized>(
     }
 }
 
-pub fn walk_expr<V: HirVisitor + ?Sized>(
-    visitor: &mut V,
-    arena: &HirArena,
-    expr_id: HirExprId,
-) {
+pub fn walk_expr<V: HirVisitor + ?Sized>(visitor: &mut V, arena: &HirArena, expr_id: HirExprId) {
     match arena.expr(expr_id) {
         HirExpr::Ref { reference, span } => visitor.visit_ref(arena, *reference, *span),
         HirExpr::Unresolved { .. }

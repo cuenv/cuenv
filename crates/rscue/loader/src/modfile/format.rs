@@ -20,7 +20,10 @@ pub(super) fn module_file(file: &ModuleFile) -> String {
     if let Some(source) = &file.source {
         fields.push(Field::new(
             "source",
-            Value::structure(vec![Field::new("kind", Value::string(source.kind.as_str()))]),
+            Value::structure(vec![Field::new(
+                "kind",
+                Value::string(source.kind.as_str()),
+            )]),
         ));
     }
     if !file.deps.is_empty() {

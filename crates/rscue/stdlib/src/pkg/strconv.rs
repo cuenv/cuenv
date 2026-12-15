@@ -69,7 +69,10 @@ impl rscue_core::value::ValidatorFn for ParseBoolBuiltin {
             }
             _ => Err(ValidatorError::new(
                 BottomKind::EvalError,
-                format!("expected 0 or 1 arguments in call to strconv.ParseBool, got {}", args.len()),
+                format!(
+                    "expected 0 or 1 arguments in call to strconv.ParseBool, got {}",
+                    args.len()
+                ),
             )),
         }
     }
@@ -269,14 +272,13 @@ fn parse_go_int(s: &str, base: i64, bit_size: i64, signed: bool) -> Result<CueIn
 
     let clean = if allow_underscores {
         strip_go_underscores(digits, actual_base).ok_or_else(|| {
-            ValidatorError::new(BottomKind::EvalError, format!("strconv: invalid syntax {s:?}"))
+            ValidatorError::new(
+                BottomKind::EvalError,
+                format!("strconv: invalid syntax {s:?}"),
+            )
         })?
     } else {
-        if digits.is_empty()
-            || !digits
-                .bytes()
-                .all(|b| (b as char).is_digit(actual_base))
-        {
+        if digits.is_empty() || !digits.bytes().all(|b| (b as char).is_digit(actual_base)) {
             return Err(ValidatorError::new(
                 BottomKind::EvalError,
                 format!("strconv: invalid syntax {s:?}"),
@@ -286,7 +288,10 @@ fn parse_go_int(s: &str, base: i64, bit_size: i64, signed: bool) -> Result<CueIn
     };
 
     let big = BigInt::parse_bytes(clean.as_bytes(), actual_base).ok_or_else(|| {
-        ValidatorError::new(BottomKind::EvalError, format!("strconv: invalid syntax {s:?}"))
+        ValidatorError::new(
+            BottomKind::EvalError,
+            format!("strconv: invalid syntax {s:?}"),
+        )
     })?;
     let signed_val = if neg { -big } else { big };
 
@@ -337,11 +342,7 @@ fn strip_go_underscores(digits: &str, base: u32) -> Option<String> {
             return None;
         }
     }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    if out.is_empty() { None } else { Some(out) }
 }
 
 fn parse_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
@@ -365,15 +366,12 @@ fn parse_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
             parsed
         }
     } else if bit_size == 32 {
-        clean
-            .parse::<f32>()
-            .map(|v| v as f64)
-            .map_err(|_| {
-                ValidatorError::new(
-                    BottomKind::EvalError,
-                    format!("strconv.ParseFloat: invalid syntax {s:?}"),
-                )
-            })?
+        clean.parse::<f32>().map(|v| v as f64).map_err(|_| {
+            ValidatorError::new(
+                BottomKind::EvalError,
+                format!("strconv.ParseFloat: invalid syntax {s:?}"),
+            )
+        })?
     } else {
         clean.parse::<f64>().map_err(|_| {
             ValidatorError::new(
@@ -397,8 +395,7 @@ fn parse_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
     if !cue_s.contains(['.', 'e', 'E']) {
         cue_s.push_str(".0");
     }
-    let fl = parse_cue_float(&cue_s)
-        .unwrap_or_else(|_| CueFloat::from_cue_int(&CueInt::Small(0)));
+    let fl = parse_cue_float(&cue_s).unwrap_or_else(|_| CueFloat::from_cue_int(&CueInt::Small(0)));
     Ok(MaterializedValue::Float(Some(fl)))
 }
 
@@ -410,7 +407,9 @@ fn parse_hex_float(s: &str) -> Option<f64> {
     } else {
         (false, s)
     };
-    let body = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X"))?;
+    let body = rest
+        .strip_prefix("0x")
+        .or_else(|| rest.strip_prefix("0X"))?;
     let (mant_str, exp_str) = body.split_once(['p', 'P'])?;
     let exp: i32 = exp_str.parse().ok()?;
     let (int_hex, frac_hex) = match mant_str.split_once('.') {
@@ -545,11 +544,7 @@ fn format_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorE
             format!("strconv.FormatFloat: invalid bitSize {bit_size}"),
         ));
     }
-    let val = if bit_size == 32 {
-        (f as f32) as f64
-    } else {
-        f
-    };
+    let val = if bit_size == 32 { (f as f32) as f64 } else { f };
 
     let res = match fmt_byte {
         b'f' => {

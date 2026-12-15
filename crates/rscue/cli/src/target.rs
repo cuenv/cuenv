@@ -113,11 +113,7 @@ pub fn classify_inputs<F: FileSystem>(
     out
 }
 
-fn detect_data_file<F: FileSystem>(
-    work_dir: &Path,
-    raw: &str,
-    fs: &F,
-) -> Option<DataFileSpec> {
+fn detect_data_file<F: FileSystem>(work_dir: &Path, raw: &str, fs: &F) -> Option<DataFileSpec> {
     if let Some(rest) = raw.strip_prefix("json:") {
         return Some(DataFileSpec {
             path: rawarg::path(rest).into_owned(),
@@ -224,7 +220,7 @@ pub fn parse_data_file<F: FileSystem>(
                         path: spec.path.clone(),
                         doc_index,
                         value,
-                        })
+                    })
                     .collect()),
                 other => Ok(vec![DataDocument {
                     path: spec.path.clone(),
@@ -397,7 +393,9 @@ fn write_cue_quoted_string(s: &str, out: &mut String) {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             '\x0b' => out.push_str("\\v"),
-            c if c.is_control() || matches!(c, '\u{0085}' | '\u{2028}' | '\u{2029}' | '\u{007f}') => {
+            c if c.is_control()
+                || matches!(c, '\u{0085}' | '\u{2028}' | '\u{2029}' | '\u{007f}') =>
+            {
                 let code = c as u32;
                 if code <= 0xffff {
                     let _ = write!(out, "\\u{code:04x}");
@@ -728,7 +726,10 @@ fn inject_data_doc(
 
 fn merge_diags(dst: &mut Vec<Diagnostic>, src: Vec<Diagnostic>) {
     for d in src {
-        if !dst.iter().any(|x| x.message == d.message && x.span == d.span) {
+        if !dst
+            .iter()
+            .any(|x| x.message == d.message && x.span == d.span)
+        {
             dst.push(d);
         }
     }
@@ -828,7 +829,8 @@ fn eval_data_against_schemas(
             let doc_cue = evaluated_value_to_cue_top_level(&doc_out.value)?;
             for expr in expressions {
                 let expr_opts = eval_options.clone().with_expr(expr.clone());
-                let expr_out = match evaluator.eval_source_with_map(&doc_cue, &expr_opts, batch_map) {
+                let expr_out = match evaluator.eval_source_with_map(&doc_cue, &expr_opts, batch_map)
+                {
                     Ok(out) => out,
                     Err(err) => {
                         let diag = err.to_diagnostic();
@@ -966,7 +968,10 @@ mod tests {
                 "/ws/schema.cue",
                 "package cfg\n#Person: {\n    name: string\n    age: int & >=0\n}\n",
             )
-            .with_file("/ws/good.json", r#"{"name": "Alice", "age": 30, "package": "ok"}"#)
+            .with_file(
+                "/ws/good.json",
+                r#"{"name": "Alice", "age": 30, "package": "ok"}"#,
+            )
             .with_file("/ws/bad.json", r#"{"name": "Bob", "age": -1}"#)
             .with_file("/ws/multi.yaml", "name: A\nage: 1\n---\nname: B\nage: 2\n");
 
@@ -1013,8 +1018,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(multi_ok.items.len(), 2);
-        assert_eq!(multi_ok.items[0].1.lookup_field("name").unwrap().as_str(), Some("A"));
-        assert_eq!(multi_ok.items[1].1.lookup_field("name").unwrap().as_str(), Some("B"));
+        assert_eq!(
+            multi_ok.items[0].1.lookup_field("name").unwrap().as_str(),
+            Some("A")
+        );
+        assert_eq!(
+            multi_ok.items[1].1.lookup_field("name").unwrap().as_str(),
+            Some("B")
+        );
 
         // `-d` + `-e` expression inside unified schema + json
         let with_expr = execute_eval_request_with_fs(
@@ -1069,13 +1080,20 @@ mod tests {
             ..req
         };
         let batch = execute_eval_request_with_fs(&mut ctx, &fs, &evaluator, &expr_req).unwrap();
-        let ages: Vec<_> = batch.items.iter()
+        let ages: Vec<_> = batch
+            .items
+            .iter()
             .map(|(_, value)| value.as_int().unwrap().to_string())
             .collect();
         assert_eq!(ages, ["11", "12", "22", "23"]);
         for age in ["11", "22"] {
-            assert!(batch.source_map.files().iter()
-                .any(|file| file.path() == "<eval-expr>" && file.source().contains(age)));
+            assert!(
+                batch
+                    .source_map
+                    .files()
+                    .iter()
+                    .any(|file| file.path() == "<eval-expr>" && file.source().contains(age))
+            );
         }
     }
 
@@ -1110,6 +1128,9 @@ mod tests {
         let root = &batch.items[0].1;
         assert_eq!(root.lookup_field("package").unwrap().as_str(), Some("main"));
         assert_eq!(root.lookup_field("if").unwrap().as_bool(), Some(true));
-        assert_eq!(root.lookup_field("ratio").unwrap().kind(), rscue_core::ValueKind::Float);
+        assert_eq!(
+            root.lookup_field("ratio").unwrap().kind(),
+            rscue_core::ValueKind::Float
+        );
     }
 }

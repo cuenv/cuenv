@@ -24,17 +24,50 @@ fn float_const(s: &str) -> MaterializedValue {
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("math")
         // Mathematical constants (60+ decimal digits matching Go CUE)
-        .with_const("E", float_const("2.71828182845904523536028747135266249775724709369995957496696763"))
-        .with_const("Pi", float_const("3.14159265358979323846264338327950288419716939937510582097494459"))
-        .with_const("Phi", float_const("1.61803398874989484820458683436563811772030917980576286213544861"))
-        .with_const("Sqrt2", float_const("1.41421356237309504880168872420969807856967187537694807317667974"))
-        .with_const("SqrtE", float_const("1.64872127070012814684865078781416357165377610071014801157507931"))
-        .with_const("SqrtPi", float_const("1.77245385090551602729816748334114518279754945612238712821380779"))
-        .with_const("SqrtPhi", float_const("1.27201964951406896425242246173749149171560804184009624861664038"))
-        .with_const("Ln2", float_const("0.693147180559945309417232121458176568075500134360255254120680009"))
-        .with_const("Log2E", float_const("1.442695040888963407359924681001892137426645954152985934135449408"))
-        .with_const("Ln10", float_const("2.3025850929940456840179914546843642076011014886287729760333278"))
-        .with_const("Log10E", float_const("0.43429448190325182765112891891660508229439700580366656611445378"))
+        .with_const(
+            "E",
+            float_const("2.71828182845904523536028747135266249775724709369995957496696763"),
+        )
+        .with_const(
+            "Pi",
+            float_const("3.14159265358979323846264338327950288419716939937510582097494459"),
+        )
+        .with_const(
+            "Phi",
+            float_const("1.61803398874989484820458683436563811772030917980576286213544861"),
+        )
+        .with_const(
+            "Sqrt2",
+            float_const("1.41421356237309504880168872420969807856967187537694807317667974"),
+        )
+        .with_const(
+            "SqrtE",
+            float_const("1.64872127070012814684865078781416357165377610071014801157507931"),
+        )
+        .with_const(
+            "SqrtPi",
+            float_const("1.77245385090551602729816748334114518279754945612238712821380779"),
+        )
+        .with_const(
+            "SqrtPhi",
+            float_const("1.27201964951406896425242246173749149171560804184009624861664038"),
+        )
+        .with_const(
+            "Ln2",
+            float_const("0.693147180559945309417232121458176568075500134360255254120680009"),
+        )
+        .with_const(
+            "Log2E",
+            float_const("1.442695040888963407359924681001892137426645954152985934135449408"),
+        )
+        .with_const(
+            "Ln10",
+            float_const("2.3025850929940456840179914546843642076011014886287729760333278"),
+        )
+        .with_const(
+            "Log10E",
+            float_const("0.43429448190325182765112891891660508229439700580366656611445378"),
+        )
         // Rounding / big constants from Go CUE `math`
         .with_const("MaxExp", MaterializedValue::int(2_147_483_647))
         .with_const("MinExp", MaterializedValue::int(-2_147_483_648))
@@ -61,7 +94,10 @@ pub fn build_package() -> impl StdlibPackage {
         .with_const("MaxUint8", MaterializedValue::int(u8::MAX as i64))
         .with_const("MaxUint16", MaterializedValue::int(u16::MAX as i64))
         .with_const("MaxUint32", MaterializedValue::int(u32::MAX as i64))
-        .with_const("MaxUint64", MaterializedValue::Int(Some(CueInt::Small(u64::MAX as i128))))
+        .with_const(
+            "MaxUint64",
+            MaterializedValue::Int(Some(CueInt::Small(u64::MAX as i128))),
+        )
         // Arbitrary-precision exact decimal / integer operations
         .with_fn("Abs", 1, 1, abs_val)
         .with_fn("Copysign", 2, 2, copysign)
@@ -381,9 +417,8 @@ fn pow10(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
         ));
     }
     let bd = BigDecimal::new(BigInt::from(1u8), -n);
-    let fl = CueFloat::from_bigdecimal(bd).map_err(|e| {
-        ValidatorError::new(BottomKind::EvalError, e.to_string())
-    })?;
+    let fl = CueFloat::from_bigdecimal(bd)
+        .map_err(|e| ValidatorError::new(BottomKind::EvalError, e.to_string()))?;
     Ok(MaterializedValue::Float(Some(fl)))
 }
 
@@ -407,8 +442,12 @@ fn pow_val(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>
 }
 
 fn jacobi(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
-    let x = require_int(args[0], "math.Jacobi x")?.as_bigint().into_owned();
-    let mut y = require_int(args[1], "math.Jacobi y")?.as_bigint().into_owned();
+    let x = require_int(args[0], "math.Jacobi x")?
+        .as_bigint()
+        .into_owned();
+    let mut y = require_int(args[1], "math.Jacobi y")?
+        .as_bigint()
+        .into_owned();
     if (&y % 2u8).is_zero() {
         return Err(ValidatorError::new(
             BottomKind::EvalError,

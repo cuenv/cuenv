@@ -4,9 +4,7 @@ use rscue_core::value::{
     BottomKind, MaterializedList, MaterializedValue, ValidatorError, ValueKind, ValueView,
 };
 
-use crate::helpers::{
-    check_not_bottom, require_bytes_or_str, require_closed_list, unwrap_default,
-};
+use crate::helpers::{check_not_bottom, require_bytes_or_str, require_closed_list, unwrap_default};
 use crate::json_fmt::marshal_json;
 use crate::traits::{DefaultStdlibPackage, StdlibPackage};
 
@@ -35,9 +33,8 @@ fn encode(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> 
                 record.push(marshal_json(col)?);
             }
         }
-        wtr.write_record(&record).map_err(|e| {
-            ValidatorError::new(BottomKind::EvalError, format!("csv.Encode: {e}"))
-        })?;
+        wtr.write_record(&record)
+            .map_err(|e| ValidatorError::new(BottomKind::EvalError, format!("csv.Encode: {e}")))?;
     }
     let buf = wtr.into_inner().map_err(|e| {
         ValidatorError::new(BottomKind::EvalError, format!("csv.Encode flush: {e}"))
@@ -55,13 +52,9 @@ fn decode(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> 
         .from_reader(data);
     let mut rows = Vec::new();
     for result in rdr.records() {
-        let record = result.map_err(|e| {
-            ValidatorError::new(BottomKind::EvalError, format!("csv.Decode: {e}"))
-        })?;
-        let cols: Vec<MaterializedValue> = record
-            .iter()
-            .map(MaterializedValue::string)
-            .collect();
+        let record = result
+            .map_err(|e| ValidatorError::new(BottomKind::EvalError, format!("csv.Decode: {e}")))?;
+        let cols: Vec<MaterializedValue> = record.iter().map(MaterializedValue::string).collect();
         rows.push(MaterializedValue::List(MaterializedList::closed(cols)));
     }
     Ok(MaterializedValue::List(MaterializedList::closed(rows)))

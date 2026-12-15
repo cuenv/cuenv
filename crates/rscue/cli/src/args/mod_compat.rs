@@ -5,8 +5,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use rscue_core::rawarg;
-use rscue_loader::module::go_quote;
 use rscue_loader::modedit::ModuleEdit;
+use rscue_loader::module::go_quote;
 
 use super::{
     Cli, Command, ModArgs, ModCommand, ModEditArgs, ModGetArgs, ModInitArgs, ModMirrorArgs,
@@ -87,7 +87,10 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     {
         return Err((
             1,
-            format!("accepts {count} arg(s), received {}\n", flags.positional.len()),
+            format!(
+                "accepts {count} arg(s), received {}\n",
+                flags.positional.len()
+            ),
         ));
     }
 
@@ -157,8 +160,9 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
 }
 
 /// Subcommands whose help text is ported; `help mod registry|rename|upgrade` is left to clap.
-const HELP_COMMANDS: [&str; 8] =
-    ["edit", "fix", "get", "init", "mirror", "publish", "resolve", "tidy"];
+const HELP_COMMANDS: [&str; 8] = [
+    "edit", "fix", "get", "init", "mirror", "publish", "resolve", "tidy",
+];
 
 /// `cue help mod [command]`: Cobra's help command, which prints a command's help without
 /// the `-h` flag line, and reports an unknown topic with the nearest command's usage.
@@ -188,7 +192,10 @@ fn parse_help_topic(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
     }
     let (_, usage) = help.split_once("\nUsage:").unwrap();
     let topic = flags.positional.join(" ");
-    Some(Err((1, format!("Unknown help topic: {topic}\nUsage:{usage}"))))
+    Some(Err((
+        1,
+        format!("Unknown help topic: {topic}\nUsage:{usage}"),
+    )))
 }
 
 const HELP_HELP: &str = r#"show help text for a command or topic
@@ -455,7 +462,8 @@ impl<'a> ParsedFlags<'a> {
         let value = if flag.name == "chdir" {
             return Err(invalid("must be the first argument"));
         } else if let Some(edit) = flag.edit {
-            self.edits.push(edit(value).map_err(|reason| invalid(&reason))?);
+            self.edits
+                .push(edit(value).map_err(|reason| invalid(&reason))?);
             return Ok(());
         } else if flag.boolean {
             if pflag_bool(value).map_err(invalid)? {

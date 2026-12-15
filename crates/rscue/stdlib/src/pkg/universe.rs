@@ -43,7 +43,7 @@ fn builtin_len(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
             Ok(MaterializedValue::Int(Some(CueInt::Small(b.len() as i128))))
         }
         ValueKind::List => Ok(MaterializedValue::Int(Some(CueInt::Small(
-            v.list_len() as i128,
+            v.list_len() as i128
         )))),
         ValueKind::Struct => {
             let count = v
@@ -102,7 +102,9 @@ fn builtin_close(args: &[&dyn ValueView]) -> Result<MaterializedValue, Validator
     let v = args[0];
     check_not_bottom(v)?;
     if v.kind() == ValueKind::Top {
-        return Err(ValidatorError::incomplete("incomplete argument in call to close"));
+        return Err(ValidatorError::incomplete(
+            "incomplete argument in call to close",
+        ));
     }
     let mut mat = materialize_view(v)?;
     if let MaterializedValue::Struct(ref mut s) = mat {

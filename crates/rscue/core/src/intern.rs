@@ -339,7 +339,10 @@ impl Interner for FxInterner {
         }
 
         let id = self.spans.len();
-        assert!(id <= PAYLOAD_MASK as usize, "interner string capacity exceeded");
+        assert!(
+            id <= PAYLOAD_MASK as usize,
+            "interner string capacity exceeded"
+        );
         let start = u32::try_from(self.buf.len()).expect("interner string buffer > 4 GiB");
         let len = u32::try_from(s.len()).expect("interned string > 4 GiB");
         self.buf.push_str(s);

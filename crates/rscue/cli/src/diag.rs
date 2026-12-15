@@ -29,11 +29,7 @@ impl RichDiagnosticRenderer {
         self
     }
 
-    fn write_header(
-        &self,
-        diag: &Diagnostic,
-        out: &mut dyn fmt::Write,
-    ) -> fmt::Result {
+    fn write_header(&self, diag: &Diagnostic, out: &mut dyn fmt::Write) -> fmt::Result {
         let (color_start, label, color_end) = match (self.use_color, diag.severity) {
             (true, Severity::Error) => ("\x1b[1;31m", "error", "\x1b[0m"),
             (true, Severity::Warning) => ("\x1b[1;33m", "warning", "\x1b[0m"),
@@ -261,10 +257,7 @@ impl CollectedValidation {
 }
 
 /// Walks an evaluated `ValueView` collecting hard bottom errors and incomplete-value diagnostics.
-pub fn collect_value_diagnostics(
-    root: &dyn ValueView,
-    all_errors: bool,
-) -> CollectedValidation {
+pub fn collect_value_diagnostics(root: &dyn ValueView, all_errors: bool) -> CollectedValidation {
     let mut out = CollectedValidation::default();
     let mut path = Vec::new();
     let mut visited = std::collections::HashSet::new();
@@ -299,8 +292,10 @@ fn collect_rec(
                 }
             } else {
                 let p = format_segments(path);
-                out.hard_errors
-                    .push(Diagnostic::error(Span::dummy(), format_path_message(&p, "_|_")));
+                out.hard_errors.push(Diagnostic::error(
+                    Span::dummy(),
+                    format_path_message(&p, "_|_"),
+                ));
             }
         }
         ValueKind::Struct => {
@@ -491,10 +486,13 @@ mod tests {
         let one_start = src.find('1').unwrap() as u32;
         let two_start = src.find('2').unwrap() as u32;
 
-        let diag = Diagnostic::error(Span::new(fid, two_start, two_start + 1), "conflicting values 2 and 1")
-            .with_code("E002")
-            .with_secondary(Span::new(fid, one_start, one_start + 1), "first value here")
-            .with_note("ints 1 and 2 cannot unify");
+        let diag = Diagnostic::error(
+            Span::new(fid, two_start, two_start + 1),
+            "conflicting values 2 and 1",
+        )
+        .with_code("E002")
+        .with_secondary(Span::new(fid, one_start, one_start + 1), "first value here")
+        .with_note("ints 1 and 2 cannot unify");
 
         let renderer = RichDiagnosticRenderer::new();
         let mut out = String::new();
@@ -510,7 +508,8 @@ mod tests {
 
         // A multibyte character with display width one occupies one column
         let llo_start = src.find("llo").unwrap() as u32;
-        let utf8_diag = Diagnostic::warning(Span::new(fid, llo_start, llo_start + 3), "check spelling");
+        let utf8_diag =
+            Diagnostic::warning(Span::new(fid, llo_start, llo_start + 3), "check spelling");
         let mut out2 = String::new();
         renderer.render(&utf8_diag, &sm, &mut out2).unwrap();
         assert!(out2.contains("warning: check spelling\n"));
@@ -579,7 +578,10 @@ mod tests {
                     MaterializedValue::Struct(
                         MaterializedStruct::new()
                             .with_field("tmpl", MaterializedValue::Int(None))
-                            .with_field("bad", MaterializedValue::bottom(BottomKind::Conflict, "conflict")),
+                            .with_field(
+                                "bad",
+                                MaterializedValue::bottom(BottomKind::Conflict, "conflict"),
+                            ),
                     ),
                 )
                 .with_field_info(
@@ -597,9 +599,23 @@ mod tests {
 
         let collected = collect_value_diagnostics(&val, true);
         assert_eq!(collected.hard_errors.len(), 1);
-        assert!(collected.hard_errors[0].message.contains("#Schema.bad: conflict"));
+        assert!(
+            collected.hard_errors[0]
+                .message
+                .contains("#Schema.bad: conflict")
+        );
         assert_eq!(collected.incomplete_errors.len(), 2);
-        assert!(collected.incomplete_errors.iter().any(|d| d.message.contains("inc: incomplete value string")));
-        assert!(collected.incomplete_errors.iter().any(|d| d.message.contains("items: incomplete value: open list")));
+        assert!(
+            collected
+                .incomplete_errors
+                .iter()
+                .any(|d| d.message.contains("inc: incomplete value string"))
+        );
+        assert!(
+            collected
+                .incomplete_errors
+                .iter()
+                .any(|d| d.message.contains("items: incomplete value: open list"))
+        );
     }
 }

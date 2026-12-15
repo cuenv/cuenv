@@ -7,13 +7,13 @@ use std::io::{self, Cursor, Read};
 use std::path::Path;
 
 use chrono::{DateTime, Datelike, FixedOffset, SecondsFormat};
-use rscue_core::decode_source;
 use rscue_core::encoding::{JsonEscaping, write_json_escaped};
-use rscue_core::rawarg;
+use rscue_core::{decode_source, rawarg};
 use serde::Serialize;
 use serde_json::ser::PrettyFormatter;
 use sha2::{Digest, Sha256};
-use zip::{ZipArchive, result::ZipError};
+use zip::ZipArchive;
+use zip::result::ZipError;
 
 use crate::cache::{CollisionChecker, open_zip};
 use crate::modfile::{CueModFileParser, MODULE_FILE, ModFileParser, tidy_module_path};
@@ -199,8 +199,8 @@ fn publish(
         }
         PublishMode::DryRun | PublishMode::Json { out_dir: None } => Destination::DryRun,
     };
-    let manifest = write_layers(&destination, module, zip_bytes, &mut checked, annotations)
-        .map_err(&error)?;
+    let manifest =
+        write_layers(&destination, module, zip_bytes, &mut checked, annotations).map_err(&error)?;
     let (descriptor, bytes) = encode_manifest(&manifest).map_err(error)?;
     let tag_error = |message| error(format!("cannot tag {module}: {message}"));
     match destination {
@@ -243,7 +243,10 @@ impl<C: OciPushClient + ?Sized> Destination<'_, C> {
     fn write_blob(&self, descriptor: &OciDescriptor, bytes: &[u8]) -> Result<(), String> {
         match self {
             Self::Push(client, location) => {
-                if client.blob_exists(location, &descriptor.digest).unwrap_or(false) {
+                if client
+                    .blob_exists(location, &descriptor.digest)
+                    .unwrap_or(false)
+                {
                     return Ok(());
                 }
                 let result = if descriptor.media_type == ZIP_MEDIA_TYPE {
@@ -366,10 +369,7 @@ fn check_module<'a>(
     })
 }
 
-fn check_zip(
-    bytes: &[u8],
-    record_files: bool,
-) -> Result<(ModuleZip<'_>, Vec<String>), String> {
+fn check_zip(bytes: &[u8], record_files: bool) -> Result<(ModuleZip<'_>, Vec<String>), String> {
     if bytes.len() as u64 > MAX_ZIP_FILE {
         return Err(format!(
             "module zip file is too large ({} bytes; limit is {MAX_ZIP_FILE} bytes)",
@@ -453,7 +453,9 @@ fn read_zip_entry<'a>(directory: &mut &'a [u8]) -> Result<Option<(&'a [u8], u32)
     let header = directory.get(..HEADER_LEN).ok_or_else(invalid_zip)?;
     let field_len = |index| u16::from_le_bytes([header[index], header[index + 1]]) as usize;
     let name_end = HEADER_LEN + field_len(28);
-    let name = directory.get(HEADER_LEN..name_end).ok_or_else(invalid_zip)?;
+    let name = directory
+        .get(HEADER_LEN..name_end)
+        .ok_or_else(invalid_zip)?;
     *directory = directory
         .get(name_end + field_len(30) + field_len(32)..)
         .ok_or_else(invalid_zip)?;
@@ -505,7 +507,11 @@ fn same_tagged_zip(
 
 /// Go's dirhash.Hash1 over the ZIP's names and decompressed file contents.
 fn archive_hash(archive: &mut ModuleZip<'_>) -> Option<sha2::digest::Output<Sha256>> {
-    let mut names: Vec<_> = archive.file_names().map(str::to_owned).collect();
+    let mut names = archive
+        .file_names()
+        .map(|name| name.map(std::borrow::Cow::into_owned))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
     names.sort_unstable();
     let mut hash = Sha256::new();
     let mut buffer = [0; 8192];

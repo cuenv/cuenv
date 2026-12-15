@@ -14,14 +14,14 @@ use smallvec::SmallVec;
 
 use crate::error::{
     E_DUPLICATE_BINDING, E_INVALID_ALIAS, E_INVALID_BINDING, E_INVALID_IMPORT, E_INVALID_LITERAL,
-    E_INVALID_NUMBER, E_MISPLACED_DEFAULT, E_PACKAGE_MISMATCH, E_PATTERN_SELF_REF,
-    E_UNBOUND_IDENT, E_UNKNOWN_RESERVED_IDENT, emit_error,
+    E_INVALID_NUMBER, E_MISPLACED_DEFAULT, E_PACKAGE_MISMATCH, E_PATTERN_SELF_REF, E_UNBOUND_IDENT,
+    E_UNKNOWN_RESERVED_IDENT, emit_error,
 };
 use crate::hir::{
-    HirAlias, HirAliasId, HirAliasTarget, HirArena, HirAttr, HirAttrId, HirAttrItemId,
-    HirBinaryOp, HirBinding, HirClause, HirClauseId, HirComprehension, HirComprehensionId, HirDecl,
-    HirDeclId, HirDisjunctionArm, HirDynamicField, HirDynamicFieldId, HirEllipsis, HirEllipsisId,
-    HirExpr, HirExprId, HirFallback, HirField, HirFieldConjunct, HirInterpPart, HirLet, HirLetId,
+    HirAlias, HirAliasId, HirAliasTarget, HirArena, HirAttr, HirAttrId, HirAttrItemId, HirBinaryOp,
+    HirBinding, HirClause, HirClauseId, HirComprehension, HirComprehensionId, HirDecl, HirDeclId,
+    HirDisjunctionArm, HirDynamicField, HirDynamicFieldId, HirEllipsis, HirEllipsisId, HirExpr,
+    HirExprId, HirFallback, HirField, HirFieldConjunct, HirInterpPart, HirLet, HirLetId,
     HirListEllipsis, HirModule, HirModuleId, HirPackage, HirPackageId, HirPattern, HirPatternId,
     HirStruct, HirStructId, HirUnaryOp, ImportRef, ResolvedRef, UniverseSymbol,
 };
@@ -228,12 +228,7 @@ impl StructAccumulator {
         }
     }
 
-    fn ensure_field(
-        &mut self,
-        label: LabelId,
-        binds_in_scope: bool,
-        span: Span,
-    ) -> usize {
+    fn ensure_field(&mut self, label: LabelId, binds_in_scope: bool, span: Span) -> usize {
         if let Some(&idx) = self.field_map.get(&label) {
             let entry = &mut self.fields[idx];
             entry.binds_in_scope |= binds_in_scope;
@@ -468,8 +463,11 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                             ast::FieldLabelKind::Ident(ident) => {
                                 let name_str = pf.ast.str(ident.name);
                                 if name_str != "_" {
-                                    let label =
-                                        intern_field_ident_label(name_str, pkg_id, hir.interner_mut());
+                                    let label = intern_field_ident_label(
+                                        name_str,
+                                        pkg_id,
+                                        hir.interner_mut(),
+                                    );
                                     let binds = !matches!(name_str, "null" | "true" | "false");
                                     root_acc.ensure_field(label, binds, ident.span);
                                     if binds {
@@ -561,7 +559,9 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                                 diags,
                                 E_INVALID_IMPORT,
                                 spec.span,
-                                format!("cannot determine package identifier for import '{path_str}'"),
+                                format!(
+                                    "cannot determine package identifier for import '{path_str}'"
+                                ),
                             );
                             ""
                         }
@@ -587,13 +587,8 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
             for (idx, (ident_id, span)) in pending_import_decls.into_iter().enumerate() {
                 if !hir.str(ident_id).is_empty() {
                     let imp_raw_id = (imports_range.start.index() + idx) as u32;
-                    self.resolver.declare_import(
-                        ident_id,
-                        imp_raw_id,
-                        span,
-                        hir.interner(),
-                        diags,
-                    );
+                    self.resolver
+                        .declare_import(ident_id, imp_raw_id, span, hir.interner(), diags);
                 }
             }
 
@@ -695,13 +690,15 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 ast::Decl::Let(let_decl) => {
                     let name_str = ast.str(let_decl.name.name);
                     let name_hir = hir.intern_str(name_str);
-                    if let Some(slot) =
-                        self.resolver
-                            .declare_let(name_hir, let_decl.name.span, hir.interner(), diags)
-                    {
-                        let label =
-                            hir.interner_mut()
-                                .intern_label(name_str, LabelKind::Let, None);
+                    if let Some(slot) = self.resolver.declare_let(
+                        name_hir,
+                        let_decl.name.span,
+                        hir.interner(),
+                        diags,
+                    ) {
+                        let label = hir
+                            .interner_mut()
+                            .intern_label(name_str, LabelKind::Let, None);
                         slots.lets.insert(
                             decl_id,
                             HirBinding {
@@ -719,8 +716,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                             // Pattern aliases live inside the pattern field's own inner scope.
                             continue;
                         }
-                        let aliases =
-                            self.register_single_label_aliases(first, ast, hir, diags);
+                        let aliases = self.register_single_label_aliases(first, ast, hir, diags);
                         if aliases.prefix_or_label.is_some() || aliases.value.is_some() {
                             slots.field_aliases.insert(decl_id, aliases);
                         }
@@ -746,10 +742,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
         if let Some(prefix) = label.prefix_alias {
             let name_str = ast.str(prefix.name);
             let name_hir = hir.intern_str(name_str);
-            if let Some(slot) =
-                self.resolver
-                    .declare_binder_allow_blank(name_hir, true, prefix.span, hir.interner(), diags)
-            {
+            if let Some(slot) = self.resolver.declare_binder_allow_blank(
+                name_hir,
+                true,
+                prefix.span,
+                hir.interner(),
+                diags,
+            ) {
                 let lbl_id = hir
                     .interner_mut()
                     .intern_label(name_str, LabelKind::Alias, None);
@@ -767,10 +766,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
         {
             let name_str = ast.str(name.name);
             let name_hir = hir.intern_str(name_str);
-            if let Some(slot) =
-                self.resolver
-                    .declare_binder_allow_blank(name_hir, true, name.span, hir.interner(), diags)
-            {
+            if let Some(slot) = self.resolver.declare_binder_allow_blank(
+                name_hir,
+                true,
+                name.span,
+                hir.interner(),
+                diags,
+            ) {
                 let lbl_id = hir
                     .interner_mut()
                     .intern_label(name_str, LabelKind::Alias, None);
@@ -865,13 +867,15 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     match first.kind {
                         ast::FieldLabelKind::Ident(ident) => {
                             let name_str = ctx.ast.str(ident.name);
-                            let label = intern_field_ident_label(
-                                name_str,
-                                ctx.pkg_id,
-                                hir.interner_mut(),
-                            );
+                            let label =
+                                intern_field_ident_label(name_str, ctx.pkg_id, hir.interner_mut());
                             if name_str == "_" {
-                                emit_error(diags, E_INVALID_BINDING, ident.span, "cannot use '_' as label");
+                                emit_error(
+                                    diags,
+                                    E_INVALID_BINDING,
+                                    ident.span,
+                                    "cannot use '_' as label",
+                                );
                             } else {
                                 let binds = !matches!(name_str, "null" | "true" | "false");
                                 if binds {
@@ -943,7 +947,11 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 }
                 let first = labels[0];
                 let rest = &labels[1..];
-                let field_aliases = slots.field_aliases.get(&decl_id).copied().unwrap_or_default();
+                let field_aliases = slots
+                    .field_aliases
+                    .get(&decl_id)
+                    .copied()
+                    .unwrap_or_default();
                 let mut field_attrs: SmallVec<[HirAttrId; 4]> = SmallVec::new();
                 if rest.is_empty() {
                     for &aid in ctx.ast.attr_list(field.attrs) {
@@ -1389,7 +1397,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
         if let ast::FieldLabelKind::Ident(ident) = first.kind {
             let name_str = ctx.ast.str(ident.name);
             if name_str == "_" {
-                emit_error(diags, E_INVALID_BINDING, ident.span, "cannot use '_' as label");
+                emit_error(
+                    diags,
+                    E_INVALID_BINDING,
+                    ident.span,
+                    "cannot use '_' as label",
+                );
             } else {
                 let label = intern_field_ident_label(name_str, ctx.pkg_id, hir.interner_mut());
                 let binds = !matches!(name_str, "null" | "true" | "false");
@@ -1454,7 +1467,10 @@ impl<R: ScopeResolver> CueCompiler<R> {
         hir: &mut HirArena,
         diags: &mut D,
     ) -> HirExprId {
-        if let ast::Expr::Alias { name, value, span, .. } = ctx.ast.expr(expr_id) {
+        if let ast::Expr::Alias {
+            name, value, span, ..
+        } = ctx.ast.expr(expr_id)
+        {
             let name_str = ctx.ast.str(name.name);
             let name_hir = hir.intern_str(name_str);
             self.resolver.push_scope(ScopeKind::ValueAlias);
@@ -1921,11 +1937,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 }
             }
             ast::Expr::Binary {
-                op,
-                lhs,
-                rhs,
-                span,
-                ..
+                op, lhs, rhs, span, ..
             } => {
                 if *op == ast::BinaryOp::Or {
                     let mut arms: SmallVec<[HirDisjunctionArm; 4]> = SmallVec::new();

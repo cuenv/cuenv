@@ -207,7 +207,9 @@ impl DockerConfig {
         let mut data = ConfigData::default();
         if let Some(inline) = env.var("DOCKER_AUTH_CONFIG") {
             data = decode_config(inline.as_bytes()).map_err(|e| {
-                auth_error(format!("invalid config content of $DOCKER_AUTH_CONFIG: {e}"))
+                auth_error(format!(
+                    "invalid config content of $DOCKER_AUTH_CONFIG: {e}"
+                ))
             })?;
         }
         let docker = match env.var("DOCKER_CONFIG") {

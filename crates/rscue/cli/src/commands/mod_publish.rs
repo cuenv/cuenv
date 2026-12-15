@@ -15,8 +15,8 @@ use rscue_loader::publish::{
 };
 use rscue_loader::vcs::{self, Vcs};
 use rscue_loader::{
-    CueModFileParser, CueRegistryConfig, LOCAL_MODULE_FILE, MODULE_FILE,
-    ModFileParser, ModuleFile, SourceKind, UreqOciRegistryClient, modzip, semver,
+    CueModFileParser, CueRegistryConfig, LOCAL_MODULE_FILE, MODULE_FILE, ModFileParser, ModuleFile,
+    SourceKind, UreqOciRegistryClient, modzip, semver,
 };
 
 use super::mod_common::{plain, registry_config_error, registry_with_config, suggest_mod_command};
@@ -71,7 +71,13 @@ impl CliCommand for ModPublishCommand {
                 modzip::create_from_dir(&mut zip_file, &fs, &root).map_err(plain)?;
                 None
             }
-            SourceKind::Git => Some(zip_vcs_source(&fs, &root, &ctx.work_dir, kind, &mut zip_file)?),
+            SourceKind::Git => Some(zip_vcs_source(
+                &fs,
+                &root,
+                &ctx.work_dir,
+                kind,
+                &mut zip_file,
+            )?),
         };
         let mut zip = Vec::new();
         zip_file

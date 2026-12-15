@@ -41,7 +41,11 @@ struct DirSweepStats {
     samples: Vec<String>,
 }
 
-fn classify_mismatch_bucket(summary: &str, go_err: Option<&str>, rscue_err: Option<&str>) -> &'static str {
+fn classify_mismatch_bucket(
+    summary: &str,
+    go_err: Option<&str>,
+    rscue_err: Option<&str>,
+) -> &'static str {
     let go = go_err.unwrap_or("");
     let res = rscue_err.unwrap_or("");
     if go.contains("old-style alias syntax (=) is not allowed") {
@@ -58,7 +62,10 @@ fn classify_mismatch_bucket(summary: &str, go_err: Option<&str>, rscue_err: Opti
         "undefined_field_or_selector"
     } else if go.contains("cyclic") || go.contains("cycle") || res.contains("Cycle") {
         "cycle_detection"
-    } else if res.contains("incomplete") || go.contains("incomplete") || summary.contains("disjunction") {
+    } else if res.contains("incomplete")
+        || go.contains("incomplete")
+        || summary.contains("disjunction")
+    {
         "incomplete_or_disjunction"
     } else if res.contains("conflicting") || go.contains("conflicting") {
         "type_or_value_conflict"
@@ -155,9 +162,7 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
         let exp_diff = oracle
             .diff_case(&runner, &export_case)
             .expect("diff ExportJson");
-        let eval_diff = oracle
-            .diff_case(&runner, &eval_case)
-            .expect("diff Eval");
+        let eval_diff = oracle.diff_case(&runner, &eval_case).expect("diff Eval");
 
         let compat_match = if exp_diff.kind == DiffKind::Skipped || exp_diff.matches {
             None
@@ -193,12 +198,22 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
                 CueCommand::Parse,
             );
             let p_diff = oracle.diff_case(&runner, &p_case).expect("diff Parse");
-            Some(p_diff.candidate.passed == p_diff.reference.passed || p_diff.kind == DiffKind::Skipped)
+            Some(
+                p_diff.candidate.passed == p_diff.reference.passed
+                    || p_diff.kind == DiffKind::Skipped,
+            )
         } else {
             None
         };
 
-        (dir.clone(), rel.clone(), exp_diff, eval_diff, parse_ok, compat_match)
+        (
+            dir.clone(),
+            rel.clone(),
+            exp_diff,
+            eval_diff,
+            parse_ok,
+            compat_match,
+        )
     };
 
     let outcomes: Vec<_> = if trace {
@@ -249,14 +264,10 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
                 exp_diff.reference.failure_reason.as_deref(),
                 exp_diff.candidate.failure_reason.as_deref(),
             );
-            mismatch_buckets
-                .entry(bucket)
-                .or_default()
-                .push(format!(
-                    "{rel} (rscue={:?} vs go={:?})",
-                    exp_diff.candidate.failure_reason,
-                    exp_diff.reference.failure_reason
-                ));
+            mismatch_buckets.entry(bucket).or_default().push(format!(
+                "{rel} (rscue={:?} vs go={:?})",
+                exp_diff.candidate.failure_reason, exp_diff.reference.failure_reason
+            ));
             if st.samples.len() < 4 {
                 st.samples.push(format!(
                     "[export:{rel}] {:?}: {} | rscue={:?} | go={:?}",
@@ -321,7 +332,11 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
             st.eval_status_match,
             active,
             if *dir == "compile" {
-                format!(", compile_status={}/{}", st.parse_match, st.parse_match + st.parse_mismatch)
+                format!(
+                    ", compile_status={}/{}",
+                    st.parse_match,
+                    st.parse_match + st.parse_mismatch
+                )
             } else {
                 String::new()
             }
@@ -344,7 +359,11 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
     }
     eprintln!("  Mismatch buckets (raw Go v0.18.0):");
     for (bucket, items) in &mismatch_buckets {
-        eprintln!("    {bucket}: {} (e.g. {})", items.len(), items.first().map(String::as_str).unwrap_or(""));
+        eprintln!(
+            "    {bucket}: {} (e.g. {})",
+            items.len(),
+            items.first().map(String::as_str).unwrap_or("")
+        );
     }
 
     if filter_dir.is_none() {

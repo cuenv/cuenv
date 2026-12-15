@@ -89,9 +89,13 @@ impl Setup {
     }
 
     fn import_error(&self, env: Environment) -> String {
-        let registry = CueModuleRegistry::new(OsFileSystem, CueModFileParser, self.client(env), true);
+        let registry =
+            CueModuleRegistry::new(OsFileSystem, CueModFileParser, self.client(env), true);
         let mut loader = CuePackageLoader::new(
-            registry, FastHeaderScanner, CueModFileParser, DefaultBuildFilter,
+            registry,
+            FastHeaderScanner,
+            CueModFileParser,
+            DefaultBuildFilter,
         );
         let work = self.dir.path();
         std::fs::create_dir(work.join("cue.mod")).unwrap();
@@ -100,7 +104,11 @@ impl Setup {
             "module: \"test.org\"\nlanguage: version: \"v0.8.0\"\ndeps: \"example.com/demo\": v: \"v0.1.0\"\n",
         )
         .unwrap();
-        std::fs::write(work.join("main.cue"), "package main\nimport \"example.com/demo\"\n").unwrap();
+        std::fs::write(
+            work.join("main.cue"),
+            "package main\nimport \"example.com/demo\"\n",
+        )
+        .unwrap();
         let options = LoadOptions {
             writable_cache: Some(CueCacheLayout::from_cue_cache_dir(work.join("cache"))),
             ..Default::default()
@@ -199,9 +207,12 @@ fn rejected_basic_credentials_report_the_registry_and_import() {
     setup.registry.require_basic_auth("user", "pw");
     let err = setup.import_error(setup.docker_auths(r#"{"username":"user","password":"wrong"}"#));
     let host = setup.registry.host();
-    assert_eq!(err, format!(
-        "test.org@v0: import failed: cannot find package \"example.com/demo\": module example.com/demo@v0.1.0 in registry \"{host}\": 401 Unauthorized: authentication required: invalid user-password credentials:\n    ./main.cue:2:8"
-    ));
+    assert_eq!(
+        err,
+        format!(
+            "test.org@v0: import failed: cannot find package \"example.com/demo\": module example.com/demo@v0.1.0 in registry \"{host}\": 401 Unauthorized: authentication required: invalid user-password credentials:\n    ./main.cue:2:8"
+        )
+    );
 }
 
 #[test]
@@ -559,7 +570,10 @@ fn malformed_logins_reports_the_registry_map_type() {
     let LoaderError::AuthError { message } = err else {
         panic!("{err}");
     };
-    assert_eq!(message, "cannot load CUE registry logins: json: cannot unmarshal string into Go struct field Logins.registries of type map[string]cueconfig.RegistryLogin");
+    assert_eq!(
+        message,
+        "cannot load CUE registry logins: json: cannot unmarshal string into Go struct field Logins.registries of type map[string]cueconfig.RegistryLogin"
+    );
 }
 
 #[test]
@@ -570,9 +584,12 @@ fn bearer_challenge_without_a_realm_reports_the_request_url() {
 
     let err = setup.import_error(setup.env(&[]));
 
-    assert_eq!(err, format!(
-        "test.org@v0: import failed: cannot find package \"example.com/demo\": module example.com/demo@v0.1.0 in registry \"{host}\": cannot do HTTP request: Get \"http://{host}/v2/example.com/demo/manifests/v0.1.0\": malformed Www-Authenticate header (missing realm):\n    ./main.cue:2:8"
-    ));
+    assert_eq!(
+        err,
+        format!(
+            "test.org@v0: import failed: cannot find package \"example.com/demo\": module example.com/demo@v0.1.0 in registry \"{host}\": cannot do HTTP request: Get \"http://{host}/v2/example.com/demo/manifests/v0.1.0\": malformed Www-Authenticate header (missing realm):\n    ./main.cue:2:8"
+        )
+    );
 }
 
 #[test]

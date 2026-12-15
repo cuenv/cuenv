@@ -408,7 +408,9 @@ fn trailing_brace_in_module_metadata_has_go_diagnostics() {
         ("local-module.cue", "{}\n}{\n".to_owned(), 2),
         (
             "module.cue",
-            format!("module: \"{MODULE}@v0\"\nlanguage: version: \"v0.18.0\"\nsource: kind: \"self\"\n}}{{\n"),
+            format!(
+                "module: \"{MODULE}@v0\"\nlanguage: version: \"v0.18.0\"\nsource: kind: \"self\"\n}}{{\n"
+            ),
             4,
         ),
     ] {
@@ -517,9 +519,15 @@ fn publish_requests_push_scope_then_empty_scope_after_an_unscoped_challenge() {
     assert_eq!(
         trace,
         [
-            ("HEAD", "/v2/example.com/publish/blobs/sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"),
+            (
+                "HEAD",
+                "/v2/example.com/publish/blobs/sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+            ),
             ("POST", "/v2/example.com/publish/blobs/uploads/"),
-            ("GET", "/token?scope=repository%3Aexample.com%2Fpublish%3Apush&service=mock"),
+            (
+                "GET",
+                "/token?scope=repository%3Aexample.com%2Fpublish%3Apush&service=mock"
+            ),
             ("GET", "/token?scope=&service=mock"),
         ]
     );
@@ -529,7 +537,11 @@ fn publish_requests_push_scope_then_empty_scope_after_an_unscoped_challenge() {
 #[test]
 fn trailing_brace_in_a_cue_file_has_go_diagnostics() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("data.cue"), "package example\nvalue: 42\n}{\n").unwrap();
+    fs::write(
+        dir.path().join("data.cue"),
+        "package example\nvalue: 42\n}{\n",
+    )
+    .unwrap();
 
     for args in [&["export"][..], &["vet", "-c=false"][..]] {
         assert_output(

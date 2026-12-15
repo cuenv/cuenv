@@ -84,12 +84,14 @@ impl CueCacheLayout {
     /// Checks that an existing cache root is a directory before contacting the registry.
     pub fn validate_root(&self, fs: &impl FileSystem) -> Result<(), TidyError> {
         if let Some(path) = self.mod_dir.parent()
-            && fs.exists(path) && !fs.is_dir(path)
+            && fs.exists(path)
+            && !fs.is_dir(path)
         {
             return Err(format!(
                 "{} is not a directory",
                 go_quote(&path.to_string_lossy(), '"')
-            ).into());
+            )
+            .into());
         }
         Ok(())
     }
@@ -230,7 +232,8 @@ impl CueCacheLayout {
             }
             return Err(err);
         }
-        robust(|| std::fs::remove_file(&partial_path)).map_err(|e| cache_error(&partial_path, e))?;
+        robust(|| std::fs::remove_file(&partial_path))
+            .map_err(|e| cache_error(&partial_path, e))?;
         make_dirs_read_only(&dir);
         Ok(dir)
     }
@@ -439,7 +442,8 @@ fn write_entries_to_disk(dir: &Path, entries: Vec<(PathBuf, Vec<u8>)>) -> Result
             .create_new(true)
             .open(&dest)
             .map_err(|e| cache_error(&dest, e))?;
-        file.write_all(&contents).map_err(|e| cache_error(&dest, e))?;
+        file.write_all(&contents)
+            .map_err(|e| cache_error(&dest, e))?;
         update_permissions(&dest, |mut perms| {
             perms.set_readonly(true);
             perms
@@ -629,7 +633,9 @@ fn fold_case(s: &str) -> String {
 }
 
 /// Validates and reads all regular file entries from a CUE module zip archive.
-pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, LoaderError> {
+pub fn read_validated_zip_entries(
+    zip_bytes: &[u8],
+) -> Result<Vec<(PathBuf, Vec<u8>)>, LoaderError> {
     const MAX_TOTAL_UNCOMPRESSED: u64 = 500 * 1024 * 1024;
     let mut archive = open_zip(zip_bytes).map_err(|e| LoaderError::ZipError {
         message: format!("invalid zip archive: {e}"),
@@ -642,7 +648,12 @@ pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<
         let mut file = archive.by_index(i).map_err(|e| LoaderError::ZipError {
             message: format!("failed to read zip entry #{i}: {e}"),
         })?;
-        let raw_name = file.name().to_owned();
+        let raw_name = file
+            .name()
+            .map_err(|e| LoaderError::ZipError {
+                message: format!("invalid zip entry name #{i}: {e}"),
+            })?
+            .into_owned();
         if raw_name.contains('\\') || raw_name.starts_with('/') {
             return Err(LoaderError::ZipError {
                 message: format!("unsafe zip entry path '{raw_name}'"),
@@ -697,9 +708,10 @@ pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<
         }
 
         let mut buf = Vec::with_capacity(file.size().min(16 * 1024 * 1024) as usize);
-        file.read_to_end(&mut buf).map_err(|e| LoaderError::ZipError {
-            message: format!("failed to decompress '{raw_name}': {e}"),
-        })?;
+        file.read_to_end(&mut buf)
+            .map_err(|e| LoaderError::ZipError {
+                message: format!("failed to decompress '{raw_name}': {e}"),
+            })?;
         out.push((rel_path, buf));
     }
     Ok(out)
@@ -780,11 +792,15 @@ mod tests {
         assert_eq!(result.unwrap(), 3);
 
         let mut calls = 0;
-        let result: std::io::Result<()> = retry_transient_for(Duration::from_secs(5), transient, || {
-            calls += 1;
-            Err(std::io::Error::from(ErrorKind::NotFound))
-        });
-        assert_eq!((result.unwrap_err().kind(), calls), (ErrorKind::NotFound, 1));
+        let result: std::io::Result<()> =
+            retry_transient_for(Duration::from_secs(5), transient, || {
+                calls += 1;
+                Err(std::io::Error::from(ErrorKind::NotFound))
+            });
+        assert_eq!(
+            (result.unwrap_err().kind(), calls),
+            (ErrorKind::NotFound, 1)
+        );
 
         // The timeout counts from the first transient failure, not from the first attempt.
         let mut calls = 0;

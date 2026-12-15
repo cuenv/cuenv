@@ -8,12 +8,12 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use crate::GoCueOracle;
 use crate::oracle::{DiffOracle, DiffResult};
 use crate::rscue_runner::{RscueBinaryRunner, RscueEvalRunner};
 use crate::runner::{
     CaseOutcome, CaseSource, ConformanceError, CueCommand, TestCaseInput, TestCaseRunner,
 };
-use crate::GoCueOracle;
 
 /// Default depths used for `#4512` `fanin` and `embedded` scaling curves.
 pub const ISSUE_4512_CHAIN_DEPTHS: &[usize] = &[4, 8, 12, 16, 20, 30, 40];
@@ -144,10 +144,7 @@ pub trait ScalingRunner: TestCaseRunner {
     fn growth_ratio(&self, curve: &[ScalingMeasurement]) -> Option<f64> {
         let first = curve.first()?;
         let last = curve.last()?;
-        if curve.len() < 2
-            || curve.iter().any(|m| m.timed_out)
-            || first.elapsed_ms <= 0.0
-        {
+        if curve.len() < 2 || curve.iter().any(|m| m.timed_out) || first.elapsed_ms <= 0.0 {
             return None;
         }
         Some(last.elapsed_ms / first.elapsed_ms)
@@ -374,7 +371,9 @@ pub fn format_scaling_table(
         let cli_m = cli_curve.and_then(|c| c.get(idx));
         let go_m = go_curve.and_then(|c| c.get(idx));
         let speedup = match go_m {
-            Some(g) if g.timed_out => format!(">{:.1}x", g.elapsed_ms / eval_m.elapsed_ms.max(0.01)),
+            Some(g) if g.timed_out => {
+                format!(">{:.1}x", g.elapsed_ms / eval_m.elapsed_ms.max(0.01))
+            }
             Some(g) if g.passed && eval_m.passed && eval_m.elapsed_ms > 0.0 => {
                 format!("{:.2}x", g.elapsed_ms / eval_m.elapsed_ms)
             }
@@ -1034,7 +1033,11 @@ mod tests {
         let inline = Issue4540InlineUnionScenario::inline();
         let inline_rev = Issue4540InlineUnionScenario::inline_reversed();
         let named = Issue4540InlineUnionScenario::named();
-        assert!(inline.generate_source(4).contains("tasks: [string]: (#Task | #Group)"));
+        assert!(
+            inline
+                .generate_source(4)
+                .contains("tasks: [string]: (#Task | #Group)")
+        );
         assert!(named.generate_source(4).contains("tasks: [string]: #Node"));
         let rev_4540 = inline_rev.generate_source(4);
         assert!(rev_4540.find("n4:").unwrap() < rev_4540.find("n0:").unwrap());
@@ -1042,7 +1045,11 @@ mod tests {
         let suite = Issue4548LetConflictSuite::new();
         assert_eq!(suite.cases().len(), 11);
         assert_eq!(
-            suite.cases().iter().filter(|c| c.go_v018_misses_conflict).count(),
+            suite
+                .cases()
+                .iter()
+                .filter(|c| c.go_v018_misses_conflict)
+                .count(),
             6
         );
     }

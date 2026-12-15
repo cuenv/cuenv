@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use serde::Deserialize;
 
 use super::{
-    BADLY_FORMED_DIGEST, OciDescriptor, OciGet, OciMirrorDestination, RegistryLocation, TAG_PAGE_SIZE,
-    UreqOciRegistryClient, check_oci_get, check_repository, digest_parts, has_wire_error,
-    oci_get_error, read_raw_manifest, repository_url, tags_error, tags_next_url,
+    BADLY_FORMED_DIGEST, OciDescriptor, OciGet, OciMirrorDestination, RegistryLocation,
+    TAG_PAGE_SIZE, UreqOciRegistryClient, check_oci_get, check_repository, digest_parts,
+    has_wire_error, oci_get_error, read_raw_manifest, repository_url, tags_error, tags_next_url,
 };
 use crate::auth::read_http_body;
 use crate::auth::scope::Scope;
@@ -86,7 +86,9 @@ impl UreqOciRegistryClient {
         let pull = Scope::repository_pull(&loc.repository);
         match self.get_oci_response(loc, &url, &pull, OciGet::Manifest, None) {
             Ok(_) => return Ok(()), // The registry maintains the index itself.
-            Err(LoaderError::RegistryError { status: Some(404), .. }) => {}
+            Err(LoaderError::RegistryError {
+                status: Some(404), ..
+            }) => {}
             Err(error) => return Err(error),
         }
 
@@ -100,10 +102,17 @@ impl UreqOciRegistryClient {
                 "manifests": [],
             }),
         };
-        let manifests = index.get_mut("manifests")
+        let manifests = index
+            .get_mut("manifests")
             .and_then(serde_json::Value::as_array_mut)
-            .ok_or_else(|| tags_error(loc, "invalid referrers index: missing manifests array".into()))?;
-        let mut seen: HashSet<_> = manifests.iter()
+            .ok_or_else(|| {
+                tags_error(
+                    loc,
+                    "invalid referrers index: missing manifests array".into(),
+                )
+            })?;
+        let mut seen: HashSet<_> = manifests
+            .iter()
             .filter_map(|item| item.get("digest")?.as_str().map(str::to_owned))
             .collect();
         let initial_len = manifests.len();

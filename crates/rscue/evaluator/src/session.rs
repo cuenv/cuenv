@@ -14,8 +14,8 @@ use rscue_loader::{
     CueModFileParser, CuePackageLoader, DefaultCueLoader, LoadOptions, LoadResult, ModFileParser,
     PackageLoader,
 };
-use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rscue_parser::parse_file;
+use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::engine::{CueEvalEngine, EngineSnapshot, TagBinding};
@@ -204,7 +204,11 @@ impl CueEvaluator {
         let mut source_map = InMemorySourceMap::new();
         let mut diags = VecDiagnosticSink::new();
         let load_opts = options.effective_load_options();
-        let args = if targets.is_empty() { vec!["."] } else { targets.to_vec() };
+        let args = if targets.is_empty() {
+            vec!["."]
+        } else {
+            targets.to_vec()
+        };
         let loaded = loader.load_args(work_dir, &args, &load_opts, &mut source_map, &mut diags)?;
         self.eval_loaded_with_fs(&loaded, source_map, diags, &OsFileSystem, options)
     }
@@ -221,7 +225,11 @@ impl CueEvaluator {
         let mut source_map = InMemorySourceMap::new();
         let mut diags = VecDiagnosticSink::new();
         let load_opts = options.effective_load_options();
-        let args = if targets.is_empty() { vec!["."] } else { targets.to_vec() };
+        let args = if targets.is_empty() {
+            vec!["."]
+        } else {
+            targets.to_vec()
+        };
         let loaded = loader.load_args(work_dir, &args, &load_opts, &mut source_map, &mut diags)?;
         let fs_ref = loader.fs();
         self.eval_loaded_with_fs(&loaded, source_map, diags, fs_ref, options)
@@ -347,10 +355,7 @@ impl CueEvaluator {
             let parsed_batch: Vec<_> = unique_file_ids
                 .par_iter()
                 .map(|&fid| {
-                    let src = source_map
-                        .get_file(fid)
-                        .map(|sf| sf.source())
-                        .unwrap_or("");
+                    let src = source_map.get_file(fid).map(|sf| sf.source()).unwrap_or("");
                     let mut local_diags = VecDiagnosticSink::new();
                     let parsed = parse_file(fid, src, &mut local_diags);
                     (fid, parsed, local_diags.into_diagnostics())
@@ -364,10 +369,7 @@ impl CueEvaluator {
             }
         } else {
             for fid in unique_file_ids {
-                let src = source_map
-                    .get_file(fid)
-                    .map(|sf| sf.source())
-                    .unwrap_or("");
+                let src = source_map.get_file(fid).map(|sf| sf.source()).unwrap_or("");
                 parsed_files_by_id.insert(fid, parse_file(fid, src, &mut diags));
             }
         }

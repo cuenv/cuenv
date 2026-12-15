@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use rscue_core::{DiagnosticSink, InMemorySourceMap, PkgId, SourceFile, SourceMap, VecDiagnosticSink};
+use rscue_core::{
+    DiagnosticSink, InMemorySourceMap, PkgId, SourceFile, SourceMap, VecDiagnosticSink,
+};
 use rscue_hir::visit::HirVisitor;
 use rscue_hir::{
     Compiler, CompilerConfig, CueCompiler, HirArena, HirExprId, HirFieldId, HirPackageId,
@@ -175,11 +177,12 @@ fn compile_corpus(root: &str, expected_count: usize) {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("");
-        let in_cue_mod = entry
-            .path
-            .components()
-            .any(|c| c.as_os_str() == "cue.mod");
-        if in_cue_mod || file_name.starts_with('.') || file_name.starts_with('_') || file_name.ends_with("_test.cue") {
+        let in_cue_mod = entry.path.components().any(|c| c.as_os_str() == "cue.mod");
+        if in_cue_mod
+            || file_name.starts_with('.')
+            || file_name.starts_with('_')
+            || file_name.ends_with("_test.cue")
+        {
             continue;
         }
         let Some(pkg_name) = &entry.pkg_name else {

@@ -25,7 +25,12 @@ fn compile_single(src: &str) -> (HirPackageId, HirArena, VecDiagnosticSink) {
     (pkg_id, hir, diags)
 }
 
-fn find_field<'a>(hir: &'a HirArena, st_id: HirStructId, name: &str, kind: LabelKind) -> &'a rscue_hir::HirField {
+fn find_field<'a>(
+    hir: &'a HirArena,
+    st_id: HirStructId,
+    name: &str,
+    kind: LabelKind,
+) -> &'a rscue_hir::HirField {
     let st = hir.hir_struct(st_id);
     for &fid in hir.field_list(st.fields) {
         let f = hir.field(fid);
@@ -75,7 +80,11 @@ let _fileOnly_via_let = 1
     let mut diags = VecDiagnosticSink::new();
     let (f1, ast1) = parse_file(FileId::new(0), src1, &mut diags);
     let (f2, ast2) = parse_file(FileId::new(1), src2, &mut diags);
-    assert!(!diags.has_errors(), "parse errors: {:?}", diags.diagnostics());
+    assert!(
+        !diags.has_errors(),
+        "parse errors: {:?}",
+        diags.diagnostics()
+    );
 
     let pkg_a = PkgId::new(7);
     let (pkg_id, hir) = compile_package(
@@ -122,7 +131,12 @@ let _fileOnly_via_let = 1
     // Hidden fields in pkg_a share LabelId across files, distinct from pkg_b.
     let hidden_f = find_field(&hir, pkg.root_struct, "_sharedHidden", LabelKind::Hidden);
     assert_eq!(hir.interner().label_pkg(hidden_f.label), Some(pkg_a));
-    let hidden_def = find_field(&hir, pkg.root_struct, "_#HiddenDef", LabelKind::HiddenDefinition);
+    let hidden_def = find_field(
+        &hir,
+        pkg.root_struct,
+        "_#HiddenDef",
+        LabelKind::HiddenDefinition,
+    );
     assert_eq!(hir.interner().label_pkg(hidden_def.label), Some(pkg_a));
 
     let pkg_b = PkgId::new(8);
@@ -185,7 +199,12 @@ let _fileOnly_via_let = 1
             ..
         }
     ));
-    let HirExpr::Binary { lhs: s_ref, rhs: f1_ref, .. } = hir.expr(*lhs) else {
+    let HirExpr::Binary {
+        lhs: s_ref,
+        rhs: f1_ref,
+        ..
+    } = hir.expr(*lhs)
+    else {
         panic!("expected inner Add");
     };
     assert!(matches!(
@@ -324,7 +343,9 @@ useStrOnly: strOnly
         }
     ));
     let err_f = find_field(&hir, root, "errBuiltin", LabelKind::Regular);
-    let HirExpr::Call { func: err_fn, .. } = hir.expr(hir.field_conjunct(err_f.conjuncts.start).value) else {
+    let HirExpr::Call { func: err_fn, .. } =
+        hir.expr(hir.field_conjunct(err_f.conjuncts.start).value)
+    else {
         panic!("expected call");
     };
     assert!(matches!(
@@ -337,8 +358,11 @@ useStrOnly: strOnly
 
     // `shadowed: len + int` resolved both to Field (depth 0), NOT Universe!
     let sh_f = find_field(&hir, root, "shadowed", LabelKind::Regular);
-    let HirExpr::Binary { lhs: l_ref, rhs: i_ref, .. } =
-        hir.expr(hir.field_conjunct(sh_f.conjuncts.start).value)
+    let HirExpr::Binary {
+        lhs: l_ref,
+        rhs: i_ref,
+        ..
+    } = hir.expr(hir.field_conjunct(sh_f.conjuncts.start).value)
     else {
         panic!("expected Add");
     };
@@ -359,18 +383,27 @@ useStrOnly: strOnly
 
     // `valUse: [null, true, false]` lowered to Null/Bool literals despite `null: 7, true: 8, false: 9`
     let vu_f = find_field(&hir, root, "valUse", LabelKind::Regular);
-    let HirExpr::List { elems, .. } = hir.expr(hir.field_conjunct(vu_f.conjuncts.start).value) else {
+    let HirExpr::List { elems, .. } = hir.expr(hir.field_conjunct(vu_f.conjuncts.start).value)
+    else {
         panic!("expected List");
     };
     let elem_ids = hir.expr_list(*elems);
     assert!(matches!(hir.expr(elem_ids[0]), HirExpr::Null(_)));
-    assert!(matches!(hir.expr(elem_ids[1]), HirExpr::Bool { value: true, .. }));
-    assert!(matches!(hir.expr(elem_ids[2]), HirExpr::Bool { value: false, .. }));
+    assert!(matches!(
+        hir.expr(elem_ids[1]),
+        HirExpr::Bool { value: true, .. }
+    ));
+    assert!(matches!(
+        hir.expr(elem_ids[2]),
+        HirExpr::Bool { value: false, .. }
+    ));
 
     // Inside `nested`: `let y = y + 5` resolves RHS `y` to outer `Let { depth: 1, slot: 0 }`
     let nested_f = find_field(&hir, root, "nested", LabelKind::Regular);
-    let HirExpr::Struct { struct_id: nested_st, .. } =
-        hir.expr(hir.field_conjunct(nested_f.conjuncts.start).value)
+    let HirExpr::Struct {
+        struct_id: nested_st,
+        ..
+    } = hir.expr(hir.field_conjunct(nested_f.conjuncts.start).value)
     else {
         panic!("expected Struct");
     };
@@ -389,8 +422,9 @@ useStrOnly: strOnly
 
     // Check comprehension fallback `outerX: x` inside `nested`: `x` must refer to `nested.x` (depth 1 from fallback struct), NOT comprehension `let x`!
     let comp_f = find_field(&hir, *nested_st, "comp", LabelKind::Regular);
-    let HirExpr::List { elems: comp_elems, .. } =
-        hir.expr(hir.field_conjunct(comp_f.conjuncts.start).value)
+    let HirExpr::List {
+        elems: comp_elems, ..
+    } = hir.expr(hir.field_conjunct(comp_f.conjuncts.start).value)
     else {
         panic!("expected List");
     };
@@ -401,11 +435,18 @@ useStrOnly: strOnly
     assert_eq!(hir.clause_list(comp.clauses).len(), 4);
     assert!(matches!(
         hir.clause(hir.clause_list(comp.clauses)[3]),
-        HirClause::Try { binding: Some(_), value: Some(_), .. }
+        HirClause::Try {
+            binding: Some(_),
+            value: Some(_),
+            ..
+        }
     ));
     let fb = comp.fallback.unwrap();
     assert_eq!(fb.kind, FallbackKind::Else);
-    let HirExpr::Struct { struct_id: fb_st, .. } = hir.expr(fb.body) else {
+    let HirExpr::Struct {
+        struct_id: fb_st, ..
+    } = hir.expr(fb.body)
+    else {
         panic!("expected fallback Struct");
     };
     let outer_x_f = find_field(&hir, *fb_st, "outerX", LabelKind::Regular);
@@ -479,44 +520,58 @@ valAlias: foo: V={ a: V.b, b: 1 }
     assert_eq!(ci_f.constraint, FieldConstraint::None);
     assert!(ci_f.attrs.is_empty());
 
-    let HirExpr::Struct { struct_id: s1, .. } = hir.expr(hir.field_conjunct(ci_f.conjuncts.start).value) else {
+    let HirExpr::Struct { struct_id: s1, .. } =
+        hir.expr(hir.field_conjunct(ci_f.conjuncts.start).value)
+    else {
         panic!("expected ci struct");
     };
     let pip_f = find_field(&hir, *s1, "pipelines", LabelKind::Regular);
     assert_eq!(pip_f.constraint, FieldConstraint::None);
 
-    let HirExpr::Struct { struct_id: s2, .. } = hir.expr(hir.field_conjunct(pip_f.conjuncts.start).value) else {
+    let HirExpr::Struct { struct_id: s2, .. } =
+        hir.expr(hir.field_conjunct(pip_f.conjuncts.start).value)
+    else {
         panic!("expected pipelines struct");
     };
     let pr_f = find_field(&hir, *s2, "pullRequest", LabelKind::Regular);
     assert_eq!(pr_f.constraint, FieldConstraint::Optional);
 
-    let HirExpr::Struct { struct_id: s3, .. } = hir.expr(hir.field_conjunct(pr_f.conjuncts.start).value) else {
+    let HirExpr::Struct { struct_id: s3, .. } =
+        hir.expr(hir.field_conjunct(pr_f.conjuncts.start).value)
+    else {
         panic!("expected pullRequest struct");
     };
     let prov_f = find_field(&hir, *s3, "provider", LabelKind::Regular);
     assert_eq!(prov_f.constraint, FieldConstraint::None);
 
-    let HirExpr::Struct { struct_id: s4, .. } = hir.expr(hir.field_conjunct(prov_f.conjuncts.start).value) else {
+    let HirExpr::Struct { struct_id: s4, .. } =
+        hir.expr(hir.field_conjunct(prov_f.conjuncts.start).value)
+    else {
         panic!("expected provider struct");
     };
     let gh_f = find_field(&hir, *s4, "github", LabelKind::Regular);
     assert_eq!(gh_f.constraint, FieldConstraint::None);
 
-    let HirExpr::Struct { struct_id: s5, .. } = hir.expr(hir.field_conjunct(gh_f.conjuncts.start).value) else {
+    let HirExpr::Struct { struct_id: s5, .. } =
+        hir.expr(hir.field_conjunct(gh_f.conjuncts.start).value)
+    else {
         panic!("expected github struct");
     };
     let perm_f = find_field(&hir, *s5, "permissions", LabelKind::Regular);
     assert_eq!(perm_f.constraint, FieldConstraint::Required);
     assert_eq!(hir.attr_list(perm_f.attrs).len(), 2);
 
-    let HirExpr::Struct { struct_id: perm_st, .. } =
-        hir.expr(hir.field_conjunct(perm_f.conjuncts.start).value)
+    let HirExpr::Struct {
+        struct_id: perm_st, ..
+    } = hir.expr(hir.field_conjunct(perm_f.conjuncts.start).value)
     else {
         panic!("expected permissions body struct");
     };
     assert!(hir.hir_struct(*perm_st).has_ellipsis);
-    assert_eq!(hir.ellipsis_list(hir.hir_struct(*perm_st).ellipses).len(), 1);
+    assert_eq!(
+        hir.ellipsis_list(hir.hir_struct(*perm_st).ellipses).len(),
+        1
+    );
 
     // Merged field: 3 conjuncts, constraint = Required, 2 deduplicated attrs
     let merged_f = find_field(&hir, root, "merged", LabelKind::Regular);
@@ -534,8 +589,9 @@ valAlias: foo: V={ a: V.b, b: 1 }
 
     // Blank `_` in `[string]~(Name, _)` produces key_alias = Some(Name), value_alias = None!
     let anon_pat_f = find_field(&hir, root, "anonPat", LabelKind::Regular);
-    let HirExpr::Struct { struct_id: anon_st, .. } =
-        hir.expr(hir.field_conjunct(anon_pat_f.conjuncts.start).value)
+    let HirExpr::Struct {
+        struct_id: anon_st, ..
+    } = hir.expr(hir.field_conjunct(anon_pat_f.conjuncts.start).value)
     else {
         panic!("expected struct");
     };
@@ -547,7 +603,10 @@ valAlias: foo: V={ a: V.b, b: 1 }
 
     // Value alias `valAlias: foo: V={ a: V.b, b: 1 }`
     let va_f = find_field(&hir, root, "valAlias", LabelKind::Regular);
-    let HirExpr::Struct { struct_id: va_st, .. } = hir.expr(hir.field_conjunct(va_f.conjuncts.start).value) else {
+    let HirExpr::Struct {
+        struct_id: va_st, ..
+    } = hir.expr(hir.field_conjunct(va_f.conjuncts.start).value)
+    else {
         panic!("expected struct");
     };
     let foo_f = find_field(&hir, *va_st, "foo", LabelKind::Regular);
@@ -777,12 +836,48 @@ base: { a: 1 }
         hir.expr(hir.field_conjunct(f.conjuncts.start).value)
     };
 
-    assert!(matches!(get_val("iDec"), HirExpr::Int { value: CueInt::Small(42), .. }));
-    assert!(matches!(get_val("iHex"), HirExpr::Int { value: CueInt::Small(0x00BA_DFACE), .. }));
-    assert!(matches!(get_val("iOct"), HirExpr::Int { value: CueInt::Small(0o755), .. }));
-    assert!(matches!(get_val("iBin"), HirExpr::Int { value: CueInt::Small(0b1010_0101), .. }));
-    assert!(matches!(get_val("iSi"), HirExpr::Int { value: CueInt::Small(1_500_000_000), .. }));
-    assert!(matches!(get_val("iIec"), HirExpr::Int { value: CueInt::Small(1331), .. }));
+    assert!(matches!(
+        get_val("iDec"),
+        HirExpr::Int {
+            value: CueInt::Small(42),
+            ..
+        }
+    ));
+    assert!(matches!(
+        get_val("iHex"),
+        HirExpr::Int {
+            value: CueInt::Small(0x00ba_dface),
+            ..
+        }
+    ));
+    assert!(matches!(
+        get_val("iOct"),
+        HirExpr::Int {
+            value: CueInt::Small(0o755),
+            ..
+        }
+    ));
+    assert!(matches!(
+        get_val("iBin"),
+        HirExpr::Int {
+            value: CueInt::Small(0b1010_0101),
+            ..
+        }
+    ));
+    assert!(matches!(
+        get_val("iSi"),
+        HirExpr::Int {
+            value: CueInt::Small(1_500_000_000),
+            ..
+        }
+    ));
+    assert!(matches!(
+        get_val("iIec"),
+        HirExpr::Int {
+            value: CueInt::Small(1331),
+            ..
+        }
+    ));
 
     match get_val("f1") {
         HirExpr::Float { value, .. } => assert_eq!(value, &parse_cue_float("1.0").unwrap()),
@@ -815,34 +910,68 @@ base: { a: 1 }
     }
 
     match get_val("interpStr") {
-        HirExpr::Interpolate { is_bytes: false, parts, .. } => {
+        HirExpr::Interpolate {
+            is_bytes: false,
+            parts,
+            ..
+        } => {
             let parts = hir.interp_parts(*parts);
             assert_eq!(parts.len(), 5);
-            assert!(matches!(parts[0], HirInterpPart::Str { value, .. } if hir.str(value) == "pre "));
-            assert!(matches!(parts[2], HirInterpPart::Str { value, .. } if hir.str(value) == " mid "));
-            assert!(matches!(parts[4], HirInterpPart::Str { value, .. } if hir.str(value) == " post"));
+            assert!(
+                matches!(parts[0], HirInterpPart::Str { value, .. } if hir.str(value) == "pre ")
+            );
+            assert!(
+                matches!(parts[2], HirInterpPart::Str { value, .. } if hir.str(value) == " mid ")
+            );
+            assert!(
+                matches!(parts[4], HirInterpPart::Str { value, .. } if hir.str(value) == " post")
+            );
         }
         other => panic!("expected String Interpolate, got {other:?}"),
     }
 
     match get_val("interpBytes") {
-        HirExpr::Interpolate { is_bytes: true, parts, .. } => {
+        HirExpr::Interpolate {
+            is_bytes: true,
+            parts,
+            ..
+        } => {
             let parts = hir.interp_parts(*parts);
             assert_eq!(parts.len(), 3);
-            assert!(matches!(parts[0], HirInterpPart::Bytes { value, .. } if hir.bytes(value) == b"head \x01"));
-            assert!(matches!(parts[2], HirInterpPart::Bytes { value, .. } if hir.bytes(value) == b" tail"));
+            assert!(
+                matches!(parts[0], HirInterpPart::Bytes { value, .. } if hir.bytes(value) == b"head \x01")
+            );
+            assert!(
+                matches!(parts[2], HirInterpPart::Bytes { value, .. } if hir.bytes(value) == b" tail")
+            );
         }
         other => panic!("expected Bytes Interpolate, got {other:?}"),
     }
 
     assert!(matches!(get_val("openSchema"), HirExpr::PostfixOpen { .. }));
     assert!(matches!(get_val("optRef"), HirExpr::PostfixOptional { .. }));
-    assert!(matches!(get_val("listOpen"), HirExpr::List { closed_hash: true, .. }));
-    assert!(matches!(get_val("listEll"), HirExpr::List { ellipsis: Some(_), .. }));
+    assert!(matches!(
+        get_val("listOpen"),
+        HirExpr::List {
+            closed_hash: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        get_val("listEll"),
+        HirExpr::List {
+            ellipsis: Some(_),
+            ..
+        }
+    ));
 
     // Disjunction `*1 | *(2 | 3) | 4` -> 4 flattened arms with defaults [true, true, true, false]
     match get_val("disj") {
-        HirExpr::Disjunction { arms, has_defaults: true, .. } => {
+        HirExpr::Disjunction {
+            arms,
+            has_defaults: true,
+            ..
+        } => {
             let arm_slice = hir.disjunction_arms(*arms);
             let defaults: Vec<bool> = arm_slice.iter().map(|a| a.is_default).collect();
             assert_eq!(defaults, vec![true, true, true, false]);
@@ -855,7 +984,13 @@ base: { a: 1 }
     let (ast_e, ast_a) = parse_expr(FileId::new(0), "1 + 2 * 3", &mut diags2);
     let (hir_e, hir_a) = compile_expr(ast_e, &ast_a, PkgId::ROOT, &mut diags2);
     assert!(!diags2.has_errors());
-    assert!(matches!(hir_a.expr(hir_e), HirExpr::Binary { op: HirBinaryOp::Add, .. }));
+    assert!(matches!(
+        hir_a.expr(hir_e),
+        HirExpr::Binary {
+            op: HirBinaryOp::Add,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -868,7 +1003,10 @@ fn diagnostics_on_unbound_duplicate_conflicts_and_permissive_mode() {
         ("a~X: 1\nb~X: 2\n", E_DUPLICATE_BINDING),
         ("let a = 1\na: 2\n", E_FIELD_ALIAS_CONFLICT),
         ("a: 2\nlet a = 1\n", E_FIELD_ALIAS_CONFLICT),
-        ("import \"strings\"\nimport \"other/strings\"\n", E_DUPLICATE_BINDING),
+        (
+            "import \"strings\"\nimport \"other/strings\"\n",
+            E_DUPLICATE_BINDING,
+        ),
         ("import \"strings\"\nstrings: 1\n", E_FIELD_ALIAS_CONFLICT),
         ("xs: [1]\na: [for k, k in xs { k }]\n", E_DUPLICATE_BINDING),
         ("a: { _: 1 }\n", E_INVALID_BINDING),
@@ -876,7 +1014,10 @@ fn diagnostics_on_unbound_duplicate_conflicts_and_permissive_mode() {
         ("a: *1\n", E_MISPLACED_DEFAULT),
         ("a: { k: string, [k]: int }\n", E_PATTERN_SELF_REF),
         ("a: { let s = string, [s]: int }\n", E_PATTERN_SELF_REF),
-        ("pat: [K=string]~(PK, PV): { key: K }\n", E_DUPLICATE_BINDING),
+        (
+            "pat: [K=string]~(PK, PV): { key: K }\n",
+            E_DUPLICATE_BINDING,
+        ),
     ];
 
     for (src, expected_code) in cases {
@@ -920,7 +1061,11 @@ fn diagnostics_on_unbound_duplicate_conflicts_and_permissive_mode() {
         check_pattern_self_refs: true,
     });
     let pkg_id = compiler.compile_file(&pf, &pa, PkgId::ROOT, &mut hir, &mut pdiags);
-    assert!(!pdiags.has_errors(), "unexpected errors: {:?}", pdiags.diagnostics());
+    assert!(
+        !pdiags.has_errors(),
+        "unexpected errors: {:?}",
+        pdiags.diagnostics()
+    );
     let root = hir.package(pkg_id).root_struct;
     let af = find_field(&hir, root, "a", LabelKind::Regular);
     let HirExpr::Binary { lhs, .. } = hir.expr(hir.field_conjunct(af.conjuncts.start).value) else {
@@ -950,7 +1095,8 @@ c: [for x in [1, 2] { -x }]
     let mut diags = VecDiagnosticSink::new();
     let (file, ast) = parse_file(FileId::new(0), src, &mut diags);
     let mut hir = HirArena::new();
-    let mut compiler = CueCompiler::with_resolver(CompilerConfig::default(), CueScopeResolver::new());
+    let mut compiler =
+        CueCompiler::with_resolver(CompilerConfig::default(), CueScopeResolver::new());
     let pkg_id = compile_via_traits(&mut compiler, &file, &ast, &mut hir, &mut diags);
     assert!(!diags.has_errors());
 
@@ -980,13 +1126,23 @@ c: [for x in [1, 2] { -x }]
         fn visit_expr(&mut self, arena: &HirArena, expr_id: HirExprId) {
             self.exprs += 1;
             match arena.expr(expr_id) {
-                HirExpr::Unary { op: HirUnaryOp::Neg, .. } => self.unaries += 1,
-                HirExpr::Bound { op: BoundOp::Ne, .. } => self.bounds += 1,
+                HirExpr::Unary {
+                    op: HirUnaryOp::Neg,
+                    ..
+                } => self.unaries += 1,
+                HirExpr::Bound {
+                    op: BoundOp::Ne, ..
+                } => self.bounds += 1,
                 _ => {}
             }
             walk_expr(self, arena, expr_id);
         }
-        fn visit_ref(&mut self, _arena: &HirArena, _reference: ResolvedRef, _span: rscue_core::Span) {
+        fn visit_ref(
+            &mut self,
+            _arena: &HirArena,
+            _reference: ResolvedRef,
+            _span: rscue_core::Span,
+        ) {
             self.refs += 1;
         }
     }
@@ -1106,8 +1262,9 @@ st: #{
     assert!(!diags2.has_errors(), "{:?}", diags2.diagnostics());
     let root2 = hir2.package(pkg_id2).root_struct;
     let st_f = find_field(&hir2, root2, "st", LabelKind::Regular);
-    let HirExpr::Struct { struct_id: st_id, .. } =
-        hir2.expr(hir2.field_conjunct(st_f.conjuncts.start).value)
+    let HirExpr::Struct {
+        struct_id: st_id, ..
+    } = hir2.expr(hir2.field_conjunct(st_f.conjuncts.start).value)
     else {
         panic!("expected Struct");
     };
@@ -1121,8 +1278,9 @@ st: #{
 
     // Check `for x in x`
     let sf = find_field(&hir2, *st_id, "shadowFor", LabelKind::Regular);
-    let HirExpr::List { elems: sf_elems, .. } =
-        hir2.expr(hir2.field_conjunct(sf.conjuncts.start).value)
+    let HirExpr::List {
+        elems: sf_elems, ..
+    } = hir2.expr(hir2.field_conjunct(sf.conjuncts.start).value)
     else {
         panic!("expected List");
     };
@@ -1130,8 +1288,11 @@ st: #{
         panic!("expected Comprehension");
     };
     let comp = hir2.comprehension(*comp_id);
-    let HirClause::For { source, value: v_bind, .. } =
-        hir2.clause(hir2.clause_list(comp.clauses)[0])
+    let HirClause::For {
+        source,
+        value: v_bind,
+        ..
+    } = hir2.clause(hir2.clause_list(comp.clauses)[0])
     else {
         panic!("expected For");
     };
@@ -1139,43 +1300,61 @@ st: #{
     // `source` is `st.x` -> Field { depth: 0, label: x }!
     assert!(matches!(
         hir2.expr(*source),
-        HirExpr::Ref { reference: ResolvedRef::Field { depth: 0, .. }, .. }
+        HirExpr::Ref {
+            reference: ResolvedRef::Field { depth: 0, .. },
+            ..
+        }
     ));
     // `v: x` inside body struct -> Let { depth: 1, slot: 0 }!
-    let HirExpr::Struct { struct_id: body_st, .. } = hir2.expr(comp.body) else {
+    let HirExpr::Struct {
+        struct_id: body_st, ..
+    } = hir2.expr(comp.body)
+    else {
         panic!("expected body struct");
     };
     let vf = find_field(&hir2, *body_st, "v", LabelKind::Regular);
     assert!(matches!(
         hir2.expr(hir2.field_conjunct(vf.conjuncts.start).value),
-        HirExpr::Ref { reference: ResolvedRef::Let { depth: 1, slot: 0 }, .. }
+        HirExpr::Ref {
+            reference: ResolvedRef::Let { depth: 1, slot: 0 },
+            ..
+        }
     ));
     assert_eq!(comp.fallback.unwrap().kind, FallbackKind::Otherwise);
 
     // Check `for _, _ in x try { ... } fallback { ... }`
     let bf = find_field(&hir2, *st_id, "blankFor", LabelKind::Regular);
-    let HirExpr::List { elems: bf_elems, .. } =
-        hir2.expr(hir2.field_conjunct(bf.conjuncts.start).value)
+    let HirExpr::List {
+        elems: bf_elems, ..
+    } = hir2.expr(hir2.field_conjunct(bf.conjuncts.start).value)
     else {
         panic!("expected List");
     };
-    let HirExpr::Comprehension { comp_id: bf_comp_id, .. } =
-        hir2.expr(hir2.expr_list(*bf_elems)[0])
+    let HirExpr::Comprehension {
+        comp_id: bf_comp_id,
+        ..
+    } = hir2.expr(hir2.expr_list(*bf_elems)[0])
     else {
         panic!("expected Comprehension");
     };
     let bf_comp = hir2.comprehension(*bf_comp_id);
     let bf_clauses = hir2.clause_list(bf_comp.clauses);
     assert_eq!(bf_clauses.len(), 2);
-    let HirClause::For { key: bk, value: bv, .. } = hir2.clause(bf_clauses[0]) else {
+    let HirClause::For {
+        key: bk, value: bv, ..
+    } = hir2.clause(bf_clauses[0])
+    else {
         panic!("expected For");
     };
     assert!(bk.unwrap().is_blank());
     assert!(bv.is_blank());
     assert!(matches!(
         hir2.clause(bf_clauses[1]),
-        HirClause::Try { binding: None, value: None, .. }
+        HirClause::Try {
+            binding: None,
+            value: None,
+            ..
+        }
     ));
     assert_eq!(bf_comp.fallback.unwrap().kind, FallbackKind::Fallback);
 }
-

@@ -12,7 +12,9 @@ use crate::error::{CliError, read_path_error, vfs_path_error};
 /// The nearest directory at or above `dir` holding `cue.mod` (Go `findModuleRoot`).
 pub fn find_module_root(fs: &impl FileSystem, dir: &Path) -> Result<PathBuf, CliError> {
     if inside_cue_mod(dir) {
-        return Err(plain("cannot run this command inside the cue.mod directory"));
+        return Err(plain(
+            "cannot run this command inside the cue.mod directory",
+        ));
     }
     for dir in dir.ancestors() {
         let path = dir.join("cue.mod");

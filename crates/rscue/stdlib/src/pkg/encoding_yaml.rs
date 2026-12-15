@@ -6,9 +6,7 @@ use rscue_core::value::{
     MaterializedValue, ValidatorConstraint, ValidatorError, ValueKind, ValueView,
 };
 
-use crate::helpers::{
-    materialize_view, require_bytes_or_str, validate_against_schema,
-};
+use crate::helpers::{materialize_view, require_bytes_or_str, validate_against_schema};
 use crate::traits::{
     DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage, ZeroArgValidatorBuiltin,
 };

@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use flate2::{Compression, write::GzEncoder};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 
 use crate::auth::scope::Scope;
 use crate::registry::{
@@ -77,7 +78,12 @@ impl State {
             .insert((repository.to_owned(), digest.to_owned()), manifest);
     }
 
-    fn bearer_authorizes(&self, authorization: Option<&str>, repository: &str, write: bool) -> bool {
+    fn bearer_authorizes(
+        &self,
+        authorization: Option<&str>,
+        repository: &str,
+        write: bool,
+    ) -> bool {
         if self.unscoped_push_challenge && !write {
             return true;
         }
@@ -229,7 +235,10 @@ impl MockRegistry {
     /// Returns a fixed OCI error from registry operations after direct authentication.
     pub fn fail_oci_requests(&self, code: &str, message: &str) {
         let status = match code {
-            "BLOB_UNKNOWN" | "BLOB_UPLOAD_UNKNOWN" | "MANIFEST_BLOB_UNKNOWN" | "MANIFEST_UNKNOWN"
+            "BLOB_UNKNOWN"
+            | "BLOB_UPLOAD_UNKNOWN"
+            | "MANIFEST_BLOB_UNKNOWN"
+            | "MANIFEST_UNKNOWN"
             | "NAME_UNKNOWN" => "404 Not Found",
             "DIGEST_INVALID" | "MANIFEST_INVALID" | "NAME_INVALID" | "SIZE_INVALID"
             | "UNSUPPORTED" => "400 Bad Request",
@@ -256,17 +265,21 @@ impl MockRegistry {
         headers: &[(&'static str, &str)],
         body: &[u8],
     ) {
-        self.lock().oci_responses.entry(path.to_owned()).or_default().insert(
-            method.to_owned(),
-            Response {
-                status,
-                headers: headers
-                    .iter()
-                    .map(|&(name, value)| (name, value.to_owned()))
-                    .collect(),
-                body: body.to_vec(),
-            },
-        );
+        self.lock()
+            .oci_responses
+            .entry(path.to_owned())
+            .or_default()
+            .insert(
+                method.to_owned(),
+                Response {
+                    status,
+                    headers: headers
+                        .iter()
+                        .map(|&(name, value)| (name, value.to_owned()))
+                        .collect(),
+                    body: body.to_vec(),
+                },
+            );
     }
 
     /// Sends gzip responses without Content-Length when the client accepts gzip.
@@ -615,7 +628,11 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::
         (response, state.response_delay, state.compress_responses)
     };
     std::thread::sleep(delay);
-    write!(stream, "HTTP/1.1 {}\r\nConnection: close\r\n", response.status)?;
+    write!(
+        stream,
+        "HTTP/1.1 {}\r\nConnection: close\r\n",
+        response.status
+    )?;
     let has_content_length = response
         .headers
         .iter()
@@ -731,7 +748,9 @@ fn route(
     {
         return response.clone();
     }
-    if !resource.is_empty() && let Some(error) = &state.oci_error {
+    if !resource.is_empty()
+        && let Some(error) = &state.oci_error
+    {
         return error.clone();
     }
     let Some(endpoint) = Endpoint::parse(resource) else {
@@ -739,14 +758,24 @@ fn route(
     };
     let write = matches!(request.method.as_str(), "POST" | "PATCH" | "PUT");
     if !state.bearer_authorizes(authorization, endpoint.repository(), write) {
-        return bearer_challenge(addr, endpoint.repository(), write, state.unscoped_push_challenge);
+        return bearer_challenge(
+            addr,
+            endpoint.repository(),
+            write,
+            state.unscoped_push_challenge,
+        );
     }
     if let Some(access) = &state.repository_access
         && !endpoint.repository().is_empty()
         && !(access.allowed)(endpoint.repository())
     {
         return if access.deny_with_unauthorized {
-            bearer_challenge(addr, endpoint.repository(), write, state.unscoped_push_challenge)
+            bearer_challenge(
+                addr,
+                endpoint.repository(),
+                write,
+                state.unscoped_push_challenge,
+            )
         } else {
             json_response(
                 "403 Forbidden",
@@ -763,7 +792,10 @@ fn route(
             if request.method == "PUT" {
                 return put_manifest(state, repository, reference, content_type, body);
             }
-            match state.manifests.get(&(repository.to_owned(), reference.to_owned())) {
+            match state
+                .manifests
+                .get(&(repository.to_owned(), reference.to_owned()))
+            {
                 Some(manifest) => {
                     let mut response =
                         Response::new("200 OK", &manifest.media_type, manifest.bytes.clone());
@@ -845,7 +877,10 @@ fn put_manifest(
             serde_json::json!({ "errors": [{ "code": "DIGEST_INVALID" }] }),
         );
     }
-    if let Some(previous) = state.manifests.get(&(repository.to_owned(), reference.to_owned())) {
+    if let Some(previous) = state
+        .manifests
+        .get(&(repository.to_owned(), reference.to_owned()))
+    {
         let reason = if previous.bytes != body {
             "cannot overwrite tag"
         } else if previous.media_type != content_type {
@@ -911,7 +946,10 @@ fn upload(
                 return upload_response(repository, id, bytes.len());
             }
             let digest = sha256_digest(bytes);
-            let bytes = state.uploads.remove(&key).expect("upload was just accessed");
+            let bytes = state
+                .uploads
+                .remove(&key)
+                .expect("upload was just accessed");
             if parse_form(query).get("digest") != Some(&digest) {
                 return json_response(
                     "400 Bad Request",
@@ -964,7 +1002,9 @@ fn direct_auth_error(authorization: Option<&str>, challenge: &str, invalid: &str
         }] }),
     );
     if missing {
-        response.headers.push(("WWW-Authenticate", challenge.to_owned()));
+        response
+            .headers
+            .push(("WWW-Authenticate", challenge.to_owned()));
     }
     response
 }
@@ -1000,7 +1040,8 @@ fn token_endpoint(state: &mut State, request: &RecordedRequest) -> Response {
     } else {
         match &state.token_credential {
             Some(TokenCredential::Basic { username, password })
-                if request.authorization.as_deref() != Some(crate::auth::basic_auth(username, password).as_str()) =>
+                if request.authorization.as_deref()
+                    != Some(crate::auth::basic_auth(username, password).as_str()) =>
             {
                 return unauthorized();
             }
@@ -1034,7 +1075,9 @@ fn token_endpoint(state: &mut State, request: &RecordedRequest) -> Response {
         })
     {
         token = format!("{token}-push-{}", state.push_tokens.len() + 1);
-        state.push_tokens.insert(token.clone(), Scope::parse(&scopes));
+        state
+            .push_tokens
+            .insert(token.clone(), Scope::parse(&scopes));
     }
     json_response(
         "200 OK",

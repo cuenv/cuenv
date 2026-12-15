@@ -87,16 +87,15 @@ fn tidy_impl(
             registry,
             replacements: &(),
         };
-        let resolved = tidy_once(&loader, &paths, &original, &[], check)
-            .map_err(|err| {
-                if local.is_none() {
-                    return err;
-                }
-                if let TidyError::NotTidy(reason) = err {
-                    return TidyError::NotTidy(format!("{reason}{LOCAL_ONLY_HINT}"));
-                }
-                TidyError::Published(Box::new(err))
-            })?;
+        let resolved = tidy_once(&loader, &paths, &original, &[], check).map_err(|err| {
+            if local.is_none() {
+                return err;
+            }
+            if let TidyError::NotTidy(reason) = err {
+                return TidyError::NotTidy(format!("{reason}{LOCAL_ONLY_HINT}"));
+            }
+            TidyError::Published(Box::new(err))
+        })?;
         if check && !original.equal_to_tidy(&resolved) {
             return Err(TidyError::NotTidy(String::new()));
         }
@@ -169,9 +168,9 @@ pub(super) fn read_published(
     parser: &impl ModFileParser,
     root: &Path,
 ) -> Result<ModuleFile, TidyError> {
-    let data = fs
-        .read_source(&root.join(MODULE_FILE))
-        .map_err(|error| read_error(MODULE_FILE, error).with_context("cannot read cue.mod file: "))?;
+    let data = fs.read_source(&root.join(MODULE_FILE)).map_err(|error| {
+        read_error(MODULE_FILE, error).with_context("cannot read cue.mod file: ")
+    })?;
     Ok(parser.parse_non_strict(Path::new(MODULE_FILE), &data)?)
 }
 

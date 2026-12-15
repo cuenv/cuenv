@@ -14,7 +14,11 @@ fn copies_one_version_without_parsing_its_module_file() {
     let destination = MockRegistry::start();
     let repository = "example.com/broken";
     let version = parse_version("example.com/broken@v0.1.0").unwrap();
-    source.push_module(repository, version.version(), &[("cue.mod/module.cue", "module: {")]);
+    source.push_module(
+        repository,
+        version.version(),
+        &[("cue.mod/module.cue", "module: {")],
+    );
 
     rscue_loader::mirror::mirror_version(
         &client(&source.host()),
@@ -23,8 +27,13 @@ fn copies_one_version_without_parsing_its_module_file() {
     )
     .unwrap();
 
-    let manifest = source.manifest_bytes(repository, version.version()).unwrap();
-    assert_eq!(destination.manifest_bytes(repository, version.version()), Some(manifest));
+    let manifest = source
+        .manifest_bytes(repository, version.version())
+        .unwrap();
+    assert_eq!(
+        destination.manifest_bytes(repository, version.version()),
+        Some(manifest)
+    );
 }
 
 #[test]
@@ -42,7 +51,10 @@ fn copies_the_go_manifest_and_blobs_unchanged_to_a_different_location() {
         &source_client,
         &destination_client,
         &[version],
-        MirrorOptions { follow_dependencies: true, dry_run: false },
+        MirrorOptions {
+            follow_dependencies: true,
+            dry_run: false,
+        },
         |line| {
             output.push_str(line);
             Ok(())
@@ -92,7 +104,10 @@ fn copies_dependencies_depth_first_before_the_requested_version() {
         &client(&source.host()),
         &client(&destination.host()),
         &[parse_version("example.com@v0.5.0").unwrap()],
-        MirrorOptions { follow_dependencies: true, dry_run: false },
+        MirrorOptions {
+            follow_dependencies: true,
+            dry_run: false,
+        },
         |line| {
             output.push_str(line);
             Ok(())
@@ -150,7 +165,10 @@ fn copies_referrers_by_digest_even_when_the_module_is_already_present() {
         &source_client,
         &destination_client,
         std::slice::from_ref(&version),
-        MirrorOptions { follow_dependencies: true, dry_run: false },
+        MirrorOptions {
+            follow_dependencies: true,
+            dry_run: false,
+        },
         |_| Ok(()),
     )
     .unwrap();
@@ -159,14 +177,23 @@ fn copies_referrers_by_digest_even_when_the_module_is_already_present() {
         destination.manifest_bytes("example.com/publish", &reference),
         Some(referrer),
     );
-    let descriptors = destination_client.list_referrers(&version, &published.manifest_digest).unwrap();
+    let descriptors = destination_client
+        .list_referrers(&version, &published.manifest_digest)
+        .unwrap();
     assert_eq!(descriptors.len(), 1);
     assert_eq!(descriptors[0].digest, reference);
 
     // A repeated mirror must not append duplicate descriptors or rewrite the index.
     rscue_loader::mirror::mirror_version(&source_client, &destination_client, &version).unwrap();
     let put_index = format!("PUT {REPOSITORY_API}/manifests/{}", location.tag);
-    assert_eq!(destination.requests().iter().filter(|req| *req == &put_index).count(), 1);
+    assert_eq!(
+        destination
+            .requests()
+            .iter()
+            .filter(|req| *req == &put_index)
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -179,7 +206,9 @@ fn reports_a_mismatched_destination_blob_size() {
     let destination_client = client(&destination.host());
     let version = parse_version("example.com/publish@v0.1.0").unwrap();
     let zip = include_bytes!("fixtures/publish/module.zip");
-    let mut location = put_module(&source_client, &version, zip, None).unwrap().location;
+    let mut location = put_module(&source_client, &version, zip, None)
+        .unwrap()
+        .location;
     put_module(&destination_client, &version, zip, None).unwrap();
     let mut manifest: serde_json::Value =
         serde_json::from_slice(include_bytes!("fixtures/publish/manifest.json")).unwrap();
@@ -193,7 +222,10 @@ fn reports_a_mismatched_destination_blob_size() {
         &source_client,
         &destination_client,
         &[parse_version("example.com/publish@v0.1.1").unwrap()],
-        MirrorOptions { follow_dependencies: true, dry_run: false },
+        MirrorOptions {
+            follow_dependencies: true,
+            dry_run: false,
+        },
         |_| Ok(()),
     )
     .unwrap_err();
@@ -216,7 +248,10 @@ fn reports_a_tag_conflict_at_the_destination() {
             "example.com/publish",
             "v0.1.0",
             &[
-                ("cue.mod/module.cue", include_str!("fixtures/publish/module.cue")),
+                (
+                    "cue.mod/module.cue",
+                    include_str!("fixtures/publish/module.cue"),
+                ),
                 ("publish.cue", &format!("package publish\nvalue: {value}\n")),
             ],
         );
@@ -258,7 +293,10 @@ fn mirror_error(source: &MockRegistry, destination: &str) -> String {
         &client(&source.host()),
         &client(destination),
         &[parse_version("example.com/publish@v0.1.0").unwrap()],
-        MirrorOptions { follow_dependencies: true, dry_run: false },
+        MirrorOptions {
+            follow_dependencies: true,
+            dry_run: false,
+        },
         |_| Ok(()),
     )
     .unwrap_err()
@@ -283,7 +321,11 @@ impl ReferrerFixture {
         let zip = include_bytes!("fixtures/publish/module.zip");
         let published = put_module(&client(&source.host()), &version, zip, None).unwrap();
         put_module(&client(&destination.host()), &version, zip, None).unwrap();
-        Self { source, destination, module_digest: published.manifest_digest }
+        Self {
+            source,
+            destination,
+            module_digest: published.manifest_digest,
+        }
     }
 
     fn list_path(&self) -> String {
@@ -393,7 +435,10 @@ fn reports_a_non_json_referrer_manifest() {
         "GET",
         &format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}"),
         "200 OK",
-        &[("Content-Type", "application/octet-stream"), ("Docker-Content-Digest", REFERRER_DIGEST)],
+        &[
+            ("Content-Type", "application/octet-stream"),
+            ("Docker-Content-Digest", REFERRER_DIGEST),
+        ],
         manifest.as_bytes(),
     );
 
@@ -420,7 +465,10 @@ fn reports_a_missing_blob_referenced_by_a_referrer() {
         "GET",
         &format!("{REPOSITORY_API}/manifests/{digest}"),
         "200 OK",
-        &[("Content-Type", OCI_MANIFEST), ("Docker-Content-Digest", digest)],
+        &[
+            ("Content-Type", OCI_MANIFEST),
+            ("Docker-Content-Digest", digest),
+        ],
         manifest.as_bytes(),
     );
     fixture.source.respond_to_oci_request(
@@ -449,7 +497,10 @@ fn reports_a_referrer_manifest_push_error() {
         "GET",
         &path,
         "200 OK",
-        &[("Content-Type", OCI_MANIFEST), ("Docker-Content-Digest", REFERRER_DIGEST)],
+        &[
+            ("Content-Type", OCI_MANIFEST),
+            ("Docker-Content-Digest", REFERRER_DIGEST),
+        ],
         manifest.as_bytes(),
     );
     fixture.destination.respond_to_oci_request(
@@ -470,7 +521,8 @@ fn reports_a_referrer_manifest_push_error() {
 
 impl ReferrerFixture {
     fn fall_back_to_tag(&self, status: &'static str, content_type: &str, body: &[u8]) {
-        self.source.respond_to_oci_request("GET", &self.list_path(), "404 Not Found", &[], b"");
+        self.source
+            .respond_to_oci_request("GET", &self.list_path(), "404 Not Found", &[], b"");
         let tag = self.module_digest.replace(':', "-");
         self.source.respond_to_oci_request(
             "GET",
@@ -528,14 +580,21 @@ fn lists_referrers_without_a_page_size() {
         "HEAD",
         &format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}"),
         "200 OK",
-        &[("Docker-Content-Digest", REFERRER_DIGEST), ("Content-Length", "0")],
+        &[
+            ("Docker-Content-Digest", REFERRER_DIGEST),
+            ("Content-Length", "0"),
+        ],
         b"",
     );
 
     mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
 
     let list = format!("GET {}", fixture.list_path());
-    assert!(fixture.source.requests().contains(&list), "{:?}", fixture.source.requests());
+    assert!(
+        fixture.source.requests().contains(&list),
+        "{:?}",
+        fixture.source.requests()
+    );
 }
 
 #[test]
@@ -547,13 +606,19 @@ fn reports_an_image_index_referrer_as_a_badly_formed_config_digest() {
         "manifests": [],
     }))
     .unwrap();
-    let digest = format!("sha256:{}", hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&index)));
+    let digest = format!(
+        "sha256:{}",
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&index))
+    );
     fixture.list(&digest, index.len());
     fixture.source.respond_to_oci_request(
         "GET",
         &format!("{REPOSITORY_API}/manifests/{digest}"),
         "200 OK",
-        &[("Content-Type", OCI_INDEX), ("Docker-Content-Digest", &digest)],
+        &[
+            ("Content-Type", OCI_INDEX),
+            ("Docker-Content-Digest", &digest),
+        ],
         &index,
     );
 
@@ -577,7 +642,10 @@ fn dry_run_reports_a_corrupt_source_blob_after_the_other_blobs() {
         "GET",
         &format!("{REPOSITORY_API}/blobs/{zip_digest}"),
         "200 OK",
-        &[("Content-Type", "application/octet-stream"), ("Docker-Content-Digest", zip_digest)],
+        &[
+            ("Content-Type", "application/octet-stream"),
+            ("Docker-Content-Digest", zip_digest),
+        ],
         b"corrupted!",
     );
 
@@ -586,7 +654,10 @@ fn dry_run_reports_a_corrupt_source_blob_after_the_other_blobs() {
         &client(&source.host()),
         &client(&destination.host()),
         &[version],
-        MirrorOptions { follow_dependencies: false, dry_run: true },
+        MirrorOptions {
+            follow_dependencies: false,
+            dry_run: true,
+        },
         |line| {
             output.push_str(line);
             Ok(())
@@ -617,7 +688,10 @@ fn mirror_error_or_ok(
         &client(&source.host()),
         &client(destination),
         &[parse_version("example.com/publish@v0.1.0").unwrap()],
-        MirrorOptions { follow_dependencies: true, dry_run: false },
+        MirrorOptions {
+            follow_dependencies: true,
+            dry_run: false,
+        },
         |_| Ok(()),
     )
 }
@@ -628,7 +702,10 @@ impl ReferrerFixture {
             "GET",
             &format!("{REPOSITORY_API}/manifests/{digest}"),
             "200 OK",
-            &[("Content-Type", OCI_MANIFEST), ("Docker-Content-Digest", digest)],
+            &[
+                ("Content-Type", OCI_MANIFEST),
+                ("Docker-Content-Digest", digest),
+            ],
             body,
         );
     }
@@ -638,7 +715,10 @@ impl ReferrerFixture {
             &client(&self.source.host()),
             &client(&self.destination.host()),
             &[parse_version("example.com/publish@v0.1.0").unwrap()],
-            MirrorOptions { follow_dependencies: true, dry_run: true },
+            MirrorOptions {
+                follow_dependencies: true,
+                dry_run: true,
+            },
             |_| Ok(()),
         )
         .unwrap_err()
@@ -647,7 +727,10 @@ impl ReferrerFixture {
 }
 
 fn sha256_of(bytes: &[u8]) -> String {
-    format!("sha256:{}", hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes)))
+    format!(
+        "sha256:{}",
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes))
+    )
 }
 
 #[test]
@@ -675,7 +758,10 @@ fn rejects_an_invalid_referrer_reference_without_sending_requests() {
         "cannot mirror example.com/publish@v0.1.0: failed to get referrer manifest ../evil: invalid OCI request: 404 Not Found: page not found"
     );
     let requests = [fixture.source.requests(), fixture.destination.requests()].concat();
-    assert!(!requests.iter().any(|request| request.contains("evil")), "{requests:?}");
+    assert!(
+        !requests.iter().any(|request| request.contains("evil")),
+        "{requests:?}"
+    );
 }
 
 #[test]
@@ -694,7 +780,10 @@ fn dry_run_reports_a_corrupt_sha512_blob_of_a_referrer() {
         "GET",
         &format!("{REPOSITORY_API}/blobs/{blob}"),
         "200 OK",
-        &[("Content-Type", "application/octet-stream"), ("Docker-Content-Digest", &blob)],
+        &[
+            ("Content-Type", "application/octet-stream"),
+            ("Docker-Content-Digest", &blob),
+        ],
         b"corrupt",
     );
 
@@ -736,12 +825,18 @@ fn reports_a_non_json_referrers_tag_error_body_verbatim() {
 #[test]
 fn reports_a_module_manifest_that_does_not_match_its_digest_header() {
     let fixture = ReferrerFixture::new();
-    let manifest = fixture.source.manifest_bytes("example.com/publish", "v0.1.0").unwrap();
+    let manifest = fixture
+        .source
+        .manifest_bytes("example.com/publish", "v0.1.0")
+        .unwrap();
     fixture.source.respond_to_oci_request(
         "GET",
         &format!("{REPOSITORY_API}/manifests/v0.1.0"),
         "200 OK",
-        &[("Content-Type", OCI_MANIFEST), ("Docker-Content-Digest", &sha256_of(b"other"))],
+        &[
+            ("Content-Type", OCI_MANIFEST),
+            ("Docker-Content-Digest", &sha256_of(b"other")),
+        ],
         &manifest,
     );
 
@@ -754,7 +849,10 @@ fn reports_a_module_manifest_that_does_not_match_its_digest_header() {
 #[test]
 fn reports_an_empty_config_descriptor_as_not_a_module() {
     let fixture = ReferrerFixture::new();
-    let manifest = fixture.source.manifest_bytes("example.com/publish", "v0.1.0").unwrap();
+    let manifest = fixture
+        .source
+        .manifest_bytes("example.com/publish", "v0.1.0")
+        .unwrap();
     let mut manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
     manifest["config"] = serde_json::json!({});
     fixture.source.respond_to_oci_request(
@@ -777,14 +875,23 @@ fn mirrors_each_version_tag_even_if_manifests_are_identical() {
     let version = parse_version("example.com/publish@v0.1.1").unwrap();
     let source = client(&fixture.source.host());
     let destination = client(&fixture.destination.host());
-    let published = put_module(&source, &version, include_bytes!("fixtures/publish/module.zip"), None)
-        .unwrap();
+    let published = put_module(
+        &source,
+        &version,
+        include_bytes!("fixtures/publish/module.zip"),
+        None,
+    )
+    .unwrap();
     assert_eq!(published.manifest_digest, fixture.module_digest);
 
     rscue_loader::mirror::mirror_version(&source, &destination, &version).unwrap();
     assert_eq!(
-        fixture.destination.manifest_bytes("example.com/publish", "v0.1.1"),
-        fixture.source.manifest_bytes("example.com/publish", "v0.1.1"),
+        fixture
+            .destination
+            .manifest_bytes("example.com/publish", "v0.1.1"),
+        fixture
+            .source
+            .manifest_bytes("example.com/publish", "v0.1.1"),
     );
 }
 
@@ -798,7 +905,10 @@ fn rejects_replacement_referrer_even_with_a_matching_digest_header() {
         "GET",
         &format!("{REPOSITORY_API}/manifests/{digest}"),
         "200 OK",
-        &[("Content-Type", OCI_MANIFEST), ("Docker-Content-Digest", REFERRER_DIGEST)],
+        &[
+            ("Content-Type", OCI_MANIFEST),
+            ("Docker-Content-Digest", REFERRER_DIGEST),
+        ],
         manifest.as_bytes(),
     );
     assert_eq!(
@@ -812,12 +922,18 @@ fn rejects_replacement_referrer_even_with_a_matching_digest_header() {
 #[test]
 fn normalizes_case_and_parameters_of_manifest_content_type() {
     let fixture = ReferrerFixture::new();
-    let manifest = fixture.source.manifest_bytes("example.com/publish", "v0.1.0").unwrap();
+    let manifest = fixture
+        .source
+        .manifest_bytes("example.com/publish", "v0.1.0")
+        .unwrap();
     fixture.source.respond_to_oci_request(
         "GET",
         &format!("{REPOSITORY_API}/manifests/v0.1.0"),
         "200 OK",
-        &[("Content-Type", "Application/vnd.oci.image.manifest.v1+JSON; charset=utf-8")],
+        &[(
+            "Content-Type",
+            "Application/vnd.oci.image.manifest.v1+JSON; charset=utf-8",
+        )],
         &manifest,
     );
     mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
@@ -851,7 +967,10 @@ fn merges_existing_fallback_descriptors_without_dropping_metadata() {
 
     mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
 
-    let bytes = fixture.destination.manifest_bytes("example.com/publish", &tag).unwrap();
+    let bytes = fixture
+        .destination
+        .manifest_bytes("example.com/publish", &tag)
+        .unwrap();
     let updated: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(updated["manifests"][0], existing["manifests"][0]);
     assert_eq!(updated["manifests"][1]["digest"], REFERRER_DIGEST);
@@ -874,13 +993,28 @@ fn does_not_write_a_fallback_index_when_referrers_are_native() {
     mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
 
     let tag = fixture.module_digest.replace(':', "-");
-    assert!(fixture.destination.manifest_bytes("example.com/publish", &tag).is_none());
+    assert!(
+        fixture
+            .destination
+            .manifest_bytes("example.com/publish", &tag)
+            .is_none()
+    );
 }
 
 #[test]
 fn rejects_a_mutable_tag_as_a_referrer_digest() {
     let fixture = ReferrerFixture::new();
     fixture.list("latest", 42);
-    assert!(fixture.error().contains("failed to get referrer manifest latest"));
-    assert!(!fixture.destination.requests().iter().any(|r| r.contains("latest")));
+    assert!(
+        fixture
+            .error()
+            .contains("failed to get referrer manifest latest")
+    );
+    assert!(
+        !fixture
+            .destination
+            .requests()
+            .iter()
+            .any(|r| r.contains("latest"))
+    );
 }

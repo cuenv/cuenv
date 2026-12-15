@@ -138,10 +138,22 @@ fn cached_dependency_requires_a_language_version() {
     let tmp = tempfile::tempdir().unwrap();
     let work = tmp.path().join("work");
     let cache = tmp.path().join("cache");
-    module(&work, "main", "deps: \"example.com/baddep@v0\": v: \"v0.1.0\"\n");
-    write(&work, "main.cue", "package main\nimport \"example.com/baddep\"\nx: baddep.x\n");
+    module(
+        &work,
+        "main",
+        "deps: \"example.com/baddep@v0\": v: \"v0.1.0\"\n",
+    );
+    write(
+        &work,
+        "main.cue",
+        "package main\nimport \"example.com/baddep\"\nx: baddep.x\n",
+    );
     let modfile = "module: \"example.com/baddep@v0\"\n";
-    write(&cache, "mod/download/example.com/baddep/@v/v0.1.0.mod", modfile);
+    write(
+        &cache,
+        "mod/download/example.com/baddep/@v/v0.1.0.mod",
+        modfile,
+    );
     let dep = cache.join("mod/extract/example.com/baddep@v0.1.0");
     write(&dep, "cue.mod/module.cue", modfile);
     write(&dep, "b.cue", "package baddep\nx: 1\n");
@@ -169,10 +181,18 @@ fn graph_metadata_requires_a_language_version_on_download_and_cache_hits() {
     let tmp = tempfile::tempdir().unwrap();
     let work = tmp.path().join("work");
     let cache = tmp.path().join("cache");
-    module(&work, "app", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
+    module(
+        &work,
+        "app",
+        "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n",
+    );
     let registry = MockRegistry::start();
     let modfile = "module: \"example.com/dep@v0\"\n";
-    registry.push_module("example.com/dep", "v0.1.0", &[("cue.mod/module.cue", modfile)]);
+    registry.push_module(
+        "example.com/dep",
+        "v0.1.0",
+        &[("cue.mod/module.cue", modfile)],
+    );
     let check = |host: &str| {
         // Resolving an unlisted package expands the graph without fetching dep's source.
         let output = run_with_cache(&work, host, &cache, &["export", "example.com/missing"]);
@@ -189,7 +209,11 @@ fn graph_metadata_requires_a_language_version_on_download_and_cache_hits() {
     check("none");
 
     fs::remove_file(metadata).unwrap();
-    write(&cache, "mod/extract/example.com/dep@v0.1.0/cue.mod/module.cue", modfile);
+    write(
+        &cache,
+        "mod/extract/example.com/dep@v0.1.0/cue.mod/module.cue",
+        modfile,
+    );
     check("none");
 }
 
@@ -205,20 +229,35 @@ fn used_replacement_directory_requires_a_valid_module_file() {
         "deps: \"example.com/repl@v0\": replaceWith: \"../repl\"\n",
     );
     write(&base, "repl/repl.cue", "package repl\nv: 1\n");
-    write(&root, "main.cue", "package main\nimport \"example.com/repl@v0\"\nresult: repl.v\n");
+    write(
+        &root,
+        "main.cue",
+        "package main\nimport \"example.com/repl@v0\"\nresult: repl.v\n",
+    );
     let missing = format!(
         "open {}: no such file or directory",
         base.join("repl/cue.mod/module.cue").display()
     );
-    assert_load_error(&root, &format!("import failed: {missing}:\n    ./main.cue:2:8\n"));
+    assert_load_error(
+        &root,
+        &format!("import failed: {missing}:\n    ./main.cue:2:8\n"),
+    );
 
-    write(&base, "repl/cue.mod/module.cue", "module: \"example.com/repl@v0\"\n");
+    write(
+        &base,
+        "repl/cue.mod/module.cue",
+        "module: \"example.com/repl@v0\"\n",
+    );
     assert_load_error(
         &root,
         "import failed: example.com/repl@v0: no language version declared in module.cue:\n    ./main.cue:2:8\n",
     );
 
-    module(&base.join("repl"), "repl", "deps: \"example.com/sub\": v: \"v0.1.0\"\n");
+    module(
+        &base.join("repl"),
+        "repl",
+        "deps: \"example.com/sub\": v: \"v0.1.0\"\n",
+    );
     assert_load_error(
         &root,
         "import failed: example.com/repl@v0: invalid module file cue.mod/module.cue: no major version in \"example.com/sub\":\n    ./main.cue:2:8\n",
@@ -237,14 +276,25 @@ fn module_graph_expansion_requires_replacement_module_files() {
         "deps: \"example.com/repl@v0\": replaceWith: \"../repl\"\n",
     );
     write(&base, "repl/repl.cue", "package repl\nv: 1\n");
-    write(&root, "main.cue", "package main\nimport \"example.com/missing@v0\"\nresult: missing.v\n");
+    write(
+        &root,
+        "main.cue",
+        "package main\nimport \"example.com/missing@v0\"\nresult: missing.v\n",
+    );
     let prefix = "example.com/main@v0: import failed: cannot find package \"example.com/missing@v0\": cannot expand module graph: replacement directory \"../repl\"";
     assert_load_error(
         &root,
-        &format!("{prefix}: open {}: no such file or directory:\n    ./main.cue:2:8\n", base.join("repl/cue.mod/module.cue").display()),
+        &format!(
+            "{prefix}: open {}: no such file or directory:\n    ./main.cue:2:8\n",
+            base.join("repl/cue.mod/module.cue").display()
+        ),
     );
 
-    write(&base, "repl/cue.mod/module.cue", "module: \"example.com/repl@v0\"\n");
+    write(
+        &base,
+        "repl/cue.mod/module.cue",
+        "module: \"example.com/repl@v0\"\n",
+    );
     assert_load_error(
         &root,
         &format!("{prefix}: no language version declared in module.cue:\n    ./main.cue:2:8\n"),
@@ -304,7 +354,10 @@ fn local_module_file_cannot_be_a_directory() {
     write(&root, "main.cue", "package main\nresult: 42\n");
     let local = root.join("cue.mod/local-module.cue");
     fs::create_dir(&local).unwrap();
-    assert_load_error(&root, &format!("read {}: is a directory\n", local.display()));
+    assert_load_error(
+        &root,
+        &format!("read {}: is a directory\n", local.display()),
+    );
 }
 
 fn local_only(root: &Path) {
@@ -391,7 +444,11 @@ fn module_replacement_resolves_imports_in_the_replacement_namespace() {
     let modfile = "module: \"example.com/b@v0\"\nlanguage: version: \"v0.18.0\"\n";
     write(&cache, "mod/download/example.com/b/@v/v0.1.0.mod", modfile);
     write(&target, "cue.mod/module.cue", modfile);
-    write(&target, "b.cue", "package b\nimport \"example.com/b/sub\"\nval: sub.v\n");
+    write(
+        &target,
+        "b.cue",
+        "package b\nimport \"example.com/b/sub\"\nval: sub.v\n",
+    );
     write(&target, "sub/sub.cue", "package sub\nv: \"from-b-sub\"\n");
     module(&root, "main", "");
     write(
@@ -399,7 +456,11 @@ fn module_replacement_resolves_imports_in_the_replacement_namespace() {
         "cue.mod/local-module.cue",
         "deps: \"example.com/a@v0\": {v: \"v0.1.0\", replaceWith: \"example.com/b@v0.1.0\"}\n",
     );
-    write(&root, "main.cue", "package main\nimport \"example.com/a@v0:b\"\nx: b.val\n");
+    write(
+        &root,
+        "main.cue",
+        "package main\nimport \"example.com/a@v0:b\"\nx: b.val\n",
+    );
     for (command, expected) in [
         ("export", "{\n    \"x\": \"from-b-sub\"\n}\n"),
         ("eval", "x: \"from-b-sub\"\n"),
@@ -466,10 +527,16 @@ fn relative_imports_report_the_import_position() {
         ("./rel:rel", "./rel"),
         ("./rel:other", "./rel:other"),
     ] {
-        write(root, "main.cue", &format!("package main\nimport \"{path}\"\nresult: 1\n"));
+        write(
+            root,
+            "main.cue",
+            &format!("package main\nimport \"{path}\"\nresult: 1\n"),
+        );
         assert_load_error(
             root,
-            &format!("import failed: relative import paths not allowed (\"{reported}\"):\n    ./main.cue:2:8\n"),
+            &format!(
+                "import failed: relative import paths not allowed (\"{reported}\"):\n    ./main.cue:2:8\n"
+            ),
         );
     }
 }
@@ -500,13 +567,24 @@ fn import_rejects_a_manifest_with_the_wrong_config_media_type() {
     let root = tmp.path();
     let registry = MockRegistry::start();
     let host = format!("{}+insecure", registry.host());
-    module(root, "main", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
-    write(root, "main.cue", "package main\nimport \"example.com/dep\"\nx: dep.x\n");
+    module(
+        root,
+        "main",
+        "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n",
+    );
+    write(
+        root,
+        "main.cue",
+        "package main\nimport \"example.com/dep\"\nx: dep.x\n",
+    );
     registry.push_module_with_config_media_type(
         "example.com/dep",
         "v0.1.0",
         &[
-            ("cue.mod/module.cue", "module: \"example.com/dep@v0\"\nlanguage: version: \"v0.18.0\"\n"),
+            (
+                "cue.mod/module.cue",
+                "module: \"example.com/dep@v0\"\nlanguage: version: \"v0.18.0\"\n",
+            ),
             ("pkg.cue", "package dep\nx: 1\n"),
         ],
         "application/vnd.cue.modulefile.v1",
@@ -530,8 +608,16 @@ fn missing_transitive_import_reports_the_package_stack_and_positions() {
     let root = tmp.path().canonicalize().unwrap();
     let registry = MockRegistry::start();
     let host = format!("{}+insecure", registry.host());
-    module(&root, "app", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
-    write(&root, "main.cue", "package main\nimport \"example.com/dep\"\nresult: dep.value\n");
+    module(
+        &root,
+        "app",
+        "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n",
+    );
+    write(
+        &root,
+        "main.cue",
+        "package main\nimport \"example.com/dep\"\nresult: dep.value\n",
+    );
     push(
         &registry,
         "example.com/dep",
@@ -555,34 +641,80 @@ fn missing_transitive_import_reports_the_package_stack_and_positions() {
 fn import_diagnostics_use_the_import_paths_of_the_package_instances() {
     let missing = "import \"example.com/missing\"\nx: missing.y\n";
     for (target, import, package, stack, suffix, file) in [
-        (".", "example.com/dep:other", "other", "example.com/main@v0.example.com/dep@v0:other",
-            "import failed: ", "../cache/mod/extract/example.com/dep@v0.1.0/dep.cue"),
-        (".", "example.com/main/a", "a", "example.com/main@v0.example.com/main/a",
-            "import failed: ", "./a/a.cue"),
-        (".", "example.com/main/a:foo", "foo", "example.com/main@v0.example.com/main/a:foo",
-            "import failed: ", "./a/a.cue"),
-        ("example.com/dep", "example.com/dep", "dep", "example.com/dep",
-            "", "../cache/mod/extract/example.com/dep@v0.1.0/dep.cue"),
-        ("example.com/dep:dep", "example.com/dep", "dep", "example.com/dep:dep",
-            "", "../cache/mod/extract/example.com/dep@v0.1.0/dep.cue"),
+        (
+            ".",
+            "example.com/dep:other",
+            "other",
+            "example.com/main@v0.example.com/dep@v0:other",
+            "import failed: ",
+            "../cache/mod/extract/example.com/dep@v0.1.0/dep.cue",
+        ),
+        (
+            ".",
+            "example.com/main/a",
+            "a",
+            "example.com/main@v0.example.com/main/a",
+            "import failed: ",
+            "./a/a.cue",
+        ),
+        (
+            ".",
+            "example.com/main/a:foo",
+            "foo",
+            "example.com/main@v0.example.com/main/a:foo",
+            "import failed: ",
+            "./a/a.cue",
+        ),
+        (
+            "example.com/dep",
+            "example.com/dep",
+            "dep",
+            "example.com/dep",
+            "",
+            "../cache/mod/extract/example.com/dep@v0.1.0/dep.cue",
+        ),
+        (
+            "example.com/dep:dep",
+            "example.com/dep",
+            "dep",
+            "example.com/dep:dep",
+            "",
+            "../cache/mod/extract/example.com/dep@v0.1.0/dep.cue",
+        ),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let work = root.join("work");
-        module(&work, "main", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
+        module(
+            &work,
+            "main",
+            "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n",
+        );
         let cache = root.join("cache");
         let dep = cache.join("mod/extract/example.com/dep@v0.1.0");
         module(&dep, "dep", "");
         let modfile = fs::read_to_string(dep.join("cue.mod/module.cue")).unwrap();
-        write(&cache, "mod/download/example.com/dep/@v/v0.1.0.mod", &modfile);
+        write(
+            &cache,
+            "mod/download/example.com/dep/@v/v0.1.0.mod",
+            &modfile,
+        );
         let source = format!("package {package}\n{missing}");
         write(&dep, "dep.cue", &source);
         write(&work, "a/a.cue", &source);
-        write(&work, "main.cue", &format!("package main\nimport \"{import}\"\nx: {package}.x\n"));
+        write(
+            &work,
+            "main.cue",
+            &format!("package main\nimport \"{import}\"\nx: {package}.x\n"),
+        );
         let output = run_with_cache(&work, "none", &cache, &["export", target]);
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
-        let root_position = if target == "." { "    ./main.cue:2:8\n" } else { "" };
+        let root_position = if target == "." {
+            "    ./main.cue:2:8\n"
+        } else {
+            ""
+        };
         let expected = format!(
             "{stack}: import failed: {suffix}cannot find package \"example.com/missing\": \
              cannot find module providing package example.com/missing:\n{root_position}    {file}:2:8\n"
@@ -601,12 +733,23 @@ fn module_package_lookup_reports_a_missing_package_name_match() {
         "example.com/dep-foo",
         "v0.1.0",
         &[
-            ("cue.mod/module.cue", "module: \"example.com/dep-foo@v0\"\nlanguage: version: \"v0.18.0\"\n"),
+            (
+                "cue.mod/module.cue",
+                "module: \"example.com/dep-foo@v0\"\nlanguage: version: \"v0.18.0\"\n",
+            ),
             ("sub/other.cue", "package other\nx: 1\n"),
         ],
     );
-    module(root, "main", "deps: \"example.com/dep-foo@v0\": v: \"v0.1.0\"\n");
-    write(root, "a.cue", "package main\nimport \"example.com/dep-foo/sub\"\nx: sub.x\n");
+    module(
+        root,
+        "main",
+        "deps: \"example.com/dep-foo@v0\": v: \"v0.1.0\"\n",
+    );
+    write(
+        root,
+        "a.cue",
+        "package main\nimport \"example.com/dep-foo/sub\"\nx: sub.x\n",
+    );
 
     for (target, expected) in [
         (
@@ -621,7 +764,12 @@ fn module_package_lookup_reports_a_missing_package_name_match() {
         let output = run(root, &host, &["export", target]);
         assert_eq!(output.status.code(), Some(1), "{target}: {output:?}");
         assert!(output.stdout.is_empty(), "{target}");
-        assert_eq!(output.stderr, expected.as_bytes(), "{target}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(
+            output.stderr,
+            expected.as_bytes(),
+            "{target}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
 
@@ -632,54 +780,105 @@ fn module_package_qualifiers_follow_cue_lookup_rules() {
     let root = base.join("main");
     let registry = MockRegistry::start();
     let host = format!("{}+insecure", registry.host());
-    push(&registry, "example.com/dep-foo", "v0.1.0", "", "package depfoo\nx: 1\n");
-    push(&registry, "example.com/dep", "v0.1.0", "", "package dep\nx: 1\n");
+    push(
+        &registry,
+        "example.com/dep-foo",
+        "v0.1.0",
+        "",
+        "package depfoo\nx: 1\n",
+    );
+    push(
+        &registry,
+        "example.com/dep",
+        "v0.1.0",
+        "",
+        "package dep\nx: 1\n",
+    );
     module(
         &root,
         "main",
         "deps: \"example.com/dep-foo@v0\": v: \"v0.1.0\"\ndeps: \"example.com/dep@v0\": v: \"v0.1.0\"\n",
     );
     for (dir, target, expected) in [
-        (root.as_path(), "example.com/dep-foo",
-         "cannot determine package name for \"example.com/dep-foo\"; set it explicitly with ':'\n"),
-        (tmp.path(), "example.com/dep-foo", concat!(
+        (
+            root.as_path(),
+            "example.com/dep-foo",
             "cannot determine package name for \"example.com/dep-foo\"; set it explicitly with ':'\n",
-            "imports are unavailable because there is no cue.mod/module.cue file\n",
-        )),
-        (tmp.path(), "example.com/dep-foo@v0",
-         "package example.com/dep-foo@v0: v0 is not a valid version to use as an argument; use a fully qualified version like v0.0.0, v0.latest, or @latest\n"),
-        (root.as_path(), "example.com/dep@v0:_",
-         "invalid import path qualifier _ in \"example.com/dep@v0:_\"\n"),
-        (tmp.path(), "example.com/dep:_",
-         "invalid import path qualifier _ in \"example.com/dep:_\"\n"),
-        (root.as_path(), "example.com/dep@v0:123",
-         "cannot find package \"example.com/dep@v0\": no files in package directory with package name \"123\"\n"),
-        (root.as_path(), "example.com/dep@v0:",
-         "scoped qualifier \"example.com/dep@v0:\" without file\n"),
+        ),
+        (
+            tmp.path(),
+            "example.com/dep-foo",
+            concat!(
+                "cannot determine package name for \"example.com/dep-foo\"; set it explicitly with ':'\n",
+                "imports are unavailable because there is no cue.mod/module.cue file\n",
+            ),
+        ),
+        (
+            tmp.path(),
+            "example.com/dep-foo@v0",
+            "package example.com/dep-foo@v0: v0 is not a valid version to use as an argument; use a fully qualified version like v0.0.0, v0.latest, or @latest\n",
+        ),
+        (
+            root.as_path(),
+            "example.com/dep@v0:_",
+            "invalid import path qualifier _ in \"example.com/dep@v0:_\"\n",
+        ),
+        (
+            tmp.path(),
+            "example.com/dep:_",
+            "invalid import path qualifier _ in \"example.com/dep:_\"\n",
+        ),
+        (
+            root.as_path(),
+            "example.com/dep@v0:123",
+            "cannot find package \"example.com/dep@v0\": no files in package directory with package name \"123\"\n",
+        ),
+        (
+            root.as_path(),
+            "example.com/dep@v0:",
+            "scoped qualifier \"example.com/dep@v0:\" without file\n",
+        ),
     ] {
         let output = run(dir, &host, &["export", target]);
         assert_eq!(output.status.code(), Some(1), "{target}: {output:?}");
         assert!(output.stdout.is_empty(), "{target}");
-        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            expected,
+            "{target}"
+        );
     }
 
     for (path, expected) in [
-        ("example.com/dep-foo", concat!(
-            "example.com/main@v0: import failed: cannot determine package name for \"example.com/dep-foo@v0\"; set it explicitly with ':':\n",
-            "    ./a.cue:2:8\n",
-        )),
-        ("example.com/dep:123", concat!(
-            "example.com/main@v0: import failed: cannot find package \"example.com/dep\": no files in package directory with package name \"123\":\n",
-            "    ./a.cue:2:8\n",
-        )),
-        ("example.com/dep:_", concat!(
-            "example.com/main@v0: import failed: _ is not a valid import path qualifier in \"example.com/dep:_\":\n",
-            "    ./a.cue:2:8\n",
-            "example.com/main@v0: import failed: cannot find package \"example.com/dep\": _ is not a valid import path qualifier in \"example.com/dep:_\":\n",
-            "    ./a.cue:2:8\n",
-        )),
+        (
+            "example.com/dep-foo",
+            concat!(
+                "example.com/main@v0: import failed: cannot determine package name for \"example.com/dep-foo@v0\"; set it explicitly with ':':\n",
+                "    ./a.cue:2:8\n",
+            ),
+        ),
+        (
+            "example.com/dep:123",
+            concat!(
+                "example.com/main@v0: import failed: cannot find package \"example.com/dep\": no files in package directory with package name \"123\":\n",
+                "    ./a.cue:2:8\n",
+            ),
+        ),
+        (
+            "example.com/dep:_",
+            concat!(
+                "example.com/main@v0: import failed: _ is not a valid import path qualifier in \"example.com/dep:_\":\n",
+                "    ./a.cue:2:8\n",
+                "example.com/main@v0: import failed: cannot find package \"example.com/dep\": _ is not a valid import path qualifier in \"example.com/dep:_\":\n",
+                "    ./a.cue:2:8\n",
+            ),
+        ),
     ] {
-        write(&root, "a.cue", &format!("package main\nimport \"{path}\"\nx: 1\n"));
+        write(
+            &root,
+            "a.cue",
+            &format!("package main\nimport \"{path}\"\nx: 1\n"),
+        );
         let output = run(&root, &host, &["export", "."]);
         assert_eq!(output.status.code(), Some(1), "{path}: {output:?}");
         assert!(output.stdout.is_empty(), "{path}");
@@ -705,10 +904,14 @@ fn registry_lookup_errors_on_package_arguments_use_the_unqualified_path() {
     let root = tmp.path();
     module(root, "app", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
     for (package, expected) in [
-        ("example.com/dep@v0:lib",
-         "cannot find package \"example.com/dep@v0\": module example.com/dep@v0.1.0 not found\n"),
-        ("example.com/missing:lib",
-         "cannot find package \"example.com/missing\": cannot expand module graph: module example.com/dep@v0.1.0 not found\n"),
+        (
+            "example.com/dep@v0:lib",
+            "cannot find package \"example.com/dep@v0\": module example.com/dep@v0.1.0 not found\n",
+        ),
+        (
+            "example.com/missing:lib",
+            "cannot find package \"example.com/missing\": cannot expand module graph: module example.com/dep@v0.1.0 not found\n",
+        ),
     ] {
         let output = run(root, "none", &["export", package]);
         assert_eq!(output.status.code(), Some(1));
@@ -725,8 +928,16 @@ fn registry_rate_limit_on_import_keeps_the_registry_message() {
     registry.fail_oci_requests("TOOMANYREQUESTS", "retry in 10 minutes");
     let host = format!("{}+insecure", registry.host());
     module(root, "app", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
-    write(root, "a.cue", "package app\nimport lib \"example.com/dep\"\nvalue: lib.value\n");
-    write(root, "b.cue", "package app\nimport \"example.com/dep:dep\"\nother: dep.value\n");
+    write(
+        root,
+        "a.cue",
+        "package app\nimport lib \"example.com/dep\"\nvalue: lib.value\n",
+    );
+    write(
+        root,
+        "b.cue",
+        "package app\nimport \"example.com/dep:dep\"\nother: dep.value\n",
+    );
     let expected = format!(
         "example.com/app@v0: import failed: cannot find package \"example.com/dep\": module example.com/dep@v0.1.0 in registry \"{}\": 429 Too Many Requests: retry in 10 minutes:\n    ./a.cue:2:8\n",
         registry.host(),
@@ -747,23 +958,41 @@ fn malformed_registry_is_checked_only_when_a_dependency_is_loaded() {
     module(root, "app", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
     write(root, "main.cue", "package app\nresult: 1\n");
     assert_result(root, bad_registry, "1\n");
-    push(&registry, "example.com/dep", "v0.1.0", "", "package dep\nvalue: 2\n");
-    write(root, "main.cue", "package app\nimport \"example.com/dep\"\nresult: dep.value\n");
+    push(
+        &registry,
+        "example.com/dep",
+        "v0.1.0",
+        "",
+        "package dep\nvalue: 2\n",
+    );
+    write(
+        root,
+        "main.cue",
+        "package app\nimport \"example.com/dep\"\nresult: dep.value\n",
+    );
 
     let cache = tempfile::tempdir_in(root).unwrap();
     let cached = run_with_cache(root, &host, cache.path(), &["export", "-e", "result"]);
     assert_eq!(cached.status.code(), Some(0));
     assert!(cached.stderr.is_empty());
     assert_eq!(cached.stdout, b"2\n");
-    let output = run_with_cache(root, bad_registry, cache.path(), &["export", "-e", "result"]);
+    let output = run_with_cache(
+        root,
+        bad_registry,
+        cache.path(),
+        &["export", "-e", "result"],
+    );
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
-    assert_eq!(String::from_utf8_lossy(&output.stderr), concat!(
-        "example.com/app@v0: import failed: cannot find package \"example.com/dep\": ",
-        "cannot fetch example.com/dep@v0.1.0: bad value for registry: ",
-        "invalid registry \"malformed!registry@url\": invalid host name \"malformed!registry@url\" in registry:\n",
-        "    ./main.cue:2:8\n",
-    ));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        concat!(
+            "example.com/app@v0: import failed: cannot find package \"example.com/dep\": ",
+            "cannot fetch example.com/dep@v0.1.0: bad value for registry: ",
+            "invalid registry \"malformed!registry@url\": invalid host name \"malformed!registry@url\" in registry:\n",
+            "    ./main.cue:2:8\n",
+        )
+    );
 }
 
 #[test]
@@ -882,9 +1111,8 @@ fn transitive_import_expands_build_list_when_absent_from_roots() {
 
 fn push_versioned_package(registry: &MockRegistry, version: &str, value: i32) {
     let major = version.split('.').next().unwrap();
-    let modfile = format!(
-        "module: \"example.com/versioned@{major}\"\nlanguage: version: \"v0.18.0\"\n"
-    );
+    let modfile =
+        format!("module: \"example.com/versioned@{major}\"\nlanguage: version: \"v0.18.0\"\n");
     let source = format!("package lib\nvalue: {value}\n");
     let default_source = format!("package plain\nvalue: {value}\n");
     registry.push_module(
@@ -906,7 +1134,12 @@ fn absolute_package_resolves_exact_version_in_subdirectory() {
     let host = format!("{}+insecure", registry.host());
     push_versioned_package(&registry, "v0.1.0", 1);
     push_versioned_package(&registry, "v0.1.2", 2);
-    let args = ["export", "-e", "value", "example.com/versioned/sub@v0.1.0:lib"];
+    let args = [
+        "export",
+        "-e",
+        "value",
+        "example.com/versioned/sub@v0.1.0:lib",
+    ];
     for registry in [host.as_str(), "none"] {
         let output = run_with_cache(tmp.path(), registry, cache.path(), &args);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -975,7 +1208,10 @@ fn absolute_package_counts_only_excluded_files_with_the_requested_package_name()
         "example.com/dep",
         "v0.1.0",
         &[
-            ("cue.mod/module.cue", "module: \"example.com/dep@v0\"\nlanguage: version: \"v0.18.0\"\n"),
+            (
+                "cue.mod/module.cue",
+                "module: \"example.com/dep@v0\"\nlanguage: version: \"v0.18.0\"\n",
+            ),
             ("onlytest/a_test.cue", "package onlytest\nx: 1\n"),
             ("onlytest/wrong_tool.cue", "package other\nx: 1\n"),
             ("onlytool/a_tool.cue", "package onlytool\nx: 1\n"),
@@ -989,7 +1225,9 @@ fn absolute_package_counts_only_excluded_files_with_the_requested_package_name()
         assert!(output.stdout.is_empty(), "{target}");
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
-            format!("cannot find package \"example.com/dep/{package}@v0\": no files in package directory with package name \"{package}\" (1 files were excluded)\n"),
+            format!(
+                "cannot find package \"example.com/dep/{package}@v0\": no files in package directory with package name \"{package}\" (1 files were excluded)\n"
+            ),
         );
     }
 }
@@ -1034,7 +1272,11 @@ fn absolute_package_version_queries_report_exact_errors() {
         let output = run(tmp.path(), "none", &["export", target]);
         assert_eq!(output.status.code(), Some(1), "{target}");
         assert!(output.stdout.is_empty(), "{target}");
-        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            expected,
+            "{target}"
+        );
     }
 }
 
@@ -1058,7 +1300,11 @@ fn absolute_package_reports_cache_setup_on_first_registry_use() {
         let output = run_with_cache(tmp.path(), "none", &cache, &["export", target]);
         assert_eq!(output.status.code(), Some(1), "{target}");
         assert!(output.stdout.is_empty(), "{target}");
-        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            expected,
+            "{target}"
+        );
     }
 }
 
@@ -1071,7 +1317,10 @@ fn absolute_package_validates_the_published_module_file() {
         "example.com/broken",
         "v0.1.0",
         &[
-            ("cue.mod/module.cue", "module: \"\"\nlanguage: version: \"v0.18.0\"\n"),
+            (
+                "cue.mod/module.cue",
+                "module: \"\"\nlanguage: version: \"v0.18.0\"\n",
+            ),
             ("pkg.cue", "package broken\nvalue: 10\n"),
         ],
     );
@@ -1091,13 +1340,25 @@ fn absolute_package_suggests_mod_fix_for_a_missing_language_version() {
     let cache = tmp.path().join("cache");
     module(&work, "main", "");
     let dep = cache.join("mod/extract/example.com/badmod@v0.1.0");
-    write(&dep, "cue.mod/module.cue", "module: \"example.com/badmod@v0\"\n");
+    write(
+        &dep,
+        "cue.mod/module.cue",
+        "module: \"example.com/badmod@v0\"\n",
+    );
     write(&dep, "b.cue", "package badmod\nx: 1\n");
 
-    let output = run_with_cache(&work, "none", &cache, &["export", "example.com/badmod@v0.1.0"]);
+    let output = run_with_cache(
+        &work,
+        "none",
+        &cache,
+        &["export", "example.com/badmod@v0.1.0"],
+    );
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
-    assert_eq!(output.stderr, b"no language version declared in module.cue; run 'cue mod fix'\n");
+    assert_eq!(
+        output.stderr,
+        b"no language version declared in module.cue; run 'cue mod fix'\n"
+    );
 }
 
 #[test]
@@ -1105,13 +1366,20 @@ fn absolute_package_reports_an_invalid_working_module_file_before_fetching() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let module_file = "cue.mod/module.cue";
-    write(&root, module_file, "module: \"\"\nlanguage: version: \"v0.18.0\"\n");
+    write(
+        &root,
+        module_file,
+        "module: \"\"\nlanguage: version: \"v0.18.0\"\n",
+    );
     let output = run(&root, "none", &["export", "example.com/dep@v0.1.0:lib"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        format!("invalid module file {}: empty module path\n", root.join(module_file).display()),
+        format!(
+            "invalid module file {}: empty module path\n",
+            root.join(module_file).display()
+        ),
     );
 }
 
@@ -1137,7 +1405,11 @@ fn absolute_package_rejects_empty_and_underscore_qualifiers() {
         let output = run(tmp.path(), &host, &["export", target]);
         assert_eq!(output.status.code(), Some(1), "{target}");
         assert!(output.stdout.is_empty(), "{target}");
-        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            expected,
+            "{target}"
+        );
     }
 }
 
@@ -1216,7 +1488,8 @@ fn absolute_wildcard_reports_each_excluded_file_in_filename_order() {
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
         let prefix = dep.strip_prefix(&root).unwrap().display();
-        let mut expected = "build constraints exclude all CUE files in example.com/ign2@v0:*:\n".to_owned();
+        let mut expected =
+            "build constraints exclude all CUE files in example.com/ign2@v0:*:\n".to_owned();
         for (path, reason) in reasons {
             expected.push_str(&format!("    ../{prefix}/{path}: {reason}\n"));
         }
@@ -1285,8 +1558,14 @@ fn absolute_package_reports_ambiguity_between_modules() {
         "package lib\nvalue: 10\n",
     );
     for (target, candidate) in [
-        ("example.com/versioned/sub@v0.2.0:lib", "example.com/versioned@v0 v0.2.0 (sub)"),
-        ("example.com/versioned/sub@latest:lib", "example.com/versioned@v1 v1.0.0 (sub)"),
+        (
+            "example.com/versioned/sub@v0.2.0:lib",
+            "example.com/versioned@v0 v0.2.0 (sub)",
+        ),
+        (
+            "example.com/versioned/sub@latest:lib",
+            "example.com/versioned@v1 v1.0.0 (sub)",
+        ),
     ] {
         let output = run(tmp.path(), &host, &["export", target]);
         assert_eq!(output.status.code(), Some(1), "{target}");
@@ -1306,7 +1585,11 @@ fn main_module_requires_a_language_version() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(root, "main.cue", "package main\nresult: 42\n");
-    write(root, "cue.mod/module.cue", "module: \"example.com/main@v0\"\n");
+    write(
+        root,
+        "cue.mod/module.cue",
+        "module: \"example.com/main@v0\"\n",
+    );
 
     assert_load_error(
         root,
@@ -1381,7 +1664,8 @@ fn an_empty_version_reports_the_missing_package_name_first() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let target = "example.com/dep/lib@";
-    let name_error = "cannot determine package name for \"example.com/dep/lib@\"; set it explicitly with ':'";
+    let name_error =
+        "cannot determine package name for \"example.com/dep/lib@\"; set it explicitly with ':'";
     let path_error = "malformed import path \"example.com/dep/lib@\": invalid char '@'";
     let standalone = format!("{name_error}\n{path_error}\n");
     let in_module = format!("{name_error}\ncannot find package \"{target}\": {path_error}\n");
@@ -1400,9 +1684,8 @@ fn an_absolute_filesystem_path_is_normalized_before_version_resolution() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let parent_steps = std::iter::repeat_n("../", root.ancestors().count() - 1).collect::<String>();
-    let expected = format!(
-        "malformed import path \"./{parent_steps}abs/path\": invalid path element \".\"\n"
-    );
+    let expected =
+        format!("malformed import path \"./{parent_steps}abs/path\": invalid path element \".\"\n");
     let output = run(&root, "none", &["export", "/abs/path@v0.1.0"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
@@ -1433,12 +1716,19 @@ fn a_wildcard_after_a_version_is_a_file_argument() {
     module(dir.path(), "main", "");
     for (target, expected) in [
         ("example.com/dep@v0.1.0/...", "unknown file extension .\n"),
-        ("example.com/dep@v0.1.0/file.bad", "unknown file extension .bad\n"),
+        (
+            "example.com/dep@v0.1.0/file.bad",
+            "unknown file extension .bad\n",
+        ),
     ] {
         let output = run(dir.path(), "none", &["export", target]);
         assert_eq!(output.status.code(), Some(1), "{target}: {output:?}");
         assert!(output.stdout.is_empty(), "{target}");
-        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{target}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            expected,
+            "{target}"
+        );
     }
 
     let target = "example.com/dep@v0.1.0/file.cue";
@@ -1477,7 +1767,10 @@ fn an_explicit_default_qualifier_has_no_absolute_package_dependency() {
         "example.com/dep",
         "v0.1.0",
         &[
-            ("cue.mod/module.cue", "module: \"example.com/dep@v0\"\nlanguage: version: \"v0.18.0\"\n"),
+            (
+                "cue.mod/module.cue",
+                "module: \"example.com/dep@v0\"\nlanguage: version: \"v0.18.0\"\n",
+            ),
             ("root.cue", "package dep\nvalue: 1\n"),
         ],
     );
@@ -1485,7 +1778,10 @@ fn an_explicit_default_qualifier_has_no_absolute_package_dependency() {
         "example.com/q",
         "v0.1.0",
         &[
-            ("cue.mod/module.cue", "module: \"example.com/q@v0\"\nlanguage: version: \"v0.18.0\"\n"),
+            (
+                "cue.mod/module.cue",
+                "module: \"example.com/q@v0\"\nlanguage: version: \"v0.18.0\"\n",
+            ),
             ("lib/lib.cue", "package lib\nvalue: 2\n"),
         ],
     );
@@ -1508,7 +1804,11 @@ fn an_explicit_default_qualifier_has_no_absolute_package_dependency() {
 fn invalid_working_module_is_reported_for_nested_packages_and_data_files() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    write(root, "cue.mod/module.cue", "module: \"example.com/main@v0\"\n");
+    write(
+        root,
+        "cue.mod/module.cue",
+        "module: \"example.com/main@v0\"\n",
+    );
     module(&root.join("sub"), "sub", "");
     write(root, "sub/main.cue", "package sub\nresult: 42\n");
     write(root, "data.json", "{\"result\": 42}\n");

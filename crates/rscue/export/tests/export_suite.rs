@@ -111,15 +111,27 @@ fn json_scalars_big_numbers_bytes_and_pretty_vs_compact() {
             .with_field("bool_t", MaterializedValue::bool(true))
             .with_field("bool_f", MaterializedValue::bool(false))
             .with_field("zero", MaterializedValue::int(0))
-            .with_field("i128_min", MaterializedValue::Int(Some(CueInt::Small(i128::MIN))))
+            .with_field(
+                "i128_min",
+                MaterializedValue::Int(Some(CueInt::Small(i128::MIN))),
+            )
             .with_field("big_int", MaterializedValue::Int(Some(big_int)))
             .with_field("neg_big_int", MaterializedValue::Int(Some(neg_big_int)))
             .with_field("big_float", MaterializedValue::Float(Some(big_float)))
             .with_field("float_one", MaterializedValue::Float(Some(float_one)))
             .with_field("float_zero", MaterializedValue::Float(Some(float_zero)))
-            .with_field("float_from_int", MaterializedValue::Float(Some(float_from_int)))
-            .with_field("float_sci_pos", MaterializedValue::Float(Some(float_sci_pos)))
-            .with_field("float_sci_neg", MaterializedValue::Float(Some(float_sci_neg)))
+            .with_field(
+                "float_from_int",
+                MaterializedValue::Float(Some(float_from_int)),
+            )
+            .with_field(
+                "float_sci_pos",
+                MaterializedValue::Float(Some(float_sci_pos)),
+            )
+            .with_field(
+                "float_sci_neg",
+                MaterializedValue::Float(Some(float_sci_neg)),
+            )
             .with_field(
                 "text",
                 MaterializedValue::string("héllo 🌍 <tag> & \"q\" \\ \n\t\r\x08\x0c\x01"),
@@ -127,8 +139,14 @@ fn json_scalars_big_numbers_bytes_and_pretty_vs_compact() {
             .with_field("bytes_empty", MaterializedValue::bytes(Vec::new()))
             .with_field("bytes_hello", MaterializedValue::bytes(b"hello"))
             .with_field("bytes_bin", MaterializedValue::bytes(vec![0x00, 0xff]))
-            .with_field("empty_obj", MaterializedValue::Struct(MaterializedStruct::new()))
-            .with_field("empty_list", MaterializedValue::List(MaterializedList::closed(vec![])))
+            .with_field(
+                "empty_obj",
+                MaterializedValue::Struct(MaterializedStruct::new()),
+            )
+            .with_field(
+                "empty_list",
+                MaterializedValue::List(MaterializedList::closed(vec![])),
+            )
             .with_field(
                 "open_list",
                 MaterializedValue::List(MaterializedList::open(
@@ -150,11 +168,26 @@ fn json_scalars_big_numbers_bytes_and_pretty_vs_compact() {
                 ]),
             )
             .with_field_info(FieldInfo::definition("#Def"), MaterializedValue::Int(None))
-            .with_field_info(hidden_field("_hidden", MaterializedValue::String(None)).0, MaterializedValue::String(None))
-            .with_field_info(hidden_def_field("_#HiddenDef", MaterializedValue::Bool(None)).0, MaterializedValue::Bool(None))
-            .with_field_info(FieldInfo::regular("opt").optional(true), MaterializedValue::bottom(BottomKind::Conflict, "ignored"))
-            .with_field_info(quoted_regular_field("_quotedHidden", MaterializedValue::int(7)).0, MaterializedValue::int(7))
-            .with_field_info(quoted_regular_field("#quotedDef", MaterializedValue::int(8)).0, MaterializedValue::int(8)),
+            .with_field_info(
+                hidden_field("_hidden", MaterializedValue::String(None)).0,
+                MaterializedValue::String(None),
+            )
+            .with_field_info(
+                hidden_def_field("_#HiddenDef", MaterializedValue::Bool(None)).0,
+                MaterializedValue::Bool(None),
+            )
+            .with_field_info(
+                FieldInfo::regular("opt").optional(true),
+                MaterializedValue::bottom(BottomKind::Conflict, "ignored"),
+            )
+            .with_field_info(
+                quoted_regular_field("_quotedHidden", MaterializedValue::int(7)).0,
+                MaterializedValue::int(7),
+            )
+            .with_field_info(
+                quoted_regular_field("#quotedDef", MaterializedValue::int(8)).0,
+                MaterializedValue::int(8),
+            ),
     );
 
     let out = export_json(&s).unwrap();
@@ -181,7 +214,11 @@ fn json_scalars_big_numbers_bytes_and_pretty_vs_compact() {
     // Default escape_html = false
     assert!(out.contains("<tag> &"));
     assert!(out.contains(&format!("\"i128_min\": {},", i128::MIN)));
-    assert!(out.contains("\"float_sci_pos\": 1E+100,") || out.contains("\"float_sci_pos\": 1e+100,") || out.contains("\"float_sci_pos\": 100000"));
+    assert!(
+        out.contains("\"float_sci_pos\": 1E+100,")
+            || out.contains("\"float_sci_pos\": 1e+100,")
+            || out.contains("\"float_sci_pos\": 100000")
+    );
     // Validate JSON syntax via serde_json (note: serde_json::Value converts >i64 numbers to f64)
     let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(parsed["open_list"], serde_json::json!([1, 2]));
@@ -202,10 +239,13 @@ fn json_scalars_big_numbers_bytes_and_pretty_vs_compact() {
     let compact_struct = MaterializedValue::Struct(
         MaterializedStruct::new()
             .with_field("a", MaterializedValue::int(1))
-            .with_field("b", MaterializedValue::List(MaterializedList::closed(vec![
-                MaterializedValue::int(2),
-                MaterializedValue::int(3),
-            ]))),
+            .with_field(
+                "b",
+                MaterializedValue::List(MaterializedList::closed(vec![
+                    MaterializedValue::int(2),
+                    MaterializedValue::int(3),
+                ])),
+            ),
     );
     assert_eq!(
         export_json_with(&compact_struct, JsonOptions::compact()).unwrap(),
@@ -216,7 +256,10 @@ fn json_scalars_big_numbers_bytes_and_pretty_vs_compact() {
     let only_skipped = MaterializedValue::Struct(
         MaterializedStruct::new()
             .with_field_info(FieldInfo::definition("#D"), MaterializedValue::Int(None))
-            .with_field_info(FieldInfo::regular("o").optional(true), MaterializedValue::String(None)),
+            .with_field_info(
+                FieldInfo::regular("o").optional(true),
+                MaterializedValue::String(None),
+            ),
     );
     assert_eq!(export_json(&only_skipped).unwrap(), "{}\n");
 }
@@ -224,12 +267,11 @@ fn json_scalars_big_numbers_bytes_and_pretty_vs_compact() {
 #[test]
 fn json_error_cases_and_paths() {
     // Nested bottom conflict
-    let nested_conflict = MaterializedValue::Struct(
-        MaterializedStruct::new().with_field(
-            "spec",
-            MaterializedValue::Struct(MaterializedStruct::new().with_field(
-                "items",
-                MaterializedValue::List(MaterializedList::closed(vec![
+    let nested_conflict = MaterializedValue::Struct(MaterializedStruct::new().with_field(
+        "spec",
+        MaterializedValue::Struct(MaterializedStruct::new().with_field(
+            "items",
+            MaterializedValue::List(MaterializedList::closed(vec![
                     MaterializedValue::int(1),
                     MaterializedValue::Struct(MaterializedStruct::new().with_field(
                         "port",
@@ -239,9 +281,8 @@ fn json_error_cases_and_paths() {
                         ),
                     )),
                 ])),
-            )),
-        ),
-    );
+        )),
+    ));
     let err = export_json(&nested_conflict).unwrap_err();
     assert!(!err.is_incomplete());
     assert_eq!(err.path(), Some("spec.items[1].port"));
@@ -274,19 +315,18 @@ fn json_error_cases_and_paths() {
         MaterializedValue::bound(BoundOp::Ge, MaterializedValue::int(1)),
         MaterializedValue::Validator(Arc::new(TestMinRunes(3))),
     ] {
-        let wrapped = MaterializedValue::Struct(
-            MaterializedStruct::new().with_field("val", incomplete),
-        );
+        let wrapped =
+            MaterializedValue::Struct(MaterializedStruct::new().with_field("val", incomplete));
         let err = export_json(&wrapped).unwrap_err();
         assert!(err.is_incomplete(), "expected incomplete for {err}");
         assert_eq!(err.path(), Some("val"));
     }
 
     // Required regular field fails even if value is concrete
-    let req = MaterializedValue::Struct(
-        MaterializedStruct::new()
-            .with_field_info(FieldInfo::regular("token").required(true), MaterializedValue::int(42)),
-    );
+    let req = MaterializedValue::Struct(MaterializedStruct::new().with_field_info(
+        FieldInfo::regular("token").required(true),
+        MaterializedValue::int(42),
+    ));
     let err = export_json(&req).unwrap_err();
     assert!(matches!(err, ExportError::RequiredField { .. }));
     assert!(err.is_incomplete());
@@ -373,8 +413,14 @@ fn yaml_scalars_quoting_multiline_bytes_and_nesting() {
             .with_field("bytes_hello", MaterializedValue::bytes(b"hello"))
             .with_field("big_int", MaterializedValue::Int(Some(big_int)))
             .with_field("big_float", MaterializedValue::Float(Some(big_float)))
-            .with_field("empty_obj", MaterializedValue::Struct(MaterializedStruct::new()))
-            .with_field("empty_list", MaterializedValue::List(MaterializedList::closed(vec![])))
+            .with_field(
+                "empty_obj",
+                MaterializedValue::Struct(MaterializedStruct::new()),
+            )
+            .with_field(
+                "empty_list",
+                MaterializedValue::List(MaterializedList::closed(vec![])),
+            )
             .with_field(
                 "nested",
                 MaterializedValue::List(MaterializedList::closed(vec![
@@ -470,7 +516,10 @@ fn yaml_scalars_quoting_multiline_bytes_and_nesting() {
     assert_eq!(yaml, expected);
 
     // Top-level scalars and document_start option
-    assert_eq!(export_yaml(&MaterializedValue::bytes(b"hello")).unwrap(), "!!binary aGVsbG8=\n");
+    assert_eq!(
+        export_yaml(&MaterializedValue::bytes(b"hello")).unwrap(),
+        "!!binary aGVsbG8=\n"
+    );
     assert_eq!(
         export_yaml_with(
             &MaterializedValue::int(42),
@@ -480,13 +529,15 @@ fn yaml_scalars_quoting_multiline_bytes_and_nesting() {
         "---\n42\n"
     );
     // Struct with only skipped fields renders `{}` (not `k:\n`)
-    let skipped_nested = MaterializedValue::Struct(MaterializedStruct::new().with_field(
-        "k",
-        MaterializedValue::Struct(
-            MaterializedStruct::new()
-                .with_field_info(FieldInfo::definition("#D"), MaterializedValue::Int(None)),
+    let skipped_nested = MaterializedValue::Struct(
+        MaterializedStruct::new().with_field(
+            "k",
+            MaterializedValue::Struct(
+                MaterializedStruct::new()
+                    .with_field_info(FieldInfo::definition("#D"), MaterializedValue::Int(None)),
+            ),
         ),
-    ));
+    );
     assert_eq!(export_yaml(&skipped_nested).unwrap(), "k: {}\n");
 }
 
@@ -499,19 +550,37 @@ fn cue_exporter_symbolic_concrete_and_options() {
             .with_field("num", MaterializedValue::Number)
             .with_field("int_t", MaterializedValue::Int(None))
             .with_field("float_t", MaterializedValue::Float(None))
-            .with_field("float_whole", MaterializedValue::Float(Some(CueFloat::from_cue_int(&CueInt::Small(2)))))
+            .with_field(
+                "float_whole",
+                MaterializedValue::Float(Some(CueFloat::from_cue_int(&CueInt::Small(2)))),
+            )
             .with_field("str_t", MaterializedValue::String(None))
             .with_field("bytes_t", MaterializedValue::Bytes(None))
             .with_field("bool_t", MaterializedValue::Bool(None))
             .with_field("null_v", MaterializedValue::Null)
-            .with_field("bytes_v", MaterializedValue::bytes(vec![b'b', b'y', b't', b'e', 0x00, 0xff]))
-            .with_field("multi_str", MaterializedValue::string("line1\ncontains \"\"\" here\nline3"))
-            .with_field("err", MaterializedValue::bottom(BottomKind::Conflict, "conflicting values 2 and 1"))
-            .with_field("bounds", MaterializedValue::Bound(vec![
-                (BoundOp::Ge, MaterializedValue::int(1)),
-                (BoundOp::Lt, MaterializedValue::int(5)),
-            ]))
-            .with_field("regex_bound", MaterializedValue::bound(BoundOp::Match, MaterializedValue::string("^a")))
+            .with_field(
+                "bytes_v",
+                MaterializedValue::bytes(vec![b'b', b'y', b't', b'e', 0x00, 0xff]),
+            )
+            .with_field(
+                "multi_str",
+                MaterializedValue::string("line1\ncontains \"\"\" here\nline3"),
+            )
+            .with_field(
+                "err",
+                MaterializedValue::bottom(BottomKind::Conflict, "conflicting values 2 and 1"),
+            )
+            .with_field(
+                "bounds",
+                MaterializedValue::Bound(vec![
+                    (BoundOp::Ge, MaterializedValue::int(1)),
+                    (BoundOp::Lt, MaterializedValue::int(5)),
+                ]),
+            )
+            .with_field(
+                "regex_bound",
+                MaterializedValue::bound(BoundOp::Match, MaterializedValue::string("^a")),
+            )
             .with_field(
                 "disj",
                 MaterializedValue::disjunction(vec![
@@ -528,20 +597,32 @@ fn cue_exporter_symbolic_concrete_and_options() {
                     },
                 ]),
             )
-            .with_field("validator", MaterializedValue::Validator(Arc::new(TestMinRunes(3))))
-            .with_field("open_list", MaterializedValue::List(MaterializedList::open(
-                vec![MaterializedValue::int(1), MaterializedValue::int(2)],
-                Some(MaterializedValue::Int(None)),
-            )))
-            .with_field("open_top_list", MaterializedValue::List(MaterializedList::open(
-                vec![MaterializedValue::int(1)],
-                Some(MaterializedValue::Top),
-            )))
-            .with_field("closed_struct", MaterializedValue::Struct(
-                MaterializedStruct::new()
-                    .closed(true)
-                    .with_field("x", MaterializedValue::Int(None)),
-            ))
+            .with_field(
+                "validator",
+                MaterializedValue::Validator(Arc::new(TestMinRunes(3))),
+            )
+            .with_field(
+                "open_list",
+                MaterializedValue::List(MaterializedList::open(
+                    vec![MaterializedValue::int(1), MaterializedValue::int(2)],
+                    Some(MaterializedValue::Int(None)),
+                )),
+            )
+            .with_field(
+                "open_top_list",
+                MaterializedValue::List(MaterializedList::open(
+                    vec![MaterializedValue::int(1)],
+                    Some(MaterializedValue::Top),
+                )),
+            )
+            .with_field(
+                "closed_struct",
+                MaterializedValue::Struct(
+                    MaterializedStruct::new()
+                        .closed(true)
+                        .with_field("x", MaterializedValue::Int(None)),
+                ),
+            )
             .with_field_info(
                 FieldInfo::regular("foo-bar").with_attrs(vec![
                     Attr::new("go", "FooBar", "@go(FooBar)"),
@@ -551,15 +632,29 @@ fn cue_exporter_symbolic_concrete_and_options() {
                 MaterializedValue::int(3),
             )
             .with_field_info(FieldInfo::regular("_quoted"), MaterializedValue::int(9))
-            .with_field_info(FieldInfo::definition("#Schema"), MaterializedValue::Struct(
-                MaterializedStruct::new()
-                    .closed(true)
-                    .with_field_info(FieldInfo::regular("req").required(true), MaterializedValue::String(None)),
-            ))
-            .with_field_info(FieldInfo::regular("opt").optional(true), MaterializedValue::String(None))
-            .with_field_info(hidden_field("_secret", MaterializedValue::int(77)).0, MaterializedValue::int(77))
-            .with_field_info(hidden_def_field("_#Internal", MaterializedValue::Bool(None)).0, MaterializedValue::Bool(None))
-            .with_pattern(MaterializedValue::String(None), MaterializedValue::Int(None)),
+            .with_field_info(
+                FieldInfo::definition("#Schema"),
+                MaterializedValue::Struct(MaterializedStruct::new().closed(true).with_field_info(
+                    FieldInfo::regular("req").required(true),
+                    MaterializedValue::String(None),
+                )),
+            )
+            .with_field_info(
+                FieldInfo::regular("opt").optional(true),
+                MaterializedValue::String(None),
+            )
+            .with_field_info(
+                hidden_field("_secret", MaterializedValue::int(77)).0,
+                MaterializedValue::int(77),
+            )
+            .with_field_info(
+                hidden_def_field("_#Internal", MaterializedValue::Bool(None)).0,
+                MaterializedValue::Bool(None),
+            )
+            .with_pattern(
+                MaterializedValue::String(None),
+                MaterializedValue::Int(None),
+            ),
     );
 
     // Default eval: definitions included, hidden/optional/attributes excluded
@@ -570,7 +665,9 @@ fn cue_exporter_symbolic_concrete_and_options() {
     assert!(eval_out.contains("float_t: float\n"));
     assert!(eval_out.contains("float_whole: 2.0\n"));
     assert!(eval_out.contains("bytes_v: 'byte\\x00\\xff'\n"));
-    assert!(eval_out.contains("#\"\"\"\n    line1\n    contains \"\"\" here\n    line3\n    \"\"\"#"));
+    assert!(
+        eval_out.contains("#\"\"\"\n    line1\n    contains \"\"\" here\n    line3\n    \"\"\"#")
+    );
     assert!(eval_out.contains("err: _|_ // conflicting values 2 and 1\n"));
     assert!(eval_out.contains("bounds: >=1 & <5\n"));
     assert!(eval_out.contains("regex_bound: =~\"^a\"\n"));
@@ -641,7 +738,10 @@ fn cue_exporter_symbolic_concrete_and_options() {
                     Some(MaterializedValue::Int(None)),
                 )),
             )
-            .with_field_info(FieldInfo::definition("#Def"), MaterializedValue::String(None)),
+            .with_field_info(
+                FieldInfo::definition("#Def"),
+                MaterializedValue::String(None),
+            ),
     );
     assert_eq!(
         export_cue_with(&concrete_data, CueOptions::export()).unwrap(),
@@ -650,14 +750,16 @@ fn cue_exporter_symbolic_concrete_and_options() {
     assert!(export_cue_with(&rich, CueOptions::export()).is_err());
 
     // Index label + tabs + top_level_braces
-    let idx_struct = MaterializedValue::Struct(
-        MaterializedStruct::new()
-            .with_field_info(index_field("idx", MaterializedValue::int(5)).0, MaterializedValue::int(5)),
-    );
+    let idx_struct = MaterializedValue::Struct(MaterializedStruct::new().with_field_info(
+        index_field("idx", MaterializedValue::int(5)).0,
+        MaterializedValue::int(5),
+    ));
     assert_eq!(
         export_cue_with(
             &idx_struct,
-            CueOptions::eval().with_use_tabs(true).with_top_level_braces(true)
+            CueOptions::eval()
+                .with_use_tabs(true)
+                .with_top_level_braces(true)
         )
         .unwrap(),
         "{\n\t\"idx\": 5\n}\n"
@@ -670,10 +772,7 @@ fn text_exporter_and_error_cases() {
         export_text(&MaterializedValue::string("hello\nworld")).unwrap(),
         "hello\nworld\n"
     );
-    assert_eq!(
-        export_text(&MaterializedValue::string("")).unwrap(),
-        "\n"
-    );
+    assert_eq!(export_text(&MaterializedValue::string("")).unwrap(), "\n");
     assert_eq!(
         export_text_with(&MaterializedValue::string("raw"), TextOptions::verbatim()).unwrap(),
         "raw"
@@ -712,7 +811,8 @@ fn text_exporter_and_error_cases() {
     let err_inc = export_text(&MaterializedValue::String(None)).unwrap_err();
     assert!(err_inc.is_incomplete());
 
-    let err_bot = export_text(&MaterializedValue::bottom(BottomKind::UserError, "boom")).unwrap_err();
+    let err_bot =
+        export_text(&MaterializedValue::bottom(BottomKind::UserError, "boom")).unwrap_err();
     assert_eq!(err_bot.bottom_kind(), Some(BottomKind::UserError));
 }
 
@@ -782,8 +882,14 @@ fn static_dispatch_writers_and_dyn_cli_dispatch() {
     let pow_val = MaterializedValue::Int(Some(pow2_200));
     let expected_2_200 = "1606938044258990275541962092341162602522202993782792835301376\n";
     assert_eq!(export_json(&pow_val).unwrap(), expected_2_200);
-    assert_eq!(YamlExporter::default().export_to_string(&pow_val).unwrap(), expected_2_200);
-    assert_eq!(CueExporter::eval().export_to_string(&pow_val).unwrap(), expected_2_200);
+    assert_eq!(
+        YamlExporter::default().export_to_string(&pow_val).unwrap(),
+        expected_2_200
+    );
+    assert_eq!(
+        CueExporter::eval().export_to_string(&pow_val).unwrap(),
+        expected_2_200
+    );
     assert_eq!(
         TextExporter::verbatim()
             .export_to_string(&MaterializedValue::string("ok"))
@@ -811,7 +917,10 @@ fn go_cue_golden_differential_snapshots() {
                             "labels",
                             MaterializedValue::Struct(
                                 MaterializedStruct::new()
-                                    .with_field("app.kubernetes.io/name", MaterializedValue::string("web"))
+                                    .with_field(
+                                        "app.kubernetes.io/name",
+                                        MaterializedValue::string("web"),
+                                    )
                                     .with_field("true", MaterializedValue::string("yes"))
                                     .with_field("empty", MaterializedValue::string("")),
                             ),
@@ -848,19 +957,23 @@ fn go_cue_golden_differential_snapshots() {
                                         .with_field("name", MaterializedValue::string("server"))
                                         .with_field(
                                             "ports",
-                                            MaterializedValue::List(MaterializedList::closed(vec![
-                                                MaterializedValue::int(8080),
-                                                MaterializedValue::int(8443),
-                                            ])),
+                                            MaterializedValue::List(MaterializedList::closed(
+                                                vec![
+                                                    MaterializedValue::int(8080),
+                                                    MaterializedValue::int(8443),
+                                                ],
+                                            )),
                                         )
                                         .with_field(
                                             "args",
-                                            MaterializedValue::List(MaterializedList::closed(vec![
-                                                MaterializedValue::string("--port=8080"),
-                                                MaterializedValue::string("12:30"),
-                                                MaterializedValue::string("2025-01-01"),
-                                                MaterializedValue::string("v1.0.0"),
-                                            ])),
+                                            MaterializedValue::List(MaterializedList::closed(
+                                                vec![
+                                                    MaterializedValue::string("--port=8080"),
+                                                    MaterializedValue::string("12:30"),
+                                                    MaterializedValue::string("2025-01-01"),
+                                                    MaterializedValue::string("v1.0.0"),
+                                                ],
+                                            )),
                                         ),
                                 ),
                             ])),
@@ -924,10 +1037,7 @@ fn go_cue_golden_differential_snapshots() {
     assert_eq!(export_json(&doc).unwrap(), expected_json);
 
     // Exact byte-for-byte match with `/go/bin/cue export --out json --escape`
-    let expected_json_esc = expected_json.replace(
-        "<world> &",
-        "\\u003cworld\\u003e \\u0026",
-    );
+    let expected_json_esc = expected_json.replace("<world> &", "\\u003cworld\\u003e \\u0026");
     assert_eq!(
         export_json_with(&doc, JsonOptions::pretty().with_escape_html(true)).unwrap(),
         expected_json_esc

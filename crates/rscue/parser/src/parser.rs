@@ -245,7 +245,10 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                 format!("expected {expected}, found '{}' {:?}", tok.kind, tok.slice),
             );
         } else {
-            self.error(tok.span, format!("expected {expected}, found '{}'", tok.kind));
+            self.error(
+                tok.span,
+                format!("expected {expected}, found '{}'", tok.kind),
+            );
         }
     }
 
@@ -265,10 +268,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
     fn expect_closing(&mut self, kind: TokenKind, context: &str) -> Token<'src> {
         let tok = self.cur();
         if tok.kind != kind && tok.is_elided_comma() {
-            self.error(
-                tok.span,
-                format!("missing ',' before newline in {context}"),
-            );
+            self.error(tok.span, format!("missing ',' before newline in {context}"));
             self.bump();
         }
         let now = self.cur();
@@ -491,10 +491,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             let ident = self.parse_ident_decl();
             let s = self.arena.str(ident.name);
             if s.starts_with('#') || s.starts_with("_#") {
-                self.error(
-                    ident.span,
-                    "cannot import package as definition identifier",
-                );
+                self.error(ident.span, "cannot import package as definition identifier");
             }
             start_span = ident.span;
             Some(ident)
@@ -784,10 +781,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
     fn finish_field_label(&mut self, expr_id: ExprId) -> FieldLabel {
         let (prefix_alias, inner_id, start_span) = match self.arena.expr(expr_id).clone() {
             Expr::Alias {
-                name,
-                value,
-                span,
-                ..
+                name, value, span, ..
             } => (Some(name), value, span),
             other => (None, expr_id, other.span()),
         };
@@ -987,9 +981,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
     /// Note: for `if!: 1`, we avoid consuming `if` prematurely by recognizing `Bang` + `Colon`
     /// only after `if`—Wait: if we did consume `if`, we synthesize `Ident("if")`? Even better:
     /// see the `if_bang_label` handling inside `parse_field_or_decl` or return `Err(Some(ident))`!
-    fn try_parse_comprehension_clauses(
-        &mut self,
-    ) -> Result<IdxRange<StmtItemId>, Option<Ident>> {
+    fn try_parse_comprehension_clauses(&mut self) -> Result<IdxRange<StmtItemId>, Option<Ident>> {
         let mut clauses: SmallVec<[StmtId; 4]> = SmallVec::new();
         let mut first = true;
 
@@ -1300,8 +1292,8 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                         .arena
                         .stmt(*self.arena.stmt_list(clauses).first().unwrap())
                         .span();
-                    let end_span = fallback
-                        .map_or_else(|| self.arena.expr(body).span(), |f| f.span);
+                    let end_span =
+                        fallback.map_or_else(|| self.arena.expr(body).span(), |f| f.span);
                     let comp_expr = self.arena.alloc_expr(Expr::Comprehension(Comprehension {
                         clauses,
                         body,
@@ -1473,11 +1465,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                         })
                     };
                     let span = self.arena.expr(x).span().merge(sel.span());
-                    x = self.arena.alloc_expr(Expr::Selector {
-                        base: x,
-                        sel,
-                        span,
-                    });
+                    x = self.arena.alloc_expr(Expr::Selector { base: x, sel, span });
                     x = self.wrap_optional_ref(x);
                 }
                 TokenKind::LBracket => {
@@ -1522,7 +1510,9 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         if self.cur().kind == TokenKind::RBracket {
             let rbrack = self.bump();
             self.error_expected("operand");
-            let bad = self.arena.alloc_expr(Expr::Bad(lbrack.span.merge(rbrack.span)));
+            let bad = self
+                .arena
+                .alloc_expr(Expr::Bad(lbrack.span.merge(rbrack.span)));
             return self.arena.alloc_expr(Expr::Index {
                 base,
                 index: bad,
@@ -1661,18 +1651,14 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             TokenKind::Int => {
                 let t = self.bump();
                 let raw = self.arena.intern(t.slice);
-                self.arena.alloc_expr(Expr::Int(IntLit {
-                    raw,
-                    span: t.span,
-                }))
+                self.arena
+                    .alloc_expr(Expr::Int(IntLit { raw, span: t.span }))
             }
             TokenKind::Float => {
                 let t = self.bump();
                 let raw = self.arena.intern(t.slice);
-                self.arena.alloc_expr(Expr::Float(FloatLit {
-                    raw,
-                    span: t.span,
-                }))
+                self.arena
+                    .alloc_expr(Expr::Float(FloatLit { raw, span: t.span }))
             }
             TokenKind::String => {
                 let t = self.bump();
@@ -1702,11 +1688,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             }
             _ => {
                 self.error_expected("operand");
-                self.sync_to_comma_or(&[
-                    TokenKind::RBrace,
-                    TokenKind::RBracket,
-                    TokenKind::RParen,
-                ]);
+                self.sync_to_comma_or(&[TokenKind::RBrace, TokenKind::RBracket, TokenKind::RParen]);
                 let end = self.cur().span;
                 self.arena.alloc_expr(Expr::Bad(tok.span.merge(end)))
             }
@@ -1764,11 +1746,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                         &info,
                         SegmentKind::InterpFirst,
                     );
-                    parts.push(self.build_interp_literal_part(
-                        first_tok,
-                        first_decoded,
-                        is_bytes,
-                    ));
+                    parts.push(self.build_interp_literal_part(first_tok, first_decoded, is_bytes));
 
                     for (idx, &expr_id) in exprs.iter().enumerate() {
                         let expr_span = self.arena.expr(expr_id).span();
@@ -1787,15 +1765,15 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                         }
                     }
 
-                    let last_decoded = literal::unquote_segment_bytes(
-                        last.slice,
-                        &info,
-                        SegmentKind::InterpLast,
-                    );
+                    let last_decoded =
+                        literal::unquote_segment_bytes(last.slice, &info, SegmentKind::InterpLast);
                     parts.push(self.build_interp_literal_part(last, last_decoded, is_bytes));
                 }
                 Err(err) => {
-                    self.error(start_span.merge(end_span), format!("invalid interpolation: {err}"));
+                    self.error(
+                        start_span.merge(end_span),
+                        format!("invalid interpolation: {err}"),
+                    );
                     parts.push(self.build_fallback_interp_part(first_tok, is_bytes));
                     for (idx, &expr_id) in exprs.iter().enumerate() {
                         let expr_span = self.arena.expr(expr_id).span();

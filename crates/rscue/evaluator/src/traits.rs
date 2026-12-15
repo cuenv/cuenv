@@ -94,12 +94,7 @@ pub trait UnifyHelper {
 
     /// Propagates enclosing refining `parent_groups` onto child field/element vertices
     /// so nested closed definitions inside them remain mutually compatible.
-    fn propagate_parent_groups(
-        &mut self,
-        vid: VertexId,
-        groups: &[EnvId],
-        span: Span,
-    ) -> VertexId {
+    fn propagate_parent_groups(&mut self, vid: VertexId, groups: &[EnvId], span: Span) -> VertexId {
         let _ = (groups, span);
         vid
     }

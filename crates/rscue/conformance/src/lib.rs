@@ -14,12 +14,12 @@ pub use baseline::{
 };
 pub use oracle::{DiffKind, DiffOracle, DiffResult, GoCueOracle, json_diff};
 pub use perf_issues::{
-    ISSUE_4512_CHAIN_DEPTHS, ISSUE_4512_UNION_DEPTHS, ISSUE_4513_ORDER_DEPTHS,
-    ISSUE_4540_DEPTHS, Issue4512EmbeddedScenario, Issue4512FanInScenario, Issue4512UnionScenario,
+    ISSUE_4512_CHAIN_DEPTHS, ISSUE_4512_UNION_DEPTHS, ISSUE_4513_ORDER_DEPTHS, ISSUE_4540_DEPTHS,
+    Issue4512EmbeddedScenario, Issue4512FanInScenario, Issue4512UnionScenario,
     Issue4513OrderScenario, Issue4540InlineUnionScenario, Issue4548Case, Issue4548CaseResult,
     Issue4548LetConflictSuite, PerfScenario, ScalingMeasurement, ScalingRunner,
-    format_measurement_cell, format_scaling_table, measure_curve_with_cutoff,
-    measure_depth_median, verify_export_parity_at_depth,
+    format_measurement_cell, format_scaling_table, measure_curve_with_cutoff, measure_depth_median,
+    verify_export_parity_at_depth,
 };
 pub use rscue_runner::{RscueBinaryRunner, RscueEvalRunner, all_baseline_export_cases};
 pub use runner::{

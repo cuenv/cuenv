@@ -7,21 +7,20 @@ use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha384, Sha512};
-use ureq::{Agent, AsSendBody, ResponseExt};
 use ureq::http::{HeaderMap, Method, Request, Response, StatusCode, Uri};
+use ureq::{Agent, AsSendBody, ResponseExt};
 
-use crate::auth::Environment;
-use crate::auth::{gzip_response, http_agent, read_http_body};
 use crate::auth::scope::Scope;
 use crate::auth::transport::{RegistryAuth, transport_error};
+use crate::auth::{Environment, gzip_response, http_agent, read_http_body};
 use crate::error::LoaderError;
 use crate::modload_error::registry_message;
 use crate::module::{Version, go_quote};
-use crate::registry_config::{is_valid_repository, is_valid_tag};
-use crate::semver;
 pub use crate::registry_config::{
     CueRegistryConfig, DEFAULT_CUE_REGISTRY, RegistryHost, RegistryLocation,
 };
+use crate::registry_config::{is_valid_repository, is_valid_tag};
+use crate::semver;
 
 mod referrers;
 
@@ -115,7 +114,9 @@ impl OciModuleManifest {
             )));
         }
         if self.modfile_layer().is_none() {
-            return Err(LoaderError::registry_error("CUE module manifest missing modulefile layer"));
+            return Err(LoaderError::registry_error(
+                "CUE module manifest missing modulefile layer",
+            ));
         }
         Ok(())
     }
@@ -430,7 +431,10 @@ impl UreqOciRegistryClient {
         Self::with_config(OnceLock::from(Ok(config)), env)
     }
 
-    fn with_config(config: OnceLock<Result<CueRegistryConfig, LoaderError>>, env: Environment) -> Self {
+    fn with_config(
+        config: OnceLock<Result<CueRegistryConfig, LoaderError>>,
+        env: Environment,
+    ) -> Self {
         let agent = http_agent();
         Self {
             auth: RegistryAuth::new(env, agent.clone()),
@@ -546,7 +550,10 @@ impl UreqOciRegistryClient {
         let http_error = |url: &str, detail: &str| {
             tags_error(
                 loc,
-                format!("cannot do HTTP request: {operation} {}: {detail}", go_quote(url, '"')),
+                format!(
+                    "cannot do HTTP request: {operation} {}: {detail}",
+                    go_quote(url, '"')
+                ),
             )
         };
         let mut requests = 0;
@@ -562,7 +569,10 @@ impl UreqOciRegistryClient {
             let host = authority.rsplit('@').next().unwrap_or(authority);
             let request_error = |detail: &str| http_error(&uri.to_string(), detail);
             if !matches!(scheme, "http" | "https") {
-                return Err(request_error(&format!("unsupported protocol scheme {}", go_quote(scheme, '"'))));
+                return Err(request_error(&format!(
+                    "unsupported protocol scheme {}",
+                    go_quote(scheme, '"')
+                )));
             }
             // Like CUE's transport, acquire credentials per authority. Redirects never
             // copy an Authorization header injected for the previous request.
@@ -582,11 +592,21 @@ impl UreqOciRegistryClient {
                             .map_err(|error| registry_request_error(loc, error))?;
                         request.headers_mut().insert("authorization", value);
                     }
-                    let request = self.agent.configure_request(request).max_redirects(0).build();
-                    self.agent.run(request).map_err(|error| tags_error(loc, transport_error(uri, &error)))
+                    let request = self
+                        .agent
+                        .configure_request(request)
+                        .max_redirects(0)
+                        .build();
+                    self.agent
+                        .run(request)
+                        .map_err(|error| tags_error(loc, transport_error(uri, &error)))
                 })
                 .map_err(|error| match error {
-                    LoaderError::RegistryError { status: None, message, .. } => request_error(&message),
+                    LoaderError::RegistryError {
+                        status: None,
+                        message,
+                        ..
+                    } => request_error(&message),
                     _ => error,
                 })?;
             requests += 1;
@@ -596,7 +616,10 @@ impl UreqOciRegistryClient {
                 307 | 308 if replayable => false,
                 _ => return Ok(response),
             };
-            let Some(location) = response.headers().get("location").filter(|value| !value.is_empty())
+            let Some(location) = response
+                .headers()
+                .get("location")
+                .filter(|value| !value.is_empty())
             else {
                 return Ok(response);
             };
@@ -605,19 +628,29 @@ impl UreqOciRegistryClient {
             if requests == 10 {
                 return Err(http_error(&location, "stopped after 10 redirects"));
             }
-            let referer = (scheme != "https" || next_uri.scheme_str() != Some("http"))
-                .then(|| format!("{scheme}://{host}{}", uri.path_and_query().map_or("/", |path| path.as_str())));
+            let referer = (scheme != "https" || next_uri.scheme_str() != Some("http")).then(|| {
+                format!(
+                    "{scheme}://{host}{}",
+                    uri.path_and_query().map_or("/", |path| path.as_str())
+                )
+            });
 
             *request.uri_mut() = next_uri;
             let headers = request.headers_mut();
             headers.remove("referer");
             if let Some(referer) = referer {
-                let referer = referer.parse().map_err(|error| registry_request_error(loc, error))?;
+                let referer = referer
+                    .parse()
+                    .map_err(|error| registry_request_error(loc, error))?;
                 headers.insert("referer", referer);
             }
             if drop_body {
                 for header in [
-                    "content-encoding", "content-language", "content-location", "content-type", "content-length",
+                    "content-encoding",
+                    "content-language",
+                    "content-location",
+                    "content-type",
+                    "content-length",
                 ] {
                     headers.remove(header);
                 }
@@ -672,9 +705,7 @@ impl UreqOciRegistryClient {
         check_reference(loc, reference)?;
         let url = format!("{}/manifests/{reference}", repository_url(loc));
         let required = Scope::repository_pull(&loc.repository);
-        let response = self.get_oci_response(
-            loc, &url, &required, OciGet::Manifest, lookup,
-        )?;
+        let response = self.get_oci_response(loc, &url, &required, OciGet::Manifest, lookup)?;
         read_raw_manifest(loc, response, reference)
     }
 
@@ -692,13 +723,18 @@ impl UreqOciRegistryClient {
         for accept in MANIFEST_ACCEPT {
             request = request.header("Accept", *accept);
         }
-        let request = request.body(None).map_err(|error| registry_request_error(loc, error))?;
+        let request = request
+            .body(None)
+            .map_err(|error| registry_request_error(loc, error))?;
         match self.execute_oci_request(loc, &scope, request, true, &[StatusCode::OK]) {
             Ok(response) => {
                 // A tag alone says nothing about its current content. If HEAD omits
                 // the digest, read the manifest before deciding to skip the write.
                 if reference != digest
-                    && response.headers().get("docker-content-digest").is_none_or(|d| d.is_empty())
+                    && response
+                        .headers()
+                        .get("docker-content-digest")
+                        .is_none_or(|d| d.is_empty())
                 {
                     let raw = self
                         .get_raw_manifest(loc, reference, None)
@@ -712,7 +748,9 @@ impl UreqOciRegistryClient {
                 }
                 Ok(actual == digest)
             }
-            Err(LoaderError::RegistryError { status: Some(404), .. }) => Ok(false),
+            Err(LoaderError::RegistryError {
+                status: Some(404), ..
+            }) => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -810,9 +848,12 @@ impl OciMirrorDestination for UreqOciRegistryClient {
             .header("Accept-Encoding", "identity")
             .body(None)
             .map_err(|error| registry_request_error(loc, error))?;
-        let response = match self.execute_oci_request(loc, &scope, request, true, &[StatusCode::OK]) {
+        let response = match self.execute_oci_request(loc, &scope, request, true, &[StatusCode::OK])
+        {
             Ok(response) => response,
-            Err(LoaderError::RegistryError { status: Some(404), .. }) => return Ok(None),
+            Err(LoaderError::RegistryError {
+                status: Some(404), ..
+            }) => return Ok(None),
             Err(error) => return Err(error),
         };
         let digest = response_digest(loc, &response, digest)?;
@@ -950,7 +991,10 @@ impl OciRegistryClient for UreqOciRegistryClient {
                 Err(error) => return Err(error),
             };
             let parsed: TagsListResponse = serde_json::from_slice(&bytes).map_err(|error| {
-                tags_error(&loc, format!("cannot unmarshal tags list response: {error}"))
+                tags_error(
+                    &loc,
+                    format!("cannot unmarshal tags list response: {error}"),
+                )
             })?;
             let tags = parsed.tags.unwrap_or_default();
             // An empty version resolves to the tag prefix shared by all of this module's versions.
@@ -1031,12 +1075,19 @@ impl UreqOciRegistryClient {
     }
 }
 
-pub(crate) fn check_module_location(loc: &RegistryLocation, module: &Version) -> Result<(), String> {
+pub(crate) fn check_module_location(
+    loc: &RegistryLocation,
+    module: &Version,
+) -> Result<(), String> {
     if loc.repository.is_empty() {
-        return Err(format!("module {module} unexpectedly resolved to empty location"));
+        return Err(format!(
+            "module {module} unexpectedly resolved to empty location"
+        ));
     }
     if loc.tag.is_empty() {
-        return Err(format!("module {module} unexpectedly resolved to empty tag"));
+        return Err(format!(
+            "module {module} unexpectedly resolved to empty tag"
+        ));
     }
     Ok(())
 }
@@ -1069,7 +1120,9 @@ fn digest_parts(digest: &str) -> Option<(&str, &str)> {
         _ => return None,
     };
     (value.len() == length
-        && value.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()))
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()))
     .then_some((algorithm, value))
 }
 
@@ -1105,10 +1158,13 @@ fn response_digest<'a>(
     if is_valid_digest(digest) {
         Ok(digest)
     } else {
-        Err(tags_error(loc, format!(
-            "invalid descriptor in response: bad digest {} found in response",
-            go_quote(digest, '"')
-        )))
+        Err(tags_error(
+            loc,
+            format!(
+                "invalid descriptor in response: bad digest {} found in response",
+                go_quote(digest, '"')
+            ),
+        ))
     }
 }
 
@@ -1118,11 +1174,15 @@ fn ranged_blob_size(
 ) -> Result<u64, LoaderError> {
     let invalid = |detail| tags_error(loc, format!("invalid descriptor in response: {detail}"));
     if response.status() == StatusCode::PARTIAL_CONTENT {
-        let range = response.headers().get("content-range")
+        let range = response
+            .headers()
+            .get("content-range")
             .and_then(|value| value.to_str().ok())
             .filter(|value| !value.is_empty())
             .ok_or_else(|| invalid("no Content-Range in partial content response".to_owned()))?;
-        range.rsplit_once('/').and_then(|(_, size)| size.parse().ok())
+        range
+            .rsplit_once('/')
+            .and_then(|(_, size)| size.parse().ok())
             .ok_or_else(|| invalid(format!("malformed Content-Range {}", go_quote(range, '"'))))
     } else {
         content_length(response).ok_or_else(|| invalid("unknown content length".to_owned()))
@@ -1137,7 +1197,13 @@ fn content_length(response: &Response<ureq::Body>) -> Option<u64> {
     if gzip_response(response) {
         return None;
     }
-    response.headers().get("content-length")?.to_str().ok()?.parse().ok()
+    response
+        .headers()
+        .get("content-length")?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()
 }
 
 fn check_identity_encoding(
@@ -1158,7 +1224,10 @@ fn check_identity_encoding(
     Ok(())
 }
 
-fn upload_location(loc: &RegistryLocation, response: &Response<ureq::Body>) -> Result<String, LoaderError> {
+fn upload_location(
+    loc: &RegistryLocation,
+    response: &Response<ureq::Body>,
+) -> Result<String, LoaderError> {
     let header = response
         .headers()
         .get("location")
@@ -1299,9 +1368,7 @@ fn resolve_http_url(current: &Uri, link: &str) -> Option<String> {
     }
     let mut parts = uri.into_parts();
     parts.path_and_query = Some(normalized.parse().ok()?);
-    Uri::from_parts(parts)
-        .ok()
-        .map(|uri| uri.to_string())
+    Uri::from_parts(parts).ok().map(|uri| uri.to_string())
 }
 
 fn escape_query(value: &str) -> String {
@@ -1365,9 +1432,9 @@ fn read_raw_manifest(
     // A registry may return a digest computed using a different algorithm.
     // Verify both independently, hashing only once if the values coincide.
     if !digest_matches(reference, &bytes)
-        || header_digest.as_deref().is_some_and(|header| {
-            header != reference && !digest_matches(header, &bytes)
-        })
+        || header_digest
+            .as_deref()
+            .is_some_and(|header| header != reference && !digest_matches(header, &bytes))
     {
         // Without a length, ociclient buffers the body and checks it before returning.
         return Err(if known_length {
@@ -1420,7 +1487,13 @@ fn check_oci_get(
     let status = response.status();
     if !status.is_success() {
         let body = read_http_body(&mut response, 64 * 1024).unwrap_or_default();
-        return Err(oci_get_error(loc, status, &body, response.headers(), lookup));
+        return Err(oci_get_error(
+            loc,
+            status,
+            &body,
+            response.headers(),
+            lookup,
+        ));
     }
     if status != StatusCode::OK {
         return Err(LoaderError::RegistryError {
@@ -1445,9 +1518,9 @@ fn oci_get_error(
     let oci = first_wire_error(body, headers);
     if let Some((module, version)) = lookup
         && (matches!(status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN)
-            || oci.as_ref().is_some_and(|err| {
-                matches!(err.code.as_str(), "NAME_UNKNOWN" | "NAME_INVALID")
-            }))
+            || oci
+                .as_ref()
+                .is_some_and(|err| matches!(err.code.as_str(), "NAME_UNKNOWN" | "NAME_INVALID")))
     {
         return LoaderError::ModuleNotFound {
             module: module.to_owned(),
@@ -1475,7 +1548,11 @@ pub(crate) fn http_error_message(status: StatusCode, body: &[u8], headers: &Head
 
 /// Formats an HTTP error from its raw body, without OCI error parsing, as Go's
 /// `ociregistry.NewHTTPError(nil, ...)` does for token endpoint responses.
-pub(crate) fn http_error_raw_message(status: StatusCode, body: &[u8], headers: &HeaderMap) -> String {
+pub(crate) fn http_error_raw_message(
+    status: StatusCode,
+    body: &[u8],
+    headers: &HeaderMap,
+) -> String {
     http_error_message_with_oci(status, body, None, headers)
 }
 
@@ -1485,15 +1562,24 @@ fn first_wire_error(body: &[u8], headers: &HeaderMap) -> Option<WireError> {
 
 /// Parses OCI error codes from a JSON error response; other bodies are reported verbatim.
 fn wire_errors(body: &[u8], headers: &HeaderMap) -> Option<Vec<WireError>> {
-    let content_type = headers.get("content-type").and_then(|value| value.to_str().ok());
+    let content_type = headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok());
     if !content_type.is_some_and(is_json_media_type) {
         return None;
     }
-    serde_json::from_slice::<WireErrors>(body).ok().map(|response| response.errors)
+    serde_json::from_slice::<WireErrors>(body)
+        .ok()
+        .map(|response| response.errors)
 }
 
 fn normalize_media_type(content_type: &str) -> String {
-    content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase()
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
 }
 
 /// Ports ociclient's `isJSONMediaType`: `application/json` or an `application/*+json` suffix.
@@ -1542,7 +1628,9 @@ fn http_error_message_with_oci(
         message.push_str(": ");
         message.push_str(&detail);
     }
-    if let Some(value) = headers.get("retry-after").and_then(|value| value.to_str().ok())
+    if let Some(value) = headers
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
         && let Some(after) = retry_after(value)
     {
         let _ = write!(message, " (retry after {after})");
@@ -1587,8 +1675,6 @@ pub(crate) fn verify_digest(digest: &str, bytes: &[u8], host: &str) -> Result<()
     }
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1598,13 +1684,19 @@ mod tests {
 
     #[test]
     fn pagination_links_resolve_against_previous_page() {
-        let current = "https://example.com/v2/module/tags/list?n=1000".parse().unwrap();
+        let current = "https://example.com/v2/module/tags/list?n=1000"
+            .parse()
+            .unwrap();
         assert_eq!(
             tags_next_url(&current, r#"<?last=v0.1.0&n=1000>; rel="next""#).unwrap(),
             "https://example.com/v2/module/tags/list?last=v0.1.0&n=1000"
         );
         assert_eq!(
-            tags_next_url(&current, r#"</v2/module/tags/list?last=v0.1.0>; rel="next""#).unwrap(),
+            tags_next_url(
+                &current,
+                r#"</v2/module/tags/list?last=v0.1.0>; rel="next""#
+            )
+            .unwrap(),
             "https://example.com/v2/module/tags/list?last=v0.1.0"
         );
         assert_eq!(

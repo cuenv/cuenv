@@ -84,7 +84,8 @@ fn parse_module_file(path: &Path, source: &str, strict: bool) -> Result<ModuleFi
 }
 
 fn init_with_path(path: &Path, file: &ModuleFile, strict: bool) -> Result<(), ModFileError> {
-    init(file, strict).map_err(|err| format!("invalid module file {}: {err}", path.display()).into())
+    init(file, strict)
+        .map_err(|err| format!("invalid module file {}: {err}", path.display()).into())
 }
 
 /// Returns the module path, defaulting an omitted major version to `@v0`.
@@ -120,11 +121,14 @@ fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile
     let doc = ModuleSource::new(path, source, &parsed, &arena);
     let mut declared_version = None;
     if let Some(language) = fields.get("language") {
-        let language = language.as_struct()
+        let language = language
+            .as_struct()
             .ok_or_else(|| doc.language_type(&["language"], language, "struct"))?;
         if let Some(version) = language.get("version") {
-            declared_version = Some(version.as_str()
-                .ok_or_else(|| doc.language_type(&["language", "version"], version, "string"))?);
+            declared_version =
+                Some(version.as_str().ok_or_else(|| {
+                    doc.language_type(&["language", "version"], version, "string")
+                })?);
         }
     }
     if declared_version == Some("") && !default_language.is_empty() {
@@ -201,10 +205,14 @@ fn validate_schema(
         ],
     )?;
     if let Some(value) = fields.get("module").filter(|v| v.as_str().is_none()) {
-        return Err(doc.conflict(&["module"], value, &[
-            ("string", "\"\"", &["72:22"]),
-            ("string", "string", &["72:12", "128:12"]),
-        ]));
+        return Err(doc.conflict(
+            &["module"],
+            value,
+            &[
+                ("string", "\"\"", &["72:22"]),
+                ("string", "string", &["72:12", "128:12"]),
+            ],
+        ));
     }
     if let Some(value) = fields.get("description").filter(|v| v.as_str().is_none()) {
         return Err(doc.conflict(&["description"], value, &[("string", "string", &["86:17"])]));
@@ -222,10 +230,15 @@ fn validate_schema(
                 with_gate(error, "source", "v0.9.0-alpha.0", "50:18")
             }
         };
-        let source = source.as_struct().ok_or_else(|| gated(doc.conflict(&["source"], source, &[
-            ("struct", "{kind!:(\"self\"|\"git\")}", &["83:12", "155:11"]),
-        ])))?;
-        let check_kind = || match source.get("kind") {
+        let source = source.as_struct().ok_or_else(|| {
+            gated(doc.conflict(
+                &["source"],
+                source,
+                &[("struct", "{kind!:(\"self\"|\"git\")}", &["83:12", "155:11"])],
+            ))
+        })?;
+        let check_kind = || {
+            match source.get("kind") {
             Some(ModValue::Str(kind)) => {
                 doc.source_kind(kind).map(drop).map_err(|error| gated(error.into()))
             }
@@ -234,6 +247,7 @@ fn validate_schema(
                 ("string", "\"git\"", &["83:12", "166:19"]),
                 ("string", "\"self\"", &["83:12", "166:10"]),
             ]))),
+        }
         };
         // A gated kind conflict outranks an unknown field, as Go's error ordering does.
         if !allows_source {
@@ -245,9 +259,13 @@ fn validate_schema(
     let Some(deps) = fields.get("deps") else {
         return Ok(());
     };
-    let deps = deps.as_struct().ok_or_else(|| doc.conflict(&["deps"], deps, &[
-        ("struct", "{[#Module]:#Dep}", &["89:10"]),
-    ]))?;
+    let deps = deps.as_struct().ok_or_else(|| {
+        doc.conflict(
+            &["deps"],
+            deps,
+            &[("struct", "{[#Module]:#Dep}", &["89:10"])],
+        )
+    })?;
     for (key, dep) in deps {
         let dep = dep.as_struct().ok_or_else(|| {
             let constraint = if allows_replaces {
@@ -259,19 +277,31 @@ fn validate_schema(
         })?;
         doc.check_fields(dep, &["deps", key], &["v", "default", "replaceWith"])?;
         let key_label = literal::label(key);
-        if let Some(value) = dep.get("default").filter(|v| !matches!(v, ModValue::Bool(_))) {
-            return Err(doc.conflict(&["deps", key, "default"], value, &[
-                ("bool", "bool", &["89:21", "110:14"]),
-            ]));
+        if let Some(value) = dep
+            .get("default")
+            .filter(|v| !matches!(v, ModValue::Bool(_)))
+        {
+            return Err(doc.conflict(
+                &["deps", key, "default"],
+                value,
+                &[("bool", "bool", &["89:21", "110:14"])],
+            ));
         }
         if let Some(value) = dep.get("replaceWith").filter(|v| v.as_str().is_none()) {
-            let error = doc.conflict(&["deps", key, "replaceWith"], value, &[
-                ("string", "string", &["89:21", "122:18"]),
-            ]);
+            let error = doc.conflict(
+                &["deps", key, "replaceWith"],
+                value,
+                &[("string", "string", &["89:21", "122:18"])],
+            );
             return Err(if allows_replaces {
                 error
             } else {
-                with_gate(error, &format!("deps.{key_label}.replaceWith"), "v0.17.0", "62:17")
+                with_gate(
+                    error,
+                    &format!("deps.{key_label}.replaceWith"),
+                    "v0.17.0",
+                    "62:17",
+                )
             });
         }
         let dep_field = format!("deps.{key_label}.v");
@@ -335,10 +365,7 @@ impl<'a> ModuleSource<'a> {
         })
     }
 
-    fn validate_custom(
-        &self,
-        fields: &BTreeMap<String, ModValue>,
-    ) -> Result<(), ModFileError> {
+    fn validate_custom(&self, fields: &BTreeMap<String, ModValue>) -> Result<(), ModFileError> {
         let Some(custom) = fields.get("custom") else {
             return Ok(());
         };
@@ -377,9 +404,14 @@ impl<'a> ModuleSource<'a> {
         let (repr, kind) = value_for_diagnostic(value);
         let mut error = String::new();
         if constraints.len() > 1 {
-            error = format!("{field}: {} errors in empty disjunction:\n", constraints.len());
+            error = format!(
+                "{field}: {} errors in empty disjunction:\n",
+                constraints.len()
+            );
         }
-        for (index, &(expected_kind, expected_value, schema_positions)) in constraints.iter().enumerate() {
+        for (index, &(expected_kind, expected_value, schema_positions)) in
+            constraints.iter().enumerate()
+        {
             if index > 0 {
                 error.push('\n');
             }
@@ -435,13 +467,23 @@ impl<'a> ModuleSource<'a> {
         let gate = |path: &[&str], need: &str| {
             let offset = field_span(self.arena, self.decls, path, false).map(|span| span.start);
             let field = display_path(path);
-            (offset, format!("invalid module file: {field}: not allowed at this language version; need at least {need}"))
+            (
+                offset,
+                format!(
+                    "invalid module file: {field}: not allowed at this language version; need at least {need}"
+                ),
+            )
         };
         let mut gates = Vec::new();
         // An invalid source is a conflict as well, reported with the gate (see validate_schema).
-        let valid_source = fields.get("source").and_then(ModValue::as_struct).is_some_and(|source| {
-            source.get("kind").is_none_or(|kind| matches!(kind.as_str(), Some("self" | "git")))
-        });
+        let valid_source = fields
+            .get("source")
+            .and_then(ModValue::as_struct)
+            .is_some_and(|source| {
+                source
+                    .get("kind")
+                    .is_none_or(|kind| matches!(kind.as_str(), Some("self" | "git")))
+            });
         if valid_source && !allows_source(version) {
             gates.push(gate(&["source"], "v0.9.0-alpha.0"));
         }
@@ -455,12 +497,15 @@ impl<'a> ModuleSource<'a> {
                 }
             }
         }
-        gates.into_iter().min_by_key(|(offset, _)| *offset).map(|(_, message)| message)
+        gates
+            .into_iter()
+            .min_by_key(|(offset, _)| *offset)
+            .map(|(_, message)| message)
     }
 
     fn location(&self, field: &[&str], value: bool) -> String {
-        let offset = field_span(self.arena, self.decls, field, value)
-            .map_or(0, |span| span.start as usize);
+        let offset =
+            field_span(self.arena, self.decls, field, value).map_or(0, |span| span.start as usize);
         data::location(self.path, self.source, offset)
     }
 }
@@ -496,14 +541,18 @@ pub(super) fn value_for_diagnostic(value: &ModValue) -> (String, &'static str) {
         ModValue::Bool(value) => (value.to_string(), "bool"),
         ModValue::Null => ("null".into(), "null"),
         ModValue::Struct(fields) => {
-            let fields = fields.iter()
-                .map(|(key, value)| format!("{}:{}", literal::label(key), value_for_diagnostic(value).0))
+            let fields = fields
+                .iter()
+                .map(|(key, value)| {
+                    format!("{}:{}", literal::label(key), value_for_diagnostic(value).0)
+                })
                 .collect::<Vec<_>>()
                 .join(",");
             (format!("{{{fields}}}"), "struct")
         }
         ModValue::List(items) => {
-            let items = items.iter()
+            let items = items
+                .iter()
                 .map(|value| value_for_diagnostic(value).0)
                 .collect::<Vec<_>>()
                 .join(",");

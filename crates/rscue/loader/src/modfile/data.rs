@@ -7,13 +7,13 @@ use std::path::Path;
 use rscue_core::num::check_cue_decimal_range;
 use rscue_core::{FileId, Severity, Span, Spanned, StrId, VecDiagnosticSink, parse_cue_number};
 use rscue_parser::{
-    AstArena, Decl, DeclId, EmbeddingKind, Expr, ExprId, FieldConstraint, FieldLabel, FieldLabelKind,
-    UnaryOp,
+    AstArena, Decl, DeclId, EmbeddingKind, Expr, ExprId, FieldConstraint, FieldLabel,
+    FieldLabelKind, UnaryOp,
 };
 use smallvec::SmallVec;
 
-use super::{ModValue, literal};
 use super::tidy::value_for_diagnostic;
+use super::{ModValue, literal};
 use crate::error::LoaderError;
 use crate::module::{go_is_print, go_quote};
 
@@ -157,7 +157,12 @@ fn decode_root(
     arena: &AstArena,
     legacy: bool,
 ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
-    let mut decoder = Decoder { path, source, arena, field_path: String::new() };
+    let mut decoder = Decoder {
+        path,
+        source,
+        arena,
+        field_path: String::new(),
+    };
     let value = decoder.fields(arena.decl_list(file.decls), file.span)?;
     let origin = value.origin;
     match decoder.resolve(value)? {
@@ -194,7 +199,12 @@ struct Value<'a> {
 
 impl<'a> Value<'a> {
     fn new(origin: Origin<'a>, data: Data<'a>) -> Self {
-        Self { origin, data, conflicts: Vec::new(), kind_mismatch: false }
+        Self {
+            origin,
+            data,
+            conflicts: Vec::new(),
+            kind_mismatch: false,
+        }
     }
 }
 
@@ -246,7 +256,9 @@ impl<'a> Decoder<'a> {
                     let field = self.arena.field(*id);
                     let labels = self.arena.field_labels(field.labels);
                     let (first, rest) = labels.split_first().expect("field has a label");
-                    let Some(key @ (_, hidden)) = self.label(first) else { continue };
+                    let Some(key @ (_, hidden)) = self.label(first) else {
+                        continue;
+                    };
                     let optional = first.constraint == FieldConstraint::Optional;
                     if !hidden && !optional {
                         let existing = value.get_or_insert_with(empty);
@@ -291,17 +303,24 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    fn field_value(&mut self, labels: &'a [FieldLabel], id: ExprId) -> Result<Value<'a>, LoaderError> {
+    fn field_value(
+        &mut self,
+        labels: &'a [FieldLabel],
+        id: ExprId,
+    ) -> Result<Value<'a>, LoaderError> {
         let Some((label, rest)) = labels.split_first() else {
             return self.value(id);
         };
         let mut fields = BTreeMap::new();
         if let Some(key) = self.label(label) {
-            fields.insert(key, SmallVec::from_buf([FieldExpr {
-                labels: rest,
-                value: id,
-                optional: label.constraint == FieldConstraint::Optional,
-            }]));
+            fields.insert(
+                key,
+                SmallVec::from_buf([FieldExpr {
+                    labels: rest,
+                    value: id,
+                    optional: label.constraint == FieldConstraint::Optional,
+                }]),
+            );
         }
         Ok(Value::new(Origin::Chain(labels, id), Data::Struct(fields)))
     }
@@ -326,7 +345,11 @@ impl<'a> Decoder<'a> {
             }
             let mut exprs = exprs.into_iter();
             let first = exprs.next().expect("field has at least one conjunct");
-            let label = if hidden { name.into() } else { literal::label(name) };
+            let label = if hidden {
+                name.into()
+            } else {
+                literal::label(name)
+            };
             push_field(&mut self.field_path, &label);
             let mut value = self.field_value(first.labels, first.value)?;
             for expr in exprs {
@@ -346,7 +369,12 @@ impl<'a> Decoder<'a> {
     }
 
     fn resolve(&mut self, value: Value<'a>) -> Result<ModValue, LoaderError> {
-        let Value { data, conflicts, kind_mismatch, .. } = value;
+        let Value {
+            data,
+            conflicts,
+            kind_mismatch,
+            ..
+        } = value;
         if kind_mismatch {
             return self.finish_conflicts(conflicts, None);
         }
@@ -388,7 +416,10 @@ impl<'a> Decoder<'a> {
                     .iter()
                     .map(|&id| self.value(id))
                     .collect::<Result<_, _>>()?;
-                Data::List { items, len: exprs.len() }
+                Data::List {
+                    items,
+                    len: exprs.len(),
+                }
             }
             _ => Data::Scalar(self.literal(id)?),
         };
@@ -434,7 +465,13 @@ impl<'a> Decoder<'a> {
             (Data::Struct(existing), Data::Struct(incoming)) => {
                 extend_fields(existing, std::mem::take(incoming));
             }
-            (Data::List { items, len }, Data::List { items: incoming_items, len: incoming_len }) => {
+            (
+                Data::List { items, len },
+                Data::List {
+                    items: incoming_items,
+                    len: incoming_len,
+                },
+            ) => {
                 if len != incoming_len {
                     let mut lengths = [*len, *incoming_len];
                     lengths.sort_unstable();
@@ -460,7 +497,9 @@ impl<'a> Decoder<'a> {
                 let (b, b_kind) = self.describe(&incoming);
                 existing.kind_mismatch = a_kind != b_kind;
                 let message = if existing.kind_mismatch {
-                    format!("conflicting values {a} and {b} (mismatched types {a_kind} and {b_kind})")
+                    format!(
+                        "conflicting values {a} and {b} (mismatched types {a_kind} and {b_kind})"
+                    )
                 } else {
                     format!("conflicting values {b} and {a}")
                 };
@@ -504,7 +543,11 @@ impl<'a> Decoder<'a> {
             let [first, second] = c.spans;
             (first.start == second.start).then_some(first.start)
         };
-        conflicts.sort_by(|a, b| primary(a).cmp(&primary(b)).then_with(|| a.message.cmp(&b.message)));
+        conflicts.sort_by(|a, b| {
+            primary(a)
+                .cmp(&primary(b))
+                .then_with(|| a.message.cmp(&b.message))
+        });
         conflicts.dedup_by(|a, b| primary(a) == primary(b) && a.message == b.message);
         let mut messages: Vec<_> = child.into_iter().collect();
         for conflict in conflicts {
@@ -518,7 +561,11 @@ impl<'a> Decoder<'a> {
         if !self.field_path.is_empty() {
             let _ = write!(diagnostic, "{}: ", self.field_path);
         }
-        let _ = write!(diagnostic, "invalid module file syntax: {}:", conflict.message);
+        let _ = write!(
+            diagnostic,
+            "invalid module file syntax: {}:",
+            conflict.message
+        );
         let [first, second] = conflict.spans;
         let _ = write!(diagnostic, "\n    {}", self.position(first));
         if first.start != second.start {
@@ -534,17 +581,19 @@ impl<'a> Decoder<'a> {
     // Go prints the source struct's conjuncts, including the embedding and
     // fields that may not appear in the decoded data (such as optional fields).
     fn struct_text(&self, decls: &[DeclId]) -> String {
-        let values = decls.iter().filter_map(|decl| match self.arena.decl(*decl) {
-            Decl::Field(id) => {
-                let field = self.arena.field(*id);
-                self.field_text(self.arena.field_labels(field.labels), field.value)
-            }
-            Decl::Embedding(embedding) => match embedding.kind {
-                EmbeddingKind::Expr(expr) => Some(self.expr_text(expr)),
+        let values = decls
+            .iter()
+            .filter_map(|decl| match self.arena.decl(*decl) {
+                Decl::Field(id) => {
+                    let field = self.arena.field(*id);
+                    self.field_text(self.arena.field_labels(field.labels), field.value)
+                }
+                Decl::Embedding(embedding) => match embedding.kind {
+                    EmbeddingKind::Expr(expr) => Some(self.expr_text(expr)),
+                    _ => None,
+                },
                 _ => None,
-            },
-            _ => None,
-        });
+            });
         format!("{{{}}}", values.collect::<Vec<_>>().join(","))
     }
 
@@ -573,7 +622,11 @@ impl<'a> Decoder<'a> {
         match self.arena.expr(id) {
             Expr::Struct(body) => self.struct_text(self.arena.decl_list(body.decls)),
             Expr::List(list) => {
-                let values = self.arena.expr_list(list.elems).iter().map(|&id| self.expr_text(id));
+                let values = self
+                    .arena
+                    .expr_list(list.elems)
+                    .iter()
+                    .map(|&id| self.expr_text(id));
                 format!("[{}]", values.collect::<Vec<_>>().join(","))
             }
             expr => self.literal(id).map_or_else(
@@ -742,11 +795,8 @@ impl DataMode<'_> {
             }
             Expr::Int(value) => self.check_number(value.raw, span),
             Expr::Float(value) => self.check_number(value.raw, span),
-            Expr::String(_)
-            | Expr::Bytes(_)
-            | Expr::Bool { .. }
-            | Expr::Null(_)
-            | Expr::Bad(_) => {}
+            Expr::String(_) | Expr::Bytes(_) | Expr::Bool { .. } | Expr::Null(_) | Expr::Bad(_) => {
+            }
             Expr::Ident(_) | Expr::Selector { .. } | Expr::Alias { .. } => {
                 self.disallow(span, "references");
             }

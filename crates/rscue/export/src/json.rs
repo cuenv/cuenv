@@ -293,9 +293,13 @@ mod tests {
         let obj = MaterializedValue::Struct(
             MaterializedStruct::new().with_field("k", MaterializedValue::int(1)),
         );
-        let out = JsonExporter::new(JsonOptions::pretty().with_indent(2).with_trailing_newline(false))
-            .export_to_string(&obj)
-            .unwrap();
+        let out = JsonExporter::new(
+            JsonOptions::pretty()
+                .with_indent(2)
+                .with_trailing_newline(false),
+        )
+        .export_to_string(&obj)
+        .unwrap();
         assert_eq!(out, "{\n  \"k\": 1\n}");
     }
 

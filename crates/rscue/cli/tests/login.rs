@@ -121,9 +121,12 @@ fn login_reports_an_unavailable_config_directory() {
     };
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
-    assert_eq!(stderr(&out), format!(
-        "cannot find the path to store CUE registry logins: cannot determine system config directory (consider setting $CUE_CONFIG_DIR): {reason}\n"
-    ));
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "cannot find the path to store CUE registry logins: cannot determine system config directory (consider setting $CUE_CONFIG_DIR): {reason}\n"
+        )
+    );
 }
 
 /// Registry parse errors print as Go `cue` v0.18.0 prints them: bare for the argument, which has

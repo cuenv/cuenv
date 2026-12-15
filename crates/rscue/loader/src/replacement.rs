@@ -72,7 +72,10 @@ pub(crate) fn canonical_import_path(
     for prefix in prefixes {
         if let Some(original) = reverse.get(prefix) {
             let rewritten = format!("{original}{}", &import.path[prefix.len()..]);
-            let rewritten = module::ImportPath { path: &rewritten, ..import };
+            let rewritten = module::ImportPath {
+                path: &rewritten,
+                ..import
+            };
             return Some(rewritten.canonical().to_string());
         }
     }
@@ -97,7 +100,10 @@ pub(crate) fn replace_target(value: &str) -> Result<Target<'_>, ReplacementError
                 source,
             }
         })?;
-        return Ok(Target::Module { base: value, version: "" });
+        return Ok(Target::Module {
+            base: value,
+            version: "",
+        });
     }
     if !semver::is_major(version) && semver::canonical(version) != version {
         return Err(ReplacementError::InvalidVersion {
@@ -129,7 +135,9 @@ fn has_windows_volume(value: &str) -> bool {
         _ => return false,
     }
     match parts.next() {
-        Some(part) if part.eq_ignore_ascii_case("UNC") || part.eq_ignore_ascii_case("GLOBALROOT") => {
+        Some(part)
+            if part.eq_ignore_ascii_case("UNC") || part.eq_ignore_ascii_case("GLOBALROOT") =>
+        {
             parts.take(2).all(|part| part != "..")
         }
         part => part != Some(".."),

@@ -25,15 +25,16 @@ use crate::traits::{CliContext, OutputSink};
 
 /// Runs the `rscue` CLI using process arguments, stdout, stderr, and working directory.
 pub fn run() -> i32 {
-    let use_color =
-        std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let use_color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let renderer = RichDiagnosticRenderer::new().with_color(use_color);
     let mut stdout = StdoutSink::new();
     let mut stderr = StderrSink::new();
     let cwd = match std::env::current_dir() {
         Ok(d) => d,
         Err(err) => {
-            let _ = stderr.write_str(&format!("error: failed to determine working directory: {err}\n"));
+            let _ = stderr.write_str(&format!(
+                "error: failed to determine working directory: {err}\n"
+            ));
             let _ = stderr.flush();
             return 1;
         }

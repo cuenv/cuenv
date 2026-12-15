@@ -1,6 +1,8 @@
 //! CUE `"path"` standard library package.
 
-use rscue_core::value::{BottomKind, MaterializedList, MaterializedValue, ValidatorError, ValueView};
+use rscue_core::value::{
+    BottomKind, MaterializedList, MaterializedValue, ValidatorError, ValueView,
+};
 
 use crate::helpers::{require_str, require_string_list};
 use crate::traits::{DefaultStdlibPackage, StdlibPackage};
@@ -38,8 +40,8 @@ impl OsKind {
     fn parse(s: &str) -> Result<Self, ValidatorError> {
         match s {
             "unix" | "aix" | "android" | "darwin" | "dragonfly" | "freebsd" | "hurd"
-            | "illumos" | "ios" | "js" | "linux" | "nacl" | "netbsd" | "openbsd"
-            | "solaris" | "zos" => Ok(Self::Unix),
+            | "illumos" | "ios" | "js" | "linux" | "nacl" | "netbsd" | "openbsd" | "solaris"
+            | "zos" => Ok(Self::Unix),
             "windows" => Ok(Self::Windows),
             "plan9" => Ok(Self::Plan9),
             _ => Err(ValidatorError::new(
@@ -198,11 +200,7 @@ fn path_clean(path: &str, os: OsKind) -> String {
         }
         out.push_str(part);
     }
-    if out.is_empty() {
-        ".".to_string()
-    } else {
-        out
-    }
+    if out.is_empty() { ".".to_string() } else { out }
 }
 
 fn from_slash_str(s: &str, os: OsKind) -> String {
@@ -413,13 +411,12 @@ fn split_list(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
     let os_s = require_str(args[1], "path.SplitList os")?;
     let os = OsKind::parse(os_s)?;
     if path.is_empty() {
-        return Ok(MaterializedValue::List(MaterializedList::closed(Vec::new())));
+        return Ok(MaterializedValue::List(
+            MaterializedList::closed(Vec::new()),
+        ));
     }
     let sep = os.list_sep();
-    let elems = path
-        .split(sep)
-        .map(MaterializedValue::string)
-        .collect();
+    let elems = path.split(sep).map(MaterializedValue::string).collect();
     Ok(MaterializedValue::List(MaterializedList::closed(elems)))
 }
 

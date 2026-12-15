@@ -136,5 +136,10 @@ fn bench_issue_4540(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_issue_4512, bench_issue_4513, bench_issue_4540);
+criterion_group!(
+    benches,
+    bench_issue_4512,
+    bench_issue_4513,
+    bench_issue_4540
+);
 criterion_main!(benches);

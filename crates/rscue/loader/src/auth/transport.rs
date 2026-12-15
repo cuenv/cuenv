@@ -91,24 +91,39 @@ pub(crate) fn transport_error(uri: &Uri, error: &ureq::Error) -> String {
     if let Some(host) = uri.host() {
         match error {
             // rustls rejects the HTTP status line as an invalid TLS record.
-            ureq::Error::Io(error) if uri.scheme_str() == Some("https")
-                && error.kind() == ErrorKind::InvalidData
-                && error.to_string() == "received corrupt message of type InvalidContentType" =>
+            ureq::Error::Io(error)
+                if uri.scheme_str() == Some("https")
+                    && error.kind() == ErrorKind::InvalidData
+                    && error.to_string()
+                        == "received corrupt message of type InvalidContentType" =>
             {
                 return "http: server gave HTTP response to HTTPS client".to_owned();
             }
             ureq::Error::Io(error) if error.kind() == ErrorKind::ConnectionRefused => {
                 let port = uri.port_u16().unwrap_or_else(|| {
-                    if uri.scheme_str() == Some("https") { 443 } else { 80 }
+                    if uri.scheme_str() == Some("https") {
+                        443
+                    } else {
+                        80
+                    }
                 });
                 return format!("dial tcp {host}:{port}: connect: connection refused");
             }
             ureq::Error::HostNotFound => return format!("dial tcp: lookup {host}: no such host"),
             // ToSocketAddrs wraps getaddrinfo's error without preserving its code.
-            ureq::Error::Io(error) if matches!(
-                error.to_string().strip_prefix("failed to lookup address information: "),
-                Some("nodename nor servname provided, or not known" | "Name or service not known")
-            ) => return format!("dial tcp: lookup {host}: no such host"),
+            ureq::Error::Io(error)
+                if matches!(
+                    error
+                        .to_string()
+                        .strip_prefix("failed to lookup address information: "),
+                    Some(
+                        "nodename nor servname provided, or not known"
+                            | "Name or service not known"
+                    )
+                ) =>
+            {
+                return format!("dial tcp: lookup {host}: no such host");
+            }
             _ => {}
         }
     }

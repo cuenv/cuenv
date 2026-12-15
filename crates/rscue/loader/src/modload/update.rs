@@ -95,7 +95,11 @@ fn resolve_update_versions(
     let updates = queries
         .iter()
         .map(|query| {
-            resolve_module_version(|path| registry.module_versions(path), Some(&roots.defaults), query)
+            resolve_module_version(
+                |path| registry.module_versions(path),
+                Some(&roots.defaults),
+                query,
+            )
         })
         .collect::<Result<Vec<_>, _>>()?;
     if updates.iter().any(|version| version.path() == main.path()) {

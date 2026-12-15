@@ -402,9 +402,7 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
                 let effective_kind = infer_embed_kind(&target_path, spec.kind.as_deref())?;
                 decode_embed_bytes(&data, effective_kind, span, self.hir)
             }
-            EmbedTarget::Glob(pattern) => {
-                self.resolve_embed_glob(base_dir, pattern, &spec, span)
-            }
+            EmbedTarget::Glob(pattern) => self.resolve_embed_glob(base_dir, pattern, &spec, span),
         }
     }
 
@@ -422,9 +420,7 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
             .filter(|s| !s.is_empty() && *s != ".")
             .collect();
         if pat_segs.is_empty() || normalized_pat.ends_with('/') {
-            return Err(EvalError::Embed(format!(
-                "invalid @embed glob {pattern:?}"
-            )));
+            return Err(EvalError::Embed(format!("invalid @embed glob {pattern:?}")));
         }
         for &seg in &pat_segs {
             validate_glob_segment(seg)?;
@@ -569,7 +565,10 @@ fn lexical_normalize(path: &Path) -> PathBuf {
             Component::ParentDir => {
                 if let Some(Component::Normal(_)) = parts.last() {
                     parts.pop();
-                } else if !matches!(parts.last(), Some(Component::RootDir | Component::Prefix(_))) {
+                } else if !matches!(
+                    parts.last(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
                     parts.push(component);
                 }
             }
@@ -582,7 +581,10 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 fn module_relative(module_root: &Path, target: &Path) -> Option<PathBuf> {
     let root_norm = lexical_normalize(module_root);
     let target_norm = lexical_normalize(target);
-    target_norm.strip_prefix(&root_norm).ok().map(Path::to_path_buf)
+    target_norm
+        .strip_prefix(&root_norm)
+        .ok()
+        .map(Path::to_path_buf)
 }
 
 fn crosses_nested_module<F: FileSystem>(fs: &F, base_dir: &Path, target: &Path) -> bool {
@@ -638,8 +640,9 @@ fn decode_embed_bytes(
 ) -> Result<HirExprId, EvalError> {
     match kind {
         EmbedKind::Text => {
-            let text = std::str::from_utf8(bytes)
-                .map_err(|e| EvalError::Embed(format!("@embed text file is not valid UTF-8: {e}")))?;
+            let text = std::str::from_utf8(bytes).map_err(|e| {
+                EvalError::Embed(format!("@embed text file is not valid UTF-8: {e}"))
+            })?;
             let id = hir.intern_str(text);
             Ok(hir.alloc_expr(HirExpr::String { value: id, span }))
         }
@@ -675,9 +678,7 @@ fn materialized_to_hir_expr(
 ) -> HirExprId {
     match value {
         MaterializedValue::Null => hir.alloc_expr(HirExpr::Null(span)),
-        MaterializedValue::Bool(Some(flag)) => {
-            hir.alloc_expr(HirExpr::Bool { value: *flag, span })
-        }
+        MaterializedValue::Bool(Some(flag)) => hir.alloc_expr(HirExpr::Bool { value: *flag, span }),
         MaterializedValue::Int(Some(n)) => hir.alloc_expr(HirExpr::Int {
             value: n.clone(),
             span,
@@ -1042,9 +1043,11 @@ mod tests {
         if out.has_errors() {
             return Err(crate::EvalError::Embed(format!("{:?}", out.diagnostics)));
         }
-        Ok(JsonExporter::new(JsonOptions::compact().with_trailing_newline(false))
-            .export_to_string(&out.value)
-            .expect("json export"))
+        Ok(
+            JsonExporter::new(JsonOptions::compact().with_trailing_newline(false))
+                .export_to_string(&out.value)
+                .expect("json export"),
+        )
     }
 
     #[test]
@@ -1098,14 +1101,19 @@ mod tests {
         let err = eval_json(fs_no_extern, "/proj").unwrap_err().to_string();
         assert!(err.contains("@extern(embed)"), "got: {err}");
 
-        let fs_empty_glob = MemoryFileSystem::new()
-            .with_file("/proj/main.cue", "@extern(embed)\npackage proj\nx: _ @embed(glob=\"*.json\")\n");
+        let fs_empty_glob = MemoryFileSystem::new().with_file(
+            "/proj/main.cue",
+            "@extern(embed)\npackage proj\nx: _ @embed(glob=\"*.json\")\n",
+        );
         let err = eval_json(fs_empty_glob, "/proj").unwrap_err().to_string();
         assert!(err.contains("matched no files"), "got: {err}");
 
         let fs_escape = MemoryFileSystem::new()
             .with_file("/proj/cue.mod/module.cue", "module: \"example.com/proj\"\n")
-            .with_file("/proj/main.cue", "@extern(embed)\npackage proj\nx: _ @embed(file=\"../secret.json\")\n")
+            .with_file(
+                "/proj/main.cue",
+                "@extern(embed)\npackage proj\nx: _ @embed(file=\"../secret.json\")\n",
+            )
             .with_file("/secret.json", "1");
         let err = eval_json(fs_escape, "/proj").unwrap_err().to_string();
         assert!(err.contains("parent directory references"), "got: {err}");

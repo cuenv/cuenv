@@ -250,7 +250,10 @@ fn structs_late_binding_mutual_refs_and_closedness() {
     ] {
         let out = eval_src(bad);
         assert!(
-            out.value.collect_errors().iter().any(|e| e.kind == BottomKind::NotAllowedField),
+            out.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::NotAllowedField),
             "expected NotAllowedField for {bad}, got {:?}",
             out.value.collect_errors()
         );
@@ -520,7 +523,10 @@ fn open_definition_conjunction_in_optional_disjunction() {
     ] {
         let out = eval_src(bad);
         assert!(
-            out.value.collect_errors().iter().any(|e| e.kind == BottomKind::NotAllowedField),
+            out.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::NotAllowedField),
             "expected NotAllowedField for {bad}, got {:?}",
             out.value.collect_errors()
         );
@@ -743,7 +749,10 @@ fn comprehensions_for_if_let_try_fallback_and_patterns() {
     assert_eq!(j["cond_chain"], serde_json::json!({"a": 5, "b": 6}));
     assert_eq!(j["try_opt"]["hit"], serde_json::json!({"val": 1}));
     assert_eq!(j["try_opt"]["miss"], serde_json::json!({"val": "fallback"}));
-    assert_eq!(j["try_opt"]["empty_for"], serde_json::json!({"val": "empty"}));
+    assert_eq!(
+        j["try_opt"]["empty_for"],
+        serde_json::json!({"val": "empty"})
+    );
     assert_eq!(j["pat"], serde_json::json!({"num_a": 10, "num_b": 20}));
     assert_eq!(
         j["alias_pat"],
@@ -874,7 +883,13 @@ fn closed_embedding_cycles_share_only_admitted_fields() {
 fn cycles_and_recursive_optional_schemas() {
     let ref_cyc = eval_src("a: b, b: a");
     assert_eq!(
-        ref_cyc.value.lookup_field("a").unwrap().bottom_info().unwrap().kind,
+        ref_cyc
+            .value
+            .lookup_field("a")
+            .unwrap()
+            .bottom_info()
+            .unwrap()
+            .kind,
         BottomKind::Cycle
     );
 
@@ -977,7 +992,9 @@ fn tags_build_filtering_expr_selection_and_exporters() {
         .with_tag("port=8080")
         .with_tag("debug");
 
-    let out = CueEvaluator::new().eval_fs(make_fs(), root, &["."], &opts).unwrap();
+    let out = CueEvaluator::new()
+        .eval_fs(make_fs(), root, &["."], &opts)
+        .unwrap();
     let json: serde_json::Value = serde_json::from_str(&export_json(&out.value).unwrap()).unwrap();
     assert_eq!(
         json["cfg"],
@@ -993,7 +1010,9 @@ fn tags_build_filtering_expr_selection_and_exporters() {
 
     // `-e` expression selection (must produce zero diagnostics)
     let expr_opts = opts.clone().with_expr("cfg.listen");
-    let expr_out = CueEvaluator::new().eval_fs(make_fs(), root, &["."], &expr_opts).unwrap();
+    let expr_out = CueEvaluator::new()
+        .eval_fs(make_fs(), root, &["."], &expr_opts)
+        .unwrap();
     assert!(
         expr_out.diagnostics.is_empty(),
         "unexpected diagnostics on -e expr eval: {:?}",
@@ -1009,11 +1028,27 @@ fn subsumption_lattice_relations() {
     let arena = EvalArena::new();
     let sub = CueSubsumer;
 
-    assert!(sub.subsumes(&VertexValue::int(1i64.into()), &VertexValue::int_type(), &arena));
-    assert!(sub.subsumes(&VertexValue::int_type(), &VertexValue::number_type(), &arena));
-    assert!(sub.subsumes(&VertexValue::float_type(), &VertexValue::number_type(), &arena));
+    assert!(sub.subsumes(
+        &VertexValue::int(1i64.into()),
+        &VertexValue::int_type(),
+        &arena
+    ));
+    assert!(sub.subsumes(
+        &VertexValue::int_type(),
+        &VertexValue::number_type(),
+        &arena
+    ));
+    assert!(sub.subsumes(
+        &VertexValue::float_type(),
+        &VertexValue::number_type(),
+        &arena
+    ));
     assert!(!sub.subsumes(&VertexValue::int_type(), &VertexValue::float_type(), &arena));
-    assert!(!sub.subsumes(&VertexValue::number_type(), &VertexValue::int_type(), &arena));
+    assert!(!sub.subsumes(
+        &VertexValue::number_type(),
+        &VertexValue::int_type(),
+        &arena
+    ));
     assert!(sub.subsumes(&VertexValue::Top, &VertexValue::Top, &arena));
     assert!(!sub.subsumes(&VertexValue::Top, &VertexValue::int_type(), &arena));
 }
@@ -1195,10 +1230,7 @@ fn milestone_a_closedness_comprehensions_lists_and_imports() {
         j5["out_deps"],
         serde_json::json!(r#"{"@a":3,"@p":1,"g":4,"z":2,"@r":5}"#)
     );
-    assert_eq!(
-        j5["out_devs"],
-        serde_json::json!(r#"{"@b":1,"w":2,"m":3}"#)
-    );
+    assert_eq!(j5["out_devs"], serde_json::json!(r#"{"@b":1,"w":2,"m":3}"#));
 
     // 6. Qualified package import (`import "example.com/mod/sub:custompkg"`)
     let root = Path::new("/qualified_import_test");
@@ -1210,10 +1242,7 @@ fn milestone_a_closedness_comprehensions_lists_and_imports() {
         root.join("cue.mod/module.cue"),
         b"module: \"example.com/mod\"\nlanguage: version: \"v0.9.0\"\n",
     );
-    fs.add_file(
-        root.join("sub/defs.cue"),
-        b"package custompkg\n#Val: 42\n",
-    );
+    fs.add_file(root.join("sub/defs.cue"), b"package custompkg\n#Val: 42\n");
     fs.add_file(
         root.join("main.cue"),
         b"package main\nimport \"example.com/mod/sub:custompkg\"\nout: custompkg.#Val\n",
@@ -1221,8 +1250,7 @@ fn milestone_a_closedness_comprehensions_lists_and_imports() {
     let out6 = CueEvaluator::new()
         .eval_fs(fs, root, &["."], &EvalOptions::default())
         .unwrap();
-    let j6: serde_json::Value =
-        serde_json::from_str(&export_json(&out6.value).unwrap()).unwrap();
+    let j6: serde_json::Value = serde_json::from_str(&export_json(&out6.value).unwrap()).unwrap();
     assert_eq!(j6["out"], serde_json::json!(42));
 }
 
@@ -1298,10 +1326,7 @@ fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
         "##,
     );
     assert_eq!(j_builtin_cyc["X"], serde_json::json!("example.com"));
-    assert_eq!(
-        j_builtin_cyc["Y"]["host"],
-        serde_json::json!("example.com")
-    );
+    assert_eq!(j_builtin_cyc["Y"]["host"], serde_json::json!("example.com"));
 
     // 4. Embedded disjunction defaults preserved in comprehension yields (`fulleval/053_issue312`)
     let j_53 = eval_json(
@@ -1449,10 +1474,7 @@ fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
         }
         "##,
     );
-    assert_eq!(
-        j_compbot["p2"]["X"],
-        serde_json::json!("message: hello")
-    );
+    assert_eq!(j_compbot["p2"]["X"], serde_json::json!("message: hello"));
 
     // 13. v0.18.0 language_version disallows embedding siblings inside closed #Defs (`export/023`)
     let v18_emb = CueEvaluator::new()
@@ -1497,7 +1519,10 @@ fn milestone_b_cycles_disjunctions_equality_and_interpolation() {
         out: #Project & { tasks: sub.tasks }
         "#,
     );
-    assert_eq!(j_task["out"]["tasks"]["x"]["command"], serde_json::json!("env"));
+    assert_eq!(
+        j_task["out"]["tasks"]["x"]["command"],
+        serde_json::json!("env")
+    );
 }
 
 #[test]
@@ -1505,7 +1530,9 @@ fn deep_acyclic_chains_and_true_cycle_separation() {
     use std::fmt::Write as _;
 
     // #4512 fan-in DAG (d=40): 2^40 paths if not shared
-    let mut fanin = String::from("#T: {cmd: string, deps?: [...#T]}\ntasks: [string]: #T\ntasks: {\n\ta0: {cmd: \"x\"}\n\tb0: {cmd: \"x\"}\n");
+    let mut fanin = String::from(
+        "#T: {cmd: string, deps?: [...#T]}\ntasks: [string]: #T\ntasks: {\n\ta0: {cmd: \"x\"}\n\tb0: {cmd: \"x\"}\n",
+    );
     for i in 1..=40 {
         let prev = i - 1;
         let _ = writeln!(fanin, "\ta{i}: {{cmd: \"x\", deps: [a{prev}, b{prev}]}}");
@@ -1841,4 +1868,3 @@ fn cuenv_compat_regressions_bugs_1_to_4() {
         "expected deepest branch error path policies[0].allowInfrastucture, got: {msg_text}"
     );
 }
-

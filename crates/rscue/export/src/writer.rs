@@ -1,7 +1,6 @@
 //! Zero-unnecessary-allocation output writer trait and fast buffer adapters.
 
-use std::fmt;
-use std::io;
+use std::{fmt, io};
 
 use crate::error::ExportError;
 
@@ -17,7 +16,10 @@ pub trait FormatWriter {
     /// Writes a single ASCII byte.
     #[inline]
     fn write_byte(&mut self, b: u8) -> Result<(), ExportError> {
-        debug_assert!(b.is_ascii(), "FormatWriter::write_byte expects an ASCII byte");
+        debug_assert!(
+            b.is_ascii(),
+            "FormatWriter::write_byte expects an ASCII byte"
+        );
         let buf = [b];
         self.write_bytes_raw(&buf)
     }
@@ -292,7 +294,7 @@ mod tests {
         s.write_spaces(70).unwrap();
         s.write_tabs(20).unwrap();
         assert_eq!(s.len(), 90);
-        assert!(s.write_byte(0xFF).is_err());
+        assert!(s.write_byte(0xff).is_err());
 
         let mut io_fail = IoFormatWriter(FailingWriter);
         let err = io_fail.write_str("abc").unwrap_err();

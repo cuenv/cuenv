@@ -15,9 +15,7 @@ pub fn dep_versions(file: &ModuleFile) -> Result<Vec<Version>, TidyError> {
     let mut versions = file
         .deps
         .iter()
-        .map(|(path, dep)| {
-            module::new_version(path, dep.v.as_deref().unwrap_or_default())
-        })
+        .map(|(path, dep)| module::new_version(path, dep.v.as_deref().unwrap_or_default()))
         .collect::<Result<Vec<_>, _>>()?;
     versions.sort_by(Version::compare);
     Ok(versions)
@@ -36,13 +34,18 @@ pub fn module_for_import_path(
     };
     let defaults = default_majors(file);
     let mut versions = dep_versions(file)?;
-    versions.push(module::new_version(&crate::modfile::tidy_module_path(file), "")?);
-    for path in module::path_ancestors(&import.path)
-        .take_while(|&path| !path.is_empty() && path != ".")
+    versions.push(module::new_version(
+        &crate::modfile::tidy_module_path(file),
+        "",
+    )?);
+    for path in
+        module::path_ancestors(&import.path).take_while(|&path| !path.is_empty() && path != ".")
     {
-        if let Some(major) = import.major_version.as_deref().or_else(|| {
-            defaults.get(path).map(String::as_str)
-        }) {
+        if let Some(major) = import
+            .major_version
+            .as_deref()
+            .or_else(|| defaults.get(path).map(String::as_str))
+        {
             let qualified = format!("{path}@{major}");
             if let Some(version) = versions.iter().find(|v| v.path() == qualified) {
                 return Ok(Some(version.clone()));
@@ -141,9 +144,7 @@ impl<'a, R: Registry> Requirements<'a, R> {
                     .map(|version| {
                         self.with_summary(version, |summary| summary.versions.clone())
                             .map_err(|error| {
-                                if version.version().is_empty()
-                                    || error.has_registry_context()
-                                {
+                                if version.version().is_empty() || error.has_registry_context() {
                                     error
                                 } else {
                                     error.module_context(format!("{version}: "))

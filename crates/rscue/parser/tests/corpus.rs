@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use rscue_core::{DiagnosticSink, FileId, InMemorySourceMap, SourceFile, SourceMap, VecDiagnosticSink};
+use rscue_core::{
+    DiagnosticSink, FileId, InMemorySourceMap, SourceFile, SourceMap, VecDiagnosticSink,
+};
 use rscue_parser::visit::AstVisitor;
 use rscue_parser::{AstArena, CueParser, ExprId, FieldId, File, Parser};
 

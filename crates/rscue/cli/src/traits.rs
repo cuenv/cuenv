@@ -124,7 +124,11 @@ impl<'a> CliContext<'a> {
                     pos.line,
                     pos.col
                 );
-            } else if self.diag_renderer.render(diag, source_map, &mut buf).is_err() {
+            } else if self
+                .diag_renderer
+                .render(diag, source_map, &mut buf)
+                .is_err()
+            {
                 break;
             }
         }

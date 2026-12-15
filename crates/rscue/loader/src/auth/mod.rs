@@ -30,11 +30,15 @@ fn json_syntax_error(bytes: &[u8], error: &serde_json::Error) -> Option<String> 
         return Some("unexpected end of JSON input".to_owned());
     }
     let message = error.to_string();
-    let line = bytes.split(|&byte| byte == b'\n').nth(error.line().checked_sub(1)?)?;
+    let line = bytes
+        .split(|&byte| byte == b'\n')
+        .nth(error.line().checked_sub(1)?)?;
     let column = error.column().checked_sub(1)?;
     let character = go_quote(&char::from(*line.get(column)?).to_string(), '\'');
     if message.starts_with("expected value at line ") {
-        return Some(format!("invalid character {character} looking for beginning of value"));
+        return Some(format!(
+            "invalid character {character} looking for beginning of value"
+        ));
     }
     if message.starts_with("expected ident at line ") {
         for literal in ["null", "true", "false"] {
@@ -145,7 +149,10 @@ fn read_limited(response: &mut Response<ureq::Body>) -> Result<Vec<u8>, ureq::Er
 /// Go's OCI client decompresses whole gzip responses. A partial response describes encoded bytes.
 pub(crate) fn gzip_response(response: &Response<ureq::Body>) -> bool {
     response.status() != StatusCode::PARTIAL_CONTENT
-        && response.headers().get("content-encoding").is_some_and(|value| value == "gzip")
+        && response
+            .headers()
+            .get("content-encoding")
+            .is_some_and(|value| value == "gzip")
 }
 
 pub(crate) fn read_http_body(

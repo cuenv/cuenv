@@ -322,9 +322,10 @@ pub fn resolve_path(base_dir: &Path, target: &Path) -> PathBuf {
 
 /// Expresses `target` relative to `base_dir` when they share an ancestor.
 pub fn relative_path(base_dir: &Path, target: &Path) -> Option<PathBuf> {
-    let (levels, suffix) = base_dir.ancestors().enumerate().find_map(|(levels, dir)| {
-        target.strip_prefix(dir).ok().map(|suffix| (levels, suffix))
-    })?;
+    let (levels, suffix) = base_dir
+        .ancestors()
+        .enumerate()
+        .find_map(|(levels, dir)| target.strip_prefix(dir).ok().map(|suffix| (levels, suffix)))?;
     let mut relative: PathBuf = std::iter::repeat_n("..", levels).collect();
     relative.push(suffix);
     Some(relative)
@@ -355,10 +356,14 @@ mod tests {
         assert_eq!(pkg.effective_package_name(), Some("schema"));
 
         let redundant = ImportPath::parse("github.com/cuenv/cuenv/schema:schema").unwrap();
-        assert_eq!(redundant.canonical_string(), "github.com/cuenv/cuenv/schema");
+        assert_eq!(
+            redundant.canonical_string(),
+            "github.com/cuenv/cuenv/schema"
+        );
 
-        let tf = ImportPath::parse("registry.terraform.io/cloudflare/cloudflare:cloudflare_provider")
-            .unwrap();
+        let tf =
+            ImportPath::parse("registry.terraform.io/cloudflare/cloudflare:cloudflare_provider")
+                .unwrap();
         assert_eq!(tf.effective_package_name(), Some("cloudflare_provider"));
         assert_eq!(
             tf.canonical_string(),

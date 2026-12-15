@@ -453,10 +453,7 @@ mod tests {
         assert_eq!(map.lookup_line_col(fid, 14), Some(LineCol::new(3, 1)));
         // 'é' is 2 bytes at offset 19..21; offset 21 is 'l' (char col 7: a,:, ,",h,é,l -> 1-based 7)
         let l_offset = src.find("llo").unwrap() as u32;
-        assert_eq!(
-            map.lookup_line_col(fid, l_offset),
-            Some(LineCol::new(3, 7))
-        );
+        assert_eq!(map.lookup_line_col(fid, l_offset), Some(LineCol::new(3, 7)));
         // Mid-UTF-8 byte offset clamps safely back to char boundary without panicking
         let e_acute_offset = src.find('é').unwrap() as u32;
         assert_eq!(
@@ -505,6 +502,9 @@ mod tests {
         let file = crlf_map.get_file(f_crlf).unwrap();
         assert_eq!(file.line_slice(1), Some("a: 1"));
         assert_eq!(file.line_slice(2), Some("b: 2"));
-        assert_eq!(crlf_map.lookup_line_col(f_crlf, 6), Some(LineCol::new(2, 1)));
+        assert_eq!(
+            crlf_map.lookup_line_col(f_crlf, 6),
+            Some(LineCol::new(2, 1))
+        );
     }
 }

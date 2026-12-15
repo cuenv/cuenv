@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use rscue_core::{BottomKind, CueFloat, CueInt, Span, ValueKind, ValueView};
 
 use crate::error::{ExportError, PathNode, format_path};
@@ -198,13 +199,16 @@ fn format_bounds_summary<V: ValueView + ?Sized>(value: &V) -> String {
             let _ = fmt::Write::write_fmt(&mut s, format_args!("{op}"));
             match rhs.kind() {
                 ValueKind::Int if rhs.as_int().is_some() => {
-                    let _ = fmt::Write::write_fmt(&mut s, format_args!("{}", rhs.as_int().unwrap()));
+                    let _ =
+                        fmt::Write::write_fmt(&mut s, format_args!("{}", rhs.as_int().unwrap()));
                 }
                 ValueKind::Float if rhs.as_float().is_some() => {
-                    let _ = fmt::Write::write_fmt(&mut s, format_args!("{}", rhs.as_float().unwrap()));
+                    let _ =
+                        fmt::Write::write_fmt(&mut s, format_args!("{}", rhs.as_float().unwrap()));
                 }
                 ValueKind::String if rhs.as_str().is_some() => {
-                    let _ = fmt::Write::write_fmt(&mut s, format_args!("{:?}", rhs.as_str().unwrap()));
+                    let _ =
+                        fmt::Write::write_fmt(&mut s, format_args!("{:?}", rhs.as_str().unwrap()));
                 }
                 ValueKind::Null => s.push_str("null"),
                 _ => s.push_str("..."),
@@ -313,7 +317,10 @@ mod tests {
             ("0.0", "0.0"),
             ("1.500", "1.500"),
             ("1e-5", "0.00001"),
-            ("1.234567890123456789012345678901234567890", "1.234567890123456789012345678901234567890"),
+            (
+                "1.234567890123456789012345678901234567890",
+                "1.234567890123456789012345678901234567890",
+            ),
         ];
         for (input, expected) in cases {
             let fl = parse_cue_float(input).unwrap();

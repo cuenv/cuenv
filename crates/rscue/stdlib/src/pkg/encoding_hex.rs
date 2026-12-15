@@ -47,9 +47,8 @@ fn encode(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> 
 
 fn decode(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "encoding/hex.Decode s")?;
-    let bytes = hex::decode(s).map_err(|e| {
-        ValidatorError::new(BottomKind::EvalError, format!("hex.Decode: {e}"))
-    })?;
+    let bytes = hex::decode(s)
+        .map_err(|e| ValidatorError::new(BottomKind::EvalError, format!("hex.Decode: {e}")))?;
     Ok(MaterializedValue::bytes(bytes))
 }
 

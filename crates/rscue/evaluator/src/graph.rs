@@ -5,12 +5,12 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use regex::Regex;
 use rscue_core::{
-    Arena, Attr, BottomKind, BoundOp, CueFloat, CueInt, LabelId, PkgId, Span,
-    ValidatorConstraint, VecArena, define_idx,
+    Arena, Attr, BottomKind, BoundOp, CueFloat, CueInt, LabelId, PkgId, Span, ValidatorConstraint,
+    VecArena, define_idx,
 };
 use rscue_hir::{HirExprId, HirPackageId, HirStructId, ScopeKind, UniverseSymbol};
-use rscue_stdlib::BuiltinFn;
 use rscue_parser::FieldConstraint;
+use rscue_stdlib::BuiltinFn;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -53,9 +53,7 @@ pub enum CloseMode {
     },
     /// A field of a closed definition stays closed through ordinary selections.
     /// A postfix spread can explicitly open it.
-    InheritedClosed {
-        allow_embedding_siblings: bool,
-    },
+    InheritedClosed { allow_embedding_siblings: bool },
     /// Explicit `close(expr)` closes only the outermost struct (`from_enclosing_def = false`).
     ShallowClosed,
     /// Struct literals in one close call admit each other's fields, including
@@ -63,14 +61,10 @@ pub enum CloseMode {
     CloseCall { call: HirExprId, env: EnvId },
     /// Explicit `expr...` (`PostfixOpen`): opens the outermost struct and inherited closedness
     /// from its own definition, while explicit nested `#SubDef`s stay closed.
-    PostfixOpened {
-        allow_embedding_siblings: bool,
-    },
+    PostfixOpened { allow_embedding_siblings: bool },
     /// Structural wrapper that avoids closing this struct literal itself while propagating
     /// `InheritedClosed` to its children (used for comprehension yields and `&` under `#Def`).
-    InheritedChildren {
-        allow_embedding_siblings: bool,
-    },
+    InheritedChildren { allow_embedding_siblings: bool },
 }
 
 impl CloseMode {
@@ -214,7 +208,10 @@ impl RegexCache {
             };
         }
         let compiled = global_compile_regex(pattern);
-        let matched = compiled.as_ref().map(|re| re.is_match(text)).map_err(Clone::clone);
+        let matched = compiled
+            .as_ref()
+            .map(|re| re.is_match(text))
+            .map_err(Clone::clone);
         self.entries.insert(pattern.to_string(), compiled);
         matched
     }
@@ -607,8 +604,7 @@ impl StructData {
             let batch = &chains[idx..end];
             idx = end;
 
-            let batch_explicit =
-                head.is_comp || batch.len() > 1 || batch[0].is_explicit;
+            let batch_explicit = head.is_comp || batch.len() > 1 || batch[0].is_explicit;
             if prev_file.is_some_and(|pf| pf != head.file) || head.is_comp {
                 previous.clear();
             }
@@ -812,7 +808,10 @@ impl StructData {
         })
     }
 
-    pub fn iter_export_fields_with<'a>(&'a self, order: &'a [usize]) -> impl Iterator<Item = &'a FieldSlot> {
+    pub fn iter_export_fields_with<'a>(
+        &'a self,
+        order: &'a [usize],
+    ) -> impl Iterator<Item = &'a FieldSlot> {
         let use_perm = order.len() == self.fields.len();
         (0..self.fields.len()).map(move |i| {
             if use_perm {
@@ -924,7 +923,9 @@ impl StructData {
 pub const fn merge_field_constraint(a: FieldConstraint, b: FieldConstraint) -> FieldConstraint {
     match (a, b) {
         (FieldConstraint::None, _) | (_, FieldConstraint::None) => FieldConstraint::None,
-        (FieldConstraint::Required, _) | (_, FieldConstraint::Required) => FieldConstraint::Required,
+        (FieldConstraint::Required, _) | (_, FieldConstraint::Required) => {
+            FieldConstraint::Required
+        }
         (FieldConstraint::Optional, FieldConstraint::Optional) => FieldConstraint::Optional,
     }
 }
@@ -944,7 +945,10 @@ pub enum BuiltinTarget {
     /// Imported standard library package namespace (e.g. `strings`).
     StdlibPkg { import_path: String },
     /// Imported external CUE package root vertex.
-    CuePackage { pkg_idx: usize, root_vertex: VertexId },
+    CuePackage {
+        pkg_idx: usize,
+        root_vertex: VertexId,
+    },
     /// Specific callable/validator builtin from stdlib.
     StdlibFn(Arc<dyn BuiltinFn>),
     /// Universe builtin (`len`, `close`, `and`, `or`, `div`, `mod`, `quo`, `rem`, `error`).

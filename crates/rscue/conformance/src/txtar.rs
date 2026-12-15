@@ -160,8 +160,7 @@ impl TxtarArchive {
     /// Iterates over all input files (non-`out/*`, non-`stdin`/`stdout`/`stderr`).
     pub fn input_files(&self) -> impl Iterator<Item = &TxtarFile> {
         self.files.iter().filter(|f| {
-            !f.name.starts_with("out/")
-                && !matches!(f.name.as_str(), "stdin" | "stdout" | "stderr")
+            !f.name.starts_with("out/") && !matches!(f.name.as_str(), "stdin" | "stdout" | "stderr")
         })
     }
 
@@ -344,7 +343,10 @@ ok
             "expected >= 300 txtar archives in CUE testdata, found {}",
             archives.len()
         );
-        let with_files = archives.iter().filter(|(_, arc)| !arc.files.is_empty()).count();
+        let with_files = archives
+            .iter()
+            .filter(|(_, arc)| !arc.files.is_empty())
+            .count();
         assert!(
             with_files >= 300,
             "expected >= 300 txtar archives with sections in CUE testdata, found {with_files}"

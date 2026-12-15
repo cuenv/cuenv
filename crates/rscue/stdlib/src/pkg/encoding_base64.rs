@@ -52,8 +52,8 @@ fn encode(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> 
 fn decode(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     require_null(args[0], "encoding/base64.Decode encoding")?;
     let s = require_str(args[1], "encoding/base64.Decode s")?;
-    let bytes = BASE64_STD.decode(s.as_bytes()).map_err(|e| {
-        ValidatorError::new(BottomKind::EvalError, format!("base64.Decode: {e}"))
-    })?;
+    let bytes = BASE64_STD
+        .decode(s.as_bytes())
+        .map_err(|e| ValidatorError::new(BottomKind::EvalError, format!("base64.Decode: {e}")))?;
     Ok(MaterializedValue::bytes(bytes))
 }

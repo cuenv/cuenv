@@ -65,7 +65,9 @@ fn writes_the_go_image_layout_and_records_the_archive_files_without_network() {
         &version(),
         ZIP,
         None,
-        PublishMode::Json { out_dir: Some(&output) },
+        PublishMode::Json {
+            out_dir: Some(&output),
+        },
     )
     .unwrap() else {
         panic!("expected publish information for JSON output");

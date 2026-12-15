@@ -66,8 +66,7 @@ pub(super) fn seed_targets(
         let Target::Module {
             base,
             version: requested,
-        } = replace_target(value)
-            .map_err(|err| err.for_directive(path))?
+        } = replace_target(value).map_err(|err| err.for_directive(path))?
         else {
             continue;
         };

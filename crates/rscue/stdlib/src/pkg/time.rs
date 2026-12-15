@@ -31,16 +31,43 @@ pub fn build_package() -> impl StdlibPackage {
         .with_const("Minute", MaterializedValue::int(60_000_000_000))
         .with_const("Hour", MaterializedValue::int(3_600_000_000_000))
         // Predefined format layout constants
-        .with_const("ANSIC", MaterializedValue::string("Mon Jan _2 15:04:05 2006"))
-        .with_const("UnixDate", MaterializedValue::string("Mon Jan _2 15:04:05 MST 2006"))
-        .with_const("RubyDate", MaterializedValue::string("Mon Jan 02 15:04:05 -0700 2006"))
+        .with_const(
+            "ANSIC",
+            MaterializedValue::string("Mon Jan _2 15:04:05 2006"),
+        )
+        .with_const(
+            "UnixDate",
+            MaterializedValue::string("Mon Jan _2 15:04:05 MST 2006"),
+        )
+        .with_const(
+            "RubyDate",
+            MaterializedValue::string("Mon Jan 02 15:04:05 -0700 2006"),
+        )
         .with_const("RFC822", MaterializedValue::string("02 Jan 06 15:04 MST"))
-        .with_const("RFC822Z", MaterializedValue::string("02 Jan 06 15:04 -0700"))
-        .with_const("RFC850", MaterializedValue::string("Monday, 02-Jan-06 15:04:05 MST"))
-        .with_const("RFC1123", MaterializedValue::string("Mon, 02 Jan 2006 15:04:05 MST"))
-        .with_const("RFC1123Z", MaterializedValue::string("Mon, 02 Jan 2006 15:04:05 -0700"))
-        .with_const("RFC3339", MaterializedValue::string("2006-01-02T15:04:05Z07:00"))
-        .with_const("RFC3339Nano", MaterializedValue::string(RFC3339_NANO_LAYOUT))
+        .with_const(
+            "RFC822Z",
+            MaterializedValue::string("02 Jan 06 15:04 -0700"),
+        )
+        .with_const(
+            "RFC850",
+            MaterializedValue::string("Monday, 02-Jan-06 15:04:05 MST"),
+        )
+        .with_const(
+            "RFC1123",
+            MaterializedValue::string("Mon, 02 Jan 2006 15:04:05 MST"),
+        )
+        .with_const(
+            "RFC1123Z",
+            MaterializedValue::string("Mon, 02 Jan 2006 15:04:05 -0700"),
+        )
+        .with_const(
+            "RFC3339",
+            MaterializedValue::string("2006-01-02T15:04:05Z07:00"),
+        )
+        .with_const(
+            "RFC3339Nano",
+            MaterializedValue::string(RFC3339_NANO_LAYOUT),
+        )
         .with_const("RFC3339Date", MaterializedValue::string("2006-01-02"))
         .with_const("Kitchen", MaterializedValue::string("3:04PM"))
         .with_const("Kitchen24", MaterializedValue::string("15:04"))

@@ -20,8 +20,8 @@ pub mod visit;
 pub use compile::{Compiler, CompilerConfig, CueCompiler, ParsedFile};
 pub use error::{
     E_DUPLICATE_BINDING, E_FIELD_ALIAS_CONFLICT, E_INVALID_ALIAS, E_INVALID_BINDING,
-    E_INVALID_IMPORT, E_INVALID_LITERAL, E_INVALID_NUMBER, E_MISPLACED_DEFAULT,
-    E_PACKAGE_MISMATCH, E_PATTERN_SELF_REF, E_UNBOUND_IDENT, E_UNKNOWN_RESERVED_IDENT, HirError,
+    E_INVALID_IMPORT, E_INVALID_LITERAL, E_INVALID_NUMBER, E_MISPLACED_DEFAULT, E_PACKAGE_MISMATCH,
+    E_PATTERN_SELF_REF, E_UNBOUND_IDENT, E_UNKNOWN_RESERVED_IDENT, HirError,
 };
 pub use hir::{
     ByteSpan, HirAlias, HirAliasId, HirAliasItemId, HirAliasTarget, HirArena, HirAttr, HirAttrId,
@@ -31,9 +31,9 @@ pub use hir::{
     HirDynamicFieldItemId, HirEllipsis, HirEllipsisId, HirEllipsisItemId, HirExpr, HirExprId,
     HirExprItemId, HirFallback, HirField, HirFieldConjunct, HirFieldConjunctId, HirFieldId,
     HirFieldItemId, HirImportId, HirInterpPart, HirInterpPartId, HirLet, HirLetId, HirLetItemId,
-    HirListEllipsis, HirModule, HirModuleId, HirModuleItemId, HirPackage, HirPackageId,
-    HirPattern, HirPatternId, HirPatternItemId, HirStruct, HirStructId, HirUnaryOp, ImportRef,
-    ResolvedRef, UniverseSymbol,
+    HirListEllipsis, HirModule, HirModuleId, HirModuleItemId, HirPackage, HirPackageId, HirPattern,
+    HirPatternId, HirPatternItemId, HirStruct, HirStructId, HirUnaryOp, ImportRef, ResolvedRef,
+    UniverseSymbol,
 };
 pub use scope::{CueScopeResolver, DeclareOutcome, ScopeKind, ScopeResolver};
 pub use visit::{

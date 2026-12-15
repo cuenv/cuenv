@@ -49,7 +49,10 @@ pub fn build_package() -> impl StdlibPackage {
 
 fn compile_regex(pattern: &str) -> Result<Regex, ValidatorError> {
     Regex::new(pattern).map_err(|e| {
-        ValidatorError::new(BottomKind::EvalError, format!("regexp: invalid pattern: {e}"))
+        ValidatorError::new(
+            BottomKind::EvalError,
+            format!("regexp: invalid pattern: {e}"),
+        )
     })
 }
 
@@ -220,7 +223,9 @@ fn replace_all(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
     let src = require_str(args[1], "regexp.ReplaceAll src")?;
     let repl = require_str(args[2], "regexp.ReplaceAll repl")?;
     let re = compile_regex(pat)?;
-    Ok(MaterializedValue::string(re.replace_all(src, repl).into_owned()))
+    Ok(MaterializedValue::string(
+        re.replace_all(src, repl).into_owned(),
+    ))
 }
 
 fn replace_all_literal(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {

@@ -6,7 +6,9 @@ use std::path::Path;
 
 use rscue_core::{FileSystem, OsFileSystem, VfsErrorKind};
 use rscue_loader::modload::{CacheRegistry, TidyError};
-use rscue_loader::{CueCacheLayout, CueRegistryConfig, LoaderError, ModFileParser, UreqOciRegistryClient};
+use rscue_loader::{
+    CueCacheLayout, CueRegistryConfig, LoaderError, ModFileParser, UreqOciRegistryClient,
+};
 
 use crate::error::{CliError, path_error, plain_message, read_path_error};
 

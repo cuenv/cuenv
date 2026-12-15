@@ -4,17 +4,17 @@
 use std::sync::Arc;
 
 use rscue_core::{
-    BottomKind, BoundOp, CueFloat, CueInt, CueNumber, CueNumericOps, Interner, LabelId,
-    LabelKind, NumericOps, Span, Spanned, parse_cue_float, parse_cue_int, parse_cue_number,
+    BottomKind, BoundOp, CueFloat, CueInt, CueNumber, CueNumericOps, Interner, LabelId, LabelKind,
+    NumericOps, Span, Spanned, parse_cue_float, parse_cue_int, parse_cue_number,
 };
 use rscue_hir::{
     HirArena, HirBinaryOp, HirClause, HirComprehensionId, HirExpr, HirExprId, HirInterpPart,
     HirStructId, HirUnaryOp, ResolvedRef, ScopeKind, UniverseSymbol,
 };
+use rscue_parser::FieldConstraint;
 use rscue_stdlib::{
     BuiltinMode, StdlibMember, StdlibRegistry, is_sorted_with_comparator, sort_with_comparator,
 };
-use rscue_parser::FieldConstraint;
 use smallvec::SmallVec;
 
 use crate::engine::{
@@ -32,9 +32,7 @@ use crate::lattice::{
     has_hard_bottom_recursive, is_incomplete_value, kind_label, ord_matches, unwrap_default_val,
     vertex_values_structurally_equal,
 };
-use crate::traits::{
-    BoundChecker, ClosednessPolicy, CycleDetector, DefaultResolver, Unifier,
-};
+use crate::traits::{BoundChecker, ClosednessPolicy, CycleDetector, DefaultResolver, Unifier};
 use crate::value_view::{ArenaView, materialized_to_vertex_value};
 
 pub(crate) enum CompYield {
@@ -149,7 +147,9 @@ where
             span,
         ),
         HirExpr::Null(span) => state.arena.alloc_val(VertexValue::Null, span),
-        HirExpr::Bool { value, span } => state.arena.alloc_val(VertexValue::Bool(Some(value)), span),
+        HirExpr::Bool { value, span } => {
+            state.arena.alloc_val(VertexValue::Bool(Some(value)), span)
+        }
         HirExpr::Int { value, span } => state.arena.alloc_val(VertexValue::int(value), span),
         HirExpr::Float { value, span } => state.arena.alloc_val(VertexValue::float(value), span),
         HirExpr::String { value, span } => {
@@ -291,7 +291,8 @@ where
                 cycle_detector,
                 default_resolver,
             );
-            if label.is_definition() && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
+            if label.is_definition()
+                && matches!(state.arena.vertex(res).value, VertexValue::Struct(_))
             {
                 let is_pkg_base = matches!(
                     state.arena.vertex(base_vid).value,
@@ -316,10 +317,7 @@ where
                 {
                     let pgroups = crate::engine::collect_parent_groups(env, state);
                     return crate::engine::attach_parent_groups_to_vertex(
-                        cached,
-                        &pgroups,
-                        state,
-                        span,
+                        cached, &pgroups, state, span,
                     );
                 }
                 let mut recipes = Vec::new();
@@ -371,10 +369,7 @@ where
                     }
                     let pgroups = crate::engine::collect_parent_groups(env, state);
                     return crate::engine::attach_parent_groups_to_vertex(
-                        closed_v,
-                        &pgroups,
-                        state,
-                        span,
+                        closed_v, &pgroups, state, span,
                     );
                 }
             }
@@ -487,11 +482,7 @@ where
                 );
                 if cycle_detector.is_visiting_struct(vid) {
                     let bot = state.arena.alloc_val(
-                        VertexValue::bottom(
-                            BottomKind::StructuralCycle,
-                            "structural cycle",
-                            span,
-                        ),
+                        VertexValue::bottom(BottomKind::StructuralCycle, "structural cycle", span),
                         span,
                     );
                     branches.push((arm.is_default, bot));
@@ -593,7 +584,11 @@ where
             target_vid
         }
         HirExpr::Error(span) => state.arena.alloc_val(
-            VertexValue::bottom(BottomKind::EvalError, "syntax/compile error expression", span),
+            VertexValue::bottom(
+                BottomKind::EvalError,
+                "syntax/compile error expression",
+                span,
+            ),
             span,
         ),
     }
@@ -659,7 +654,11 @@ where
             };
             let Some(struct_vid) = state.arena.env(target_env).vertex else {
                 return state.arena.alloc_val(
-                    VertexValue::bottom(BottomKind::EvalError, "missing struct vertex in scope", span),
+                    VertexValue::bottom(
+                        BottomKind::EvalError,
+                        "missing struct vertex in scope",
+                        span,
+                    ),
                     span,
                 );
             };
@@ -730,10 +729,7 @@ where
                 {
                     let pgroups = crate::engine::collect_parent_groups(env, state);
                     return crate::engine::attach_parent_groups_to_vertex(
-                        cached,
-                        &pgroups,
-                        state,
-                        span,
+                        cached, &pgroups, state, span,
                     );
                 }
                 if !cycle_detector.is_visiting_struct(res) && !state.active_expand.contains(&res) {
@@ -815,10 +811,7 @@ where
                     }
                     let pgroups = crate::engine::collect_parent_groups(env, state);
                     return crate::engine::attach_parent_groups_to_vertex(
-                        closed_v,
-                        &pgroups,
-                        state,
-                        span,
+                        closed_v, &pgroups, state, span,
                     );
                 }
             } else if label.is_definition()
@@ -848,10 +841,7 @@ where
                 {
                     let pgroups = crate::engine::collect_parent_groups(env, state);
                     return crate::engine::attach_parent_groups_to_vertex(
-                        cached,
-                        &pgroups,
-                        state,
-                        span,
+                        cached, &pgroups, state, span,
                     );
                 }
                 let cm = CloseMode::RecursiveClosed {
@@ -964,10 +954,7 @@ where
                     }
                     let pgroups = crate::engine::collect_parent_groups(env, state);
                     return crate::engine::attach_parent_groups_to_vertex(
-                        out_vid,
-                        &pgroups,
-                        state,
-                        span,
+                        out_vid, &pgroups, state, span,
                     );
                 }
             }
@@ -1055,13 +1042,8 @@ where
 
     enum FieldLookupPlan {
         Bottom(BottomPayload),
-        StructHit {
-            is_optional: bool,
-            value: VertexId,
-        },
-        StructMiss {
-            is_eval_err: bool,
-        },
+        StructHit { is_optional: bool, value: VertexId },
+        StructMiss { is_eval_err: bool },
         DisjunctionDefault(VertexId),
         DisjunctionAmbig,
         StdlibPkg(String),
@@ -1194,10 +1176,9 @@ where
                 }
                 Some(StdlibMember::Builtin(b)) => {
                     let b_arc = Arc::clone(b);
-                    state.arena.alloc_val(
-                        VertexValue::Builtin(BuiltinTarget::StdlibFn(b_arc)),
-                        span,
-                    )
+                    state
+                        .arena
+                        .alloc_val(VertexValue::Builtin(BuiltinTarget::StdlibFn(b_arc)), span)
                 }
                 None => state.arena.alloc_val(
                     VertexValue::bottom(
@@ -1646,7 +1627,11 @@ where
             else {
                 return if is_incomplete_value(&ival) {
                     state.arena.alloc_val(
-                        VertexValue::bottom(BottomKind::Incomplete, "incomplete struct index", span),
+                        VertexValue::bottom(
+                            BottomKind::Incomplete,
+                            "incomplete struct index",
+                            span,
+                        ),
                         span,
                     )
                 } else {
@@ -2144,7 +2129,9 @@ where
         let vy = state.arena.alloc_val(vb, span);
         pair_st.ensure_field(lx, FieldConstraint::None, || vx);
         pair_st.ensure_field(ly, FieldConstraint::None, || vy);
-        let pair_vid = state.arena.alloc_val(VertexValue::struct_val(pair_st), span);
+        let pair_vid = state
+            .arena
+            .alloc_val(VertexValue::struct_val(pair_st), span);
         let unified = unify_vertices_with_policies(
             cmp_vid,
             pair_vid,
@@ -2174,7 +2161,9 @@ where
         );
         match unwrap_default_val(&state.arena.vertex(res_vid).value, &state.arena) {
             VertexValue::Bool(Some(res)) => Ok(*res),
-            VertexValue::Bottom(e) => Err(rscue_core::ValidatorError::new(e.kind, e.message.clone())),
+            VertexValue::Bottom(e) => {
+                Err(rscue_core::ValidatorError::new(e.kind, e.message.clone()))
+            }
             _ => Err(rscue_core::ValidatorError::incomplete(
                 "comparator 'less' must evaluate to concrete bool",
             )),
@@ -2254,7 +2243,11 @@ where
             }
             if val.is_top() {
                 return state.arena.alloc_val(
-                    VertexValue::bottom(BottomKind::Incomplete, "incomplete argument to close", span),
+                    VertexValue::bottom(
+                        BottomKind::Incomplete,
+                        "incomplete argument to close",
+                        span,
+                    ),
                     span,
                 );
             }
@@ -2396,10 +2389,13 @@ where
                 VertexValue::String {
                     concrete: Some(msg),
                     ..
-                } => state
-                    .arena
-                    .alloc_val(VertexValue::Bottom(BottomPayload::custom(msg.clone(), span)), span),
-                VertexValue::Bottom(b) => state.arena.alloc_val(VertexValue::Bottom(b.clone()), span),
+                } => state.arena.alloc_val(
+                    VertexValue::Bottom(BottomPayload::custom(msg.clone(), span)),
+                    span,
+                ),
+                VertexValue::Bottom(b) => {
+                    state.arena.alloc_val(VertexValue::Bottom(b.clone()), span)
+                }
                 other if is_incomplete_value(other) => state.arena.alloc_val(
                     VertexValue::bottom(
                         BottomKind::Incomplete,
@@ -2502,9 +2498,11 @@ where
             VertexValue::Float {
                 concrete: Some(f), ..
             } => VertexValue::float(f),
-            other if is_incomplete_value(&other) => {
-                VertexValue::bottom(BottomKind::Incomplete, "incomplete operand for unary +", span)
-            }
+            other if is_incomplete_value(&other) => VertexValue::bottom(
+                BottomKind::Incomplete,
+                "incomplete operand for unary +",
+                span,
+            ),
             other => VertexValue::bottom(
                 BottomKind::EvalError,
                 format!("cannot apply unary '+' to {}", kind_label(&other)),
@@ -2518,9 +2516,11 @@ where
             VertexValue::Float {
                 concrete: Some(f), ..
             } => VertexValue::float(f.neg_float()),
-            other if is_incomplete_value(&other) => {
-                VertexValue::bottom(BottomKind::Incomplete, "incomplete operand for unary -", span)
-            }
+            other if is_incomplete_value(&other) => VertexValue::bottom(
+                BottomKind::Incomplete,
+                "incomplete operand for unary -",
+                span,
+            ),
             other => VertexValue::bottom(
                 BottomKind::EvalError,
                 format!("cannot apply unary '-' to {}", kind_label(&other)),
@@ -2597,11 +2597,7 @@ where
             }
         }
         let mut constraints = SmallVec::new();
-        constraints.push(BoundConstraint {
-            op,
-            rhs: br,
-            span,
-        });
+        constraints.push(BoundConstraint { op, rhs: br, span });
         return state.arena.alloc_val(
             VertexValue::bound_val(BoundData {
                 constraints,
@@ -2625,7 +2621,10 @@ where
     state.arena.alloc_val(
         VertexValue::bottom(
             BottomKind::EvalError,
-            format!("invalid operand of type {} for bound {op}", kind_label(&rhs_val)),
+            format!(
+                "invalid operand of type {} for bound {op}",
+                kind_label(&rhs_val)
+            ),
             span,
         ),
         span,
@@ -2817,7 +2816,8 @@ where
             default_resolver,
         );
         if state.eval_depth > 1
-            && let Some(cyc) = extract_first_cycle_bottom(&state.arena.vertex(tv).value, &state.arena)
+            && let Some(cyc) =
+                extract_first_cycle_bottom(&state.arena.vertex(tv).value, &state.arena)
         {
             return state.arena.alloc_val(VertexValue::Bottom(cyc), span);
         }
@@ -2876,11 +2876,9 @@ where
             {
                 VertexValue::Bool(Some(false))
             }
-            _ if is_incomplete_value(&lval) || is_incomplete_value(&rval) => VertexValue::bottom(
-                BottomKind::Incomplete,
-                "incomplete operand for '&&'",
-                span,
-            ),
+            _ if is_incomplete_value(&lval) || is_incomplete_value(&rval) => {
+                VertexValue::bottom(BottomKind::Incomplete, "incomplete operand for '&&'", span)
+            }
             _ => VertexValue::bottom(
                 BottomKind::EvalError,
                 format!(
@@ -2900,11 +2898,9 @@ where
             {
                 VertexValue::Bool(Some(true))
             }
-            _ if is_incomplete_value(&lval) || is_incomplete_value(&rval) => VertexValue::bottom(
-                BottomKind::Incomplete,
-                "incomplete operand for '||'",
-                span,
-            ),
+            _ if is_incomplete_value(&lval) || is_incomplete_value(&rval) => {
+                VertexValue::bottom(BottomKind::Incomplete, "incomplete operand for '||'", span)
+            }
             _ => VertexValue::bottom(
                 BottomKind::EvalError,
                 format!(
@@ -3119,12 +3115,7 @@ fn compare_ordered(
     }
 }
 
-fn eval_add(
-    lhs: &VertexValue,
-    rhs: &VertexValue,
-    ops: &CueNumericOps,
-    span: Span,
-) -> VertexValue {
+fn eval_add(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Span) -> VertexValue {
     match (lhs, rhs) {
         (
             VertexValue::Int {
@@ -3197,18 +3188,17 @@ fn eval_add(
         }
         _ => VertexValue::bottom(
             BottomKind::EvalError,
-            format!("invalid operands {} and {} for '+'", kind_label(lhs), kind_label(rhs)),
+            format!(
+                "invalid operands {} and {} for '+'",
+                kind_label(lhs),
+                kind_label(rhs)
+            ),
             span,
         ),
     }
 }
 
-fn eval_sub(
-    lhs: &VertexValue,
-    rhs: &VertexValue,
-    ops: &CueNumericOps,
-    span: Span,
-) -> VertexValue {
+fn eval_sub(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Span) -> VertexValue {
     match (lhs, rhs) {
         (
             VertexValue::Int {
@@ -3259,18 +3249,17 @@ fn eval_sub(
         }
         _ => VertexValue::bottom(
             BottomKind::EvalError,
-            format!("invalid operands {} and {} for '-'", kind_label(lhs), kind_label(rhs)),
+            format!(
+                "invalid operands {} and {} for '-'",
+                kind_label(lhs),
+                kind_label(rhs)
+            ),
             span,
         ),
     }
 }
 
-fn eval_mul(
-    lhs: &VertexValue,
-    rhs: &VertexValue,
-    ops: &CueNumericOps,
-    span: Span,
-) -> VertexValue {
+fn eval_mul(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Span) -> VertexValue {
     match (lhs, rhs) {
         (
             VertexValue::Int {
@@ -3355,18 +3344,17 @@ fn eval_mul(
         }
         _ => VertexValue::bottom(
             BottomKind::EvalError,
-            format!("invalid operands {} and {} for '*'", kind_label(lhs), kind_label(rhs)),
+            format!(
+                "invalid operands {} and {} for '*'",
+                kind_label(lhs),
+                kind_label(rhs)
+            ),
             span,
         ),
     }
 }
 
-fn eval_div(
-    lhs: &VertexValue,
-    rhs: &VertexValue,
-    ops: &CueNumericOps,
-    span: Span,
-) -> VertexValue {
+fn eval_div(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Span) -> VertexValue {
     match (lhs, rhs) {
         (
             VertexValue::Int {
@@ -3428,7 +3416,11 @@ fn eval_div(
         }
         _ => VertexValue::bottom(
             BottomKind::EvalError,
-            format!("invalid operands {} and {} for '/'", kind_label(lhs), kind_label(rhs)),
+            format!(
+                "invalid operands {} and {} for '/'",
+                kind_label(lhs),
+                kind_label(rhs)
+            ),
             span,
         ),
     }
@@ -4057,7 +4049,10 @@ pub(crate) fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     let can_memo_mat = state.pending_cycle_checks.is_empty()
         && (state.speculative_redirects.is_empty() || spec_before == 0)
         && state.transient_cycles.is_empty()
-        && !state.eval_delegations.iter().any(|&(c, p)| c == id || p == id);
+        && !state
+            .eval_delegations
+            .iter()
+            .any(|&(c, p)| c == id || p == id);
     if can_memo_mat {
         let v = state.arena.vertex(id);
         if v.state == EvalState::Evaluated && (v.mat_flags & crate::graph::MAT_FULL) != 0 {
@@ -4355,7 +4350,10 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
     let can_memo_mat = state.pending_cycle_checks.is_empty()
         && (state.speculative_redirects.is_empty() || spec_before == 0)
         && state.transient_cycles.is_empty()
-        && !state.eval_delegations.iter().any(|&(c, p)| c == id || p == id);
+        && !state
+            .eval_delegations
+            .iter()
+            .any(|&(c, p)| c == id || p == id);
     if can_memo_mat {
         let v = state.arena.vertex(id);
         if v.state == EvalState::Evaluated && (v.mat_flags & crate::graph::MAT_REGULAR) != 0 {
@@ -4638,9 +4636,7 @@ where
                 default_resolver,
             );
             if let Some(SlotSource::LetExpr {
-                cached,
-                evaluating,
-                ..
+                cached, evaluating, ..
             }) = state.arena.env_mut(env).find_let_mut(slot)
             {
                 *evaluating = false;

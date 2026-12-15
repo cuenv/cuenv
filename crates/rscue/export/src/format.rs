@@ -5,7 +5,9 @@ use rscue_core::ValueView;
 use crate::cue::CueExporter;
 use crate::error::ExportError;
 use crate::json::JsonExporter;
-use crate::options::{CueOptions, ExportFormat, ExportOptions, JsonOptions, TextOptions, YamlOptions};
+use crate::options::{
+    CueOptions, ExportFormat, ExportOptions, JsonOptions, TextOptions, YamlOptions,
+};
 use crate::text::TextExporter;
 use crate::writer::FormatWriter;
 use crate::yaml::YamlExporter;

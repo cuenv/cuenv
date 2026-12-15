@@ -14,11 +14,26 @@ use crate::traits::{DefaultStdlibPackage, StdlibPackage, ZeroArgValidatorBuiltin
 pub fn build_package() -> impl StdlibPackage {
     let ns_struct = MaterializedValue::Struct(
         MaterializedStruct::new()
-            .with_field("DNS", MaterializedValue::string("6ba7b810-9dad-11d1-80b4-00c04fd430c8"))
-            .with_field("URL", MaterializedValue::string("6ba7b811-9dad-11d1-80b4-00c04fd430c8"))
-            .with_field("OID", MaterializedValue::string("6ba7b812-9dad-11d1-80b4-00c04fd430c8"))
-            .with_field("X500", MaterializedValue::string("6ba7b814-9dad-11d1-80b4-00c04fd430c8"))
-            .with_field("Nil", MaterializedValue::string("00000000-0000-0000-0000-000000000000")),
+            .with_field(
+                "DNS",
+                MaterializedValue::string("6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
+            )
+            .with_field(
+                "URL",
+                MaterializedValue::string("6ba7b811-9dad-11d1-80b4-00c04fd430c8"),
+            )
+            .with_field(
+                "OID",
+                MaterializedValue::string("6ba7b812-9dad-11d1-80b4-00c04fd430c8"),
+            )
+            .with_field(
+                "X500",
+                MaterializedValue::string("6ba7b814-9dad-11d1-80b4-00c04fd430c8"),
+            )
+            .with_field(
+                "Nil",
+                MaterializedValue::string("00000000-0000-0000-0000-000000000000"),
+            ),
     );
     let variants_struct = MaterializedValue::Struct(
         MaterializedStruct::new()
@@ -72,9 +87,8 @@ impl ValidatorConstraint for UuidValidValidator {
 }
 
 fn parse_uuid_str(s: &str) -> Result<Uuid, ValidatorError> {
-    Uuid::parse_str(s).map_err(|e| {
-        ValidatorError::new(BottomKind::EvalError, format!("invalid UUID {s:?}: {e}"))
-    })
+    Uuid::parse_str(s)
+        .map_err(|e| ValidatorError::new(BottomKind::EvalError, format!("invalid UUID {s:?}: {e}")))
 }
 
 fn parse_fn(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
@@ -92,7 +106,10 @@ fn urn_fn(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> 
 fn from_int(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let i = require_int(args[0], "uuid.FromInt")?;
     let val = i.to_i128().ok_or_else(|| {
-        ValidatorError::new(BottomKind::EvalError, "uuid.FromInt: integer out of 128-bit range")
+        ValidatorError::new(
+            BottomKind::EvalError,
+            "uuid.FromInt: integer out of 128-bit range",
+        )
     })?;
     let raw = u128::try_from(val).map_err(|_| {
         ValidatorError::new(BottomKind::EvalError, "uuid.FromInt: negative integer")

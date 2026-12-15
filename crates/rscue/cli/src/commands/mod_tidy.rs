@@ -7,8 +7,8 @@ use rscue_core::{FileSystem, OsFileSystem};
 use rscue_loader::modload::{self, CacheRegistry, Registry, TidyError, TidyOptions};
 use rscue_loader::module::{Version, go_quote};
 use rscue_loader::{
-    CueModFileParser, LOCAL_MODULE_FILE, MODULE_FILE,
-    ModFileError, ModFileParser, ModuleFile, UreqOciRegistryClient,
+    CueModFileParser, LOCAL_MODULE_FILE, MODULE_FILE, ModFileError, ModFileParser, ModuleFile,
+    UreqOciRegistryClient,
 };
 
 use super::mod_common::{

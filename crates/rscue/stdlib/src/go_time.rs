@@ -2,7 +2,9 @@
 
 use std::fmt::Write as _;
 
-use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{
+    DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
+};
 use rscue_core::value::{BottomKind, ValidatorError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,11 +28,22 @@ enum Token {
     Minute1,
     Second2,
     Second1,
-    FracZero { sep: char, digits: usize },
-    FracNine { sep: char, digits: usize },
+    FracZero {
+        sep: char,
+        digits: usize,
+    },
+    FracNine {
+        sep: char,
+        digits: usize,
+    },
     AmPmUpper,
     AmPmLower,
-    ZoneOffset { iso_z: bool, colon: bool, seconds: bool, short: bool },
+    ZoneOffset {
+        iso_z: bool,
+        colon: bool,
+        seconds: bool,
+        short: bool,
+    },
     ZoneAbbr,
 }
 
@@ -81,34 +94,110 @@ fn tokenize_layout(layout: &str) -> Vec<Token> {
         } else if rest.starts_with("MST") {
             Some((Token::ZoneAbbr, 3))
         } else if rest.starts_with("Z07:00:00") {
-            Some((Token::ZoneOffset { iso_z: true, colon: true, seconds: true, short: false }, 9))
+            Some((
+                Token::ZoneOffset {
+                    iso_z: true,
+                    colon: true,
+                    seconds: true,
+                    short: false,
+                },
+                9,
+            ))
         } else if rest.starts_with("Z070000") {
-            Some((Token::ZoneOffset { iso_z: true, colon: false, seconds: true, short: false }, 7))
+            Some((
+                Token::ZoneOffset {
+                    iso_z: true,
+                    colon: false,
+                    seconds: true,
+                    short: false,
+                },
+                7,
+            ))
         } else if rest.starts_with("Z07:00") {
-            Some((Token::ZoneOffset { iso_z: true, colon: true, seconds: false, short: false }, 6))
+            Some((
+                Token::ZoneOffset {
+                    iso_z: true,
+                    colon: true,
+                    seconds: false,
+                    short: false,
+                },
+                6,
+            ))
         } else if rest.starts_with("Z0700") {
-            Some((Token::ZoneOffset { iso_z: true, colon: false, seconds: false, short: false }, 5))
+            Some((
+                Token::ZoneOffset {
+                    iso_z: true,
+                    colon: false,
+                    seconds: false,
+                    short: false,
+                },
+                5,
+            ))
         } else if rest.starts_with("Z07") {
-            Some((Token::ZoneOffset { iso_z: true, colon: false, seconds: false, short: true }, 3))
+            Some((
+                Token::ZoneOffset {
+                    iso_z: true,
+                    colon: false,
+                    seconds: false,
+                    short: true,
+                },
+                3,
+            ))
         } else if rest.starts_with("-07:00:00") {
-            Some((Token::ZoneOffset { iso_z: false, colon: true, seconds: true, short: false }, 9))
+            Some((
+                Token::ZoneOffset {
+                    iso_z: false,
+                    colon: true,
+                    seconds: true,
+                    short: false,
+                },
+                9,
+            ))
         } else if rest.starts_with("-070000") {
-            Some((Token::ZoneOffset { iso_z: false, colon: false, seconds: true, short: false }, 7))
+            Some((
+                Token::ZoneOffset {
+                    iso_z: false,
+                    colon: false,
+                    seconds: true,
+                    short: false,
+                },
+                7,
+            ))
         } else if rest.starts_with("-07:00") {
-            Some((Token::ZoneOffset { iso_z: false, colon: true, seconds: false, short: false }, 6))
+            Some((
+                Token::ZoneOffset {
+                    iso_z: false,
+                    colon: true,
+                    seconds: false,
+                    short: false,
+                },
+                6,
+            ))
         } else if rest.starts_with("-0700") {
-            Some((Token::ZoneOffset { iso_z: false, colon: false, seconds: false, short: false }, 5))
+            Some((
+                Token::ZoneOffset {
+                    iso_z: false,
+                    colon: false,
+                    seconds: false,
+                    short: false,
+                },
+                5,
+            ))
         } else if rest.starts_with("-07") {
-            Some((Token::ZoneOffset { iso_z: false, colon: false, seconds: false, short: true }, 3))
-        } else if (rest.starts_with('.') || rest.starts_with(','))
-            && rest[1..].starts_with('0')
-        {
+            Some((
+                Token::ZoneOffset {
+                    iso_z: false,
+                    colon: false,
+                    seconds: false,
+                    short: true,
+                },
+                3,
+            ))
+        } else if (rest.starts_with('.') || rest.starts_with(',')) && rest[1..].starts_with('0') {
             let sep = rest.chars().next().expect("non-empty");
             let count = rest[1..].bytes().take_while(|&b| b == b'0').count();
             Some((Token::FracZero { sep, digits: count }, 1 + count))
-        } else if (rest.starts_with('.') || rest.starts_with(','))
-            && rest[1..].starts_with('9')
-        {
+        } else if (rest.starts_with('.') || rest.starts_with(',')) && rest[1..].starts_with('9') {
             let sep = rest.chars().next().expect("non-empty");
             let count = rest[1..].bytes().take_while(|&b| b == b'9').count();
             Some((Token::FracNine { sep, digits: count }, 1 + count))
@@ -162,9 +251,7 @@ pub fn parse_go_time(layout: &str, value: &str) -> Result<DateTime<Utc>, Validat
     let mut nano: u32 = 0;
     let mut offset_secs: Option<i32> = None;
 
-    let err = || {
-        ValidatorError::new(BottomKind::EvalError, format!("invalid time {value:?}"))
-    };
+    let err = || ValidatorError::new(BottomKind::EvalError, format!("invalid time {value:?}"));
 
     for (tok_idx, tok) in tokens.iter().enumerate() {
         match tok {
@@ -427,14 +514,12 @@ pub fn parse_go_time(layout: &str, value: &str) -> Result<DateTime<Utc>, Validat
     let final_sec = second.unwrap_or(0);
 
     let nd = NaiveDate::from_ymd_opt(final_year, final_month, final_day).ok_or_else(err)?;
-    let nt = NaiveTime::from_hms_nano_opt(final_hour, final_min, final_sec, nano).ok_or_else(err)?;
+    let nt =
+        NaiveTime::from_hms_nano_opt(final_hour, final_min, final_sec, nano).ok_or_else(err)?;
     let ndt = NaiveDateTime::new(nd, nt);
 
     let offset = FixedOffset::east_opt(offset_secs.unwrap_or(0)).ok_or_else(err)?;
-    let dt = offset
-        .from_local_datetime(&ndt)
-        .single()
-        .ok_or_else(err)?;
+    let dt = offset.from_local_datetime(&ndt).single().ok_or_else(err)?;
     Ok(dt.with_timezone(&Utc))
 }
 
@@ -754,14 +839,30 @@ pub fn format_go_duration(d: i64) -> String {
 }
 
 const MONTHS_FULL: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 const MONTHS_ABBR: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 const WEEKDAYS_FULL: [&str; 7] = [
-    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
 ];
 const WEEKDAYS_ABBR: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 

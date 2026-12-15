@@ -50,13 +50,20 @@ fn run_go_cue(work_dir: &Path, args: &[&str]) -> std::process::Output {
 fn e2e_version_command() {
     let dir = FixtureDir::new("version");
     let out = run_rscue(dir.path(), &["version"]);
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains(concat!("rscue version ", env!("CARGO_PKG_VERSION"))),
         "stdout: {stdout}"
     );
-    assert!(stdout.contains("CUE language version v0.18.0"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("CUE language version v0.18.0"),
+        "stdout: {stdout}"
+    );
     assert!(stdout.contains("Rust version"), "stdout: {stdout}");
     assert!(stdout.contains("TARGET"), "stdout: {stdout}");
 }
@@ -80,14 +87,8 @@ _hidden: 99
 inc: int
 "#,
     );
-    dir.write(
-        "main_test.cue",
-        "package app\nfromTest: true\n",
-    );
-    dir.write(
-        "main_tool.cue",
-        "package app\nfromTool: true\n",
-    );
+    dir.write("main_test.cue", "package app\nfromTest: true\n");
+    dir.write("main_tool.cue", "package app\nfromTool: true\n");
     dir.write("multi_pkg/p1.cue", "package p1\nx: 10\n");
     dir.write("multi_pkg/p2.cue", "package alt\ny: 20\n");
     dir.write("tree/one/a.cue", "package one\nv: 1\n");
@@ -98,10 +99,17 @@ inc: int
         dir.path(),
         &["eval", "-t", "env=prod", "-t", "enable", "-T"],
     );
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.contains("env: \"prod\""), "stdout: {s}");
-    assert!(s.contains(&format!("os: \"{}\"", std::env::consts::OS)), "stdout: {s}");
+    assert!(
+        s.contains(&format!("os: \"{}\"", std::env::consts::OS)),
+        "stdout: {s}"
+    );
     assert!(s.contains("flagTag: true"), "stdout: {s}");
     assert!(s.contains("#Def:"), "stdout: {s}");
     assert!(s.contains("inc: int"), "stdout: {s}");
@@ -114,9 +122,15 @@ inc: int
     // 2. `-a`, `-A`, `-H`, `-O`, `--tests`, `--tools`
     let out_all = run_rscue(
         dir.path(),
-        &["eval", "-t", "env=dev", "-T", "-a", "-A", "--tests", "--tools"],
+        &[
+            "eval", "-t", "env=dev", "-T", "-a", "-A", "--tests", "--tools",
+        ],
     );
-    assert!(out_all.status.success(), "stderr: {}", String::from_utf8_lossy(&out_all.stderr));
+    assert!(
+        out_all.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_all.stderr)
+    );
     let sa = String::from_utf8_lossy(&out_all.stdout);
     assert!(sa.contains("_hidden: 99"), "stdout: {sa}");
     assert!(sa.contains("opt?:"), "stdout: {sa}");
@@ -124,10 +138,7 @@ inc: int
     assert!(sa.contains("fromTest: true"), "stdout: {sa}");
     assert!(sa.contains("fromTool: true"), "stdout: {sa}");
 
-    let out_ho = run_rscue(
-        dir.path(),
-        &["eval", "-t", "env=dev", "-T", "-H", "-O"],
-    );
+    let out_ho = run_rscue(dir.path(), &["eval", "-t", "env=dev", "-T", "-H", "-O"]);
     assert!(out_ho.status.success());
     let sho = String::from_utf8_lossy(&out_ho.stdout);
     assert!(sho.contains("_hidden: 99"));
@@ -143,7 +154,11 @@ inc: int
         dir.path(),
         &["eval", "-t", "env=dev", "-T", "-c", "-e", "a", "-e", "b"],
     );
-    assert!(out_expr_c.status.success(), "stderr: {}", String::from_utf8_lossy(&out_expr_c.stderr));
+    assert!(
+        out_expr_c.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_expr_c.stderr)
+    );
     assert_eq!(
         String::from_utf8_lossy(&out_expr_c.stdout),
         "// a\n1\n// b\n\"hello\"\n"
@@ -181,21 +196,31 @@ inc: int
 
     let out_dash = run_rscue(
         dir.path(),
-        &["eval", "-t", "env=dev", "-T", "-e", "a", "--out", "yaml", "-o", "-"],
+        &[
+            "eval", "-t", "env=dev", "-T", "-e", "a", "--out", "yaml", "-o", "-",
+        ],
     );
     assert!(out_dash.status.success());
     assert_eq!(String::from_utf8_lossy(&out_dash.stdout), "1\n");
 
     // 5. `:pkg` qualifier and `-p` package output header
     let out_qual = run_rscue(dir.path(), &["eval", "./multi_pkg:alt", "-p", "custom"]);
-    assert!(out_qual.status.success(), "stderr: {}", String::from_utf8_lossy(&out_qual.stderr));
+    assert!(
+        out_qual.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_qual.stderr)
+    );
     let sq = String::from_utf8_lossy(&out_qual.stdout);
     assert!(sq.starts_with("package custom\n\n"), "stdout: {sq}");
     assert!(sq.contains("y: 20"), "stdout: {sq}");
 
     // 6. `./...` multi-root output
     let out_tree = run_rscue(dir.path(), &["eval", "./tree/..."]);
-    assert!(out_tree.status.success(), "stderr: {}", String::from_utf8_lossy(&out_tree.stderr));
+    assert!(
+        out_tree.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_tree.stderr)
+    );
     assert_eq!(
         String::from_utf8_lossy(&out_tree.stdout),
         "v: 1\n// ---\nv: 2\n"
@@ -266,7 +291,11 @@ num: 42
 
     // Pretty 4-space default JSON
     let out_pretty = run_rscue(dir.path(), &["export", "cfg.cue"]);
-    assert!(out_pretty.status.success(), "stderr: {}", String::from_utf8_lossy(&out_pretty.stderr));
+    assert!(
+        out_pretty.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_pretty.stderr)
+    );
     assert_eq!(
         String::from_utf8_lossy(&out_pretty.stdout),
         "{\n    \"greeting\": \"<b>hi & bye</b>\",\n    \"num\": 42\n}\n"
@@ -281,7 +310,10 @@ num: 42
     );
 
     // `--out yaml`, `--out cue`, `--out text`
-    let out_yaml = run_rscue(dir.path(), &["export", "--out", "yaml", "-e", "num", "cfg.cue"]);
+    let out_yaml = run_rscue(
+        dir.path(),
+        &["export", "--out", "yaml", "-e", "num", "cfg.cue"],
+    );
     assert!(out_yaml.status.success());
     assert_eq!(String::from_utf8_lossy(&out_yaml.stdout), "42\n");
 
@@ -289,21 +321,46 @@ num: 42
     assert!(out_cue.status.success());
     assert!(!String::from_utf8_lossy(&out_cue.stdout).contains("#User"));
 
-    let out_text = run_rscue(dir.path(), &["export", "--out", "text", "-e", "greeting", "cfg.cue"]);
+    let out_text = run_rscue(
+        dir.path(),
+        &["export", "--out", "text", "-e", "greeting", "cfg.cue"],
+    );
     assert!(out_text.status.success());
-    assert_eq!(String::from_utf8_lossy(&out_text.stdout), "<b>hi & bye</b>\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out_text.stdout),
+        "<b>hi & bye</b>\n"
+    );
 
     // `-d #User` with JSON & multi-doc YAML
-    let out_schema = run_rscue(dir.path(), &["export", "-d", "#User", "cfg.cue", "user.json"]);
-    assert!(out_schema.status.success(), "stderr: {}", String::from_utf8_lossy(&out_schema.stderr));
+    let out_schema = run_rscue(
+        dir.path(),
+        &["export", "-d", "#User", "cfg.cue", "user.json"],
+    );
+    assert!(
+        out_schema.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_schema.stderr)
+    );
     let v: serde_json::Value = serde_json::from_slice(&out_schema.stdout).unwrap();
     assert_eq!(v, serde_json::json!({"name": "Alice", "age": 30}));
 
     let out_yaml_docs = run_rscue(
         dir.path(),
-        &["export", "-d", "#User", "--out", "yaml", "cfg.cue", "users.yaml"],
+        &[
+            "export",
+            "-d",
+            "#User",
+            "--out",
+            "yaml",
+            "cfg.cue",
+            "users.yaml",
+        ],
     );
-    assert!(out_yaml_docs.status.success(), "stderr: {}", String::from_utf8_lossy(&out_yaml_docs.stderr));
+    assert!(
+        out_yaml_docs.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_yaml_docs.stderr)
+    );
     assert_eq!(
         String::from_utf8_lossy(&out_yaml_docs.stdout),
         "name: A\nage: 1\n---\nname: B\nage: 2\n"
@@ -322,7 +379,10 @@ port: int & >=1 & <=65535
     dir.write("ok1.json", r#"{"name": "api", "port": 8080}"#);
     dir.write("ok2.json", r#"{"name": "web", "port": 443}"#);
     dir.write("bad.json", r#"{"name": "bad", "port": 99999}"#);
-    dir.write("multi.yaml", "name: svc1\nport: 80\n---\nname: svc2\nport: 443\n");
+    dir.write(
+        "multi.yaml",
+        "name: svc1\nport: 80\n---\nname: svc2\nport: 443\n",
+    );
     dir.write(
         "defs.cue",
         "#Cfg: {\n    name: string\n    port: int & >=1\n}\n",
@@ -345,10 +405,18 @@ port: int & >=1 & <=65535
 
     // Multiple JSON files validated independently against schema.cue
     let v_ok = run_rscue(dir.path(), &["vet", "schema.cue", "ok1.json", "ok2.json"]);
-    assert!(v_ok.status.success(), "stderr: {}", String::from_utf8_lossy(&v_ok.stderr));
+    assert!(
+        v_ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&v_ok.stderr)
+    );
 
     let v_multi = run_rscue(dir.path(), &["vet", "schema.cue", "multi.yaml"]);
-    assert!(v_multi.status.success(), "stderr: {}", String::from_utf8_lossy(&v_multi.stderr));
+    assert!(
+        v_multi.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&v_multi.stderr)
+    );
 
     let v_bad = run_rscue(dir.path(), &["vet", "schema.cue", "bad.json"]);
     assert!(!v_bad.status.success());
@@ -356,7 +424,11 @@ port: int & >=1 & <=65535
 
     // `-d #Cfg` against defs.cue
     let v_def_ok = run_rscue(dir.path(), &["vet", "-d", "#Cfg", "defs.cue", "ok1.json"]);
-    assert!(v_def_ok.status.success(), "stderr: {}", String::from_utf8_lossy(&v_def_ok.stderr));
+    assert!(
+        v_def_ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&v_def_ok.stderr)
+    );
 
     let v_def_bad = run_rscue(dir.path(), &["vet", "-d", "#Cfg", "defs.cue", "bad.json"]);
     assert!(v_def_bad.status.success()); // 99999 >= 1 passes #Cfg
@@ -377,10 +449,22 @@ fn e2e_differential_rawkode_academy_and_intar_dev_and_tartan_vet() {
         for (rscue_target, go_target) in [
             (".", "."),
             ("./projects/rawkode.academy", "./projects/rawkode.academy/"),
-            ("./projects/rawkode.academy/website", "./projects/rawkode.academy/website"),
-            ("./projects/rawkode.academy/api", "./projects/rawkode.academy/api"),
-            ("./projects/rawkode.academy/content", "./projects/rawkode.academy/content"),
-            ("./projects/rawkode.academy/identity", "./projects/rawkode.academy/identity"),
+            (
+                "./projects/rawkode.academy/website",
+                "./projects/rawkode.academy/website",
+            ),
+            (
+                "./projects/rawkode.academy/api",
+                "./projects/rawkode.academy/api",
+            ),
+            (
+                "./projects/rawkode.academy/content",
+                "./projects/rawkode.academy/content",
+            ),
+            (
+                "./projects/rawkode.academy/identity",
+                "./projects/rawkode.academy/identity",
+            ),
             ("./projects/dern", "./projects/dern"),
             ("./projects/sough", "./projects/sough"),
             ("./projects/tartan", "./projects/tartan"),
@@ -402,7 +486,10 @@ fn e2e_differential_rawkode_academy_and_intar_dev_and_tartan_vet() {
                 );
                 let g_json: serde_json::Value = serde_json::from_slice(&g_out.stdout)
                     .unwrap_or_else(|e| panic!("invalid JSON from go cue on {go_target}: {e}"));
-                assert_eq!(r_json, g_json, "JSON mismatch for rawkode-academy {rscue_target}");
+                assert_eq!(
+                    r_json, g_json,
+                    "JSON mismatch for rawkode-academy {rscue_target}"
+                );
             }
 
             // `rscue eval --out json` and `rscue vet` must also succeed on concrete packages
@@ -420,7 +507,11 @@ fn e2e_differential_rawkode_academy_and_intar_dev_and_tartan_vet() {
     let intar = Path::new("/home/antigravity/fixtures/intar-dev");
     if intar.exists() {
         let r_out = run_rscue(intar, &["export", "."]);
-        assert!(r_out.status.success(), "stderr: {}", String::from_utf8_lossy(&r_out.stderr));
+        assert!(
+            r_out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&r_out.stderr)
+        );
         let r_json: serde_json::Value = serde_json::from_slice(&r_out.stdout).unwrap();
         if has_go_cue {
             let g_out = run_go_cue(intar, &["export", "--out", "json", "."]);
@@ -431,10 +522,15 @@ fn e2e_differential_rawkode_academy_and_intar_dev_and_tartan_vet() {
 
         assert!(run_rscue(intar, &["vet", "."]).status.success());
         assert!(run_rscue(intar, &["eval", "./ci"]).status.success());
-        assert!(run_rscue(intar, &["vet", "-c=false", "./ci"]).status.success());
+        assert!(
+            run_rscue(intar, &["vet", "-c=false", "./ci"])
+                .status
+                .success()
+        );
     }
 
-    let tartan_types = Path::new("/home/antigravity/fixtures/rawkode-academy/projects/tartan/cue/types");
+    let tartan_types =
+        Path::new("/home/antigravity/fixtures/rawkode-academy/projects/tartan/cue/types");
     if tartan_types.exists() {
         let mut valid_count = 0usize;
         for entry in std::fs::read_dir(tartan_types.join("testdata/valid")).unwrap() {
@@ -443,7 +539,10 @@ fn e2e_differential_rawkode_academy_and_intar_dev_and_tartan_vet() {
                 continue;
             }
             valid_count += 1;
-            let rel = format!("./testdata/valid/{}", p.file_name().unwrap().to_string_lossy());
+            let rel = format!(
+                "./testdata/valid/{}",
+                p.file_name().unwrap().to_string_lossy()
+            );
             let vet = run_rscue(tartan_types, &["vet", &rel]);
             assert!(
                 vet.status.success(),
@@ -460,7 +559,10 @@ fn e2e_differential_rawkode_academy_and_intar_dev_and_tartan_vet() {
                 continue;
             }
             invalid_count += 1;
-            let rel = format!("./testdata/invalid/{}", p.file_name().unwrap().to_string_lossy());
+            let rel = format!(
+                "./testdata/invalid/{}",
+                p.file_name().unwrap().to_string_lossy()
+            );
             let vet = run_rscue(tartan_types, &["vet", "-c", &rel]);
             assert!(
                 !vet.status.success(),
@@ -536,8 +638,16 @@ fn data_files_require_a_single_package_root() {
             assert!(String::from_utf8_lossy(&result.stderr).contains("multiple packages"));
         }
     }
-    assert!(run_rscue(dir.path(), &["vet", "./tree/a", "row.json"]).status.success());
-    assert!(run_rscue(dir.path(), &["vet", "-c=false", "./tree/..."]).status.success());
+    assert!(
+        run_rscue(dir.path(), &["vet", "./tree/a", "row.json"])
+            .status
+            .success()
+    );
+    assert!(
+        run_rscue(dir.path(), &["vet", "-c=false", "./tree/..."])
+            .status
+            .success()
+    );
 }
 
 #[test]
@@ -573,16 +683,26 @@ fn vet_collects_errors_across_independent_rows() {
         let errors = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success());
         assert_eq!(errors.matches("conflicting values").count(), 2, "{errors}");
-        assert!(errors.contains("string") && errors.contains("bool"), "{errors}");
+        assert!(
+            errors.contains("string") && errors.contains("bool"),
+            "{errors}"
+        );
     }
 }
 
 #[test]
 fn match_n_preserves_values_and_counts_every_schema() {
     let dir = FixtureDir::new("match-n");
-    dir.write("main.cue", include_str!("fixtures/differential/match_n.cue"));
+    dir.write(
+        "main.cue",
+        include_str!("fixtures/differential/match_n.cue"),
+    );
     let out = run_rscue(dir.path(), &["export", "main.cue"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
         serde_json::json!({"result": {
@@ -616,7 +736,12 @@ fn match_n_retains_unapplied_arguments_and_checks_arity() {
     let out = run_rscue(dir.path(), &["eval", "main.cue"]);
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("matchN(1, [int, string])"));
-    for expr in ["matchN()", "matchN(1)", "matchN(1, 2)", "matchN(1, 1, [int])"] {
+    for expr in [
+        "matchN()",
+        "matchN(1)",
+        "matchN(1, 2)",
+        "matchN(1, 1, [int])",
+    ] {
         dir.write("main.cue", &format!("v: {expr} & 1"));
         let out = run_rscue(dir.path(), &["export", "main.cue"]);
         assert!(!out.status.success(), "{expr}");

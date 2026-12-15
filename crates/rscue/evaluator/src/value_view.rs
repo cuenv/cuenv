@@ -11,9 +11,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use rscue_core::{
-    Attr, BottomData, BottomInfo, BottomKind, BoundOp, CueFloat, CueInt, CueNumericOps,
-    Diagnostic, FieldInfo, FxInterner, Interner, NumericOps, Span, ValidatorConstraint,
-    ValidatorError, ValueKind, ValueView,
+    Attr, BottomData, BottomInfo, BottomKind, BoundOp, CueFloat, CueInt, CueNumericOps, Diagnostic,
+    FieldInfo, FxInterner, Interner, NumericOps, Span, ValidatorConstraint, ValidatorError,
+    ValueKind, ValueView,
 };
 use rscue_parser::FieldConstraint;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -124,7 +124,9 @@ impl CompositeConstraint {
 
 impl ValidatorConstraint for CompositeConstraint {
     fn name(&self) -> &str {
-        if self.validators.len() == 1 && self.bounds.is_empty() && self.base == BaseKindConstraint::Any
+        if self.validators.len() == 1
+            && self.bounds.is_empty()
+            && self.base == BaseKindConstraint::Any
         {
             self.validators[0].name()
         } else {
@@ -150,10 +152,14 @@ impl ValidatorConstraint for CompositeConstraint {
         let k = value.kind();
         match self.base {
             BaseKindConstraint::Int if k != ValueKind::Int => {
-                return Err(ValidatorError::conflict(format!("mismatched types {k:?} and int")));
+                return Err(ValidatorError::conflict(format!(
+                    "mismatched types {k:?} and int"
+                )));
             }
             BaseKindConstraint::Float if k != ValueKind::Float => {
-                return Err(ValidatorError::conflict(format!("mismatched types {k:?} and float")));
+                return Err(ValidatorError::conflict(format!(
+                    "mismatched types {k:?} and float"
+                )));
             }
             BaseKindConstraint::Number
                 if !matches!(k, ValueKind::Int | ValueKind::Float | ValueKind::Number) =>
@@ -168,12 +174,16 @@ impl ValidatorConstraint for CompositeConstraint {
                 )));
             }
             BaseKindConstraint::Bytes if k != ValueKind::Bytes => {
-                return Err(ValidatorError::conflict(format!("mismatched types {k:?} and bytes")));
+                return Err(ValidatorError::conflict(format!(
+                    "mismatched types {k:?} and bytes"
+                )));
             }
             _ => {}
         }
         if !value.is_concrete() {
-            return Err(ValidatorError::incomplete("incomplete value for constraint"));
+            return Err(ValidatorError::incomplete(
+                "incomplete value for constraint",
+            ));
         }
         let ops = CueNumericOps::default();
         for (op, rhs) in &self.bounds {
@@ -214,8 +224,12 @@ fn check_materialized_bound(
                     };
                     ops.eq_num(&vn, &rscue_core::CueNumber::Float(f.clone()))
                 }
-                (MaterializedBoundRhs::String(s), ValueKind::String) => val.as_str() == Some(s.as_str()),
-                (MaterializedBoundRhs::Bytes(b), ValueKind::Bytes) => val.as_bytes() == Some(b.as_slice()),
+                (MaterializedBoundRhs::String(s), ValueKind::String) => {
+                    val.as_str() == Some(s.as_str())
+                }
+                (MaterializedBoundRhs::Bytes(b), ValueKind::Bytes) => {
+                    val.as_bytes() == Some(b.as_slice())
+                }
                 (MaterializedBoundRhs::Node(expected), _) => {
                     views_structurally_equal(expected.as_ref(), val, ops)
                 }
@@ -233,13 +247,17 @@ fn check_materialized_bound(
             let ord = match rhs {
                 MaterializedBoundRhs::Int(i) => {
                     let Some(vn) = val.as_number() else {
-                        return Err(ValidatorError::conflict("expected number for numeric bound"));
+                        return Err(ValidatorError::conflict(
+                            "expected number for numeric bound",
+                        ));
                     };
                     ops.cmp_num(&vn, &rscue_core::CueNumber::Int(i.clone()))
                 }
                 MaterializedBoundRhs::Float(f) => {
                     let Some(vn) = val.as_number() else {
-                        return Err(ValidatorError::conflict("expected number for numeric bound"));
+                        return Err(ValidatorError::conflict(
+                            "expected number for numeric bound",
+                        ));
                     };
                     ops.cmp_num(&vn, &rscue_core::CueNumber::Float(f.clone()))
                 }
@@ -275,7 +293,9 @@ fn check_materialized_bound(
                 return Err(ValidatorError::conflict("regex bound requires string"));
             };
             let Some(vs) = val.as_str() else {
-                return Err(ValidatorError::conflict("regex bound requires string target"));
+                return Err(ValidatorError::conflict(
+                    "regex bound requires string target",
+                ));
             };
             let m = crate::graph::cached_regex_match(pat, vs)
                 .map_err(|e| ValidatorError::new(BottomKind::EvalError, e))?;
@@ -437,7 +457,10 @@ impl ValueView for EvalNode {
                 | EvalNode::Float(Some(_))
                 | EvalNode::String(Some(_))
                 | EvalNode::Bytes(Some(_)) => true,
-                EvalNode::Struct { has_pending_fields: true, .. } => false,
+                EvalNode::Struct {
+                    has_pending_fields: true,
+                    ..
+                } => false,
                 EvalNode::Struct { fields, .. } => {
                     let key = (node as *const EvalNode) as usize;
                     if let Some(&cached) = memo.get(&key) {
@@ -601,7 +624,13 @@ impl ValueView for EvalNode {
 
     #[inline]
     fn struct_has_pending_fields(&self) -> bool {
-        matches!(self, Self::Struct { has_pending_fields: true, .. })
+        matches!(
+            self,
+            Self::Struct {
+                has_pending_fields: true,
+                ..
+            }
+        )
     }
 
     fn struct_is_closed(&self) -> bool {
@@ -1117,7 +1146,12 @@ fn freeze_value_impl(
             } else {
                 let bound_nodes = bounds
                     .iter()
-                    .map(|b| (b.op, EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo)))
+                    .map(|b| {
+                        (
+                            b.op,
+                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                        )
+                    })
                     .collect();
                 let constraint = Arc::new(CompositeConstraint::from_parts(
                     BaseKindConstraint::Int,
@@ -1145,7 +1179,12 @@ fn freeze_value_impl(
             } else {
                 let bound_nodes = bounds
                     .iter()
-                    .map(|b| (b.op, EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo)))
+                    .map(|b| {
+                        (
+                            b.op,
+                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                        )
+                    })
                     .collect();
                 let constraint = Arc::new(CompositeConstraint::from_parts(
                     BaseKindConstraint::Float,
@@ -1167,7 +1206,12 @@ fn freeze_value_impl(
             } else if validators.is_empty() {
                 let bound_nodes = bounds
                     .iter()
-                    .map(|b| (b.op, EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo)))
+                    .map(|b| {
+                        (
+                            b.op,
+                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                        )
+                    })
                     .collect();
                 EvalNode::Bound {
                     bounds: bound_nodes,
@@ -1175,7 +1219,12 @@ fn freeze_value_impl(
             } else {
                 let bound_nodes = bounds
                     .iter()
-                    .map(|b| (b.op, EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo)))
+                    .map(|b| {
+                        (
+                            b.op,
+                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                        )
+                    })
                     .collect();
                 let constraint = Arc::new(CompositeConstraint::from_parts(
                     BaseKindConstraint::Number,
@@ -1203,7 +1252,12 @@ fn freeze_value_impl(
             } else {
                 let bound_nodes = bounds
                     .iter()
-                    .map(|b| (b.op, EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo)))
+                    .map(|b| {
+                        (
+                            b.op,
+                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                        )
+                    })
                     .collect();
                 let constraint = Arc::new(CompositeConstraint::from_parts(
                     BaseKindConstraint::String,
@@ -1231,7 +1285,12 @@ fn freeze_value_impl(
             } else {
                 let bound_nodes = bounds
                     .iter()
-                    .map(|b| (b.op, EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo)))
+                    .map(|b| {
+                        (
+                            b.op,
+                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                        )
+                    })
                     .collect();
                 let constraint = Arc::new(CompositeConstraint::from_parts(
                     BaseKindConstraint::Bytes,
@@ -1349,7 +1408,12 @@ fn freeze_value_impl(
             let bound_nodes = bdata
                 .constraints
                 .iter()
-                .map(|b| (b.op, EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo)))
+                .map(|b| {
+                    (
+                        b.op,
+                        EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                    )
+                })
                 .collect();
             if bdata.validators.is_empty() {
                 EvalNode::Bound {
@@ -1571,7 +1635,8 @@ impl<'a> ArenaView<'a> {
                     return Self::from_value(scalar, arena, interner);
                 }
                 let mut fields = Vec::with_capacity(st.fields.len());
-                let order = if st.field_chains.len() > 1 && st.export_order.len() != st.fields.len() {
+                let order = if st.field_chains.len() > 1 && st.export_order.len() != st.fields.len()
+                {
                     st.compute_export_order(interner)
                 } else {
                     Vec::new()
@@ -1625,7 +1690,12 @@ impl<'a> ArenaView<'a> {
                 let bounds = bdata
                     .constraints
                     .iter()
-                    .map(|b| (b.op, Box::new(Self::from_bound_rhs(&b.rhs, arena, interner))))
+                    .map(|b| {
+                        (
+                            b.op,
+                            Box::new(Self::from_bound_rhs(&b.rhs, arena, interner)),
+                        )
+                    })
                     .collect();
                 Self::Bound { bounds }
             }
@@ -1671,7 +1741,12 @@ impl<'a> ArenaView<'a> {
         let variants = disj
             .variants
             .iter()
-            .map(|b| (b.is_default, Box::new(Self::from_vertex(b.vertex, arena, interner))))
+            .map(|b| {
+                (
+                    b.is_default,
+                    Box::new(Self::from_vertex(b.vertex, arena, interner)),
+                )
+            })
             .collect();
         let default_view = disj
             .default_vertex
@@ -1682,11 +1757,7 @@ impl<'a> ArenaView<'a> {
         }
     }
 
-    fn from_bound_rhs(
-        rhs: &'a BoundRhs,
-        arena: &'a EvalArena,
-        interner: &'a FxInterner,
-    ) -> Self {
+    fn from_bound_rhs(rhs: &'a BoundRhs, arena: &'a EvalArena, interner: &'a FxInterner) -> Self {
         match rhs {
             BoundRhs::Null => Self::Null,
             BoundRhs::Bool(b) => Self::Bool(Some(*b)),
@@ -1734,7 +1805,10 @@ impl ValueView for ArenaView<'_> {
             | Self::Float(Some(_))
             | Self::String(Some(_))
             | Self::Bytes(Some(_)) => true,
-            Self::Struct { has_pending_fields: true, .. } => false,
+            Self::Struct {
+                has_pending_fields: true,
+                ..
+            } => false,
             Self::Struct { fields, .. } => fields
                 .iter()
                 .filter(|(info, _)| info.is_exported_data())
@@ -1832,7 +1906,9 @@ impl ValueView for ArenaView<'_> {
 
     fn struct_has_pending_fields(&self) -> bool {
         match self {
-            Self::Struct { has_pending_fields, .. } => *has_pending_fields,
+            Self::Struct {
+                has_pending_fields, ..
+            } => *has_pending_fields,
             Self::OwnedNode(n) => n.struct_has_pending_fields(),
             _ => false,
         }

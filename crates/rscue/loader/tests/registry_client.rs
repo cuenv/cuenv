@@ -41,7 +41,13 @@ fn listing_ignores_noncanonical_module_tags_after_removing_the_prefix() {
     let registry = MockRegistry::start();
     registry.set_tag_page(
         TAGS_FIRST_PAGE,
-        &["rel-", "rel-v1", "rel-v1.0", "rel-v1.0.0", "rel-v1.1.0-rc.1"],
+        &[
+            "rel-",
+            "rel-v1",
+            "rel-v1.0",
+            "rel-v1.0.0",
+            "rel-v1.1.0-rc.1",
+        ],
         None,
     );
     let client = client(&format!(
@@ -145,7 +151,10 @@ fn listing_follows_cross_host_links_without_forwarding_credentials() {
     registry.set_tag_page(
         TAGS_FIRST_PAGE,
         &full_tags_page(),
-        Some(&format!("<http://{}{TAGS_LINK_PAGE}>; rel=next", other.host())),
+        Some(&format!(
+            "<http://{}{TAGS_LINK_PAGE}>; rel=next",
+            other.host()
+        )),
     );
     other.set_tag_page(TAGS_LINK_PAGE, &["v0.10.0"], None);
 
@@ -156,7 +165,12 @@ fn listing_follows_cross_host_links_without_forwarding_credentials() {
         ["v0.2.0", "v0.10.0"]
     );
     assert_eq!(
-        registry.recorded_requests().last().unwrap().authorization.as_deref(),
+        registry
+            .recorded_requests()
+            .last()
+            .unwrap()
+            .authorization
+            .as_deref(),
         Some("Bearer registry-token"),
     );
     let requests = other.recorded_requests();

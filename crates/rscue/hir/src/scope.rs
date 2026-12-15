@@ -4,7 +4,8 @@ use rscue_core::{DiagnosticSink, FileId, FxInterner, Interner, LabelId, PkgId, S
 use rustc_hash::FxHashMap;
 
 use crate::error::{
-    E_DUPLICATE_BINDING, E_FIELD_ALIAS_CONFLICT, E_INVALID_BINDING, emit_error, emit_error_with_prev,
+    E_DUPLICATE_BINDING, E_FIELD_ALIAS_CONFLICT, E_INVALID_BINDING, emit_error,
+    emit_error_with_prev,
 };
 use crate::hir::{ResolvedRef, UniverseSymbol};
 
@@ -394,7 +395,9 @@ impl ScopeResolver for CueScopeResolver {
                 diags,
                 E_FIELD_ALIAS_CONFLICT,
                 span,
-                format!("cannot declare both field and import with name '{name_str}' in the same file"),
+                format!(
+                    "cannot declare both field and import with name '{name_str}' in the same file"
+                ),
                 prev_span,
                 "imported here",
             );
@@ -484,13 +487,19 @@ impl ScopeResolver for CueScopeResolver {
                 DeclareOutcome::Bound
             }
             Some(ScopeEntry::Field { .. }) => DeclareOutcome::Bound,
-            Some(ScopeEntry::Let { span: prev_span, .. })
-            | Some(ScopeEntry::Alias { span: prev_span, .. }) => {
+            Some(ScopeEntry::Let {
+                span: prev_span, ..
+            })
+            | Some(ScopeEntry::Alias {
+                span: prev_span, ..
+            }) => {
                 emit_error_with_prev(
                     diags,
                     E_FIELD_ALIAS_CONFLICT,
                     span,
-                    format!("cannot have both alias/let and field with name '{name_str}' in same scope"),
+                    format!(
+                        "cannot have both alias/let and field with name '{name_str}' in same scope"
+                    ),
                     prev_span,
                     "previous declaration here",
                 );
@@ -547,12 +556,7 @@ impl ScopeResolver for CueScopeResolver {
     ) -> Option<u32> {
         let name_str = interner.resolve_str(name);
         if name_str == "_" {
-            emit_error(
-                diags,
-                E_INVALID_BINDING,
-                span,
-                "cannot use '_' as alias",
-            );
+            emit_error(diags, E_INVALID_BINDING, span, "cannot use '_' as alias");
             return None;
         }
         self.declare_alias_inner(name, name_str, span, diags)
