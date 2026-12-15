@@ -18,12 +18,24 @@ use crate::semver;
 /// Ports Go's `modload.Registry`, for loading module source and requirements.
 pub trait Registry {
     /// Ports Go's `Registry.Fetch`, returning a directory with the module's files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if fetch fails.
     fn fetch(&self, m: &Version) -> Result<PathBuf, TidyError>;
 
     /// Ports Go's `Registry.ModFile`, reading the module file independently of its source.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if mod file fails.
     fn mod_file(&self, m: &Version) -> Result<ModuleFile, TidyError>;
 
     /// Ports Go's `Registry.ModuleVersions`, filtering by a major suffix if present.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if module versions fails.
     fn module_versions(&self, path: &str) -> Result<Vec<String>, TidyError>;
 }
 
@@ -102,6 +114,10 @@ impl<R: OciRegistryClient, P: ModFileParser> Registry for CacheRegistry<R, P> {
 }
 
 /// Lists module versions in semver order, filtering by a major suffix if present.
+///
+/// # Errors
+///
+/// Returns an error if module versions fails.
 pub fn module_versions(
     client: &(impl OciRegistryClient + ?Sized),
     path: &str,

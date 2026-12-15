@@ -23,6 +23,10 @@ pub fn unwrap_default(mut v: &dyn ValueView) -> &dyn ValueView {
 }
 
 /// Propagates a [`ValueKind::Bottom`] error if `v` is bottom.
+///
+/// # Errors
+///
+/// Returns an error if check not bottom fails.
 #[inline]
 pub fn check_not_bottom(v: &dyn ValueView) -> Result<(), ValidatorError> {
     if v.kind() == ValueKind::Bottom {
@@ -49,6 +53,10 @@ pub fn is_incomplete_kind(kind: ValueKind) -> bool {
 }
 
 /// Extracts a concrete `bool` argument.
+///
+/// # Errors
+///
+/// Returns an error if require bool fails.
 pub fn require_bool(v: &dyn ValueView, arg_desc: &str) -> Result<bool, ValidatorError> {
     let v = unwrap_default(v);
     check_not_bottom(v)?;
@@ -70,6 +78,10 @@ pub fn require_bool(v: &dyn ValueView, arg_desc: &str) -> Result<bool, Validator
 }
 
 /// Extracts a concrete `&CueInt` argument.
+///
+/// # Errors
+///
+/// Returns an error if require int fails.
 pub fn require_int<'a>(v: &'a dyn ValueView, arg_desc: &str) -> Result<&'a CueInt, ValidatorError> {
     let v = unwrap_default(v);
     check_not_bottom(v)?;
@@ -91,6 +103,10 @@ pub fn require_int<'a>(v: &'a dyn ValueView, arg_desc: &str) -> Result<&'a CueIn
 }
 
 /// Extracts a concrete `i64` argument.
+///
+/// # Errors
+///
+/// Returns an error if require i64 fails.
 pub fn require_i64(v: &dyn ValueView, arg_desc: &str) -> Result<i64, ValidatorError> {
     let i = require_int(v, arg_desc)?;
     i.to_i64().ok_or_else(|| {
@@ -102,6 +118,10 @@ pub fn require_i64(v: &dyn ValueView, arg_desc: &str) -> Result<i64, ValidatorEr
 }
 
 /// Extracts a concrete `CueNumber` (either `CueInt` or `CueFloat`).
+///
+/// # Errors
+///
+/// Returns an error if require number fails.
 pub fn require_number(v: &dyn ValueView, arg_desc: &str) -> Result<CueNumber, ValidatorError> {
     let v = unwrap_default(v);
     check_not_bottom(v)?;
@@ -123,6 +143,10 @@ pub fn require_number(v: &dyn ValueView, arg_desc: &str) -> Result<CueNumber, Va
 }
 
 /// Converts a concrete CUE number to `f64`.
+///
+/// # Errors
+///
+/// Returns an error if cue number to f64 fails.
 pub fn cue_number_to_f64(num: &CueNumber) -> Result<f64, ValidatorError> {
     let s = match num {
         CueNumber::Int(i) => i.to_string(),
@@ -137,12 +161,20 @@ pub fn cue_number_to_f64(num: &CueNumber) -> Result<f64, ValidatorError> {
 }
 
 /// Extracts a concrete `f64` argument.
+///
+/// # Errors
+///
+/// Returns an error if require f64 fails.
 pub fn require_f64(v: &dyn ValueView, arg_desc: &str) -> Result<f64, ValidatorError> {
     let num = require_number(v, arg_desc)?;
     cue_number_to_f64(&num)
 }
 
 /// Converts a finite `f64` back into a [`MaterializedValue::Float`].
+///
+/// # Errors
+///
+/// Returns an error if f64 to cue value fails.
 pub fn f64_to_cue_value(x: f64, fn_name: &str) -> Result<MaterializedValue, ValidatorError> {
     if !x.is_finite() {
         return Err(ValidatorError::new(
@@ -162,6 +194,10 @@ pub fn f64_to_cue_value(x: f64, fn_name: &str) -> Result<MaterializedValue, Vali
 }
 
 /// Extracts a concrete `&str` argument.
+///
+/// # Errors
+///
+/// Returns an error if require str fails.
 pub fn require_str<'a>(v: &'a dyn ValueView, arg_desc: &str) -> Result<&'a str, ValidatorError> {
     let v = unwrap_default(v);
     check_not_bottom(v)?;
@@ -183,6 +219,10 @@ pub fn require_str<'a>(v: &'a dyn ValueView, arg_desc: &str) -> Result<&'a str, 
 }
 
 /// Extracts a concrete `&[u8]` from either `bytes` or `string`.
+///
+/// # Errors
+///
+/// Returns an error if require bytes or str fails.
 pub fn require_bytes_or_str<'a>(
     v: &'a dyn ValueView,
     arg_desc: &str,
@@ -210,6 +250,10 @@ pub fn require_bytes_or_str<'a>(
 }
 
 /// Verifies that `v` is `null`.
+///
+/// # Errors
+///
+/// Returns an error if require null fails.
 pub fn require_null(v: &dyn ValueView, arg_desc: &str) -> Result<(), ValidatorError> {
     let v = unwrap_default(v);
     check_not_bottom(v)?;
@@ -231,6 +275,10 @@ pub fn require_null(v: &dyn ValueView, arg_desc: &str) -> Result<(), ValidatorEr
 }
 
 /// Extracts list element views, returning `(elements, is_open)`.
+///
+/// # Errors
+///
+/// Returns an error if require list raw fails.
 pub fn require_list_raw<'a>(
     v: &'a dyn ValueView,
     arg_desc: &str,
@@ -256,6 +304,10 @@ pub fn require_list_raw<'a>(
 }
 
 /// Extracts the fixed prefix elements of a list (open lists like `[...string]` evaluate to their prefix).
+///
+/// # Errors
+///
+/// Returns an error if require closed list fails.
 pub fn require_closed_list<'a>(
     v: &'a dyn ValueView,
     arg_desc: &str,
@@ -265,6 +317,10 @@ pub fn require_closed_list<'a>(
 }
 
 /// Extracts a concrete list of strings.
+///
+/// # Errors
+///
+/// Returns an error if require string list fails.
 pub fn require_string_list<'a>(
     v: &'a dyn ValueView,
     arg_desc: &str,
@@ -279,6 +335,10 @@ pub fn require_string_list<'a>(
 }
 
 /// Extracts a concrete list of [`CueNumber`]s.
+///
+/// # Errors
+///
+/// Returns an error if require number list fails.
 pub fn require_number_list(
     v: &dyn ValueView,
     arg_desc: &str,
@@ -293,6 +353,10 @@ pub fn require_number_list(
 }
 
 /// Validates that `v` is a struct and returns its unwrapped view.
+///
+/// # Errors
+///
+/// Returns an error if require struct fails.
 pub fn require_struct<'a>(
     v: &'a dyn ValueView,
     arg_desc: &str,
@@ -317,6 +381,10 @@ pub fn require_struct<'a>(
 }
 
 /// Ensures `v` is recursively concrete (unwrapping disjunction defaults).
+///
+/// # Errors
+///
+/// Returns an error if require concrete fails.
 pub fn require_concrete(v: &dyn ValueView, ctx: &str) -> Result<(), ValidatorError> {
     let v = unwrap_default(v);
     check_not_bottom(v)?;
@@ -372,6 +440,10 @@ pub fn require_concrete(v: &dyn ValueView, ctx: &str) -> Result<(), ValidatorErr
 /// Matches Go CUE `Value.Equals`: numbers compare mathematically (`1 == 1.0`),
 /// structs compare exported regular non-optional fields ignoring key order,
 /// lists compare element-wise. Returns `None` if either value is non-concrete.
+///
+/// # Errors
+///
+/// Returns an error if cue values equal fails.
 pub fn cue_values_equal(a: &dyn ValueView, b: &dyn ValueView) -> Result<bool, ValidatorError> {
     let a = unwrap_default(a);
     let b = unwrap_default(b);
@@ -444,6 +516,10 @@ pub fn cue_values_equal(a: &dyn ValueView, b: &dyn ValueView) -> Result<bool, Va
 }
 
 /// Compares two ordered concrete CUE values (`number`, `string`, or `bytes`).
+///
+/// # Errors
+///
+/// Returns an error if cue values cmp fails.
 pub fn cue_values_cmp(a: &dyn ValueView, b: &dyn ValueView) -> Result<Ordering, ValidatorError> {
     let a = unwrap_default(a);
     let b = unwrap_default(b);
@@ -483,6 +559,10 @@ pub fn cue_values_cmp(a: &dyn ValueView, b: &dyn ValueView) -> Result<Ordering, 
 }
 
 /// Deeply converts any [`ValueView`] into an owned [`MaterializedValue`].
+///
+/// # Errors
+///
+/// Returns an error if materialize view fails.
 pub fn materialize_view(v: &dyn ValueView) -> Result<MaterializedValue, ValidatorError> {
     match v.kind() {
         ValueKind::Top => Ok(MaterializedValue::Top),
@@ -574,6 +654,10 @@ pub fn materialize_view(v: &dyn ValueView) -> Result<MaterializedValue, Validato
 /// When `concrete_required` is `true`, missing regular/required struct fields or unresolved
 /// schema constraints are rejected (`encoding/json.Validate`, `encoding/yaml.Validate`, `list.MatchN`).
 /// When `false` (`encoding/yaml.ValidatePartial`), non-conflicting incomplete constraints pass.
+///
+/// # Errors
+///
+/// Returns an error if validate against schema fails.
 pub fn validate_against_schema(
     val: &dyn ValueView,
     schema: &dyn ValueView,
@@ -964,6 +1048,10 @@ fn validate_against_bounds(
 }
 
 /// Unifies two [`ValueView`]s into a [`MaterializedValue`] (used by universe `and(...)`).
+///
+/// # Errors
+///
+/// Returns an error if unify values fails.
 pub fn unify_values(
     a: &dyn ValueView,
     b: &dyn ValueView,

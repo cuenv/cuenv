@@ -14,21 +14,32 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum CliError {
     #[error(transparent)]
+    /// The eval variant.
     Eval(#[from] EvalError),
 
     #[error(transparent)]
+    /// The loader variant.
     Loader(#[from] LoaderError),
 
     #[error(transparent)]
+    /// The export variant.
     Export(#[from] ExportError),
 
     #[error("I/O error: {0}")]
+    /// The io variant.
     Io(#[from] std::io::Error),
 
     #[error("failed to parse data file '{}': {message}", rawarg::decode(.path.as_os_str()))]
-    DataParse { path: PathBuf, message: String },
+    /// The data parse variant.
+    DataParse {
+        /// The path.
+        path: PathBuf,
+        /// The message.
+        message: String,
+    },
 
     #[error("{0}")]
+    /// The usage variant.
     Usage(String),
 
     /// A failure printed as the bare message, as Go `cue` prints it.
@@ -37,7 +48,10 @@ pub enum CliError {
 
     /// Diagnostics were already rendered to `stderr`; exit non-zero without duplicating output.
     #[error("command failed with {count} error(s)")]
-    Reported { count: usize },
+    Reported {
+        /// The count.
+        count: usize,
+    },
 }
 
 impl From<ModFileError> for CliError {

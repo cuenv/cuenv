@@ -19,6 +19,7 @@ const EXPIRY_DELTA: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CueLogins {
     #[serde(default, deserialize_with = "null_as_default")]
+    /// The registries.
     pub registries: BTreeMap<String, RegistryLogin>,
 }
 
@@ -26,10 +27,13 @@ pub struct CueLogins {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegistryLogin {
     #[serde(default)]
+    /// The access token.
     pub access_token: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// The token type.
     pub token_type: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// The refresh token.
     pub refresh_token: String,
     /// Absent means the token never expires.
     #[serde(
@@ -113,6 +117,10 @@ fn deserialize_expiry<'de, D: Deserializer<'de>>(
 
 /// The directory for CUE configuration: `$CUE_CONFIG_DIR`, else `cue` in the OS config directory
 /// (Go `os.UserConfigDir`).
+///
+/// # Errors
+///
+/// Returns an error if config dir fails.
 pub fn config_dir(env: &Environment) -> Result<PathBuf, LoaderError> {
     if let Some(dir) = env.var("CUE_CONFIG_DIR") {
         return Ok(PathBuf::from(dir));
@@ -147,12 +155,20 @@ pub fn config_dir(env: &Environment) -> Result<PathBuf, LoaderError> {
 }
 
 /// `logins.json` in [`config_dir`].
+///
+/// # Errors
+///
+/// Returns an error if logins path fails.
 pub fn logins_path(env: &Environment) -> Result<PathBuf, LoaderError> {
     Ok(config_dir(env)?.join("logins.json"))
 }
 
 impl CueLogins {
     /// Reads a logins file; `None` if it does not exist. Every entry needs an access token.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if read fails.
     pub fn read(path: &Path) -> Result<Option<Self>, LoaderError> {
         let bytes = match robust(|| std::fs::read(path)) {
             Ok(bytes) => bytes,
@@ -176,6 +192,10 @@ impl CueLogins {
 
     /// Sets `host`'s login in the file at `path`, under `path.lock` so concurrent updates (from
     /// `rscue` or Go `cue`) are not lost, and returns the logins now stored.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if update fails.
     pub fn update(path: &Path, host: &str, login: RegistryLogin) -> Result<Self, LoaderError> {
         // A bare file name has an empty parent: the current directory, which exists.
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {

@@ -28,6 +28,7 @@ pub struct ModTidyCommand {
 
 impl ModTidyCommand {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(args: ModTidyArgs) -> Self {
         Self { args }
     }

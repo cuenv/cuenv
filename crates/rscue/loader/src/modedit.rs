@@ -31,15 +31,26 @@ enum Edit {
 }
 
 impl ModuleEdit {
+    /// Returns the source.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if source fails.
     pub fn source(arg: &str) -> Result<Self, String> {
         Ok(Self(Edit::Source(Some(arg.parse()?))))
     }
 
     #[must_use]
+    /// Drops source.
     pub fn drop_source() -> Self {
         Self(Edit::Source(None))
     }
 
+    /// Returns the language version.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if language version fails.
     pub fn language_version(arg: &str) -> Result<Self, String> {
         let version = if arg == "current" {
             LANGUAGE_VERSION
@@ -51,21 +62,41 @@ impl ModuleEdit {
         )))
     }
 
+    /// Returns the module.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if module fails.
     pub fn module(arg: &str) -> Result<Self, String> {
         module::check_path(arg).map_err(|err| err.to_string())?;
         Ok(Self(Edit::Module(arg.to_owned())))
     }
 
+    /// Returns the require.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if require fails.
     pub fn require(arg: &str) -> Result<Self, String> {
         let version = module::parse_version(arg).map_err(|err| err.to_string())?;
         Ok(Self(Edit::Require(version)))
     }
 
+    /// Drops require.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if drop require fails.
     pub fn drop_require(arg: &str) -> Result<Self, String> {
         module::check_path(arg).map_err(|err| err.to_string())?;
         Ok(Self(Edit::DropRequire(arg.to_owned())))
     }
 
+    /// Returns the replace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if replace fails.
     pub fn replace(arg: &str) -> Result<Self, String> {
         let (path, target) = arg.split_once('=').ok_or_else(|| {
             format!(
@@ -82,6 +113,11 @@ impl ModuleEdit {
         }))
     }
 
+    /// Drops replace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if drop replace fails.
     pub fn drop_replace(arg: &str) -> Result<Self, String> {
         let module = module::new_version(arg, "").map_err(|err| err.to_string())?;
         Ok(Self(Edit::DropReplace(module.path().to_owned())))
@@ -97,7 +133,9 @@ impl ModuleEdit {
 /// Formatted module and the requested change to its local overlay.
 #[derive(Debug, PartialEq, Eq)]
 pub struct EditedFiles {
+    /// The module.
     pub module: String,
+    /// The local.
     pub local: LocalChange,
 }
 
@@ -113,6 +151,10 @@ pub enum LocalChange {
 }
 
 /// Applies both groups of edits to the supplied source files.
+///
+/// # Errors
+///
+/// Returns an error if edit module files fails.
 pub fn edit_module_files(
     module_root: &Path,
     module_source: &str,
@@ -126,6 +168,10 @@ pub fn edit_module_files(
 
 /// Applies and validates the published module edits. The caller can write the
 /// result before loading the overlay, in the same order as `cue mod edit`.
+///
+/// # Errors
+///
+/// Returns an error if edit module file fails.
 pub fn edit_module_file(
     module_root: &Path,
     module_source: &str,
@@ -158,6 +204,10 @@ pub fn edit_module_file(
 }
 
 /// Applies replacement edits using the edited module as the base of the overlay.
+///
+/// # Errors
+///
+/// Returns an error if edit local module file fails.
 pub fn edit_local_module_file(
     module_root: &Path,
     base: &ModuleFile,

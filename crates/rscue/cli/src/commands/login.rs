@@ -17,6 +17,7 @@ pub struct LoginCommand {
 
 impl LoginCommand {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(args: LoginArgs) -> Self {
         Self { args }
     }

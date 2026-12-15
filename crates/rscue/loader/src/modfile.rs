@@ -79,24 +79,29 @@ pub struct ModuleFile {
 /// `language` block inside `cue.mod/module.cue`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LanguageConfig {
+    /// The version.
     pub version: String,
 }
 
 /// `source` block inside `cue.mod/module.cue`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceConfig {
+    /// The kind.
     pub kind: SourceKind,
 }
 
 /// Selects the files published for a module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
+    /// The self variant.
     Self_,
+    /// The git variant.
     Git,
 }
 
 impl SourceKind {
     #[must_use]
+    /// Converts to str.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Self_ => "self",
@@ -180,6 +185,10 @@ impl ModuleFile {
     }
 
     /// Formats a working module file and validates that the result can be read back.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if format checked fails.
     pub fn format_checked(&self) -> Result<String, ModFileError> {
         let formatted = self.format();
         tidy::validate_formatted(&formatted)?;
@@ -188,6 +197,10 @@ impl ModuleFile {
 
     /// Ports Go's `modfile.FormatLocal`, omitting dependency versions and default
     /// markers that can be inherited from the published module file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if format local fails.
     pub fn format_local(
         &self,
         base: &Self,
@@ -238,6 +251,10 @@ impl ModuleFile {
     ///   - A replace-only entry provides no default major.
     ///   - If multiple major versions exist for `<prefix>`, selects the unique one with `default: true`.
     ///   - If multiple exist without a unique `default: true`, returns [`LoaderError::AmbiguousImport`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if resolve dep fails.
     pub fn resolve_dep(
         &self,
         import_path: &str,
@@ -362,15 +379,31 @@ impl ModuleFile {
 /// Trait for parsing `cue.mod/module.cue` files.
 pub trait ModFileParser: Send + Sync {
     /// Parses `cue.mod/module.cue` (or `local-module.cue`) source into [`ModuleFile`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parse mod file fails.
     fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError>;
 
     /// Validates a published module file, requiring major versions in dependency paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parse strict fails.
     fn parse_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError>;
 
     /// Validates a working module file, allowing dependencies without an explicit major version.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parse non strict fails.
     fn parse_non_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError>;
 
     /// Validates a local overlay, inheriting metadata and omitted versions from the base file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parse local fails.
     fn parse_local(
         &self,
         path: &Path,
@@ -620,14 +653,19 @@ pub(crate) fn parse_legacy_cue(
 /// A data value read from a static CUE file such as `cue.mod/module.cue`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModValue {
+    /// The struct variant.
     Struct(BTreeMap<String, Self>),
+    /// The list variant.
     List(Vec<Self>),
+    /// The str variant.
     Str(String),
     /// A bytes literal (`'...'`), escapes decoded.
     Bytes(Vec<u8>),
     /// A number literal exactly as written (`0x10`, `1_000`, `1.5e3`).
     Number(String),
+    /// The bool variant.
     Bool(bool),
+    /// The null variant.
     Null,
     /// Anything that is not data, such as a reference or an expression.
     Other,
@@ -635,6 +673,7 @@ pub enum ModValue {
 
 impl ModValue {
     #[must_use]
+    /// Converts to str.
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s.as_str()),
@@ -643,6 +682,7 @@ impl ModValue {
     }
 
     #[must_use]
+    /// Converts to struct.
     pub fn as_struct(&self) -> Option<&BTreeMap<String, Self>> {
         match self {
             Self::Struct(m) => Some(m),

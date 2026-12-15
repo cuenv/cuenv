@@ -1,3 +1,4 @@
+//! Tests.
 use rscue_loader::testing::MockRegistry;
 
 const REPO: &str = "/v2/foo";

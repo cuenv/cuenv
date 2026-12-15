@@ -28,6 +28,10 @@ pub fn is_valid_yaml(src: &[u8]) -> bool {
 }
 
 /// Marshals a concrete [`ValueView`] to a YAML 1.2 string.
+///
+/// # Errors
+///
+/// Returns an error if marshal yaml fails.
 pub fn marshal_yaml(v: &dyn ValueView) -> Result<String, ValidatorError> {
     let mut out = String::with_capacity(128);
     emit_yaml_root(v, &mut out)?;
@@ -38,6 +42,10 @@ pub fn marshal_yaml(v: &dyn ValueView) -> Result<String, ValidatorError> {
 }
 
 /// Marshals a list of concrete [`ValueView`]s into a multi-document YAML stream (`---\n`).
+///
+/// # Errors
+///
+/// Returns an error if marshal yaml stream fails.
 pub fn marshal_yaml_stream(v: &dyn ValueView) -> Result<String, ValidatorError> {
     let v = unwrap_default(v);
     check_not_bottom(v)?;
@@ -68,6 +76,10 @@ pub fn marshal_yaml_stream(v: &dyn ValueView) -> Result<String, ValidatorError> 
 /// Unmarshals a single YAML 1.2 document into a [`MaterializedValue`].
 ///
 /// Fails if the stream contains more than one document.
+///
+/// # Errors
+///
+/// Returns an error if unmarshal yaml fails.
 pub fn unmarshal_yaml(src: &[u8]) -> Result<MaterializedValue, ValidatorError> {
     let docs = parse_yaml_documents(src)?;
     if docs.len() > 1 {
@@ -80,12 +92,20 @@ pub fn unmarshal_yaml(src: &[u8]) -> Result<MaterializedValue, ValidatorError> {
 }
 
 /// Unmarshals a multi-document YAML 1.2 stream into [`MaterializedValue::List`].
+///
+/// # Errors
+///
+/// Returns an error if unmarshal yaml stream fails.
 pub fn unmarshal_yaml_stream(src: &[u8]) -> Result<MaterializedValue, ValidatorError> {
     let docs = parse_yaml_documents(src)?;
     Ok(MaterializedValue::List(MaterializedList::closed(docs)))
 }
 
 /// Decodes a YAML 1.2 stream into a `Vec<MaterializedValue>` of documents.
+///
+/// # Errors
+///
+/// Returns an error if parse yaml documents fails.
 pub fn parse_yaml_documents(src: &[u8]) -> Result<Vec<MaterializedValue>, ValidatorError> {
     let s = std::str::from_utf8(src)
         .map_err(|_| ValidatorError::new(BottomKind::EvalError, "yaml: invalid UTF-8 input"))?;

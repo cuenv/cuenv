@@ -27,10 +27,15 @@ pub struct RegistryOAuth {
 /// call [`RegistryOAuth::device_access_token`].
 #[derive(Clone)]
 pub struct DeviceAuthorization {
+    /// The device code.
     pub device_code: String,
+    /// The user code.
     pub user_code: String,
+    /// The verification uri.
     pub verification_uri: String,
+    /// The verification uri complete.
     pub verification_uri_complete: String,
+    /// The expires at.
     pub expires_at: Option<Instant>,
     /// Seconds between polls.
     pub interval: u64,
@@ -141,6 +146,10 @@ impl RegistryOAuth {
 
     /// Exchanges a refresh token for a new token. Without a new refresh token in the response,
     /// the old one is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if refresh fails.
     pub fn refresh(&self, refresh_token: &str) -> Result<RegistryLogin, LoaderError> {
         if refresh_token.is_empty() {
             return Err(auth_error(
@@ -155,6 +164,10 @@ impl RegistryOAuth {
     }
 
     /// Starts the device flow at `/login/device/code` (RFC 8628 §3.1).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if device authorization fails.
     pub fn device_authorization(&self) -> Result<DeviceAuthorization, LoaderError> {
         #[derive(Deserialize)]
         struct Response {
@@ -206,6 +219,10 @@ impl RegistryOAuth {
 
     /// Polls for the token until the user approves, the server refuses, or the code expires
     /// (RFC 8628 §3.4–3.5).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if device access token fails.
     pub fn device_access_token(
         &self,
         authorization: &DeviceAuthorization,

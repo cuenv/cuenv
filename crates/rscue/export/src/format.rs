@@ -30,12 +30,20 @@ pub trait Exporter: Send + Sync {
     fn options(&self) -> &Self::Options;
 
     /// Encodes `value` directly into `writer` using static dispatch for both `V` and `W`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if export to fails.
     fn export_to<V, W>(&self, value: &V, writer: &mut W) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized;
 
     /// Encodes `value` directly into a newly allocated byte buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if export to vec fails.
     #[inline]
     fn export_to_vec<V>(&self, value: &V) -> Result<Vec<u8>, ExportError>
     where
@@ -47,6 +55,10 @@ pub trait Exporter: Send + Sync {
     }
 
     /// Encodes `value` directly into a `String` without an intermediate `Vec<u8>` validation pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if export to string fails.
     #[inline]
     fn export_to_string<V>(&self, value: &V) -> Result<String, ExportError>
     where
@@ -66,6 +78,10 @@ pub trait DynExporter: Send + Sync {
     fn format(&self) -> ExportFormat;
 
     /// Encodes `value` into `writer`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if export dyn fails.
     fn export_dyn(
         &self,
         value: &dyn ValueView,
@@ -73,9 +89,17 @@ pub trait DynExporter: Send + Sync {
     ) -> Result<(), ExportError>;
 
     /// Encodes `value` into a `Vec<u8>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if export dyn to vec fails.
     fn export_dyn_to_vec(&self, value: &dyn ValueView) -> Result<Vec<u8>, ExportError>;
 
     /// Encodes `value` into a `String`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if export dyn to string fails.
     fn export_dyn_to_string(&self, value: &dyn ValueView) -> Result<String, ExportError>;
 }
 
@@ -108,9 +132,13 @@ impl<E: Exporter> DynExporter for E {
 /// Enum-dispatched wrapper holding any configured concrete exporter without heap boxing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnyExporter {
+    /// The json variant.
     Json(JsonExporter),
+    /// The yaml variant.
     Yaml(YamlExporter),
+    /// The cue variant.
     Cue(CueExporter),
+    /// The text variant.
     Text(TextExporter),
 }
 
@@ -140,6 +168,10 @@ impl AnyExporter {
     }
 
     /// Exports `value` into `writer`, keeping `V` and `W` statically dispatched inside each branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if export to fails.
     #[inline]
     pub fn export_to<V, W>(&self, value: &V, writer: &mut W) -> Result<(), ExportError>
     where
@@ -155,6 +187,10 @@ impl AnyExporter {
     }
 
     /// Exports `value` into a `Vec<u8>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if export to vec fails.
     #[inline]
     pub fn export_to_vec<V>(&self, value: &V) -> Result<Vec<u8>, ExportError>
     where
@@ -166,6 +202,10 @@ impl AnyExporter {
     }
 
     /// Exports `value` into a `String`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if export to string fails.
     #[inline]
     pub fn export_to_string<V>(&self, value: &V) -> Result<String, ExportError>
     where

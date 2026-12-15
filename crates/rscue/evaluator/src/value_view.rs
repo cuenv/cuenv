@@ -29,12 +29,19 @@ use crate::graph::{
 // ============================================================================
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// The base kind constraint type.
 pub enum BaseKindConstraint {
+    /// The any variant.
     Any,
+    /// The int variant.
     Int,
+    /// The float variant.
     Float,
+    /// The number variant.
     Number,
+    /// The string variant.
     String,
+    /// The bytes variant.
     Bytes,
 }
 
@@ -373,37 +380,65 @@ fn format_float_cue(f: &CueFloat) -> String {
 /// Evaluated, DAG-shared CUE node implementing [`ValueView`] directly with zero cloning on inspection.
 #[derive(Clone, Debug)]
 pub enum EvalNode {
+    /// The top variant.
     Top,
+    /// The bottom variant.
     Bottom(BottomData),
+    /// The null variant.
     Null,
+    /// The bool variant.
     Bool(Option<bool>),
+    /// The int variant.
     Int(Option<CueInt>),
+    /// The float variant.
     Float(Option<CueFloat>),
+    /// The number variant.
     Number,
+    /// The string variant.
     String(Option<String>),
+    /// The bytes variant.
     Bytes(Option<Vec<u8>>),
+    /// The struct variant.
     Struct {
+        /// The fields.
         fields: Vec<(FieldInfo, Arc<Self>)>,
+        /// The field index.
         field_index: Option<FxHashMap<String, usize>>,
+        /// The patterns.
         patterns: Vec<(Arc<Self>, Arc<Self>)>,
+        /// The attrs.
         attrs: Vec<Attr>,
+        /// The is closed.
         is_closed: bool,
+        /// The has pending fields.
         has_pending_fields: bool,
     },
+    /// The list variant.
     List {
+        /// The elems.
         elems: Vec<Arc<Self>>,
+        /// The is open.
         is_open: bool,
+        /// The open elem.
         open_elem: Option<Arc<Self>>,
     },
+    /// The bound variant.
     Bound {
+        /// The bounds.
         bounds: Vec<(BoundOp, Arc<Self>)>,
     },
+    /// The disjunction variant.
     Disjunction {
+        /// The variants.
         variants: Vec<(bool, Arc<Self>)>,
+        /// The default node.
         default_node: Option<Arc<Self>>,
     },
+    /// The validator variant.
     Validator {
+        /// The constraint.
         constraint: Arc<dyn ValidatorConstraint>,
+        /// The bounds.
         bounds: Vec<(BoundOp, Arc<Self>)>,
     },
 }
@@ -756,12 +791,14 @@ pub struct EvalValueView<'a> {
 impl<'a> EvalValueView<'a> {
     #[inline]
     #[must_use]
+    /// Returns the fn.
     pub const fn new(node: &'a EvalNode) -> Self {
         Self { node }
     }
 
     #[inline]
     #[must_use]
+    /// Returns the fn.
     pub const fn inner(self) -> &'a EvalNode {
         self.node
     }
@@ -884,30 +921,35 @@ pub struct EvaluatedValue {
 
 impl EvaluatedValue {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(root: Arc<EvalNode>, diagnostics: Vec<Diagnostic>) -> Self {
         Self { root, diagnostics }
     }
 
     #[inline]
     #[must_use]
+    /// Converts to view.
     pub fn as_view(&self) -> EvalValueView<'_> {
         EvalValueView::new(&self.root)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the root node.
     pub fn root_node(&self) -> &EvalNode {
         &self.root
     }
 
     #[inline]
     #[must_use]
+    /// Returns the diagnostics.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
 
     #[inline]
     #[must_use]
+    /// Returns whether errors holds.
     pub fn has_errors(&self) -> bool {
         self.diagnostics
             .iter()
@@ -1108,6 +1150,7 @@ fn vertex_origin_span(vertex: &crate::graph::Vertex) -> Span {
         .unwrap_or(vertex.span)
 }
 
+/// Freezes value.
 pub fn freeze_value(
     val: &VertexValue,
     arena: &EvalArena,
@@ -1524,38 +1567,66 @@ fn freeze_value_impl(
 /// For all scalars (`Top`, `Bottom`, `Null`, `Bool`, `Int`, `Float`, `Number`, `String`,
 /// `Bytes`, `Validator`), constructs on the stack with **zero** heap allocation.
 pub enum ArenaView<'a> {
+    /// The top variant.
     Top,
+    /// The bottom variant.
     Bottom {
+        /// The kind.
         kind: BottomKind,
+        /// The message.
         message: &'a str,
+        /// The span.
         span: Span,
     },
+    /// The null variant.
     Null,
+    /// The bool variant.
     Bool(Option<bool>),
+    /// The int variant.
     Int(Option<&'a CueInt>),
+    /// The float variant.
     Float(Option<&'a CueFloat>),
+    /// The number variant.
     Number,
+    /// The string variant.
     String(Option<&'a str>),
+    /// The bytes variant.
     Bytes(Option<&'a [u8]>),
+    /// The struct variant.
     Struct {
+        /// The fields.
         fields: Vec<(FieldInfo, Self)>,
+        /// The attrs.
         attrs: &'a [Attr],
+        /// The is closed.
         is_closed: bool,
+        /// The has pending fields.
         has_pending_fields: bool,
     },
+    /// The list variant.
     List {
+        /// The elems.
         elems: Vec<Self>,
+        /// The is open.
         is_open: bool,
+        /// The open elem.
         open_elem: Option<Box<Self>>,
     },
+    /// The bound variant.
     Bound {
+        /// The bounds.
         bounds: SmallVec<[(BoundOp, Box<Self>); 4]>,
     },
+    /// The disjunction variant.
     Disjunction {
+        /// The variants.
         variants: SmallVec<[(bool, Box<Self>); 4]>,
+        /// The default view.
         default_view: Option<Box<Self>>,
     },
+    /// The validator variant.
     Validator(&'a dyn ValidatorConstraint),
+    /// The owned node variant.
     OwnedNode(Arc<EvalNode>),
 }
 
@@ -1567,6 +1638,7 @@ impl<'a> ArenaView<'a> {
     }
 
     #[must_use]
+    /// Creates a value from value.
     pub fn from_value(
         val: &'a VertexValue,
         arena: &'a EvalArena,
@@ -2154,6 +2226,10 @@ pub fn materialized_to_vertex_value(
 }
 
 /// Helper to create a direct [`ArenaView`] from a [`VertexValue`] for validator calls.
+///
+/// # Errors
+///
+/// Returns an error if validate with constraint fails.
 #[inline]
 pub fn validate_with_constraint(
     constraint: &dyn ValidatorConstraint,

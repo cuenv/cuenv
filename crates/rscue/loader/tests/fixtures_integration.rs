@@ -1,3 +1,4 @@
+//! Tests.
 use std::path::{Path, PathBuf};
 
 use rscue_core::{DiagnosticSink, InMemorySourceMap, OsFileSystem, SourceMap, VecDiagnosticSink};

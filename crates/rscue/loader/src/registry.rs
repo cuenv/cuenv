@@ -53,12 +53,16 @@ enum OciGet {
 #[serde(rename_all = "camelCase")]
 pub struct OciDescriptor {
     #[serde(default)]
+    /// The media type.
     pub media_type: String,
     #[serde(default)]
+    /// The digest.
     pub digest: String,
     #[serde(default)]
+    /// The size.
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The artifact type.
     pub artifact_type: Option<String>,
 }
 
@@ -67,22 +71,31 @@ pub struct OciDescriptor {
 #[serde(rename_all = "camelCase")]
 pub struct OciModuleManifest {
     #[serde(default)]
+    /// The schema version.
     pub schema_version: u32,
     #[serde(default)]
+    /// The media type.
     pub media_type: Option<String>,
     /// Absent from image indexes; Go decodes it as a zero descriptor.
     #[serde(default)]
     pub config: OciDescriptor,
     #[serde(default)]
+    /// The layers.
     pub layers: Vec<OciDescriptor>,
     #[serde(default)]
+    /// The subject.
     pub subject: Option<OciDescriptor>,
     #[serde(default)]
+    /// The annotations.
     pub annotations: Option<HashMap<String, String>>,
 }
 
 impl OciModuleManifest {
     /// Returns the module zip blob descriptor (`layers[0]`, `application/zip`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if zip layer fails.
     pub fn zip_layer(&self) -> Result<&OciDescriptor, LoaderError> {
         self.layers
             .iter()
@@ -101,6 +114,10 @@ impl OciModuleManifest {
     }
 
     /// Validates that the manifest matches CUE module artifact conventions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if validate cue module fails.
     pub fn validate_cue_module(&self) -> Result<(), LoaderError> {
         if self.config.media_type != CUE_MODULE_ARTIFACT_TYPE {
             return Err(LoaderError::registry_error(format!(
@@ -126,18 +143,28 @@ impl OciModuleManifest {
 /// Downloaded CUE module archive (both `cue.mod/module.cue` bytes and `.zip` bytes).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadedModuleArchive {
+    /// The module file bytes.
     pub module_file_bytes: Vec<u8>,
+    /// The zip bytes.
     pub zip_bytes: Vec<u8>,
 }
 
 /// Trait for fetching CUE modules from an OCI registry.
 pub trait OciRegistryClient: Send + Sync {
     /// Checks registry routing configuration before a module lookup, including cache hits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if check config fails.
     fn check_config(&self) -> Result<(), LoaderError> {
         Ok(())
     }
 
     /// Fetches and parses the OCI manifest for `base_module@version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if fetch module manifest fails.
     fn fetch_module_manifest(
         &self,
         base_module: &str,
@@ -145,6 +172,10 @@ pub trait OciRegistryClient: Send + Sync {
     ) -> Result<OciModuleManifest, LoaderError>;
 
     /// Downloads a content-addressed blob and verifies its digest if supported.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if download blob fails.
     fn download_blob(
         &self,
         base_module: &str,
@@ -153,9 +184,17 @@ pub trait OciRegistryClient: Send + Sync {
     ) -> Result<Vec<u8>, LoaderError>;
 
     /// Lists available SemVer tags for `base_module`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if list module versions fails.
     fn list_module_versions(&self, base_module: &str) -> Result<Vec<String>, LoaderError>;
 
     /// Fetches the manifest and downloads both `module.cue` and the module zip archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if fetch module archive fails.
     fn fetch_module_archive(
         &self,
         base_module: &str,
@@ -179,6 +218,10 @@ pub trait OciRegistryClient: Send + Sync {
 /// Trait for publishing CUE modules, including checks for already-published content.
 pub trait OciPushClient: OciRegistryClient {
     /// Resolves the repository and tag to which the module will be published.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if resolve publish location fails.
     fn resolve_publish_location(
         &self,
         base_module: &str,
@@ -186,9 +229,17 @@ pub trait OciPushClient: OciRegistryClient {
     ) -> Result<RegistryLocation, LoaderError>;
 
     /// Checks whether the blob is already available in the destination repository.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if blob exists fails.
     fn blob_exists(&self, loc: &RegistryLocation, digest: &str) -> Result<bool, LoaderError>;
 
     /// Uploads the supplied blob to the destination repository.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if push blob fails.
     fn push_blob(
         &self,
         loc: &RegistryLocation,
@@ -197,6 +248,10 @@ pub trait OciPushClient: OciRegistryClient {
     ) -> Result<(), LoaderError>;
 
     /// Uploads a module's ZIP layer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if push module zip fails.
     fn push_module_zip(
         &self,
         loc: &RegistryLocation,
@@ -207,13 +262,19 @@ pub trait OciPushClient: OciRegistryClient {
     }
 
     /// Publishes a CUE module manifest at the destination tag.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if push manifest fails.
     fn push_manifest(&self, loc: &RegistryLocation, bytes: &[u8]) -> Result<(), LoaderError>;
 }
 
 /// An OCI manifest as served by the registry.
 #[derive(Debug)]
 pub struct RawManifest {
+    /// The bytes.
     pub bytes: Vec<u8>,
+    /// The media type.
     pub media_type: String,
 }
 
@@ -221,8 +282,10 @@ pub struct RawManifest {
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestFetchError {
     #[error(transparent)]
+    /// The request variant.
     Request(#[from] LoaderError),
     #[error("{0}")]
+    /// The read variant.
     Read(String),
 }
 
@@ -240,6 +303,10 @@ impl ManifestFetchError {
 pub trait OciMirrorSource: OciRegistryClient {
     /// Fetches the original manifest bytes and response media type, using the module tag
     /// unless an explicit OCI reference is supplied.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if fetch manifest bytes fails.
     fn fetch_manifest_bytes(
         &self,
         module: &Version,
@@ -247,6 +314,10 @@ pub trait OciMirrorSource: OciRegistryClient {
     ) -> Result<RawManifest, ManifestFetchError>;
 
     /// Lists OCI manifests referring to the specified manifest digest in the module repository.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if list referrers fails.
     fn list_referrers(
         &self,
         module: &Version,
@@ -255,23 +326,43 @@ pub trait OciMirrorSource: OciRegistryClient {
 
     /// Downloads a blob from the module repository without checking its digest,
     /// so the caller can report a mismatch in its own words.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if fetch blob fails.
     fn fetch_blob(&self, module: &Version, digest: &str) -> Result<Vec<u8>, LoaderError>;
 }
 
 /// Destination operations for skipping existing artifacts and copying referrers by digest.
 pub trait OciMirrorDestination: OciPushClient {
     /// Resolves the size of a blob already present in the destination repository.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if blob size fails.
     fn blob_size(&self, loc: &RegistryLocation, digest: &str) -> Result<Option<u64>, LoaderError>;
 
     /// Resolves a manifest in the destination repository by digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if manifest exists fails.
     fn manifest_exists(&self, loc: &RegistryLocation, digest: &str) -> Result<bool, LoaderError>;
 
     /// Skip a tag write only when the requested version already points to this digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if tag matches fails.
     fn tag_matches(&self, _loc: &RegistryLocation, _digest: &str) -> Result<bool, LoaderError> {
         Ok(false)
     }
 
     /// Maintain the fallback index for destinations without native referrer discovery.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if index referrers fails.
     fn index_referrers(
         &self,
         _loc: &RegistryLocation,
@@ -282,6 +373,10 @@ pub trait OciMirrorDestination: OciPushClient {
     }
 
     /// Publishes an OCI manifest at the destination tag or digest with its original media type.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if push manifest with media type fails.
     fn push_manifest_with_media_type(
         &self,
         loc: &RegistryLocation,
@@ -447,6 +542,10 @@ impl UreqOciRegistryClient {
     }
 
     /// Reads and validates `CUE_REGISTRY` immediately, returning configuration errors to the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if from env fails.
     pub fn from_env() -> Result<Self, LoaderError> {
         Ok(Self::new(CueRegistryConfig::from_env()?))
     }

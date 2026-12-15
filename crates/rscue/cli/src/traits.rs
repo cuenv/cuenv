@@ -13,14 +13,26 @@ use crate::error::CliError;
 pub trait OutputSink {
     /// Writes text to the sink, restoring raw argument and path bytes escaped by
     /// [`rawarg`] as Go prints them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if write str fails.
     fn write_str(&mut self, s: &str) -> Result<(), CliError> {
         self.write_bytes(&rawarg::to_bytes(s))
     }
 
     /// Writes raw bytes to the sink.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if write bytes fails.
     fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CliError>;
 
     /// Flushes any buffered data to the underlying stream or file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if flush fails.
     fn flush(&mut self) -> Result<(), CliError>;
 }
 
@@ -47,6 +59,10 @@ impl FormatWriter for SinkFormatWriter<'_> {
 /// Renderer formatting [`Diagnostic`] messages with source file/line/column snippets.
 pub trait DiagnosticRenderer: Send + Sync {
     /// Renders a single diagnostic into `out` using `source_map` for span resolution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if render fails.
     fn render(
         &self,
         diag: &Diagnostic,
@@ -55,6 +71,10 @@ pub trait DiagnosticRenderer: Send + Sync {
     ) -> fmt::Result;
 
     /// Renders a slice of diagnostics into `out`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if render all fails.
     fn render_all(
         &self,
         diags: &[Diagnostic],
@@ -70,9 +90,13 @@ pub trait DiagnosticRenderer: Send + Sync {
 
 /// Shared execution environment provided to every [`CliCommand`].
 pub struct CliContext<'a> {
+    /// The work dir.
     pub work_dir: PathBuf,
+    /// The stdout.
     pub stdout: &'a mut dyn OutputSink,
+    /// The stderr.
     pub stderr: &'a mut dyn OutputSink,
+    /// The diag renderer.
     pub diag_renderer: &'a dyn DiagnosticRenderer,
 }
 
@@ -93,6 +117,10 @@ impl<'a> CliContext<'a> {
     }
 
     /// Formats and writes diagnostics to `stderr`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if emit diagnostics fails.
     pub fn emit_diagnostics(
         &mut self,
         diags: &[Diagnostic],
@@ -146,5 +174,9 @@ pub trait CliCommand: Send + Sync {
     fn name(&self) -> &'static str;
 
     /// Executes the subcommand and returns the process exit code (`0` on success).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if execute fails.
     fn execute(&self, ctx: &mut CliContext<'_>) -> Result<i32, CliError>;
 }

@@ -47,27 +47,47 @@ pub struct BuildFilterContext<'a> {
 /// Reason a `.cue` file was excluded from a package build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExcludeReason {
+    /// The not cue file variant.
     NotCueFile,
+    /// The dotfile variant.
     Dotfile,
+    /// The underscore file variant.
     UnderscoreFile,
+    /// The test file variant.
     TestFile,
+    /// The tool file variant.
     ToolFile,
+    /// The ignore attr variant.
     IgnoreAttr,
-    BuildTagMismatch { expr: String },
+    /// The build tag mismatch variant.
+    BuildTagMismatch {
+        /// The expr.
+        expr: String,
+    },
+    /// The missing package decl variant.
     MissingPackageDecl,
-    PackageMismatch { found: String, expected: String },
+    /// The package mismatch variant.
+    PackageMismatch {
+        /// The found.
+        found: String,
+        /// The expected.
+        expected: String,
+    },
 }
 
 /// Decision returned by [`BuildFilter`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildDecision {
+    /// The include variant.
     Include,
+    /// The exclude variant.
     Exclude(ExcludeReason),
 }
 
 impl BuildDecision {
     #[inline]
     #[must_use]
+    /// Returns whether included holds.
     pub fn is_included(&self) -> bool {
         matches!(self, Self::Include)
     }
@@ -79,6 +99,10 @@ pub trait BuildFilter: Send + Sync {
     fn check_filename(&self, file_path: &Path, ctx: &BuildFilterContext<'_>) -> BuildDecision;
 
     /// Evaluates file-level build attributes (`@if(...)`, `@ignore()`) from a scanned header.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if check header fails.
     fn check_header(
         &self,
         header: &ScannedFileHeader,
@@ -87,6 +111,10 @@ pub trait BuildFilter: Send + Sync {
     ) -> Result<BuildDecision, LoaderError>;
 
     /// Combined filename and header filter check.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if should include fails.
     fn should_include(
         &self,
         header: &ScannedFileHeader,

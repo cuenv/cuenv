@@ -30,6 +30,10 @@ pub fn is_valid_json(src: &[u8]) -> bool {
 }
 
 /// Elides insignificant whitespace from JSON `src`, matching Go `encoding/json.Compact`.
+///
+/// # Errors
+///
+/// Returns an error if compact json fails.
 pub fn compact_json(src: &[u8]) -> Result<String, ValidatorError> {
     let s = std::str::from_utf8(src)
         .map_err(|_| ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input"))?;
@@ -39,6 +43,10 @@ pub fn compact_json(src: &[u8]) -> Result<String, ValidatorError> {
 }
 
 /// Indents JSON `src` with `prefix` and `indent`, matching Go `encoding/json.Indent`.
+///
+/// # Errors
+///
+/// Returns an error if indent json fails.
 pub fn indent_json(src: &[u8], prefix: &str, indent: &str) -> Result<String, ValidatorError> {
     let s = std::str::from_utf8(src)
         .map_err(|_| ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input"))?;
@@ -57,6 +65,10 @@ pub fn html_escape_json(src: &[u8]) -> String {
 }
 
 /// Marshals any concrete [`ValueView`] directly into compact JSON without an intermediate DOM.
+///
+/// # Errors
+///
+/// Returns an error if marshal json fails.
 pub fn marshal_json(v: &dyn ValueView) -> Result<String, ValidatorError> {
     let mut out = String::with_capacity(128);
     write_value_json(v, &mut out)?;
@@ -64,6 +76,10 @@ pub fn marshal_json(v: &dyn ValueView) -> Result<String, ValidatorError> {
 }
 
 /// Marshals a list of values as newline-delimited JSON objects (`encoding/json.MarshalStream`).
+///
+/// # Errors
+///
+/// Returns an error if marshal json stream fails.
 pub fn marshal_json_stream(v: &dyn ValueView) -> Result<String, ValidatorError> {
     let v = unwrap_default(v);
     check_not_bottom(v)?;
@@ -88,6 +104,10 @@ pub fn marshal_json_stream(v: &dyn ValueView) -> Result<String, ValidatorError> 
 
 /// Unmarshals a single strict JSON value into a [`MaterializedValue`],
 /// preserving arbitrary-precision integers vs base-10 floats.
+///
+/// # Errors
+///
+/// Returns an error if unmarshal json fails.
 pub fn unmarshal_json(src: &[u8]) -> Result<MaterializedValue, ValidatorError> {
     let s = std::str::from_utf8(src)
         .map_err(|_| ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input"))?;
@@ -105,6 +125,10 @@ pub fn unmarshal_json(src: &[u8]) -> Result<MaterializedValue, ValidatorError> {
 }
 
 /// Unmarshals a whitespace-separated stream of JSON values into [`MaterializedValue::List`].
+///
+/// # Errors
+///
+/// Returns an error if unmarshal json stream fails.
 pub fn unmarshal_json_stream(src: &[u8]) -> Result<MaterializedValue, ValidatorError> {
     let s = std::str::from_utf8(src)
         .map_err(|_| ValidatorError::new(BottomKind::EvalError, "json: invalid UTF-8 input"))?;

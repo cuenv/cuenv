@@ -45,9 +45,17 @@ use crate::traits::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TagBinding {
     /// `-t key=value`
-    KeyValue { key: String, value: String },
+    KeyValue {
+        /// The key.
+        key: String,
+        /// The value.
+        value: String,
+    },
     /// `-t key`
-    Flag { key: String },
+    Flag {
+        /// The key.
+        key: String,
+    },
 }
 
 impl TagBinding {
@@ -93,23 +101,39 @@ pub(crate) struct EngineSnapshot {
 
 /// Core mutable state separated from evaluator policy structs for zero-unsafe static dispatch.
 pub struct EngineState<'hir, R> {
+    /// The hir.
     pub hir: &'hir mut HirArena,
     pub(crate) sources: Option<&'hir dyn rscue_core::DynSourceMap>,
+    /// The arena.
     pub arena: EvalArena,
+    /// The stdlib.
     pub stdlib: &'hir R,
+    /// The packages.
     pub packages: Vec<EvalPackageEntry>,
+    /// The tags.
     pub tags: Vec<TagBinding>,
+    /// The inject vars.
     pub inject_vars: bool,
+    /// The diagnostics.
     pub diagnostics: Vec<Diagnostic>,
+    /// The active expand.
     pub active_expand: SmallVec<[VertexId; 8]>,
+    /// The eval depth.
     pub eval_depth: usize,
+    /// The expr depth.
     pub expr_depth: usize,
+    /// The current eval vertex.
     pub current_eval_vertex: Option<VertexId>,
+    /// The speculative redirects.
     pub speculative_redirects: SmallVec<[(VertexId, VertexId); 4]>,
     pub(crate) speculative_hits: u64,
+    /// The eval delegations.
     pub eval_delegations: SmallVec<[(VertexId, VertexId); 4]>,
+    /// The transient cycles.
     pub transient_cycles: SmallVec<[VertexId; 16]>,
+    /// The pending cycle checks.
     pub pending_cycle_checks: SmallVec<[PendingCycleCheck; 4]>,
+    /// The pending cycle dependents.
     pub pending_cycle_dependents: SmallVec<[VertexId; 16]>,
     closed_def_cache: FxHashMap<(VertexId, bool), ClosedDefEntry>,
     pub(crate) closed_def_origins: FxHashMap<VertexId, VertexId>,
@@ -176,11 +200,17 @@ pub struct CueEvalEngine<
     CD = CueCycleDetector,
     DR = CueDefaultResolver,
 > {
+    /// The state.
     pub state: EngineState<'hir, R>,
+    /// The unifier.
     pub unifier: U,
+    /// The bound checker.
     pub bound_checker: B,
+    /// The closedness.
     pub closedness: C,
+    /// The cycle detector.
     pub cycle_detector: CD,
+    /// The default resolver.
     pub default_resolver: DR,
 }
 
@@ -888,6 +918,7 @@ where
         pkg_idx
     }
 
+    /// Evaluates vertex inner.
     pub fn eval_vertex_inner(&mut self, id: VertexId) {
         eval_vertex_with_policies(
             id,

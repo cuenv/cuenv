@@ -241,22 +241,27 @@ fn format_path_message(path: &str, message: &str) -> String {
 /// Collected validation errors separated into hard errors and incomplete-value errors.
 #[derive(Clone, Debug, Default)]
 pub struct CollectedValidation {
+    /// The hard errors.
     pub hard_errors: Vec<Diagnostic>,
+    /// The incomplete errors.
     pub incomplete_errors: Vec<Diagnostic>,
 }
 
 impl CollectedValidation {
     #[must_use]
+    /// Returns whether clean holds.
     pub fn is_clean(&self) -> bool {
         self.hard_errors.is_empty() && self.incomplete_errors.is_empty()
     }
 
     #[must_use]
+    /// Returns whether hard errors holds.
     pub fn has_hard_errors(&self) -> bool {
         !self.hard_errors.is_empty()
     }
 
     #[must_use]
+    /// Returns whether incomplete errors holds.
     pub fn has_incomplete_errors(&self) -> bool {
         !self.incomplete_errors.is_empty()
     }

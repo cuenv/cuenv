@@ -27,8 +27,11 @@ pub const DEFAULT_CUE_REGISTRY: &str = "registry.cue.works";
 /// Resolved OCI registry location for a CUE module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegistryLocation {
+    /// The scheme.
     pub scheme: &'static str,
+    /// The host.
     pub host: String,
+    /// The repository.
     pub repository: String,
     /// Tag for the requested version; for an empty version, the prefix shared by all version tags.
     pub tag: String,
@@ -98,6 +101,10 @@ impl Default for CueRegistryConfig {
 
 impl CueRegistryConfig {
     /// Discovers configuration from `$CUE_REGISTRY`, falling back to `registry.cue.works`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if from env fails.
     pub fn from_env() -> Result<Self, LoaderError> {
         match std::env::var("CUE_REGISTRY") {
             Ok(val) if !val.is_empty() => Self::parse(&val),
@@ -106,6 +113,10 @@ impl CueRegistryConfig {
     }
 
     /// Parses a `CUE_REGISTRY` value: `file:<path>`, `inline:<cue>`, `simple:<spec>` or a bare simple spec.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parse fails.
     pub fn parse(spec: &str) -> Result<Self, LoaderError> {
         match spec.split_once(':') {
             Some(("file", path)) => {
@@ -129,6 +140,10 @@ impl CueRegistryConfig {
     /// Unlike Go `cue`, which evaluates the file as CUE, this accepts static data only (fields,
     /// structs, strings, bools, `a: b: c` shorthand): `rscue-loader` sits below the evaluator, and
     /// registry configs are plain data in practice. References, `let`, expressions and defaults are rejected.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parse config fails.
     pub fn parse_config(source: &str, filename: &str) -> Result<Self, LoaderError> {
         let root = parse_static_cue(Path::new(filename), source).map_err(|e| match e {
             LoaderError::PlainDiagnostic(diagnostic) => match diagnostic
@@ -181,6 +196,10 @@ impl CueRegistryConfig {
     /// Parses simple `CUE_REGISTRY` syntax (`[prefix=]registry,...`) with an optional catch-all
     /// registry for modules no prefix matches, like Go's `modresolve.ParseCUERegistry`. Without
     /// one, the spec must name its own catch-all (as `cue login <registry>` requires).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parse simple with default fails.
     pub fn parse_simple_with_default(
         spec: &str,
         catch_all_default: Option<&str>,

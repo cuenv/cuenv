@@ -9,6 +9,10 @@ use crate::module::go_quote;
 
 /// Upgrades a legacy module file to the module schema introduced in CUE v0.9.
 /// A file that already parses with the non-strict schema is returned as-is.
+///
+/// # Errors
+///
+/// Returns an error if fix legacy fails.
 pub fn fix_legacy(path: &Path, source: &str) -> Result<ModuleFile, ModFileError> {
     let parser = CueModFileParser;
     if let Ok(file) = parser.parse_non_strict(path, source) {

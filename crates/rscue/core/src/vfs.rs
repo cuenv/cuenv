@@ -12,13 +12,21 @@ use crate::source::decode_owned_source;
 /// Classification of virtual filesystem errors.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum VfsErrorKind {
+    /// The not found variant.
     NotFound,
+    /// The already exists variant.
     AlreadyExists,
+    /// The is a directory variant.
     IsADirectory,
+    /// The not a directory variant.
     NotADirectory,
+    /// The invalid utf8 variant.
     InvalidUtf8,
+    /// The invalid path variant.
     InvalidPath,
+    /// The permission denied variant.
     PermissionDenied,
+    /// The io variant.
     Io,
 }
 
@@ -26,8 +34,11 @@ pub enum VfsErrorKind {
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 #[error("{kind:?} at '{}': {message}", crate::rawarg::decode(.path.as_os_str()))]
 pub struct VfsError {
+    /// The kind.
     pub kind: VfsErrorKind,
+    /// The path.
     pub path: PathBuf,
+    /// The message.
     pub message: String,
 }
 
@@ -58,17 +69,24 @@ impl VfsError {
 /// Entry returned by [`FileSystem::read_dir`].
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DirEntry {
+    /// The path.
     pub path: PathBuf,
+    /// The file name.
     pub file_name: String,
+    /// The is dir.
     pub is_dir: bool,
+    /// The is file.
     pub is_file: bool,
 }
 
 /// Result of probing a single directory during a `./...` wildcard walk.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WildcardDirScan {
+    /// The has cue.
     pub has_cue: bool,
+    /// The has cue mod.
     pub has_cue_mod: bool,
+    /// The subdirs.
     pub subdirs: Vec<PathBuf>,
 }
 
@@ -85,27 +103,64 @@ pub struct WildcardScanOptions {
 /// File kind and regular file size without following a final symlink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileMetadata {
-    File { len: u64 },
+    /// The file variant.
+    File {
+        /// The len.
+        len: u64,
+    },
+    /// The directory variant.
     Directory,
+    /// The symlink variant.
     Symlink,
+    /// The other variant.
     Other,
 }
 
 /// Thread-safe filesystem abstraction used by the CUE loader and stdlib tooling.
 pub trait FileSystem: Send + Sync {
+    /// Reads to string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if read to string fails.
     fn read_to_string(&self, path: &Path) -> Result<String, VfsError>;
+    /// Reads bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if read bytes fails.
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, VfsError>;
+    /// Returns the exists.
     fn exists(&self, path: &Path) -> bool;
+    /// Returns whether dir holds.
     fn is_dir(&self, path: &Path) -> bool;
+    /// Reads dir.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if read dir fails.
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, VfsError>;
+    /// Returns the canonicalize.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if canonicalize fails.
     fn canonicalize(&self, path: &Path) -> Result<PathBuf, VfsError>;
 
     /// Reads a source file with BOM detection and lossy decoding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if read source fails.
     fn read_source(&self, path: &Path) -> Result<String, VfsError> {
         self.read_bytes(path).map(decode_owned_source)
     }
 
     /// Reads metadata without opening the file or following a final symlink.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if symlink metadata fails.
     fn symlink_metadata(&self, path: &Path) -> Result<FileMetadata, VfsError> {
         Err(VfsError::new(
             VfsErrorKind::Io,
@@ -115,18 +170,27 @@ pub trait FileSystem: Send + Sync {
     }
 
     /// Reads at most `limit` bytes from a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if read bytes limited fails.
     fn read_bytes_limited(&self, path: &Path, limit: usize) -> Result<Vec<u8>, VfsError> {
         let mut bytes = self.read_bytes(path)?;
         bytes.truncate(limit);
         Ok(bytes)
     }
 
+    /// Returns whether file holds.
     fn is_file(&self, path: &Path) -> bool {
         self.exists(path) && !self.is_dir(path)
     }
 
     /// Scans one directory for a `./...` wildcard walk without requiring callers
     /// to sort entries or allocate `DirEntry` names for ignored files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if scan wildcard dir fails.
     fn scan_wildcard_dir(
         &self,
         path: &Path,
@@ -206,6 +270,10 @@ pub trait FileSystem: Send + Sync {
 
     /// Like [`Self::exists`], but reports errors other than "not found" (such as a permission
     /// error) instead of treating the path as absent, like [`Path::try_exists`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if try exists fails.
     fn try_exists(&self, path: &Path) -> Result<bool, VfsError> {
         Ok(self.exists(path))
     }

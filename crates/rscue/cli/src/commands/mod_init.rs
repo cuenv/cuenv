@@ -19,6 +19,7 @@ pub struct ModInitCommand {
 
 impl ModInitCommand {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(args: ModInitArgs) -> Self {
         Self { args }
     }

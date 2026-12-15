@@ -32,11 +32,22 @@ pub const E_INVALID_ALIAS: &str = "HIR012";
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum HirError {
     #[error("empty package input: no files provided")]
+    /// The empty package variant.
     EmptyPackage,
     #[error("conflicting package names: expected '{expected}', found '{found}'")]
-    PackageMismatch { expected: String, found: String },
+    /// The package mismatch variant.
+    PackageMismatch {
+        /// The expected.
+        expected: String,
+        /// The found.
+        found: String,
+    },
     #[error("HIR compilation failed with {error_count} error(s)")]
-    CompilationFailed { error_count: usize },
+    /// The compilation failed variant.
+    CompilationFailed {
+        /// The error count.
+        error_count: usize,
+    },
 }
 
 /// Emits an error diagnostic with an attached HIR diagnostic code.

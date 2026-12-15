@@ -81,6 +81,10 @@ pub struct FileSink {
 
 impl FileSink {
     /// Creates or truncates the file at `path` for buffered writing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if create fails.
     pub fn create(path: impl AsRef<Path>) -> Result<Self, CliError> {
         let p = path.as_ref().to_path_buf();
         let file = File::create(&p)?;
@@ -133,6 +137,10 @@ impl BufferSink {
     }
 
     /// Converts captured bytes to a `String`, returning an error on invalid UTF-8.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if into string fails.
     pub fn into_string(self) -> Result<String, std::string::FromUtf8Error> {
         String::from_utf8(self.buf)
     }
@@ -164,6 +172,10 @@ impl BufferSink {
 impl_writer_sink!(BufferSink, buf);
 
 /// Writes a complete output buffer to stdout or to a file and flushes the destination.
+///
+/// # Errors
+///
+/// Returns an error if write to outfile fails.
 pub fn write_to_outfile(
     work_dir: &Path,
     outfile: Option<&Path>,

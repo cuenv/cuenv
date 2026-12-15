@@ -1,3 +1,4 @@
+//! Tests.
 use rscue_core::{
     Arena, AttrTarget, BoundOp, CueInt, DiagnosticSink, FileId, FxInterner, Interner, LabelKind,
     PkgId, Span, VecDiagnosticSink, parse_cue_float,

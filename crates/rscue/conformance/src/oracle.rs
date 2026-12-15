@@ -15,24 +15,38 @@ use crate::runner::{
 /// Classification of a differential comparison between candidate and reference runners.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DiffKind {
+    /// The exact match variant.
     ExactMatch,
+    /// The json structural match variant.
     JsonStructuralMatch,
+    /// The skipped variant.
     Skipped,
+    /// The exit status mismatch variant.
     ExitStatusMismatch,
+    /// The output mismatch variant.
     OutputMismatch,
+    /// The invalid reference json variant.
     InvalidReferenceJson,
+    /// The invalid candidate json variant.
     InvalidCandidateJson,
 }
 
 /// Structured result of comparing a candidate [`CaseOutcome`] against a reference oracle.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiffResult {
+    /// The case id.
     pub case_id: String,
+    /// The kind.
     pub kind: DiffKind,
+    /// The matches.
     pub matches: bool,
+    /// The candidate.
     pub candidate: CaseOutcome,
+    /// The reference.
     pub reference: CaseOutcome,
+    /// The diff summary.
     pub diff_summary: Option<String>,
+    /// The speedup ratio.
     pub speedup_ratio: Option<f64>,
 }
 
@@ -44,6 +58,10 @@ pub trait DiffOracle {
     fn oracle_name(&self) -> &str;
 
     /// Evaluates `case` using the reference oracle.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if run reference fails.
     fn run_reference(&self, case: &TestCaseInput) -> Result<CaseOutcome, ConformanceError>;
 
     /// Compares `candidate` output against `reference` output for `command`.
@@ -56,6 +74,10 @@ pub trait DiffOracle {
     ) -> DiffResult;
 
     /// Evaluates `case` with both `runner` and `self` and computes their [`DiffResult`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if diff case fails.
     fn diff_case<R: TestCaseRunner>(
         &self,
         runner: &R,
@@ -103,6 +125,10 @@ impl GoCueOracle {
     }
 
     /// Queries `<cue> version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if version fails.
     pub fn version(&self) -> Result<String, ConformanceError> {
         let out = Command::new(&self.cue_bin).arg("version").output()?;
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -112,6 +138,10 @@ impl GoCueOracle {
     ///
     /// Returns `(outcome, timed_out)`. When `timeout` elapses, the child process
     /// is killed cleanly and `timed_out` is `true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if run reference with timeout fails.
     pub fn run_reference_with_timeout(
         &self,
         case: &TestCaseInput,

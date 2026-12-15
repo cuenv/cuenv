@@ -596,6 +596,7 @@ impl RscueBinaryRunner {
         None
     }
 
+    /// Sets the bin.
     pub fn with_bin(rscue_bin: impl Into<PathBuf>) -> Self {
         Self {
             rscue_bin: rscue_bin.into(),
@@ -603,6 +604,7 @@ impl RscueBinaryRunner {
     }
 
     #[must_use]
+    /// Returns the bin path.
     pub fn bin_path(&self) -> &Path {
         &self.rscue_bin
     }
@@ -610,6 +612,10 @@ impl RscueBinaryRunner {
     /// Executes `case` in a child `rscue` CLI process bounded by an optional `timeout`.
     ///
     /// Returns `(outcome, timed_out)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if run case with timeout fails.
     pub fn run_case_with_timeout(
         &self,
         case: &TestCaseInput,

@@ -77,6 +77,7 @@ pub struct EvalOptions {
 
 impl EvalOptions {
     #[must_use]
+    /// Creates a new instance.
     pub fn new() -> Self {
         Self::default()
     }
@@ -87,6 +88,7 @@ impl EvalOptions {
         self
     }
 
+    /// Sets the tags.
     pub fn with_tags<I, S>(mut self, tags: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -99,39 +101,46 @@ impl EvalOptions {
     }
 
     #[must_use]
+    /// Sets the inject vars.
     pub fn with_inject_vars(mut self, inject_vars: bool) -> Self {
         self.inject_vars = inject_vars;
         self
     }
 
+    /// Sets the expr.
     pub fn with_expr(mut self, expr: impl Into<String>) -> Self {
         self.expression = Some(expr.into());
         self
     }
 
+    /// Sets the package.
     pub fn with_package(mut self, pkg: impl Into<String>) -> Self {
         self.package_name = Some(pkg.into());
         self
     }
 
     #[must_use]
+    /// Sets the concrete.
     pub fn with_concrete(mut self, concrete: bool) -> Self {
         self.concrete = concrete;
         self
     }
 
     #[must_use]
+    /// Sets the all definitions.
     pub fn with_all_definitions(mut self, all: bool) -> Self {
         self.all_definitions = all;
         self
     }
 
     #[must_use]
+    /// Sets the promote float bounds.
     pub fn with_promote_float_bounds(mut self, promote: bool) -> Self {
         self.promote_float_bounds = promote;
         self
     }
 
+    /// Sets the language version.
     pub fn with_language_version(mut self, ver: impl Into<String>) -> Self {
         self.language_version_override = Some(ver.into());
         self
@@ -171,6 +180,7 @@ pub struct EvalOutput {
 impl EvalOutput {
     #[inline]
     #[must_use]
+    /// Returns whether errors holds.
     pub fn has_errors(&self) -> bool {
         self.value.has_errors()
             || self
@@ -194,6 +204,7 @@ impl Default for CueEvaluator {
 
 impl CueEvaluator {
     #[must_use]
+    /// Creates a new instance.
     pub fn new() -> Self {
         Self {
             stdlib: DefaultStdlibRegistry::shared(),
@@ -201,6 +212,10 @@ impl CueEvaluator {
     }
 
     /// Evaluates one or more target paths/packages under `work_dir` on the OS filesystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if eval dir fails.
     pub fn eval_dir(
         &self,
         work_dir: &Path,
@@ -221,6 +236,10 @@ impl CueEvaluator {
     }
 
     /// Evaluates targets inside any [`FileSystem`] (ideal for [`MemoryFileSystem`] tests).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if eval fs fails.
     pub fn eval_fs<F: FileSystem>(
         &self,
         fs: F,
@@ -243,6 +262,10 @@ impl CueEvaluator {
     }
 
     /// Evaluates an explicit list of `.cue` files on the OS filesystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if eval files fails.
     pub fn eval_files(
         &self,
         work_dir: &Path,
@@ -258,6 +281,10 @@ impl CueEvaluator {
     }
 
     /// Evaluates an explicit list of `.cue` files inside any [`FileSystem`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if eval files fs fails.
     pub fn eval_files_fs<F: FileSystem>(
         &self,
         fs: F,
@@ -285,6 +312,10 @@ impl CueEvaluator {
     }
 
     /// Evaluates a standalone inline CUE source string in an isolated [`MemoryFileSystem`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if eval source fails.
     pub fn eval_source(
         &self,
         source: &str,
@@ -294,6 +325,10 @@ impl CueEvaluator {
     }
 
     /// Evaluate isolated inline source while preserving file IDs from previous batch items.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if eval source with map fails.
     pub fn eval_source_with_map(
         &self,
         source: &str,
@@ -315,6 +350,10 @@ impl CueEvaluator {
     }
 
     /// Evaluates an already-loaded [`LoadResult`] + [`InMemorySourceMap`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if eval loaded fails.
     pub fn eval_loaded(
         &self,
         loaded: &LoadResult,
@@ -898,6 +937,7 @@ pub struct EvalSession {
 
 impl EvalSession {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(options: EvalOptions) -> Self {
         Self {
             evaluator: CueEvaluator::new(),
@@ -905,10 +945,20 @@ impl EvalSession {
         }
     }
 
+    /// Evaluates dir.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if eval dir fails.
     pub fn eval_dir(&self, work_dir: &Path, targets: &[&str]) -> Result<EvalOutput, EvalError> {
         self.evaluator.eval_dir(work_dir, targets, &self.options)
     }
 
+    /// Evaluates fs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if eval fs fails.
     pub fn eval_fs<F: FileSystem>(
         &self,
         fs: F,
@@ -918,10 +968,20 @@ impl EvalSession {
         self.evaluator.eval_fs(fs, work_dir, targets, &self.options)
     }
 
+    /// Evaluates source.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if eval source fails.
     pub fn eval_source(&self, source: &str) -> Result<EvalOutput, EvalError> {
         self.evaluator.eval_source(source, &self.options)
     }
 
+    /// Evaluates files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if eval files fails.
     pub fn eval_files(&self, work_dir: &Path, files: &[&Path]) -> Result<EvalOutput, EvalError> {
         self.evaluator.eval_files(work_dir, files, &self.options)
     }

@@ -21,11 +21,17 @@ use crate::{
 /// Controls a module mirror operation.
 #[derive(Clone, Copy, Debug)]
 pub struct MirrorOptions {
+    /// The follow dependencies.
     pub follow_dependencies: bool,
+    /// The dry run.
     pub dry_run: bool,
 }
 
 /// Copies one module version and its referrers without parsing its module file.
+///
+/// # Errors
+///
+/// Returns an error if mirror version fails.
 pub fn mirror_version(
     source: &impl OciMirrorSource,
     destination: &impl OciMirrorDestination,
@@ -42,6 +48,10 @@ pub fn mirror_version(
 }
 
 /// Mirrors the requested module versions, reporting each copy and any simulated writes.
+///
+/// # Errors
+///
+/// Returns an error if mirror fails.
 pub fn mirror(
     source: &impl OciMirrorSource,
     destination: &impl OciMirrorDestination,

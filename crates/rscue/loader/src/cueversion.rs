@@ -12,6 +12,10 @@ pub const LANGUAGE_VERSION: &str = "v0.18.0";
 pub const EARLIEST_LANGUAGE_VERSION: &str = "v0.8.0-alpha.0";
 
 /// Checks that `version` may be declared in a module file (Go `CheckLanguageVersion`).
+///
+/// # Errors
+///
+/// Returns an error if check language version fails.
 pub fn check_language_version(version: &str) -> Result<&str, String> {
     if semver::canonical(version) != version {
         return Err(format!(

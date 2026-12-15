@@ -1,3 +1,4 @@
+//! Tests.
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Output};

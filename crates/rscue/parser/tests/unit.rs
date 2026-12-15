@@ -1,3 +1,4 @@
+//! Tests.
 use rscue_core::{
     Arena, DiagnosticSink, FileId, InMemorySourceMap, SourceMap, Span, VecDiagnosticSink,
     parse_cue_number,

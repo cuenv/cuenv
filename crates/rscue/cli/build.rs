@@ -1,3 +1,4 @@
+//! Build script.
 use std::process::Command;
 
 fn main() {

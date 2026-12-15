@@ -41,6 +41,7 @@ pub struct CueBoundChecker {
 
 impl CueBoundChecker {
     #[must_use]
+    /// Returns the fn.
     pub const fn new() -> Self {
         Self {
             promote_float_bounds: false,
@@ -48,6 +49,7 @@ impl CueBoundChecker {
     }
 
     #[must_use]
+    /// Returns the fn.
     pub const fn with_float_promotion(promote: bool) -> Self {
         Self {
             promote_float_bounds: promote,
@@ -56,16 +58,23 @@ impl CueBoundChecker {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// The bound domain type.
 pub enum BoundDomain {
+    /// The any variant.
     Any,
+    /// The number variant.
     Number,
+    /// The string variant.
     String,
+    /// The bytes variant.
     Bytes,
+    /// The bool variant.
     Bool,
 }
 
 impl BoundDomain {
     #[must_use]
+    /// Unifies.
     pub fn unify(self, other: Self) -> Option<Self> {
         match (self, other) {
             (Self::Any, x) | (x, Self::Any) => Some(x),
@@ -76,6 +85,7 @@ impl BoundDomain {
 }
 
 #[must_use]
+/// Returns the bound domain.
 pub fn bound_domain(b: &BoundConstraint) -> BoundDomain {
     match b.op {
         BoundOp::Match | BoundOp::NotMatch => BoundDomain::String,
@@ -508,6 +518,7 @@ fn check_ord_number(
 
 #[inline]
 #[must_use]
+/// Returns the ord matches.
 pub fn ord_matches(op: BoundOp, ord: Ordering) -> bool {
     match op {
         BoundOp::Lt => ord == Ordering::Less,
@@ -1149,6 +1160,7 @@ pub struct CueCycleDetector {
 
 impl CueCycleDetector {
     #[must_use]
+    /// Creates a new instance.
     pub fn new() -> Self {
         Self::default()
     }
@@ -1713,13 +1725,17 @@ fn push_unique_branch(
 /// static dispatch over [`BoundChecker`], [`ClosednessPolicy`], and [`DefaultResolver`].
 #[derive(Copy, Clone, Debug, Default)]
 pub struct CueUnifier<B = CueBoundChecker, C = CueClosednessPolicy, D = CueDefaultResolver> {
+    /// The bounds.
     pub bounds: B,
+    /// The closedness.
     pub closedness: C,
+    /// The defaults.
     pub defaults: D,
 }
 
 impl CueUnifier<CueBoundChecker, CueClosednessPolicy, CueDefaultResolver> {
     #[must_use]
+    /// Returns the fn.
     pub const fn new() -> Self {
         Self {
             bounds: CueBoundChecker::new(),
@@ -1730,6 +1746,7 @@ impl CueUnifier<CueBoundChecker, CueClosednessPolicy, CueDefaultResolver> {
 }
 
 impl<B, C, D> CueUnifier<B, C, D> {
+    /// Returns the fn.
     pub const fn with_policies(bounds: B, closedness: C, defaults: D) -> Self {
         Self {
             bounds,
@@ -3424,6 +3441,7 @@ pub fn vertex_values_structurally_equal(
 
 #[inline]
 #[must_use]
+/// Returns the unwrap default val.
 pub fn unwrap_default_val<'a>(mut v: &'a VertexValue, arena: &'a EvalArena) -> &'a VertexValue {
     while let VertexValue::Disjunction(d) = v {
         match d.default_vertex {
@@ -3436,6 +3454,7 @@ pub fn unwrap_default_val<'a>(mut v: &'a VertexValue, arena: &'a EvalArena) -> &
 
 #[inline]
 #[must_use]
+/// Returns whether incomplete value holds.
 pub fn is_incomplete_value(v: &VertexValue) -> bool {
     matches!(
         v,
@@ -3460,11 +3479,13 @@ pub fn has_hard_bottom_recursive(val: &VertexValue, arena: &EvalArena) -> bool {
 }
 
 #[must_use]
+/// Returns whether any hard or immediate bottom holds.
 pub fn has_any_hard_or_immediate_bottom(val: &VertexValue, arena: &EvalArena) -> bool {
     matches!(val, VertexValue::Bottom(_)) || has_hard_bottom_recursive(val, arena)
 }
 
 #[must_use]
+/// Returns the extract first hard bottom.
 pub fn extract_first_hard_bottom(val: &VertexValue, arena: &EvalArena) -> Option<BottomPayload> {
     let mut visited: Option<FxHashSet<usize>> = None;
     extract_first_hard_bottom_inner(val, arena, &mut visited, 0)
@@ -3711,6 +3732,7 @@ fn extract_first_hard_bottom_inner(
 }
 
 #[must_use]
+/// Returns the kind label.
 pub fn kind_label(v: &VertexValue) -> &'static str {
     match v {
         VertexValue::Top => "_",

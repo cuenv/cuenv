@@ -149,15 +149,19 @@ define_idx! {
 /// Half-open byte slice `[start, start + len)` stored in [`HirArena`]'s decoded byte slab.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ByteSpan {
+    /// The start.
     pub start: u32,
+    /// The len.
     pub len: u32,
 }
 
 impl ByteSpan {
+    /// The empty constant.
     pub const EMPTY: Self = Self { start: 0, len: 0 };
 
     #[inline]
     #[must_use]
+    /// Returns the fn.
     pub const fn is_empty(self) -> bool {
         self.len == 0
     }
@@ -335,13 +339,31 @@ impl UniverseSymbol {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ResolvedRef {
     /// Lexical or package-scoped field reference (`depth == 0` is innermost block).
-    Field { depth: u16, label: LabelId },
+    Field {
+        /// The depth.
+        depth: u16,
+        /// The label.
+        label: LabelId,
+    },
     /// Local `let` or comprehension (`for`/`let`/`try`) binding at `depth` and `slot`.
-    Let { depth: u16, slot: u32 },
+    Let {
+        /// The depth.
+        depth: u16,
+        /// The slot.
+        slot: u32,
+    },
     /// Field, label, dynamic, pattern, or postfix (`~X` / `~(K, V)`) alias at `depth` and `slot`.
-    Alias { depth: u16, slot: u32 },
+    Alias {
+        /// The depth.
+        depth: u16,
+        /// The slot.
+        slot: u32,
+    },
     /// File-scoped imported package reference (`HirImportId(import_id)`).
-    Import { import_id: u32 },
+    Import {
+        /// The import id.
+        import_id: u32,
+    },
     /// Predeclared universe symbol.
     Universe(UniverseSymbol),
 }
@@ -353,21 +375,32 @@ pub enum ResolvedRef {
 /// File-scoped import entry registered during HIR compilation.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ImportRef {
+    /// The file id.
     pub file_id: FileId,
+    /// The alias or pkg name.
     pub alias_or_pkg_name: StrId,
+    /// The import path.
     pub import_path: StrId,
+    /// The pkg qualifier.
     pub pkg_qualifier: Option<StrId>,
+    /// The raw path.
     pub raw_path: StrId,
+    /// The span.
     pub span: Span,
 }
 
 /// Compiled CUE attribute (`@name(body)`), preserving `raw` text for deduplication.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HirAttr {
+    /// The name.
     pub name: StrId,
+    /// The body.
     pub body: StrId,
+    /// The raw.
     pub raw: StrId,
+    /// The target.
     pub target: AttrTarget,
+    /// The span.
     pub span: Span,
 }
 
@@ -406,9 +439,11 @@ impl Spanned for HirAttr {
 /// A variable/alias binding with its interned label, frame slot, and source span.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HirBinding {
+    /// The label.
     pub label: LabelId,
     /// Slot index inside the introducing scope frame (`u32::MAX` for blank `_`).
     pub slot: u32,
+    /// The span.
     pub span: Span,
 }
 
@@ -431,37 +466,73 @@ impl Spanned for HirBinding {
 /// Unary arithmetic/boolean operators (`+`, `-`, `!`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HirUnaryOp {
+    /// The plus variant.
     Plus,
+    /// The neg variant.
     Neg,
+    /// The not variant.
     Not,
 }
 
 /// Binary operators (excluding `|`, which lowers to [`HirExpr::Disjunction`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HirBinaryOp {
+    /// The and variant.
     And,
+    /// The log or variant.
     LogOr,
+    /// The log and variant.
     LogAnd,
+    /// The eq variant.
     Eq,
+    /// The ne variant.
     Ne,
+    /// The lt variant.
     Lt,
+    /// The le variant.
     Le,
+    /// The gt variant.
     Gt,
+    /// The ge variant.
     Ge,
+    /// The match variant.
     Match,
+    /// The not match variant.
     NotMatch,
+    /// The add variant.
     Add,
+    /// The sub variant.
     Sub,
+    /// The mul variant.
     Mul,
+    /// The div variant.
     Div,
 }
 
 /// Segment inside a pre-decoded [`HirExpr::Interpolate`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HirInterpPart {
-    Str { value: StrId, span: Span },
-    Bytes { value: ByteSpan, span: Span },
-    Expr { expr: HirExprId, span: Span },
+    /// The str variant.
+    Str {
+        /// The value.
+        value: StrId,
+        /// The span.
+        span: Span,
+    },
+    /// The bytes variant.
+    Bytes {
+        /// The value.
+        value: ByteSpan,
+        /// The span.
+        span: Span,
+    },
+    /// The expr variant.
+    Expr {
+        /// The expr.
+        expr: HirExprId,
+        /// The span.
+        span: Span,
+    },
 }
 
 impl Spanned for HirInterpPart {
@@ -476,8 +547,11 @@ impl Spanned for HirInterpPart {
 /// Single arm of a flattened disjunction (`a | *b | c`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HirDisjunctionArm {
+    /// The is default.
     pub is_default: bool,
+    /// The expr.
     pub expr: HirExprId,
+    /// The span.
     pub span: Span,
 }
 
@@ -491,7 +565,9 @@ impl Spanned for HirDisjunctionArm {
 /// Trailing ellipsis in a list literal (`...` or `...T`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HirListEllipsis {
+    /// The ty.
     pub ty: Option<HirExprId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -506,102 +582,191 @@ impl Spanned for HirListEllipsis {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HirExpr {
     /// Pre-resolved identifier reference (`Field`, `Let`, `Alias`, `Import`, or `Universe`).
-    Ref { reference: ResolvedRef, span: Span },
+    Ref {
+        /// The reference.
+        reference: ResolvedRef,
+        /// The span.
+        span: Span,
+    },
     /// Unresolved identifier produced only when `CompilerConfig::permissive_unresolved` is enabled.
-    Unresolved { name: StrId, span: Span },
+    Unresolved {
+        /// The name.
+        name: StrId,
+        /// The span.
+        span: Span,
+    },
     /// Explicit bottom literal `_|_`.
     Bottom(Span),
     /// `null` literal.
     Null(Span),
     /// Boolean literal `true` or `false`.
-    Bool { value: bool, span: Span },
+    Bool {
+        /// The value.
+        value: bool,
+        /// The span.
+        span: Span,
+    },
     /// Eagerly parsed CUE integer constant (`CueInt`).
-    Int { value: CueInt, span: Span },
+    Int {
+        /// The value.
+        value: CueInt,
+        /// The span.
+        span: Span,
+    },
     /// Eagerly parsed arbitrary-precision decimal float constant (`CueFloat`).
-    Float { value: CueFloat, span: Span },
+    Float {
+        /// The value.
+        value: CueFloat,
+        /// The span.
+        span: Span,
+    },
     /// Eagerly unquoted/dedented UTF-8 string constant.
-    String { value: StrId, span: Span },
+    String {
+        /// The value.
+        value: StrId,
+        /// The span.
+        span: Span,
+    },
     /// Eagerly unquoted/dedented byte sequence stored in [`HirArena`].
-    Bytes { value: ByteSpan, span: Span },
+    Bytes {
+        /// The value.
+        value: ByteSpan,
+        /// The span.
+        span: Span,
+    },
     /// Pre-decoded string or bytes interpolation.
     Interpolate {
+        /// The is bytes.
         is_bytes: bool,
+        /// The parts.
         parts: IdxRange<HirInterpPartId>,
+        /// The span.
         span: Span,
     },
     /// List literal (`[a, b]`, `[a, ...T]`, `#[a, b]`, including list comprehensions).
     List {
+        /// The elems.
         elems: IdxRange<HirExprItemId>,
+        /// The ellipsis.
         ellipsis: Option<HirListEllipsis>,
+        /// The closed hash.
         closed_hash: bool,
+        /// The span.
         span: Span,
     },
     /// Struct literal or desugared shorthand nested struct.
-    Struct { struct_id: HirStructId, span: Span },
+    Struct {
+        /// The struct id.
+        struct_id: HirStructId,
+        /// The span.
+        span: Span,
+    },
     /// Comprehension expression (`for`/`if`/`let`/`try` ... `{ ... }`).
     Comprehension {
+        /// The comp id.
         comp_id: HirComprehensionId,
+        /// The span.
         span: Span,
     },
     /// Static selector (`base.field`, `base.#Def`, `base._hidden`, `base."quoted"`).
     Selector {
+        /// The base.
         base: HirExprId,
+        /// The label.
         label: LabelId,
+        /// The span.
         span: Span,
     },
     /// Index expression (`base[index]`).
     Index {
+        /// The base.
         base: HirExprId,
+        /// The index.
         index: HirExprId,
+        /// The span.
         span: Span,
     },
     /// Slice expression (`base[low:high]`).
     Slice {
+        /// The base.
         base: HirExprId,
+        /// The low.
         low: Option<HirExprId>,
+        /// The high.
         high: Option<HirExprId>,
+        /// The span.
         span: Span,
     },
     /// Function/builtin call (`func(args...)`).
     Call {
+        /// The func.
         func: HirExprId,
+        /// The args.
         args: IdxRange<HirExprItemId>,
+        /// The ellipsis.
         ellipsis: Option<Span>,
+        /// The span.
         span: Span,
     },
     /// Unary `+`, `-`, or `!`.
     Unary {
+        /// The op.
         op: HirUnaryOp,
+        /// The expr.
         expr: HirExprId,
+        /// The span.
         span: Span,
     },
     /// Unary bound constraint (`!=`, `<`, `<=`, `>`, `>=`, `=~`, `!~`).
     Bound {
+        /// The op.
         op: BoundOp,
+        /// The expr.
         expr: HirExprId,
+        /// The span.
         span: Span,
     },
     /// Binary expression (`&`, `&&`, `||`, comparisons, `+`, `-`, `*`, `/`).
     Binary {
+        /// The op.
         op: HirBinaryOp,
+        /// The lhs.
         lhs: HirExprId,
+        /// The rhs.
         rhs: HirExprId,
+        /// The span.
         span: Span,
     },
     /// Flattened disjunction (`a | *b | c`).
     Disjunction {
+        /// The arms.
         arms: IdxRange<HirDisjunctionArmId>,
+        /// The has defaults.
         has_defaults: bool,
+        /// The span.
         span: Span,
     },
     /// Postfix explicit open ellipsis (`expr...`).
-    PostfixOpen { expr: HirExprId, span: Span },
+    PostfixOpen {
+        /// The expr.
+        expr: HirExprId,
+        /// The span.
+        span: Span,
+    },
     /// Postfix optional reference (`expr?`, e.g. `a?`, `x.y?`, `l[0]?`).
-    PostfixOptional { expr: HirExprId, span: Span },
+    PostfixOptional {
+        /// The expr.
+        expr: HirExprId,
+        /// The span.
+        span: Span,
+    },
     /// Value alias wrapper (`foo: X=expr`), binding `alias` in an inner frame around `expr`.
     ValueAlias {
+        /// The alias.
         alias: HirBinding,
+        /// The expr.
         expr: HirExprId,
+        /// The span.
         span: Span,
     },
     /// Placeholder produced from syntax or semantic error recovery.
@@ -648,10 +813,15 @@ impl Spanned for HirExpr {
 /// A single field declaration/conjunct attached to a [`HirField`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HirFieldConjunct {
+    /// The value.
     pub value: HirExprId,
+    /// The constraint.
     pub constraint: FieldConstraint,
+    /// The attrs.
     pub attrs: IdxRange<HirAttrItemId>,
+    /// The module.
     pub module: Option<HirModuleId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -665,6 +835,7 @@ impl Spanned for HirFieldConjunct {
 /// Merged concrete field entry for a single [`LabelId`] inside a [`HirStruct`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HirField {
+    /// The label.
     pub label: LabelId,
     /// `true` if at least one conjunct used an identifier label (binding in lexical scope).
     pub binds_in_scope: bool,
@@ -674,6 +845,7 @@ pub struct HirField {
     pub conjuncts: IdxRange<HirFieldConjunctId>,
     /// Deduplicated attributes across all conjuncts (preserving declaration order).
     pub attrs: IdxRange<HirAttrItemId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -687,15 +859,21 @@ impl Spanned for HirField {
 /// Dynamic `(expr): val` or interpolated `"\(k)": val` field inside a [`HirStruct`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HirDynamicField {
+    /// The key.
     pub key: HirExprId,
+    /// The value.
     pub value: HirExprId,
+    /// The constraint.
     pub constraint: FieldConstraint,
     /// Optional key alias in the enclosing struct/package frame (`~(K, V)`).
     pub key_alias: Option<HirBinding>,
     /// Optional value alias in the enclosing struct/package frame (`~V`, `~(K, V)`, `X=(dyn)`).
     pub value_alias: Option<HirBinding>,
+    /// The attrs.
     pub attrs: IdxRange<HirAttrItemId>,
+    /// The module.
     pub module: Option<HirModuleId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -709,14 +887,19 @@ impl Spanned for HirDynamicField {
 /// Pattern constraint `[pat]: val` inside a [`HirStruct`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HirPattern {
+    /// The pattern.
     pub pattern: HirExprId,
+    /// The value.
     pub value: HirExprId,
     /// Matched key alias bound inside `value`'s pattern scope (`[X=pat]` or `~(K, V)`).
     pub key_alias: Option<HirBinding>,
     /// Matched value alias bound inside `value`'s pattern scope (`~V` or `~(K, V)`).
     pub value_alias: Option<HirBinding>,
+    /// The attrs.
     pub attrs: IdxRange<HirAttrItemId>,
+    /// The module.
     pub module: Option<HirModuleId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -730,7 +913,9 @@ impl Spanned for HirPattern {
 /// Ellipsis declaration (`...` or `...T`) inside a [`HirStruct`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HirEllipsis {
+    /// The ty.
     pub ty: Option<HirExprId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -744,9 +929,13 @@ impl Spanned for HirEllipsis {
 /// `let x = expr` declaration inside a [`HirStruct`] or file top level.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HirLet {
+    /// The binding.
     pub binding: HirBinding,
+    /// The value.
     pub value: HirExprId,
+    /// The module.
     pub module: Option<HirModuleId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -761,21 +950,37 @@ impl Spanned for HirLet {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HirAliasTarget {
     /// Alias refers to the unified value of concrete field `label` in the enclosing struct.
-    FieldValue { label: LabelId },
+    FieldValue {
+        /// The label.
+        label: LabelId,
+    },
     /// Alias refers to the label string of concrete field `label` (`foo~(K, V)`).
-    FieldLabel { label: LabelId },
+    FieldLabel {
+        /// The label.
+        label: LabelId,
+    },
     /// Alias refers to the value of dynamic/interpolated field `dyn_field`.
-    DynamicValue { dyn_field: HirDynamicFieldId },
+    DynamicValue {
+        /// The dyn field.
+        dyn_field: HirDynamicFieldId,
+    },
     /// Alias refers to the computed label string of dynamic/interpolated field `dyn_field`.
-    DynamicLabel { dyn_field: HirDynamicFieldId },
+    DynamicLabel {
+        /// The dyn field.
+        dyn_field: HirDynamicFieldId,
+    },
 }
 
 /// Struct/file-level alias declaration (`X=label`, `label~X`, `label~(K, V)`, `(dyn)~X`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HirAlias {
+    /// The binding.
     pub binding: HirBinding,
+    /// The target.
     pub target: HirAliasTarget,
+    /// The module.
     pub module: Option<HirModuleId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -789,24 +994,40 @@ impl Spanned for HirAlias {
 /// Single clause inside a [`HirComprehension`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HirClause {
+    /// The for variant.
     For {
+        /// The key.
         key: Option<HirBinding>,
+        /// The value.
         value: HirBinding,
+        /// The source.
         source: HirExprId,
+        /// The span.
         span: Span,
     },
+    /// The if variant.
     If {
+        /// The cond.
         cond: HirExprId,
+        /// The span.
         span: Span,
     },
+    /// The let variant.
     Let {
+        /// The binding.
         binding: HirBinding,
+        /// The value.
         value: HirExprId,
+        /// The span.
         span: Span,
     },
+    /// The try variant.
     Try {
+        /// The binding.
         binding: Option<HirBinding>,
+        /// The value.
         value: Option<HirExprId>,
+        /// The span.
         span: Span,
     },
 }
@@ -826,8 +1047,11 @@ impl Spanned for HirClause {
 /// Fallback branch on a [`HirComprehension`] (`else`, `otherwise`, `fallback`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HirFallback {
+    /// The kind.
     pub kind: FallbackKind,
+    /// The body.
     pub body: HirExprId,
+    /// The span.
     pub span: Span,
 }
 
@@ -841,9 +1065,13 @@ impl Spanned for HirFallback {
 /// Lowered struct or list comprehension.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HirComprehension {
+    /// The clauses.
     pub clauses: IdxRange<HirClauseItemId>,
+    /// The body.
     pub body: HirExprId,
+    /// The fallback.
     pub fallback: Option<HirFallback>,
+    /// The span.
     pub span: Span,
 }
 
@@ -859,16 +1087,26 @@ impl Spanned for HirComprehension {
 pub enum HirDecl {
     /// One concrete field declaration (pointing to both the merged [`HirField`] and this conjunct).
     Field {
+        /// The field.
         field: HirFieldId,
+        /// The conjunct.
         conjunct: HirFieldConjunctId,
     },
+    /// The dynamic field variant.
     DynamicField(HirDynamicFieldId),
+    /// The pattern variant.
     Pattern(HirPatternId),
+    /// The ellipsis variant.
     Ellipsis(HirEllipsisId),
+    /// The let variant.
     Let(HirLetId),
+    /// The embedding variant.
     Embedding(HirExprId),
+    /// The comprehension variant.
     Comprehension(HirComprehensionId),
+    /// The attr variant.
     Attr(HirAttrId),
+    /// The bad variant.
     Bad(Span),
 }
 
@@ -899,6 +1137,7 @@ pub struct HirStruct {
     pub closed_hash: bool,
     /// `true` if the struct contains any `...` or `...T` ellipsis declaration.
     pub has_ellipsis: bool,
+    /// The span.
     pub span: Span,
 }
 
@@ -916,8 +1155,11 @@ impl Spanned for HirStruct {
 /// A single compiled CUE source file within a [`HirPackage`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HirModule {
+    /// The file id.
     pub file_id: FileId,
+    /// The pkg id.
     pub pkg_id: PkgId,
+    /// The package name.
     pub package_name: Option<StrId>,
     /// File-level preamble attributes (`@extern(embed)`, `@if(...)`, etc.).
     pub attrs: IdxRange<HirAttrItemId>,
@@ -925,6 +1167,7 @@ pub struct HirModule {
     pub imports: IdxRange<HirImportId>,
     /// Top-level declarations originating from this file.
     pub decls: IdxRange<HirDeclItemId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -938,7 +1181,9 @@ impl Spanned for HirModule {
 /// A compiled CUE package consisting of one or more [`HirModule`]s sharing a [`PkgId`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HirPackage {
+    /// The pkg id.
     pub pkg_id: PkgId,
+    /// The package name.
     pub package_name: Option<StrId>,
     /// Source files compiled into this package.
     pub modules: IdxRange<HirModuleItemId>,
@@ -946,6 +1191,7 @@ pub struct HirPackage {
     pub attrs: IdxRange<HirAttrItemId>,
     /// Unified package-level struct merging top-level fields across all files.
     pub root_struct: HirStructId,
+    /// The span.
     pub span: Span,
 }
 
@@ -1063,33 +1309,39 @@ impl HirArena {
     // String, label & byte slab helpers
 
     #[inline]
+    /// Interns str.
     pub fn intern_str(&mut self, s: &str) -> StrId {
         self.interner.intern_str(s)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the str.
     pub fn str(&self, id: StrId) -> &str {
         self.interner.resolve_str(id)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the label.
     pub fn label(&self, id: LabelId) -> &str {
         self.interner.resolve(id)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the interner.
     pub fn interner(&self) -> &FxInterner {
         &self.interner
     }
 
     #[inline]
+    /// Returns the interner mut.
     pub fn interner_mut(&mut self) -> &mut FxInterner {
         &mut self.interner
     }
 
+    /// Allocates bytes.
     pub fn alloc_bytes(&mut self, data: &[u8]) -> ByteSpan {
         if data.is_empty() {
             return ByteSpan::EMPTY;
@@ -1103,6 +1355,7 @@ impl HirArena {
 
     #[inline]
     #[must_use]
+    /// Returns the bytes.
     pub fn bytes(&self, span: ByteSpan) -> &[u8] {
         if span.is_empty() {
             return &[];
@@ -1114,6 +1367,7 @@ impl HirArena {
     // Single-node allocators & accessors
 
     #[inline]
+    /// Allocates expr.
     pub fn alloc_expr(&mut self, expr: HirExpr) -> HirExprId {
         if let HirExpr::Ref {
             reference: ResolvedRef::Universe(symbol),
@@ -1142,46 +1396,55 @@ impl HirArena {
 
     #[inline]
     #[must_use]
+    /// Returns the expr.
     pub fn expr(&self, id: HirExprId) -> &HirExpr {
         self.data.exprs.get(id)
     }
     #[inline]
     #[must_use]
+    /// Returns the expr count.
     pub fn expr_count(&self) -> usize {
         self.data.exprs.len()
     }
 
     #[inline]
+    /// Allocates struct.
     pub fn alloc_struct(&mut self, st: HirStruct) -> HirStructId {
         Arc::make_mut(&mut self.data).structs.alloc(st)
     }
     #[inline]
     #[must_use]
+    /// Returns the hir struct.
     pub fn hir_struct(&self, id: HirStructId) -> &HirStruct {
         self.data.structs.get(id)
     }
     #[inline]
     #[must_use]
+    /// Returns the struct count.
     pub fn struct_count(&self) -> usize {
         self.data.structs.len()
     }
 
     #[inline]
+    /// Allocates field.
     pub fn alloc_field(&mut self, field: HirField) -> HirFieldId {
         Arc::make_mut(&mut self.data).fields.alloc(field)
     }
     #[inline]
     #[must_use]
+    /// Returns the field.
     pub fn field(&self, id: HirFieldId) -> &HirField {
         self.data.fields.get(id)
     }
     #[inline]
     #[must_use]
+    /// Returns the field count.
     pub fn field_count(&self) -> usize {
         self.data.fields.len()
     }
 
     #[inline]
+    /// Allocates field conjuncts.
     pub fn alloc_field_conjuncts<I: IntoIterator<Item = HirFieldConjunct>>(
         &mut self,
         iter: I,
@@ -1192,110 +1455,132 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the field conjunct.
     pub fn field_conjunct(&self, id: HirFieldConjunctId) -> &HirFieldConjunct {
         self.data.field_conjuncts.get(id)
     }
     #[inline]
     #[must_use]
+    /// Returns the field conjuncts.
     pub fn field_conjuncts(&self, range: IdxRange<HirFieldConjunctId>) -> &[HirFieldConjunct] {
         self.data.field_conjuncts.get_slice(range)
     }
 
     #[inline]
+    /// Allocates dynamic field.
     pub fn alloc_dynamic_field(&mut self, df: HirDynamicField) -> HirDynamicFieldId {
         Arc::make_mut(&mut self.data).dynamic_fields.alloc(df)
     }
     #[inline]
     #[must_use]
+    /// Returns the dynamic field.
     pub fn dynamic_field(&self, id: HirDynamicFieldId) -> &HirDynamicField {
         self.data.dynamic_fields.get(id)
     }
     #[inline]
+    /// Returns the dynamic field mut.
     pub fn dynamic_field_mut(&mut self, id: HirDynamicFieldId) -> &mut HirDynamicField {
         Arc::make_mut(&mut self.data).dynamic_fields.get_mut(id)
     }
 
     #[inline]
+    /// Allocates decl.
     pub fn alloc_decl(&mut self, decl: HirDecl) -> HirDeclId {
         Arc::make_mut(&mut self.data).decls.alloc(decl)
     }
     #[inline]
     #[must_use]
+    /// Returns the decl.
     pub fn decl(&self, id: HirDeclId) -> &HirDecl {
         self.data.decls.get(id)
     }
 
     #[inline]
+    /// Allocates clause.
     pub fn alloc_clause(&mut self, clause: HirClause) -> HirClauseId {
         Arc::make_mut(&mut self.data).clauses.alloc(clause)
     }
     #[inline]
     #[must_use]
+    /// Returns the clause.
     pub fn clause(&self, id: HirClauseId) -> &HirClause {
         self.data.clauses.get(id)
     }
 
     #[inline]
+    /// Allocates comprehension.
     pub fn alloc_comprehension(&mut self, comp: HirComprehension) -> HirComprehensionId {
         Arc::make_mut(&mut self.data).comprehensions.alloc(comp)
     }
     #[inline]
     #[must_use]
+    /// Returns the comprehension.
     pub fn comprehension(&self, id: HirComprehensionId) -> &HirComprehension {
         self.data.comprehensions.get(id)
     }
 
     #[inline]
+    /// Allocates pattern.
     pub fn alloc_pattern(&mut self, pat: HirPattern) -> HirPatternId {
         Arc::make_mut(&mut self.data).patterns.alloc(pat)
     }
     #[inline]
     #[must_use]
+    /// Returns the pattern.
     pub fn pattern(&self, id: HirPatternId) -> &HirPattern {
         self.data.patterns.get(id)
     }
 
     #[inline]
+    /// Allocates ellipsis.
     pub fn alloc_ellipsis(&mut self, ell: HirEllipsis) -> HirEllipsisId {
         Arc::make_mut(&mut self.data).ellipses.alloc(ell)
     }
     #[inline]
     #[must_use]
+    /// Returns the ellipsis.
     pub fn ellipsis(&self, id: HirEllipsisId) -> &HirEllipsis {
         self.data.ellipses.get(id)
     }
 
     #[inline]
+    /// Allocates let.
     pub fn alloc_let(&mut self, l: HirLet) -> HirLetId {
         Arc::make_mut(&mut self.data).lets.alloc(l)
     }
     #[inline]
     #[must_use]
+    /// Returns the hir let.
     pub fn hir_let(&self, id: HirLetId) -> &HirLet {
         self.data.lets.get(id)
     }
 
     #[inline]
+    /// Allocates alias.
     pub fn alloc_alias(&mut self, a: HirAlias) -> HirAliasId {
         Arc::make_mut(&mut self.data).aliases.alloc(a)
     }
     #[inline]
     #[must_use]
+    /// Returns the alias.
     pub fn alias(&self, id: HirAliasId) -> &HirAlias {
         self.data.aliases.get(id)
     }
 
     #[inline]
+    /// Allocates attr.
     pub fn alloc_attr(&mut self, attr: HirAttr) -> HirAttrId {
         Arc::make_mut(&mut self.data).attrs.alloc(attr)
     }
     #[inline]
     #[must_use]
+    /// Returns the attr.
     pub fn attr(&self, id: HirAttrId) -> &HirAttr {
         self.data.attrs.get(id)
     }
 
     #[inline]
+    /// Allocates imports.
     pub fn alloc_imports<I: IntoIterator<Item = ImportRef>>(
         &mut self,
         iter: I,
@@ -1303,45 +1588,54 @@ impl HirArena {
         Arc::make_mut(&mut self.data).imports.alloc_slice(iter)
     }
     #[inline]
+    /// Allocates import.
     pub fn alloc_import(&mut self, imp: ImportRef) -> HirImportId {
         Arc::make_mut(&mut self.data).imports.alloc(imp)
     }
     #[inline]
     #[must_use]
+    /// Returns the import.
     pub fn import(&self, id: HirImportId) -> &ImportRef {
         self.data.imports.get(id)
     }
     #[inline]
     #[must_use]
+    /// Returns the import by raw.
     pub fn import_by_raw(&self, import_id: u32) -> &ImportRef {
         self.data.imports.get(HirImportId::from_raw(import_id))
     }
     #[inline]
     #[must_use]
+    /// Returns the imports.
     pub fn imports(&self, range: IdxRange<HirImportId>) -> &[ImportRef] {
         self.data.imports.get_slice(range)
     }
 
     #[inline]
+    /// Allocates module.
     pub fn alloc_module(&mut self, module: HirModule) -> HirModuleId {
         Arc::make_mut(&mut self.data).modules.alloc(module)
     }
     #[inline]
     #[must_use]
+    /// Returns the module.
     pub fn module(&self, id: HirModuleId) -> &HirModule {
         self.data.modules.get(id)
     }
     #[inline]
+    /// Returns the module mut.
     pub fn module_mut(&mut self, id: HirModuleId) -> &mut HirModule {
         Arc::make_mut(&mut self.data).modules.get_mut(id)
     }
 
     #[inline]
+    /// Allocates package.
     pub fn alloc_package(&mut self, pkg: HirPackage) -> HirPackageId {
         Arc::make_mut(&mut self.data).packages.alloc(pkg)
     }
     #[inline]
     #[must_use]
+    /// Returns the package.
     pub fn package(&self, id: HirPackageId) -> &HirPackage {
         self.data.packages.get(id)
     }
@@ -1349,6 +1643,7 @@ impl HirArena {
     // Slice allocators & accessors
 
     #[inline]
+    /// Allocates interp parts.
     pub fn alloc_interp_parts<I: IntoIterator<Item = HirInterpPart>>(
         &mut self,
         iter: I,
@@ -1357,11 +1652,13 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the interp parts.
     pub fn interp_parts(&self, range: IdxRange<HirInterpPartId>) -> &[HirInterpPart] {
         self.data.interp_parts.get_slice(range)
     }
 
     #[inline]
+    /// Allocates disjunction arms.
     pub fn alloc_disjunction_arms<I: IntoIterator<Item = HirDisjunctionArm>>(
         &mut self,
         iter: I,
@@ -1372,11 +1669,13 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the disjunction arms.
     pub fn disjunction_arms(&self, range: IdxRange<HirDisjunctionArmId>) -> &[HirDisjunctionArm] {
         self.data.disjunction_arms.get_slice(range)
     }
 
     #[inline]
+    /// Allocates expr list.
     pub fn alloc_expr_list<I: IntoIterator<Item = HirExprId>>(
         &mut self,
         iter: I,
@@ -1385,11 +1684,13 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the expr list.
     pub fn expr_list(&self, range: IdxRange<HirExprItemId>) -> &[HirExprId] {
         self.data.expr_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates decl list.
     pub fn alloc_decl_list<I: IntoIterator<Item = HirDeclId>>(
         &mut self,
         iter: I,
@@ -1398,11 +1699,13 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the decl list.
     pub fn decl_list(&self, range: IdxRange<HirDeclItemId>) -> &[HirDeclId] {
         self.data.decl_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates field list.
     pub fn alloc_field_list<I: IntoIterator<Item = HirFieldId>>(
         &mut self,
         iter: I,
@@ -1411,11 +1714,13 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the field list.
     pub fn field_list(&self, range: IdxRange<HirFieldItemId>) -> &[HirFieldId] {
         self.data.field_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates dynamic field list.
     pub fn alloc_dynamic_field_list<I: IntoIterator<Item = HirDynamicFieldId>>(
         &mut self,
         iter: I,
@@ -1426,6 +1731,7 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the dynamic field list.
     pub fn dynamic_field_list(
         &self,
         range: IdxRange<HirDynamicFieldItemId>,
@@ -1434,6 +1740,7 @@ impl HirArena {
     }
 
     #[inline]
+    /// Allocates clause list.
     pub fn alloc_clause_list<I: IntoIterator<Item = HirClauseId>>(
         &mut self,
         iter: I,
@@ -1442,11 +1749,13 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the clause list.
     pub fn clause_list(&self, range: IdxRange<HirClauseItemId>) -> &[HirClauseId] {
         self.data.clause_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates comprehension list.
     pub fn alloc_comprehension_list<I: IntoIterator<Item = HirComprehensionId>>(
         &mut self,
         iter: I,
@@ -1457,6 +1766,7 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the comprehension list.
     pub fn comprehension_list(
         &self,
         range: IdxRange<HirComprehensionItemId>,
@@ -1465,6 +1775,7 @@ impl HirArena {
     }
 
     #[inline]
+    /// Allocates pattern list.
     pub fn alloc_pattern_list<I: IntoIterator<Item = HirPatternId>>(
         &mut self,
         iter: I,
@@ -1475,11 +1786,13 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the pattern list.
     pub fn pattern_list(&self, range: IdxRange<HirPatternItemId>) -> &[HirPatternId] {
         self.data.pattern_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates ellipsis list.
     pub fn alloc_ellipsis_list<I: IntoIterator<Item = HirEllipsisId>>(
         &mut self,
         iter: I,
@@ -1490,11 +1803,13 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the ellipsis list.
     pub fn ellipsis_list(&self, range: IdxRange<HirEllipsisItemId>) -> &[HirEllipsisId] {
         self.data.ellipsis_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates let list.
     pub fn alloc_let_list<I: IntoIterator<Item = HirLetId>>(
         &mut self,
         iter: I,
@@ -1503,11 +1818,13 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the let list.
     pub fn let_list(&self, range: IdxRange<HirLetItemId>) -> &[HirLetId] {
         self.data.let_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates alias list.
     pub fn alloc_alias_list<I: IntoIterator<Item = HirAliasId>>(
         &mut self,
         iter: I,
@@ -1516,11 +1833,13 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the alias list.
     pub fn alias_list(&self, range: IdxRange<HirAliasItemId>) -> &[HirAliasId] {
         self.data.alias_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates attr list.
     pub fn alloc_attr_list<I: IntoIterator<Item = HirAttrId>>(
         &mut self,
         iter: I,
@@ -1529,11 +1848,13 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the attr list.
     pub fn attr_list(&self, range: IdxRange<HirAttrItemId>) -> &[HirAttrId] {
         self.data.attr_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates module list.
     pub fn alloc_module_list<I: IntoIterator<Item = HirModuleId>>(
         &mut self,
         iter: I,
@@ -1542,6 +1863,7 @@ impl HirArena {
     }
     #[inline]
     #[must_use]
+    /// Returns the module list.
     pub fn module_list(&self, range: IdxRange<HirModuleItemId>) -> &[HirModuleId] {
         self.data.module_items.get_slice(range)
     }

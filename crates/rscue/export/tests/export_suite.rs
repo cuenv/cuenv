@@ -1,3 +1,4 @@
+//! Tests.
 use std::str::FromStr;
 use std::sync::Arc;
 

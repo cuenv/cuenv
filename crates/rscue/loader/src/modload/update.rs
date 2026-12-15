@@ -19,6 +19,10 @@ use super::{Registry, TidyError};
 /// Queries take the form `module[@version]`. An omitted version uses an explicit
 /// default major when present. Partial versions and `latest` prefer stable releases.
 /// The caller is responsible for formatting and writing the returned file.
+///
+/// # Errors
+///
+/// Returns an error if update versions fails.
 pub fn update_versions(
     fs: &impl FileSystem,
     parser: &impl ModFileParser,

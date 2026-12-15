@@ -12,12 +12,15 @@ use crate::traits::{CliCommand, CliContext};
 /// Executes `rscue vet`.
 #[derive(Clone, Debug)]
 pub struct VetCommand {
+    /// The args.
     pub args: VetArgs,
+    /// The all errors.
     pub all_errors: bool,
 }
 
 impl VetCommand {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(args: VetArgs, all_errors: bool) -> Self {
         Self { args, all_errors }
     }

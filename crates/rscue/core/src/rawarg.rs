@@ -59,6 +59,7 @@ pub fn first_escaped_byte(text: &str) -> Option<usize> {
 }
 
 #[must_use]
+/// Returns whether escaped bytes holds.
 pub fn has_escaped_bytes(text: &str) -> bool {
     first_escaped_byte(text).is_some()
 }
@@ -83,6 +84,7 @@ pub fn to_bytes(text: &str) -> Cow<'_, [u8]> {
 }
 
 #[must_use]
+/// Converts to os string.
 pub fn to_os_string(text: &str) -> OsString {
     #[cfg(unix)]
     {

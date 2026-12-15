@@ -81,15 +81,19 @@ pub type Clause = Stmt;
 /// Half-open byte slice `[start, start + len)` stored in [`AstArena`]'s decoded byte slab.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ByteSpan {
+    /// The start.
     pub start: u32,
+    /// The len.
     pub len: u32,
 }
 
 impl ByteSpan {
+    /// The empty constant.
     pub const EMPTY: Self = Self { start: 0, len: 0 };
 
     #[inline]
     #[must_use]
+    /// Returns the fn.
     pub const fn is_empty(self) -> bool {
         self.len == 0
     }
@@ -98,6 +102,7 @@ impl ByteSpan {
 /// Complete parsed CUE source file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
+    /// The file id.
     pub file_id: FileId,
     /// Preamble file-level attributes (before `package`, and before `import` when followed by `import`).
     pub attrs: IdxRange<AttrItemId>,
@@ -123,7 +128,9 @@ impl Spanned for File {
 /// `package <name>` clause.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PackageClause {
+    /// The name.
     pub name: Ident,
+    /// The span.
     pub span: Span,
 }
 
@@ -137,9 +144,13 @@ impl Spanned for PackageClause {
 /// `import "path"` or `import ( ... )`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportDecl {
+    /// The lparen.
     pub lparen: Option<Span>,
+    /// The specs.
     pub specs: IdxRange<ImportSpecItemId>,
+    /// The rparen.
     pub rparen: Option<Span>,
+    /// The span.
     pub span: Span,
 }
 
@@ -153,6 +164,7 @@ impl Spanned for ImportDecl {
 /// Single import specification (`[alias] "location[:pkg]"`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ImportSpec {
+    /// The alias.
     pub alias: Option<Ident>,
     /// Unquoted import location without `:pkg` qualifier (e.g. `"registry.terraform.io/cloudflare/cloudflare"`).
     pub path: StrId,
@@ -160,7 +172,9 @@ pub struct ImportSpec {
     pub pkg_qualifier: Option<StrId>,
     /// Raw source token string (including quotes).
     pub raw_path: StrId,
+    /// The path span.
     pub path_span: Span,
+    /// The span.
     pub span: Span,
 }
 
@@ -174,7 +188,9 @@ impl Spanned for ImportSpec {
 /// Comment node (`// ...`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Comment {
+    /// The text.
     pub text: StrId,
+    /// The span.
     pub span: Span,
 }
 
@@ -188,9 +204,13 @@ impl Spanned for Comment {
 /// Attribute (`@name(body)`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Attr {
+    /// The name.
     pub name: StrId,
+    /// The body.
     pub body: StrId,
+    /// The raw.
     pub raw: StrId,
+    /// The span.
     pub span: Span,
 }
 
@@ -204,11 +224,17 @@ impl Spanned for Attr {
 /// Declaration inside a CUE file or struct literal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decl {
+    /// The field variant.
     Field(FieldId),
+    /// The ellipsis variant.
     Ellipsis(EllipsisDecl),
+    /// The let variant.
     Let(LetDecl),
+    /// The embedding variant.
     Embedding(EmbeddingDecl),
+    /// The attr variant.
     Attr(AttrId),
+    /// The bad variant.
     Bad(Span),
 }
 
@@ -249,7 +275,9 @@ impl Decl {
 /// `...` or `...expr` inside a struct literal.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EllipsisDecl {
+    /// The ty.
     pub ty: Option<ExprId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -263,8 +291,11 @@ impl Spanned for EllipsisDecl {
 /// `let name = expr` declaration in a struct or file.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LetDecl {
+    /// The name.
     pub name: Ident,
+    /// The value.
     pub value: ExprId,
+    /// The span.
     pub span: Span,
 }
 
@@ -278,7 +309,9 @@ impl Spanned for LetDecl {
 /// Embedded expression or comprehension inside a struct or file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmbeddingDecl {
+    /// The kind.
     pub kind: EmbeddingKind,
+    /// The span.
     pub span: Span,
 }
 
@@ -292,7 +325,9 @@ impl Spanned for EmbeddingDecl {
 /// Payload of an [`EmbeddingDecl`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EmbeddingKind {
+    /// The expr variant.
     Expr(ExprId),
+    /// The comprehension variant.
     Comprehension(Comprehension),
 }
 
@@ -300,6 +335,7 @@ pub enum EmbeddingKind {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FieldConstraint {
     #[default]
+    /// The none variant.
     None,
     /// `?` optional field marker.
     Optional,
@@ -314,6 +350,7 @@ pub struct PostfixAlias {
     pub label_alias: Option<Ident>,
     /// Value/field alias identifier `X` in `~X` / `~(X)` or `V` in `~(K, V)`.
     pub value_alias: Ident,
+    /// The span.
     pub span: Span,
 }
 
@@ -342,12 +379,15 @@ pub enum FieldLabelKind {
 /// Single label in a field's label chain (e.g. `pullRequest?` or `X=[pat]~(K, V)`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FieldLabel {
+    /// The kind.
     pub kind: FieldLabelKind,
     /// Legacy prefix alias (`X=label`), when present.
     pub prefix_alias: Option<Ident>,
     /// CUE v0.18 postfix alias (`label~X` or `label~(K, V)`), when present.
     pub postfix_alias: Option<PostfixAlias>,
+    /// The constraint.
     pub constraint: FieldConstraint,
+    /// The span.
     pub span: Span,
 }
 
@@ -367,6 +407,7 @@ pub struct Field {
     pub value: ExprId,
     /// Trailing field attributes (`@go(...) @json(...)`).
     pub attrs: IdxRange<AttrItemId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -380,9 +421,13 @@ impl Spanned for Field {
 /// Comprehension expression/embedding (`for ... / if ... / let ... { ... } [else/otherwise { ... }]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comprehension {
+    /// The clauses.
     pub clauses: IdxRange<StmtItemId>,
+    /// The body.
     pub body: ExprId,
+    /// The fallback.
     pub fallback: Option<FallbackClause>,
+    /// The span.
     pub span: Span,
 }
 
@@ -396,9 +441,13 @@ impl Spanned for Comprehension {
 /// Comprehension clause statement stored in [`AstArena`]'s `stmts` arena.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stmt {
+    /// The for variant.
     For(ForClause),
+    /// The if variant.
     If(IfClause),
+    /// The let variant.
     Let(LetClause),
+    /// The try variant.
     Try(TryClause),
 }
 
@@ -417,9 +466,13 @@ impl Spanned for Stmt {
 /// `for [key,] value in source` comprehension clause.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ForClause {
+    /// The key.
     pub key: Option<Ident>,
+    /// The value.
     pub value: Ident,
+    /// The source.
     pub source: ExprId,
+    /// The span.
     pub span: Span,
 }
 
@@ -433,7 +486,9 @@ impl Spanned for ForClause {
 /// `if cond` comprehension guard clause.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct IfClause {
+    /// The cond.
     pub cond: ExprId,
+    /// The span.
     pub span: Span,
 }
 
@@ -447,8 +502,11 @@ impl Spanned for IfClause {
 /// `let name = expr` comprehension binding clause.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LetClause {
+    /// The name.
     pub name: Ident,
+    /// The value.
     pub value: ExprId,
+    /// The span.
     pub span: Span,
 }
 
@@ -462,7 +520,9 @@ impl Spanned for LetClause {
 /// `try` or `try name = expr` comprehension clause.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TryClause {
+    /// The binding.
     pub binding: Option<(Ident, ExprId)>,
+    /// The span.
     pub span: Span,
 }
 
@@ -476,16 +536,22 @@ impl Spanned for TryClause {
 /// Fallback clause keyword kind.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FallbackKind {
+    /// The else variant.
     Else,
+    /// The otherwise variant.
     Otherwise,
+    /// The fallback variant.
     Fallback,
 }
 
 /// Comprehension fallback clause (`else { ... }`, `otherwise { ... }`, `fallback { ... }`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FallbackClause {
+    /// The kind.
     pub kind: FallbackKind,
+    /// The body.
     pub body: ExprId,
+    /// The span.
     pub span: Span,
 }
 
@@ -499,7 +565,9 @@ impl Spanned for FallbackClause {
 /// Identifier (`foo`, `#Def`, `_hidden`, `_#hiddenDef`, `_`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Ident {
+    /// The name.
     pub name: StrId,
+    /// The span.
     pub span: Span,
 }
 
@@ -513,7 +581,9 @@ impl Spanned for Ident {
 /// Integer literal (`42`, `0xBad_Face`, `1.5G`, `1.3Ki`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct IntLit {
+    /// The raw.
     pub raw: StrId,
+    /// The span.
     pub span: Span,
 }
 
@@ -527,7 +597,9 @@ impl Spanned for IntLit {
 /// Decimal floating-point literal (`.5`, `1.`, `1e6`, `2.718`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FloatLit {
+    /// The raw.
     pub raw: StrId,
+    /// The span.
     pub span: Span,
 }
 
@@ -541,8 +613,11 @@ impl Spanned for FloatLit {
 /// Double-quoted UTF-8 string literal (`"..."`, `"""..."""`, `#"..."#`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct StringLit {
+    /// The raw.
     pub raw: StrId,
+    /// The value.
     pub value: StrId,
+    /// The span.
     pub span: Span,
 }
 
@@ -556,8 +631,11 @@ impl Spanned for StringLit {
 /// Single-quoted bytes literal (`'...'`, `'''...'''`, `#'...'#`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BytesLit {
+    /// The raw.
     pub raw: StrId,
+    /// The value.
     pub value: ByteSpan,
+    /// The span.
     pub span: Span,
 }
 
@@ -571,8 +649,11 @@ impl Spanned for BytesLit {
 /// Interpolated string or bytes literal (`"hello \(name)!"`, `#"a \#(x) b"#`, `"""..."""`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct InterpLit {
+    /// The is bytes.
     pub is_bytes: bool,
+    /// The parts.
     pub parts: IdxRange<InterpPartId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -588,18 +669,29 @@ impl Spanned for InterpLit {
 pub enum InterpPart {
     /// Decoded static string segment.
     Str {
+        /// The raw.
         raw: StrId,
+        /// The value.
         value: StrId,
+        /// The span.
         span: Span,
     },
     /// Decoded static bytes segment.
     Bytes {
+        /// The raw.
         raw: StrId,
+        /// The value.
         value: ByteSpan,
+        /// The span.
         span: Span,
     },
     /// Interpolated CUE expression `\(expr)`.
-    Expr { expr: ExprId, span: Span },
+    Expr {
+        /// The expr.
+        expr: ExprId,
+        /// The span.
+        span: Span,
+    },
 }
 
 impl Spanned for InterpPart {
@@ -614,7 +706,9 @@ impl Spanned for InterpPart {
 /// Trailing ellipsis in a list literal (`...` or `...type`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ListEllipsis {
+    /// The ty.
     pub ty: Option<ExprId>,
+    /// The span.
     pub span: Span,
 }
 
@@ -628,9 +722,13 @@ impl Spanned for ListEllipsis {
 /// List literal (`[a, b]`, `[a, b, ...]`, `[a, b, ...int]`, `[for x in m { x }]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListLit {
+    /// The elems.
     pub elems: IdxRange<ExprItemId>,
+    /// The ellipsis.
     pub ellipsis: Option<ListEllipsis>,
+    /// The closed hash.
     pub closed_hash: bool,
+    /// The span.
     pub span: Span,
 }
 
@@ -644,8 +742,11 @@ impl Spanned for ListLit {
 /// Struct literal (`{ a: 1, ... }`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructLit {
+    /// The decls.
     pub decls: IdxRange<DeclItemId>,
+    /// The closed hash.
     pub closed_hash: bool,
+    /// The span.
     pub span: Span,
 }
 
@@ -659,7 +760,9 @@ impl Spanned for StructLit {
 /// Field selector following `.` in a selector expression.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Selector {
+    /// The ident variant.
     Ident(Ident),
+    /// The string variant.
     String(StringLit),
 }
 
@@ -676,37 +779,64 @@ impl Spanned for Selector {
 /// Unary prefix operator.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum UnaryOp {
+    /// The plus variant.
     Plus,
+    /// The neg variant.
     Neg,
+    /// The not variant.
     Not,
+    /// The default variant.
     Default,
+    /// The lt variant.
     Lt,
+    /// The le variant.
     Le,
+    /// The gt variant.
     Gt,
+    /// The ge variant.
     Ge,
+    /// The ne variant.
     Ne,
+    /// The match variant.
     Match,
+    /// The not match variant.
     NotMatch,
 }
 
 /// Binary infix operator.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum BinaryOp {
+    /// The or variant.
     Or,
+    /// The and variant.
     And,
+    /// The log or variant.
     LogOr,
+    /// The log and variant.
     LogAnd,
+    /// The eq variant.
     Eq,
+    /// The ne variant.
     Ne,
+    /// The lt variant.
     Lt,
+    /// The le variant.
     Le,
+    /// The gt variant.
     Gt,
+    /// The ge variant.
     Ge,
+    /// The match variant.
     Match,
+    /// The not match variant.
     NotMatch,
+    /// The add variant.
     Add,
+    /// The sub variant.
     Sub,
+    /// The mul variant.
     Mul,
+    /// The div variant.
     Div,
 }
 
@@ -746,73 +876,129 @@ pub enum PostfixOp {
 /// CUE expression node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
+    /// The ident variant.
     Ident(Ident),
+    /// The bottom variant.
     Bottom(Span),
+    /// The null variant.
     Null(Span),
+    /// The bool variant.
     Bool {
+        /// The value.
         value: bool,
+        /// The span.
         span: Span,
     },
+    /// The int variant.
     Int(IntLit),
+    /// The float variant.
     Float(FloatLit),
+    /// The string variant.
     String(StringLit),
+    /// The bytes variant.
     Bytes(BytesLit),
+    /// The interpolation variant.
     Interpolation(InterpLit),
+    /// The list variant.
     List(ListLit),
+    /// The struct variant.
     Struct(StructLit),
+    /// The comprehension variant.
     Comprehension(Comprehension),
+    /// The paren variant.
     Paren {
+        /// The inner.
         inner: ExprId,
+        /// The span.
         span: Span,
     },
+    /// The selector variant.
     Selector {
+        /// The base.
         base: ExprId,
+        /// The sel.
         sel: Selector,
+        /// The span.
         span: Span,
     },
+    /// The index variant.
     Index {
+        /// The base.
         base: ExprId,
+        /// The index.
         index: ExprId,
+        /// The span.
         span: Span,
     },
+    /// The slice variant.
     Slice {
+        /// The base.
         base: ExprId,
+        /// The low.
         low: Option<ExprId>,
+        /// The high.
         high: Option<ExprId>,
+        /// The span.
         span: Span,
     },
+    /// The call variant.
     Call {
+        /// The func.
         func: ExprId,
+        /// The args.
         args: IdxRange<ExprItemId>,
+        /// The ellipsis.
         ellipsis: Option<Span>,
+        /// The span.
         span: Span,
     },
+    /// The unary variant.
     Unary {
+        /// The op.
         op: UnaryOp,
+        /// The expr.
         expr: ExprId,
+        /// The op span.
         op_span: Span,
+        /// The span.
         span: Span,
     },
+    /// The binary variant.
     Binary {
+        /// The op.
         op: BinaryOp,
+        /// The lhs.
         lhs: ExprId,
+        /// The rhs.
         rhs: ExprId,
+        /// The op span.
         op_span: Span,
+        /// The span.
         span: Span,
     },
+    /// The postfix variant.
     Postfix {
+        /// The op.
         op: PostfixOp,
+        /// The expr.
         expr: ExprId,
+        /// The op span.
         op_span: Span,
+        /// The span.
         span: Span,
     },
     /// Value or pattern alias (`X=expr`).
     Alias {
+        /// The name.
         name: Ident,
+        /// The value.
         value: ExprId,
+        /// The eq span.
         eq_span: Span,
+        /// The span.
         span: Span,
     },
+    /// The bad variant.
     Bad(Span),
 }
 
@@ -905,27 +1091,32 @@ impl AstArena {
     // String & byte storage
 
     #[inline]
+    /// Interns.
     pub fn intern(&mut self, s: &str) -> StrId {
         self.interner.intern_str(s)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the str.
     pub fn str(&self, id: StrId) -> &str {
         self.interner.resolve_str(id)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the interner.
     pub fn interner(&self) -> &FxInterner {
         &self.interner
     }
 
     #[inline]
+    /// Returns the interner mut.
     pub fn interner_mut(&mut self) -> &mut FxInterner {
         &mut self.interner
     }
 
+    /// Allocates bytes.
     pub fn alloc_bytes(&mut self, data: &[u8]) -> ByteSpan {
         if data.is_empty() {
             return ByteSpan::EMPTY;
@@ -938,6 +1129,7 @@ impl AstArena {
 
     #[inline]
     #[must_use]
+    /// Returns the bytes.
     pub fn bytes(&self, span: ByteSpan) -> &[u8] {
         if span.is_empty() {
             return &[];
@@ -949,113 +1141,133 @@ impl AstArena {
     // Single-node allocators & accessors
 
     #[inline]
+    /// Allocates expr.
     pub fn alloc_expr(&mut self, expr: Expr) -> ExprId {
         self.exprs.alloc(expr)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the expr.
     pub fn expr(&self, id: ExprId) -> &Expr {
         self.exprs.get(id)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the expr count.
     pub fn expr_count(&self) -> usize {
         self.exprs.len()
     }
 
     #[inline]
+    /// Allocates stmt.
     pub fn alloc_stmt(&mut self, stmt: Stmt) -> StmtId {
         self.stmts.alloc(stmt)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the stmt.
     pub fn stmt(&self, id: StmtId) -> &Stmt {
         self.stmts.get(id)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the stmt count.
     pub fn stmt_count(&self) -> usize {
         self.stmts.len()
     }
 
     #[inline]
+    /// Allocates decl.
     pub fn alloc_decl(&mut self, decl: Decl) -> DeclId {
         self.decls.alloc(decl)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the decl.
     pub fn decl(&self, id: DeclId) -> &Decl {
         self.decls.get(id)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the decl count.
     pub fn decl_count(&self) -> usize {
         self.decls.len()
     }
 
     #[inline]
+    /// Allocates field.
     pub fn alloc_field(&mut self, field: Field) -> FieldId {
         self.fields.alloc(field)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the field.
     pub fn field(&self, id: FieldId) -> &Field {
         self.fields.get(id)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the field count.
     pub fn field_count(&self) -> usize {
         self.fields.len()
     }
 
     #[inline]
+    /// Allocates attr.
     pub fn alloc_attr(&mut self, attr: Attr) -> AttrId {
         self.attrs.alloc(attr)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the attr.
     pub fn attr(&self, id: AttrId) -> &Attr {
         self.attrs.get(id)
     }
 
     #[inline]
+    /// Allocates import spec.
     pub fn alloc_import_spec(&mut self, spec: ImportSpec) -> ImportSpecId {
         self.import_specs.alloc(spec)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the import spec.
     pub fn import_spec(&self, id: ImportSpecId) -> &ImportSpec {
         self.import_specs.get(id)
     }
 
     #[inline]
+    /// Allocates import decl.
     pub fn alloc_import_decl(&mut self, decl: ImportDecl) -> ImportDeclId {
         self.import_decls.alloc(decl)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the import decl.
     pub fn import_decl(&self, id: ImportDeclId) -> &ImportDecl {
         self.import_decls.get(id)
     }
 
     #[inline]
+    /// Allocates comment.
     pub fn alloc_comment(&mut self, comment: Comment) -> CommentId {
         self.comments.alloc(comment)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the comment.
     pub fn comment(&self, id: CommentId) -> &Comment {
         self.comments.get(id)
     }
@@ -1063,6 +1275,7 @@ impl AstArena {
     // Slice allocators & accessors
 
     #[inline]
+    /// Allocates expr list.
     pub fn alloc_expr_list<I: IntoIterator<Item = ExprId>>(
         &mut self,
         iter: I,
@@ -1072,11 +1285,13 @@ impl AstArena {
 
     #[inline]
     #[must_use]
+    /// Returns the expr list.
     pub fn expr_list(&self, range: IdxRange<ExprItemId>) -> &[ExprId] {
         self.expr_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates stmt list.
     pub fn alloc_stmt_list<I: IntoIterator<Item = StmtId>>(
         &mut self,
         iter: I,
@@ -1086,11 +1301,13 @@ impl AstArena {
 
     #[inline]
     #[must_use]
+    /// Returns the stmt list.
     pub fn stmt_list(&self, range: IdxRange<StmtItemId>) -> &[StmtId] {
         self.stmt_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates decl list.
     pub fn alloc_decl_list<I: IntoIterator<Item = DeclId>>(
         &mut self,
         iter: I,
@@ -1100,11 +1317,13 @@ impl AstArena {
 
     #[inline]
     #[must_use]
+    /// Returns the decl list.
     pub fn decl_list(&self, range: IdxRange<DeclItemId>) -> &[DeclId] {
         self.decl_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates attr list.
     pub fn alloc_attr_list<I: IntoIterator<Item = AttrId>>(
         &mut self,
         iter: I,
@@ -1114,11 +1333,13 @@ impl AstArena {
 
     #[inline]
     #[must_use]
+    /// Returns the attr list.
     pub fn attr_list(&self, range: IdxRange<AttrItemId>) -> &[AttrId] {
         self.attr_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates import specs.
     pub fn alloc_import_specs<I: IntoIterator<Item = ImportSpecId>>(
         &mut self,
         iter: I,
@@ -1128,11 +1349,13 @@ impl AstArena {
 
     #[inline]
     #[must_use]
+    /// Returns the import specs.
     pub fn import_specs(&self, range: IdxRange<ImportSpecItemId>) -> &[ImportSpecId] {
         self.import_spec_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates import decls.
     pub fn alloc_import_decls<I: IntoIterator<Item = ImportDeclId>>(
         &mut self,
         iter: I,
@@ -1142,11 +1365,13 @@ impl AstArena {
 
     #[inline]
     #[must_use]
+    /// Returns the import decls.
     pub fn import_decls(&self, range: IdxRange<ImportDeclItemId>) -> &[ImportDeclId] {
         self.import_decl_items.get_slice(range)
     }
 
     #[inline]
+    /// Allocates field labels.
     pub fn alloc_field_labels<I: IntoIterator<Item = FieldLabel>>(
         &mut self,
         iter: I,
@@ -1156,11 +1381,13 @@ impl AstArena {
 
     #[inline]
     #[must_use]
+    /// Returns the field labels.
     pub fn field_labels(&self, range: IdxRange<FieldLabelId>) -> &[FieldLabel] {
         self.field_labels.get_slice(range)
     }
 
     #[inline]
+    /// Allocates interp parts.
     pub fn alloc_interp_parts<I: IntoIterator<Item = InterpPart>>(
         &mut self,
         iter: I,
@@ -1170,11 +1397,13 @@ impl AstArena {
 
     #[inline]
     #[must_use]
+    /// Returns the interp parts.
     pub fn interp_parts(&self, range: IdxRange<InterpPartId>) -> &[InterpPart] {
         self.interp_parts.get_slice(range)
     }
 
     #[inline]
+    /// Allocates comments.
     pub fn alloc_comments<I: IntoIterator<Item = Comment>>(
         &mut self,
         iter: I,
@@ -1184,6 +1413,7 @@ impl AstArena {
 
     #[inline]
     #[must_use]
+    /// Returns the comments.
     pub fn comments(&self, range: IdxRange<CommentId>) -> &[Comment] {
         self.comments.get_slice(range)
     }

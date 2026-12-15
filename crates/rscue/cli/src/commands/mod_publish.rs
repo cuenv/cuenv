@@ -33,6 +33,7 @@ pub struct ModPublishCommand {
 
 impl ModPublishCommand {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(args: ModPublishArgs) -> Self {
         Self { args }
     }

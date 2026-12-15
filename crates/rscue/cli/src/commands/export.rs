@@ -12,12 +12,15 @@ use crate::traits::{CliCommand, CliContext};
 /// Executes `rscue export`.
 #[derive(Clone, Debug)]
 pub struct ExportCommand {
+    /// The args.
     pub args: ExportArgs,
+    /// The all errors.
     pub all_errors: bool,
 }
 
 impl ExportCommand {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(args: ExportArgs, all_errors: bool) -> Self {
         Self { args, all_errors }
     }

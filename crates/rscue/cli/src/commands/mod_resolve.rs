@@ -18,6 +18,7 @@ pub struct ModResolveCommand {
 
 impl ModResolveCommand {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(args: ModResolveArgs) -> Self {
         Self { args }
     }

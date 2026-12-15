@@ -420,6 +420,7 @@ pub struct FnBuiltin<F> {
 }
 
 impl<F> FnBuiltin<F> {
+    /// Creates a new instance.
     pub fn new(
         package_path: impl Into<String>,
         symbol: &'static str,
@@ -508,6 +509,7 @@ pub struct ZeroArgValidatorBuiltin<C> {
 }
 
 impl<C> ZeroArgValidatorBuiltin<C> {
+    /// Creates a new instance.
     pub fn new(
         package_path: impl Into<String>,
         symbol: &'static str,
@@ -626,6 +628,7 @@ impl<F> ParameterizedValidatorBuiltin<F>
 where
     F: Fn(&[&dyn ValueView]) -> Result<Arc<dyn ValidatorConstraint>, ValidatorError> + Send + Sync,
 {
+    /// Creates a new instance.
     pub fn new(
         package_path: impl Into<String>,
         symbol: &'static str,

@@ -15,11 +15,16 @@ use crate::scan_cursor::{ByteCursor, EscapeError};
 pub enum BuildAttr {
     /// `@if(expr)` conditional build tag attribute.
     If {
+        /// The expr src.
         expr_src: String,
+        /// The byte range.
         byte_range: (u32, u32),
     },
     /// `@ignore()` unconditional exclusion attribute.
-    Ignore { byte_range: (u32, u32) },
+    Ignore {
+        /// The byte range.
+        byte_range: (u32, u32),
+    },
 }
 
 /// A single `import` specification extracted from a CUE file header.
@@ -56,6 +61,10 @@ pub struct ScannedFileHeader {
 /// or use [`FastHeaderScanner`] directly.
 pub trait HeaderScanner: Send + Sync {
     /// Scans the file header (`@attr`, `package`, `import`) from `source`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if scan header fails.
     fn scan_header(&self, path: &Path, source: &str) -> Result<ScannedFileHeader, LoaderError>;
 }
 
@@ -666,13 +675,21 @@ fn is_ident_continue(ch: char) -> bool {
 /// Parsed boolean expression inside `@if(...)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildExpr {
+    /// The tag variant.
     Tag(String),
+    /// The not variant.
     Not(Box<Self>),
+    /// The and variant.
     And(Box<Self>, Box<Self>),
+    /// The or variant.
     Or(Box<Self>, Box<Self>),
 }
 
 /// Parses a CUE `@if(...)` build expression (`tag`, `!expr`, `a && b`, `a || b`, `(expr)`).
+///
+/// # Errors
+///
+/// Returns an error if parse build expr fails.
 pub fn parse_build_expr(path: &Path, expr_src: &str) -> Result<BuildExpr, LoaderError> {
     let mut parser = BuildExprParser {
         path,

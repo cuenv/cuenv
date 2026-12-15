@@ -9,63 +9,78 @@ use crate::ast::{
 
 /// Static-dispatch AST visitor trait with default traversal hooks.
 pub trait AstVisitor {
+    /// Visits file.
     fn visit_file(&mut self, arena: &AstArena, file: &File) {
         walk_file(self, arena, file);
     }
 
+    /// Visits package.
     fn visit_package(&mut self, arena: &AstArena, pkg: &PackageClause) {
         self.visit_ident(arena, pkg.name);
     }
 
+    /// Visits import decl.
     fn visit_import_decl(&mut self, arena: &AstArena, decl: &ImportDecl) {
         walk_import_decl(self, arena, decl);
     }
 
+    /// Visits import spec.
     fn visit_import_spec(&mut self, arena: &AstArena, spec: &ImportSpec) {
         if let Some(alias) = spec.alias {
             self.visit_ident(arena, alias);
         }
     }
 
+    /// Visits decl.
     fn visit_decl(&mut self, arena: &AstArena, decl_id: DeclId) {
         walk_decl(self, arena, decl_id);
     }
 
+    /// Visits field.
     fn visit_field(&mut self, arena: &AstArena, field_id: FieldId) {
         walk_field(self, arena, field_id);
     }
 
+    /// Visits field label.
     fn visit_field_label(&mut self, arena: &AstArena, label: &FieldLabel) {
         walk_field_label(self, arena, label);
     }
 
+    /// Visits ellipsis decl.
     fn visit_ellipsis_decl(&mut self, arena: &AstArena, decl: &EllipsisDecl) {
         if let Some(ty) = decl.ty {
             self.visit_expr(arena, ty);
         }
     }
 
+    /// Visits let decl.
     fn visit_let_decl(&mut self, arena: &AstArena, decl: &LetDecl) {
         self.visit_ident(arena, decl.name);
         self.visit_expr(arena, decl.value);
     }
 
+    /// Visits embedding.
     fn visit_embedding(&mut self, arena: &AstArena, decl: &EmbeddingDecl) {
         walk_embedding(self, arena, decl);
     }
 
+    /// Visits attr.
     fn visit_attr(&mut self, _arena: &AstArena, _attr_id: AttrId) {}
 
+    /// Visits comment.
     fn visit_comment(&mut self, _arena: &AstArena, _comment: &Comment) {}
 
+    /// Visits comprehension.
     fn visit_comprehension(&mut self, arena: &AstArena, comp: &Comprehension) {
         walk_comprehension(self, arena, comp);
     }
 
+    /// Visits stmt.
     fn visit_stmt(&mut self, arena: &AstArena, stmt_id: StmtId) {
         walk_stmt(self, arena, stmt_id);
     }
 
+    /// Visits for clause.
     fn visit_for_clause(&mut self, arena: &AstArena, clause: &ForClause) {
         if let Some(key) = clause.key {
             self.visit_ident(arena, key);
@@ -74,15 +89,18 @@ pub trait AstVisitor {
         self.visit_expr(arena, clause.source);
     }
 
+    /// Visits if clause.
     fn visit_if_clause(&mut self, arena: &AstArena, clause: &IfClause) {
         self.visit_expr(arena, clause.cond);
     }
 
+    /// Visits let clause.
     fn visit_let_clause(&mut self, arena: &AstArena, clause: &LetClause) {
         self.visit_ident(arena, clause.name);
         self.visit_expr(arena, clause.value);
     }
 
+    /// Visits try clause.
     fn visit_try_clause(&mut self, arena: &AstArena, clause: &TryClause) {
         if let Some((name, val)) = clause.binding {
             self.visit_ident(arena, name);
@@ -90,29 +108,36 @@ pub trait AstVisitor {
         }
     }
 
+    /// Visits fallback clause.
     fn visit_fallback_clause(&mut self, arena: &AstArena, clause: &FallbackClause) {
         self.visit_expr(arena, clause.body);
     }
 
+    /// Visits expr.
     fn visit_expr(&mut self, arena: &AstArena, expr_id: ExprId) {
         walk_expr(self, arena, expr_id);
     }
 
+    /// Visits ident.
     fn visit_ident(&mut self, _arena: &AstArena, _ident: Ident) {}
 
+    /// Visits interp.
     fn visit_interp(&mut self, arena: &AstArena, interp: &InterpLit) {
         walk_interp(self, arena, interp);
     }
 
+    /// Visits list.
     fn visit_list(&mut self, arena: &AstArena, list: &ListLit) {
         walk_list(self, arena, list);
     }
 
+    /// Visits struct.
     fn visit_struct(&mut self, arena: &AstArena, st: &StructLit) {
         walk_struct(self, arena, st);
     }
 }
 
+/// Walks file.
 pub fn walk_file<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, file: &File) {
     for &attr_id in arena.attr_list(file.attrs) {
         visitor.visit_attr(arena, attr_id);
@@ -132,6 +157,7 @@ pub fn walk_file<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, file
     }
 }
 
+/// Walks import decl.
 pub fn walk_import_decl<V: AstVisitor + ?Sized>(
     visitor: &mut V,
     arena: &AstArena,
@@ -143,6 +169,7 @@ pub fn walk_import_decl<V: AstVisitor + ?Sized>(
     }
 }
 
+/// Walks decl.
 pub fn walk_decl<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, decl_id: DeclId) {
     match arena.decl(decl_id) {
         Decl::Field(field_id) => visitor.visit_field(arena, *field_id),
@@ -154,6 +181,7 @@ pub fn walk_decl<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, decl
     }
 }
 
+/// Walks field.
 pub fn walk_field<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, field_id: FieldId) {
     let field = arena.field(field_id);
     for label in arena.field_labels(field.labels) {
@@ -165,6 +193,7 @@ pub fn walk_field<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, fie
     }
 }
 
+/// Walks field label.
 pub fn walk_field_label<V: AstVisitor + ?Sized>(
     visitor: &mut V,
     arena: &AstArena,
@@ -189,6 +218,7 @@ pub fn walk_field_label<V: AstVisitor + ?Sized>(
     }
 }
 
+/// Walks embedding.
 pub fn walk_embedding<V: AstVisitor + ?Sized>(
     visitor: &mut V,
     arena: &AstArena,
@@ -200,6 +230,7 @@ pub fn walk_embedding<V: AstVisitor + ?Sized>(
     }
 }
 
+/// Walks comprehension.
 pub fn walk_comprehension<V: AstVisitor + ?Sized>(
     visitor: &mut V,
     arena: &AstArena,
@@ -214,6 +245,7 @@ pub fn walk_comprehension<V: AstVisitor + ?Sized>(
     }
 }
 
+/// Walks stmt.
 pub fn walk_stmt<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, stmt_id: StmtId) {
     match arena.stmt(stmt_id) {
         Stmt::For(c) => visitor.visit_for_clause(arena, c),
@@ -223,6 +255,7 @@ pub fn walk_stmt<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, stmt
     }
 }
 
+/// Walks interp.
 pub fn walk_interp<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, interp: &InterpLit) {
     for part in arena.interp_parts(interp.parts) {
         if let InterpPart::Expr { expr, .. } = part {
@@ -231,6 +264,7 @@ pub fn walk_interp<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, in
     }
 }
 
+/// Walks list.
 pub fn walk_list<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, list: &ListLit) {
     for &elem in arena.expr_list(list.elems) {
         visitor.visit_expr(arena, elem);
@@ -242,12 +276,14 @@ pub fn walk_list<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, list
     }
 }
 
+/// Walks struct.
 pub fn walk_struct<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, st: &StructLit) {
     for &decl_id in arena.decl_list(st.decls) {
         visitor.visit_decl(arena, decl_id);
     }
 }
 
+/// Walks expr.
 pub fn walk_expr<V: AstVisitor + ?Sized>(visitor: &mut V, arena: &AstArena, expr_id: ExprId) {
     match arena.expr(expr_id) {
         Expr::Ident(ident) => visitor.visit_ident(arena, *ident),

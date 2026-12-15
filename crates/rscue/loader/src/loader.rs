@@ -141,9 +141,17 @@ pub enum ResolvedImportTarget {
 /// Trait resolving module boundaries (`cue.mod`) and external/local import paths.
 pub trait ModuleRegistry {
     /// Walks upward from `start_dir` to find the nearest enclosing `cue.mod`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if find module root fails.
     fn find_module_root(&self, start_dir: &Path) -> Result<Option<ModuleContext>, LoaderError>;
 
     /// Resolves `import_path` from the perspective of `from_module` (and optional `main_module`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if resolve import fails.
     fn resolve_import(
         &mut self,
         main_module: Option<&ModuleContext>,
@@ -156,15 +164,20 @@ pub trait ModuleRegistry {
 /// A single loaded `.cue` file registered in a [`SourceMap`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedFile {
+    /// The file id.
     pub file_id: FileId,
+    /// The path.
     pub path: PathBuf,
+    /// The header.
     pub header: ScannedFileHeader,
 }
 
 /// Record of a file skipped/ignored during package loading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IgnoredFile {
+    /// The path.
     pub path: PathBuf,
+    /// The reason.
     pub reason: ExcludeReason,
 }
 
@@ -227,6 +240,10 @@ impl LoadResult {
 /// Each failed load emits one diagnostic and returns its error to the caller.
 pub trait PackageLoader {
     /// Loads CLI-style arguments (`["."]`, `["./projects/rawkode.academy"]`, `[".:cuenv"]`, `["env.cue"]`, `["./..."]`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if load args fails.
     fn load_args<SM: SourceMap, D: DiagnosticSink>(
         &mut self,
         working_dir: &Path,
@@ -237,6 +254,10 @@ pub trait PackageLoader {
     ) -> Result<LoadResult, LoaderError>;
 
     /// Loads a single package target string (directory path, `:pkg` selector, or import path).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if load package fails.
     fn load_package<SM: SourceMap, D: DiagnosticSink>(
         &mut self,
         working_dir: &Path,
@@ -247,6 +268,10 @@ pub trait PackageLoader {
     ) -> Result<LoadResult, LoaderError>;
 
     /// Loads an explicit list of `.cue` files (allowing dotfiles and standalone packageless files).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if load files fails.
     fn load_files<SM: SourceMap, D: DiagnosticSink>(
         &mut self,
         working_dir: &Path,
@@ -1309,6 +1334,10 @@ where
     }
 
     /// Validates the working module before resolving package or file arguments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if validate working module fails.
     pub fn validate_working_module(&self, working_dir: &Path) -> Result<(), LoaderError> {
         if is_inside_cue_mod(&clean_path(working_dir)) {
             return Err(LoaderError::PlainDiagnostic(INSIDE_CUE_MOD.to_owned()));

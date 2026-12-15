@@ -40,12 +40,20 @@ pub use yaml::YamlExporter;
 use rscue_core::ValueView;
 
 /// Exports `value` as pretty-printed JSON (`cue export --out json` defaults).
+///
+/// # Errors
+///
+/// Returns an error if export json fails.
 #[inline]
 pub fn export_json<V: ValueView + ?Sized>(value: &V) -> Result<String, ExportError> {
     JsonExporter::default().export_to_string(value)
 }
 
 /// Exports `value` as JSON with custom [`JsonOptions`].
+///
+/// # Errors
+///
+/// Returns an error if export json with fails.
 #[inline]
 pub fn export_json_with<V: ValueView + ?Sized>(
     value: &V,
@@ -55,12 +63,20 @@ pub fn export_json_with<V: ValueView + ?Sized>(
 }
 
 /// Exports `value` as YAML 1.2 (`cue export --out yaml` defaults).
+///
+/// # Errors
+///
+/// Returns an error if export yaml fails.
 #[inline]
 pub fn export_yaml<V: ValueView + ?Sized>(value: &V) -> Result<String, ExportError> {
     YamlExporter::default().export_to_string(value)
 }
 
 /// Exports `value` as YAML 1.2 with custom [`YamlOptions`].
+///
+/// # Errors
+///
+/// Returns an error if export yaml with fails.
 #[inline]
 pub fn export_yaml_with<V: ValueView + ?Sized>(
     value: &V,
@@ -70,12 +86,20 @@ pub fn export_yaml_with<V: ValueView + ?Sized>(
 }
 
 /// Exports `value` as canonical CUE (`cue eval` defaults).
+///
+/// # Errors
+///
+/// Returns an error if export cue fails.
 #[inline]
 pub fn export_cue<V: ValueView + ?Sized>(value: &V) -> Result<String, ExportError> {
     CueExporter::default().export_to_string(value)
 }
 
 /// Exports `value` as canonical CUE with custom [`CueOptions`].
+///
+/// # Errors
+///
+/// Returns an error if export cue with fails.
 #[inline]
 pub fn export_cue_with<V: ValueView + ?Sized>(
     value: &V,
@@ -85,12 +109,20 @@ pub fn export_cue_with<V: ValueView + ?Sized>(
 }
 
 /// Exports a top-level concrete string `value` as plain text (`cue export --out text` defaults).
+///
+/// # Errors
+///
+/// Returns an error if export text fails.
 #[inline]
 pub fn export_text<V: ValueView + ?Sized>(value: &V) -> Result<String, ExportError> {
     TextExporter::default().export_to_string(value)
 }
 
 /// Exports a top-level concrete string `value` with custom [`TextOptions`].
+///
+/// # Errors
+///
+/// Returns an error if export text with fails.
 #[inline]
 pub fn export_text_with<V: ValueView + ?Sized>(
     value: &V,
@@ -100,6 +132,10 @@ pub fn export_text_with<V: ValueView + ?Sized>(
 }
 
 /// Exports `value` using runtime-selected [`ExportFormat`] default options.
+///
+/// # Errors
+///
+/// Returns an error if export with format fails.
 #[inline]
 pub fn export_with_format<V: ValueView + ?Sized>(
     format: ExportFormat,

@@ -235,6 +235,10 @@ fn is_ascii_digit_at(bytes: &[u8], idx: usize) -> bool {
 }
 
 /// Parses `value` according to Go `layout` and returns a UTC `DateTime<Utc>`.
+///
+/// # Errors
+///
+/// Returns an error if parse go time fails.
 pub fn parse_go_time(layout: &str, value: &str) -> Result<DateTime<Utc>, ValidatorError> {
     let tokens = tokenize_layout(layout);
     let mut pos = 0usize;
@@ -657,6 +661,10 @@ pub fn format_go_time(layout: &str, dt: &DateTime<Utc>) -> String {
 }
 
 /// Parses a Go `time.ParseDuration` string into nanoseconds (`i64`).
+///
+/// # Errors
+///
+/// Returns an error if parse go duration fails.
 pub fn parse_go_duration(s: &str) -> Result<i64, ValidatorError> {
     let orig = s;
     let err = || {

@@ -11,19 +11,30 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum TxtarError {
     #[error("failed to read txtar archive at '{}': {source}", path.display())]
+    /// The io variant.
     Io {
+        /// The path.
         path: PathBuf,
         #[source]
+        /// The source.
         source: std::io::Error,
     },
     #[error("invalid txtar marker line {line}: {reason}")]
-    InvalidMarker { line: usize, reason: String },
+    /// The invalid marker variant.
+    InvalidMarker {
+        /// The line.
+        line: usize,
+        /// The reason.
+        reason: String,
+    },
 }
 
 /// Single named file section inside a [`TxtarArchive`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxtarFile {
+    /// The name.
     pub name: String,
+    /// The data.
     pub data: String,
 }
 
@@ -36,7 +47,9 @@ pub struct TxtarFile {
 /// - `# ...` (followed by space or end-of-line) is a plain comment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TxtarDirectives {
+    /// The flags.
     pub flags: Vec<String>,
+    /// The key values.
     pub key_values: BTreeMap<String, String>,
 }
 
@@ -76,8 +89,11 @@ impl TxtarDirectives {
 /// Parsed `txtar` archive consisting of a header comment, CUE directives, and file sections.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TxtarArchive {
+    /// The comment.
     pub comment: String,
+    /// The files.
     pub files: Vec<TxtarFile>,
+    /// The directives.
     pub directives: TxtarDirectives,
 }
 
@@ -124,6 +140,10 @@ impl TxtarArchive {
     }
 
     /// Loads and parses a `txtar` file from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if from path fails.
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, TxtarError> {
         let path_ref = path.as_ref();
         let raw = std::fs::read_to_string(path_ref).map_err(|source| TxtarError::Io {
@@ -210,6 +230,10 @@ impl TxtarArchive {
 }
 
 /// Discovers and parses every `*.txtar` file under `dir` recursively in sorted path order.
+///
+/// # Errors
+///
+/// Returns an error if load txtar dir fails.
 pub fn load_txtar_dir(dir: &Path) -> Result<Vec<(PathBuf, TxtarArchive)>, TxtarError> {
     let mut paths = Vec::new();
     collect_txtar_paths(dir, &mut paths)?;

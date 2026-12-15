@@ -33,6 +33,10 @@ pub struct TidyResult {
 }
 
 /// Ports modload.Tidy, resolving requirements and returning module files to write.
+///
+/// # Errors
+///
+/// Returns an error if tidy fails.
 pub fn tidy(
     fs: &impl FileSystem,
     parser: &impl ModFileParser,
@@ -44,6 +48,10 @@ pub fn tidy(
 }
 
 /// Ports modload.CheckTidy, verifying requirements while leaving the files untouched.
+///
+/// # Errors
+///
+/// Returns an error if check tidy fails.
 pub fn check_tidy(
     fs: &impl FileSystem,
     parser: &impl ModFileParser,

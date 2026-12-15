@@ -27,6 +27,10 @@ pub struct ImportPath {
 
 impl ImportPath {
     /// Parses a CUE import path or module-qualified package target.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parse fails.
     pub fn parse(raw: &str) -> Result<Self, LoaderError> {
         if raw.is_empty() {
             return Err(LoaderError::InvalidImportPath {

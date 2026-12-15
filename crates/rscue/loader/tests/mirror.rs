@@ -1,3 +1,4 @@
+//! Tests.
 use rscue_loader::mirror::{MirrorOptions, mirror};
 use rscue_loader::module::parse_version;
 use rscue_loader::publish::put_module;

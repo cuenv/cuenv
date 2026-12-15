@@ -35,14 +35,18 @@ const LOCAL_MODULE_OMITTED: &str = "cue.mod/local-module.cue holds development-t
 /// A slash-separated archive path and its source in the supplied filesystem.
 #[derive(Clone, Copy, Debug)]
 pub struct File<'a> {
+    /// The path.
     pub path: &'a str,
+    /// The source.
     pub source: &'a Path,
 }
 
 /// Reason a file was omitted or rejected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileError {
+    /// The path.
     pub path: String,
+    /// The reason.
     pub reason: String,
 }
 
@@ -55,10 +59,15 @@ impl fmt::Display for FileError {
 /// File selection and validation report. Directory checks use filesystem paths.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckedFiles {
+    /// The valid.
     pub valid: Vec<String>,
+    /// The omitted.
     pub omitted: Vec<FileError>,
+    /// The invalid.
     pub invalid: Vec<FileError>,
+    /// The size error.
     pub size_error: Option<String>,
+    /// The no mod error.
     pub no_mod_error: Option<String>,
 }
 
@@ -93,6 +102,10 @@ pub fn check_files(fs: &impl FileSystem, files: &[File<'_>]) -> CheckedFiles {
 }
 
 /// Checks the files selected by a directory walk without opening file contents.
+///
+/// # Errors
+///
+/// Returns an error if check dir fails.
 pub fn check_dir(fs: &impl FileSystem, root: &Path) -> Result<CheckedFiles, Error> {
     let tree = list_files(fs, root).map_err(Error)?;
     let mut checked = check_files(fs, &tree.files());
@@ -111,11 +124,19 @@ pub fn check_dir(fs: &impl FileSystem, root: &Path) -> Result<CheckedFiles, Erro
 ///
 /// Go's Create takes a module version but does not inspect it. Callers can use
 /// [`crate::module::Version`] when validating the module being published.
+///
+/// # Errors
+///
+/// Returns an error if create fails.
 pub fn create(writer: impl Write, fs: &impl FileSystem, files: &[File<'_>]) -> Result<(), Error> {
     create_sorted(writer, fs, files.to_vec()).map_err(|err| zip_error("create zip", "", err))
 }
 
 /// Writes a module zip from a directory, skipping VCS directories and nested modules.
+///
+/// # Errors
+///
+/// Returns an error if create from dir fails.
 pub fn create_from_dir(writer: impl Write, fs: &impl FileSystem, root: &Path) -> Result<(), Error> {
     let dir = root.to_string_lossy();
     let tree =

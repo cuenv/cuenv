@@ -11,76 +11,95 @@ use crate::hir::{
 
 /// Static-dispatch HIR visitor trait with default traversal hooks.
 pub trait HirVisitor {
+    /// Visits package.
     fn visit_package(&mut self, arena: &HirArena, pkg_id: HirPackageId) {
         walk_package(self, arena, pkg_id);
     }
 
+    /// Visits module.
     fn visit_module(&mut self, arena: &HirArena, mod_id: HirModuleId) {
         walk_module(self, arena, mod_id);
     }
 
+    /// Visits import.
     fn visit_import(&mut self, _arena: &HirArena, _import_id: HirImportId) {}
 
+    /// Visits struct.
     fn visit_struct(&mut self, arena: &HirArena, struct_id: HirStructId) {
         walk_struct(self, arena, struct_id);
     }
 
+    /// Visits decl.
     fn visit_decl(&mut self, arena: &HirArena, decl_id: HirDeclId) {
         walk_decl(self, arena, decl_id);
     }
 
+    /// Visits field.
     fn visit_field(&mut self, arena: &HirArena, field_id: HirFieldId) {
         walk_field(self, arena, field_id);
     }
 
+    /// Visits field conjunct.
     fn visit_field_conjunct(&mut self, arena: &HirArena, conjunct_id: HirFieldConjunctId) {
         walk_field_conjunct(self, arena, conjunct_id);
     }
 
+    /// Visits dynamic field.
     fn visit_dynamic_field(&mut self, arena: &HirArena, dyn_id: HirDynamicFieldId) {
         walk_dynamic_field(self, arena, dyn_id);
     }
 
+    /// Visits pattern.
     fn visit_pattern(&mut self, arena: &HirArena, pat_id: HirPatternId) {
         walk_pattern(self, arena, pat_id);
     }
 
+    /// Visits ellipsis.
     fn visit_ellipsis(&mut self, arena: &HirArena, ell_id: HirEllipsisId) {
         if let Some(ty) = arena.ellipsis(ell_id).ty {
             self.visit_expr(arena, ty);
         }
     }
 
+    /// Visits let.
     fn visit_let(&mut self, arena: &HirArena, let_id: HirLetId) {
         let l = arena.hir_let(let_id);
         self.visit_binding(arena, l.binding);
         self.visit_expr(arena, l.value);
     }
 
+    /// Visits alias.
     fn visit_alias(&mut self, arena: &HirArena, alias_id: HirAliasId) {
         let a = arena.alias(alias_id);
         self.visit_binding(arena, a.binding);
     }
 
+    /// Visits attr.
     fn visit_attr(&mut self, _arena: &HirArena, _attr_id: HirAttrId) {}
 
+    /// Visits comprehension.
     fn visit_comprehension(&mut self, arena: &HirArena, comp_id: HirComprehensionId) {
         walk_comprehension(self, arena, comp_id);
     }
 
+    /// Visits clause.
     fn visit_clause(&mut self, arena: &HirArena, clause_id: HirClauseId) {
         walk_clause(self, arena, clause_id);
     }
 
+    /// Visits expr.
     fn visit_expr(&mut self, arena: &HirArena, expr_id: HirExprId) {
         walk_expr(self, arena, expr_id);
     }
 
+    /// Visits ref.
     fn visit_ref(&mut self, _arena: &HirArena, _reference: ResolvedRef, _span: Span) {}
 
+    /// Visits binding.
     fn visit_binding(&mut self, _arena: &HirArena, _binding: HirBinding) {}
 }
 
+/// Walks package.
 pub fn walk_package<V: HirVisitor + ?Sized>(
     visitor: &mut V,
     arena: &HirArena,
@@ -96,6 +115,7 @@ pub fn walk_package<V: HirVisitor + ?Sized>(
     visitor.visit_struct(arena, pkg.root_struct);
 }
 
+/// Walks module.
 pub fn walk_module<V: HirVisitor + ?Sized>(visitor: &mut V, arena: &HirArena, mod_id: HirModuleId) {
     let module = arena.module(mod_id);
     for &attr_id in arena.attr_list(module.attrs) {
@@ -106,6 +126,7 @@ pub fn walk_module<V: HirVisitor + ?Sized>(visitor: &mut V, arena: &HirArena, mo
     }
 }
 
+/// Walks struct.
 pub fn walk_struct<V: HirVisitor + ?Sized>(
     visitor: &mut V,
     arena: &HirArena,
@@ -141,6 +162,7 @@ pub fn walk_struct<V: HirVisitor + ?Sized>(
     }
 }
 
+/// Walks decl.
 pub fn walk_decl<V: HirVisitor + ?Sized>(visitor: &mut V, arena: &HirArena, decl_id: HirDeclId) {
     match arena.decl(decl_id) {
         HirDecl::Field { field: _, conjunct } => visitor.visit_field_conjunct(arena, *conjunct),
@@ -155,6 +177,7 @@ pub fn walk_decl<V: HirVisitor + ?Sized>(visitor: &mut V, arena: &HirArena, decl
     }
 }
 
+/// Walks field.
 pub fn walk_field<V: HirVisitor + ?Sized>(visitor: &mut V, arena: &HirArena, field_id: HirFieldId) {
     let field = arena.field(field_id);
     for &attr_id in arena.attr_list(field.attrs) {
@@ -165,6 +188,7 @@ pub fn walk_field<V: HirVisitor + ?Sized>(visitor: &mut V, arena: &HirArena, fie
     }
 }
 
+/// Walks field conjunct.
 pub fn walk_field_conjunct<V: HirVisitor + ?Sized>(
     visitor: &mut V,
     arena: &HirArena,
@@ -177,6 +201,7 @@ pub fn walk_field_conjunct<V: HirVisitor + ?Sized>(
     }
 }
 
+/// Walks dynamic field.
 pub fn walk_dynamic_field<V: HirVisitor + ?Sized>(
     visitor: &mut V,
     arena: &HirArena,
@@ -196,6 +221,7 @@ pub fn walk_dynamic_field<V: HirVisitor + ?Sized>(
     }
 }
 
+/// Walks pattern.
 pub fn walk_pattern<V: HirVisitor + ?Sized>(
     visitor: &mut V,
     arena: &HirArena,
@@ -215,6 +241,7 @@ pub fn walk_pattern<V: HirVisitor + ?Sized>(
     }
 }
 
+/// Walks comprehension.
 pub fn walk_comprehension<V: HirVisitor + ?Sized>(
     visitor: &mut V,
     arena: &HirArena,
@@ -230,6 +257,7 @@ pub fn walk_comprehension<V: HirVisitor + ?Sized>(
     }
 }
 
+/// Walks clause.
 pub fn walk_clause<V: HirVisitor + ?Sized>(
     visitor: &mut V,
     arena: &HirArena,
@@ -263,6 +291,7 @@ pub fn walk_clause<V: HirVisitor + ?Sized>(
     }
 }
 
+/// Walks expr.
 pub fn walk_expr<V: HirVisitor + ?Sized>(visitor: &mut V, arena: &HirArena, expr_id: HirExprId) {
     match arena.expr(expr_id) {
         HirExpr::Ref { reference, span } => visitor.visit_ref(arena, *reference, *span),

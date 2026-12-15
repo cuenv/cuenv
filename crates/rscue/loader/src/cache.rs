@@ -66,6 +66,10 @@ impl CueCacheLayout {
     }
 
     /// Discovers the cache directory, reporting Go's error when no default is available.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if from env fails.
     pub fn from_env() -> Result<Self, TidyError> {
         Self::discover_from_env().ok_or_else(|| {
             let reason = if cfg!(any(target_os = "macos", target_os = "ios")) {
@@ -83,6 +87,10 @@ impl CueCacheLayout {
     }
 
     /// Checks that an existing cache root is a directory before contacting the registry.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if validate root fails.
     pub fn validate_root(&self, fs: &impl FileSystem) -> Result<(), TidyError> {
         if let Some(path) = self.mod_dir.parent()
             && fs.exists(path)
@@ -111,6 +119,10 @@ impl CueCacheLayout {
 
     /// Returns the extracted module directory:
     /// `<mod_dir>/extract/<escaped_base_module>@<escaped_version>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if extract dir fails.
     pub fn extract_dir(&self, base_module: &str, version: &str) -> Result<PathBuf, LoaderError> {
         let esc_mod = escape_cue_path(base_module)?;
         let esc_ver = escape_cue_version(version)?;
@@ -119,6 +131,10 @@ impl CueCacheLayout {
     }
 
     /// Returns `<mod_dir>/download/<escaped_base_module>/@v/<escaped_version>.<suffix>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if download file fails.
     pub fn download_file(
         &self,
         base_module: &str,
@@ -132,6 +148,10 @@ impl CueCacheLayout {
     }
 
     /// Checks via `fs` whether `base_module@version` is completely extracted in the cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if find extracted fails.
     pub fn find_extracted<F: FileSystem>(
         &self,
         fs: &F,
@@ -162,6 +182,10 @@ impl CueCacheLayout {
     ///   writer is removed and extracted again.
     /// - Extracted files and directories are made read-only (Unix permissions; on Windows only
     ///   files are protected); use [`remove_cache_dir`] to delete them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if ensure extracted fails.
     pub fn ensure_extracted<D>(
         &self,
         base_module: &str,
@@ -242,6 +266,10 @@ impl CueCacheLayout {
 
     /// Ports Go's `modcache.fetchModFileData`: ensure the module file is cached
     /// independently of the source zip, under the same per-version lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if ensure mod file fails.
     pub fn ensure_mod_file(
         &self,
         base_module: &str,
@@ -264,6 +292,10 @@ impl CueCacheLayout {
 
     /// Extracts an already downloaded module archive into the disk cache (see
     /// [`Self::ensure_extracted`]); the given bytes are unused if the version is already cached.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if write extracted to disk fails.
     pub fn write_extracted_to_disk(
         &self,
         base_module: &str,
@@ -290,6 +322,10 @@ impl CueCacheLayout {
 
     /// Extracts a downloaded module `.zip` archive directly into a [`MemoryFileSystem`]
     /// at `extract_dir(base_module, version)` (useful for hermetic tests).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if write extracted to memory fails.
     pub fn write_extracted_to_memory(
         &self,
         mem_fs: &MemoryFileSystem,
@@ -498,6 +534,10 @@ fn make_dirs_read_only(dir: &Path) {
 
 /// Removes a file or directory written by the module cache (whose entries are read-only),
 /// like Go `cue`'s `modcache.RemoveAll`. A missing path is not an error.
+///
+/// # Errors
+///
+/// Returns an error if remove cache dir fails.
 pub fn remove_cache_dir(path: &Path) -> std::io::Result<()> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -635,6 +675,10 @@ fn fold_case(s: &str) -> String {
 }
 
 /// Validates and reads all regular file entries from a CUE module zip archive.
+///
+/// # Errors
+///
+/// Returns an error if read validated zip entries fails.
 pub fn read_validated_zip_entries(
     zip_bytes: &[u8],
 ) -> Result<Vec<(PathBuf, Vec<u8>)>, LoaderError> {
@@ -724,6 +768,10 @@ pub(crate) fn open_zip(bytes: &[u8]) -> zip::result::ZipResult<ZipArchive<Cursor
 }
 
 /// Escapes a CUE module path for the disk cache using Go `cue`'s `!`-lowercase rule.
+///
+/// # Errors
+///
+/// Returns an error if escape cue path fails.
 pub fn escape_cue_path(path: &str) -> Result<String, LoaderError> {
     if path.is_empty() {
         return Err(LoaderError::InvalidImportPath {
@@ -738,6 +786,10 @@ pub fn escape_cue_path(path: &str) -> Result<String, LoaderError> {
 }
 
 /// Escapes a CUE module version for the disk cache (`v1.0.0-PRE` -> `v1.0.0-!p!r!e`).
+///
+/// # Errors
+///
+/// Returns an error if escape cue version fails.
 pub fn escape_cue_version(version: &str) -> Result<String, LoaderError> {
     if version.is_empty() {
         return Err(LoaderError::InvalidImportPath {

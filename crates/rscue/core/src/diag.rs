@@ -8,8 +8,11 @@ use crate::span::{Span, Spanned};
 /// Diagnostic severity level.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Severity {
+    /// The error variant.
     Error,
+    /// The warning variant.
     Warning,
+    /// The note variant.
     Note,
 }
 
@@ -26,7 +29,9 @@ impl fmt::Display for Severity {
 /// Additional labeled source location attached to a [`Diagnostic`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SecondarySpan {
+    /// The span.
     pub span: Span,
+    /// The message.
     pub message: Option<String>,
 }
 
@@ -52,11 +57,17 @@ impl SecondarySpan {
 /// Structured compiler/evaluator diagnostic with primary and secondary spans.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
+    /// The severity.
     pub severity: Severity,
+    /// The code.
     pub code: Option<Cow<'static, str>>,
+    /// The span.
     pub span: Span,
+    /// The message.
     pub message: String,
+    /// The secondary.
     pub secondary: Vec<SecondarySpan>,
+    /// The notes.
     pub notes: Vec<String>,
 }
 

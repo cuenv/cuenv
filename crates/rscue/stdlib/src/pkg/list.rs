@@ -656,6 +656,10 @@ fn is_sorted(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErro
 
 /// Evaluates `list.Sort` using an arbitrary `less(x, y)` comparator callback
 /// (allowing `rscue-evaluator` to plug in CUE expression evaluation for custom comparators).
+///
+/// # Errors
+///
+/// Returns an error if sort with comparator fails.
 pub fn sort_with_comparator<F>(
     list_view: &dyn ValueView,
     mut less: F,
@@ -697,6 +701,10 @@ where
 }
 
 /// Evaluates `list.IsSorted` using an arbitrary `less(x, y)` comparator callback.
+///
+/// # Errors
+///
+/// Returns an error if is sorted with comparator fails.
 pub fn is_sorted_with_comparator<F>(
     list_view: &dyn ValueView,
     mut less: F,

@@ -116,6 +116,10 @@ pub fn parse_embed_body(body: &str) -> Option<EmbedSpec> {
 ///
 /// Mutates matching [`HirFieldConjunct`] and [`HirDynamicField`] values directly inside `hir`,
 /// preserving all original source spans and line numbers.
+///
+/// # Errors
+///
+/// Returns an error if inject embeds in package fails.
 pub fn inject_embeds_in_package<F: FileSystem>(
     fs: &F,
     module_root: &Path,

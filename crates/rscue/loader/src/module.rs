@@ -65,9 +65,12 @@ impl From<&str> for Error {
 /// Go's ModuleError, an error associated with a module.
 #[derive(Clone, Debug, thiserror::Error)]
 pub struct ModuleError {
+    /// The path.
     pub path: String,
+    /// The version.
     pub version: String,
     #[source]
+    /// The err.
     pub err: Box<Error>,
 }
 
@@ -91,8 +94,10 @@ impl fmt::Display for ModuleError {
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("version {} invalid: {err}", go_quote(.version.as_str(), '"'))]
 pub struct InvalidVersionError {
+    /// The version.
     pub version: String,
     #[source]
+    /// The err.
     pub err: Box<Error>,
 }
 
@@ -100,9 +105,12 @@ pub struct InvalidVersionError {
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("malformed {kind} path {}: {err}", go_quote(.path.as_str(), '"'))]
 pub struct InvalidPathError {
+    /// The kind.
     pub kind: &'static str,
+    /// The path.
     pub path: String,
     #[source]
+    /// The err.
     pub err: Box<Error>,
 }
 
@@ -117,6 +125,10 @@ impl InvalidPathError {
 }
 
 /// Ports Go's Check, validating a module path and its corresponding version.
+///
+/// # Errors
+///
+/// Returns an error if check fails.
 pub fn check(path: &str, version: &str) -> Result<(), Error> {
     check_path(path)?;
     let err = if semver::is_valid(version) {
@@ -140,6 +152,10 @@ pub fn check(path: &str, version: &str) -> Result<(), Error> {
 }
 
 /// Ports Go's CheckPath, accepting a module path with an optional major version.
+///
+/// # Errors
+///
+/// Returns an error if check path fails.
 pub fn check_path(path: &str) -> Result<(), InvalidPathError> {
     if path == "local" {
         return Ok(());
@@ -161,6 +177,10 @@ pub fn check_path(path: &str) -> Result<(), InvalidPathError> {
 }
 
 /// Ports Go's CheckPathWithoutVersion, validating a bare module path.
+///
+/// # Errors
+///
+/// Returns an error if check path without version fails.
 pub fn check_path_without_version(path: &str) -> Result<(), Error> {
     if split_package_version(path).2 {
         return Err("module path inappropriately contains version".into());
@@ -187,6 +207,10 @@ pub(crate) fn path_ancestors(path: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Ports Go's CheckImportPath, validating the path and its optional major version.
+///
+/// # Errors
+///
+/// Returns an error if check import path fails.
 pub fn check_import_path(path: &str) -> Result<(), InvalidPathError> {
     let (base, version, qualifier) = split_import_components(path);
     let result = if qualifier.is_some_and(|q| q.contains('@')) {
@@ -203,11 +227,19 @@ pub fn check_import_path(path: &str) -> Result<(), InvalidPathError> {
 }
 
 /// Ports Go's CheckFilePath, validating a slash-separated file path.
+///
+/// # Errors
+///
+/// Returns an error if check file path fails.
 pub fn check_file_path(path: &str) -> Result<(), InvalidPathError> {
     validate_path(path, PathKind::File).map_err(|err| InvalidPathError::new("file", path, err))
 }
 
 /// Ports Go's CheckPathMajor, checking that the version matches a path's major version.
+///
+/// # Errors
+///
+/// Returns an error if check path major fails.
 pub fn check_path_major(version: &str, path_major: &str) -> Result<(), InvalidVersionError> {
     let major = semver::major(version);
     if major == path_major {
@@ -537,6 +569,10 @@ impl fmt::Display for Version {
 }
 
 /// Ports Go's ParseVersion, parsing a path with a canonical SemVer suffix.
+///
+/// # Errors
+///
+/// Returns an error if parse version fails.
 pub fn parse_version(input: &str) -> Result<Version, Error> {
     let (base, version, found) = split_package_version(input);
     if !found {
@@ -558,6 +594,10 @@ pub fn parse_version(input: &str) -> Result<Version, Error> {
 }
 
 /// Ports Go's NewVersion, validating a path and version and filling in the major suffix.
+///
+/// # Errors
+///
+/// Returns an error if new version fails.
 pub fn new_version(path: &str, version: &str) -> Result<Version, Error> {
     let (base, path_major, has_major) = split_package_version(path);
     let path = if path == "local" {

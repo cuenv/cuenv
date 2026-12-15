@@ -7,32 +7,51 @@ use thiserror::Error;
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum LiteralError {
     #[error("invalid string literal syntax")]
+    /// The syntax variant.
     Syntax,
     #[error("opening quote of multiline string must be followed by newline")]
+    /// The missing opening newline variant.
     MissingOpeningNewline,
     #[error("closing quote of multiline string must follow a newline")]
+    /// The missing closing newline variant.
     MissingClosingNewline,
     #[error("unmatched quote in string literal")]
+    /// The unmatched quote variant.
     UnmatchedQuote,
     #[error("non-matching whitespace for multiline string (expected {expected:?}, got {actual:?})")]
-    NonMatchingWhitespace { expected: String, actual: String },
+    /// The non matching whitespace variant.
+    NonMatchingWhitespace {
+        /// The expected.
+        expected: String,
+        /// The actual.
+        actual: String,
+    },
     #[error("last newline of multiline string cannot be escaped")]
+    /// The escaped last newline variant.
     EscapedLastNewline,
     #[error("unmatched UTF-16 surrogate in escape sequence")]
+    /// The unmatched surrogate variant.
     UnmatchedSurrogate,
     #[error("invalid UTF-8 encoding in string literal")]
+    /// The invalid utf8 variant.
     InvalidUtf8,
     #[error("invalid escape sequence in literal")]
+    /// The invalid escape variant.
     InvalidEscape,
 }
 
 /// Parsed delimiter and indentation metadata for a CUE string/bytes literal.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct QuoteInfo<'a> {
+    /// The quote char.
     pub quote_char: u8,
+    /// The num quotes.
     pub num_quotes: u8,
+    /// The num hashes.
     pub num_hashes: usize,
+    /// The multiline.
     pub multiline: bool,
+    /// The indent.
     pub indent: &'a str,
 }
 
@@ -72,6 +91,10 @@ impl<'a> QuoteInfo<'a> {
 }
 
 /// Decodes a complete CUE string literal (`"..."`, `"""..."""`, `#"..."#`, etc.) into UTF-8.
+///
+/// # Errors
+///
+/// Returns an error if unquote string fails.
 pub fn unquote_string(raw: &str) -> Result<String, LiteralError> {
     let (info, n_start, _) = parse_quotes(raw, raw)?;
     if info.is_bytes() {
@@ -82,6 +105,10 @@ pub fn unquote_string(raw: &str) -> Result<String, LiteralError> {
 }
 
 /// Decodes a complete CUE bytes literal (`'...'`, `'''...'''`, `#'...'#`, etc.) into raw bytes.
+///
+/// # Errors
+///
+/// Returns an error if unquote bytes fails.
 pub fn unquote_bytes(raw: &str) -> Result<Vec<u8>, LiteralError> {
     let (info, n_start, _) = parse_quotes(raw, raw)?;
     if !info.is_bytes() {
@@ -91,6 +118,10 @@ pub fn unquote_bytes(raw: &str) -> Result<Vec<u8>, LiteralError> {
 }
 
 /// Decodes either a string (`"..."`) or bytes (`'...'`) complete literal into raw bytes.
+///
+/// # Errors
+///
+/// Returns an error if unquote any bytes fails.
 pub fn unquote_any_bytes(raw: &str) -> Result<(QuoteInfo<'_>, Vec<u8>), LiteralError> {
     let (info, n_start, _) = parse_quotes(raw, raw)?;
     let bytes = unquote_segment_bytes(&raw[n_start..], &info, SegmentKind::Complete)?;
@@ -120,6 +151,10 @@ pub enum SegmentKind {
 /// literal segment as `end`. Returns `(QuoteInfo, n_start, n_end)` where `n_start` is the byte
 /// offset into `start` after the opening delimiter (and opening newline + first-line indent for
 /// multiline strings), and `n_end` is the closing delimiter byte length.
+///
+/// # Errors
+///
+/// Returns an error if parse quotes fails.
 pub fn parse_quotes<'a>(
     start: &'a str,
     end: &'a str,
@@ -240,6 +275,10 @@ pub fn parse_quotes<'a>(
 /// [`SegmentKind::Complete`] and [`SegmentKind::InterpFirst`].
 /// For [`SegmentKind::InterpFirst`] and [`SegmentKind::InterpMiddle`], `segment` must end
 /// with `\<#*>(`.
+///
+/// # Errors
+///
+/// Returns an error if unquote segment bytes fails.
 pub fn unquote_segment_bytes(
     segment: &str,
     info: &QuoteInfo<'_>,

@@ -55,8 +55,11 @@ impl fmt::Display for FileId {
 /// Half-open byte range `[start, end)` within a [`FileId`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
+    /// The file.
     pub file: FileId,
+    /// The start.
     pub start: u32,
+    /// The end.
     pub end: u32,
 }
 
@@ -150,7 +153,9 @@ impl Default for Span {
 /// 1-based line and UTF-8 scalar column coordinates within a source file.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LineCol {
+    /// The line.
     pub line: u32,
+    /// The col.
     pub col: u32,
 }
 
@@ -171,6 +176,7 @@ impl fmt::Display for LineCol {
 
 /// Trait implemented by syntax/HIR nodes and diagnostics that carry a [`Span`].
 pub trait Spanned {
+    /// Returns the span.
     fn span(&self) -> Span;
 }
 
@@ -240,6 +246,7 @@ pub trait SourceFile: Send + Sync {
 
 /// Repository of source files supporting static-dispatch hot-path lookups.
 pub trait SourceMap: Send + Sync {
+    /// The file type.
     type File: SourceFile;
 
     /// Registers a file in the source map and returns its assigned [`FileId`].
@@ -263,10 +270,15 @@ pub trait SourceMap: Send + Sync {
 
 /// Cold-boundary object-safe projection over any [`SourceMap`].
 pub trait DynSourceMap: Send + Sync {
+    /// Returns the dyn file.
     fn dyn_file(&self, id: FileId) -> Option<&dyn SourceFile>;
+    /// Returns the dyn file by path.
     fn dyn_file_by_path(&self, path: &str) -> Option<FileId>;
+    /// Returns the dyn lookup line col.
     fn dyn_lookup_line_col(&self, file: FileId, offset: u32) -> Option<LineCol>;
+    /// Returns the dyn slice.
     fn dyn_slice(&self, span: Span) -> Option<&str>;
+    /// Returns the dyn len.
     fn dyn_len(&self) -> usize;
 }
 

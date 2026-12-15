@@ -1,3 +1,4 @@
+//! Tests.
 use rscue_core::{BottomKind, MemoryFileSystem, ValueKind, ValueView};
 use rscue_evaluator::{
     CueEvaluator, CueSubsumer, EvalArena, EvalOptions, Subsumer, VertexValue, translate_re2_pattern,

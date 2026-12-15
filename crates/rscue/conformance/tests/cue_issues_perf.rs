@@ -1,3 +1,4 @@
+//! Tests.
 use std::time::Duration;
 
 use rscue_conformance::{

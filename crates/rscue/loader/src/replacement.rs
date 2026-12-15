@@ -13,9 +13,12 @@ use crate::semver;
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ReplacementError {
     #[error("invalid replacement module path {}: {source}", go_quote(.path, '"'))]
+    /// The invalid path variant.
     InvalidPath {
+        /// The path.
         path: String,
         #[source]
+        /// The source.
         source: module::Error,
     },
     #[error(
@@ -23,26 +26,35 @@ pub enum ReplacementError {
         go_quote(.version, '"'),
         go_quote(.replacement, '"')
     )]
+    /// The invalid version variant.
     InvalidVersion {
+        /// The version.
         version: String,
+        /// The replacement.
         replacement: String,
     },
     #[error(
         "replacement {} has no major version and no default major version is set for it",
         go_quote(.0, '"')
     )]
+    /// The missing default major variant.
     MissingDefaultMajor(String),
     #[error(
         "replacement target {} must be listed as a dependency with a version",
         go_quote(.0, '"')
     )]
+    /// The missing target version variant.
     MissingTargetVersion(String),
     #[error(transparent)]
+    /// The module variant.
     Module(#[from] module::Error),
     #[error("invalid replace value for {path}: {source}")]
+    /// The invalid directive variant.
     InvalidDirective {
+        /// The path.
         path: String,
         #[source]
+        /// The source.
         source: Box<Self>,
     },
 }

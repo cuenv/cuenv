@@ -32,23 +32,31 @@ const MAX_EXACT_SCALE_DIFF: u64 = 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum NumericError {
     #[error("invalid numeric literal: {0}")]
+    /// The invalid literal variant.
     InvalidLiteral(String),
     #[error("error converting number to decimal: exponent out of range in number {0:?}")]
+    /// The decimal exponent out of range variant.
     DecimalExponentOutOfRange(String),
     #[error("division by zero")]
+    /// The division by zero variant.
     DivisionByZero,
     #[error("numeric overflow: {0}")]
+    /// The overflow variant.
     Overflow(String),
     #[error("expected integer value, got float")]
+    /// The expected integer variant.
     ExpectedInteger,
     #[error("cannot convert value without precision loss")]
+    /// The precision loss variant.
     PrecisionLoss,
 }
 
 /// Arbitrary-precision CUE integer with fast inline `i128` fast path.
 #[derive(Clone, Debug)]
 pub enum CueInt {
+    /// The small variant.
     Small(i128),
+    /// The big variant.
     Big(Box<BigInt>),
 }
 
@@ -214,6 +222,10 @@ impl CueInt {
     }
 
     /// CUE `div(self, rhs)`: Euclidean integer quotient (`0 <= r < |rhs|`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if div euclid fails.
     pub fn div_euclid(&self, rhs: &Self) -> Result<Self, NumericError> {
         if rhs.is_zero() {
             return Err(NumericError::DivisionByZero);
@@ -228,6 +240,10 @@ impl CueInt {
     }
 
     /// CUE `mod(self, rhs)`: Euclidean integer remainder (`0 <= r < |rhs|`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if rem euclid fails.
     pub fn rem_euclid(&self, rhs: &Self) -> Result<Self, NumericError> {
         if rhs.is_zero() {
             return Err(NumericError::DivisionByZero);
@@ -242,6 +258,10 @@ impl CueInt {
     }
 
     /// CUE `quo(self, rhs)`: truncated integer quotient (toward zero).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if quo fails.
     pub fn quo(&self, rhs: &Self) -> Result<Self, NumericError> {
         if rhs.is_zero() {
             return Err(NumericError::DivisionByZero);
@@ -257,6 +277,10 @@ impl CueInt {
     }
 
     /// CUE `rem(self, rhs)`: truncated integer remainder (sign of dividend).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if rem fails.
     pub fn rem(&self, rhs: &Self) -> Result<Self, NumericError> {
         if rhs.is_zero() {
             return Err(NumericError::DivisionByZero);
@@ -460,6 +484,10 @@ impl CueFloat {
     }
 
     /// Constructs a [`CueFloat`] from a [`BigDecimal`], validating exponent limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if from bigdecimal fails.
     pub fn from_bigdecimal(bd: BigDecimal) -> Result<Self, NumericError> {
         let (_, exp) = bd.as_bigint_and_exponent();
         if exp.unsigned_abs() > MAX_FLOAT_EXPONENT as u64 {
@@ -539,6 +567,10 @@ impl CueFloat {
     }
 
     /// Adds two floats, bounding extreme scale differences to `precision` decimal digits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if add with precision fails.
     pub fn add_with_precision(&self, rhs: &Self, precision: u64) -> Result<Self, NumericError> {
         let precision = precision.max(1);
         if self.is_zero() {
@@ -564,11 +596,19 @@ impl CueFloat {
     }
 
     /// Subtracts `rhs` from `self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if sub with precision fails.
     pub fn sub_with_precision(&self, rhs: &Self, precision: u64) -> Result<Self, NumericError> {
         self.add_with_precision(&rhs.neg_float(), precision)
     }
 
     /// Exact base-10 multiplication, checking exponent limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if mul exact fails.
     pub fn mul_exact(&self, rhs: &Self) -> Result<Self, NumericError> {
         let (_, sa) = self.0.as_bigint_and_exponent();
         let (_, sb) = rhs.0.as_bigint_and_exponent();
@@ -584,6 +624,10 @@ impl CueFloat {
     }
 
     /// Base-10 division rounded to at least `precision` decimal digits (half-even).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if div with precision fails.
     pub fn div_with_precision(&self, rhs: &Self, precision: u64) -> Result<Self, NumericError> {
         if rhs.is_zero() {
             return Err(NumericError::DivisionByZero);
@@ -670,7 +714,9 @@ impl FromStr for CueFloat {
 /// Discriminated numeric value preserving CUE's distinction between `int` and `float`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CueNumber {
+    /// The int variant.
     Int(CueInt),
+    /// The float variant.
     Float(CueFloat),
 }
 
@@ -743,17 +789,69 @@ impl From<CueFloat> for CueNumber {
 
 /// Trait abstracting CUE arithmetic, comparisons, and literal parsing.
 pub trait NumericOps {
+    /// Adds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if add fails.
     fn add(&self, lhs: &CueNumber, rhs: &CueNumber) -> Result<CueNumber, NumericError>;
+    /// Returns the sub.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if sub fails.
     fn sub(&self, lhs: &CueNumber, rhs: &CueNumber) -> Result<CueNumber, NumericError>;
+    /// Returns the mul.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if mul fails.
     fn mul(&self, lhs: &CueNumber, rhs: &CueNumber) -> Result<CueNumber, NumericError>;
+    /// Returns the div float.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if div float fails.
     fn div_float(&self, lhs: &CueNumber, rhs: &CueNumber) -> Result<CueFloat, NumericError>;
+    /// Returns the int div.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if int div fails.
     fn int_div(&self, lhs: &CueInt, rhs: &CueInt) -> Result<CueInt, NumericError>;
+    /// Returns the int mod.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if int mod fails.
     fn int_mod(&self, lhs: &CueInt, rhs: &CueInt) -> Result<CueInt, NumericError>;
+    /// Returns the int quo.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if int quo fails.
     fn int_quo(&self, lhs: &CueInt, rhs: &CueInt) -> Result<CueInt, NumericError>;
+    /// Returns the int rem.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if int rem fails.
     fn int_rem(&self, lhs: &CueInt, rhs: &CueInt) -> Result<CueInt, NumericError>;
+    /// Compares num.
     fn cmp_num(&self, lhs: &CueNumber, rhs: &CueNumber) -> Ordering;
+    /// Returns the eq num.
     fn eq_num(&self, lhs: &CueNumber, rhs: &CueNumber) -> bool;
+    /// Parses cue int.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parse cue int fails.
     fn parse_cue_int(&self, s: &str) -> Result<CueInt, NumericError>;
+    /// Parses cue float.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parse cue float fails.
     fn parse_cue_float(&self, s: &str) -> Result<CueFloat, NumericError>;
 }
 
@@ -879,6 +977,10 @@ impl NumericOps for CueNumericOps {
 /// and IEC (`Ki`,`Mi`,`Gi`,`Ti`,`Pi`) multipliers (including fractional SI/IEC
 /// literals truncated toward zero).
 /// Use [`check_cue_decimal_range`] to enforce the exponent limits on source literals.
+///
+/// # Errors
+///
+/// Returns an error if parse cue number fails.
 pub fn parse_cue_number(s: &str) -> Result<CueNumber, NumericError> {
     if s.is_empty() {
         return Err(NumericError::InvalidLiteral(s.to_string()));
@@ -930,6 +1032,10 @@ pub fn parse_cue_number(s: &str) -> Result<CueNumber, NumericError> {
 /// `SetString`): the written exponent must fit an `i32`; unless the coefficient is zero, the
 /// written exponent, the last digit's exponent and the adjusted exponent must lie within
 /// ±100000.
+///
+/// # Errors
+///
+/// Returns an error if check cue decimal range fails.
 pub fn check_cue_decimal_range(literal: &str) -> Result<(), NumericError> {
     const MAX_EXPONENT: i64 = 100_000;
 
@@ -981,6 +1087,10 @@ pub fn check_cue_decimal_range(literal: &str) -> Result<(), NumericError> {
 
 /// Parses a CUE integer literal (`decimal`, `0x`, `0o`, `0b`, or SI/IEC multiplier).
 /// Rejects float literals such as `"1.0"`.
+///
+/// # Errors
+///
+/// Returns an error if parse cue int fails.
 pub fn parse_cue_int(s: &str) -> Result<CueInt, NumericError> {
     match parse_cue_number(s)? {
         CueNumber::Int(i) => Ok(i),
@@ -989,6 +1099,10 @@ pub fn parse_cue_int(s: &str) -> Result<CueInt, NumericError> {
 }
 
 /// Parses a CUE float literal (or integer digit string promoted to [`CueFloat`]).
+///
+/// # Errors
+///
+/// Returns an error if parse cue float fails.
 pub fn parse_cue_float(s: &str) -> Result<CueFloat, NumericError> {
     if s.is_empty() {
         return Err(NumericError::InvalidLiteral(s.to_string()));

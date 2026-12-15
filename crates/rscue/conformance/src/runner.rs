@@ -15,10 +15,15 @@ use crate::txtar::TxtarArchive;
 /// CUE evaluation command or mode being tested.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CueCommand {
+    /// The export json variant.
     ExportJson,
+    /// The export yaml variant.
     ExportYaml,
+    /// The eval variant.
     Eval,
+    /// The vet variant.
     Vet,
+    /// The parse variant.
     Parse,
 }
 
@@ -40,17 +45,28 @@ impl CueCommand {
 #[derive(Clone, Debug)]
 pub enum CaseSource {
     /// On-disk CUE module / working directory and package or file target.
-    DiskTarget { work_dir: PathBuf, target: String },
+    DiskTarget {
+        /// The work dir.
+        work_dir: PathBuf,
+        /// The target.
+        target: String,
+    },
     /// In-memory `txtar` archive evaluated in an isolated [`MemoryFileSystem`].
     Txtar {
+        /// The name.
         name: String,
+        /// The archive.
         archive: TxtarArchive,
+        /// The section.
         section: String,
     },
     /// Inline CUE source snippets keyed by relative path.
     InlineFiles {
+        /// The name.
         name: String,
+        /// The files.
         files: Vec<(String, String)>,
+        /// The target.
         target: String,
     },
 }
@@ -58,10 +74,15 @@ pub enum CaseSource {
 /// Complete specification of a conformance test case.
 #[derive(Clone, Debug)]
 pub struct TestCaseInput {
+    /// The id.
     pub id: String,
+    /// The command.
     pub command: CueCommand,
+    /// The source.
     pub source: CaseSource,
+    /// The extra args.
     pub extra_args: Vec<String>,
+    /// The include tests.
     pub include_tests: bool,
 }
 
@@ -131,13 +152,21 @@ impl TestCaseInput {
 /// Outcome produced by executing a single conformance test case.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaseOutcome {
+    /// The passed.
     pub passed: bool,
+    /// The skipped.
     pub skipped: bool,
+    /// The exit code.
     pub exit_code: i32,
+    /// The stdout.
     pub stdout: String,
+    /// The stderr.
     pub stderr: String,
+    /// The elapsed ms.
     pub elapsed_ms: f64,
+    /// The diagnostics.
     pub diagnostics: Vec<Diagnostic>,
+    /// The failure reason.
     pub failure_reason: Option<String>,
 }
 
@@ -175,14 +204,20 @@ impl CaseOutcome {
 #[derive(Debug, Error)]
 pub enum ConformanceError {
     #[error("runner '{runner}' could not execute case '{case_id}': {message}")]
+    /// The execution variant.
     Execution {
+        /// The runner.
         runner: String,
+        /// The case id.
         case_id: String,
+        /// The message.
         message: String,
     },
     #[error("I/O error during conformance execution: {0}")]
+    /// The io variant.
     Io(#[from] std::io::Error),
     #[error("VFS error: {0}")]
+    /// The vfs variant.
     Vfs(#[from] rscue_core::vfs::VfsError),
 }
 
@@ -194,9 +229,17 @@ pub trait TestCaseRunner {
     fn name(&self) -> &str;
 
     /// Executes a single [`TestCaseInput`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if run case fails.
     fn run_case(&self, case: &TestCaseInput) -> Result<CaseOutcome, ConformanceError>;
 
     /// Executes a [`TxtarArchive`] checking/producing golden section `section`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if run txtar fails.
     fn run_txtar(
         &self,
         id: &str,
@@ -233,23 +276,36 @@ pub trait TestCaseRunner {
 /// Per-case summary recorded in [`SuiteReport`].
 #[derive(Clone, Debug)]
 pub struct SuiteCaseResult {
+    /// The id.
     pub id: String,
+    /// The outcome.
     pub outcome: CaseOutcome,
 }
 
 /// Aggregated report for a suite of conformance test cases.
 #[derive(Clone, Debug, Default)]
 pub struct SuiteReport {
+    /// The runner name.
     pub runner_name: String,
+    /// The total.
     pub total: usize,
+    /// The passed.
     pub passed: usize,
+    /// The failed.
     pub failed: usize,
+    /// The skipped.
     pub skipped: usize,
+    /// The total elapsed ms.
     pub total_elapsed_ms: f64,
+    /// The results.
     pub results: Vec<SuiteCaseResult>,
 }
 
 /// Executes `cases` in parallel across CPU cores using `rayon` and static dispatch.
+///
+/// # Errors
+///
+/// Returns an error if run suite parallel fails.
 pub fn run_suite_parallel<R: TestCaseRunner + Sync>(
     runner: &R,
     cases: &[TestCaseInput],

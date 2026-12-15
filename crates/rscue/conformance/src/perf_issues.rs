@@ -101,13 +101,21 @@ pub trait PerfScenario {
 /// Single timing and status observation for a [`PerfScenario`] at a given `depth`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScalingMeasurement {
+    /// The scenario id.
     pub scenario_id: String,
+    /// The runner name.
     pub runner_name: String,
+    /// The depth.
     pub depth: usize,
+    /// The elapsed ms.
     pub elapsed_ms: f64,
+    /// The passed.
     pub passed: bool,
+    /// The timed out.
     pub timed_out: bool,
+    /// The stdout bytes.
     pub stdout_bytes: usize,
+    /// The failure reason.
     pub failure_reason: Option<String>,
 }
 
@@ -117,6 +125,10 @@ pub trait ScalingRunner: TestCaseRunner {
     fn runner_name(&self) -> &str;
 
     /// Executes `scenario` at `depth`, enforcing `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if measure depth fails.
     fn measure_depth<S: PerfScenario>(
         &self,
         scenario: &S,
@@ -125,6 +137,10 @@ pub trait ScalingRunner: TestCaseRunner {
     ) -> Result<ScalingMeasurement, ConformanceError>;
 
     /// Measures every depth in `depths` sequentially.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if measure curve fails.
     fn measure_curve<S: PerfScenario>(
         &self,
         scenario: &S,
@@ -262,6 +278,10 @@ impl ScalingRunner for GoCueOracle {
 
 /// Measures `depths` in ascending order, stopping external runs once a depth hits `timeout`
 /// and recording larger depths as timed out without burning repeated timeout waits.
+///
+/// # Errors
+///
+/// Returns an error if measure curve with cutoff fails.
 pub fn measure_curve_with_cutoff<S: PerfScenario, R: ScalingRunner>(
     runner: &R,
     scenario: &S,
@@ -297,6 +317,10 @@ pub fn measure_curve_with_cutoff<S: PerfScenario, R: ScalingRunner>(
 
 /// Runs `warmup` unmeasured iterations followed by `samples` measured iterations and returns
 /// the median-elapsed [`ScalingMeasurement`].
+///
+/// # Errors
+///
+/// Returns an error if measure depth median fails.
 pub fn measure_depth_median<S: PerfScenario, R: ScalingRunner>(
     runner: &R,
     scenario: &S,
@@ -326,6 +350,10 @@ pub fn measure_depth_median<S: PerfScenario, R: ScalingRunner>(
 }
 
 /// Verifies JSON export structural parity between `runner` and `oracle` at `depth`.
+///
+/// # Errors
+///
+/// Returns an error if verify export parity at depth fails.
 pub fn verify_export_parity_at_depth<S: PerfScenario, R: TestCaseRunner, O: DiffOracle>(
     scenario: &S,
     depth: usize,
@@ -566,6 +594,7 @@ impl PerfScenario for Issue4512UnionScenario {
 /// inside a recursively closed `#Project`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Issue4513OrderScenario {
+    /// The forward.
     pub forward: bool,
 }
 
@@ -662,12 +691,15 @@ impl PerfScenario for Issue4513OrderScenario {
 /// in forward or reversed declaration order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Issue4540InlineUnionScenario {
+    /// The inline.
     pub inline: bool,
+    /// The reversed.
     pub reversed: bool,
 }
 
 impl Issue4540InlineUnionScenario {
     #[must_use]
+    /// Returns the fn.
     pub const fn inline() -> Self {
         Self {
             inline: true,
@@ -676,6 +708,7 @@ impl Issue4540InlineUnionScenario {
     }
 
     #[must_use]
+    /// Returns the fn.
     pub const fn inline_reversed() -> Self {
         Self {
             inline: true,
@@ -684,6 +717,7 @@ impl Issue4540InlineUnionScenario {
     }
 
     #[must_use]
+    /// Returns the fn.
     pub const fn named() -> Self {
         Self {
             inline: false,
@@ -692,6 +726,7 @@ impl Issue4540InlineUnionScenario {
     }
 
     #[must_use]
+    /// Returns the fn.
     pub const fn named_reversed() -> Self {
         Self {
             inline: false,
@@ -780,9 +815,13 @@ impl PerfScenario for Issue4540InlineUnionScenario {
 /// Single test case from `cue-lang/cue#4548` (`let` conflict lost when read by an expression).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Issue4548Case {
+    /// The id.
     pub id: &'static str,
+    /// The filename.
     pub filename: &'static str,
+    /// The source.
     pub source: &'static str,
+    /// The command.
     pub command: CueCommand,
     /// `true` for the 6 cases where Go `cue v0.18.0` silently drops the conflict.
     pub go_v018_misses_conflict: bool,
@@ -836,8 +875,11 @@ impl PerfScenario for Issue4548Case {
 /// Result of running a single [`Issue4548Case`] against a [`TestCaseRunner`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Issue4548CaseResult {
+    /// The case.
     pub case: Issue4548Case,
+    /// The outcome.
     pub outcome: CaseOutcome,
+    /// The rejected with conflict.
     pub rejected_with_conflict: bool,
 }
 
@@ -848,6 +890,7 @@ pub struct Issue4548LetConflictSuite {
 }
 
 impl Issue4548LetConflictSuite {
+    /// The issue url constant.
     pub const ISSUE_URL: &'static str = "https://github.com/cue-lang/cue/issues/4548";
 
     /// Constructs the canonical 11 `let`-conflict cases from `cue-lang/cue#4548`.
@@ -961,6 +1004,10 @@ impl Issue4548LetConflictSuite {
     }
 
     /// Runs all 11 export cases against `runner` using static dispatch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if run all fails.
     pub fn run_all<R: TestCaseRunner>(
         &self,
         runner: &R,
@@ -973,6 +1020,10 @@ impl Issue4548LetConflictSuite {
     }
 
     /// Runs a single [`Issue4548Case`] against `runner` and checks for `"conflicting values"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if run single fails.
     pub fn run_single<R: TestCaseRunner>(
         &self,
         runner: &R,

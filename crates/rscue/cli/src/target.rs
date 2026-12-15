@@ -22,28 +22,37 @@ use crate::traits::CliContext;
 /// Non-CUE data file formats supported alongside CUE packages/files.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DataFormat {
+    /// The json variant.
     Json,
+    /// The json lines variant.
     JsonLines,
+    /// The yaml variant.
     Yaml,
 }
 
 /// A non-CUE data input file discovered from CLI positional arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataFileSpec {
+    /// The path.
     pub path: PathBuf,
+    /// The format.
     pub format: DataFormat,
 }
 
 /// Parsed single data document produced from a JSON, JSONL, or YAML input file.
 #[derive(Clone, Debug)]
 pub struct DataDocument {
+    /// The path.
     pub path: PathBuf,
+    /// The doc index.
     pub doc_index: usize,
+    /// The value.
     pub value: MaterializedValue,
 }
 
 impl DataDocument {
     #[must_use]
+    /// Returns the display name.
     pub fn display_name(&self) -> String {
         if self.doc_index == 0 {
             rawarg::decode(self.path.as_os_str()).into_owned()
@@ -60,7 +69,9 @@ impl DataDocument {
 /// Partitioned CLI positional inputs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClassifiedInputs {
+    /// The cue targets.
     pub cue_targets: Vec<String>,
+    /// The data files.
     pub data_files: Vec<DataFileSpec>,
 }
 
@@ -78,9 +89,13 @@ pub struct EvalBatch {
 /// Execution configuration for target resolution and evaluation.
 #[derive(Clone, Debug)]
 pub struct EvalRequest<'a> {
+    /// The inputs.
     pub inputs: &'a [String],
+    /// The eval options.
     pub eval_options: &'a EvalOptions,
+    /// The expressions.
     pub expressions: &'a [String],
+    /// The schemas.
     pub schemas: &'a [String],
     /// When `true` (`vet`), each non-CUE document is validated independently instead of merging.
     pub independent_data_docs: bool,
@@ -179,6 +194,10 @@ fn detect_data_file<F: FileSystem>(work_dir: &Path, raw: &str, fs: &F) -> Option
 }
 
 /// Parses a JSON, JSONL, or YAML data file into one or more [`DataDocument`] values.
+///
+/// # Errors
+///
+/// Returns an error if parse data file fails.
 pub fn parse_data_file<F: FileSystem>(
     work_dir: &Path,
     spec: &DataFileSpec,
@@ -431,6 +450,10 @@ fn write_cue_bytes_literal(bytes: &[u8], out: &mut String) {
 }
 
 /// Evaluates CLI inputs using [`DefaultCueLoader`] on the OS filesystem.
+///
+/// # Errors
+///
+/// Returns an error if execute eval request fails.
 pub fn execute_eval_request(
     ctx: &mut CliContext<'_>,
     req: &EvalRequest<'_>,
@@ -440,6 +463,10 @@ pub fn execute_eval_request(
 }
 
 /// Evaluates CLI inputs over an arbitrary [`FileSystem`] (useful for `MemoryFileSystem` unit tests).
+///
+/// # Errors
+///
+/// Returns an error if execute eval request with fs fails.
 pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
     ctx: &mut CliContext<'_>,
     fs: &F,

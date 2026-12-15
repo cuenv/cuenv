@@ -33,7 +33,9 @@ type ModuleZip<'a> = ZipArchive<Cursor<&'a [u8]>>;
 /// The result of publishing a module to its resolved OCI location.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishedModule {
+    /// The location.
     pub location: RegistryLocation,
+    /// The manifest digest.
     pub manifest_digest: String,
 }
 
@@ -59,7 +61,10 @@ pub enum PublishMode<'a> {
     /// Prepare the manifest and reference without accessing the registry.
     DryRun,
     /// Include ZIP entries for JSON output and optionally write an OCI image layout.
-    Json { out_dir: Option<&'a Path> },
+    Json {
+        /// The out dir.
+        out_dir: Option<&'a Path>,
+    },
     /// Write an OCI image layout without accessing the registry.
     Layout(&'a Path),
 }
@@ -67,8 +72,11 @@ pub enum PublishMode<'a> {
 /// The result of publishing a module in the selected mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PublishOutcome {
+    /// The published variant.
     Published(PublishedModule),
+    /// The json variant.
     Json {
+        /// The published.
         published: PublishedModule,
         /// Archive entries in ZIP order.
         files: Vec<String>,
@@ -78,8 +86,11 @@ pub enum PublishOutcome {
 /// Optional VCS annotations for the OCI manifest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Metadata {
+    /// The vcs type.
     pub vcs_type: String,
+    /// The vcs commit.
     pub vcs_commit: String,
+    /// The vcs commit time.
     pub vcs_commit_time: Option<DateTime<FixedOffset>>,
 }
 
@@ -146,6 +157,10 @@ struct Manifest {
 type PublishResult<T> = Result<T, PublishError>;
 
 /// Validates a CUE module ZIP and uploads its layers and manifest.
+///
+/// # Errors
+///
+/// Returns an error if put module fails.
 pub fn put_module(
     client: &(impl OciPushClient + ?Sized),
     module: &Version,
@@ -156,6 +171,10 @@ pub fn put_module(
 }
 
 /// Validates and publishes a module in the selected mode.
+///
+/// # Errors
+///
+/// Returns an error if put module with options fails.
 pub fn put_module_with_options(
     client: &(impl OciPushClient + ?Sized),
     module: &Version,

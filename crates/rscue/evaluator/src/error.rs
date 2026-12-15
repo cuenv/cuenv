@@ -8,27 +8,45 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum EvalError {
     #[error("loader error: {0}")]
+    /// The loader variant.
     Loader(#[from] LoaderError),
 
     #[error("parse error: {0}")]
+    /// The parse variant.
     Parse(String),
 
     #[error("HIR compilation error: {0}")]
+    /// The compile variant.
     Compile(String),
 
     #[error("evaluation error: {0}")]
+    /// The eval variant.
     Eval(String),
 
     #[error("expression path '{path}' error: {message}")]
-    ExprPath { path: String, message: String },
+    /// The expr path variant.
+    ExprPath {
+        /// The path.
+        path: String,
+        /// The message.
+        message: String,
+    },
 
     #[error("missing package '{0}'")]
+    /// The missing package variant.
     MissingPackage(String),
 
     #[error("invalid tag '{raw}': {reason}")]
-    InvalidTag { raw: String, reason: String },
+    /// The invalid tag variant.
+    InvalidTag {
+        /// The raw.
+        raw: String,
+        /// The reason.
+        reason: String,
+    },
 
     #[error("embed error: {0}")]
+    /// The embed variant.
     Embed(String),
 }
 
@@ -47,9 +65,13 @@ impl EvalError {
 /// `expr?` (`PostfixOptional`) and `try` comprehension clauses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BottomPayload {
+    /// The kind.
     pub kind: BottomKind,
+    /// The message.
     pub message: String,
+    /// The span.
     pub span: Span,
+    /// The code.
     pub code: Option<&'static str>,
     /// `true` when produced by accessing an unset optional field or `expr?`,
     /// allowing `try` / `try x = expr` to catch and trigger `else`/`otherwise`/`fallback`.

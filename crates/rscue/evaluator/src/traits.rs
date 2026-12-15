@@ -24,13 +24,21 @@ use crate::graph::{
 
 /// Evaluation context exposing HIR, interning, stdlib registry, packages, tags, and diagnostics.
 pub trait EvalContext {
+    /// Returns the hir.
     fn hir(&self) -> &HirArena;
+    /// Returns the interner.
     fn interner(&self) -> &FxInterner;
+    /// Returns the arena.
     fn arena(&self) -> &EvalArena;
+    /// Returns the arena mut.
     fn arena_mut(&mut self) -> &mut EvalArena;
+    /// Returns the stdlib.
     fn stdlib(&self) -> &dyn StdlibRegistry;
+    /// Returns the package entry.
     fn package_entry(&self, idx: usize) -> Option<&EvalPackageEntry>;
+    /// Emits diagnostic.
     fn emit_diagnostic(&mut self, diag: Diagnostic);
+    /// Returns the diagnostics.
     fn diagnostics(&self) -> &[Diagnostic];
 }
 
@@ -65,26 +73,46 @@ pub trait Unifier {
 
 /// Minimal callback surface used by [`Unifier`] when distributing disjunctions or unifying child vertices.
 pub trait UnifyHelper {
+    /// Returns the arena.
     fn arena(&self) -> &EvalArena;
+    /// Returns the arena mut.
     fn arena_mut(&mut self) -> &mut EvalArena;
+    /// Returns the interner.
     fn interner(&self) -> &FxInterner;
+    /// Returns the arena and interner mut.
     fn arena_and_interner_mut(&mut self) -> (&mut EvalArena, &FxInterner);
+    /// Evaluates vertex id.
     fn eval_vertex_id(&mut self, id: VertexId) -> VertexId;
+    /// Clones vertex.
     fn clone_vertex(&mut self, id: VertexId) -> VertexId;
+    /// Returns the materialize for disjunction check.
     fn materialize_for_disjunction_check(&mut self, id: VertexId);
+    /// Unifies vertices.
     fn unify_vertices(&mut self, lhs: VertexId, rhs: VertexId, span: Span) -> VertexId;
+    /// Checks bound vs value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if check bound vs value fails.
     fn check_bound_vs_value(
         &mut self,
         bound: &BoundConstraint,
         val: &VertexValue,
         span: Span,
     ) -> Result<(), BottomPayload>;
+    /// Returns the simplify bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if simplify bounds fails.
     fn simplify_bounds(
         &mut self,
         bounds: &[BoundConstraint],
         span: Span,
     ) -> Result<Vec<BoundConstraint>, BottomPayload>;
+    /// Checks closedness on struct.
     fn check_closedness_on_struct(&mut self, st: &mut crate::graph::StructData, span: Span);
+    /// Applies patterns to fields.
     fn apply_patterns_to_fields(
         &mut self,
         patterns: &[crate::graph::PatternEntry],
@@ -102,6 +130,7 @@ pub trait UnifyHelper {
 
 /// Lattice subsumption (`a ⊑ b`) checking whether every instance of `sub` is an instance of `sup`.
 pub trait Subsumer {
+    /// Returns the subsumes.
     fn subsumes(&self, sub: &VertexValue, sup: &VertexValue, arena: &EvalArena) -> bool;
 }
 
@@ -113,6 +142,10 @@ pub trait BoundChecker {
     }
 
     /// Validates whether `val` satisfies a single unary `bound`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if check bound fails.
     fn check_bound(
         &self,
         bound: &BoundConstraint,
@@ -122,6 +155,10 @@ pub trait BoundChecker {
     ) -> Result<(), BottomPayload>;
 
     /// Simplifies and checks consistency of a slice of bounds (e.g. `>=0 & <=7 & >=3 & <=10` -> `>=3 & <=7`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if simplify bounds fails.
     fn simplify_bounds(
         &self,
         bounds: &[BoundConstraint],
@@ -131,6 +168,10 @@ pub trait BoundChecker {
     ) -> Result<Vec<BoundConstraint>, BottomPayload>;
 
     /// Compiles and caches a regex pattern (translating Go RE2 escapes like `\v` cleanly).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if compile regex fails.
     fn compile_regex(&self, pattern: &str, arena: &mut EvalArena) -> Result<Regex, String>;
 }
 
@@ -161,12 +202,20 @@ pub trait ClosednessPolicy {
 /// Reference and structural cycle detector (`BottomKind::Cycle` vs `BottomKind::StructuralCycle`).
 pub trait CycleDetector {
     /// Records entering `vertex` for value evaluation; returns `Err(BottomPayload)` on reference cycle.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if enter vertex fails.
     fn enter_vertex(&mut self, vertex: VertexId, span: Span) -> Result<(), BottomPayload>;
 
     /// Exits `vertex` after value evaluation completes.
     fn exit_vertex(&mut self, vertex: VertexId);
 
     /// Records entering a descendant field path on `struct_vertex`; returns `Err` on structural cycle.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if enter struct path fails.
     fn enter_struct_path(
         &mut self,
         struct_vertex: VertexId,
@@ -177,6 +226,10 @@ pub trait CycleDetector {
 
     /// Records entering a descendant field path with a structural conjunct fingerprint so
     /// distinct user vertices sharing a `#Definition` are distinguished from true cycles.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if enter struct path with key fails.
     fn enter_struct_path_with_key(
         &mut self,
         struct_vertex: VertexId,
@@ -236,6 +289,10 @@ pub trait DefaultResolver {
 pub trait ComprehensionEngine {
     /// Expands a comprehension inside a struct, returning produced struct/scalar vertices
     /// (or fallback if 0 iterations occurred).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if expand struct comprehension fails.
     fn expand_struct_comprehension(
         &mut self,
         comp: HirComprehensionId,
@@ -245,6 +302,10 @@ pub trait ComprehensionEngine {
     ) -> Result<Vec<VertexId>, BottomPayload>;
 
     /// Expands a comprehension inside a list literal, returning element vertices to splice.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if expand list comprehension fails.
     fn expand_list_comprehension(
         &mut self,
         comp: HirComprehensionId,
@@ -255,5 +316,6 @@ pub trait ComprehensionEngine {
 
 /// Helper trait summarizing compiled package metadata for `EvalContext`.
 pub trait PackageTable {
+    /// Looks up package.
     fn lookup_package(&self, hir_pkg: HirPackageId) -> Option<usize>;
 }

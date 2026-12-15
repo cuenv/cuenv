@@ -21,47 +21,77 @@ pub enum TidyError {
     #[error("{0}")]
     RegistryModule(String),
     #[error(transparent)]
+    /// The mod file variant.
     ModFile(#[from] ModFileError),
     #[error(transparent)]
+    /// The module variant.
     Module(#[from] module::Error),
     #[error(transparent)]
+    /// The loader variant.
     Loader(#[from] LoaderError),
     #[error(transparent)]
+    /// The replacement variant.
     Replacement(#[from] ReplacementError),
     #[error("{}", .0.message)]
+    /// The io variant.
     Io(#[from] VfsError),
     #[error("{}", format_vfs_path_error(.operation, .path, .source))]
+    /// The path variant.
     Path {
+        /// The operation.
         operation: &'static str,
+        /// The path.
         path: String,
+        /// The source.
         source: VfsError,
     },
     #[error("{prefix}{source}")]
+    /// The context variant.
     Context {
+        /// The prefix.
         prefix: String,
+        /// The source.
         source: Box<Self>,
+        /// The preserve language error.
         preserve_language_error: bool,
     },
     #[error("cannot resolve published module.cue: {0}{LOCAL_ONLY_HINT}")]
+    /// The published variant.
     Published(Box<Self>),
     #[error("replacement directory {}: {}", go_quote(&.directory.to_string_lossy(), '"'), concise(.source))]
+    /// The replacement directory variant.
     ReplacementDirectory {
+        /// The directory.
         directory: PathBuf,
+        /// The source.
         source: Box<Self>,
     },
     #[error("module {module}: {}", concise(.source))]
+    /// The registry file variant.
     RegistryFile {
+        /// The module.
         module: Version,
+        /// The source.
         source: Box<ModFileError>,
     },
     #[error("module {module}: invalid module file syntax: {source}")]
+    /// The registry encoding variant.
     RegistryEncoding {
+        /// The module.
         module: Version,
+        /// The source.
         source: std::str::Utf8Error,
     },
     #[error("{}", registry_failure(.module, .source))]
-    RegistryFailure { module: String, source: LoaderError },
+    /// The registry failure variant.
+    RegistryFailure {
+        /// The module.
+        module: String,
+        /// The source.
+        source: LoaderError,
+    },
     #[error("bad value for registry: {}", registry_message(.0))]
+    /// The registry config variant.
     RegistryConfig(#[source] LoaderError),
     /// Another error with the diagnostic text to present to the caller.
     #[error("{0}")]

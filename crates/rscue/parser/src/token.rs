@@ -365,6 +365,7 @@ impl fmt::Display for TokenKind {
 pub struct TokenFlags(u8);
 
 impl TokenFlags {
+    /// The none constant.
     pub const NONE: Self = Self(0);
     /// Token is a `Comma` automatically inserted at newline or EOF.
     pub const ELIDED_COMMA: Self = Self(1 << 0);
@@ -397,9 +398,13 @@ impl TokenFlags {
 /// Zero-copy lexical token borrowing directly from the input source `&'src str`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Token<'src> {
+    /// The kind.
     pub kind: TokenKind,
+    /// The slice.
     pub slice: &'src str,
+    /// The span.
     pub span: Span,
+    /// The flags.
     pub flags: TokenFlags,
 }
 

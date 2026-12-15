@@ -23,7 +23,9 @@ pub struct CredentialEntry {
     pub refresh_token: String,
     /// Sent as a Bearer token for every scope (Docker `registrytoken`).
     pub access_token: String,
+    /// The username.
     pub username: String,
+    /// The password.
     pub password: String,
 }
 
@@ -44,6 +46,7 @@ impl fmt::Debug for CredentialEntry {
 pub enum CredentialHelperError {
     /// The helper program does not exist. A `credsStore` helper then falls back to `auths`.
     NotFound(String),
+    /// The failed variant.
     Failed(String),
 }
 
@@ -57,6 +60,11 @@ impl fmt::Display for CredentialHelperError {
 
 /// Runs a Docker credential helper (`docker-credential-<helper> get`).
 pub trait CredentialHelper: Send + Sync {
+    /// Gets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if get fails.
     fn get(&self, helper: &str, server: &str) -> Result<CredentialEntry, CredentialHelperError>;
 }
 
@@ -68,6 +76,7 @@ pub struct ExecCredentialHelper {
 
 impl ExecCredentialHelper {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(env: Environment) -> Self {
         Self { env }
     }
@@ -204,6 +213,10 @@ impl fmt::Debug for DockerConfig {
 impl DockerConfig {
     /// Merges inline Docker config, the Docker config file, and the Podman auth file, in order.
     /// Entries for the same host take precedence in the earliest source that defines them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if load fails.
     pub fn load(env: &Environment, helper: Arc<dyn CredentialHelper>) -> Result<Self, LoaderError> {
         let mut data = ConfigData::default();
         if let Some(inline) = env.var("DOCKER_AUTH_CONFIG") {
@@ -249,6 +262,10 @@ impl DockerConfig {
     }
 
     /// Credentials for `host` (a host name with optional port), like Go `EntryForRegistry`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if entry for registry fails.
     pub fn entry_for_registry(&self, host: &str) -> Result<CredentialEntry, LoaderError> {
         let explicit = self
             .data

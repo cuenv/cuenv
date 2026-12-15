@@ -16,28 +16,43 @@ use crate::module::go_quote;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
+/// The vcs error type.
 pub struct VcsError(pub String);
 
 /// Operations on a repository that can supply a module for publication.
 pub trait Vcs {
+    /// Returns the root.
     fn root(&self) -> &Path;
 
     /// Lists tracked files in lexical order, relative to `dir`. An empty `dir`
     /// means the repository root, and a relative `dir` is resolved from the root.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if list files fails.
     fn list_files(&self, dir: &Path, paths: &[&Path]) -> Result<Vec<PathBuf>, VcsError>;
 
     /// Reports the repository status, optionally checking only the given pathspecs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if status fails.
     fn status(&self, paths: &[&Path]) -> Result<VcsStatus, VcsError>;
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// The vcs status type.
 pub struct VcsStatus {
+    /// The revision.
     pub revision: String,
+    /// The commit time.
     pub commit_time: Option<DateTime<FixedOffset>>,
+    /// The uncommitted.
     pub uncommitted: bool,
 }
 
 #[derive(Debug)]
+/// The git vcs type.
 pub struct GitVcs {
     root: PathBuf,
 }
@@ -113,6 +128,10 @@ fn git_path(path: &[u8]) -> PathBuf {
 }
 
 /// Finds the repository whose working tree contains `dir`.
+///
+/// # Errors
+///
+/// Returns an error if new fails.
 pub fn new(
     fs: &(impl FileSystem + ?Sized),
     kind: SourceKind,
@@ -145,6 +164,10 @@ pub fn new(
 
 /// Finds a clean, regular `LICENSE` file at the repository root, if present.
 /// `working_dir` is the base for paths used in diagnostics.
+///
+/// # Errors
+///
+/// Returns an error if root license file fails.
 pub fn root_license_file(
     fs: &(impl FileSystem + ?Sized),
     vcs: &(impl Vcs + ?Sized),

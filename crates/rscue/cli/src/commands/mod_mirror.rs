@@ -27,6 +27,7 @@ pub struct ModMirrorCommand {
 
 impl ModMirrorCommand {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(args: ModMirrorArgs) -> Self {
         Self { args }
     }

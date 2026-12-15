@@ -30,7 +30,9 @@ use crate::scope::{CueScopeResolver, ScopeKind, ScopeResolver};
 /// A parsed CUE syntax tree paired with its owning [`AstArena`].
 #[derive(Copy, Clone, Debug)]
 pub struct ParsedFile<'a> {
+    /// The file.
     pub file: &'a ast::File,
+    /// The ast.
     pub ast: &'a AstArena,
 }
 

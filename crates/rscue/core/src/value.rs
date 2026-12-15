@@ -15,32 +15,54 @@ use crate::span::Span;
 /// Discriminant for any node in the CUE value lattice.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ValueKind {
+    /// The top variant.
     Top,
+    /// The bottom variant.
     Bottom,
+    /// The null variant.
     Null,
+    /// The bool variant.
     Bool,
+    /// The int variant.
     Int,
+    /// The float variant.
     Float,
+    /// The number variant.
     Number,
+    /// The string variant.
     String,
+    /// The bytes variant.
     Bytes,
+    /// The struct variant.
     Struct,
+    /// The list variant.
     List,
+    /// The bound variant.
     Bound,
+    /// The disjunction variant.
     Disjunction,
+    /// The validator variant.
     Validator,
 }
 
 /// Reason classification for CUE bottom (`_|_`) values.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum BottomKind {
+    /// The conflict variant.
     Conflict,
+    /// The incomplete variant.
     Incomplete,
+    /// The cycle variant.
     Cycle,
+    /// The structural cycle variant.
     StructuralCycle,
+    /// The not allowed field variant.
     NotAllowedField,
+    /// The not concrete variant.
     NotConcrete,
+    /// The user error variant.
     UserError,
+    /// The eval error variant.
     EvalError,
 }
 
@@ -64,18 +86,26 @@ impl BottomKind {
 /// Borrowed diagnostic view for a bottom (`_|_`) value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BottomInfo<'a> {
+    /// The kind.
     pub kind: BottomKind,
+    /// The message.
     pub message: Cow<'a, str>,
+    /// The span.
     pub span: Span,
+    /// The code.
     pub code: Option<Cow<'a, str>>,
 }
 
 /// Owned diagnostic payload stored inside [`MaterializedValue::Bottom`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BottomData {
+    /// The kind.
     pub kind: BottomKind,
+    /// The message.
     pub message: String,
+    /// The span.
     pub span: Span,
+    /// The code.
     pub code: Option<String>,
 }
 
@@ -118,12 +148,19 @@ impl BottomData {
 /// Unary bound operator in CUE (`!=`, `<`, `<=`, `>`, `>=`, `=~`, `!~`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum BoundOp {
+    /// The ne variant.
     Ne,
+    /// The lt variant.
     Lt,
+    /// The le variant.
     Le,
+    /// The gt variant.
     Gt,
+    /// The ge variant.
     Ge,
+    /// The match variant.
     Match,
+    /// The not match variant.
     NotMatch,
 }
 
@@ -144,18 +181,26 @@ impl fmt::Display for BoundOp {
 /// Syntactic target to which a CUE `@attr(...)` is attached.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AttrTarget {
+    /// The field variant.
     Field,
+    /// The struct variant.
     Struct,
+    /// The package variant.
     Package,
 }
 
 /// CUE attribute (`@name(body)`), preserving raw source text for deduplication.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Attr {
+    /// The name.
     pub name: String,
+    /// The body.
     pub body: String,
+    /// The raw.
     pub raw: String,
+    /// The target.
     pub target: AttrTarget,
+    /// The span.
     pub span: Span,
 }
 
@@ -196,13 +241,21 @@ impl Attr {
 /// Metadata describing a field within a CUE struct.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldInfo {
+    /// The label.
     pub label: String,
+    /// The label id.
     pub label_id: Option<LabelId>,
+    /// The label kind.
     pub label_kind: LabelKind,
+    /// The is optional.
     pub is_optional: bool,
+    /// The is required.
     pub is_required: bool,
+    /// The is definition.
     pub is_definition: bool,
+    /// The is hidden.
     pub is_hidden: bool,
+    /// The attrs.
     pub attrs: Vec<Attr>,
     /// Where the field's value comes from in the source: the span of its first
     /// conjunct, the equivalent of Go's `cue.Value.Pos()`. [`Span::dummy`] when the
@@ -274,7 +327,9 @@ impl FieldInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 #[error("{message}")]
 pub struct ValidatorError {
+    /// The kind.
     pub kind: BottomKind,
+    /// The message.
     pub message: String,
 }
 
@@ -317,6 +372,10 @@ pub trait ValidatorConstraint: Send + Sync + fmt::Debug {
     }
 
     /// Validates `value` against the constraint, returning `Ok(())` when satisfied.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if validate fails.
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError>;
 
     /// Human-readable representation of the validator and its bound arguments.
@@ -332,9 +391,17 @@ pub trait ValidatorFn: Send + Sync + fmt::Debug {
 
     /// Evaluates the builtin call on `args`, returning either a concrete value or
     /// a [`MaterializedValue::Validator`] when invoked in constraint form.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if call fails.
     fn call(&self, args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>;
 
     /// Constructs a [`ValidatorConstraint`] directly from constraint-form arguments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if as validator fails.
     fn as_validator(
         &self,
         args: &[&dyn ValueView],
@@ -574,9 +641,13 @@ impl<T: ValueView + ?Sized> ValueViewExt for T {}
 /// Struct storage used by [`MaterializedValue::Struct`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MaterializedStruct {
+    /// The fields.
     pub fields: IndexMap<String, (FieldInfo, MaterializedValue)>,
+    /// The patterns.
     pub patterns: Vec<(MaterializedValue, MaterializedValue)>,
+    /// The attrs.
     pub attrs: Vec<Attr>,
+    /// The is closed.
     pub is_closed: bool,
 }
 
@@ -631,8 +702,11 @@ impl MaterializedStruct {
 /// List storage used by [`MaterializedValue::List`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MaterializedList {
+    /// The elements.
     pub elements: Vec<MaterializedValue>,
+    /// The is open.
     pub is_open: bool,
+    /// The open elem.
     pub open_elem: Option<Box<MaterializedValue>>,
 }
 
@@ -660,29 +734,47 @@ impl MaterializedList {
 /// Single branch inside [`MaterializedValue::Disjunction`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct DisjunctionVariant {
+    /// The is default.
     pub is_default: bool,
+    /// The value.
     pub value: MaterializedValue,
 }
 
 /// Lightweight concrete/symbolic CUE value used for stdlib returns and testing.
 #[derive(Clone, Debug)]
 pub enum MaterializedValue {
+    /// The top variant.
     Top,
+    /// The bottom variant.
     Bottom(BottomData),
+    /// The null variant.
     Null,
+    /// The bool variant.
     Bool(Option<bool>),
+    /// The int variant.
     Int(Option<CueInt>),
+    /// The float variant.
     Float(Option<CueFloat>),
+    /// The number variant.
     Number,
+    /// The string variant.
     String(Option<String>),
+    /// The bytes variant.
     Bytes(Option<Vec<u8>>),
+    /// The struct variant.
     Struct(MaterializedStruct),
+    /// The list variant.
     List(MaterializedList),
+    /// The bound variant.
     Bound(Vec<(BoundOp, Self)>),
+    /// The disjunction variant.
     Disjunction {
+        /// The variants.
         variants: Vec<DisjunctionVariant>,
+        /// The default index.
         default_index: Option<usize>,
     },
+    /// The validator variant.
     Validator(Arc<dyn ValidatorConstraint>),
 }
 

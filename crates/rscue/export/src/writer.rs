@@ -11,9 +11,17 @@ const TAB_CHUNK: &str = "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t";
 /// on hot encoding paths as well as `&mut dyn FormatWriter` at cold CLI boundaries.
 pub trait FormatWriter {
     /// Writes a valid UTF-8 string slice.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if write str fails.
     fn write_str(&mut self, s: &str) -> Result<(), ExportError>;
 
     /// Writes a single ASCII byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if write byte fails.
     #[inline]
     fn write_byte(&mut self, b: u8) -> Result<(), ExportError> {
         debug_assert!(
@@ -25,6 +33,10 @@ pub trait FormatWriter {
     }
 
     /// Writes raw UTF-8/ASCII bytes without intermediate conversion where supported.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if write bytes raw fails.
     #[inline]
     fn write_bytes_raw(&mut self, bytes: &[u8]) -> Result<(), ExportError> {
         match std::str::from_utf8(bytes) {
@@ -34,6 +46,10 @@ pub trait FormatWriter {
     }
 
     /// Writes `count` ASCII space characters (`' '`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if write spaces fails.
     #[inline]
     fn write_spaces(&mut self, count: usize) -> Result<(), ExportError> {
         let mut rem = count;
@@ -48,6 +64,10 @@ pub trait FormatWriter {
     }
 
     /// Writes `count` ASCII tab characters (`'\t'`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if write tabs fails.
     #[inline]
     fn write_tabs(&mut self, count: usize) -> Result<(), ExportError> {
         let mut rem = count;
@@ -62,6 +82,10 @@ pub trait FormatWriter {
     }
 
     /// Writes formatted arguments without allocating when `as_str()` is available.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if write fmt fails.
     #[inline]
     fn write_fmt(&mut self, args: fmt::Arguments<'_>) -> Result<(), ExportError> {
         if let Some(s) = args.as_str() {

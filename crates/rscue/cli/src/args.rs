@@ -12,11 +12,15 @@ pub(crate) use mod_compat::{pflag_bool, try_parse_mod};
 /// Output encoding accepted by `--out`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormatArg {
+    /// The cue variant.
     Cue,
+    /// The json variant.
     Json,
     #[value(alias = "yml")]
+    /// The yaml variant.
     Yaml,
     #[value(alias = "txt")]
+    /// The text variant.
     Text,
 }
 
@@ -50,6 +54,7 @@ pub struct Cli {
     pub chdir: Option<PathBuf>,
 
     #[command(subcommand)]
+    /// The command.
     pub command: Command,
 }
 
@@ -74,6 +79,7 @@ pub enum Command {
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
 pub struct ModArgs {
     #[command(subcommand)]
+    /// The command.
     pub command: ModCommand,
 }
 
@@ -108,6 +114,7 @@ pub enum ModCommand {
 pub struct ModEditArgs {
     // The compatibility parser validates and appends edits as it encounters each flag.
     #[arg(skip)]
+    /// The edits.
     pub edits: Vec<ModuleEdit>,
 }
 
@@ -115,12 +122,14 @@ pub struct ModEditArgs {
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
 pub struct ModGetArgs {
     #[arg(required = true)]
+    /// The args.
     pub args: Vec<String>,
 }
 
 /// Arguments for `rscue mod mirror [module...]`.
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
 pub struct ModMirrorArgs {
+    /// The modules.
     pub modules: Vec<String>,
 
     #[arg(
@@ -133,6 +142,7 @@ pub struct ModMirrorArgs {
         default_value = "false",
         value_parser = pflag_bool
     )]
+    /// The all versions.
     pub all_versions: bool,
 
     #[arg(
@@ -145,6 +155,7 @@ pub struct ModMirrorArgs {
         default_value = "false",
         value_parser = pflag_bool
     )]
+    /// The dry run.
     pub dry_run: bool,
 
     #[arg(
@@ -157,6 +168,7 @@ pub struct ModMirrorArgs {
         default_value = "false",
         value_parser = pflag_bool
     )]
+    /// The use mod.
     pub use_mod: bool,
 
     #[arg(
@@ -168,18 +180,22 @@ pub struct ModMirrorArgs {
         default_value = "false",
         value_parser = pflag_bool
     )]
+    /// The no deps.
     pub no_deps: bool,
 
     #[arg(long)]
+    /// The from.
     pub from: Option<String>,
 
     #[arg(long)]
+    /// The to.
     pub to: Option<String>,
 }
 
 /// Arguments for `rscue mod publish <version>`.
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
 pub struct ModPublishArgs {
+    /// The version.
     pub version: String,
 
     #[arg(
@@ -192,6 +208,7 @@ pub struct ModPublishArgs {
         default_value = "false",
         value_parser = pflag_bool
     )]
+    /// The dry run.
     pub dry_run: bool,
 
     /// Print publish information as JSON (implies dry run).

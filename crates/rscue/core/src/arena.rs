@@ -75,12 +75,14 @@ macro_rules! define_idx {
         impl $name {
             #[allow(dead_code)]
             #[inline]
+            /// Returns the fn.
             pub const fn from_raw(raw: u32) -> Self {
                 Self(raw)
             }
 
             #[allow(dead_code)]
             #[inline]
+            /// Returns the fn.
             pub const fn raw(self) -> u32 {
                 self.0
             }
@@ -103,7 +105,9 @@ macro_rules! define_idx {
 /// Half-open range `[start, end)` of [`Idx`] handles stored contiguously in a [`SliceArena`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct IdxRange<I: Idx> {
+    /// The start.
     pub start: I,
+    /// The end.
     pub end: I,
 }
 
@@ -198,29 +202,41 @@ impl<I: Idx> IntoIterator for IdxRange<I> {
 
 /// Typed arena allocating single items indexed by `I`.
 pub trait Arena<I: Idx, T> {
+    /// Allocates.
     fn alloc(&mut self, value: T) -> I;
+    /// Gets.
     fn get(&self, id: I) -> &T;
+    /// Gets mut.
     fn get_mut(&mut self, id: I) -> &mut T;
+    /// Tries to get.
     fn try_get(&self, id: I) -> Option<&T>;
+    /// Tries to get mut.
     fn try_get_mut(&mut self, id: I) -> Option<&mut T>;
+    /// Returns the len.
     fn len(&self) -> usize;
+    /// Returns whether empty holds.
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// Clears.
     fn clear(&mut self);
 }
 
 /// Typed arena allocating contiguous slices addressable via [`IdxRange<I>`].
 pub trait SliceArena<I: Idx, T> {
+    /// Allocates slice.
     fn alloc_slice<Iter>(&mut self, iter: Iter) -> IdxRange<I>
     where
         Iter: IntoIterator<Item = T>;
 
+    /// Allocates slice copy.
     fn alloc_slice_copy(&mut self, slice: &[T]) -> IdxRange<I>
     where
         T: Copy;
 
+    /// Gets slice.
     fn get_slice(&self, range: IdxRange<I>) -> &[T];
+    /// Gets slice mut.
     fn get_slice_mut(&mut self, range: IdxRange<I>) -> &mut [T];
 }
 

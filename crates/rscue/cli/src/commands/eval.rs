@@ -12,12 +12,15 @@ use crate::traits::{CliCommand, CliContext};
 /// Executes `rscue eval`.
 #[derive(Clone, Debug)]
 pub struct EvalCommand {
+    /// The args.
     pub args: EvalArgs,
+    /// The all errors.
     pub all_errors: bool,
 }
 
 impl EvalCommand {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(args: EvalArgs, all_errors: bool) -> Self {
         Self { args, all_errors }
     }

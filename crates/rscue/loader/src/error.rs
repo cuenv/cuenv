@@ -11,29 +11,48 @@ use thiserror::Error;
 #[derive(Clone, Debug, Error)]
 pub enum LoaderError {
     #[error(transparent)]
+    /// The vfs variant.
     Vfs(#[from] VfsError),
 
     #[error("invalid module file '{}': {message}", rawarg::decode(.path.as_os_str()))]
+    /// The invalid module file variant.
     InvalidModuleFile {
+        /// The path.
         path: PathBuf,
+        /// The message.
         message: String,
+        /// The span.
         span: Option<Span>,
     },
 
     #[error("invalid import path '{path}': {reason}")]
-    InvalidImportPath { path: String, reason: String },
+    /// The invalid import path variant.
+    InvalidImportPath {
+        /// The path.
+        path: String,
+        /// The reason.
+        reason: String,
+    },
 
     #[error("invalid build attribute in '{}': {message}", rawarg::decode(.path.as_os_str()))]
+    /// The invalid build attr variant.
     InvalidBuildAttr {
+        /// The path.
         path: PathBuf,
+        /// The message.
         message: String,
+        /// The span.
         span: Option<Span>,
     },
 
     #[error("syntax error in '{}': {message}", rawarg::decode(.path.as_os_str()))]
+    /// The syntax error variant.
     SyntaxError {
+        /// The path.
         path: PathBuf,
+        /// The message.
         message: String,
+        /// The span.
         span: Option<Span>,
     },
 
@@ -43,82 +62,147 @@ pub enum LoaderError {
         rawarg::decode(.dir.as_os_str()),
         files.join(", ")
     )]
+    /// The multiple packages variant.
     MultiplePackages {
+        /// The dir.
         dir: PathBuf,
+        /// The packages.
         packages: Vec<String>,
+        /// The files.
         files: Vec<String>,
     },
 
     #[error("no CUE files found for '{target}' in '{}' ({ignored_count} ignored)", rawarg::decode(.dir.as_os_str()))]
+    /// The no cue files variant.
     NoCueFiles {
+        /// The target.
         target: String,
+        /// The dir.
         dir: PathBuf,
+        /// The ignored count.
         ignored_count: usize,
     },
 
     #[error("cannot find package '{target}': {reason}")]
-    PackageNotFound { target: String, reason: String },
+    /// The package not found variant.
+    PackageNotFound {
+        /// The target.
+        target: String,
+        /// The reason.
+        reason: String,
+    },
 
     #[error("cannot find package {}: {reason}", crate::module::go_quote(.target.as_str(), '"'))]
-    ModulePackageNotFound { target: String, reason: String },
+    /// The module package not found variant.
+    ModulePackageNotFound {
+        /// The target.
+        target: String,
+        /// The reason.
+        reason: String,
+    },
 
     #[error("import failed: {0}")]
+    /// The import failed variant.
     ImportFailed(String),
 
     #[error("{}", format_import_diagnostic(.packages, .positions, .working_dir, .reasons))]
+    /// The import diagnostic variant.
     ImportDiagnostic {
+        /// The packages.
         packages: Vec<String>,
+        /// The positions.
         positions: Vec<(PathBuf, u32, u32)>,
+        /// The working dir.
         working_dir: PathBuf,
+        /// The reasons.
         reasons: Vec<String>,
     },
 
     #[error(transparent)]
+    /// The import registry variant.
     ImportRegistry(Box<crate::modload::TidyError>),
 
     #[error("cannot expand module graph: {0}")]
+    /// The module graph variant.
     ModuleGraph(String),
 
     #[error("cannot find module '{module}@{version}': {reason}")]
+    /// The module not found variant.
     ModuleNotFound {
+        /// The module.
         module: String,
+        /// The version.
         version: String,
+        /// The reason.
         reason: String,
     },
 
     #[error("import cycle detected: {}", stack.join(" -> "))]
-    ImportCycle { stack: Vec<String> },
+    /// The import cycle variant.
+    ImportCycle {
+        /// The stack.
+        stack: Vec<String>,
+    },
 
     #[error("ambiguous import: found package {import_path} in multiple locations:\n\t{}", candidates.join("\n\t"))]
+    /// The ambiguous import variant.
     AmbiguousImport {
+        /// The import path.
         import_path: String,
+        /// The candidates.
         candidates: Vec<String>,
     },
 
     #[error("invalid path '{}': {reason}", rawarg::decode(.path.as_os_str()))]
-    InvalidPath { path: PathBuf, reason: String },
+    /// The invalid path variant.
+    InvalidPath {
+        /// The path.
+        path: PathBuf,
+        /// The reason.
+        reason: String,
+    },
 
     #[error("OCI registry error for '{host}': {message}")]
+    /// The registry error variant.
     RegistryError {
+        /// The host.
         host: String,
+        /// The status.
         status: Option<u16>,
+        /// The message.
         message: String,
     },
 
     #[error("bad value for registry: {0}")]
+    /// The registry config variant.
     RegistryConfig(String),
 
     #[error("cannot read registry configuration '{}': {}", rawarg::decode(.0.path.as_os_str()), .0.message)]
+    /// The registry config file variant.
     RegistryConfigFile(#[source] VfsError),
 
     #[error("module cache error at '{}': {message}", path.display())]
-    CacheError { path: PathBuf, message: String },
+    /// The cache error variant.
+    CacheError {
+        /// The path.
+        path: PathBuf,
+        /// The message.
+        message: String,
+    },
 
     #[error("module archive error: {message}")]
-    ZipError { message: String },
+    /// The zip error variant.
+    ZipError {
+        /// The message.
+        message: String,
+    },
 
     #[error("registry authentication error: {message}")]
-    AuthError { message: String },
+    /// The auth error variant.
+    AuthError {
+        /// The message.
+        message: String,
+    },
 
     /// A diagnostic with source location and presentation already included.
     #[error("{0}")]

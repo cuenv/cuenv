@@ -11,6 +11,10 @@ use super::pkgload::{DefaultMajor, PackageRequirements};
 use super::{Registry, TidyError, mvs};
 
 /// Ports modfile.DepVersions.
+///
+/// # Errors
+///
+/// Returns an error if dep versions fails.
 pub fn dep_versions(file: &ModuleFile) -> Result<Vec<Version>, TidyError> {
     let mut versions = file
         .deps
@@ -25,6 +29,10 @@ pub fn dep_versions(file: &ModuleFile) -> Result<Vec<Version>, TidyError> {
 ///
 /// Includes the main module and uses explicit major defaults. Package loading's
 /// `ModuleFile::resolve_dep` also infers a unique dependency major or reports ambiguity.
+///
+/// # Errors
+///
+/// Returns an error if module for import path fails.
 pub fn module_for_import_path(
     file: &ModuleFile,
     import: &str,

@@ -13,37 +13,58 @@ pub enum ExportError {
     /// Encountered a CUE bottom (`_|_`) value during concrete export.
     #[error("{prefix}bottom error ({kind:?}): {message}", prefix = fmt_path_prefix(.path))]
     Bottom {
+        /// The path.
         path: String,
+        /// The kind.
         kind: BottomKind,
+        /// The message.
         message: String,
+        /// The span.
         span: Span,
     },
 
     /// Encountered an incomplete / non-concrete value when concrete data was required.
     #[error("{prefix}incomplete value: {detail}", prefix = fmt_path_prefix(.path))]
     Incomplete {
+        /// The path.
         path: String,
+        /// The kind.
         kind: ValueKind,
+        /// The detail.
         detail: String,
     },
 
     /// Encountered an unfulfilled required field (`foo!`) during concrete data export.
     #[error("{prefix}field is required but not present", prefix = fmt_path_prefix(.path))]
-    RequiredField { path: String },
+    RequiredField {
+        /// The path.
+        path: String,
+    },
 
     /// Encountered a disjunction with no unique default when concrete data was required.
     #[error("{prefix}incomplete value: disjunction has no unique default", prefix = fmt_path_prefix(.path))]
-    AmbiguousDisjunction { path: String },
+    AmbiguousDisjunction {
+        /// The path.
+        path: String,
+    },
 
     /// Encountered a non-string value when exporting as `--out text`.
     #[error("{prefix}cannot export {actual:?} as text (expected concrete string)", prefix = fmt_path_prefix(.path))]
-    InvalidTextType { path: String, actual: ValueKind },
+    InvalidTextType {
+        /// The path.
+        path: String,
+        /// The actual.
+        actual: ValueKind,
+    },
 
     /// Value kind cannot be represented in the target output format.
     #[error("{prefix}unsupported value kind {kind:?} for {format} export", prefix = fmt_path_prefix(.path))]
     UnsupportedValue {
+        /// The format.
         format: ExportFormat,
+        /// The path.
         path: String,
+        /// The kind.
         kind: ValueKind,
     },
 

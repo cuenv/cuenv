@@ -29,9 +29,13 @@ define_idx! {
 /// Evaluation progress state for demand-driven memoization & cycle detection.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EvalState {
+    /// The unstarted variant.
     Unstarted,
+    /// The evaluating variant.
     Evaluating,
+    /// The struct expanding variant.
     StructExpanding,
+    /// The evaluated variant.
     Evaluated,
 }
 
@@ -47,29 +51,47 @@ pub enum CloseMode {
     },
     /// A literal contributed by one declaration of a multiply declared definition.
     DefinitionPart {
+        /// The definition.
         definition: VertexId,
+        /// The allow embedding siblings.
         allow_embedding_siblings: bool,
+        /// The inherited.
         inherited: bool,
     },
     /// A field of a closed definition stays closed through ordinary selections.
     /// A postfix spread can explicitly open it.
-    InheritedClosed { allow_embedding_siblings: bool },
+    InheritedClosed {
+        /// The allow embedding siblings.
+        allow_embedding_siblings: bool,
+    },
     /// Explicit `close(expr)` closes only the outermost struct (`from_enclosing_def = false`).
     ShallowClosed,
     /// Struct literals in one close call admit each other's fields, including
     /// fields produced later by conditional declarations.
-    CloseCall { call: HirExprId, env: EnvId },
+    CloseCall {
+        /// The call.
+        call: HirExprId,
+        /// The env.
+        env: EnvId,
+    },
     /// Explicit `expr...` (`PostfixOpen`): opens the outermost struct and inherited closedness
     /// from its own definition, while explicit nested `#SubDef`s stay closed.
-    PostfixOpened { allow_embedding_siblings: bool },
+    PostfixOpened {
+        /// The allow embedding siblings.
+        allow_embedding_siblings: bool,
+    },
     /// Structural wrapper that avoids closing this struct literal itself while propagating
     /// `InheritedClosed` to its children (used for comprehension yields and `&` under `#Def`).
-    InheritedChildren { allow_embedding_siblings: bool },
+    InheritedChildren {
+        /// The allow embedding siblings.
+        allow_embedding_siblings: bool,
+    },
 }
 
 impl CloseMode {
     #[inline]
     #[must_use]
+    /// Returns the fn.
     pub const fn is_closed(self) -> bool {
         matches!(
             self,
@@ -83,6 +105,7 @@ impl CloseMode {
 
     #[inline]
     #[must_use]
+    /// Returns the fn.
     pub const fn is_inherited_closed(self) -> bool {
         matches!(
             self,
@@ -143,10 +166,15 @@ pub enum ConjunctSource {
 /// A single conjunct attached to a [`Vertex`].
 #[derive(Clone, Debug)]
 pub struct Conjunct {
+    /// The env.
     pub env: EnvId,
+    /// The source.
     pub source: ConjunctSource,
+    /// The close mode.
     pub close_mode: CloseMode,
+    /// The span.
     pub span: Span,
+    /// The caller env.
     pub caller_env: Option<EnvId>,
 }
 
@@ -179,10 +207,16 @@ pub struct RegexCache {
 
 impl RegexCache {
     #[must_use]
+    /// Creates a new instance.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Compiles.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if compile fails.
     pub fn compile(&mut self, pattern: &str) -> Result<Regex, String> {
         if let Some(res) = self.entries.get(pattern) {
             return res.clone();
@@ -193,6 +227,10 @@ impl RegexCache {
     }
 
     /// Checks that `pattern` compiles (caching the result) without cloning the `Regex`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if validate fails.
     pub fn validate(&mut self, pattern: &str) -> Result<(), String> {
         if !self.entries.contains_key(pattern) {
             let compiled = global_compile_regex(pattern);
@@ -204,6 +242,11 @@ impl RegexCache {
         }
     }
 
+    /// Returns whether match holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if is match fails.
     pub fn is_match(&mut self, pattern: &str, text: &str) -> Result<bool, String> {
         if let Some(res) = self.entries.get(pattern) {
             return match res {
@@ -310,8 +353,11 @@ pub fn translate_re2_pattern(pattern: &str) -> Cow<'_, str> {
 pub enum SlotSource {
     /// Unevaluated `let` expression evaluated lazily on demand.
     LetExpr {
+        /// The expr.
         expr: HirExprId,
+        /// The cached.
         cached: Option<VertexId>,
+        /// The evaluating.
         evaluating: bool,
     },
     /// Directly bound vertex (comprehension `for` value, pattern value alias, etc.).
@@ -322,15 +368,20 @@ pub enum SlotSource {
     Int(CueInt),
     /// Alias targeting a concrete field's unified value in `struct_vertex`.
     FieldValue {
+        /// The struct vertex.
         struct_vertex: VertexId,
+        /// The label.
         label: LabelId,
     },
     /// Alias targeting a concrete field's label string.
     FieldLabel(String),
     /// Alias targeting a dynamic field's computed key or value.
     DynamicAlias {
+        /// The struct vertex.
         struct_vertex: VertexId,
+        /// The dyn idx.
         dyn_idx: usize,
+        /// The is label.
         is_label: bool,
     },
 }
@@ -338,20 +389,31 @@ pub enum SlotSource {
 /// Lexical or package evaluation environment frame matching `rscue-hir` `ScopeFrame` depths.
 #[derive(Clone, Debug)]
 pub struct EnvFrame {
+    /// The kind.
     pub kind: ScopeKind,
+    /// The parent.
     pub parent: Option<EnvId>,
+    /// The vertex.
     pub vertex: Option<VertexId>,
+    /// The pkg id.
     pub pkg_id: PkgId,
+    /// The eval pkg.
     pub eval_pkg: Option<usize>,
+    /// The hir struct.
     pub hir_struct: Option<HirStructId>,
+    /// The lets.
     pub lets: SmallVec<[(u32, SlotSource); 4]>,
+    /// The aliases.
     pub aliases: SmallVec<[(u32, SlotSource); 4]>,
+    /// The close mode.
     pub close_mode: CloseMode,
+    /// The closed group.
     pub closed_group: Option<EnvId>,
 }
 
 impl EnvFrame {
     #[inline]
+    /// Finds let mut.
     pub fn find_let_mut(&mut self, slot: u32) -> Option<&mut SlotSource> {
         self.lets
             .iter_mut()
@@ -359,6 +421,7 @@ impl EnvFrame {
     }
 
     #[inline]
+    /// Finds alias mut.
     pub fn find_alias_mut(&mut self, slot: u32) -> Option<&mut SlotSource> {
         self.aliases
             .iter_mut()
@@ -369,25 +432,35 @@ impl EnvFrame {
 /// Single unary bound constraint (`!=`, `<`, `<=`, `>`, `>=`, `=~`, `!~`) with an evaluated RHS.
 #[derive(Clone, Debug)]
 pub struct BoundConstraint {
+    /// The op.
     pub op: BoundOp,
+    /// The rhs.
     pub rhs: BoundRhs,
+    /// The span.
     pub span: Span,
 }
 
 /// RHS value stored inside a [`BoundConstraint`].
 #[derive(Clone, Debug)]
 pub enum BoundRhs {
+    /// The null variant.
     Null,
+    /// The bool variant.
     Bool(bool),
+    /// The int variant.
     Int(CueInt),
+    /// The float variant.
     Float(CueFloat),
+    /// The string variant.
     String(String),
+    /// The bytes variant.
     Bytes(Vec<u8>),
     /// Arbitrary fallback vertex for `!= struct` / `!= list` / symbolic comparisons.
     Vertex(VertexId),
 }
 
 impl BoundRhs {
+    /// Creates a value from value.
     pub fn from_value(v: &VertexValue, vid: Option<VertexId>) -> Option<Self> {
         match v {
             VertexValue::Null => Some(Self::Null),
@@ -413,20 +486,25 @@ impl BoundRhs {
 /// Unconstrained-base bound list (e.g. `!= null`).
 #[derive(Clone, Debug)]
 pub struct BoundData {
+    /// The constraints.
     pub constraints: SmallVec<[BoundConstraint; 2]>,
+    /// The validators.
     pub validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
 }
 
 /// Single branch inside a [`DisjunctionData`].
 #[derive(Copy, Clone, Debug)]
 pub struct DisjunctBranch {
+    /// The is default.
     pub is_default: bool,
+    /// The vertex.
     pub vertex: VertexId,
 }
 
 /// Disjunction value paired with optional resolved default per CUE rules `U0`–`U2`, `D0`–`D2`, `M0`–`M3`.
 #[derive(Clone, Debug)]
 pub struct DisjunctionData {
+    /// The variants.
     pub variants: SmallVec<[DisjunctBranch; 4]>,
     /// Resolved default branch/value when at least one valid default exists (Rule `U1`/`U2`/`D1`/`D2`).
     /// `None` if unmarked or if defaults conflicted to `_|_` (`(*1|2) & (1|*2)`), or if multiple
@@ -439,9 +517,13 @@ pub struct DisjunctionData {
 /// Field slot inside [`StructData`].
 #[derive(Clone, Debug)]
 pub struct FieldSlot {
+    /// The label.
     pub label: LabelId,
+    /// The constraint.
     pub constraint: FieldConstraint,
+    /// The attrs.
     pub attrs: SmallVec<[Arc<Attr>; 2]>,
+    /// The value.
     pub value: VertexId,
     /// Origin conjunct spans/metadata for closedness & diagnostics.
     pub from_embedding: bool,
@@ -450,38 +532,61 @@ pub struct FieldSlot {
 /// Pattern constraint entry `[pattern]: value` attached to a [`StructData`].
 #[derive(Clone, Debug)]
 pub struct PatternEntry {
+    /// The pattern.
     pub pattern: VertexId,
+    /// The template expr.
     pub template_expr: HirExprId,
+    /// The env.
     pub env: EnvId,
+    /// The key alias.
     pub key_alias: Option<(u32, LabelId, Span)>,
+    /// The value alias.
     pub value_alias: Option<(u32, LabelId, Span)>,
+    /// The close mode.
     pub close_mode: CloseMode,
+    /// The span.
     pub span: Span,
 }
 
 /// Dynamic field entry `(expr): value` or `"\(k)": value` pending or resolved on a struct.
 #[derive(Clone, Debug)]
 pub struct DynamicFieldEntry {
+    /// The key expr.
     pub key_expr: HirExprId,
+    /// The value expr.
     pub value_expr: HirExprId,
+    /// The constraint.
     pub constraint: FieldConstraint,
+    /// The env.
     pub env: EnvId,
+    /// The attrs.
     pub attrs: SmallVec<[Arc<Attr>; 2]>,
+    /// The key alias.
     pub key_alias: Option<(u32, LabelId, Span)>,
+    /// The value alias.
     pub value_alias: Option<(u32, LabelId, Span)>,
+    /// The close mode.
     pub close_mode: CloseMode,
+    /// The span.
     pub span: Span,
+    /// The comp root span.
     pub comp_root_span: Option<Span>,
+    /// The owner cs.
     pub owner_cs: Option<usize>,
+    /// The resolved key.
     pub resolved_key: Option<String>,
+    /// The resolved vertex.
     pub resolved_vertex: Option<VertexId>,
 }
 
 /// Closedness set contributed by one closed schema literal or `close(...)` call.
 #[derive(Clone, Debug)]
 pub struct ClosedSet {
+    /// The allowed fields.
     pub allowed_fields: SmallVec<[LabelId; 8]>,
+    /// The patterns.
     pub patterns: SmallVec<[VertexId; 2]>,
+    /// The is open.
     pub is_open: bool,
     /// Definition identity for literals contributed by separate declarations.
     pub definition: Option<VertexId>,
@@ -499,6 +604,7 @@ pub struct ClosedSet {
     pub closed_group: Option<EnvId>,
     /// Enclosing conjunction `EnvId`s of parent definitions refining this instantiated definition.
     pub parent_groups: SmallVec<[EnvId; 2]>,
+    /// The span.
     pub span: Span,
 }
 
@@ -506,35 +612,51 @@ pub struct ClosedSet {
 /// used by CUE's topological field merge sort (`toposort_fields`).
 #[derive(Clone, Debug)]
 pub struct FieldChain {
+    /// The file.
     pub file: rscue_core::FileId,
+    /// The pos.
     pub pos: u32,
+    /// The is explicit.
     pub is_explicit: bool,
+    /// The is comp.
     pub is_comp: bool,
+    /// The is for.
     pub is_for: bool,
+    /// The labels.
     pub labels: SmallVec<[LabelId; 8]>,
 }
 
 /// Evaluated struct representation.
 #[derive(Clone, Debug, Default)]
 pub struct StructData {
+    /// The fields.
     pub fields: Vec<FieldSlot>,
+    /// The field index.
     pub field_index: Option<Box<FxHashMap<LabelId, usize>>>,
     /// Ordered regular field chains per conjunct/comprehension for CUE's topological field merge sort.
     pub field_chains: SmallVec<[FieldChain; 1]>,
     /// Optional export permutation of `fields` indices produced by `toposort_fields`
     /// (Go CUE uses insertion order for comprehension iteration and toposort order for export).
     pub export_order: Vec<usize>,
+    /// The origin structs.
     pub origin_structs: SmallVec<[HirStructId; 2]>,
+    /// The patterns.
     pub patterns: Vec<PatternEntry>,
+    /// The dynamic fields.
     pub dynamic_fields: Vec<DynamicFieldEntry>,
+    /// The attrs.
     pub attrs: Vec<Attr>,
+    /// The closed sets.
     pub closed_sets: SmallVec<[ClosedSet; 1]>,
+    /// The has ellipsis.
     pub has_ellipsis: bool,
     /// A conditional declaration or computed name is still unresolved.
     pub has_pending_fields: bool,
+    /// The is closed.
     pub is_closed: bool,
     /// Scalar/list/bound value when struct contains a non-struct embedding alongside definitions/hidden fields.
     pub embedded_scalar: Option<Box<VertexValue>>,
+    /// The validators.
     pub validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
 }
 
@@ -803,6 +925,7 @@ impl StructData {
         out
     }
 
+    /// Returns the iter export fields.
     pub fn iter_export_fields(&self) -> impl Iterator<Item = &FieldSlot> {
         let use_perm = self.export_order.len() == self.fields.len();
         (0..self.fields.len()).map(move |i| {
@@ -814,6 +937,7 @@ impl StructData {
         })
     }
 
+    /// Returns the iter export fields with.
     pub fn iter_export_fields_with<'a>(
         &'a self,
         order: &'a [usize],
@@ -828,6 +952,7 @@ impl StructData {
         })
     }
 
+    /// Returns the rebuild field index.
     pub fn rebuild_field_index(&mut self) {
         if self.fields.len() <= 8 {
             self.field_index = None;
@@ -846,6 +971,7 @@ impl StructData {
         self.field_index = Some(map);
     }
 
+    /// Ensures field.
     pub fn ensure_field(
         &mut self,
         label: LabelId,
@@ -890,12 +1016,14 @@ impl StructData {
         }
     }
 
+    /// Pushes attr.
     pub fn push_attr(&mut self, attr: Attr) {
         if !self.attrs.iter().any(|a| a.raw == attr.raw) {
             self.attrs.push(attr);
         }
     }
 
+    /// Pushes field attr.
     pub fn push_field_attr(&mut self, slot_idx: usize, attr: Arc<Attr>) {
         let slot = &mut self.fields[slot_idx];
         if !slot.attrs.iter().any(|a| a.raw == attr.raw) {
@@ -905,6 +1033,7 @@ impl StructData {
 
     #[inline]
     #[must_use]
+    /// Gets field.
     pub fn get_field(&self, label: LabelId) -> Option<&FieldSlot> {
         if let Some(ref map) = self.field_index {
             map.get(&label).map(|&i| &self.fields[i])
@@ -914,6 +1043,7 @@ impl StructData {
     }
 
     #[inline]
+    /// Gets field mut.
     pub fn get_field_mut(&mut self, label: LabelId) -> Option<&mut FieldSlot> {
         if let Some(ref map) = self.field_index {
             map.get(&label).copied().map(|i| &mut self.fields[i])
@@ -941,9 +1071,13 @@ pub const fn merge_field_constraint(a: FieldConstraint, b: FieldConstraint) -> F
 /// Evaluated list representation.
 #[derive(Clone, Debug, Default)]
 pub struct ListData {
+    /// The elems.
     pub elems: Vec<VertexId>,
+    /// The is open.
     pub is_open: bool,
+    /// The open elem.
     pub open_elem: Option<VertexId>,
+    /// The validators.
     pub validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
 }
 
@@ -951,10 +1085,15 @@ pub struct ListData {
 #[derive(Clone, Debug)]
 pub enum BuiltinTarget {
     /// Imported standard library package namespace (e.g. `strings`).
-    StdlibPkg { import_path: String },
+    StdlibPkg {
+        /// The import path.
+        import_path: String,
+    },
     /// Imported external CUE package root vertex.
     CuePackage {
+        /// The pkg idx.
         pkg_idx: usize,
+        /// The root vertex.
         root_vertex: VertexId,
     },
     /// Specific callable/validator builtin from stdlib.
@@ -966,86 +1105,123 @@ pub enum BuiltinTarget {
 /// Evaluated lattice value held inside a [`Vertex`].
 #[derive(Clone, Debug)]
 pub enum VertexValue {
+    /// The top variant.
     Top,
+    /// The bottom variant.
     Bottom(BottomPayload),
+    /// The null variant.
     Null,
+    /// The bool variant.
     Bool(Option<bool>),
+    /// The int variant.
     Int {
+        /// The concrete.
         concrete: Option<CueInt>,
+        /// The bounds.
         bounds: Vec<BoundConstraint>,
+        /// The validators.
         validators: Vec<Arc<dyn ValidatorConstraint>>,
     },
+    /// The float variant.
     Float {
+        /// The concrete.
         concrete: Option<CueFloat>,
+        /// The bounds.
         bounds: Vec<BoundConstraint>,
+        /// The validators.
         validators: Vec<Arc<dyn ValidatorConstraint>>,
     },
+    /// The number variant.
     Number {
+        /// The bounds.
         bounds: Vec<BoundConstraint>,
+        /// The validators.
         validators: Vec<Arc<dyn ValidatorConstraint>>,
     },
+    /// The string variant.
     String {
+        /// The concrete.
         concrete: Option<String>,
+        /// The bounds.
         bounds: Vec<BoundConstraint>,
+        /// The validators.
         validators: Vec<Arc<dyn ValidatorConstraint>>,
     },
+    /// The bytes variant.
     Bytes {
+        /// The concrete.
         concrete: Option<Vec<u8>>,
+        /// The bounds.
         bounds: Vec<BoundConstraint>,
+        /// The validators.
         validators: Vec<Arc<dyn ValidatorConstraint>>,
     },
+    /// The struct variant.
     Struct(Arc<StructData>),
+    /// The list variant.
     List(Arc<ListData>),
+    /// The bound variant.
     Bound(Box<BoundData>),
+    /// The disjunction variant.
     Disjunction(Arc<DisjunctionData>),
+    /// The validator variant.
     Validator(Vec<Arc<dyn ValidatorConstraint>>),
+    /// The builtin variant.
     Builtin(BuiltinTarget),
 }
 
 impl VertexValue {
     #[inline]
     #[must_use]
+    /// Returns the struct val.
     pub fn struct_val(st: StructData) -> Self {
         Self::Struct(Arc::new(st))
     }
 
     #[inline]
     #[must_use]
+    /// Lists val.
     pub fn list_val(list: ListData) -> Self {
         Self::List(Arc::new(list))
     }
 
     #[inline]
     #[must_use]
+    /// Returns the disj val.
     pub fn disj_val(disj: DisjunctionData) -> Self {
         Self::Disjunction(Arc::new(disj))
     }
 
     #[inline]
     #[must_use]
+    /// Returns the bound val.
     pub fn bound_val(bound: BoundData) -> Self {
         Self::Bound(Box::new(bound))
     }
 
     #[inline]
     #[must_use]
+    /// Converts to struct owned.
     pub fn into_struct_owned(arc: Arc<StructData>) -> StructData {
         Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone())
     }
 
     #[inline]
     #[must_use]
+    /// Converts to disjunction owned.
     pub fn into_disjunction_owned(arc: Arc<DisjunctionData>) -> DisjunctionData {
         Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone())
     }
 
     #[inline]
+    /// Returns the bottom.
     pub fn bottom(kind: BottomKind, message: impl Into<String>, span: Span) -> Self {
         Self::Bottom(BottomPayload::new(kind, message, span))
     }
 
     #[inline]
     #[must_use]
+    /// Returns the int type.
     pub fn int_type() -> Self {
         Self::Int {
             concrete: None,
@@ -1056,6 +1232,7 @@ impl VertexValue {
 
     #[inline]
     #[must_use]
+    /// Returns the int.
     pub fn int(v: CueInt) -> Self {
         Self::Int {
             concrete: Some(v),
@@ -1066,6 +1243,7 @@ impl VertexValue {
 
     #[inline]
     #[must_use]
+    /// Returns the float type.
     pub fn float_type() -> Self {
         Self::Float {
             concrete: None,
@@ -1076,6 +1254,7 @@ impl VertexValue {
 
     #[inline]
     #[must_use]
+    /// Returns the float.
     pub fn float(v: CueFloat) -> Self {
         Self::Float {
             concrete: Some(v),
@@ -1086,6 +1265,7 @@ impl VertexValue {
 
     #[inline]
     #[must_use]
+    /// Returns the number type.
     pub fn number_type() -> Self {
         Self::Number {
             bounds: Vec::new(),
@@ -1095,6 +1275,7 @@ impl VertexValue {
 
     #[inline]
     #[must_use]
+    /// Returns the string type.
     pub fn string_type() -> Self {
         Self::String {
             concrete: None,
@@ -1104,6 +1285,7 @@ impl VertexValue {
     }
 
     #[inline]
+    /// Returns the string.
     pub fn string(v: impl Into<String>) -> Self {
         Self::String {
             concrete: Some(v.into()),
@@ -1114,6 +1296,7 @@ impl VertexValue {
 
     #[inline]
     #[must_use]
+    /// Returns the bytes type.
     pub fn bytes_type() -> Self {
         Self::Bytes {
             concrete: None,
@@ -1123,6 +1306,7 @@ impl VertexValue {
     }
 
     #[inline]
+    /// Returns the bytes.
     pub fn bytes(v: impl Into<Vec<u8>>) -> Self {
         Self::Bytes {
             concrete: Some(v.into()),
@@ -1133,18 +1317,21 @@ impl VertexValue {
 
     #[inline]
     #[must_use]
+    /// Returns whether bottom holds.
     pub fn is_bottom(&self) -> bool {
         matches!(self, Self::Bottom(_))
     }
 
     #[inline]
     #[must_use]
+    /// Returns whether hard bottom holds.
     pub fn is_hard_bottom(&self) -> bool {
         matches!(self, Self::Bottom(b) if b.is_hard_error())
     }
 
     #[inline]
     #[must_use]
+    /// Returns whether top holds.
     pub fn is_top(&self) -> bool {
         matches!(self, Self::Top)
     }
@@ -1177,21 +1364,29 @@ impl VertexValue {
     }
 }
 
+/// The mat regular constant.
 pub const MAT_REGULAR: u8 = 1 << 0;
+/// The mat full constant.
 pub const MAT_FULL: u8 = 1 << 1;
+/// The mat no hard bottom constant.
 pub const MAT_NO_HARD_BOTTOM: u8 = 1 << 2;
 
 /// A demand-driven, memoized CUE evaluation node in [`EvalArena`].
 #[derive(Clone, Debug)]
 pub struct Vertex {
+    /// The conjuncts.
     pub conjuncts: SmallVec<[Conjunct; 1]>,
+    /// The state.
     pub state: EvalState,
+    /// The value.
     pub value: VertexValue,
+    /// The span.
     pub span: Span,
     /// Optional HIR struct identity for structural cycle detection across ancestors.
     pub origin_structs: SmallVec<[HirStructId; 2]>,
     /// `true` if this vertex represents an explicitly optional field (`?`).
     pub is_optional_field: bool,
+    /// The is definition.
     pub is_definition: bool,
     /// `true` if this vertex represents a required field (`!`) without a concrete/non-required value.
     pub is_required_field: bool,
@@ -1211,6 +1406,7 @@ pub struct Vertex {
 
 impl Vertex {
     #[must_use]
+    /// Creates a new instance.
     pub fn new(span: Span) -> Self {
         Self {
             conjuncts: SmallVec::new(),
@@ -1231,6 +1427,7 @@ impl Vertex {
     }
 
     #[must_use]
+    /// Sets the value.
     pub fn with_value(value: VertexValue, span: Span) -> Self {
         Self {
             conjuncts: SmallVec::new(),
@@ -1251,6 +1448,7 @@ impl Vertex {
     }
 
     #[inline]
+    /// Resets unstarted.
     pub fn reset_unstarted(&mut self) {
         self.state = EvalState::Unstarted;
         self.value = VertexValue::Top;
@@ -1290,11 +1488,17 @@ impl Vertex {
 /// Metadata for a compiled package registered inside the evaluation session.
 #[derive(Clone, Debug)]
 pub struct EvalPackageEntry {
+    /// The canonical key.
     pub canonical_key: String,
+    /// The pkg id.
     pub pkg_id: PkgId,
+    /// The hir pkg.
     pub hir_pkg: HirPackageId,
+    /// The root vertex.
     pub root_vertex: VertexId,
+    /// The root env.
     pub root_env: EnvId,
+    /// The allow embedding siblings.
     pub allow_embedding_siblings: bool,
     /// Mapping from raw import string in `ImportRef` (including `:pkg` qualifier) to target.
     pub import_targets: FxHashMap<String, ResolvedImportEntry>,
@@ -1303,15 +1507,20 @@ pub struct EvalPackageEntry {
 /// Resolved import target for an [`rscue_hir::ImportRef`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedImportEntry {
+    /// The stdlib variant.
     Stdlib(String),
+    /// The package variant.
     Package(usize),
 }
 
 /// Central contiguous arena storing all vertices, environment frames, and regex cache.
 #[derive(Debug, Default)]
 pub struct EvalArena {
+    /// The vertices.
     pub vertices: VecArena<VertexId, Vertex>,
+    /// The envs.
     pub envs: VecArena<EnvId, EnvFrame>,
+    /// The regex cache.
     pub regex_cache: RegexCache,
     /// Active (count, schemas, subject) triples for recursive matchN probes.
     pub(crate) active_matches: SmallVec<[(VertexId, VertexId, VertexId); 4]>,
@@ -1330,6 +1539,7 @@ impl Clone for EvalArena {
 
 impl EvalArena {
     #[must_use]
+    /// Creates a new instance.
     pub fn new() -> Self {
         Self {
             vertices: VecArena::with_capacity(256),
@@ -1340,6 +1550,7 @@ impl EvalArena {
     }
 
     #[must_use]
+    /// Sets the capacity hint.
     pub fn with_capacity_hint(hir_expr_count: usize) -> Self {
         Self {
             vertices: VecArena::with_capacity(hir_expr_count.clamp(256, 4096)),
@@ -1350,16 +1561,19 @@ impl EvalArena {
     }
 
     #[inline]
+    /// Allocates vertex.
     pub fn alloc_vertex(&mut self, v: Vertex) -> VertexId {
         self.vertices.alloc(v)
     }
 
     #[inline]
+    /// Allocates val.
     pub fn alloc_val(&mut self, value: VertexValue, span: Span) -> VertexId {
         self.vertices.alloc(Vertex::with_value(value, span))
     }
 
     #[inline]
+    /// Allocates conjunct.
     pub fn alloc_conjunct(&mut self, conjunct: Conjunct) -> VertexId {
         let mut v = Vertex::new(conjunct.span);
         v.conjuncts.push(conjunct);
@@ -1368,27 +1582,32 @@ impl EvalArena {
 
     #[inline]
     #[must_use]
+    /// Returns the vertex.
     pub fn vertex(&self, id: VertexId) -> &Vertex {
         self.vertices.get(id)
     }
 
     #[inline]
+    /// Returns the vertex mut.
     pub fn vertex_mut(&mut self, id: VertexId) -> &mut Vertex {
         self.vertices.get_mut(id)
     }
 
     #[inline]
+    /// Allocates env.
     pub fn alloc_env(&mut self, frame: EnvFrame) -> EnvId {
         self.envs.alloc(frame)
     }
 
     #[inline]
     #[must_use]
+    /// Returns the env.
     pub fn env(&self, id: EnvId) -> &EnvFrame {
         self.envs.get(id)
     }
 
     #[inline]
+    /// Returns the env mut.
     pub fn env_mut(&mut self, id: EnvId) -> &mut EnvFrame {
         self.envs.get_mut(id)
     }

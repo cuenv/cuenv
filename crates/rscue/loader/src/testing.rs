@@ -142,11 +142,15 @@ impl DirectAuth {
 /// A request the mock received.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedRequest {
+    /// The method.
     pub method: String,
     /// Path and query.
     pub target: String,
+    /// The authorization.
     pub authorization: Option<String>,
+    /// The accept.
     pub accept: Vec<String>,
+    /// The body.
     pub body: String,
 }
 
@@ -154,13 +158,19 @@ pub struct RecordedRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TokenCredential {
     /// `GET /token` with this Basic `Authorization` header.
-    Basic { username: String, password: String },
+    Basic {
+        /// The username.
+        username: String,
+        /// The password.
+        password: String,
+    },
     /// `POST /token` with `grant_type=refresh_token` and this refresh token.
     RefreshToken(String),
 }
 
 impl TokenCredential {
     #[must_use]
+    /// Returns the basic.
     pub fn basic(username: &str, password: &str) -> Self {
         Self::Basic {
             username: username.to_owned(),
@@ -172,20 +182,28 @@ impl TokenCredential {
 /// A refresh grant `POST /login/oauth/token` accepts (CUE registry OAuth, used by `cue login`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OAuthRefresh {
+    /// The refresh token.
     pub refresh_token: String,
+    /// The access token.
     pub access_token: String,
+    /// The expires in.
     pub expires_in: u64,
 }
 
 /// An OAuth device authorization `POST /login/device/code` starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceLogin {
+    /// The device code.
     pub device_code: String,
+    /// The user code.
     pub user_code: String,
     /// Issued once the device code is polled after `pending_polls` "authorization_pending" answers.
     pub access_token: String,
+    /// The refresh token.
     pub refresh_token: String,
+    /// The expires in.
     pub expires_in: u64,
+    /// The pending polls.
     pub pending_polls: usize,
 }
 
