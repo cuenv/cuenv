@@ -4478,6 +4478,17 @@ pub(crate) fn eval_struct_recipes_with_caller_env<R, B, C, CD, DR>(
     );
 }
 
+/// A seen embedding: expression, environment and recipe-local index.
+type SeenEmb = (HirExprId, Option<EnvId>, Option<usize>);
+
+/// A disjunction split: branches, default flag, index and labels.
+type DisjunctionSplit = (
+    Vec<(bool, VertexId)>,
+    bool,
+    Option<usize>,
+    SmallVec<[LabelId; 8]>,
+);
+
 #[allow(clippy::too_many_arguments)]
 #[expect(
     clippy::expect_used,
@@ -4503,8 +4514,6 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     DR: DefaultResolver,
 {
     let mut emb_idx = 0usize;
-
-    type SeenEmb = (HirExprId, Option<EnvId>, Option<usize>);
 
     {
         let vm = state.arena.vertex_mut(target_vid);
@@ -4637,12 +4646,6 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     }
 
     let mut embedded_scalars: Vec<VertexValue> = Vec::new();
-    type DisjunctionSplit = (
-        Vec<(bool, VertexId)>,
-        bool,
-        Option<usize>,
-        SmallVec<[LabelId; 8]>,
-    );
     let mut disjunction_splits: Vec<DisjunctionSplit> = Vec::new();
     let init_cs_len = match &state.arena.vertex(target_vid).value {
         VertexValue::Struct(s) => s.closed_sets.len(),

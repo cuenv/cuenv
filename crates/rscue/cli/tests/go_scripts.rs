@@ -12,6 +12,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -403,11 +404,11 @@ impl Script {
                 self.stdout = paths
                     .iter()
                     .flat_map(|path| files_under(&self.path(path)))
-                    .map(|file| {
+                    .fold(String::new(), |mut out, file| {
                         let rel = file.strip_prefix(&self.work).unwrap();
-                        format!("{}\n", rel.to_string_lossy().replace('\\', "/"))
-                    })
-                    .collect();
+                        let _ = writeln!(out, "{}", rel.to_string_lossy().replace('\\', "/"));
+                        out
+                    });
                 Ok(())
             }
             _ => Err(format!("unsupported command {name:?}")),

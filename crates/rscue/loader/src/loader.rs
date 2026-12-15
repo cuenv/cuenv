@@ -1268,6 +1268,12 @@ impl<F: FileSystem>
     }
 }
 
+/// A scanned leaf file awaiting package bucketing.
+struct Candidate {
+    path: PathBuf,
+    header: ScannedFileHeader,
+}
+
 impl<F, S, M, B, R> CuePackageLoader<F, S, M, B, R>
 where
     F: FileSystem,
@@ -1482,11 +1488,6 @@ where
         }
 
         let scanned_leaf = self.read_and_scan_files_cached(session, &leaf_candidates)?;
-
-        struct Candidate {
-            path: PathBuf,
-            header: ScannedFileHeader,
-        }
 
         let mut pkg_buckets: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
         let mut pkg_first_file: BTreeMap<String, String> = BTreeMap::new();

@@ -425,9 +425,7 @@ fn check_zip_entries(
     let mut total = 0_u64;
     let mut module_file = false;
     while let Some((raw_name, size)) = read_zip_entry(&mut directory)? {
-        let raw_name = if let Ok(name) = std::str::from_utf8(raw_name) {
-            name
-        } else {
+        let Ok(raw_name) = std::str::from_utf8(raw_name) else {
             let name = String::from_utf8_lossy(raw_name);
             invalid.push(format!(
                 "{name}: malformed file path {}: invalid UTF-8",
@@ -472,6 +470,9 @@ fn check_zip_entries(
     Ok(files)
 }
 
+/// Length of a fixed central-directory file header.
+const HEADER_LEN: usize = 46;
+
 #[expect(
     clippy::expect_used,
     reason = "invariant checked by the surrounding code; the message names it"
@@ -480,7 +481,6 @@ fn read_zip_entry<'a>(directory: &mut &'a [u8]) -> Result<Option<ZipEntry<'a>>, 
     if !directory.starts_with(b"PK\x01\x02") {
         return Ok(None);
     }
-    const HEADER_LEN: usize = 46;
     let header = directory.get(..HEADER_LEN).ok_or_else(invalid_zip)?;
     let field_len = |index| u16::from_le_bytes([header[index], header[index + 1]]) as usize;
     let name_end = HEADER_LEN + field_len(28);

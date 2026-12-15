@@ -157,7 +157,7 @@ impl Entry {
         let mut extra = Record::<28>::new();
         if zip64 {
             extra.u16(ZIP64_EXTRA);
-            extra.u16(u16::try_from((8 * large_count)).unwrap_or(u16::MAX));
+            extra.u16(u16::try_from(8 * large_count).unwrap_or(u16::MAX));
             for size in large {
                 extra.u64(size);
             }

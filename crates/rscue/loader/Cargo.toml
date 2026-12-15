@@ -30,10 +30,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [features]
 # Exposes `rscue_loader::testing` (in-process mock OCI registry) for integration tests.
-test-support = []
+mock-registry = []
 
 [dev-dependencies]
-rscue-loader = { path = ".", features = ["test-support"] }
+rscue-loader = { path = ".", features = ["mock-registry"] }
 tempfile.workspace = true
 
 # rscue-parser stays pre-wired while Wave 1 HeaderScanner decouples syntax parsing.

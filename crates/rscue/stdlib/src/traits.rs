@@ -451,7 +451,7 @@ impl<F> fmt::Debug for FnBuiltin<F> {
             .field("name", &self.qualified)
             .field("mode", &self.mode)
             .field("arity", &self.arity)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -536,7 +536,7 @@ impl<C: fmt::Debug> fmt::Debug for ZeroArgValidatorBuiltin<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ZeroArgValidatorBuiltin")
             .field("name", &self.qualified)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -658,7 +658,7 @@ impl<F> fmt::Debug for ParameterizedValidatorBuiltin<F> {
         f.debug_struct("ParameterizedValidatorBuiltin")
             .field("name", &self.qualified)
             .field("constraint_arity", &self.constraint_arity)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

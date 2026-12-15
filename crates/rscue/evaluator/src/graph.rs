@@ -662,6 +662,50 @@ pub struct StructData {
     pub validators: SmallVec<[Arc<dyn ValidatorConstraint>; 2]>,
 }
 
+// Tarjan's Strongly Connected Components (matches Go CUE `toposort/scc.go` + `graph.go`)
+struct TarjanState {
+    index: usize,
+    indices: Vec<Option<usize>>,
+    lowlink: Vec<usize>,
+    on_stack: Vec<bool>,
+    stack: Vec<usize>,
+    sccs: Vec<Vec<usize>>,
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
+fn strongconnect(v: usize, adj: &[SmallVec<[usize; 2]>], st: &mut TarjanState) {
+    let v_idx = st.index;
+    st.indices[v] = Some(v_idx);
+    st.lowlink[v] = v_idx;
+    st.index += 1;
+    st.stack.push(v);
+    st.on_stack[v] = true;
+
+    for &w in &adj[v] {
+        if st.indices[w].is_none() {
+            strongconnect(w, adj, st);
+            st.lowlink[v] = st.lowlink[v].min(st.lowlink[w]);
+        } else if st.on_stack[w] {
+            st.lowlink[v] = st.lowlink[v].min(st.indices[w].unwrap());
+        }
+    }
+
+    if st.lowlink[v] == v_idx {
+        let mut comp = Vec::new();
+        while let Some(w) = st.stack.pop() {
+            st.on_stack[w] = false;
+            comp.push(w);
+            if w == v {
+                break;
+            }
+        }
+        st.sccs.push(comp);
+    }
+}
+
 impl StructData {
     /// Computes Go CUE's topological merge order (`internal/core/toposort`) into `export_order`
     /// while leaving `fields` in Arc insertion order (used by comprehension iteration).
@@ -673,40 +717,6 @@ impl StructData {
     /// Returns an empty `Vec` when insertion order in `self.fields` already matches export order.
     #[must_use]
     pub fn compute_export_order(&self, interner: &rscue_core::FxInterner) -> Vec<usize> {
-        #[expect(
-            clippy::unwrap_used,
-            reason = "invariant checked by the surrounding code; the message names it"
-        )]
-        fn strongconnect(v: usize, adj: &[SmallVec<[usize; 2]>], st: &mut TarjanState) {
-            let v_idx = st.index;
-            st.indices[v] = Some(v_idx);
-            st.lowlink[v] = v_idx;
-            st.index += 1;
-            st.stack.push(v);
-            st.on_stack[v] = true;
-
-            for &w in &adj[v] {
-                if st.indices[w].is_none() {
-                    strongconnect(w, adj, st);
-                    st.lowlink[v] = st.lowlink[v].min(st.lowlink[w]);
-                } else if st.on_stack[w] {
-                    st.lowlink[v] = st.lowlink[v].min(st.indices[w].unwrap());
-                }
-            }
-
-            if st.lowlink[v] == v_idx {
-                let mut comp = Vec::new();
-                while let Some(w) = st.stack.pop() {
-                    st.on_stack[w] = false;
-                    comp.push(w);
-                    if w == v {
-                        break;
-                    }
-                }
-                st.sccs.push(comp);
-            }
-        }
-
         use rscue_core::{FileId, Interner};
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
@@ -729,7 +739,7 @@ impl StructData {
         }
 
         let mut lbl_to_idx: FxHashMap<LabelId, usize> =
-            FxHashMap::with_capacity_and_hasher(n, FxBuildHasher::default());
+            FxHashMap::with_capacity_and_hasher(n, FxBuildHasher);
         for (i, &orig_idx) in reg_orig_indices.iter().enumerate() {
             lbl_to_idx.insert(self.fields[orig_idx].label, i);
         }
@@ -831,16 +841,6 @@ impl StructData {
                     add_edge(ctail, fhead);
                 }
             }
-        }
-
-        // Tarjan's Strongly Connected Components (matches Go CUE `toposort/scc.go` + `graph.go`)
-        struct TarjanState {
-            index: usize,
-            indices: Vec<Option<usize>>,
-            lowlink: Vec<usize>,
-            on_stack: Vec<bool>,
-            stack: Vec<usize>,
-            sccs: Vec<Vec<usize>>,
         }
 
         let mut tj = TarjanState {
@@ -968,7 +968,7 @@ impl StructData {
         let mut map = self.field_index.take().unwrap_or_else(|| {
             Box::new(FxHashMap::with_capacity_and_hasher(
                 self.fields.len(),
-                FxBuildHasher::default(),
+                FxBuildHasher,
             ))
         });
         map.clear();

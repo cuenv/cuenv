@@ -1041,8 +1041,9 @@ pub fn parse_cue_number(s: &str) -> Result<CueNumber, NumericError> {
     }
 }
 
-/// Checks a lexed decimal literal against Go CUE's decimal exponent limits (apd's
-/// `SetString`): the written exponent must fit an `i32`; unless the coefficient is zero, the
+/// Checks a lexed decimal literal against Go CUE's decimal exponent limits.
+///
+/// This follows apd's `SetString`: the written exponent must fit an `i32`; unless the coefficient is zero, the
 /// written exponent, the last digit's exponent and the adjusted exponent must lie within
 /// ±100000.
 ///

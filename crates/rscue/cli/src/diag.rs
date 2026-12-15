@@ -553,7 +553,7 @@ mod tests {
             let span = Span::new(
                 file,
                 u32::try_from(prefix.len()).unwrap_or(u32::MAX),
-                u32::try_from((prefix.len() + marked.len())).unwrap_or(u32::MAX),
+                u32::try_from(prefix.len() + marked.len()).unwrap_or(u32::MAX),
             );
             let mut out = String::new();
             RichDiagnosticRenderer::new()

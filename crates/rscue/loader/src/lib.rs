@@ -30,7 +30,7 @@ mod replacement;
 mod scan_cursor;
 pub mod scanner;
 pub mod semver;
-#[cfg(feature = "test-support")]
+#[cfg(feature = "mock-registry")]
 pub mod testing;
 pub mod vcs;
 

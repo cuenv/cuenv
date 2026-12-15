@@ -1496,7 +1496,7 @@ fn absolute_wildcard_reports_each_excluded_file_in_filename_order() {
         let mut expected =
             "build constraints exclude all CUE files in example.com/ign2@v0:*:\n".to_owned();
         for (path, reason) in reasons {
-            let _ = write!(expected, "    ../{prefix}/{path}: {reason}\n");
+            let _ = writeln!(expected, "    ../{prefix}/{path}: {reason}");
         }
         assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
     }

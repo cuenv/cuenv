@@ -355,13 +355,13 @@ fn strings_bytes_multiline_hash_and_escapes() {
 
     // Hash-delimited literals
     assert_eq!(
-        unquote_string(r##"#"hello \(world) \n \#n ""#"##).unwrap(),
+        unquote_string("#\"hello \\(world) \\n \\#n \"\"#").unwrap(),
         "hello \\(world) \\n \n \""
     );
     assert_eq!(unquote_string(r###"##""# "##"###).unwrap(), "\"# ");
     assert_eq!(unquote_string(r##"#"""#"##).unwrap(), "\"");
-    assert_eq!(unquote_string(r##"#""#"##).unwrap(), "");
-    assert_eq!(unquote_string(r##"#""hello""#"##).unwrap(), "\"hello\"");
+    assert_eq!(unquote_string("#\"\"#").unwrap(), "");
+    assert_eq!(unquote_string("#\"\"hello\"\"#").unwrap(), "\"hello\"");
 
     // Multiline indentation stripping, empty lines, CR stripping, and line continuation
     let haiku = "\"\"\"\n\tlily:\n\tout\n\n\t\t—Nick\n\t\"\"\"";
@@ -421,7 +421,7 @@ d: 'bytes \x00\(1)!'
     }
     match parts[2] {
         rscue_parser::InterpPart::Str { value, .. } => {
-            assert_eq!(arena.str(value), "\nsecond: ")
+            assert_eq!(arena.str(value), "\nsecond: ");
         }
         _ => panic!("expected Str part"),
     }
@@ -771,6 +771,20 @@ tryElse: {
     assert_eq!(c1.fallback.unwrap().kind, FallbackKind::Otherwise);
 }
 
+struct Counter {
+    idents: usize,
+    fields: usize,
+}
+impl AstVisitor for Counter {
+    fn visit_ident(&mut self, _arena: &AstArena, _ident: rscue_parser::Ident) {
+        self.idents += 1;
+    }
+    fn visit_field(&mut self, arena: &AstArena, field_id: FieldId) {
+        self.fields += 1;
+        rscue_parser::visit::walk_field(self, arena, field_id);
+    }
+}
+
 #[test]
 fn trait_static_dispatch_arena_and_visitor() {
     fn parse_via_traits<'src, S, P, D>(
@@ -817,19 +831,6 @@ fn trait_static_dispatch_arena_and_visitor() {
     assert!(matches!(val_expr, Expr::Int(_)));
 
     // Verify AstVisitor walks everything
-    struct Counter {
-        idents: usize,
-        fields: usize,
-    }
-    impl AstVisitor for Counter {
-        fn visit_ident(&mut self, _arena: &AstArena, _ident: rscue_parser::Ident) {
-            self.idents += 1;
-        }
-        fn visit_field(&mut self, arena: &AstArena, field_id: FieldId) {
-            self.fields += 1;
-            rscue_parser::visit::walk_field(self, arena, field_id);
-        }
-    }
     let mut counter = Counter {
         idents: 0,
         fields: 0,
@@ -929,7 +930,7 @@ fn error_recovery_and_invalid_syntax_diagnostics() {
 
 #[test]
 fn parse_keywords_as_labels_refs_and_selectors() {
-    let src = r#"
+    let src = r"
 package pkg
 
 if: 1
@@ -969,7 +970,7 @@ tryBlock: {
     try
     #D: 1
 }
-"#;
+";
     let mut diags = VecDiagnosticSink::new();
     let (file, arena) = parse_file(FileId::new(0), src, &mut diags);
     assert!(

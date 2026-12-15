@@ -374,6 +374,10 @@ custom: a: {x: "foo
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "CUE struct literals such as `{v:42}` are the fixture input, not format strings"
+)]
 fn reports_common_schema_errors_like_go() {
     check(
         r#"module: 123

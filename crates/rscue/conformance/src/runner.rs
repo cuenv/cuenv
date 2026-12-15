@@ -511,8 +511,7 @@ mod tests {
                 }
                 _ => case
                     .materialize_vfs()
-                    .map(|(fs, root)| self.count_cue_files(&fs, &root))
-                    .unwrap_or(0),
+                    .map_or(0, |(fs, root)| self.count_cue_files(&fs, &root)),
             };
             Ok(CaseOutcome::ok(format!("files={count}"), 0.1))
         }

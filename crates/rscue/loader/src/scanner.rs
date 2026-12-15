@@ -467,9 +467,7 @@ impl<'a> Scanner<'a> {
 
     fn skip_any_string_or_hash(&mut self) -> Result<(), LoaderError> {
         let hashes = self.cursor.take_hashes();
-        let quote = if let Some(q @ (b'"' | b'\'')) = self.cursor.peek() {
-            q
-        } else {
+        let Some(quote @ (b'"' | b'\'')) = self.cursor.peek() else {
             // Standalone `#` (e.g. `#Def` inside attribute)
             if hashes == 0 {
                 self.cursor.pos += 1;

@@ -602,7 +602,7 @@ impl<'a> Decoder<'a> {
                 }
                 Decl::Embedding(embedding) => match embedding.kind {
                     EmbeddingKind::Expr(expr) => Some(self.expr_text(expr)),
-                    _ => None,
+                    EmbeddingKind::Comprehension(_) => None,
                 },
                 _ => None,
             });
@@ -683,7 +683,7 @@ fn line_column(source: &str, offset: usize) -> (usize, usize) {
         offset.min(source.len())
     };
     let before = &source.as_bytes()[..end];
-    let line = before.iter().filter(|&&byte| byte == b'\n').count() + 1;
+    let line = before.split(|&byte| byte == b'\n').count();
     let column = offset
         - before
             .iter()
@@ -829,7 +829,7 @@ impl DataMode<'_> {
                 | UnaryOp::Ne
                 | UnaryOp::Match
                 | UnaryOp::NotMatch => self.disallow(span, "constraints"),
-                _ => self.disallow(span, "expressions"),
+                UnaryOp::Not => self.disallow(span, "expressions"),
             },
             _ => self.disallow(span, "expressions"),
         }

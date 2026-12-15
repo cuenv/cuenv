@@ -418,10 +418,8 @@ impl CueEvaluator {
                 }
             }
         }
-        let mut parsed_files_by_id: FxHashMap<FileId, _> = FxHashMap::with_capacity_and_hasher(
-            unique_file_ids.len() + 1,
-            FxBuildHasher::default(),
-        );
+        let mut parsed_files_by_id: FxHashMap<FileId, _> =
+            FxHashMap::with_capacity_and_hasher(unique_file_ids.len() + 1, FxBuildHasher);
         if loaded.roots.len() >= PARALLEL_ROOTS_MIN
             && unique_file_ids.len() >= PARALLEL_PARSE_MIN_FILES
         {

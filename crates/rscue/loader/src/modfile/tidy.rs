@@ -403,13 +403,14 @@ impl<'a> ModuleSource<'a> {
         let schema_first =
             !self.path.is_absolute() && self.path.to_string_lossy().as_ref() > SCHEMA_PATH;
         let (repr, kind) = value_for_diagnostic(value);
-        let mut error = String::new();
-        if constraints.len() > 1 {
-            error = format!(
+        let mut error = if constraints.len() > 1 {
+            format!(
                 "{field}: {} errors in empty disjunction:\n",
                 constraints.len()
-            );
-        }
+            )
+        } else {
+            String::new()
+        };
         for (index, &(expected_kind, expected_value, schema_positions)) in
             constraints.iter().enumerate()
         {

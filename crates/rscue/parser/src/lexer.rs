@@ -433,9 +433,9 @@ impl<'src> CueLexer<'src> {
         if n_hash == 1 {
             if self.pos < self.bytes.len() {
                 let b = self.bytes[self.pos];
-                if !b.is_ascii_digit()
-                    && !(b >= 0x80
-                        && is_unicode_digit(self.src[self.pos..].chars().next().unwrap()))
+                if !(b.is_ascii_digit()
+                    || (b >= 0x80
+                        && is_unicode_digit(self.src[self.pos..].chars().next().unwrap())))
                 {
                     self.scan_ascii_or_unicode_ident(start);
                 }
@@ -594,9 +594,7 @@ impl<'src> CueLexer<'src> {
     ) -> Token<'src> {
         let mut kind = TokenKind::Int;
         let mut saw_dot = false;
-        let mut saw_frac_digits = false;
-
-        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'.' {
+        let saw_frac_digits = if self.pos < self.bytes.len() && self.bytes[self.pos] == b'.' {
             if self.pos + 1 < self.bytes.len() && self.bytes[self.pos + 1] == b'.' {
                 // Part of `..` / `...` (e.g. `1...`).
                 return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
@@ -604,8 +602,10 @@ impl<'src> CueLexer<'src> {
             saw_dot = true;
             kind = TokenKind::Float;
             self.pos += 1;
-            saw_frac_digits = self.scan_mantissa(10, diags);
-        }
+            self.scan_mantissa(10, diags)
+        } else {
+            false
+        };
 
         if (!saw_dot || saw_frac_digits) && self.try_scan_si_multiplier() {
             return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);

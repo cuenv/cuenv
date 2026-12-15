@@ -219,14 +219,15 @@ impl DockerConfig {
     ///
     /// Returns an error if load fails.
     pub fn load(env: &Environment, helper: Arc<dyn CredentialHelper>) -> Result<Self, LoaderError> {
-        let mut data = ConfigData::default();
-        if let Some(inline) = env.var("DOCKER_AUTH_CONFIG") {
-            data = decode_config(inline.as_bytes()).map_err(|e| {
+        let mut data = if let Some(inline) = env.var("DOCKER_AUTH_CONFIG") {
+            decode_config(inline.as_bytes()).map_err(|e| {
                 auth_error(format!(
                     "invalid config content of $DOCKER_AUTH_CONFIG: {e}"
                 ))
-            })?;
-        }
+            })?
+        } else {
+            ConfigData::default()
+        };
         let docker = match env.var("DOCKER_CONFIG") {
             Some(dir) => (Some(dir), "config.json", "file at $DOCKER_CONFIG"),
             None => (

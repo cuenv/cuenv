@@ -933,20 +933,22 @@ impl<'a> YamlParser<'a> {
                     MaterializedValue::Null
                 } else {
                     let next_indent = self.line_indent()?;
-                    if next_indent < map_indent {
-                        MaterializedValue::Null
-                    } else if next_indent == map_indent {
-                        // YAML allows a block sequence `-` directly under a mapping key at the SAME indent!
-                        let saved = self.pos;
-                        self.pos += next_indent - self.current_col();
-                        if self.is_seq_entry_start() {
-                            self.parse_block_seq(next_indent)?
-                        } else {
-                            self.pos = saved;
-                            MaterializedValue::Null
+                    match next_indent.cmp(&map_indent) {
+                        std::cmp::Ordering::Less => MaterializedValue::Null,
+                        std::cmp::Ordering::Equal => {
+                            // YAML allows a block sequence `-` directly under a mapping key at the SAME indent!
+                            let saved = self.pos;
+                            self.pos += next_indent - self.current_col();
+                            if self.is_seq_entry_start() {
+                                self.parse_block_seq(next_indent)?
+                            } else {
+                                self.pos = saved;
+                                MaterializedValue::Null
+                            }
                         }
-                    } else {
-                        self.parse_node(next_indent, NodeCtx::Block)?
+                        std::cmp::Ordering::Greater => {
+                            self.parse_node(next_indent, NodeCtx::Block)?
+                        }
                     }
                 }
             } else {
@@ -1627,9 +1629,8 @@ fn apply_tag(
             _ => Err(parser.err("invalid !!float value")),
         },
         "!!binary" | "tag:yaml.org,2002:binary" => {
-            let s = match val {
-                MaterializedValue::String(Some(s)) => s,
-                _ => return Err(parser.err("!!binary expects base64 string")),
+            let MaterializedValue::String(Some(s)) = val else {
+                return Err(parser.err("!!binary expects base64 string"));
             };
             let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
             let decoded = BASE64_STD

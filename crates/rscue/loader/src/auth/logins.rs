@@ -92,6 +92,10 @@ fn null_as_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+#[expect(
+    clippy::ref_option,
+    reason = "serde's serialize_with passes the field by reference as &Option<T>"
+)]
 fn serialize_expiry<S: Serializer>(
     expiry: &Option<DateTime<Utc>>,
     serializer: S,

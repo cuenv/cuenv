@@ -343,7 +343,6 @@ pub fn unquote_segment_bytes(
                 s = &s[1..];
                 // Note: if `\r` precedes `\n` in a multiline string, don't clear `strip_nl`,
                 // wait: `\r` inside multiline is completely discarded before processing `\n`.
-                continue;
             }
             b'\n' => {
                 if !info.multiline {
@@ -353,7 +352,6 @@ pub fn unquote_segment_bytes(
                 strip_nl = true;
                 was_escaped_newline = false;
                 out.push(b'\n');
-                continue;
             }
             b'\\' => {
                 if bytes.len() <= 1 + info.num_hashes

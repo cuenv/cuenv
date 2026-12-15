@@ -262,11 +262,11 @@ impl HirVisitor for Inputs<'_> {
             HirExpr::Comprehension { .. } => return,
             _ => return rscue_hir::walk_expr(self, hir, expr),
         };
-        let depth = match reference {
-            ResolvedRef::Field { depth, .. }
-            | ResolvedRef::Let { depth, .. }
-            | ResolvedRef::Alias { depth, .. } => depth,
-            _ => return,
+        let (ResolvedRef::Field { depth, .. }
+        | ResolvedRef::Let { depth, .. }
+        | ResolvedRef::Alias { depth, .. }) = reference
+        else {
+            return;
         };
         let Some(env) = depth
             .checked_sub(self.local_scopes)

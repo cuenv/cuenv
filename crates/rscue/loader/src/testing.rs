@@ -1,4 +1,4 @@
-//! In-process mock OCI Distribution registry for tests (`test-support` feature).
+//! In-process mock OCI Distribution registry for tests (`mock-registry` feature).
 //!
 //! Serves and accepts CUE module artifacts (`manifests`, `blobs`, `tags/list`) over plain HTTP on
 //! `127.0.0.1`, optionally behind Basic or Bearer auth and repository access restrictions, with an

@@ -540,8 +540,8 @@ impl ValueView for EvalNode {
             }
         }
         match self {
-            Self::Null => true,
-            Self::Bool(Some(_))
+            Self::Null
+            | Self::Bool(Some(_))
             | Self::Int(Some(_))
             | Self::Float(Some(_))
             | Self::String(Some(_))
@@ -1129,7 +1129,9 @@ pub fn freeze_vertex(
     freeze_vertex_impl(id, arena, interner, memo, false)
 }
 
-/// Like [`freeze_vertex`], but only keeps what data exporters (JSON/YAML/text) and export
+/// Like [`freeze_vertex`], but keeps only what data exporters need.
+///
+/// That is what data exporters (JSON/YAML/text) and export
 /// validation inspect: optional-field values are replaced with `_` and struct pattern
 /// constraints are dropped. Field metadata (labels, optionality) is preserved.
 ///
@@ -1383,7 +1385,7 @@ fn freeze_value_impl(
             let mut field_index = if !export_only && st.fields.len() > 8 {
                 Some(FxHashMap::with_capacity_and_hasher(
                     st.fields.len(),
-                    FxBuildHasher::default(),
+                    FxBuildHasher,
                 ))
             } else {
                 None

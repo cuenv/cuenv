@@ -698,14 +698,16 @@ fn int_upper_bound(b: &BoundConstraint) -> Option<CueInt> {
 fn float_floor_int(f: &CueFloat) -> CueInt {
     let floored = f.as_bigdecimal().with_scale_round(0, RoundingMode::Floor);
     let (bi, exp) = floored.into_bigint_and_exponent();
-    if exp == 0 {
-        CueInt::from_bigint(bi)
-    } else if exp < 0 {
-        let factor = num_bigint::BigInt::from(10u8).pow(u32::try_from(-exp).unwrap_or(0));
-        CueInt::from_bigint(bi * factor)
-    } else {
-        let factor = num_bigint::BigInt::from(10u8).pow(u32::try_from(exp).unwrap_or(0));
-        CueInt::from_bigint(bi / factor)
+    match exp.cmp(&0) {
+        Ordering::Equal => CueInt::from_bigint(bi),
+        Ordering::Less => {
+            let factor = num_bigint::BigInt::from(10u8).pow(u32::try_from(-exp).unwrap_or(0));
+            CueInt::from_bigint(bi * factor)
+        }
+        Ordering::Greater => {
+            let factor = num_bigint::BigInt::from(10u8).pow(u32::try_from(exp).unwrap_or(0));
+            CueInt::from_bigint(bi / factor)
+        }
     }
 }
 
@@ -824,11 +826,11 @@ impl Subsumer for CueSubsumer {
                     bb.iter()
                         .all(|bnd| CueBoundChecker::new().check_bound_readonly(bnd, sub, arena))
                 } else {
-                    let ba = match sub {
-                        VertexValue::Int { bounds, .. }
-                        | VertexValue::Float { bounds, .. }
-                        | VertexValue::Number { bounds, .. } => bounds,
-                        _ => unreachable!(),
+                    let (VertexValue::Int { bounds: ba, .. }
+                    | VertexValue::Float { bounds: ba, .. }
+                    | VertexValue::Number { bounds: ba, .. }) = sub
+                    else {
+                        unreachable!()
                     };
                     bb.iter()
                         .all(|sup_b| ba.iter().any(|sub_b| bound_subsumes(sub_b, sup_b, ops)))
@@ -2789,7 +2791,6 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     }
 
     #[expect(
-        clippy::trivially_copy_pass_by_ref,
         clippy::unused_self,
         reason = "kept for readability or API shape; see the lint's documentation"
     )]
@@ -3256,7 +3257,6 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     }
 
     #[expect(
-        clippy::trivially_copy_pass_by_ref,
         clippy::unused_self,
         reason = "kept for readability or API shape; see the lint's documentation"
     )]
@@ -3912,11 +3912,12 @@ fn quick_branches_disjoint_depth(
                 || matches!(other, VertexValue::Struct(s) if s.embedded_scalar.is_none())
         }
 
-        (VertexValue::List(la), VertexValue::List(lb)) => {
-            (!la.is_open && !lb.is_open && la.elems.len() != lb.elems.len())
-                || (!la.is_open && lb.is_open && la.elems.len() < lb.elems.len())
-                || (la.is_open && !lb.is_open && lb.elems.len() < la.elems.len())
-        }
+        (VertexValue::List(la), VertexValue::List(lb)) => match (la.is_open, lb.is_open) {
+            (false, false) => la.elems.len() != lb.elems.len(),
+            (false, true) => la.elems.len() < lb.elems.len(),
+            (true, false) => lb.elems.len() < la.elems.len(),
+            (true, true) => false,
+        },
         (VertexValue::List(_), VertexValue::Struct(s))
         | (VertexValue::Struct(s), VertexValue::List(_)) => s.embedded_scalar.is_none(),
 

@@ -788,6 +788,10 @@ pub fn parse_go_duration(s: &str) -> Result<i64, ValidatorError> {
     }
 }
 
+const SEC: u64 = 1_000_000_000;
+const MIN: u64 = 60 * SEC;
+const HOUR: u64 = 60 * MIN;
+
 /// Formats nanoseconds as a Go `time.Duration.String()` (e.g. `"1h30m0s"`, `"500ms"`, `"0s"`).
 #[must_use]
 pub fn format_go_duration(d: i64) -> String {
@@ -800,10 +804,6 @@ pub fn format_go_duration(d: i64) -> String {
     if neg {
         out.push('-');
     }
-
-    const SEC: u64 = 1_000_000_000;
-    const MIN: u64 = 60 * SEC;
-    const HOUR: u64 = 60 * MIN;
 
     if u < SEC {
         let (unit, scale) = if u < 1_000 {
