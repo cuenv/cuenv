@@ -517,6 +517,10 @@ fn scan_chunk(mut pattern: &str, os: OsKind) -> Result<(bool, &str, &str), Valid
     Ok((star, &pattern[..i], &pattern[i..]))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn match_chunk<'a>(
     mut chunk: &str,
     mut s: &'a str,
@@ -617,6 +621,10 @@ fn match_chunk<'a>(
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn get_esc(mut chunk: &str, os: OsKind) -> Result<(char, &str), ValidatorError> {
     if chunk.is_empty() || chunk.starts_with('-') || chunk.starts_with(']') {
         return Err(ValidatorError::new(

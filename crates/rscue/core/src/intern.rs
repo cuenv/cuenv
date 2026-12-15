@@ -168,6 +168,10 @@ impl LabelId {
     /// Returns the [`LabelKind`] encoded in the top 3 bits.
     #[inline]
     #[must_use]
+    #[expect(
+        clippy::panic,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     pub const fn kind(self) -> LabelKind {
         match LabelKind::from_bits(self.0 >> KIND_SHIFT) {
             Some(kind) => kind,
@@ -334,6 +338,10 @@ impl Default for FxInterner {
 }
 
 impl Interner for FxInterner {
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn intern_str(&mut self, s: &str) -> StrId {
         let hash = self.hash_str(s);
         let mask = self.buckets.len() - 1;

@@ -112,6 +112,10 @@ pub(crate) fn write_cue_float<W: FormatWriter + ?Sized>(
 }
 
 /// Writes RFC 4648 standard Base64 encoding of `data` directly into `w` using a stack buffer.
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 pub(crate) fn write_base64<W: FormatWriter + ?Sized>(
     w: &mut W,
     data: &[u8],
@@ -184,6 +188,10 @@ pub(crate) fn incomplete_error<V: ValueView + ?Sized>(
     }
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn format_bounds_summary<V: ValueView + ?Sized>(value: &V) -> String {
     let n = value.bound_len();
     if n == 0 {

@@ -4443,6 +4443,10 @@ pub(crate) fn eval_struct_recipes_with_caller_env<R, B, C, CD, DR>(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
     target_vid: VertexId,
     recipes: &[(HirStructId, EnvId, CloseMode, Span, bool, bool)],

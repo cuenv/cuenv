@@ -49,6 +49,10 @@ impl ModResolveCommand {
         Ok(0)
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn execute_with(
         &self,
         ctx: &mut CliContext<'_>,

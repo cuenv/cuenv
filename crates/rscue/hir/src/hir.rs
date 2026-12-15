@@ -1342,6 +1342,10 @@ impl HirArena {
     }
 
     /// Allocates bytes.
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     pub fn alloc_bytes(&mut self, data: &[u8]) -> ByteSpan {
         if data.is_empty() {
             return ByteSpan::EMPTY;

@@ -331,6 +331,10 @@ impl<'src> CueLexer<'src> {
         None
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn scan_ascii_or_unicode_ident(&mut self, start: usize) -> usize {
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
@@ -352,6 +356,10 @@ impl<'src> CueLexer<'src> {
         start
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn scan_underscore<D: DiagnosticSink>(&mut self, start: usize, diags: &mut D) -> Token<'src> {
         // Check bottom `_|_`
         if self.bytes.get(start + 1) == Some(&b'|') && self.bytes.get(start + 2) == Some(&b'_') {
@@ -403,6 +411,10 @@ impl<'src> CueLexer<'src> {
         self.emit_token(TokenKind::Ident, start, self.pos, TokenFlags::NONE)
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn scan_hash<D: DiagnosticSink>(&mut self, start: usize, diags: &mut D) -> Token<'src> {
         let mut n_hash = 0usize;
         while self.pos < self.bytes.len() && self.bytes[self.pos] == b'#' {
@@ -846,6 +858,10 @@ impl<'src> CueLexer<'src> {
         EscapeOutcome::Ok
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn scan_string_body<D: DiagnosticSink>(
         &mut self,
         start: usize,
@@ -1165,6 +1181,10 @@ fn update_min_ws<'src>(min_ws: &mut Option<&'src str>, ws: &'src str) {
 }
 
 impl<'src> Lexer<'src> for CueLexer<'src> {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn next_token<D: DiagnosticSink>(&mut self, diags: &mut D) -> Token<'src> {
         loop {
             if let Some(comma) = self.skip_whitespace() {

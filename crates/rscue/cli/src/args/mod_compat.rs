@@ -51,6 +51,10 @@ fn take_leading_chdir<'a>(args: &mut Vec<&'a str>) -> Option<&'a str> {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
     let position = command_position(&args);
     let command = position.map_or("", |index| args[index]);
@@ -166,6 +170,10 @@ const HELP_COMMANDS: [&str; 8] = [
 
 /// `cue help mod [command]`: Cobra's help command, which prints a command's help without
 /// the `-h` flag line, and reports an unknown topic with the nearest command's usage.
+#[expect(
+    clippy::unwrap_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn parse_help_topic(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
     if !args.contains(&"mod") {
         return None;

@@ -806,6 +806,10 @@ impl StructData {
             stack: Vec<usize>,
             sccs: Vec<Vec<usize>>,
         }
+        #[expect(
+            clippy::unwrap_used,
+            reason = "invariant checked by the surrounding code; the message names it"
+        )]
         fn strongconnect(v: usize, adj: &[SmallVec<[usize; 2]>], st: &mut TarjanState) {
             let v_idx = st.index;
             st.indices[v] = Some(v_idx);

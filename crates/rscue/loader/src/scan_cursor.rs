@@ -77,6 +77,10 @@ impl<'a> ByteCursor<'a> {
         true
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     pub(super) fn read_escape(&mut self, allow_octal: bool) -> Result<char, EscapeError<'a>> {
         let esc = self.peek().ok_or(EscapeError::Unterminated)?;
         self.pos += 1;

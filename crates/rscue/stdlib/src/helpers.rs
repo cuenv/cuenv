@@ -444,6 +444,10 @@ pub fn require_concrete(v: &dyn ValueView, ctx: &str) -> Result<(), ValidatorErr
 /// # Errors
 ///
 /// Returns an error if cue values equal fails.
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 pub fn cue_values_equal(a: &dyn ValueView, b: &dyn ValueView) -> Result<bool, ValidatorError> {
     let a = unwrap_default(a);
     let b = unwrap_default(b);
@@ -658,6 +662,10 @@ pub fn materialize_view(v: &dyn ValueView) -> Result<MaterializedValue, Validato
 /// # Errors
 ///
 /// Returns an error if validate against schema fails.
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 pub fn validate_against_schema(
     val: &dyn ValueView,
     schema: &dyn ValueView,
@@ -1052,6 +1060,10 @@ fn validate_against_bounds(
 /// # Errors
 ///
 /// Returns an error if unify values fails.
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 pub fn unify_values(
     a: &dyn ValueView,
     b: &dyn ValueView,

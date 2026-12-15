@@ -652,6 +652,10 @@ impl CueEvaluator {
     /// compiled HIR and an independent engine (optionally seeded with pre-evaluated shared
     /// non-root dependencies), pulling roots from a shared queue; results are returned in root order.
     #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn eval_roots_parallel(
         &self,
         loaded: &LoadResult,

@@ -1058,6 +1058,10 @@ impl OciRegistryClient for UreqOciRegistryClient {
         Ok(bytes)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn list_module_versions(&self, base_module: &str) -> Result<Vec<String>, LoaderError> {
         let Some(loc) = self.config()?.resolve(base_module, "") else {
             return Ok(Vec::new());

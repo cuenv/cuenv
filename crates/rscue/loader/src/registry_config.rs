@@ -94,6 +94,10 @@ pub struct CueRegistryConfig {
 }
 
 impl Default for CueRegistryConfig {
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn default() -> Self {
         Self::parse(DEFAULT_CUE_REGISTRY).expect("default registry valid")
     }

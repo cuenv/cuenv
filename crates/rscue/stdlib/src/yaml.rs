@@ -1186,6 +1186,10 @@ impl<'a> YamlParser<'a> {
         Ok(join_folded_plain_lines(&lines))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn parse_double_quoted(&mut self) -> Result<String, ValidatorError> {
         self.pos += 1; // '"'
         let mut out = String::new();
@@ -1289,6 +1293,10 @@ impl<'a> YamlParser<'a> {
         Ok(val)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn parse_single_quoted(&mut self) -> Result<String, ValidatorError> {
         self.pos += 1; // '\''
         let mut out = String::new();

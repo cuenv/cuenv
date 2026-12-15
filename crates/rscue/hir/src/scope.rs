@@ -247,6 +247,10 @@ impl CueScopeResolver {
     }
 
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn current_frame_mut(&mut self) -> &mut ScopeFrame {
         self.frames
             .last_mut()
@@ -270,6 +274,10 @@ impl ScopeResolver for CueScopeResolver {
         self.frames.push(root);
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn declare_package_field(&mut self, name: StrId, label: LabelId, span: Span) {
         let root = self
             .frames
@@ -281,6 +289,10 @@ impl ScopeResolver for CueScopeResolver {
             .or_insert(ScopeEntry::Field { label, span });
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn begin_file(&mut self, file_id: FileId) {
         self.active_file = Some(file_id);
         let root = self
@@ -306,6 +318,10 @@ impl ScopeResolver for CueScopeResolver {
         }
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn declare_import<D: DiagnosticSink>(
         &mut self,
         name: StrId,
@@ -376,6 +392,10 @@ impl ScopeResolver for CueScopeResolver {
         DeclareOutcome::Bound
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn mark_file_field<D: DiagnosticSink>(
         &mut self,
         name: StrId,

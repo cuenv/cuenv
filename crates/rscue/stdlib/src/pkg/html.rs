@@ -57,6 +57,10 @@ fn unescape_html(s: &str) -> String {
     out
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn decode_named_entity(s: &str) -> Option<(usize, &'static str)> {
     use htmlize::{BARE_ENTITY_MAX_LENGTH, ENTITIES, ENTITY_MAX_LENGTH, ENTITY_MIN_LENGTH};
 

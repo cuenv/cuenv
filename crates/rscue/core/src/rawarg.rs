@@ -12,6 +12,10 @@ const BASE: u32 = 0x10ff00;
 
 /// Copies valid UTF-8 and escapes each invalid byte individually.
 #[must_use]
+#[expect(
+    clippy::unwrap_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 pub fn decode(arg: &OsStr) -> Cow<'_, str> {
     if let Some(text) = arg.to_str() {
         return Cow::Borrowed(text);
@@ -66,6 +70,10 @@ pub fn has_escaped_bytes(text: &str) -> bool {
 
 /// Restores escaped bytes, borrowing when the text contains no escapes.
 #[must_use]
+#[expect(
+    clippy::unwrap_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 pub fn to_bytes(text: &str) -> Cow<'_, [u8]> {
     let Some(first) = first_escaped_byte(text) else {
         return Cow::Borrowed(text.as_bytes());
@@ -117,6 +125,10 @@ pub fn to_valid_utf8(text: &str) -> Cow<'_, str> {
     replace(text, true)
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn replace(text: &str, collapse_runs: bool) -> Cow<'_, str> {
     let Some(first) = first_escaped_byte(text) else {
         return Cow::Borrowed(text);

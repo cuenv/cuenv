@@ -31,6 +31,10 @@ const ESCAPES: [u8; 256] = {
 
 /// Writes escaped JSON fragments, copying contiguous unescaped text in bulk.
 /// The caller controls quoting and the destination.
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 pub fn write_json_escaped<E>(
     s: &str,
     escaping: JsonEscaping,

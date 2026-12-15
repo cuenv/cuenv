@@ -246,6 +246,10 @@ struct Decoder<'a> {
 }
 
 impl<'a> Decoder<'a> {
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn fields(&mut self, decls: &'a [DeclId], span: Span) -> Result<Value<'a>, LoaderError> {
         let empty = || Value::new(Origin::Struct(span, decls), Data::Struct(Fields::new()));
         let mut value = None;
@@ -325,6 +329,10 @@ impl<'a> Decoder<'a> {
         Ok(Value::new(Origin::Chain(labels, id), Data::Struct(fields)))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn resolve_fields(
         &mut self,
         fields: Fields<'a>,

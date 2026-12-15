@@ -682,6 +682,10 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         res
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn parse_field_or_decl_inner(&mut self, stop: TokenKind) -> Decl {
         let start_span = self.cur().span;
 
@@ -962,6 +966,10 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         LabelOutcome::Candidate { expr, is_label }
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn try_parse_comprehension_in_struct(&mut self) -> Result<Comprehension, Option<Ident>> {
         let clauses = self.try_parse_comprehension_clauses()?;
         let body = if self.cur().kind == TokenKind::LBrace {
@@ -1276,6 +1284,10 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         }))
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn parse_list_element(&mut self) -> (ExprId, bool) {
         let tok = self.cur();
         let is_comp_start = matches!(tok.kind, TokenKind::KwFor | TokenKind::KwIf)

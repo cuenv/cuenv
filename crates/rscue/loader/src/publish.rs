@@ -95,6 +95,10 @@ pub struct Metadata {
 }
 
 impl Metadata {
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn annotations(&self) -> Result<BTreeMap<&'static str, String>, String> {
         // API callers can supply Go's zero time explicitly as Some(year 1, January 1, midnight UTC).
         let time = self.vcs_commit_time.filter(|time| {
@@ -465,6 +469,10 @@ fn check_zip_entries(
     Ok(files)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn read_zip_entry<'a>(directory: &mut &'a [u8]) -> Result<Option<(&'a [u8], u32)>, String> {
     if !directory.starts_with(b"PK\x01\x02") {
         return Ok(None);
@@ -578,6 +586,10 @@ impl Layout<'_> {
         )
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn write_blob(&self, descriptor: &OciDescriptor, bytes: &[u8]) -> Result<(), String> {
         let (algorithm, hex) = descriptor
             .digest

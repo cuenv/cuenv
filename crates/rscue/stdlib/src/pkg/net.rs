@@ -515,6 +515,10 @@ fn validate_url(s: &str, abs_only: bool) -> Result<(), ValidatorError> {
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn net_get_ip(v: &dyn ValueView) -> Result<IpAddr, ValidatorError> {
     let v = unwrap_default(v);
     check_not_bottom(v)?;

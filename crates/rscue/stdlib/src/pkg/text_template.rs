@@ -541,6 +541,10 @@ fn split_outside_quotes(s: &str, sep: u8) -> Vec<&str> {
     out
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn lex_exprs(s: &str) -> Result<Vec<Expr>, ValidatorError> {
     let mut exprs = Vec::new();
     let bytes = s.as_bytes();

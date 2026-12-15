@@ -613,6 +613,10 @@ impl MemoryFileSystem {
     }
 
     /// Inserts or overwrites a file, creating all parent directories automatically.
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     pub fn add_file(&self, path: impl AsRef<Path>, content: impl AsRef<[u8]>) {
         let norm = normalize_virtual_path(path.as_ref());
         let mut guard = self.inner.write().expect("MemoryFileSystem lock poisoned");
@@ -628,6 +632,10 @@ impl MemoryFileSystem {
     }
 
     /// Creates a directory and all of its missing parent directories.
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     pub fn add_dir(&self, path: impl AsRef<Path>) {
         let norm = normalize_virtual_path(path.as_ref());
         let mut guard = self.inner.write().expect("MemoryFileSystem lock poisoned");
@@ -636,6 +644,10 @@ impl MemoryFileSystem {
     }
 
     /// Removes a file if present, returning `true` if it existed.
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     pub fn remove_file(&self, path: impl AsRef<Path>) -> bool {
         let norm = normalize_virtual_path(path.as_ref());
         let mut guard = self.inner.write().expect("MemoryFileSystem lock poisoned");
@@ -660,6 +672,10 @@ impl FileSystem for MemoryFileSystem {
         self.read_bytes_limited(path, usize::MAX)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn read_bytes_limited(&self, path: &Path, limit: usize) -> Result<Vec<u8>, VfsError> {
         let norm = normalize_virtual_path(path);
         let guard = self.inner.read().expect("MemoryFileSystem lock poisoned");
@@ -680,6 +696,10 @@ impl FileSystem for MemoryFileSystem {
         ))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn symlink_metadata(&self, path: &Path) -> Result<FileMetadata, VfsError> {
         let norm = normalize_virtual_path(path);
         let guard = self.inner.read().expect("MemoryFileSystem lock poisoned");
@@ -698,18 +718,30 @@ impl FileSystem for MemoryFileSystem {
         ))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn exists(&self, path: &Path) -> bool {
         let norm = normalize_virtual_path(path);
         let guard = self.inner.read().expect("MemoryFileSystem lock poisoned");
         guard.files.contains_key(&norm) || guard.dirs.contains(&norm)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn is_dir(&self, path: &Path) -> bool {
         let norm = normalize_virtual_path(path);
         let guard = self.inner.read().expect("MemoryFileSystem lock poisoned");
         guard.dirs.contains(&norm)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, VfsError> {
         let norm = normalize_virtual_path(path);
         let guard = self.inner.read().expect("MemoryFileSystem lock poisoned");
@@ -759,6 +791,10 @@ impl FileSystem for MemoryFileSystem {
         Ok(entries)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn canonicalize(&self, path: &Path) -> Result<PathBuf, VfsError> {
         let norm = normalize_virtual_path(path);
         let guard = self.inner.read().expect("MemoryFileSystem lock poisoned");

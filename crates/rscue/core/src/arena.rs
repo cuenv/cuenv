@@ -18,6 +18,10 @@ pub trait Idx: Copy + Clone + Eq + Ord + Hash + fmt::Debug + 'static {
 
 impl Idx for u32 {
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn from_usize(idx: usize) -> Self {
         Self::try_from(idx).expect("arena index exceeds u32::MAX")
     }
@@ -42,6 +46,10 @@ impl Idx for usize {
 
 impl Idx for FileId {
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn from_usize(idx: usize) -> Self {
         Self::new(u32::try_from(idx).expect("FileId index exceeds u32::MAX"))
     }
@@ -54,6 +62,10 @@ impl Idx for FileId {
 
 impl Idx for StrId {
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn from_usize(idx: usize) -> Self {
         Self::new(u32::try_from(idx).expect("StrId index exceeds u32::MAX"))
     }

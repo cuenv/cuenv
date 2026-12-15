@@ -665,7 +665,7 @@ pub fn go_quote(value: &str, quote: char) -> String {
             && let Some(byte) = chars.peek().copied().and_then(rawarg::escaped_byte)
         {
             chars.next();
-            write!(result, "\\x{byte:02x}").unwrap();
+            let _ = write!(result, "\\x{byte:02x}");
             continue;
         }
         match ch {
@@ -681,10 +681,16 @@ pub fn go_quote(value: &str, quote: char) -> String {
             '\t' => result.push_str(r"\t"),
             '\x0b' => result.push_str(r"\v"),
             ' '..='~' => result.push(ch),
-            ch if ch.is_ascii() => write!(result, "\\x{:02x}", ch as u32).unwrap(),
+            ch if ch.is_ascii() => {
+                let _ = write!(result, "\\x{:02x}", u32::from(ch));
+            }
             ch if go_is_print(ch) => result.push(ch),
-            ch if ch as u32 <= 0xffff => write!(result, "\\u{:04x}", ch as u32).unwrap(),
-            ch => write!(result, "\\U{:08x}", ch as u32).unwrap(),
+            ch if u32::from(ch) <= 0xffff => {
+                let _ = write!(result, "\\u{:04x}", u32::from(ch));
+            }
+            ch => {
+                let _ = write!(result, "\\U{:08x}", u32::from(ch));
+            }
         }
     }
     result.push(quote);

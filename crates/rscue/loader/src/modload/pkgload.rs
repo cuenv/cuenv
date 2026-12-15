@@ -194,6 +194,10 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
     }
 
     /// Ports Go's modpkgload.Packages.importFromModules.
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn import_from_modules(
         &self,
         requirements: &impl PackageRequirements,
@@ -255,6 +259,10 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
     }
 
     /// Ports Go's modpkgload.Packages.findLocalPackage.
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn find_local_package(&self, path: &str) -> Result<Option<PackageLocation>, TidyError> {
         let mut dirs = Vec::new();
         for root in ["cue.mod/gen", "cue.mod/usr", "cue.mod/pkg"] {

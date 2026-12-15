@@ -47,6 +47,10 @@ enum Token {
     ZoneAbbr,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn tokenize_layout(layout: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut i = 0;

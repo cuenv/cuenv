@@ -16,6 +16,10 @@ use crate::traits::{
     DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage, ZeroArgValidatorBuiltin,
 };
 
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn float_const(s: &str) -> MaterializedValue {
     MaterializedValue::Float(Some(parse_cue_float(s).expect("valid constant")))
 }

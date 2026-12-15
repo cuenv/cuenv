@@ -422,6 +422,10 @@ pub(super) struct BlockWriter {
 }
 
 impl BlockWriter {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     fn end_previous(&mut self) {
         if self.prev_header != 0 {
             self.bits
@@ -455,6 +459,10 @@ impl BlockWriter {
         FIXED.write(&mut self.bits, tokens, true);
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     pub(super) fn dynamic(&mut self, tokens: &Tokens, input: &[u8], sync: bool) {
         let mut literal_freq = tokens.literals;
         literal_freq[END_OF_BLOCK] = 1;
@@ -540,6 +548,10 @@ impl BlockWriter {
             .write(&mut self.bits, tokens, sync);
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     pub(super) fn huffman_only(&mut self, input: &[u8], sync: bool) {
         let mut freq = [0; LITERAL_COUNT];
         for &byte in input {

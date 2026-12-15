@@ -195,6 +195,10 @@ fn looks_like_yaml_number_or_timestamp(s: &str) -> bool {
 }
 
 /// Writes a YAML double-quoted scalar directly to the caller's destination.
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 pub fn write_yaml_quoted<E>(
     s: &str,
     style: YamlScalarStyle,

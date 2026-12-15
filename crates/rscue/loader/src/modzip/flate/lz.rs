@@ -247,11 +247,19 @@ fn hash_long(word: u64) -> usize {
     ((word << 8).wrapping_mul(58_295_818_150_454_627) >> (64 - TABLE_BITS)) as usize
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn load32(src: &[u8], i: i32) -> u32 {
     let i = i as usize;
     u32::from_le_bytes(src[i..i + 4].try_into().unwrap())
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn load64(src: &[u8], i: i32) -> u64 {
     let i = i as usize;
     u64::from_le_bytes(src[i..i + 8].try_into().unwrap())

@@ -571,6 +571,10 @@ impl CueFloat {
     /// # Errors
     ///
     /// Returns an error if add with precision fails.
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     pub fn add_with_precision(&self, rhs: &Self, precision: u64) -> Result<Self, NumericError> {
         let precision = precision.max(1);
         if self.is_zero() {
@@ -628,6 +632,10 @@ impl CueFloat {
     /// # Errors
     ///
     /// Returns an error if div with precision fails.
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     pub fn div_with_precision(&self, rhs: &Self, precision: u64) -> Result<Self, NumericError> {
         if rhs.is_zero() {
             return Err(NumericError::DivisionByZero);

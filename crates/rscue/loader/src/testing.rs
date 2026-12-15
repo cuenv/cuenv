@@ -218,6 +218,10 @@ pub struct MockRegistry {
 impl MockRegistry {
     /// Starts the registry on a background thread.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "invariant checked by the surrounding code; the message names it"
+    )]
     pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock registry");
         let addr = listener.local_addr().expect("mock registry address");
@@ -487,6 +491,10 @@ impl Drop for MockRegistry {
 }
 
 /// Builds a module archive (zip of `files`, where names ending in `/` are directory entries, plus the `cue.mod/module.cue` bytes, which `files` must contain).
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 pub fn module_archive<K: AsRef<str>, V: AsRef<[u8]>>(files: &[(K, V)]) -> DownloadedModuleArchive {
     let module_file_bytes = files
         .iter()
@@ -932,6 +940,10 @@ fn put_manifest(
     created_response(format!("/v2/{repository}/manifests/{digest}"), digest)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "invariant checked by the surrounding code; the message names it"
+)]
 fn upload(
     state: &mut State,
     repository: &str,
