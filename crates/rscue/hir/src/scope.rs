@@ -617,7 +617,7 @@ impl ScopeResolver for CueScopeResolver {
 
         let len = self.frames.len();
         for (rev_idx, frame) in self.frames.iter().rev().enumerate() {
-            let depth = rev_idx as u16;
+            let depth = u16::try_from(rev_idx).unwrap_or(u16::MAX);
             let is_hidden = frame.hidden_in_current.0 == Some(name_id)
                 || frame.hidden_in_current.1 == Some(name_id);
 

@@ -1724,7 +1724,7 @@ where
                     span,
                 );
             }
-            let uidx = i as usize;
+            let uidx = usize::try_from(i).unwrap_or(0);
             if let Some(&elem) = list.elems.get(uidx) {
                 let elem = state.resolve_speculative(elem);
                 eval_vertex_with_policies(
@@ -1890,7 +1890,7 @@ where
                 span,
             );
         }
-        list.elems.len() as i64
+        i64::try_from(list.elems.len()).unwrap_or(i64::MAX)
     };
 
     if lo < 0 || hi < lo || (hi as usize) > list.elems.len() {
@@ -1904,7 +1904,8 @@ where
         );
     }
 
-    let sliced = list.elems[lo as usize..hi as usize].to_vec();
+    let sliced =
+        list.elems[usize::try_from(lo).unwrap_or(0)..usize::try_from(hi).unwrap_or(0)].to_vec();
     state.arena.alloc_val(
         VertexValue::list_val(ListData {
             elems: sliced,
@@ -3310,7 +3311,9 @@ fn eval_mul(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Spa
                 concrete: Some(s), ..
             },
         ) => match n.to_i64() {
-            Some(c) if (0..=1_000_000).contains(&c) => VertexValue::string(s.repeat(c as usize)),
+            Some(c) if (0..=1_000_000).contains(&c) => {
+                VertexValue::string(s.repeat(usize::try_from(c).unwrap_or(0)))
+            }
             _ => VertexValue::bottom(BottomKind::EvalError, "invalid string repeat count", span),
         },
         (
@@ -3329,7 +3332,9 @@ fn eval_mul(lhs: &VertexValue, rhs: &VertexValue, ops: &CueNumericOps, span: Spa
                 concrete: Some(b), ..
             },
         ) => match n.to_i64() {
-            Some(c) if (0..=1_000_000).contains(&c) => VertexValue::bytes(b.repeat(c as usize)),
+            Some(c) if (0..=1_000_000).contains(&c) => {
+                VertexValue::bytes(b.repeat(usize::try_from(c).unwrap_or(0)))
+            }
             _ => VertexValue::bottom(BottomKind::EvalError, "invalid bytes repeat count", span),
         },
         _ if is_incomplete_value(lhs) || is_incomplete_value(rhs) => {

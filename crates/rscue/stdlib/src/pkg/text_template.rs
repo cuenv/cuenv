@@ -811,7 +811,10 @@ fn eval_nodes(
                 match &seq {
                     MaterializedValue::List(l) => {
                         for (idx, item) in l.elements.iter().enumerate() {
-                            entries.push((MaterializedValue::int(idx as i64), item.clone()));
+                            entries.push((
+                                MaterializedValue::int(i64::try_from(idx).unwrap_or(i64::MAX)),
+                                item.clone(),
+                            ));
                         }
                     }
                     MaterializedValue::Struct(s) => {

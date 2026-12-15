@@ -403,7 +403,7 @@ fn check_zip(bytes: &[u8], record_files: bool) -> Result<(ModuleZip<'_>, Vec<Str
     }
     let mut archive = open_zip(bytes).map_err(zip_error)?;
     let directory = bytes
-        .get(archive.central_directory_start() as usize..)
+        .get(usize::try_from(archive.central_directory_start()).unwrap_or(usize::MAX)..)
         .ok_or_else(invalid_zip)?;
     let files = check_zip_entries(&mut archive, directory, record_files)?;
     Ok((archive, files))

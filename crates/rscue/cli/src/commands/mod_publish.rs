@@ -146,7 +146,10 @@ impl TempZip {
         }
         let mut attempt = 0u32;
         loop {
-            let path = dir.join(format!("cue-publish-{}", names.hash_one(attempt) as u32));
+            let path = dir.join(format!(
+                "cue-publish-{}",
+                u32::try_from(names.hash_one(attempt)).unwrap_or(u32::MAX)
+            ));
             match options.open(&path) {
                 Ok(file) => return Ok((Self(path), file)),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {

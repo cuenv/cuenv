@@ -52,7 +52,7 @@ fn raw_level_five_matches_go_across_block_and_window_boundaries() {
 fn random(n: usize) -> Vec<u8> {
     random_words(0xc0ffee42)
         .take(n)
-        .map(|word| word as u8)
+        .map(|word| u8::try_from(word & 0xff).unwrap_or(u8::MAX))
         .collect()
 }
 
@@ -82,7 +82,9 @@ fn create_matches_cue_when_the_final_block_can_reuse_huffman_tables() {
         .into_iter()
         .flatten()
         .enumerate()
-        .flat_map(|(symbol, weight)| std::iter::repeat_n(symbol as u8, weight))
+        .flat_map(|(symbol, weight)| {
+            std::iter::repeat_n(u8::try_from(symbol & 0xff).unwrap_or(u8::MAX), weight)
+        })
         .collect();
     let mut words = random_words(1);
     while data.len() < 65_535 {

@@ -325,7 +325,7 @@ impl FxInterner {
             while new_buckets[slot] != EMPTY_BUCKET {
                 slot = (slot + 1) & mask;
             }
-            new_buckets[slot] = idx as u32;
+            new_buckets[slot] = u32::try_from(idx).unwrap_or(u32::MAX);
         }
         self.buckets = new_buckets;
     }
@@ -376,8 +376,8 @@ impl Interner for FxInterner {
         self.buf.push_str(s);
         self.spans.push((start, len));
         self.hashes.push(hash);
-        self.buckets[slot] = id as u32;
-        StrId::new(id as u32)
+        self.buckets[slot] = u32::try_from(id).unwrap_or(u32::MAX);
+        StrId::new(u32::try_from(id).unwrap_or(u32::MAX))
     }
 
     #[inline]
@@ -397,7 +397,7 @@ impl Interner for FxInterner {
                 idx <= PAYLOAD_MASK as usize,
                 "interner hidden-label capacity exceeded"
             );
-            let idx = idx as u32;
+            let idx = u32::try_from(idx).unwrap_or(u32::MAX);
             self.hidden_entries.push((str_id, pkg_id));
             self.hidden_map.insert((str_id, pkg_id), idx);
             LabelId::pack(kind, idx)

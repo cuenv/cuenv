@@ -129,7 +129,11 @@ fn find_all(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError
     if n == 0 {
         return Err(ValidatorError::conflict("no match"));
     }
-    let limit = if n < 0 { usize::MAX } else { n as usize };
+    let limit = if n < 0 {
+        usize::MAX
+    } else {
+        usize::try_from(n).unwrap_or(0)
+    };
     let matches: Vec<MaterializedValue> = re
         .find_iter(s)
         .take(limit)
@@ -163,7 +167,11 @@ fn find_all_submatch(args: &[&dyn ValueView]) -> Result<MaterializedValue, Valid
     if n == 0 {
         return Err(ValidatorError::conflict("no match"));
     }
-    let limit = if n < 0 { usize::MAX } else { n as usize };
+    let limit = if n < 0 {
+        usize::MAX
+    } else {
+        usize::try_from(n).unwrap_or(0)
+    };
     let mut out = Vec::new();
     for caps in re.captures_iter(s).take(limit) {
         let row: Vec<MaterializedValue> = caps
@@ -201,7 +209,11 @@ fn find_all_named_submatch(args: &[&dyn ValueView]) -> Result<MaterializedValue,
     if n == 0 {
         return Err(ValidatorError::conflict("no match"));
     }
-    let limit = if n < 0 { usize::MAX } else { n as usize };
+    let limit = if n < 0 {
+        usize::MAX
+    } else {
+        usize::try_from(n).unwrap_or(0)
+    };
     let names: Vec<&str> = re.capture_names().flatten().collect();
     let mut out = Vec::new();
     for caps in re.captures_iter(s).take(limit) {

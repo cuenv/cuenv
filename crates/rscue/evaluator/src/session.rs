@@ -461,7 +461,7 @@ impl CueEvaluator {
         let mod_parser = CueModFileParser;
 
         for (idx, lpkg) in loaded.packages.iter().enumerate() {
-            let pkg_id = PkgId::new(idx as u32);
+            let pkg_id = PkgId::new(u32::try_from(idx).unwrap_or(u32::MAX));
             let mut pfs: Vec<ParsedFile<'_>> = Vec::with_capacity(lpkg.files.len() + 1);
             for lf in &lpkg.files {
                 if let Some((ast_file, ast_arena)) = parsed_files_by_id.get(&lf.file_id) {
@@ -836,9 +836,9 @@ fn preevaluate_shared_deps(
 
     let mut imported_def_labels: FxHashSet<LabelId> = FxHashSet::default();
     for raw_idx in 0..hir.expr_count() {
-        if let HirExpr::Selector { base, label, .. } =
-            *hir.expr(HirExprId::from_raw(raw_idx as u32))
-            && label.is_definition()
+        if let HirExpr::Selector { base, label, .. } = *hir.expr(HirExprId::from_raw(
+            u32::try_from(raw_idx).unwrap_or(u32::MAX),
+        )) && label.is_definition()
             && matches!(
                 hir.expr(base),
                 HirExpr::Ref {

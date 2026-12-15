@@ -137,7 +137,7 @@ fn compile_corpus(root: &str, expected_count: usize) {
         let pkg_id: HirPackageId = permissive_compiler.compile_file(
             &entry.file,
             &entry.ast,
-            PkgId::new(idx as u32 + 1),
+            PkgId::new(u32::try_from(idx).unwrap_or(u32::MAX) + 1),
             &mut hir,
             &mut diags,
         );
@@ -240,7 +240,7 @@ fn compile_corpus(root: &str, expected_count: usize) {
         strict_pkg_count += 1;
         let pkg_hir_id = strict_compiler.compile_package(
             &inputs,
-            PkgId::new(strict_pkg_count as u32),
+            PkgId::new(u32::try_from(strict_pkg_count).unwrap_or(u32::MAX)),
             &mut hir,
             &mut diags,
         );

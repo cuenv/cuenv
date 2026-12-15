@@ -271,10 +271,11 @@ pub fn parse_go_time(layout: &str, value: &str) -> Result<DateTime<Utc>, Validat
             }
             Token::Year4 => {
                 let n = read_exact_digits(value, &mut pos, 4).ok_or_else(err)?;
-                year = Some(n as i32);
+                year = Some(i32::try_from(n).unwrap_or(i32::MAX));
             }
             Token::Year2 => {
-                let n = read_exact_digits(value, &mut pos, 2).ok_or_else(err)? as i32;
+                let n = i32::try_from(read_exact_digits(value, &mut pos, 2).ok_or_else(err)?)
+                    .unwrap_or(i32::MAX);
                 year = Some(if n >= 69 { 1900 + n } else { 2000 + n });
             }
             Token::MonthFull => {
@@ -449,7 +450,8 @@ pub fn parse_go_time(layout: &str, value: &str) -> Result<DateTime<Utc>, Validat
                         }
                         _ => return Err(err()),
                     };
-                    let hh = read_exact_digits(value, &mut pos, 2).ok_or_else(err)? as i32;
+                    let hh = i32::try_from(read_exact_digits(value, &mut pos, 2).ok_or_else(err)?)
+                        .unwrap_or(i32::MAX);
                     if hh > 23 {
                         return Err(err());
                     }
@@ -462,7 +464,8 @@ pub fn parse_go_time(layout: &str, value: &str) -> Result<DateTime<Utc>, Validat
                             }
                             pos += 1;
                         }
-                        mm = read_exact_digits(value, &mut pos, 2).ok_or_else(err)? as i32;
+                        mm = i32::try_from(read_exact_digits(value, &mut pos, 2).ok_or_else(err)?)
+                            .unwrap_or(i32::MAX);
                         if mm > 59 {
                             return Err(err());
                         }
@@ -473,7 +476,10 @@ pub fn parse_go_time(layout: &str, value: &str) -> Result<DateTime<Utc>, Validat
                                 }
                                 pos += 1;
                             }
-                            ss = read_exact_digits(value, &mut pos, 2).ok_or_else(err)? as i32;
+                            ss = i32::try_from(
+                                read_exact_digits(value, &mut pos, 2).ok_or_else(err)?,
+                            )
+                            .unwrap_or(i32::MAX);
                             if ss > 59 {
                                 return Err(err());
                             }
@@ -778,7 +784,7 @@ pub fn parse_go_duration(s: &str) -> Result<i64, ValidatorError> {
     } else if total > i64::MAX as u128 {
         Err(err())
     } else {
-        Ok(total as i64)
+        Ok(i64::try_from(total).unwrap_or(i64::MAX))
     }
 }
 
@@ -885,7 +891,7 @@ fn match_month_name(s: &str, full: bool) -> Option<(u32, usize)> {
     let table = if full { &MONTHS_FULL } else { &MONTHS_ABBR };
     for (idx, &name) in table.iter().enumerate() {
         if s.len() >= name.len() && s[..name.len()].eq_ignore_ascii_case(name) {
-            return Some((idx as u32 + 1, name.len()));
+            return Some((u32::try_from(idx).unwrap_or(u32::MAX) + 1, name.len()));
         }
     }
     None

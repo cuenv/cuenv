@@ -588,7 +588,8 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
             let imports_range = hir.alloc_imports(import_refs);
             for (idx, (ident_id, span)) in pending_import_decls.into_iter().enumerate() {
                 if !hir.str(ident_id).is_empty() {
-                    let imp_raw_id = (imports_range.start.index() + idx) as u32;
+                    let imp_raw_id =
+                        u32::try_from(imports_range.start.index() + idx).unwrap_or(u32::MAX);
                     self.resolver
                         .declare_import(ident_id, imp_raw_id, span, hir.interner(), diags);
                 }

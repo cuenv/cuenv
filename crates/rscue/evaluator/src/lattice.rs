@@ -694,10 +694,10 @@ fn float_floor_int(f: &CueFloat) -> CueInt {
     if exp == 0 {
         CueInt::from_bigint(bi)
     } else if exp < 0 {
-        let factor = num_bigint::BigInt::from(10u8).pow((-exp) as u32);
+        let factor = num_bigint::BigInt::from(10u8).pow(u32::try_from(-exp).unwrap_or(0));
         CueInt::from_bigint(bi * factor)
     } else {
-        let factor = num_bigint::BigInt::from(10u8).pow(exp as u32);
+        let factor = num_bigint::BigInt::from(10u8).pow(u32::try_from(exp).unwrap_or(0));
         CueInt::from_bigint(bi / factor)
     }
 }

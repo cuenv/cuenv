@@ -175,7 +175,7 @@ impl ValidatorConstraint for RuneBoundValidator {
 
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
         let s = require_str(value, self.name())?;
-        let count = s.chars().count() as i64;
+        let count = i64::try_from(s.chars().count()).unwrap_or(i64::MAX);
         let ok = if self.is_min {
             count >= self.limit
         } else {
@@ -217,7 +217,7 @@ impl ValidatorConstraint for ByteBoundValidator {
 
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
         let s = require_str(value, self.name())?;
-        let count = s.len() as i64;
+        let count = i64::try_from(s.len()).unwrap_or(i64::MAX);
         let ok = if self.is_min {
             count >= self.limit
         } else {
@@ -295,7 +295,7 @@ fn byte_at(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>
         ));
     }
     Ok(MaterializedValue::Int(Some(CueInt::Small(i128::from(
-        b[i as usize],
+        b[usize::try_from(i).unwrap_or(0)],
     )))))
 }
 
@@ -310,7 +310,7 @@ fn byte_slice(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
         ));
     }
     Ok(MaterializedValue::bytes(
-        b[start as usize..end as usize].to_vec(),
+        b[usize::try_from(start).unwrap_or(0)..usize::try_from(end).unwrap_or(0)].to_vec(),
     ))
 }
 
@@ -335,7 +335,9 @@ fn repeat(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> 
             format!("count {count} exceeds limit of {MAX_REPEAT_COUNT}"),
         ));
     }
-    Ok(MaterializedValue::string(s.repeat(count as usize)))
+    Ok(MaterializedValue::string(
+        s.repeat(usize::try_from(count).unwrap_or(0)),
+    ))
 }
 
 #[inline]
@@ -392,7 +394,10 @@ fn slice_runes(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorEr
             "index out of range",
         ));
     }
-    let out: String = rune_vec[start as usize..end as usize].iter().collect();
+    let out: String = rune_vec
+        [usize::try_from(start).unwrap_or(0)..usize::try_from(end).unwrap_or(0)]
+        .iter()
+        .collect();
     Ok(MaterializedValue::string(out))
 }
 
@@ -421,14 +426,18 @@ fn count(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
 fn index(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strings.Index arg 0")?;
     let substr = require_str(args[1], "strings.Index arg 1")?;
-    let res = s.find(substr).map_or(-1, |idx| idx as i64);
+    let res = s
+        .find(substr)
+        .map_or(-1, |idx| i64::try_from(idx).unwrap_or(i64::MAX));
     Ok(MaterializedValue::int(res))
 }
 
 fn last_index(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strings.LastIndex arg 0")?;
     let substr = require_str(args[1], "strings.LastIndex arg 1")?;
-    let res = s.rfind(substr).map_or(-1, |idx| idx as i64);
+    let res = s
+        .rfind(substr)
+        .map_or(-1, |idx| i64::try_from(idx).unwrap_or(i64::MAX));
     Ok(MaterializedValue::int(res))
 }
 
@@ -441,7 +450,7 @@ fn index_any(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErro
     let res = s
         .char_indices()
         .find(|(_, c)| chars.contains(*c))
-        .map_or(-1, |(idx, _)| idx as i64);
+        .map_or(-1, |(idx, _)| i64::try_from(idx).unwrap_or(i64::MAX));
     Ok(MaterializedValue::int(res))
 }
 
@@ -454,7 +463,7 @@ fn last_index_any(args: &[&dyn ValueView]) -> Result<MaterializedValue, Validato
     let res = s
         .char_indices()
         .rfind(|(_, c)| chars.contains(*c))
-        .map_or(-1, |(idx, _)| idx as i64);
+        .map_or(-1, |(idx, _)| i64::try_from(idx).unwrap_or(i64::MAX));
     Ok(MaterializedValue::int(res))
 }
 
@@ -465,7 +474,7 @@ fn go_explode(s: &str, n: i64) -> Vec<String> {
     if n < 0 {
         return s.chars().map(|c| c.to_string()).collect();
     }
-    let max_parts = n as usize;
+    let max_parts = usize::try_from(n).unwrap_or(0);
     let mut out = Vec::new();
     let mut iter = s.char_indices().peekable();
     while out.len() + 1 < max_parts {
@@ -488,7 +497,11 @@ fn go_split_n(s: &str, sep: &str, sep_save: usize, n: i64) -> Vec<String> {
     if sep.is_empty() {
         return go_explode(s, n);
     }
-    let max_parts = if n < 0 { usize::MAX } else { n as usize };
+    let max_parts = if n < 0 {
+        usize::MAX
+    } else {
+        usize::try_from(n).unwrap_or(0)
+    };
     let mut out = Vec::new();
     let mut rest = s;
     while out.len() + 1 < max_parts {
@@ -634,7 +647,11 @@ fn replace(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>
         return Ok(MaterializedValue::string(s));
     }
     if old.is_empty() {
-        let max_repl = if n < 0 { usize::MAX } else { n as usize };
+        let max_repl = if n < 0 {
+            usize::MAX
+        } else {
+            usize::try_from(n).unwrap_or(0)
+        };
         let mut out =
             String::with_capacity(s.len() + new.len() * (s.chars().count() + 1).min(max_repl));
         let mut count = 0usize;
@@ -654,7 +671,7 @@ fn replace(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>
     let out = if n < 0 {
         s.replace(old, new)
     } else {
-        s.replacen(old, new, n as usize)
+        s.replacen(old, new, usize::try_from(n).unwrap_or(0))
     };
     Ok(MaterializedValue::string(out))
 }

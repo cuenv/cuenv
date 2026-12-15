@@ -70,10 +70,12 @@ impl ValidatorConstraint for FieldCountValidator {
 
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
         let s = require_struct(value, self.name())?;
-        let count = s
-            .iter_fields()
-            .filter(|(info, _)| info.is_exported_data())
-            .count() as i64;
+        let count = i64::try_from(
+            s.iter_fields()
+                .filter(|(info, _)| info.is_exported_data())
+                .count(),
+        )
+        .unwrap_or(i64::MAX);
         if self.is_min {
             if count >= self.limit {
                 Ok(())

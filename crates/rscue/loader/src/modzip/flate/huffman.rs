@@ -4,6 +4,14 @@
 // Codebook construction and block selection from Go's huffman_code.go and
 // huffman_bit_writer.go. The literal, length and distance codes follow RFC 1951.
 
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "byte-exact port of Go's compress/flate: its integer arithmetic wraps and narrows by design"
+)]
+
 use super::{DISTANCE_COUNT, END_OF_BLOCK, LENGTH_START, LITERAL_COUNT, Token, Tokens};
 
 const MAX_FIXED_TOKENS: usize = 250;

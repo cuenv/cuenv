@@ -658,9 +658,9 @@ impl CueFloat {
                 raw.with_precision_round(prec, RoundingMode::HalfEven)
             }
         } else {
-            let extra = (precision - DEFAULT_FLOAT_PRECISION + 8) as i64;
+            let extra = i64::try_from(precision - DEFAULT_FLOAT_PRECISION + 8).unwrap_or(i64::MAX);
             let (mant, exp) = self.0.as_bigint_and_exponent();
-            let pow10 = BigInt::from(10u8).pow(extra as u32);
+            let pow10 = BigInt::from(10u8).pow(u32::try_from(extra).unwrap_or(0));
             let scaled_num = BigDecimal::new(mant * pow10, exp + extra);
             let raw = scaled_num / &rhs.0;
             let prec = NonZeroU64::new(precision).expect("precision >= 1");
@@ -1070,11 +1070,14 @@ pub fn check_cue_decimal_range(literal: &str) -> Result<(), NumericError> {
             }
         })
         .filter(|&exponent| i32::try_from(exponent).is_ok());
-    let fraction_digits = digits(fraction).count() as i64;
-    let significant_digits = digits(whole)
-        .chain(digits(fraction))
-        .skip_while(|&digit| digit == b'0')
-        .count() as i64;
+    let fraction_digits = i64::try_from(digits(fraction).count()).unwrap_or(i64::MAX);
+    let significant_digits = i64::try_from(
+        digits(whole)
+            .chain(digits(fraction))
+            .skip_while(|&digit| digit == b'0')
+            .count(),
+    )
+    .unwrap_or(i64::MAX);
 
     let in_range = match exponent {
         None => false,
@@ -1257,7 +1260,7 @@ fn parse_si_literal(
         (int_clean, String::new())
     };
 
-    let frac_len = frac_digits.len() as u32;
+    let frac_len = u32::try_from(frac_digits.len()).unwrap_or(u32::MAX);
     let mut all_digits = String::with_capacity(int_digits.len() + frac_digits.len());
     all_digits.push_str(&int_digits);
     all_digits.push_str(&frac_digits);

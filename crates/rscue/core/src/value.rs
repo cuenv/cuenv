@@ -1169,7 +1169,7 @@ mod tests {
                         return Err(ValidatorError::conflict("negative rune count"));
                     }
                     Ok(MaterializedValue::Validator(Arc::new(MinRunesValidator(
-                        min as usize,
+                        usize::try_from(min).unwrap_or(0),
                     ))))
                 }
                 [s, n] => {
@@ -1193,7 +1193,9 @@ mod tests {
                     let Some(min) = n.as_int().and_then(CueInt::to_i64) else {
                         return Err(ValidatorError::incomplete("expected concrete integer"));
                     };
-                    Ok(Arc::new(MinRunesValidator(min.max(0) as usize)))
+                    Ok(Arc::new(MinRunesValidator(
+                        usize::try_from(min.max(0)).unwrap_or(0),
+                    )))
                 }
                 _ => Err(ValidatorError::new(
                     BottomKind::EvalError,

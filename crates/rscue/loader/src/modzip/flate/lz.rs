@@ -3,6 +3,13 @@
 
 // The level-5 match finder from Go's compress/flate level5.go and deflatefast.go.
 
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "byte-exact port of Go's compress/flate: its integer arithmetic wraps and narrows by design"
+)]
+
 use super::{BLOCK_SIZE, MAX_MATCH_LENGTH, Tokens};
 
 const TABLE_BITS: u32 = 15;

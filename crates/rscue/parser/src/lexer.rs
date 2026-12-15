@@ -267,7 +267,11 @@ impl<'src> CueLexer<'src> {
 
     #[inline]
     fn span(&self, start: usize, end: usize) -> Span {
-        Span::new(self.file_id, start as u32, end as u32)
+        Span::new(
+            self.file_id,
+            u32::try_from(start).unwrap_or(u32::MAX),
+            u32::try_from(end).unwrap_or(u32::MAX),
+        )
     }
 
     #[inline]

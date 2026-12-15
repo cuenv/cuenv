@@ -230,7 +230,12 @@ fn finish_parse_only(
         let slice = &parsed_files[idx_cursor..idx_cursor + count];
         idx_cursor += count;
         let pfs: Vec<ParsedFile<'_>> = slice.iter().map(|(f, a)| ParsedFile::new(f, a)).collect();
-        let _ = compiler.compile_package(&pfs, PkgId::new(pidx as u32), &mut hir, &mut diags);
+        let _ = compiler.compile_package(
+            &pfs,
+            PkgId::new(u32::try_from(pidx).unwrap_or(u32::MAX)),
+            &mut hir,
+            &mut diags,
+        );
     }
 
     let diagnostics = diags.into_diagnostics();

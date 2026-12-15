@@ -44,7 +44,7 @@ pub fn escaped_byte(marker: char) -> Option<u8> {
     let value = u32::from(marker);
     (BASE + 0x80..=BASE + 0xff)
         .contains(&value)
-        .then(|| (value - BASE) as u8)
+        .then(|| u8::try_from(value - BASE).unwrap_or(u8::MAX))
 }
 
 /// Decodes an escape at the start of `text` and returns the remaining text.

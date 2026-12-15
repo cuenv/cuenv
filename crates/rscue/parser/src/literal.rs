@@ -525,7 +525,7 @@ fn decode_escape(
             if val > 255 {
                 return Err(LiteralError::InvalidEscape);
             }
-            out.push(val as u8);
+            out.push(u8::try_from(val).unwrap_or(u8::MAX));
             Ok((1, 2))
         }
         b'x' => {
@@ -533,7 +533,7 @@ fn decode_escape(
                 return Err(LiteralError::InvalidEscape);
             }
             let (val, used) = parse_hex_digits(after, 2)?;
-            out.push(val as u8);
+            out.push(u8::try_from(val).unwrap_or(u8::MAX));
             Ok((1, used))
         }
         b'u' => {

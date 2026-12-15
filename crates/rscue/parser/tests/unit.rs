@@ -881,14 +881,23 @@ fn error_recovery_and_invalid_syntax_diagnostics() {
     for (idx, src) in invalid_cases.iter().enumerate() {
         let mut arena = AstArena::new();
         let mut diags = VecDiagnosticSink::new();
-        let file = parser.parse_file(FileId::new(idx as u32), src, &mut arena, &mut diags);
+        let file = parser.parse_file(
+            FileId::new(u32::try_from(idx).unwrap_or(u32::MAX)),
+            src,
+            &mut arena,
+            &mut diags,
+        );
         assert!(
             diags.has_errors(),
             "expected diagnostic for invalid case #{idx}: {src:?}"
         );
         assert_eq!(
             file.span,
-            Span::new(FileId::new(idx as u32), 0, src.len() as u32)
+            Span::new(
+                FileId::new(u32::try_from(idx).unwrap_or(u32::MAX)),
+                0,
+                u32::try_from(src.len()).unwrap_or(u32::MAX)
+            )
         );
     }
 

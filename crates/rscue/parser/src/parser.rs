@@ -234,7 +234,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
 
     #[inline]
     fn dummy_eof_span(&self) -> Span {
-        let len = self.stream.source().len() as u32;
+        let len = u32::try_from(self.stream.source().len()).unwrap_or(u32::MAX);
         Span::new(self.file_id(), len, len)
     }
 
@@ -390,7 +390,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
 
     fn parse_file(&mut self) -> File {
         let file_id = self.file_id();
-        let src_len = self.stream.source().len() as u32;
+        let src_len = u32::try_from(self.stream.source().len()).unwrap_or(u32::MAX);
         let full_span = Span::new(file_id, 0, src_len);
 
         let mut file_attrs: SmallVec<[AttrId; 4]> = SmallVec::new();

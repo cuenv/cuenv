@@ -555,7 +555,7 @@ fn net_get_ip(v: &dyn ValueView) -> Result<IpAddr, ValidatorError> {
                         format!("invalid IP byte value {n}"),
                     ));
                 }
-                octets.push(n as u8);
+                octets.push(u8::try_from(n).unwrap_or(0));
             }
             match octets.len() {
                 4 => Ok(IpAddr::V4(Ipv4Addr::new(
@@ -1014,7 +1014,7 @@ fn percent_unescape(s: &str, plus_as_space: bool) -> Result<String, ValidatorErr
                         format!("invalid URL escape in {s:?}"),
                     )
                 })?;
-                out.push(((d1 << 4) | d2) as u8);
+                out.push(u8::try_from((d1 << 4) | d2).unwrap_or(u8::MAX));
                 i += 3;
             }
             b => {

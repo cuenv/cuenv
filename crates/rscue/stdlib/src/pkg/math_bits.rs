@@ -66,7 +66,7 @@ fn at(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     }
     let bi = x.as_bigint();
     let mag = bi.magnitude();
-    let bit = i64::from(mag.bit(i as u64));
+    let bit = i64::from(mag.bit(u64::try_from(i).unwrap_or(0)));
     Ok(MaterializedValue::int(bit))
 }
 
@@ -87,7 +87,7 @@ fn set(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
         ));
     }
     let mut bi = x.as_bigint().into_owned();
-    bi.set_bit(i as u64, bit == 1);
+    bi.set_bit(u64::try_from(i).unwrap_or(0), bit == 1);
     Ok(MaterializedValue::Int(Some(CueInt::from_bigint(bi))))
 }
 

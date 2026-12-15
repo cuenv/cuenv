@@ -185,7 +185,7 @@ impl ValidatorConstraint for ItemCountValidator {
 
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
         let (elems, is_open) = require_list_raw(value, self.name())?;
-        let count = elems.len() as i64;
+        let count = i64::try_from(elems.len()).unwrap_or(i64::MAX);
         if self.is_min {
             if count >= self.limit {
                 Ok(())
@@ -551,8 +551,8 @@ fn slice(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
             "slice bounds out of range",
         ));
     }
-    let mut out = Vec::with_capacity((j - i) as usize);
-    for elem in &elems[i as usize..j as usize] {
+    let mut out = Vec::with_capacity(usize::try_from(j - i).unwrap_or(0));
+    for elem in &elems[usize::try_from(i).unwrap_or(0)..usize::try_from(j).unwrap_or(0)] {
         out.push(materialize_view(*elem)?);
     }
     Ok(MaterializedValue::List(MaterializedList::closed(out)))
@@ -574,7 +574,7 @@ fn repeat(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> 
     for elem in elems {
         mat.push(materialize_view(elem)?);
     }
-    let mut out = Vec::with_capacity(mat.len() * count as usize);
+    let mut out = Vec::with_capacity(mat.len() * usize::try_from(count).unwrap_or(0));
     for _ in 0..count {
         out.extend(mat.iter().cloned());
     }

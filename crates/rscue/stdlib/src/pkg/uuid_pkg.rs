@@ -142,7 +142,9 @@ fn variant_fn(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
 fn version_fn(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "uuid.Version")?;
     let u = parse_uuid_str(s)?;
-    Ok(MaterializedValue::int(u.get_version_num() as i64))
+    Ok(MaterializedValue::int(
+        i64::try_from(u.get_version_num()).unwrap_or(i64::MAX),
+    ))
 }
 
 fn sha1_fn(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {

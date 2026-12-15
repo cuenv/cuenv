@@ -210,9 +210,10 @@ fn unix_fn(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>
             ValidatorError::new(BottomKind::EvalError, "time.Unix timestamp overflow")
         })?;
     }
-    let dt: DateTime<Utc> = DateTime::from_timestamp(sec, nsec as u32).ok_or_else(|| {
-        ValidatorError::new(BottomKind::EvalError, "time.Unix timestamp out of range")
-    })?;
+    let dt: DateTime<Utc> = DateTime::from_timestamp(sec, u32::try_from(nsec).unwrap_or(0))
+        .ok_or_else(|| {
+            ValidatorError::new(BottomKind::EvalError, "time.Unix timestamp out of range")
+        })?;
     Ok(MaterializedValue::string(format_rfc3339_nano(&dt)))
 }
 

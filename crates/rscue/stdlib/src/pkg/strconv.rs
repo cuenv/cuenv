@@ -267,7 +267,7 @@ fn parse_go_int(s: &str, base: i64, bit_size: i64, signed: bool) -> Result<CueIn
             (10u32, rest, true)
         }
     } else {
-        (base as u32, rest, false)
+        (u32::try_from(base).unwrap_or(0), rest, false)
     };
 
     let clean = if allow_underscores {
@@ -296,7 +296,7 @@ fn parse_go_int(s: &str, base: i64, bit_size: i64, signed: bool) -> Result<CueIn
     let signed_val = if neg { -big } else { big };
 
     if bit_size > 0 {
-        let bits = bit_size as u64;
+        let bits = u64::try_from(bit_size).unwrap_or(0);
         if signed {
             let bl = signed_val.bits();
             if bl >= bits {
@@ -522,7 +522,7 @@ fn format_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorE
                     format!("strconv.FormatFloat: format value {n} out of range"),
                 ));
             }
-            n as u8
+            u8::try_from(n).unwrap_or(0)
         }
         k if is_incomplete_kind(k) => {
             return Err(ValidatorError::incomplete(
@@ -555,21 +555,21 @@ fn format_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorE
             if prec < 0 {
                 format!("{val}")
             } else {
-                format!("{val:.*}", prec as usize)
+                format!("{val:.*}", usize::try_from(prec).unwrap_or(0))
             }
         }
         b'e' => {
             if prec < 0 {
                 format_go_exp(val, 'e', 6)
             } else {
-                format_go_exp(val, 'e', prec as usize)
+                format_go_exp(val, 'e', usize::try_from(prec).unwrap_or(0))
             }
         }
         b'E' => {
             if prec < 0 {
                 format_go_exp(val, 'E', 6)
             } else {
-                format_go_exp(val, 'E', prec as usize)
+                format_go_exp(val, 'E', usize::try_from(prec).unwrap_or(0))
             }
         }
         b'g' | b'G' => format_go_g(val, fmt_byte == b'G', prec),
@@ -619,10 +619,10 @@ fn format_go_g(val: f64, upper: bool, prec: i64) -> String {
         let s = format!("{val}");
         return if upper { s.replace('e', "E") } else { s };
     }
-    let sig = prec.max(1) as usize;
+    let sig = usize::try_from(prec.max(1)).unwrap_or(0);
     let abs = val.abs();
     let exp = abs.log10().floor() as i32;
-    if exp < -4 || exp >= sig as i32 {
+    if exp < -4 || exp >= i32::try_from(sig).unwrap_or(i32::MAX) {
         let e_char = if upper { 'E' } else { 'e' };
         let raw = format_go_exp(val, e_char, sig.saturating_sub(1));
         if let Some((mant, rest)) = raw.split_once(e_char) {
@@ -632,7 +632,7 @@ fn format_go_g(val: f64, upper: bool, prec: i64) -> String {
             raw
         }
     } else {
-        let frac_digits = ((sig as i32) - 1 - exp).max(0) as usize;
+        let frac_digits = usize::try_from(((sig as i32) - 1 - exp).max(0)).unwrap_or(0);
         let raw = format!("{val:.frac_digits$}");
         trim_trailing_zeros(&raw)
     }

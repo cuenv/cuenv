@@ -493,8 +493,8 @@ mod tests {
         let src = "package demo\nname: \"héllo\"\ncount: 1 & 2\n";
         let fid = sm.add_file("demo.cue", src);
 
-        let one_start = src.find('1').unwrap() as u32;
-        let two_start = src.find('2').unwrap() as u32;
+        let one_start = u32::try_from(src.find('1').unwrap()).unwrap_or(u32::MAX);
+        let two_start = u32::try_from(src.find('2').unwrap()).unwrap_or(u32::MAX);
 
         let diag = Diagnostic::error(
             Span::new(fid, two_start, two_start + 1),
@@ -517,7 +517,7 @@ mod tests {
         assert!(out.contains("   = note: ints 1 and 2 cannot unify\n"));
 
         // A multibyte character with display width one occupies one column
-        let llo_start = src.find("llo").unwrap() as u32;
+        let llo_start = u32::try_from(src.find("llo").unwrap()).unwrap_or(u32::MAX);
         let utf8_diag =
             Diagnostic::warning(Span::new(fid, llo_start, llo_start + 3), "check spelling");
         let mut out2 = String::new();
@@ -548,8 +548,8 @@ mod tests {
             let file = sm.add_file("sample.cue", source);
             let span = Span::new(
                 file,
-                prefix.len() as u32,
-                (prefix.len() + marked.len()) as u32,
+                u32::try_from(prefix.len()).unwrap_or(u32::MAX),
+                u32::try_from((prefix.len() + marked.len())).unwrap_or(u32::MAX),
             );
             let mut out = String::new();
             RichDiagnosticRenderer::new()

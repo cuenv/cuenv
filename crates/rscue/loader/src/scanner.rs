@@ -308,7 +308,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn scan_import(&mut self) -> Result<ScannedImport, LoaderError> {
-        let position = self.cursor.pos as u32;
+        let position = u32::try_from(self.cursor.pos).unwrap_or(u32::MAX);
         let alias = self.scan_import_alias()?;
         let (raw_path, byte_range) = self.scan_string_lit()?;
         let parsed = crate::module::parse_import_path(&raw_path).into();
@@ -325,7 +325,7 @@ impl<'a> Scanner<'a> {
         &mut self,
         invalid_import: &mut Option<String>,
     ) -> Result<ScannedImport, LoaderError> {
-        let position = self.cursor.pos as u32;
+        let position = u32::try_from(self.cursor.pos).unwrap_or(u32::MAX);
         let alias = self.scan_import_alias().inspect_err(|_| {
             invalid_import.get_or_insert_with(String::new);
         })?;
@@ -411,7 +411,14 @@ impl<'a> Scanner<'a> {
                     if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 {
                         let body = self.cursor.src[body_start..self.cursor.pos].to_owned();
                         self.cursor.pos += 1;
-                        return Ok((name, body, (start as u32, self.cursor.pos as u32)));
+                        return Ok((
+                            name,
+                            body,
+                            (
+                                u32::try_from(start).unwrap_or(u32::MAX),
+                                u32::try_from(self.cursor.pos).unwrap_or(u32::MAX),
+                            ),
+                        ));
                     }
                     self.cursor.pos += 1;
                 }
@@ -551,7 +558,13 @@ impl<'a> Scanner<'a> {
                 continue;
             }
             if b == b'"' && self.cursor.take_delimiter(b'"', 1, hashes) {
-                return Ok((out, (start as u32, self.cursor.pos as u32)));
+                return Ok((
+                    out,
+                    (
+                        u32::try_from(start).unwrap_or(u32::MAX),
+                        u32::try_from(self.cursor.pos).unwrap_or(u32::MAX),
+                    ),
+                ));
             }
             let ch = self.cursor.src[self.cursor.pos..]
                 .chars()
@@ -623,7 +636,10 @@ impl<'a> Scanner<'a> {
         self.cursor.pos = start + end;
         Some((
             &self.cursor.src[start..self.cursor.pos],
-            (start as u32, self.cursor.pos as u32),
+            (
+                u32::try_from(start).unwrap_or(u32::MAX),
+                u32::try_from(self.cursor.pos).unwrap_or(u32::MAX),
+            ),
         ))
     }
 
@@ -865,8 +881,9 @@ import (
             .scan_header(Path::new("env.cue"), src)
             .unwrap();
         assert_eq!(h.package.as_deref(), Some("cuenv"));
-        let expected_start = src.find("@if(").unwrap() as u32;
-        let expected_end = expected_start + "@if(linux && (!staging || override))".len() as u32;
+        let expected_start = u32::try_from(src.find("@if(").unwrap()).unwrap_or(u32::MAX);
+        let expected_end = expected_start
+            + u32::try_from("@if(linux && (!staging || override))".len()).unwrap_or(u32::MAX);
         assert_eq!(
             h.build_attr,
             Some(BuildAttr::If {

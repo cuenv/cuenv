@@ -220,7 +220,10 @@ pub trait SourceFile: Send + Sync {
         let line_idx = starts
             .partition_point(|&start| start <= offset)
             .saturating_sub(1);
-        LineCol::new(line_idx as u32 + 1, offset - starts[line_idx] + 1)
+        LineCol::new(
+            u32::try_from(line_idx).unwrap_or(u32::MAX) + 1,
+            offset - starts[line_idx] + 1,
+        )
     }
 
     /// Returns the number of lines in the file.
@@ -365,14 +368,16 @@ impl SourceFile for InMemorySourceFile {
         while byte_pos > 0 && !self.source.is_char_boundary(byte_pos) {
             byte_pos -= 1;
         }
-        let clamped = byte_pos as u32;
+        let clamped = u32::try_from(byte_pos).unwrap_or(u32::MAX);
         let line_idx = self
             .line_starts
             .partition_point(|&start| start <= clamped)
             .saturating_sub(1);
         let line_start = self.line_starts[line_idx] as usize;
-        let col = self.source[line_start..byte_pos].chars().count() as u32 + 1;
-        LineCol::new(line_idx as u32 + 1, col)
+        let col = u32::try_from(self.source[line_start..byte_pos].chars().count())
+            .unwrap_or(u32::MAX)
+            + 1;
+        LineCol::new(u32::try_from(line_idx).unwrap_or(u32::MAX) + 1, col)
     }
 }
 
@@ -406,7 +411,7 @@ impl SourceMap for InMemorySourceMap {
             idx < u32::MAX as usize,
             "too many source files in InMemorySourceMap"
         );
-        let id = FileId::new(idx as u32);
+        let id = FileId::new(u32::try_from(idx).unwrap_or(u32::MAX));
         let path_str = path.into();
         self.path_index.insert(path_str.clone(), id);
         self.files
@@ -450,7 +455,7 @@ fn compute_line_starts(source: &str) -> Vec<u32> {
     let mut starts = Vec::with_capacity(1 + source.len() / 32);
     starts.push(0);
     for nl_idx in memchr_iter(b'\n', source.as_bytes()) {
-        starts.push((nl_idx + 1) as u32);
+        starts.push(u32::try_from(nl_idx + 1).unwrap_or(u32::MAX));
     }
     starts
 }
@@ -477,10 +482,10 @@ mod tests {
         // Line 3: "a: \"héllo\"\n" starts at byte 14
         assert_eq!(map.lookup_line_col(fid, 14), Some(LineCol::new(3, 1)));
         // 'é' is 2 bytes at offset 19..21; offset 21 is 'l' (char col 7: a,:, ,",h,é,l -> 1-based 7)
-        let l_offset = src.find("llo").unwrap() as u32;
+        let l_offset = u32::try_from(src.find("llo").unwrap()).unwrap_or(u32::MAX);
         assert_eq!(map.lookup_line_col(fid, l_offset), Some(LineCol::new(3, 7)));
         // Mid-UTF-8 byte offset clamps safely back to char boundary without panicking
-        let e_acute_offset = src.find('é').unwrap() as u32;
+        let e_acute_offset = u32::try_from(src.find('é').unwrap()).unwrap_or(u32::MAX);
         assert_eq!(
             map.lookup_line_col(fid, e_acute_offset + 1),
             Some(LineCol::new(3, 6))

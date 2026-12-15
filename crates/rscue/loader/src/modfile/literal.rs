@@ -160,7 +160,9 @@ pub(super) fn has_fractional_scaled_value(source: &str) -> bool {
     if !mantissa.contains(&b'.') {
         return false;
     }
-    let factor = CueFloat::from_cue_int(&CueInt::from(multiplier.pow(power as u32 + 1)));
+    let factor = CueFloat::from_cue_int(&CueInt::from(
+        multiplier.pow(u32::try_from(power).unwrap_or(u32::MAX) + 1),
+    ));
     parse_cue_float(&decimal[..mantissa.len()])
         .and_then(|value| value.mul_exact(&factor))
         .is_ok_and(|scaled| scaled.normalized().as_bigdecimal().fractional_digit_count() > 0)
@@ -197,7 +199,7 @@ fn render_float(scientific: &str) -> String {
         return scientific.to_owned();
     };
     let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let decimal_exponent = exponent - fraction.len() as i32;
+    let decimal_exponent = exponent - i32::try_from(fraction.len()).unwrap_or(i32::MAX);
     if decimal_exponent > 0 || exponent < -6 {
         return format!("{mantissa}e{exponent:+}");
     }
@@ -205,10 +207,10 @@ fn render_float(scientific: &str) -> String {
         let (sign, digit) = integer
             .strip_prefix('-')
             .map_or(("", integer), |digit| ("-", digit));
-        let zeros = "0".repeat((-exponent - 1) as usize);
+        let zeros = "0".repeat(usize::try_from(-exponent - 1).unwrap_or(0));
         return format!("{sign}0.{zeros}{digit}{fraction}");
     }
-    let split = exponent as usize;
+    let split = usize::try_from(exponent).unwrap_or(0);
     let (whole, fractional) = fraction.split_at(split);
     let fractional = if fractional.is_empty() {
         "0"

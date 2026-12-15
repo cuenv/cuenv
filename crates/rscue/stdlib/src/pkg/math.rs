@@ -275,16 +275,16 @@ fn is_exact_multiple(x: &CueNumber, y: &CueNumber) -> Result<bool, ValidatorErro
     let (mx, sx) = number_to_bd_parts(x);
     let (my, sy) = number_to_bd_parts(y);
     let max_scale = sx.max(sy);
-    let diff_x = (max_scale - sx) as u64;
-    let diff_y = (max_scale - sy) as u64;
+    let diff_x = u64::try_from(max_scale - sx).unwrap_or(0);
+    let diff_y = u64::try_from(max_scale - sy).unwrap_or(0);
     if diff_x > 10_000 || diff_y > 10_000 {
         return Err(ValidatorError::new(
             BottomKind::EvalError,
             "exponent difference too large in math.MultipleOf",
         ));
     }
-    let scaled_x = mx * BigInt::from(10u8).pow(diff_x as u32);
-    let scaled_y = my * BigInt::from(10u8).pow(diff_y as u32);
+    let scaled_x = mx * BigInt::from(10u8).pow(u32::try_from(diff_x).unwrap_or(u32::MAX));
+    let scaled_y = my * BigInt::from(10u8).pow(u32::try_from(diff_y).unwrap_or(u32::MAX));
     Ok((scaled_x % scaled_y).is_zero())
 }
 
@@ -515,7 +515,7 @@ fn ilogb(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let exp = ((bits >> 52) & 0x7ff) as i32;
     let ilogb = if exp == 0 {
         let mant = bits & ((1u64 << 52) - 1);
-        -1022 - (52 - (64 - mant.leading_zeros() as i32 - 1))
+        -1022 - (52 - (64 - i32::try_from(mant.leading_zeros()).unwrap_or(i32::MAX) - 1))
     } else {
         exp - 1023
     };
@@ -534,7 +534,7 @@ fn logb(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let exp = ((bits >> 52) & 0x7ff) as i32;
     let res = if exp == 0 {
         let mant = bits & ((1u64 << 52) - 1);
-        f64::from(-1022 - (52 - (64 - mant.leading_zeros() as i32 - 1)))
+        f64::from(-1022 - (52 - (64 - i32::try_from(mant.leading_zeros()).unwrap_or(i32::MAX) - 1)))
     } else {
         f64::from(exp - 1023)
     };
@@ -544,7 +544,8 @@ fn logb(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
 fn ldexp(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let frac = require_f64(args[0], "math.Ldexp frac")?;
     let exp = require_i64(args[1], "math.Ldexp exp")?;
-    let clamped = exp.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let clamped =
+        i32::try_from(exp.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(i32::MAX);
     let val = frac * (2.0f64).powi(clamped);
     f64_to_cue_value(val, "math.Ldexp")
 }
