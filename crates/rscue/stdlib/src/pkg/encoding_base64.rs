@@ -11,10 +11,10 @@ use crate::traits::{DefaultStdlibPackage, StdlibPackage};
 /// Builds the `"encoding/base64"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("encoding/base64")
-        .with_fn("EncodedLen", 2, 2, encoded_len)
-        .with_fn("DecodedLen", 2, 2, decoded_len)
-        .with_fn("Encode", 2, 2, encode)
-        .with_fn("Decode", 2, 2, decode)
+        .with_fn("EncodedLen", 2..=2, encoded_len)
+        .with_fn("DecodedLen", 2..=2, decoded_len)
+        .with_fn("Encode", 2..=2, encode)
+        .with_fn("Decode", 2..=2, decode)
 }
 
 fn encoded_len(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {

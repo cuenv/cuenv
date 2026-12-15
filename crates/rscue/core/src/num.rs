@@ -1013,30 +1013,50 @@ pub fn parse_cue_number(s: &str) -> Result<CueNumber, NumericError> {
 
     // Check radix prefixes: 0x/0X, 0o, 0b
     if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
-        let val = parse_radix_int(hex, 16, |c| c.is_ascii_hexdigit(), s)?;
+        let val = parse_radix_int(ParseRadixIntArgs {
+            digits: hex,
+            radix: 16,
+            is_digit: |c| c.is_ascii_hexdigit(),
+            orig: s,
+        })?;
         return Ok(CueNumber::Int(if neg { val.checked_neg() } else { val }));
     }
     if let Some(oct) = rest.strip_prefix("0o") {
-        let val = parse_radix_int(oct, 8, |c| matches!(c, '0'..='7'), s)?;
+        let val = parse_radix_int(ParseRadixIntArgs {
+            digits: oct,
+            radix: 8,
+            is_digit: |c| matches!(c, '0'..='7'),
+            orig: s,
+        })?;
         return Ok(CueNumber::Int(if neg { val.checked_neg() } else { val }));
     }
     if let Some(bin) = rest.strip_prefix("0b") {
-        let val = parse_radix_int(bin, 2, |c| matches!(c, '0' | '1'), s)?;
+        let val = parse_radix_int(ParseRadixIntArgs {
+            digits: bin,
+            radix: 2,
+            is_digit: |c| matches!(c, '0' | '1'),
+            orig: s,
+        })?;
         return Ok(CueNumber::Int(if neg { val.checked_neg() } else { val }));
     }
 
     // Check SI / IEC multiplier suffixes (`si_lit` produces an integer in CUE!).
     if let Some((num_part, mult)) = split_multiplier(rest) {
-        let val = parse_si_literal(num_part, mult, neg, s)?;
+        let val = parse_si_literal(ParseSiLiteralArgs {
+            num_part,
+            mult,
+            neg,
+            orig: s,
+        })?;
         return Ok(CueNumber::Int(val));
     }
 
     // Check float vs decimal integer
     if rest.contains(['.', 'e', 'E']) {
-        let fl = parse_float_body(rest, neg, s)?;
+        let fl = parse_float_body(rest, if neg { Negative::Yes } else { Negative::No }, s)?;
         Ok(CueNumber::Float(fl))
     } else {
-        let val = parse_decimal_int(rest, neg, s)?;
+        let val = parse_decimal_int(rest, if neg { Negative::Yes } else { Negative::No }, s)?;
         Ok(CueNumber::Int(val))
     }
 }
@@ -1136,10 +1156,10 @@ pub fn parse_cue_float(s: &str) -> Result<CueFloat, NumericError> {
         return Err(NumericError::InvalidLiteral(s.to_string()));
     }
     if rest.contains(['.', 'e', 'E']) {
-        parse_float_body(rest, neg, s)
+        parse_float_body(rest, if neg { Negative::Yes } else { Negative::No }, s)
     } else {
         // Allow plain decimal strings like "42" or "0" when explicitly calling `parse_cue_float`
-        let int_val = parse_decimal_int(rest, neg, s)?;
+        let int_val = parse_decimal_int(rest, if neg { Negative::Yes } else { Negative::No }, s)?;
         Ok(CueFloat::from_cue_int(&int_val))
     }
 }
@@ -1203,11 +1223,23 @@ where
     Ok(out)
 }
 
-fn parse_radix_int<F>(
-    digits: &str,
+struct ParseRadixIntArgs<'a0, 'a1, F>
+where
+    F: Fn(char) -> bool,
+{
+    digits: &'a0 str,
     radix: u32,
     is_digit: F,
-    orig: &str,
+    orig: &'a1 str,
+}
+
+fn parse_radix_int<F>(
+    ParseRadixIntArgs {
+        digits,
+        radix,
+        is_digit,
+        orig,
+    }: ParseRadixIntArgs<'_, '_, F>,
 ) -> Result<CueInt, NumericError>
 where
     F: Fn(char) -> bool,
@@ -1223,7 +1255,14 @@ where
     Ok(CueInt::from_bigint(big))
 }
 
-fn parse_decimal_int(rest: &str, neg: bool, orig: &str) -> Result<CueInt, NumericError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Negative {
+    Yes,
+    No,
+}
+
+fn parse_decimal_int(rest: &str, neg: Negative, orig: &str) -> Result<CueInt, NumericError> {
+    let neg = matches!(neg, Negative::Yes);
     if rest == "0" {
         return Ok(CueInt::Small(0));
     }
@@ -1245,11 +1284,20 @@ fn parse_decimal_int(rest: &str, neg: bool, orig: &str) -> Result<CueInt, Numeri
     Ok(CueInt::from_bigint(if neg { -big } else { big }))
 }
 
-fn parse_si_literal(
-    num_part: &str,
+struct ParseSiLiteralArgs<'a0, 'a1> {
+    num_part: &'a0 str,
     mult: Multiplier,
     neg: bool,
-    orig: &str,
+    orig: &'a1 str,
+}
+
+fn parse_si_literal(
+    ParseSiLiteralArgs {
+        num_part,
+        mult,
+        neg,
+        orig,
+    }: ParseSiLiteralArgs<'_, '_>,
 ) -> Result<CueInt, NumericError> {
     let (int_digits, frac_digits) = if let Some((int_s, frac_s)) = num_part.split_once('.') {
         if frac_s.contains('.') {
@@ -1294,7 +1342,8 @@ fn parse_si_literal(
     Ok(CueInt::from_bigint(signed))
 }
 
-fn parse_float_body(rest: &str, neg: bool, orig: &str) -> Result<CueFloat, NumericError> {
+fn parse_float_body(rest: &str, neg: Negative, orig: &str) -> Result<CueFloat, NumericError> {
+    let neg = matches!(neg, Negative::Yes);
     let (mant_part, exp_part) = if let Some(idx) = rest.find(['e', 'E']) {
         (&rest[..idx], Some(&rest[idx + 1..]))
     } else {

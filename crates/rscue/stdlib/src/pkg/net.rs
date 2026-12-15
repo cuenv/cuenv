@@ -17,7 +17,8 @@ use crate::helpers::{
     require_int, require_str, unwrap_default,
 };
 use crate::traits::{
-    DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage, ZeroArgValidatorBuiltin,
+    DefaultStdlibPackage, ParameterizedValidatorBuiltin, ParameterizedValidatorBuiltinNewArgs,
+    StdlibPackage, ZeroArgValidatorBuiltin, ZeroArgValidatorBuiltinNewArgs,
 };
 
 /// Builds the `"net"` standard library package.
@@ -55,145 +56,181 @@ pub fn build_package() -> impl StdlibPackage {
         .with_const("IPv6len", MaterializedValue::int(16))
         .with_const("#IP", ip_type)
         .with_const("#CIDR", cidr_type)
-        .with_fn("SplitHostPort", 1, 1, split_host_port)
-        .with_fn("JoinHostPort", 2, 2, join_host_port)
+        .with_fn("SplitHostPort", 1..=1, split_host_port)
+        .with_fn("JoinHostPort", 2..=2, join_host_port)
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "FQDN",
-            FqdnValidator { abs_only: false },
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "FQDN",
+                constraint: FqdnValidator { abs_only: false },
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "AbsDomain",
-            FqdnValidator { abs_only: true },
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "AbsDomain",
+                constraint: FqdnValidator { abs_only: true },
+                error_on_direct_false: false,
+            },
         ))
-        .with_fn("ParseIP", 1, 1, parse_ip_fn)
+        .with_fn("ParseIP", 1..=1, parse_ip_fn)
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "IP",
-            IpKindValidator::Ip,
-            false,
-        ))
-        .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "IPv4",
-            IpKindValidator::Ipv4,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "IP",
+                constraint: IpKindValidator::Ip,
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "IPv6",
-            IpKindValidator::Ipv6,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "IPv4",
+                constraint: IpKindValidator::Ipv4,
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "IPCIDR",
-            IpCidrValidator,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "IPv6",
+                constraint: IpKindValidator::Ipv6,
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "LoopbackIP",
-            IpKindValidator::Loopback,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "IPCIDR",
+                constraint: IpCidrValidator,
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "MulticastIP",
-            IpKindValidator::Multicast,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "LoopbackIP",
+                constraint: IpKindValidator::Loopback,
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "InterfaceLocalMulticastIP",
-            IpKindValidator::InterfaceLocalMulticast,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "MulticastIP",
+                constraint: IpKindValidator::Multicast,
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "LinkLocalMulticastIP",
-            IpKindValidator::LinkLocalMulticast,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "InterfaceLocalMulticastIP",
+                constraint: IpKindValidator::InterfaceLocalMulticast,
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "LinkLocalUnicastIP",
-            IpKindValidator::LinkLocalUnicast,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "LinkLocalMulticastIP",
+                constraint: IpKindValidator::LinkLocalMulticast,
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "GlobalUnicastIP",
-            IpKindValidator::GlobalUnicast,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "LinkLocalUnicastIP",
+                constraint: IpKindValidator::LinkLocalUnicast,
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "UnspecifiedIP",
-            IpKindValidator::Unspecified,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "GlobalUnicastIP",
+                constraint: IpKindValidator::GlobalUnicast,
+                error_on_direct_false: false,
+            },
         ))
-        .with_fn("ToIP4", 1, 1, to_ip4)
-        .with_fn("ToIP16", 1, 1, to_ip16)
-        .with_fn("IPString", 1, 1, ip_string)
-        .with_fn("AddIP", 2, 2, add_ip)
-        .with_fn("AddIPCIDR", 2, 2, add_ip_cidr)
-        .with_fn("ParseCIDR", 1, 1, parse_cidr)
+        .with_builtin(ZeroArgValidatorBuiltin::new(
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "UnspecifiedIP",
+                constraint: IpKindValidator::Unspecified,
+                error_on_direct_false: false,
+            },
+        ))
+        .with_fn("ToIP4", 1..=1, to_ip4)
+        .with_fn("ToIP16", 1..=1, to_ip16)
+        .with_fn("IPString", 1..=1, ip_string)
+        .with_fn("AddIP", 2..=2, add_ip)
+        .with_fn("AddIPCIDR", 2..=2, add_ip_cidr)
+        .with_fn("ParseCIDR", 1..=1, parse_cidr)
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "net",
-            "InCIDR",
-            1,
-            false,
-            |args| {
-                let cidr = net_get_cidr(args[0])?;
-                Ok(Arc::new(InCidrValidator { cidr }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "InCIDR",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let cidr = net_get_cidr(args[0])?;
+                    Ok(Arc::new(InCidrValidator { cidr }))
+                },
             },
         ))
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "net",
-            "MaxIP",
-            1,
-            false,
-            |args| {
-                let bound = net_get_ip(args[0])?;
-                Ok(Arc::new(IpBoundValidator {
-                    is_min: false,
-                    bound,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "MaxIP",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let bound = net_get_ip(args[0])?;
+                    Ok(Arc::new(IpBoundValidator {
+                        is_min: false,
+                        bound,
+                    }))
+                },
             },
         ))
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "net",
-            "MinIP",
-            1,
-            false,
-            |args| {
-                let bound = net_get_ip(args[0])?;
-                Ok(Arc::new(IpBoundValidator {
-                    is_min: true,
-                    bound,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "MinIP",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let bound = net_get_ip(args[0])?;
+                    Ok(Arc::new(IpBoundValidator {
+                        is_min: true,
+                        bound,
+                    }))
+                },
             },
         ))
-        .with_fn("CompareIP", 2, 2, compare_ip_fn)
-        .with_fn("PathEscape", 1, 1, path_escape)
-        .with_fn("PathUnescape", 1, 1, path_unescape)
-        .with_fn("QueryEscape", 1, 1, query_escape)
-        .with_fn("QueryUnescape", 1, 1, query_unescape)
+        .with_fn("CompareIP", 2..=2, compare_ip_fn)
+        .with_fn("PathEscape", 1..=1, path_escape)
+        .with_fn("PathUnescape", 1..=1, path_unescape)
+        .with_fn("QueryEscape", 1..=1, query_escape)
+        .with_fn("QueryUnescape", 1..=1, query_unescape)
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "URL",
-            UrlValidator { abs_only: false },
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "URL",
+                constraint: UrlValidator { abs_only: false },
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "net",
-            "AbsURL",
-            UrlValidator { abs_only: true },
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "net",
+                symbol: "AbsURL",
+                constraint: UrlValidator { abs_only: true },
+                error_on_direct_false: false,
+            },
         ))
 }
 
@@ -452,7 +489,14 @@ impl ValidatorConstraint for UrlValidator {
 
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
         let s = require_str(value, self.name())?;
-        validate_url(s, self.abs_only)
+        validate_url(
+            s,
+            if self.abs_only {
+                AbsOnly::Yes
+            } else {
+                AbsOnly::No
+            },
+        )
     }
 
     fn describe(&self) -> String {
@@ -460,7 +504,14 @@ impl ValidatorConstraint for UrlValidator {
     }
 }
 
-fn validate_url(s: &str, abs_only: bool) -> Result<(), ValidatorError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AbsOnly {
+    Yes,
+    No,
+}
+
+fn validate_url(s: &str, abs_only: AbsOnly) -> Result<(), ValidatorError> {
+    let abs_only = matches!(abs_only, AbsOnly::Yes);
     if s.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return Err(ValidatorError::new(
             BottomKind::EvalError,
@@ -979,7 +1030,14 @@ fn query_escape(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorE
     Ok(MaterializedValue::string(out))
 }
 
-fn percent_unescape(s: &str, plus_as_space: bool) -> Result<String, ValidatorError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlusAsSpace {
+    Yes,
+    No,
+}
+
+fn percent_unescape(s: &str, plus_as_space: PlusAsSpace) -> Result<String, ValidatorError> {
+    let plus_as_space = matches!(plus_as_space, PlusAsSpace::Yes);
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1028,10 +1086,10 @@ fn percent_unescape(s: &str, plus_as_space: bool) -> Result<String, ValidatorErr
 
 fn path_unescape(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "net.PathUnescape")?;
-    percent_unescape(s, false).map(MaterializedValue::string)
+    percent_unescape(s, PlusAsSpace::No).map(MaterializedValue::string)
 }
 
 fn query_unescape(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "net.QueryUnescape")?;
-    percent_unescape(s, true).map(MaterializedValue::string)
+    percent_unescape(s, PlusAsSpace::Yes).map(MaterializedValue::string)
 }

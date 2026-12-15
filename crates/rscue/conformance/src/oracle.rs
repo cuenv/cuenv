@@ -372,6 +372,7 @@ pub fn json_diff(path: &str, expected: &Value, actual: &Value) -> Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runner::{TestCaseInputDiskArgs, TestCaseInputTxtarArgs};
     use crate::txtar::TxtarArchive;
 
     #[test]
@@ -395,7 +396,12 @@ mod tests {
         assert!(ver.contains("cue version"), "got version: {ver}");
 
         let arc = TxtarArchive::parse("-- in.cue --\na: 1 + 2\nb: \"hi\"\n");
-        let case = TestCaseInput::txtar("inline_sum", arc, "out/json", CueCommand::ExportJson);
+        let case = TestCaseInput::txtar(TestCaseInputTxtarArgs {
+            id: "inline_sum",
+            archive: arc,
+            section: "out/json",
+            command: CueCommand::ExportJson,
+        });
         let outcome = oracle.run_reference(&case).unwrap();
         assert!(outcome.passed, "stderr: {}", outcome.stderr);
 
@@ -408,8 +414,12 @@ mod tests {
         // Verify disk fixture against intar-dev if present
         let intar_dir = Path::new("/home/antigravity/fixtures/intar-dev");
         if intar_dir.exists() {
-            let disk_case =
-                TestCaseInput::disk("intar_root", intar_dir, ".", CueCommand::ExportJson);
+            let disk_case = TestCaseInput::disk(TestCaseInputDiskArgs {
+                id: "intar_root",
+                work_dir: intar_dir,
+                target: ".",
+                command: CueCommand::ExportJson,
+            });
             let disk_out = oracle.run_reference(&disk_case).unwrap();
             assert!(
                 disk_out.passed,

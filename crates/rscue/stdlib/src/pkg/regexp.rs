@@ -10,41 +10,46 @@ use rscue_core::value::{
 
 use crate::helpers::{require_i64, require_str};
 use crate::traits::{
-    DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage, ZeroArgValidatorBuiltin,
+    DefaultStdlibPackage, ParameterizedValidatorBuiltin, ParameterizedValidatorBuiltinNewArgs,
+    StdlibPackage, ZeroArgValidatorBuiltin, ZeroArgValidatorBuiltinNewArgs,
 };
 
 /// Builds the `"regexp"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("regexp")
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "regexp",
-            "Valid",
-            RegexpValidValidator,
-            true,
-        ))
-        .with_fn("Find", 2, 2, find)
-        .with_fn("FindAll", 3, 3, find_all)
-        .with_fn("FindSubmatch", 2, 2, find_submatch)
-        .with_fn("FindAllSubmatch", 3, 3, find_all_submatch)
-        .with_fn("FindNamedSubmatch", 2, 2, find_named_submatch)
-        .with_fn("FindAllNamedSubmatch", 3, 3, find_all_named_submatch)
-        .with_builtin(ParameterizedValidatorBuiltin::new(
-            "regexp",
-            "Match",
-            1,
-            false,
-            |args| {
-                let pat = require_str(args[0], "regexp.Match pattern")?;
-                let re = compile_regex(pat)?;
-                Ok(Arc::new(RegexpMatchValidator {
-                    pattern: pat.to_string(),
-                    re,
-                }))
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "regexp",
+                symbol: "Valid",
+                constraint: RegexpValidValidator,
+                error_on_direct_false: true,
             },
         ))
-        .with_fn("ReplaceAll", 3, 3, replace_all)
-        .with_fn("ReplaceAllLiteral", 3, 3, replace_all_literal)
-        .with_fn("QuoteMeta", 1, 1, quote_meta)
+        .with_fn("Find", 2..=2, find)
+        .with_fn("FindAll", 3..=3, find_all)
+        .with_fn("FindSubmatch", 2..=2, find_submatch)
+        .with_fn("FindAllSubmatch", 3..=3, find_all_submatch)
+        .with_fn("FindNamedSubmatch", 2..=2, find_named_submatch)
+        .with_fn("FindAllNamedSubmatch", 3..=3, find_all_named_submatch)
+        .with_builtin(ParameterizedValidatorBuiltin::new(
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "regexp",
+                symbol: "Match",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let pat = require_str(args[0], "regexp.Match pattern")?;
+                    let re = compile_regex(pat)?;
+                    Ok(Arc::new(RegexpMatchValidator {
+                        pattern: pat.to_string(),
+                        re,
+                    }))
+                },
+            },
+        ))
+        .with_fn("ReplaceAll", 3..=3, replace_all)
+        .with_fn("ReplaceAllLiteral", 3..=3, replace_all_literal)
+        .with_fn("QuoteMeta", 1..=1, quote_meta)
 }
 
 fn compile_regex(pattern: &str) -> Result<Regex, ValidatorError> {

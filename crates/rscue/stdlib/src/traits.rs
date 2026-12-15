@@ -1,6 +1,7 @@
 //! Trait-first standard library and universe builtin abstractions.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::sync::{Arc, OnceLock};
 
 use rscue_core::value::{
@@ -197,13 +198,7 @@ impl DefaultStdlibPackage {
 
     /// Builder helper to register a pure value-returning function.
     #[must_use]
-    pub fn with_fn<F>(
-        mut self,
-        symbol: &'static str,
-        min_arity: usize,
-        max_arity: usize,
-        func: F,
-    ) -> Self
+    pub fn with_fn<F>(mut self, symbol: &'static str, arity: RangeInclusive<usize>, func: F) -> Self
     where
         F: Fn(&[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>
             + Send
@@ -211,13 +206,13 @@ impl DefaultStdlibPackage {
             + 'static,
     {
         let pkg = self.import_path.clone();
-        self.insert_builtin(Arc::new(FnBuiltin::new(
-            pkg,
+        self.insert_builtin(Arc::new(FnBuiltin::new(FnBuiltinNewArgs {
+            package_path: pkg,
             symbol,
-            BuiltinMode::Value,
-            (min_arity, max_arity),
+            mode: BuiltinMode::Value,
+            arity: (*arity.start(), *arity.end()),
             func,
-        )));
+        })));
         self
     }
 
@@ -226,8 +221,7 @@ impl DefaultStdlibPackage {
     pub fn with_special<F>(
         mut self,
         symbol: &'static str,
-        min_arity: usize,
-        max_arity: usize,
+        arity: RangeInclusive<usize>,
         func: F,
     ) -> Self
     where
@@ -237,13 +231,13 @@ impl DefaultStdlibPackage {
             + 'static,
     {
         let pkg = self.import_path.clone();
-        self.insert_builtin(Arc::new(FnBuiltin::new(
-            pkg,
+        self.insert_builtin(Arc::new(FnBuiltin::new(FnBuiltinNewArgs {
+            package_path: pkg,
             symbol,
-            BuiltinMode::Special,
-            (min_arity, max_arity),
+            mode: BuiltinMode::Special,
+            arity: (*arity.start(), *arity.end()),
             func,
-        )));
+        })));
         self
     }
 }
@@ -423,14 +417,30 @@ pub struct FnBuiltin<F> {
     func: F,
 }
 
+/// Arguments for [`new`].
+pub struct FnBuiltinNewArgs<F, Impl0: Into<String>> {
+    /// The `package_path` argument.
+    pub package_path: Impl0,
+    /// The `symbol` argument.
+    pub symbol: &'static str,
+    /// The `mode` argument.
+    pub mode: BuiltinMode,
+    /// The `arity` argument.
+    pub arity: (usize, usize),
+    /// The `func` argument.
+    pub func: F,
+}
+
 impl<F> FnBuiltin<F> {
     /// Creates a new instance.
     pub fn new(
-        package_path: impl Into<String>,
-        symbol: &'static str,
-        mode: BuiltinMode,
-        arity: (usize, usize),
-        func: F,
+        FnBuiltinNewArgs {
+            package_path,
+            symbol,
+            mode,
+            arity,
+            func,
+        }: FnBuiltinNewArgs<F, impl Into<String>>,
     ) -> Self {
         let package_path = package_path.into();
         let qualified = qualified_name(&package_path, symbol);
@@ -512,13 +522,27 @@ pub struct ZeroArgValidatorBuiltin<C> {
     error_on_direct_false: bool,
 }
 
+/// Arguments for [`new`].
+pub struct ZeroArgValidatorBuiltinNewArgs<C, Impl0: Into<String>> {
+    /// The `package_path` argument.
+    pub package_path: Impl0,
+    /// The `symbol` argument.
+    pub symbol: &'static str,
+    /// The `constraint` argument.
+    pub constraint: C,
+    /// The `error_on_direct_false` argument.
+    pub error_on_direct_false: bool,
+}
+
 impl<C> ZeroArgValidatorBuiltin<C> {
     /// Creates a new instance.
     pub fn new(
-        package_path: impl Into<String>,
-        symbol: &'static str,
-        constraint: C,
-        error_on_direct_false: bool,
+        ZeroArgValidatorBuiltinNewArgs {
+            package_path,
+            symbol,
+            constraint,
+            error_on_direct_false,
+        }: ZeroArgValidatorBuiltinNewArgs<C, impl Into<String>>,
     ) -> Self {
         let package_path = package_path.into();
         let qualified = qualified_name(&package_path, symbol);
@@ -552,11 +576,11 @@ impl<C: ValidatorConstraint + 'static> ValidatorFn for ZeroArgValidatorBuiltin<C
                 Arc::clone(&self.constraint) as Arc<dyn ValidatorConstraint>
             )),
             [val] => match self.constraint.validate(*val) {
-                Ok(()) => Ok(MaterializedValue::bool(true)),
+                Ok(()) => Ok(MaterializedValue::Bool(Some(true))),
                 Err(err) if err.kind != BottomKind::Conflict || self.error_on_direct_false => {
                     Err(err)
                 }
-                Err(_) => Ok(MaterializedValue::bool(false)),
+                Err(_) => Ok(MaterializedValue::Bool(Some(false))),
             },
             _ => Err(ValidatorError::new(
                 BottomKind::EvalError,
@@ -628,17 +652,36 @@ pub struct ParameterizedValidatorBuiltin<F> {
     error_on_direct_false: bool,
 }
 
+/// Arguments for [`new`].
+pub struct ParameterizedValidatorBuiltinNewArgs<F, Impl0: Into<String>>
+where
+    F: Fn(&[&dyn ValueView]) -> Result<Arc<dyn ValidatorConstraint>, ValidatorError> + Send + Sync,
+{
+    /// The `package_path` argument.
+    pub package_path: Impl0,
+    /// The `symbol` argument.
+    pub symbol: &'static str,
+    /// The `constraint_arity` argument.
+    pub constraint_arity: usize,
+    /// The `error_on_direct_false` argument.
+    pub error_on_direct_false: bool,
+    /// The `factory` argument.
+    pub factory: F,
+}
+
 impl<F> ParameterizedValidatorBuiltin<F>
 where
     F: Fn(&[&dyn ValueView]) -> Result<Arc<dyn ValidatorConstraint>, ValidatorError> + Send + Sync,
 {
     /// Creates a new instance.
     pub fn new(
-        package_path: impl Into<String>,
-        symbol: &'static str,
-        constraint_arity: usize,
-        error_on_direct_false: bool,
-        factory: F,
+        ParameterizedValidatorBuiltinNewArgs {
+            package_path,
+            symbol,
+            constraint_arity,
+            error_on_direct_false,
+            factory,
+        }: ParameterizedValidatorBuiltinNewArgs<F, impl Into<String>>,
     ) -> Self {
         let package_path = package_path.into();
         let qualified = qualified_name(&package_path, symbol);
@@ -679,11 +722,11 @@ where
             let target = args[0];
             let constraint = (self.factory)(&args[1..])?;
             match constraint.validate(target) {
-                Ok(()) => Ok(MaterializedValue::bool(true)),
+                Ok(()) => Ok(MaterializedValue::Bool(Some(true))),
                 Err(err) if err.kind != BottomKind::Conflict || self.error_on_direct_false => {
                     Err(err)
                 }
-                Err(_) => Ok(MaterializedValue::bool(false)),
+                Err(_) => Ok(MaterializedValue::Bool(Some(false))),
             }
         } else {
             Err(ValidatorError::new(

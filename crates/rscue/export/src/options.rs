@@ -96,6 +96,42 @@ pub struct JsonOptions {
     pub lenient: bool,
 }
 
+/// The `EscapeHtml` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscapeHtml {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `Lenient` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lenient {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `Pretty` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pretty {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `TrailingNewline` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrailingNewline {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl JsonOptions {
     /// Default `cue export --out json` style (4-space indent, trailing newline, no HTML escape).
     #[inline]
@@ -135,7 +171,8 @@ impl JsonOptions {
     /// Enables or disables pretty-printed indentation.
     #[inline]
     #[must_use]
-    pub const fn with_pretty(mut self, pretty: bool) -> Self {
+    pub const fn with_pretty(mut self, pretty: Pretty) -> Self {
+        let pretty = matches!(pretty, Pretty::Yes);
         self.pretty = pretty;
         self
     }
@@ -143,7 +180,8 @@ impl JsonOptions {
     /// Enables or disables Go-style HTML escaping (`<`, `>`, `&`, `\u2028`, `\u2029`).
     #[inline]
     #[must_use]
-    pub const fn with_escape_html(mut self, escape_html: bool) -> Self {
+    pub const fn with_escape_html(mut self, escape_html: EscapeHtml) -> Self {
+        let escape_html = matches!(escape_html, EscapeHtml::Yes);
         self.escape_html = escape_html;
         self
     }
@@ -151,7 +189,8 @@ impl JsonOptions {
     /// Enables or disables the trailing newline `\n`.
     #[inline]
     #[must_use]
-    pub const fn with_trailing_newline(mut self, trailing_newline: bool) -> Self {
+    pub const fn with_trailing_newline(mut self, trailing_newline: TrailingNewline) -> Self {
+        let trailing_newline = matches!(trailing_newline, TrailingNewline::Yes);
         self.trailing_newline = trailing_newline;
         self
     }
@@ -159,7 +198,8 @@ impl JsonOptions {
     /// Enables or disables lenient mode (`null` for incomplete values and cycles).
     #[inline]
     #[must_use]
-    pub const fn with_lenient(mut self, lenient: bool) -> Self {
+    pub const fn with_lenient(mut self, lenient: Lenient) -> Self {
+        let lenient = matches!(lenient, Lenient::Yes);
         self.lenient = lenient;
         self
     }
@@ -197,6 +237,24 @@ pub struct YamlOptions {
     pub indent_sequences: bool,
 }
 
+/// The `DocumentStart` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentStart {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `IndentSequences` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndentSequences {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl YamlOptions {
     /// Creates default YAML options matching `cue export --out yaml` (2-space indent).
     #[inline]
@@ -221,7 +279,8 @@ impl YamlOptions {
     /// Enables or disables the trailing newline `\n`.
     #[inline]
     #[must_use]
-    pub const fn with_trailing_newline(mut self, trailing_newline: bool) -> Self {
+    pub const fn with_trailing_newline(mut self, trailing_newline: TrailingNewline) -> Self {
+        let trailing_newline = matches!(trailing_newline, TrailingNewline::Yes);
         self.trailing_newline = trailing_newline;
         self
     }
@@ -229,7 +288,8 @@ impl YamlOptions {
     /// Enables or disables the `---\n` document start marker.
     #[inline]
     #[must_use]
-    pub const fn with_document_start(mut self, document_start: bool) -> Self {
+    pub const fn with_document_start(mut self, document_start: DocumentStart) -> Self {
+        let document_start = matches!(document_start, DocumentStart::Yes);
         self.document_start = document_start;
         self
     }
@@ -237,7 +297,8 @@ impl YamlOptions {
     /// Controls whether sequence items under a map key are indented relative to the key.
     #[inline]
     #[must_use]
-    pub const fn with_indent_sequences(mut self, indent_sequences: bool) -> Self {
+    pub const fn with_indent_sequences(mut self, indent_sequences: IndentSequences) -> Self {
+        let indent_sequences = matches!(indent_sequences, IndentSequences::Yes);
         self.indent_sequences = indent_sequences;
         self
     }
@@ -291,6 +352,69 @@ pub struct CueOptions {
     pub trailing_newline: bool,
     /// Wrap the top-level struct in `{ ... }` braces instead of bare declarations (default: `false`).
     pub top_level_braces: bool,
+}
+
+/// The `All` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum All {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `Braces` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Braces {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `ConcreteOnly` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConcreteOnly {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `Include` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Include {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `Resolve` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolve {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `Show` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `UseTabs` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseTabs {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
 }
 
 impl CueOptions {
@@ -354,7 +478,8 @@ impl CueOptions {
     /// Enables or disables `--all` (`include_hidden` and `include_optional`).
     #[inline]
     #[must_use]
-    pub const fn with_all(mut self, all: bool) -> Self {
+    pub const fn with_all(mut self, all: All) -> Self {
+        let all = matches!(all, All::Yes);
         self.include_hidden = all;
         self.include_optional = all;
         self
@@ -363,7 +488,8 @@ impl CueOptions {
     /// Includes or excludes definitions (`#Def`).
     #[inline]
     #[must_use]
-    pub const fn with_definitions(mut self, include: bool) -> Self {
+    pub const fn with_definitions(mut self, include: Include) -> Self {
+        let include = matches!(include, Include::Yes);
         self.include_definitions = include;
         self
     }
@@ -371,7 +497,8 @@ impl CueOptions {
     /// Includes or excludes hidden fields (`-H`).
     #[inline]
     #[must_use]
-    pub const fn with_hidden(mut self, include: bool) -> Self {
+    pub const fn with_hidden(mut self, include: Include) -> Self {
+        let include = matches!(include, Include::Yes);
         self.include_hidden = include;
         self
     }
@@ -379,7 +506,8 @@ impl CueOptions {
     /// Includes or excludes optional fields (`-O`).
     #[inline]
     #[must_use]
-    pub const fn with_optional(mut self, include: bool) -> Self {
+    pub const fn with_optional(mut self, include: Include) -> Self {
+        let include = matches!(include, Include::Yes);
         self.include_optional = include;
         self
     }
@@ -387,7 +515,8 @@ impl CueOptions {
     /// Includes or excludes `@attr(...)` attributes (`-A`).
     #[inline]
     #[must_use]
-    pub const fn with_attributes(mut self, include: bool) -> Self {
+    pub const fn with_attributes(mut self, include: Include) -> Self {
+        let include = matches!(include, Include::Yes);
         self.include_attributes = include;
         self
     }
@@ -395,7 +524,8 @@ impl CueOptions {
     /// Requires concrete values (`-c`), resolving unique disjunction defaults.
     #[inline]
     #[must_use]
-    pub const fn with_concrete_only(mut self, concrete_only: bool) -> Self {
+    pub const fn with_concrete_only(mut self, concrete_only: ConcreteOnly) -> Self {
+        let concrete_only = matches!(concrete_only, ConcreteOnly::Yes);
         self.concrete_only = concrete_only;
         if concrete_only {
             self.resolve_defaults = true;
@@ -406,7 +536,8 @@ impl CueOptions {
     /// Controls whether disjunctions with unique defaults collapse to their default branch.
     #[inline]
     #[must_use]
-    pub const fn with_resolve_defaults(mut self, resolve: bool) -> Self {
+    pub const fn with_resolve_defaults(mut self, resolve: Resolve) -> Self {
+        let resolve = matches!(resolve, Resolve::Yes);
         self.resolve_defaults = resolve;
         self
     }
@@ -414,7 +545,8 @@ impl CueOptions {
     /// Controls whether `_|_` renders an explanatory `// message` comment.
     #[inline]
     #[must_use]
-    pub const fn with_bottom_comments(mut self, show: bool) -> Self {
+    pub const fn with_bottom_comments(mut self, show: Show) -> Self {
+        let show = matches!(show, Show::Yes);
         self.show_bottom_comments = show;
         self
     }
@@ -430,7 +562,8 @@ impl CueOptions {
     /// Uses `\t` indentation instead of spaces.
     #[inline]
     #[must_use]
-    pub const fn with_use_tabs(mut self, use_tabs: bool) -> Self {
+    pub const fn with_use_tabs(mut self, use_tabs: UseTabs) -> Self {
+        let use_tabs = matches!(use_tabs, UseTabs::Yes);
         self.use_tabs = use_tabs;
         self
     }
@@ -438,7 +571,8 @@ impl CueOptions {
     /// Controls whether to append a trailing newline `\n`.
     #[inline]
     #[must_use]
-    pub const fn with_trailing_newline(mut self, trailing_newline: bool) -> Self {
+    pub const fn with_trailing_newline(mut self, trailing_newline: TrailingNewline) -> Self {
+        let trailing_newline = matches!(trailing_newline, TrailingNewline::Yes);
         self.trailing_newline = trailing_newline;
         self
     }
@@ -446,7 +580,8 @@ impl CueOptions {
     /// Controls whether top-level structs are wrapped in `{ ... }`.
     #[inline]
     #[must_use]
-    pub const fn with_top_level_braces(mut self, braces: bool) -> Self {
+    pub const fn with_top_level_braces(mut self, braces: Braces) -> Self {
+        let braces = matches!(braces, Braces::Yes);
         self.top_level_braces = braces;
         self
     }
@@ -500,7 +635,8 @@ impl TextOptions {
     /// Enables or disables the trailing newline `\n`.
     #[inline]
     #[must_use]
-    pub const fn with_trailing_newline(mut self, trailing_newline: bool) -> Self {
+    pub const fn with_trailing_newline(mut self, trailing_newline: TrailingNewline) -> Self {
+        let trailing_newline = matches!(trailing_newline, TrailingNewline::Yes);
         self.trailing_newline = trailing_newline;
         self
     }

@@ -5,46 +5,55 @@ use std::sync::Arc;
 use rscue_core::value::{ValidatorConstraint, ValidatorError, ValueKind, ValueView, ValueViewExt};
 
 use crate::helpers::{require_i64, require_str, require_struct};
-use crate::traits::{DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage};
+use crate::traits::{
+    DefaultStdlibPackage, ParameterizedValidatorBuiltin, ParameterizedValidatorBuiltinNewArgs,
+    StdlibPackage,
+};
 
 /// Builds the `"struct"` standard library package.
 #[must_use]
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("struct")
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "struct",
-            "MinFields",
-            1,
-            false,
-            |args| {
-                let n = require_i64(args[0], "struct.MinFields n")?;
-                Ok(Arc::new(FieldCountValidator {
-                    is_min: true,
-                    limit: n,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "struct",
+                symbol: "MinFields",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let n = require_i64(args[0], "struct.MinFields n")?;
+                    Ok(Arc::new(FieldCountValidator {
+                        is_min: true,
+                        limit: n,
+                    }))
+                },
             },
         ))
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "struct",
-            "MaxFields",
-            1,
-            false,
-            |args| {
-                let n = require_i64(args[0], "struct.MaxFields n")?;
-                Ok(Arc::new(FieldCountValidator {
-                    is_min: false,
-                    limit: n,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "struct",
+                symbol: "MaxFields",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let n = require_i64(args[0], "struct.MaxFields n")?;
+                    Ok(Arc::new(FieldCountValidator {
+                        is_min: false,
+                        limit: n,
+                    }))
+                },
             },
         ))
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "struct",
-            "HasField",
-            1,
-            false,
-            |args| {
-                let name = require_str(args[0], "struct.HasField name")?.to_string();
-                Ok(Arc::new(HasFieldValidator { field_name: name }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "struct",
+                symbol: "HasField",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let name = require_str(args[0], "struct.HasField name")?.to_string();
+                    Ok(Arc::new(HasFieldValidator { field_name: name }))
+                },
             },
         ))
 }

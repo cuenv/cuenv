@@ -12,7 +12,7 @@ use rscue_core::vfs::FileMetadata;
 use rscue_core::{FileSystem, VfsError, VfsErrorKind};
 use rustc_hash::FxHashSet;
 
-use crate::cache::CollisionChecker;
+use crate::cache::{CollisionChecker, IsDir};
 use crate::import_path::clean_path;
 use crate::modfile::{LOCAL_MODULE_FILE, MODULE_FILE};
 use crate::module::{check_file_path, go_quote};
@@ -213,7 +213,13 @@ fn check<'a>(fs: &impl FileSystem, files: &[File<'a>]) -> (CheckedFiles, Vec<(Fi
         .collect();
     for &file in files {
         let p = file.path;
-        let result = inspect_file(fs, file, &module_dirs, &mut collisions).and_then(|size| {
+        let result = inspect_file(InspectFileArgs {
+            fs,
+            file,
+            module_dirs: &module_dirs,
+            collisions: &mut collisions,
+        })
+        .and_then(|size| {
             let Some(size) = size else { return Ok(None) };
             if let Some(next) = remaining.checked_sub(size) {
                 remaining = next;
@@ -262,11 +268,20 @@ impl From<&str> for Rejected {
     }
 }
 
+struct InspectFileArgs<'a0, 'a1, 'a2, 'a3, 'a4, Impl0: FileSystem> {
+    fs: &'a0 Impl0,
+    file: File<'a1>,
+    module_dirs: &'a2 FxHashSet<&'a3 str>,
+    collisions: &'a4 mut CollisionChecker,
+}
+
 fn inspect_file(
-    fs: &impl FileSystem,
-    file: File<'_>,
-    module_dirs: &FxHashSet<&str>,
-    collisions: &mut CollisionChecker,
+    InspectFileArgs {
+        fs,
+        file,
+        module_dirs,
+        collisions,
+    }: InspectFileArgs<'_, '_, '_, '_, '_, impl FileSystem>,
 ) -> Result<Option<u64>, Rejected> {
     let path = file.path;
     let metadata = fs
@@ -302,7 +317,9 @@ fn inspect_file(
     }
     check_file_path(path).map_err(|err| Rejected::Invalid(err.to_string()))?;
     check_cue_mod_case(path)?;
-    collisions.check(path, false).map_err(Rejected::Invalid)?;
+    collisions
+        .check(path, IsDir::No)
+        .map_err(Rejected::Invalid)?;
     match metadata {
         FileMetadata::File { len } => Ok(Some(len)),
         FileMetadata::Symlink => Err(Rejected::Omitted("file is a symbolic link")),
@@ -312,15 +329,16 @@ fn inspect_file(
 
 pub(crate) fn check_zip_path(
     path: &str,
-    is_dir: bool,
+    is_dir: IsDir,
     collisions: &mut CollisionChecker,
 ) -> Result<(), String> {
+    let is_dir = matches!(is_dir, IsDir::Yes);
     check_clean_path(path).map_err(str::to_owned)?;
     check_file_path(path).map_err(|error| error.to_string())?;
     if path == LOCAL_MODULE_FILE {
         return Err(LOCAL_MODULE_OMITTED.to_owned());
     }
-    collisions.check(path, is_dir)?;
+    collisions.check(path, if is_dir { IsDir::Yes } else { IsDir::No })?;
     if let Some(parent) = module_dir(path) {
         if !parent.is_empty() {
             return Err("cue.mod not in module root directory".to_owned());
@@ -428,18 +446,32 @@ fn list_files(fs: &impl FileSystem, root: &Path) -> Result<FileTree, String> {
         .symlink_metadata(root)
         .map_err(|err| fs_error("lstat", &err))?;
     match meta {
-        FileMetadata::Directory => visit_dir(fs, root, "", &mut tree)?,
+        FileMetadata::Directory => visit_dir(VisitDirArgs {
+            fs,
+            dir: root,
+            prefix: "",
+            tree: &mut tree,
+        })?,
         FileMetadata::File { .. } => tree.valid.push((".".to_owned(), root.to_owned())),
         _ => tree.omit(".".to_owned(), NOT_REGULAR),
     }
     Ok(tree)
 }
 
+struct VisitDirArgs<'a0, 'a1, 'a2, 'a3, Impl0: FileSystem> {
+    fs: &'a0 Impl0,
+    dir: &'a1 Path,
+    prefix: &'a2 str,
+    tree: &'a3 mut FileTree,
+}
+
 fn visit_dir(
-    fs: &impl FileSystem,
-    dir: &Path,
-    prefix: &str,
-    tree: &mut FileTree,
+    VisitDirArgs {
+        fs,
+        dir,
+        prefix,
+        tree,
+    }: VisitDirArgs<'_, '_, '_, '_, impl FileSystem>,
 ) -> Result<(), String> {
     let mut entries = fs.read_dir(dir).map_err(|err| fs_error("open", &err))?;
     entries.sort_by(|a, b| a.file_name.cmp(&b.file_name));
@@ -455,7 +487,12 @@ fn visit_dir(
             tree.omit(path.clone(), VENDORED);
             // Go's walk still descends into these directories, reporting every entry.
             if entry.is_dir {
-                visit_dir(fs, &source, &path, tree)?;
+                visit_dir(VisitDirArgs {
+                    fs,
+                    dir: &source,
+                    prefix: &path,
+                    tree,
+                })?;
             }
         } else if entry.is_dir {
             if matches!(name.as_str(), ".bzr" | ".git" | ".hg" | ".svn") {
@@ -463,7 +500,12 @@ fn visit_dir(
             } else if fs.symlink_metadata(&source.join("cue.mod")).is_ok() {
                 tree.omit(path, "directory is in another module");
             } else {
-                visit_dir(fs, &source, &path, tree)?;
+                visit_dir(VisitDirArgs {
+                    fs,
+                    dir: &source,
+                    prefix: &path,
+                    tree,
+                })?;
             }
         } else if entry.is_file {
             tree.valid.push((path, source));

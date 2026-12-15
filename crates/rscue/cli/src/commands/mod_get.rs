@@ -1,7 +1,7 @@
 //! `rscue mod get`: updates and writes the published module file.
 
 use rscue_core::{FileSystem, OsFileSystem};
-use rscue_loader::modload::update_versions;
+use rscue_loader::modload::{UpdateVersionsArgs, update_versions};
 use rscue_loader::{CueModFileParser, MODULE_FILE};
 
 use super::mod_common::{new_registry, plain, suggest_mod_command, write_file_if_changed};
@@ -34,8 +34,14 @@ impl CliCommand for ModGetCommand {
         let parser = CueModFileParser;
         let registry = new_registry(&parser).map_err(plain)?;
         let root = find_module_root(&fs, &ctx.work_dir)?;
-        let module = update_versions(&fs, &parser, &root, &registry, &self.args.args)
-            .map_err(suggest_mod_command)?;
+        let module = update_versions(UpdateVersionsArgs {
+            fs: &fs,
+            parser: &parser,
+            root: &root,
+            registry: &registry,
+            queries: &self.args.args,
+        })
+        .map_err(suggest_mod_command)?;
         let data = module.format_checked().map_err(|error| {
             plain(format!(
                 "internal error: invalid module.cue file generated: {}",

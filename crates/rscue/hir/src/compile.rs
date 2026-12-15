@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use crate::error::{
     E_DUPLICATE_BINDING, E_INVALID_ALIAS, E_INVALID_BINDING, E_INVALID_IMPORT, E_INVALID_LITERAL,
     E_INVALID_NUMBER, E_MISPLACED_DEFAULT, E_PACKAGE_MISMATCH, E_PATTERN_SELF_REF, E_UNBOUND_IDENT,
-    E_UNKNOWN_RESERVED_IDENT, emit_error,
+    E_UNKNOWN_RESERVED_IDENT, EmitErrorArgs, emit_error,
 };
 use crate::hir::{
     HirAlias, HirAliasId, HirAliasTarget, HirArena, HirAttr, HirAttrId, HirAttrItemId, HirBinaryOp,
@@ -225,15 +225,37 @@ struct StructAccumulator {
     has_ellipsis: bool,
 }
 
+struct StructAccumulatorPushConjunctArgs<'a0, 'a1> {
+    field_slot: usize,
+    conjunct: HirFieldConjunct,
+    attr_ids: &'a0 [HirAttrId],
+    module: Option<HirModuleId>,
+    hir: &'a1 HirArena,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BindsInScope {
+    Yes,
+    No,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClosedHash {
+    Yes,
+    No,
+}
+
 impl StructAccumulator {
-    fn new(closed_hash: bool) -> Self {
+    fn new(closed_hash: ClosedHash) -> Self {
+        let closed_hash = matches!(closed_hash, ClosedHash::Yes);
         Self {
             closed_hash,
             ..Self::default()
         }
     }
 
-    fn ensure_field(&mut self, label: LabelId, binds_in_scope: bool, span: Span) -> usize {
+    fn ensure_field(&mut self, label: LabelId, binds_in_scope: BindsInScope, span: Span) -> usize {
+        let binds_in_scope = matches!(binds_in_scope, BindsInScope::Yes);
         if let Some(&idx) = self.field_map.get(&label) {
             let entry = &mut self.fields[idx];
             entry.binds_in_scope |= binds_in_scope;
@@ -257,11 +279,13 @@ impl StructAccumulator {
 
     fn push_conjunct(
         &mut self,
-        field_slot: usize,
-        conjunct: HirFieldConjunct,
-        attr_ids: &[HirAttrId],
-        module: Option<HirModuleId>,
-        hir: &HirArena,
+        StructAccumulatorPushConjunctArgs {
+            field_slot,
+            conjunct,
+            attr_ids,
+            module,
+            hir,
+        }: StructAccumulatorPushConjunctArgs<'_, '_>,
     ) {
         let pf = &mut self.fields[field_slot];
         if pf.conjuncts.is_empty() {
@@ -433,7 +457,7 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
 
         let mut package_name: Option<StrId> = None;
         let mut pkg_span = Span::dummy();
-        let mut root_acc = StructAccumulator::new(false);
+        let mut root_acc = StructAccumulator::new(ClosedHash::No);
 
         // Pass 1: Determine package name & register all package-scoped top-level fields across all files.
         for pf in files {
@@ -444,16 +468,16 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                 match package_name {
                     None => package_name = Some(name_id),
                     Some(prev) if prev != name_id => {
-                        emit_error(
+                        emit_error(EmitErrorArgs {
                             diags,
-                            E_PACKAGE_MISMATCH,
-                            pkg_clause.span,
-                            format!(
+                            code: E_PACKAGE_MISMATCH,
+                            span: pkg_clause.span,
+                            message: format!(
                                 "package name '{}' does not match earlier package '{}'",
                                 raw_name,
                                 hir.str(prev)
                             ),
-                        );
+                        });
                     }
                     Some(_) => {}
                 }
@@ -474,7 +498,15 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                                         hir.interner_mut(),
                                     );
                                     let binds = !matches!(name_str, "null" | "true" | "false");
-                                    root_acc.ensure_field(label, binds, ident.span);
+                                    root_acc.ensure_field(
+                                        label,
+                                        if binds {
+                                            BindsInScope::Yes
+                                        } else {
+                                            BindsInScope::No
+                                        },
+                                        ident.span,
+                                    );
                                     if binds {
                                         let name_hir = hir.intern_str(name_str);
                                         self.resolver
@@ -489,7 +521,7 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                                     LabelKind::Regular,
                                     None,
                                 );
-                                root_acc.ensure_field(label, false, str_lit.span);
+                                root_acc.ensure_field(label, BindsInScope::No, str_lit.span);
                             }
                             ast::FieldLabelKind::Interpolation(_)
                             | ast::FieldLabelKind::Dynamic(_)
@@ -530,7 +562,12 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
             // 2a. File-level preamble attributes (`AttrTarget::Package`).
             let mut mod_attrs: SmallVec<[HirAttrId; 4]> = SmallVec::new();
             for &attr_id in pf.ast.attr_list(pf.file.attrs) {
-                let hir_aid = lower_attr(attr_id, AttrTarget::Package, pf.ast, hir);
+                let hir_aid = lower_attr(LowerAttrArgs {
+                    attr_id,
+                    target: AttrTarget::Package,
+                    ast: pf.ast,
+                    hir,
+                });
                 mod_attrs.push(hir_aid);
                 let raw = hir.attr(hir_aid).raw;
                 if pkg_attr_raw_seen.insert(raw) {
@@ -560,12 +597,14 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                     let ident_str = if let Some(s) = resolved_ident {
                         s
                     } else {
-                        emit_error(
+                        emit_error(EmitErrorArgs {
                             diags,
-                            E_INVALID_IMPORT,
-                            spec.span,
-                            format!("cannot determine package identifier for import '{path_str}'"),
-                        );
+                            code: E_INVALID_IMPORT,
+                            span: spec.span,
+                            message: format!(
+                                "cannot determine package identifier for import '{path_str}'"
+                            ),
+                        });
                         ""
                     };
 
@@ -616,7 +655,13 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                     }
                 }
             }
-            let slots = self.preregister_lets_and_aliases(file_decls, pf.ast, hir, diags);
+            let slots =
+                self.preregister_lets_and_aliases(CueCompilerPreregisterLetsAndAliasesArgs {
+                    decls: file_decls,
+                    ast: pf.ast,
+                    hir,
+                    diags,
+                });
 
             // 2d. Lower all top-level declarations in this file into `root_acc`.
             let ctx = LowerCtx {
@@ -626,7 +671,14 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                 in_pattern_label: false,
             };
             for &decl_id in file_decls {
-                self.lower_decl_into(decl_id, &slots, &ctx, &mut root_acc, hir, diags);
+                self.lower_decl_into(CueCompilerLowerDeclIntoArgs {
+                    decl_id,
+                    slots: &slots,
+                    ctx: &ctx,
+                    acc: &mut root_acc,
+                    hir,
+                    diags,
+                });
             }
 
             let mod_attrs_range = hir.alloc_attr_list(mod_attrs);
@@ -672,8 +724,116 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
             module_id: None,
             in_pattern_label: false,
         };
-        self.lower_expr(expr, &ctx, hir, diags)
+        self.lower_expr(CueCompilerLowerExprArgs {
+            expr_id: expr,
+            ctx: &ctx,
+            hir,
+            diags,
+        })
     }
+}
+
+struct CueCompilerPreregisterLetsAndAliasesArgs<'a0, 'a1, 'a2, 'a3, D: DiagnosticSink> {
+    decls: &'a0 [ast::DeclId],
+    ast: &'a1 AstArena,
+    hir: &'a2 mut HirArena,
+    diags: &'a3 mut D,
+}
+
+struct CueCompilerRegisterSingleLabelAliasesArgs<'a0, 'a1, 'a2, D: DiagnosticSink> {
+    label: ast::FieldLabel,
+    ast: &'a0 AstArena,
+    hir: &'a1 mut HirArena,
+    diags: &'a2 mut D,
+}
+
+struct CueCompilerLowerStructArgs<'a0, 'a1, 'a2, 'a3, 'a4, D: DiagnosticSink> {
+    st: &'a0 ast::StructLit,
+    ctx: &'a1 LowerCtx<'a2>,
+    hir: &'a3 mut HirArena,
+    diags: &'a4 mut D,
+}
+
+struct CueCompilerLowerDeclIntoArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, D: DiagnosticSink> {
+    decl_id: ast::DeclId,
+    slots: &'a0 PredeclaredScopeSlots,
+    ctx: &'a1 LowerCtx<'a2>,
+    acc: &'a3 mut StructAccumulator,
+    hir: &'a4 mut HirArena,
+    diags: &'a5 mut D,
+}
+
+struct CueCompilerLowerFieldHeadArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, D: DiagnosticSink> {
+    head: FieldHead<'a0>,
+    ctx: &'a1 LowerCtx<'a2>,
+    acc: &'a3 mut StructAccumulator,
+    hir: &'a4 mut HirArena,
+    diags: &'a5 mut D,
+}
+
+struct CueCompilerLowerStaticFieldArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, D: DiagnosticSink> {
+    head: FieldHead<'a0>,
+    label: LabelId,
+    slot: usize,
+    ctx: &'a1 LowerCtx<'a2>,
+    acc: &'a3 mut StructAccumulator,
+    hir: &'a4 mut HirArena,
+    diags: &'a5 mut D,
+}
+
+struct CueCompilerLowerDynamicFieldArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, D: DiagnosticSink> {
+    head: FieldHead<'a0>,
+    ctx: &'a1 LowerCtx<'a2>,
+    acc: &'a3 mut StructAccumulator,
+    hir: &'a4 mut HirArena,
+    diags: &'a5 mut D,
+}
+
+struct CueCompilerLowerShorthandOrLeafArgs<'a0, 'a1, 'a2, 'a3, 'a4, D: DiagnosticSink> {
+    rest: &'a0 [ast::FieldLabel],
+    leaf_value: ast::ExprId,
+    leaf_attrs: IdxRange<ast::AttrItemId>,
+    ctx: &'a1 LowerCtx<'a2>,
+    hir: &'a3 mut HirArena,
+    diags: &'a4 mut D,
+}
+
+struct CueCompilerLowerFieldValueArgs<'a0, 'a1, 'a2, 'a3, D: DiagnosticSink> {
+    expr_id: ast::ExprId,
+    ctx: &'a0 LowerCtx<'a1>,
+    hir: &'a2 mut HirArena,
+    diags: &'a3 mut D,
+}
+
+struct CueCompilerLowerComprehensionArgs<'a0, 'a1, 'a2, 'a3, 'a4, D: DiagnosticSink> {
+    comp: &'a0 ast::Comprehension,
+    ctx: &'a1 LowerCtx<'a2>,
+    hir: &'a3 mut HirArena,
+    diags: &'a4 mut D,
+}
+
+struct CueCompilerLowerInterpArgs<'a0, 'a1, 'a2, 'a3, 'a4, D: DiagnosticSink> {
+    interp: &'a0 ast::InterpLit,
+    ctx: &'a1 LowerCtx<'a2>,
+    hir: &'a3 mut HirArena,
+    diags: &'a4 mut D,
+}
+
+struct CueCompilerLowerExprArgs<'a0, 'a1, 'a2, 'a3, D: DiagnosticSink> {
+    expr_id: ast::ExprId,
+    ctx: &'a0 LowerCtx<'a1>,
+    hir: &'a2 mut HirArena,
+    diags: &'a3 mut D,
+}
+
+struct CueCompilerCollectDisjunctionArmsArgs<'a0, 'a1, 'a2, 'a3, 'a4, D: DiagnosticSink> {
+    expr_id: ast::ExprId,
+    is_default: bool,
+    allow_paren_for_default: bool,
+    ctx: &'a0 LowerCtx<'a1>,
+    hir: &'a2 mut HirArena,
+    diags: &'a3 mut D,
+    arms: &'a4 mut SmallVec<[HirDisjunctionArm; 4]>,
 }
 
 impl<R: ScopeResolver> CueCompiler<R> {
@@ -681,10 +841,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
     /// `Dynamic(Expr::Alias)`) for non-pattern fields in the current scope.
     fn preregister_lets_and_aliases<D: DiagnosticSink>(
         &mut self,
-        decls: &[ast::DeclId],
-        ast: &AstArena,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerPreregisterLetsAndAliasesArgs {
+            decls,
+            ast,
+            hir,
+            diags,
+        }: CueCompilerPreregisterLetsAndAliasesArgs<'_, '_, '_, '_, D>,
     ) -> PredeclaredScopeSlots {
         let mut slots = PredeclaredScopeSlots::new();
 
@@ -719,7 +881,14 @@ impl<R: ScopeResolver> CueCompiler<R> {
                             // Pattern aliases live inside the pattern field's own inner scope.
                             continue;
                         }
-                        let aliases = self.register_single_label_aliases(first, ast, hir, diags);
+                        let aliases = self.register_single_label_aliases(
+                            CueCompilerRegisterSingleLabelAliasesArgs {
+                                label: first,
+                                ast,
+                                hir,
+                                diags,
+                            },
+                        );
                         if aliases.prefix_or_label.is_some() || aliases.value.is_some() {
                             slots.field_aliases.insert(decl_id, aliases);
                         }
@@ -734,10 +903,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
 
     fn register_single_label_aliases<D: DiagnosticSink>(
         &mut self,
-        label: ast::FieldLabel,
-        ast: &AstArena,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerRegisterSingleLabelAliasesArgs {
+            label,
+            ast,
+            hir,
+            diags,
+        }: CueCompilerRegisterSingleLabelAliasesArgs<'_, '_, '_, D>,
     ) -> PredeclaredFieldAliases {
         let mut out = PredeclaredFieldAliases::default();
 
@@ -780,12 +951,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     .interner_mut()
                     .intern_label(name_str, LabelKind::Alias, None);
                 if out.value.is_some() {
-                    emit_error(
+                    emit_error(EmitErrorArgs {
                         diags,
-                        E_DUPLICATE_BINDING,
-                        name.span,
-                        format!("multiple value aliases on dynamic label ('{name_str}')"),
-                    );
+                        code: E_DUPLICATE_BINDING,
+                        span: name.span,
+                        message: format!("multiple value aliases on dynamic label ('{name_str}')"),
+                    });
                 } else {
                     out.value = Some(HirBinding {
                         label: lbl_id,
@@ -831,12 +1002,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     .interner_mut()
                     .intern_label(v_str, LabelKind::Alias, None);
                 if out.value.is_some() {
-                    emit_error(
+                    emit_error(EmitErrorArgs {
                         diags,
-                        E_DUPLICATE_BINDING,
-                        pa.value_alias.span,
-                        format!("duplicate value alias '{v_str}' on field label"),
-                    );
+                        code: E_DUPLICATE_BINDING,
+                        span: pa.value_alias.span,
+                        message: format!("duplicate value alias '{v_str}' on field label"),
+                    });
                 } else {
                     out.value = Some(HirBinding {
                         label: lbl_id,
@@ -852,14 +1023,20 @@ impl<R: ScopeResolver> CueCompiler<R> {
 
     fn lower_struct<D: DiagnosticSink>(
         &mut self,
-        st: &ast::StructLit,
-        ctx: &LowerCtx<'_>,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerLowerStructArgs {
+            st,
+            ctx,
+            hir,
+            diags,
+        }: CueCompilerLowerStructArgs<'_, '_, '_, '_, '_, D>,
     ) -> HirStructId {
         self.resolver.push_scope(ScopeKind::Struct);
 
-        let mut acc = StructAccumulator::new(st.closed_hash);
+        let mut acc = StructAccumulator::new(if st.closed_hash {
+            ClosedHash::Yes
+        } else {
+            ClosedHash::No
+        });
         let decl_ids = ctx.ast.decl_list(st.decls);
 
         // Pass 1a: Register concrete field labels in this struct scope.
@@ -873,12 +1050,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                             let label =
                                 intern_field_ident_label(name_str, ctx.pkg_id, hir.interner_mut());
                             if name_str == "_" {
-                                emit_error(
+                                emit_error(EmitErrorArgs {
                                     diags,
-                                    E_INVALID_BINDING,
-                                    ident.span,
-                                    "cannot use '_' as label",
-                                );
+                                    code: E_INVALID_BINDING,
+                                    span: ident.span,
+                                    message: "cannot use '_' as label",
+                                });
                             } else {
                                 let binds = !matches!(name_str, "null" | "true" | "false");
                                 if binds {
@@ -891,7 +1068,15 @@ impl<R: ScopeResolver> CueCompiler<R> {
                                         diags,
                                     );
                                 }
-                                acc.ensure_field(label, binds, ident.span);
+                                acc.ensure_field(
+                                    label,
+                                    if binds {
+                                        BindsInScope::Yes
+                                    } else {
+                                        BindsInScope::No
+                                    },
+                                    ident.span,
+                                );
                             }
                         }
                         ast::FieldLabelKind::String(str_lit) => {
@@ -901,7 +1086,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                                 LabelKind::Regular,
                                 None,
                             );
-                            acc.ensure_field(label, false, str_lit.span);
+                            acc.ensure_field(label, BindsInScope::No, str_lit.span);
                         }
                         ast::FieldLabelKind::Interpolation(_)
                         | ast::FieldLabelKind::Dynamic(_)
@@ -912,7 +1097,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
         }
 
         // Pass 1b: Register `let`s and non-pattern field aliases in this struct scope.
-        let slots = self.preregister_lets_and_aliases(decl_ids, ctx.ast, hir, diags);
+        let slots = self.preregister_lets_and_aliases(CueCompilerPreregisterLetsAndAliasesArgs {
+            decls: decl_ids,
+            ast: ctx.ast,
+            hir,
+            diags,
+        });
 
         // Pass 2: Lower all declarations in source order.
         let inner_ctx = LowerCtx {
@@ -920,7 +1110,14 @@ impl<R: ScopeResolver> CueCompiler<R> {
             ..*ctx
         };
         for &decl_id in decl_ids {
-            self.lower_decl_into(decl_id, &slots, &inner_ctx, &mut acc, hir, diags);
+            self.lower_decl_into(CueCompilerLowerDeclIntoArgs {
+                decl_id,
+                slots: &slots,
+                ctx: &inner_ctx,
+                acc: &mut acc,
+                hir,
+                diags,
+            });
         }
 
         let struct_id = acc.finalize(st.span, hir, None);
@@ -930,12 +1127,14 @@ impl<R: ScopeResolver> CueCompiler<R> {
 
     fn lower_decl_into<D: DiagnosticSink>(
         &mut self,
-        decl_id: ast::DeclId,
-        slots: &PredeclaredScopeSlots,
-        ctx: &LowerCtx<'_>,
-        acc: &mut StructAccumulator,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerLowerDeclIntoArgs {
+            decl_id,
+            slots,
+            ctx,
+            acc,
+            hir,
+            diags,
+        }: CueCompilerLowerDeclIntoArgs<'_, '_, '_, '_, '_, '_, D>,
     ) {
         match ctx.ast.decl(decl_id) {
             ast::Decl::Field(fid) => {
@@ -958,13 +1157,18 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 let mut field_attrs: SmallVec<[HirAttrId; 4]> = SmallVec::new();
                 if rest.is_empty() {
                     for &aid in ctx.ast.attr_list(field.attrs) {
-                        field_attrs.push(lower_attr(aid, AttrTarget::Field, ctx.ast, hir));
+                        field_attrs.push(lower_attr(LowerAttrArgs {
+                            attr_id: aid,
+                            target: AttrTarget::Field,
+                            ast: ctx.ast,
+                            hir,
+                        }));
                     }
                 }
                 let attrs_range = hir.alloc_attr_list(field_attrs.iter().copied());
 
-                self.lower_field_head(
-                    FieldHead {
+                self.lower_field_head(CueCompilerLowerFieldHeadArgs {
+                    head: FieldHead {
                         first,
                         rest,
                         leaf_value: field.value,
@@ -978,7 +1182,7 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     acc,
                     hir,
                     diags,
-                );
+                });
             }
             ast::Decl::Let(let_decl) => {
                 let name_str = ctx.ast.str(let_decl.name.name);
@@ -987,7 +1191,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 if had_binding.is_some() {
                     self.resolver.set_hidden_in_current(Some(name_hir), None);
                 }
-                let value = self.lower_expr(let_decl.value, ctx, hir, diags);
+                let value = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: let_decl.value,
+                    ctx,
+                    hir,
+                    diags,
+                });
                 if had_binding.is_some() {
                     self.resolver.set_hidden_in_current(None, None);
                 }
@@ -1006,7 +1215,14 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 }
             }
             ast::Decl::Ellipsis(ell) => {
-                let ty = ell.ty.map(|e| self.lower_expr(e, ctx, hir, diags));
+                let ty = ell.ty.map(|e| {
+                    self.lower_expr(CueCompilerLowerExprArgs {
+                        expr_id: e,
+                        ctx,
+                        hir,
+                        diags,
+                    })
+                });
                 let ell_id = hir.alloc_ellipsis(HirEllipsis { ty, span: ell.span });
                 acc.has_ellipsis = true;
                 acc.ellipses.push(ell_id);
@@ -1017,7 +1233,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
             }
             ast::Decl::Embedding(emb) => match &emb.kind {
                 ast::EmbeddingKind::Expr(e) => {
-                    let expr_id = self.lower_expr(*e, ctx, hir, diags);
+                    let expr_id = self.lower_expr(CueCompilerLowerExprArgs {
+                        expr_id: *e,
+                        ctx,
+                        hir,
+                        diags,
+                    });
                     acc.embeddings.push(expr_id);
                     acc.decls.push(PendingDecl::Embedding {
                         id: expr_id,
@@ -1025,7 +1246,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     });
                 }
                 ast::EmbeddingKind::Comprehension(comp) => {
-                    let comp_id = self.lower_comprehension(comp, ctx, hir, diags);
+                    let comp_id = self.lower_comprehension(CueCompilerLowerComprehensionArgs {
+                        comp,
+                        ctx,
+                        hir,
+                        diags,
+                    });
                     acc.comprehensions.push(comp_id);
                     acc.decls.push(PendingDecl::Comprehension {
                         id: comp_id,
@@ -1034,7 +1260,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 }
             },
             ast::Decl::Attr(attr_id) => {
-                let hir_aid = lower_attr(*attr_id, AttrTarget::Struct, ctx.ast, hir);
+                let hir_aid = lower_attr(LowerAttrArgs {
+                    attr_id: *attr_id,
+                    target: AttrTarget::Struct,
+                    ast: ctx.ast,
+                    hir,
+                });
                 acc.push_struct_attr(hir_aid, hir);
                 acc.decls.push(PendingDecl::Attr {
                     id: hir_aid,
@@ -1052,24 +1283,26 @@ impl<R: ScopeResolver> CueCompiler<R> {
 
     fn lower_field_head<D: DiagnosticSink>(
         &mut self,
-        head: FieldHead<'_>,
-        ctx: &LowerCtx<'_>,
-        acc: &mut StructAccumulator,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerLowerFieldHeadArgs {
+            head,
+            ctx,
+            acc,
+            hir,
+            diags,
+        }: CueCompilerLowerFieldHeadArgs<'_, '_, '_, '_, '_, '_, D>,
     ) {
         let (label, binds_in_scope, label_span) = match head.first.kind {
             ast::FieldLabelKind::Ident(ident) => {
                 let name = ctx.ast.str(ident.name);
                 if name == "_" {
-                    self.lower_shorthand_or_leaf(
-                        head.rest,
-                        head.leaf_value,
-                        head.leaf_attrs,
+                    self.lower_shorthand_or_leaf(CueCompilerLowerShorthandOrLeafArgs {
+                        rest: head.rest,
+                        leaf_value: head.leaf_value,
+                        leaf_attrs: head.leaf_attrs,
                         ctx,
                         hir,
                         diags,
-                    );
+                    });
                     acc.decls.push(PendingDecl::Bad {
                         span: head.full_span,
                         module: ctx.module_id,
@@ -1087,7 +1320,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 (label, false, str_lit.span)
             }
             ast::FieldLabelKind::Interpolation(_) | ast::FieldLabelKind::Dynamic(_) => {
-                self.lower_dynamic_field(head, ctx, acc, hir, diags);
+                self.lower_dynamic_field(CueCompilerLowerDynamicFieldArgs {
+                    head,
+                    ctx,
+                    acc,
+                    hir,
+                    diags,
+                });
                 return;
             }
             ast::FieldLabelKind::Pattern(pat_expr) => {
@@ -1110,7 +1349,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     in_pattern_label: self.config.check_pattern_self_refs,
                     ..*ctx
                 };
-                let pattern = self.lower_expr(inner_pat, &pat_ctx, hir, diags);
+                let pattern = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: inner_pat,
+                    ctx: &pat_ctx,
+                    hir,
+                    diags,
+                });
 
                 // Collect pattern inner aliases: key_alias (slot) and value_alias (slot).
                 let has_any_alias = inner_key_alias.is_some()
@@ -1154,12 +1398,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         ) {
                             let lbl = hir.interner_mut().intern_label(s, LabelKind::Alias, None);
                             if key_alias.is_some() {
-                                emit_error(
+                                emit_error(EmitErrorArgs {
                                     diags,
-                                    E_DUPLICATE_BINDING,
-                                    ident.span,
-                                    format!("duplicate key alias '{s}' on pattern label"),
-                                );
+                                    code: E_DUPLICATE_BINDING,
+                                    span: ident.span,
+                                    message: format!("duplicate key alias '{s}' on pattern label"),
+                                });
                             } else {
                                 key_alias = Some(HirBinding {
                                     label: lbl,
@@ -1184,12 +1428,14 @@ impl<R: ScopeResolver> CueCompiler<R> {
                                 let lbl =
                                     hir.interner_mut().intern_label(s, LabelKind::Alias, None);
                                 if key_alias.is_some() {
-                                    emit_error(
+                                    emit_error(EmitErrorArgs {
                                         diags,
-                                        E_DUPLICATE_BINDING,
-                                        k_ident.span,
-                                        format!("duplicate key alias '{s}' on pattern label"),
-                                    );
+                                        code: E_DUPLICATE_BINDING,
+                                        span: k_ident.span,
+                                        message: format!(
+                                            "duplicate key alias '{s}' on pattern label"
+                                        ),
+                                    });
                                 } else {
                                     key_alias = Some(HirBinding {
                                         label: lbl,
@@ -1220,8 +1466,14 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     }
                 }
 
-                let val =
-                    self.lower_shorthand_or_leaf(rest, leaf_value, leaf_attrs, ctx, hir, diags);
+                let val = self.lower_shorthand_or_leaf(CueCompilerLowerShorthandOrLeafArgs {
+                    rest,
+                    leaf_value,
+                    leaf_attrs,
+                    ctx,
+                    hir,
+                    diags,
+                });
                 if has_any_alias {
                     self.resolver.pop_scope();
                 }
@@ -1243,24 +1495,38 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 return;
             }
         };
-        let slot = acc.ensure_field(label, binds_in_scope, label_span);
-        self.lower_static_field(head, label, slot, ctx, acc, hir, diags);
+        let slot = acc.ensure_field(
+            label,
+            if binds_in_scope {
+                BindsInScope::Yes
+            } else {
+                BindsInScope::No
+            },
+            label_span,
+        );
+        self.lower_static_field(CueCompilerLowerStaticFieldArgs {
+            head,
+            label,
+            slot,
+            ctx,
+            acc,
+            hir,
+            diags,
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "kept for readability or API shape; see the lint's documentation"
-    )]
     fn lower_static_field<D: DiagnosticSink>(
         &mut self,
-        head: FieldHead<'_>,
-        label: LabelId,
-        slot: usize,
-        ctx: &LowerCtx<'_>,
-        acc: &mut StructAccumulator,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerLowerStaticFieldArgs {
+            head,
+            label,
+            slot,
+            ctx,
+            acc,
+            hir,
+            diags,
+        }: CueCompilerLowerStaticFieldArgs<'_, '_, '_, '_, '_, '_, D>,
     ) {
         for (binding, target) in [
             (
@@ -1283,40 +1549,38 @@ impl<R: ScopeResolver> CueCompiler<R> {
         }
 
         let span = head.first.span.merge(ctx.ast.expr(head.leaf_value).span());
-        let value = self.lower_shorthand_or_leaf(
-            head.rest,
-            head.leaf_value,
-            head.leaf_attrs,
+        let value = self.lower_shorthand_or_leaf(CueCompilerLowerShorthandOrLeafArgs {
+            rest: head.rest,
+            leaf_value: head.leaf_value,
+            leaf_attrs: head.leaf_attrs,
             ctx,
             hir,
             diags,
-        );
-        acc.push_conjunct(
-            slot,
-            HirFieldConjunct {
+        });
+        acc.push_conjunct(StructAccumulatorPushConjunctArgs {
+            field_slot: slot,
+            conjunct: HirFieldConjunct {
                 value,
                 constraint: head.first.constraint,
                 attrs: head.head_attrs_range,
                 module: ctx.module_id,
                 span,
             },
-            head.head_attrs_slice,
-            ctx.module_id,
+            attr_ids: head.head_attrs_slice,
+            module: ctx.module_id,
             hir,
-        );
+        });
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "kept for readability or API shape; see the lint's documentation"
-    )]
     fn lower_dynamic_field<D: DiagnosticSink>(
         &mut self,
-        head: FieldHead<'_>,
-        ctx: &LowerCtx<'_>,
-        acc: &mut StructAccumulator,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerLowerDynamicFieldArgs {
+            head,
+            ctx,
+            acc,
+            hir,
+            diags,
+        }: CueCompilerLowerDynamicFieldArgs<'_, '_, '_, '_, '_, '_, D>,
     ) {
         let key_alias = head.field_aliases.prefix_or_label;
         let value_alias = head.field_aliases.value;
@@ -1331,14 +1595,24 @@ impl<R: ScopeResolver> CueCompiler<R> {
         }
         let key = match head.first.kind {
             ast::FieldLabelKind::Interpolation(interp) => {
-                self.lower_interp(&interp, ctx, hir, diags)
+                self.lower_interp(CueCompilerLowerInterpArgs {
+                    interp: &interp,
+                    ctx,
+                    hir,
+                    diags,
+                })
             }
             ast::FieldLabelKind::Dynamic(expr) => {
                 let inner = match ctx.ast.expr(expr) {
                     ast::Expr::Alias { value, .. } => *value,
                     _ => expr,
                 };
-                self.lower_expr(inner, ctx, hir, diags)
+                self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: inner,
+                    ctx,
+                    hir,
+                    diags,
+                })
             }
             _ => unreachable!("dynamic field requires an expression or interpolation"),
         };
@@ -1346,14 +1620,14 @@ impl<R: ScopeResolver> CueCompiler<R> {
             self.resolver.set_hidden_in_current(None, None);
         }
 
-        let value = self.lower_shorthand_or_leaf(
-            head.rest,
-            head.leaf_value,
-            head.leaf_attrs,
+        let value = self.lower_shorthand_or_leaf(CueCompilerLowerShorthandOrLeafArgs {
+            rest: head.rest,
+            leaf_value: head.leaf_value,
+            leaf_attrs: head.leaf_attrs,
             ctx,
             hir,
             diags,
-        );
+        });
         let dyn_field = hir.alloc_dynamic_field(HirDynamicField {
             key,
             value,
@@ -1386,15 +1660,22 @@ impl<R: ScopeResolver> CueCompiler<R> {
 
     fn lower_shorthand_or_leaf<D: DiagnosticSink>(
         &mut self,
-        rest: &[ast::FieldLabel],
-        leaf_value: ast::ExprId,
-        leaf_attrs: IdxRange<ast::AttrItemId>,
-        ctx: &LowerCtx<'_>,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerLowerShorthandOrLeafArgs {
+            rest,
+            leaf_value,
+            leaf_attrs,
+            ctx,
+            hir,
+            diags,
+        }: CueCompilerLowerShorthandOrLeafArgs<'_, '_, '_, '_, '_, D>,
     ) -> HirExprId {
         if rest.is_empty() {
-            return self.lower_field_value(leaf_value, ctx, hir, diags);
+            return self.lower_field_value(CueCompilerLowerFieldValueArgs {
+                expr_id: leaf_value,
+                ctx,
+                hir,
+                diags,
+            });
         }
 
         let first = rest[0];
@@ -1403,17 +1684,17 @@ impl<R: ScopeResolver> CueCompiler<R> {
         let chain_span = first.span.merge(val_span);
 
         self.resolver.push_scope(ScopeKind::Struct);
-        let mut acc = StructAccumulator::new(false);
+        let mut acc = StructAccumulator::new(ClosedHash::No);
 
         if let ast::FieldLabelKind::Ident(ident) = first.kind {
             let name_str = ctx.ast.str(ident.name);
             if name_str == "_" {
-                emit_error(
+                emit_error(EmitErrorArgs {
                     diags,
-                    E_INVALID_BINDING,
-                    ident.span,
-                    "cannot use '_' as label",
-                );
+                    code: E_INVALID_BINDING,
+                    span: ident.span,
+                    message: "cannot use '_' as label",
+                });
             } else {
                 let label = intern_field_ident_label(name_str, ctx.pkg_id, hir.interner_mut());
                 let binds = !matches!(name_str, "null" | "true" | "false");
@@ -1422,32 +1703,50 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     self.resolver
                         .declare_field(name_hir, label, ident.span, hir.interner(), diags);
                 }
-                acc.ensure_field(label, binds, ident.span);
+                acc.ensure_field(
+                    label,
+                    if binds {
+                        BindsInScope::Yes
+                    } else {
+                        BindsInScope::No
+                    },
+                    ident.span,
+                );
             }
         } else if let ast::FieldLabelKind::String(str_lit) = first.kind {
             let label_str = decode_string_lit(&str_lit, ctx.ast, diags);
             let label = hir
                 .interner_mut()
                 .intern_label(&label_str, LabelKind::Regular, None);
-            acc.ensure_field(label, false, str_lit.span);
+            acc.ensure_field(label, BindsInScope::No, str_lit.span);
         }
 
         let aliases = if matches!(first.kind, ast::FieldLabelKind::Pattern(_)) {
             PredeclaredFieldAliases::default()
         } else {
-            self.register_single_label_aliases(first, ctx.ast, hir, diags)
+            self.register_single_label_aliases(CueCompilerRegisterSingleLabelAliasesArgs {
+                label: first,
+                ast: ctx.ast,
+                hir,
+                diags,
+            })
         };
 
         let mut leaf_attr_ids: SmallVec<[HirAttrId; 4]> = SmallVec::new();
         if tail.is_empty() {
             for &aid in ctx.ast.attr_list(leaf_attrs) {
-                leaf_attr_ids.push(lower_attr(aid, AttrTarget::Field, ctx.ast, hir));
+                leaf_attr_ids.push(lower_attr(LowerAttrArgs {
+                    attr_id: aid,
+                    target: AttrTarget::Field,
+                    ast: ctx.ast,
+                    hir,
+                }));
             }
         }
         let attrs_range = hir.alloc_attr_list(leaf_attr_ids.iter().copied());
 
-        self.lower_field_head(
-            FieldHead {
+        self.lower_field_head(CueCompilerLowerFieldHeadArgs {
+            head: FieldHead {
                 first,
                 rest: tail,
                 leaf_value,
@@ -1458,10 +1757,10 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 field_aliases: aliases,
             },
             ctx,
-            &mut acc,
+            acc: &mut acc,
             hir,
             diags,
-        );
+        });
 
         let struct_id = acc.finalize(chain_span, hir, None);
         self.resolver.pop_scope();
@@ -1473,10 +1772,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
 
     fn lower_field_value<D: DiagnosticSink>(
         &mut self,
-        expr_id: ast::ExprId,
-        ctx: &LowerCtx<'_>,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerLowerFieldValueArgs {
+            expr_id,
+            ctx,
+            hir,
+            diags,
+        }: CueCompilerLowerFieldValueArgs<'_, '_, '_, '_, D>,
     ) -> HirExprId {
         if let ast::Expr::Alias {
             name, value, span, ..
@@ -1489,7 +1790,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 .resolver
                 .declare_alias(name_hir, name.span, hir.interner(), diags)
                 .unwrap_or(0);
-            let inner = self.lower_expr(*value, ctx, hir, diags);
+            let inner = self.lower_expr(CueCompilerLowerExprArgs {
+                expr_id: *value,
+                ctx,
+                hir,
+                diags,
+            });
             self.resolver.pop_scope();
 
             let lbl = hir
@@ -1505,15 +1811,22 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 span: *span,
             });
         }
-        self.lower_expr(expr_id, ctx, hir, diags)
+        self.lower_expr(CueCompilerLowerExprArgs {
+            expr_id,
+            ctx,
+            hir,
+            diags,
+        })
     }
 
     fn lower_comprehension<D: DiagnosticSink>(
         &mut self,
-        comp: &ast::Comprehension,
-        ctx: &LowerCtx<'_>,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerLowerComprehensionArgs {
+            comp,
+            ctx,
+            hir,
+            diags,
+        }: CueCompilerLowerComprehensionArgs<'_, '_, '_, '_, '_, D>,
     ) -> HirComprehensionId {
         let mut clauses_out: SmallVec<[HirClauseId; 4]> = SmallVec::new();
         let mut pushed_scopes = 0usize;
@@ -1521,7 +1834,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
         for &stmt_id in ctx.ast.stmt_list(comp.clauses) {
             match ctx.ast.stmt(stmt_id) {
                 ast::Stmt::For(c) => {
-                    let source = self.lower_expr(c.source, ctx, hir, diags);
+                    let source = self.lower_expr(CueCompilerLowerExprArgs {
+                        expr_id: c.source,
+                        ctx,
+                        hir,
+                        diags,
+                    });
                     self.resolver.push_scope(ScopeKind::ComprehensionClause);
                     pushed_scopes += 1;
 
@@ -1574,12 +1892,22 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     clauses_out.push(cid);
                 }
                 ast::Stmt::If(c) => {
-                    let cond = self.lower_expr(c.cond, ctx, hir, diags);
+                    let cond = self.lower_expr(CueCompilerLowerExprArgs {
+                        expr_id: c.cond,
+                        ctx,
+                        hir,
+                        diags,
+                    });
                     let cid = hir.alloc_clause(HirClause::If { cond, span: c.span });
                     clauses_out.push(cid);
                 }
                 ast::Stmt::Let(c) => {
-                    let val = self.lower_expr(c.value, ctx, hir, diags);
+                    let val = self.lower_expr(CueCompilerLowerExprArgs {
+                        expr_id: c.value,
+                        ctx,
+                        hir,
+                        diags,
+                    });
                     self.resolver.push_scope(ScopeKind::ComprehensionClause);
                     pushed_scopes += 1;
 
@@ -1603,7 +1931,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 }
                 ast::Stmt::Try(c) => {
                     if let Some((ident, expr)) = c.binding {
-                        let val = self.lower_expr(expr, ctx, hir, diags);
+                        let val = self.lower_expr(CueCompilerLowerExprArgs {
+                            expr_id: expr,
+                            ctx,
+                            hir,
+                            diags,
+                        });
                         self.resolver.push_scope(ScopeKind::ComprehensionClause);
                         pushed_scopes += 1;
 
@@ -1646,14 +1979,24 @@ impl<R: ScopeResolver> CueCompiler<R> {
             in_pattern_label: false,
             ..*ctx
         };
-        let body = self.lower_expr(comp.body, &body_ctx, hir, diags);
+        let body = self.lower_expr(CueCompilerLowerExprArgs {
+            expr_id: comp.body,
+            ctx: &body_ctx,
+            hir,
+            diags,
+        });
 
         for _ in 0..pushed_scopes {
             self.resolver.pop_scope();
         }
 
         let fallback = comp.fallback.map(|fb| {
-            let fb_body = self.lower_expr(fb.body, &body_ctx, hir, diags);
+            let fb_body = self.lower_expr(CueCompilerLowerExprArgs {
+                expr_id: fb.body,
+                ctx: &body_ctx,
+                hir,
+                diags,
+            });
             HirFallback {
                 kind: fb.kind,
                 body: fb_body,
@@ -1672,10 +2015,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
 
     fn lower_interp<D: DiagnosticSink>(
         &mut self,
-        interp: &ast::InterpLit,
-        ctx: &LowerCtx<'_>,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerLowerInterpArgs {
+            interp,
+            ctx,
+            hir,
+            diags,
+        }: CueCompilerLowerInterpArgs<'_, '_, '_, '_, '_, D>,
     ) -> HirExprId {
         let mut parts_out: SmallVec<[HirInterpPart; 8]> = SmallVec::new();
         for part in ctx.ast.interp_parts(interp.parts) {
@@ -1691,7 +2036,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     parts_out.push(HirInterpPart::Bytes { value: bspan, span });
                 }
                 ast::InterpPart::Expr { expr, span } => {
-                    let expr_id = self.lower_expr(expr, ctx, hir, diags);
+                    let expr_id = self.lower_expr(CueCompilerLowerExprArgs {
+                        expr_id: expr,
+                        ctx,
+                        hir,
+                        diags,
+                    });
                     parts_out.push(HirInterpPart::Expr {
                         expr: expr_id,
                         span,
@@ -1709,10 +2059,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
 
     fn lower_expr<D: DiagnosticSink>(
         &mut self,
-        expr_id: ast::ExprId,
-        ctx: &LowerCtx<'_>,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CueCompilerLowerExprArgs {
+            expr_id,
+            ctx,
+            hir,
+            diags,
+        }: CueCompilerLowerExprArgs<'_, '_, '_, '_, D>,
     ) -> HirExprId {
         match ctx.ast.expr(expr_id) {
             ast::Expr::Ident(ident) => {
@@ -1720,14 +2072,14 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 let name_hir = hir.intern_str(name_str);
 
                 if ctx.in_pattern_label && self.resolver.is_declared_in_current_struct(name_hir) {
-                    emit_error(
+                    emit_error(EmitErrorArgs {
                         diags,
-                        E_PATTERN_SELF_REF,
-                        ident.span,
-                        format!(
+                        code: E_PATTERN_SELF_REF,
+                        span: ident.span,
+                        message: format!(
                             "reference '{name_str}' in pattern label refers to field against which it would be matched"
                         ),
-                    );
+                    });
                     return hir.alloc_expr(HirExpr::Error(ident.span));
                 }
 
@@ -1737,12 +2089,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         span: ident.span,
                     })
                 } else if name_str.starts_with("__") {
-                    emit_error(
+                    emit_error(EmitErrorArgs {
                         diags,
-                        E_UNKNOWN_RESERVED_IDENT,
-                        ident.span,
-                        format!("unknown reserved universe identifier '{name_str}'"),
-                    );
+                        code: E_UNKNOWN_RESERVED_IDENT,
+                        span: ident.span,
+                        message: format!("unknown reserved universe identifier '{name_str}'"),
+                    });
                     hir.alloc_expr(HirExpr::Error(ident.span))
                 } else if self.config.permissive_unresolved {
                     hir.alloc_expr(HirExpr::Unresolved {
@@ -1750,12 +2102,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         span: ident.span,
                     })
                 } else {
-                    emit_error(
+                    emit_error(EmitErrorArgs {
                         diags,
-                        E_UNBOUND_IDENT,
-                        ident.span,
-                        format!("reference '{name_str}' not found"),
-                    );
+                        code: E_UNBOUND_IDENT,
+                        span: ident.span,
+                        message: format!("reference '{name_str}' not found"),
+                    });
                     hir.alloc_expr(HirExpr::Error(ident.span))
                 }
             }
@@ -1765,12 +2117,20 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 value: *value,
                 span: *span,
             }),
-            ast::Expr::Int(lit) => {
-                lower_number(ctx.ast.str(lit.raw), lit.span, "integer", hir, diags)
-            }
-            ast::Expr::Float(lit) => {
-                lower_number(ctx.ast.str(lit.raw), lit.span, "float", hir, diags)
-            }
+            ast::Expr::Int(lit) => lower_number(LowerNumberArgs {
+                raw: ctx.ast.str(lit.raw),
+                span: lit.span,
+                kind: "integer",
+                hir,
+                diags,
+            }),
+            ast::Expr::Float(lit) => lower_number(LowerNumberArgs {
+                raw: ctx.ast.str(lit.raw),
+                span: lit.span,
+                kind: "float",
+                hir,
+                diags,
+            }),
             ast::Expr::String(lit) => {
                 let decoded = decode_string_lit(lit, ctx.ast, diags);
                 let value = hir.intern_str(&decoded);
@@ -1787,15 +2147,32 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     span: lit.span,
                 })
             }
-            ast::Expr::Interpolation(interp) => self.lower_interp(interp, ctx, hir, diags),
+            ast::Expr::Interpolation(interp) => self.lower_interp(CueCompilerLowerInterpArgs {
+                interp,
+                ctx,
+                hir,
+                diags,
+            }),
             ast::Expr::List(list) => {
                 let mut elems: SmallVec<[HirExprId; 8]> = SmallVec::new();
                 for &elem_id in ctx.ast.expr_list(list.elems) {
-                    elems.push(self.lower_expr(elem_id, ctx, hir, diags));
+                    elems.push(self.lower_expr(CueCompilerLowerExprArgs {
+                        expr_id: elem_id,
+                        ctx,
+                        hir,
+                        diags,
+                    }));
                 }
                 let elems_range = hir.alloc_expr_list(elems);
                 let ellipsis = list.ellipsis.map(|e| HirListEllipsis {
-                    ty: e.ty.map(|ty_id| self.lower_expr(ty_id, ctx, hir, diags)),
+                    ty: e.ty.map(|ty_id| {
+                        self.lower_expr(CueCompilerLowerExprArgs {
+                            expr_id: ty_id,
+                            ctx,
+                            hir,
+                            diags,
+                        })
+                    }),
                     span: e.span,
                 });
                 hir.alloc_expr(HirExpr::List {
@@ -1806,22 +2183,42 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 })
             }
             ast::Expr::Struct(st) => {
-                let struct_id = self.lower_struct(st, ctx, hir, diags);
+                let struct_id = self.lower_struct(CueCompilerLowerStructArgs {
+                    st,
+                    ctx,
+                    hir,
+                    diags,
+                });
                 hir.alloc_expr(HirExpr::Struct {
                     struct_id,
                     span: st.span,
                 })
             }
             ast::Expr::Comprehension(comp) => {
-                let comp_id = self.lower_comprehension(comp, ctx, hir, diags);
+                let comp_id = self.lower_comprehension(CueCompilerLowerComprehensionArgs {
+                    comp,
+                    ctx,
+                    hir,
+                    diags,
+                });
                 hir.alloc_expr(HirExpr::Comprehension {
                     comp_id,
                     span: comp.span,
                 })
             }
-            ast::Expr::Paren { inner, .. } => self.lower_expr(*inner, ctx, hir, diags),
+            ast::Expr::Paren { inner, .. } => self.lower_expr(CueCompilerLowerExprArgs {
+                expr_id: *inner,
+                ctx,
+                hir,
+                diags,
+            }),
             ast::Expr::Selector { base, sel, span } => {
-                let lowered_base = self.lower_expr(*base, ctx, hir, diags);
+                let lowered_base = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: *base,
+                    ctx,
+                    hir,
+                    diags,
+                });
                 let label = match *sel {
                     ast::Selector::Ident(ident) => {
                         let name_str = ctx.ast.str(ident.name);
@@ -1840,8 +2237,18 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 })
             }
             ast::Expr::Index { base, index, span } => {
-                let lowered_base = self.lower_expr(*base, ctx, hir, diags);
-                let lowered_idx = self.lower_expr(*index, ctx, hir, diags);
+                let lowered_base = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: *base,
+                    ctx,
+                    hir,
+                    diags,
+                });
+                let lowered_idx = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: *index,
+                    ctx,
+                    hir,
+                    diags,
+                });
                 hir.alloc_expr(HirExpr::Index {
                     base: lowered_base,
                     index: lowered_idx,
@@ -1854,9 +2261,28 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 high,
                 span,
             } => {
-                let lowered_base = self.lower_expr(*base, ctx, hir, diags);
-                let lowered_low = low.map(|l| self.lower_expr(l, ctx, hir, diags));
-                let lowered_high = high.map(|h| self.lower_expr(h, ctx, hir, diags));
+                let lowered_base = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: *base,
+                    ctx,
+                    hir,
+                    diags,
+                });
+                let lowered_low = low.map(|l| {
+                    self.lower_expr(CueCompilerLowerExprArgs {
+                        expr_id: l,
+                        ctx,
+                        hir,
+                        diags,
+                    })
+                });
+                let lowered_high = high.map(|h| {
+                    self.lower_expr(CueCompilerLowerExprArgs {
+                        expr_id: h,
+                        ctx,
+                        hir,
+                        diags,
+                    })
+                });
                 hir.alloc_expr(HirExpr::Slice {
                     base: lowered_base,
                     low: lowered_low,
@@ -1870,10 +2296,20 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 ellipsis,
                 span,
             } => {
-                let lowered_func = self.lower_expr(*func, ctx, hir, diags);
+                let lowered_func = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: *func,
+                    ctx,
+                    hir,
+                    diags,
+                });
                 let mut lowered_args: SmallVec<[HirExprId; 4]> = SmallVec::new();
                 for &arg_id in ctx.ast.expr_list(*args) {
-                    lowered_args.push(self.lower_expr(arg_id, ctx, hir, diags));
+                    lowered_args.push(self.lower_expr(CueCompilerLowerExprArgs {
+                        expr_id: arg_id,
+                        ctx,
+                        hir,
+                        diags,
+                    }));
                 }
                 let args_range = hir.alloc_expr_list(lowered_args);
                 hir.alloc_expr(HirExpr::Call {
@@ -1884,7 +2320,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 })
             }
             ast::Expr::Unary { op, expr, span, .. } => {
-                let lowered_inner = self.lower_expr(*expr, ctx, hir, diags);
+                let lowered_inner = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: *expr,
+                    ctx,
+                    hir,
+                    diags,
+                });
                 match *op {
                     ast::UnaryOp::Plus => hir.alloc_expr(HirExpr::Unary {
                         op: HirUnaryOp::Plus,
@@ -1902,12 +2343,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         span: *span,
                     }),
                     ast::UnaryOp::Default => {
-                        emit_error(
+                        emit_error(EmitErrorArgs {
                             diags,
-                            E_MISPLACED_DEFAULT,
-                            *span,
-                            "preference mark '*' not allowed at this position",
-                        );
+                            code: E_MISPLACED_DEFAULT,
+                            span: *span,
+                            message: "preference mark '*' not allowed at this position",
+                        });
                         hir.alloc_expr(HirExpr::Error(*span))
                     }
                     ast::UnaryOp::Lt => hir.alloc_expr(HirExpr::Bound {
@@ -1952,8 +2393,24 @@ impl<R: ScopeResolver> CueCompiler<R> {
             } => {
                 if *op == ast::BinaryOp::Or {
                     let mut arms: SmallVec<[HirDisjunctionArm; 4]> = SmallVec::new();
-                    self.collect_disjunction_arms(*lhs, false, false, ctx, hir, diags, &mut arms);
-                    self.collect_disjunction_arms(*rhs, false, false, ctx, hir, diags, &mut arms);
+                    self.collect_disjunction_arms(CueCompilerCollectDisjunctionArmsArgs {
+                        expr_id: *lhs,
+                        is_default: false,
+                        allow_paren_for_default: false,
+                        ctx,
+                        hir,
+                        diags,
+                        arms: &mut arms,
+                    });
+                    self.collect_disjunction_arms(CueCompilerCollectDisjunctionArmsArgs {
+                        expr_id: *rhs,
+                        is_default: false,
+                        allow_paren_for_default: false,
+                        ctx,
+                        hir,
+                        diags,
+                        arms: &mut arms,
+                    });
                     let has_defaults = arms.iter().any(|a| a.is_default);
                     let arms_range = hir.alloc_disjunction_arms(arms);
                     return hir.alloc_expr(HirExpr::Disjunction {
@@ -1963,8 +2420,18 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     });
                 }
 
-                let lowered_lhs = self.lower_expr(*lhs, ctx, hir, diags);
-                let lowered_rhs = self.lower_expr(*rhs, ctx, hir, diags);
+                let lowered_lhs = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: *lhs,
+                    ctx,
+                    hir,
+                    diags,
+                });
+                let lowered_rhs = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: *rhs,
+                    ctx,
+                    hir,
+                    diags,
+                });
                 hir.alloc_expr(HirExpr::Binary {
                     op: map_binary_op(*op),
                     lhs: lowered_lhs,
@@ -1973,7 +2440,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 })
             }
             ast::Expr::Postfix { op, expr, span, .. } => {
-                let inner = self.lower_expr(*expr, ctx, hir, diags);
+                let inner = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: *expr,
+                    ctx,
+                    hir,
+                    diags,
+                });
                 match *op {
                     ast::PostfixOp::Ellipsis => hir.alloc_expr(HirExpr::PostfixOpen {
                         expr: inner,
@@ -1986,13 +2458,18 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 }
             }
             ast::Expr::Alias { value, span, .. } => {
-                emit_error(
+                emit_error(EmitErrorArgs {
                     diags,
-                    E_INVALID_ALIAS,
-                    *span,
-                    "alias binding is not allowed in this expression position",
-                );
-                self.lower_expr(*value, ctx, hir, diags)
+                    code: E_INVALID_ALIAS,
+                    span: *span,
+                    message: "alias binding is not allowed in this expression position",
+                });
+                self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id: *value,
+                    ctx,
+                    hir,
+                    diags,
+                })
             }
             ast::Expr::Bad(span) => hir.alloc_expr(HirExpr::Error(*span)),
         }
@@ -2001,13 +2478,15 @@ impl<R: ScopeResolver> CueCompiler<R> {
     #[allow(clippy::too_many_arguments)]
     fn collect_disjunction_arms<D: DiagnosticSink>(
         &mut self,
-        expr_id: ast::ExprId,
-        is_default: bool,
-        allow_paren_for_default: bool,
-        ctx: &LowerCtx<'_>,
-        hir: &mut HirArena,
-        diags: &mut D,
-        arms: &mut SmallVec<[HirDisjunctionArm; 4]>,
+        CueCompilerCollectDisjunctionArmsArgs {
+            expr_id,
+            is_default,
+            allow_paren_for_default,
+            ctx,
+            hir,
+            diags,
+            arms,
+        }: CueCompilerCollectDisjunctionArmsArgs<'_, '_, '_, '_, '_, D>,
     ) {
         match ctx.ast.expr(expr_id) {
             ast::Expr::Binary {
@@ -2016,22 +2495,59 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 rhs,
                 ..
             } => {
-                self.collect_disjunction_arms(*lhs, is_default, false, ctx, hir, diags, arms);
-                self.collect_disjunction_arms(*rhs, is_default, false, ctx, hir, diags, arms);
+                self.collect_disjunction_arms(CueCompilerCollectDisjunctionArmsArgs {
+                    expr_id: *lhs,
+                    is_default,
+                    allow_paren_for_default: false,
+                    ctx,
+                    hir,
+                    diags,
+                    arms,
+                });
+                self.collect_disjunction_arms(CueCompilerCollectDisjunctionArmsArgs {
+                    expr_id: *rhs,
+                    is_default,
+                    allow_paren_for_default: false,
+                    ctx,
+                    hir,
+                    diags,
+                    arms,
+                });
             }
             ast::Expr::Unary {
                 op: ast::UnaryOp::Default,
                 expr: inner,
                 ..
             } => {
-                self.collect_disjunction_arms(*inner, true, true, ctx, hir, diags, arms);
+                self.collect_disjunction_arms(CueCompilerCollectDisjunctionArmsArgs {
+                    expr_id: *inner,
+                    is_default: true,
+                    allow_paren_for_default: true,
+                    ctx,
+                    hir,
+                    diags,
+                    arms,
+                });
             }
             ast::Expr::Paren { inner, .. } if allow_paren_for_default => {
-                self.collect_disjunction_arms(*inner, is_default, true, ctx, hir, diags, arms);
+                self.collect_disjunction_arms(CueCompilerCollectDisjunctionArmsArgs {
+                    expr_id: *inner,
+                    is_default,
+                    allow_paren_for_default: true,
+                    ctx,
+                    hir,
+                    diags,
+                    arms,
+                });
             }
             other => {
                 let span = other.span();
-                let lowered = self.lower_expr(expr_id, ctx, hir, diags);
+                let lowered = self.lower_expr(CueCompilerLowerExprArgs {
+                    expr_id,
+                    ctx,
+                    hir,
+                    diags,
+                });
                 arms.push(HirDisjunctionArm {
                     is_default,
                     expr: lowered,
@@ -2055,12 +2571,21 @@ fn intern_field_ident_label(name: &str, pkg_id: PkgId, interner: &mut FxInterner
     }
 }
 
-#[inline]
-fn lower_attr(
+struct LowerAttrArgs<'a0, 'a1> {
     attr_id: ast::AttrId,
     target: AttrTarget,
-    ast: &AstArena,
-    hir: &mut HirArena,
+    ast: &'a0 AstArena,
+    hir: &'a1 mut HirArena,
+}
+
+#[inline]
+fn lower_attr(
+    LowerAttrArgs {
+        attr_id,
+        target,
+        ast,
+        hir,
+    }: LowerAttrArgs<'_, '_>,
 ) -> HirAttrId {
     let attr = ast.attr(attr_id);
     let name = hir.intern_str(ast.str(attr.name));
@@ -2075,12 +2600,22 @@ fn lower_attr(
     })
 }
 
-fn lower_number<D: DiagnosticSink>(
-    raw: &str,
+struct LowerNumberArgs<'a0, 'a1, 'a2, 'a3, D: DiagnosticSink> {
+    raw: &'a0 str,
     span: Span,
-    kind: &str,
-    hir: &mut HirArena,
-    diags: &mut D,
+    kind: &'a1 str,
+    hir: &'a2 mut HirArena,
+    diags: &'a3 mut D,
+}
+
+fn lower_number<D: DiagnosticSink>(
+    LowerNumberArgs {
+        raw,
+        span,
+        kind,
+        hir,
+        diags,
+    }: LowerNumberArgs<'_, '_, '_, '_, D>,
 ) -> HirExprId {
     if let Err(err) = check_cue_decimal_range(raw) {
         // A direct reference to the builtin keeps this a field error even if `error` is shadowed.
@@ -2102,12 +2637,12 @@ fn lower_number<D: DiagnosticSink>(
         Ok(CueNumber::Int(value)) => hir.alloc_expr(HirExpr::Int { value, span }),
         Ok(CueNumber::Float(value)) => hir.alloc_expr(HirExpr::Float { value, span }),
         Err(err) => {
-            emit_error(
+            emit_error(EmitErrorArgs {
                 diags,
-                E_INVALID_NUMBER,
+                code: E_INVALID_NUMBER,
                 span,
-                format!("invalid {kind} literal '{raw}': {err}"),
-            );
+                message: format!("invalid {kind} literal '{raw}': {err}"),
+            });
             hir.alloc_expr(HirExpr::Error(span))
         }
     }
@@ -2125,12 +2660,12 @@ fn decode_string_lit<D: DiagnosticSink>(
     match literal::unquote_string(raw) {
         Ok(s) => s,
         Err(err) => {
-            emit_error(
+            emit_error(EmitErrorArgs {
                 diags,
-                E_INVALID_LITERAL,
-                lit.span,
-                format!("invalid string literal: {err}"),
-            );
+                code: E_INVALID_LITERAL,
+                span: lit.span,
+                message: format!("invalid string literal: {err}"),
+            });
             String::new()
         }
     }
@@ -2151,12 +2686,12 @@ fn decode_bytes_lit<D: DiagnosticSink>(
     match literal::unquote_bytes(raw) {
         Ok(bytes) => bytes,
         Err(err) => {
-            emit_error(
+            emit_error(EmitErrorArgs {
                 diags,
-                E_INVALID_LITERAL,
-                lit.span,
-                format!("invalid bytes literal: {err}"),
-            );
+                code: E_INVALID_LITERAL,
+                span: lit.span,
+                message: format!("invalid bytes literal: {err}"),
+            });
             Vec::new()
         }
     }

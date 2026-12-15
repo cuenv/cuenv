@@ -17,6 +17,24 @@ pub struct RichDiagnosticRenderer {
     use_color: bool,
 }
 
+struct RichDiagnosticRendererWriteSnippetArgs<'a0, 'a1, 'a2, 'a3> {
+    span: Span,
+    arrow: &'a0 str,
+    caret_char: char,
+    label: Option<&'a1 str>,
+    source_map: &'a2 dyn DynSourceMap,
+    out: &'a3 mut dyn fmt::Write,
+}
+
+/// The `UseColor` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseColor {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl RichDiagnosticRenderer {
     /// Creates a plain-text [`RichDiagnosticRenderer`].
     #[must_use]
@@ -26,7 +44,8 @@ impl RichDiagnosticRenderer {
 
     /// Enables or disables ANSI color escapes in rendered output.
     #[must_use]
-    pub const fn with_color(mut self, use_color: bool) -> Self {
+    pub const fn with_color(mut self, use_color: UseColor) -> Self {
+        let use_color = matches!(use_color, UseColor::Yes);
         self.use_color = use_color;
         self
     }
@@ -55,12 +74,14 @@ impl RichDiagnosticRenderer {
 
     fn write_snippet(
         self,
-        span: Span,
-        arrow: &str,
-        caret_char: char,
-        label: Option<&str>,
-        source_map: &dyn DynSourceMap,
-        out: &mut dyn fmt::Write,
+        RichDiagnosticRendererWriteSnippetArgs {
+            span,
+            arrow,
+            caret_char,
+            label,
+            source_map,
+            out,
+        }: RichDiagnosticRendererWriteSnippetArgs<'_, '_, '_, '_>,
     ) -> fmt::Result {
         if span.is_dummy() {
             return Ok(());
@@ -96,7 +117,12 @@ impl RichDiagnosticRenderer {
 
         if let Some(line_text) = file.line_slice(lc.line) {
             let line_num = lc.line.to_string();
-            let (prefix, marked) = split_snippet(file, span, lc.line, line_text);
+            let (prefix, marked) = split_snippet(SplitSnippetArgs {
+                file,
+                span,
+                line: lc.line,
+                line_text,
+            });
             let mut column = gutter_w + 3;
 
             if self.use_color {
@@ -159,11 +185,20 @@ fn next_tab_stop(column: usize) -> usize {
     column + TAB_WIDTH - column % TAB_WIDTH
 }
 
-fn split_snippet<'a>(
-    file: &dyn SourceFile,
+struct SplitSnippetArgs<'a0, 'a> {
+    file: &'a0 dyn SourceFile,
     span: Span,
     line: u32,
     line_text: &'a str,
+}
+
+fn split_snippet<'a>(
+    SplitSnippetArgs {
+        file,
+        span,
+        line,
+        line_text,
+    }: SplitSnippetArgs<'_, 'a>,
 ) -> (&'a str, &'a str) {
     let Some(&line_start) = file.line_starts().get(line.saturating_sub(1) as usize) else {
         return ("", "");
@@ -192,16 +227,23 @@ impl DiagnosticRenderer for RichDiagnosticRenderer {
         out: &mut dyn fmt::Write,
     ) -> fmt::Result {
         self.write_header(diag, out)?;
-        self.write_snippet(diag.span, "-->", '^', None, source_map, out)?;
+        self.write_snippet(RichDiagnosticRendererWriteSnippetArgs {
+            span: diag.span,
+            arrow: "-->",
+            caret_char: '^',
+            label: None,
+            source_map,
+            out,
+        })?;
         for sec in &diag.secondary {
-            self.write_snippet(
-                sec.span,
-                ":::",
-                '-',
-                sec.message.as_deref(),
+            self.write_snippet(RichDiagnosticRendererWriteSnippetArgs {
+                span: sec.span,
+                arrow: ":::",
+                caret_char: '-',
+                label: sec.message.as_deref(),
                 source_map,
                 out,
-            )?;
+            })?;
         }
         for note in &diag.notes {
             writeln!(out, "   = note: {note}")?;
@@ -267,22 +309,53 @@ impl CollectedValidation {
     }
 }
 
+/// The `AllErrors` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllErrors {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 /// Walks an evaluated `ValueView` collecting hard bottom errors and incomplete-value diagnostics.
-pub fn collect_value_diagnostics(root: &dyn ValueView, all_errors: bool) -> CollectedValidation {
+pub fn collect_value_diagnostics(
+    root: &dyn ValueView,
+    all_errors: AllErrors,
+) -> CollectedValidation {
+    let all_errors = matches!(all_errors, AllErrors::Yes);
     let mut out = CollectedValidation::default();
     let mut path = Vec::new();
     let mut visited = std::collections::HashSet::new();
-    collect_rec(root, true, all_errors, &mut path, &mut visited, &mut out);
+    collect_rec(CollectRecArgs {
+        val: root,
+        in_exported_data: true,
+        all_errors,
+        path: &mut path,
+        visited: &mut visited,
+        out: &mut out,
+    });
     out
 }
 
-fn collect_rec(
-    val: &dyn ValueView,
+struct CollectRecArgs<'a0, 'a1, 'a2, 'a3> {
+    val: &'a0 dyn ValueView,
     in_exported_data: bool,
     all_errors: bool,
-    path: &mut Vec<PathSeg>,
-    visited: &mut std::collections::HashSet<(usize, bool)>,
-    out: &mut CollectedValidation,
+    path: &'a1 mut Vec<PathSeg>,
+    visited: &'a2 mut std::collections::HashSet<(usize, bool)>,
+    out: &'a3 mut CollectedValidation,
+}
+
+fn collect_rec(
+    CollectRecArgs {
+        val,
+        in_exported_data,
+        all_errors,
+        path,
+        visited,
+        out,
+    }: CollectRecArgs<'_, '_, '_, '_>,
 ) {
     if !all_errors && !out.hard_errors.is_empty() {
         return;
@@ -332,12 +405,26 @@ fn collect_rec(
                             ));
                         }
                     } else {
-                        collect_rec(child, in_exported_data, all_errors, path, visited, out);
+                        collect_rec(CollectRecArgs {
+                            val: child,
+                            in_exported_data,
+                            all_errors,
+                            path,
+                            visited,
+                            out,
+                        });
                     }
                 } else {
                     // Definitions and hidden fields must still reject hard bottom errors,
                     // while allowing incomplete types/constraints.
-                    collect_rec(child, false, all_errors, path, visited, out);
+                    collect_rec(CollectRecArgs {
+                        val: child,
+                        in_exported_data: false,
+                        all_errors,
+                        path,
+                        visited,
+                        out,
+                    });
                 }
                 path.pop();
                 if !all_errors && !out.hard_errors.is_empty() {
@@ -360,7 +447,14 @@ fn collect_rec(
             for i in 0..val.list_len() {
                 if let Some(elem) = val.list_elem(i) {
                     path.push(PathSeg::Index(i));
-                    collect_rec(elem, in_exported_data, all_errors, path, visited, out);
+                    collect_rec(CollectRecArgs {
+                        val: elem,
+                        in_exported_data,
+                        all_errors,
+                        path,
+                        visited,
+                        out,
+                    });
                     path.pop();
                     if !all_errors && !out.hard_errors.is_empty() {
                         return;
@@ -370,7 +464,14 @@ fn collect_rec(
         }
         ValueKind::Disjunction => {
             if let Some(def) = val.default_view() {
-                collect_rec(def, in_exported_data, all_errors, path, visited, out);
+                collect_rec(CollectRecArgs {
+                    val: def,
+                    in_exported_data,
+                    all_errors,
+                    path,
+                    visited,
+                    out,
+                });
             } else if in_exported_data {
                 let p = format_segments(path);
                 out.incomplete_errors.push(Diagnostic::error(
@@ -398,29 +499,63 @@ fn collect_rec(
             }
         }
         ValueKind::Bool if val.as_bool().is_none() => {
-            push_incomplete_scalar(in_exported_data, path, "bool", out);
+            push_incomplete_scalar(PushIncompleteScalarArgs {
+                in_exported_data,
+                path,
+                ty_name: "bool",
+                out,
+            });
         }
         ValueKind::Int if val.as_int().is_none() => {
-            push_incomplete_scalar(in_exported_data, path, "int", out);
+            push_incomplete_scalar(PushIncompleteScalarArgs {
+                in_exported_data,
+                path,
+                ty_name: "int",
+                out,
+            });
         }
         ValueKind::Float if val.as_float().is_none() => {
-            push_incomplete_scalar(in_exported_data, path, "float", out);
+            push_incomplete_scalar(PushIncompleteScalarArgs {
+                in_exported_data,
+                path,
+                ty_name: "float",
+                out,
+            });
         }
         ValueKind::String if val.as_str().is_none() => {
-            push_incomplete_scalar(in_exported_data, path, "string", out);
+            push_incomplete_scalar(PushIncompleteScalarArgs {
+                in_exported_data,
+                path,
+                ty_name: "string",
+                out,
+            });
         }
         ValueKind::Bytes if val.as_bytes().is_none() => {
-            push_incomplete_scalar(in_exported_data, path, "bytes", out);
+            push_incomplete_scalar(PushIncompleteScalarArgs {
+                in_exported_data,
+                path,
+                ty_name: "bytes",
+                out,
+            });
         }
         _ => {}
     }
 }
 
-fn push_incomplete_scalar(
+struct PushIncompleteScalarArgs<'a0, 'a1, 'a2> {
     in_exported_data: bool,
-    path: &[PathSeg],
-    ty_name: &str,
-    out: &mut CollectedValidation,
+    path: &'a0 [PathSeg],
+    ty_name: &'a1 str,
+    out: &'a2 mut CollectedValidation,
+}
+
+fn push_incomplete_scalar(
+    PushIncompleteScalarArgs {
+        in_exported_data,
+        path,
+        ty_name,
+        out,
+    }: PushIncompleteScalarArgs<'_, '_, '_>,
 ) {
     if in_exported_data {
         let p = format_segments(path);
@@ -486,6 +621,7 @@ fn is_plain_ident(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rscue_core::value::Optional;
     use rscue_core::{
         BottomKind, DisjunctionVariant, FieldInfo, InMemorySourceMap, MaterializedList,
         MaterializedStruct, MaterializedValue, SourceMap,
@@ -599,7 +735,7 @@ mod tests {
                     ),
                 )
                 .with_field_info(
-                    FieldInfo::regular("opt").optional(true),
+                    FieldInfo::regular("opt").optional(Optional::Yes),
                     MaterializedValue::bottom(BottomKind::Conflict, "ignored optional"),
                 )
                 .with_field(
@@ -611,7 +747,7 @@ mod tests {
                 ),
         );
 
-        let collected = collect_value_diagnostics(&val, true);
+        let collected = collect_value_diagnostics(&val, AllErrors::Yes);
         assert_eq!(collected.hard_errors.len(), 1);
         assert!(
             collected.hard_errors[0]

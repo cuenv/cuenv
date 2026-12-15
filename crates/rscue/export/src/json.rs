@@ -19,6 +19,39 @@ pub struct JsonExporter {
     options: JsonOptions,
 }
 
+struct JsonExporterWriteValueArgs<'a0, 'a1, 'a2, 'a3, V, W>
+where
+    V: ValueView + ?Sized,
+    W: FormatWriter + ?Sized,
+{
+    value: &'a0 V,
+    w: &'a1 mut W,
+    depth: usize,
+    path: Option<&'a2 PathNode<'a3>>,
+}
+
+struct JsonExporterWriteStructArgs<'a0, 'a1, 'a2, 'a3, V, W>
+where
+    V: ValueView + ?Sized,
+    W: FormatWriter + ?Sized,
+{
+    value: &'a0 V,
+    w: &'a1 mut W,
+    depth: usize,
+    path: Option<&'a2 PathNode<'a3>>,
+}
+
+struct JsonExporterWriteListArgs<'a0, 'a1, 'a2, 'a3, V, W>
+where
+    V: ValueView + ?Sized,
+    W: FormatWriter + ?Sized,
+{
+    value: &'a0 V,
+    w: &'a1 mut W,
+    depth: usize,
+    path: Option<&'a2 PathNode<'a3>>,
+}
+
 impl JsonExporter {
     /// Creates a [`JsonExporter`] with the specified [`JsonOptions`].
     #[inline]
@@ -56,10 +89,12 @@ impl JsonExporter {
 
     fn write_value<V, W>(
         &self,
-        value: &V,
-        w: &mut W,
-        depth: usize,
-        path: Option<&PathNode<'_>>,
+        JsonExporterWriteValueArgs {
+            value,
+            w,
+            depth,
+            path,
+        }: JsonExporterWriteValueArgs<'_, '_, '_, '_, V, W>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -80,11 +115,19 @@ impl JsonExporter {
                 None => self.lenient_null_or_err(w, || incomplete_error(value, path)),
             },
             ValueKind::Float => match value.as_float() {
-                Some(f) => write_cue_float(w, f, true),
+                Some(f) => write_cue_float(w, f),
                 None => self.lenient_null_or_err(w, || incomplete_error(value, path)),
             },
             ValueKind::String => match value.as_str() {
-                Some(s) => write_json_string(w, s, self.options.escape_html),
+                Some(s) => write_json_string(
+                    w,
+                    s,
+                    if self.options.escape_html {
+                        EscapeHtml::Yes
+                    } else {
+                        EscapeHtml::No
+                    },
+                ),
                 None => self.lenient_null_or_err(w, || incomplete_error(value, path)),
             },
             ValueKind::Bytes => match value.as_bytes() {
@@ -95,13 +138,33 @@ impl JsonExporter {
                 }
                 None => self.lenient_null_or_err(w, || incomplete_error(value, path)),
             },
-            ValueKind::Struct => self.write_struct(value, w, depth, path),
-            ValueKind::List => self.write_list(value, w, depth, path),
+            ValueKind::Struct => self.write_struct(JsonExporterWriteStructArgs {
+                value,
+                w,
+                depth,
+                path,
+            }),
+            ValueKind::List => self.write_list(JsonExporterWriteListArgs {
+                value,
+                w,
+                depth,
+                path,
+            }),
             ValueKind::Disjunction => match value.default_view() {
-                Some(def) if self.options.lenient => self.write_value(def, w, depth, path),
+                Some(def) if self.options.lenient => self.write_value(JsonExporterWriteValueArgs {
+                    value: def,
+                    w,
+                    depth,
+                    path,
+                }),
                 Some(def) => {
                     let resolved = resolve_concrete_view(def, path)?;
-                    self.write_value(resolved, w, depth, path)
+                    self.write_value(JsonExporterWriteValueArgs {
+                        value: resolved,
+                        w,
+                        depth,
+                        path,
+                    })
                 }
                 None => self.lenient_null_or_err(w, || ExportError::AmbiguousDisjunction {
                     path: format_path(path),
@@ -130,10 +193,12 @@ impl JsonExporter {
     )]
     fn write_struct<V, W>(
         &self,
-        value: &V,
-        w: &mut W,
-        depth: usize,
-        path: Option<&PathNode<'_>>,
+        JsonExporterWriteStructArgs {
+            value,
+            w,
+            depth,
+            path,
+        }: JsonExporterWriteStructArgs<'_, '_, '_, '_, V, W>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -179,7 +244,15 @@ impl JsonExporter {
                 }
             }
 
-            write_json_string(w, &info.label, self.options.escape_html)?;
+            write_json_string(
+                w,
+                &info.label,
+                if self.options.escape_html {
+                    EscapeHtml::Yes
+                } else {
+                    EscapeHtml::No
+                },
+            )?;
             if pretty {
                 w.write_str(": ")?;
             } else {
@@ -189,7 +262,12 @@ impl JsonExporter {
             if info.is_required {
                 w.write_str("null")?;
             } else {
-                self.write_value(child, w, depth + 1, Some(&field_path))?;
+                self.write_value(JsonExporterWriteValueArgs {
+                    value: child,
+                    w,
+                    depth: depth + 1,
+                    path: Some(&field_path),
+                })?;
             }
         }
 
@@ -202,10 +280,12 @@ impl JsonExporter {
 
     fn write_list<V, W>(
         &self,
-        value: &V,
-        w: &mut W,
-        depth: usize,
-        path: Option<&PathNode<'_>>,
+        JsonExporterWriteListArgs {
+            value,
+            w,
+            depth,
+            path,
+        }: JsonExporterWriteListArgs<'_, '_, '_, '_, V, W>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -230,7 +310,12 @@ impl JsonExporter {
             }
             if let Some(elem) = value.list_elem(i) {
                 let elem_path = PathNode::index(path, i);
-                self.write_value(elem, w, depth + 1, Some(&elem_path))?;
+                self.write_value(JsonExporterWriteValueArgs {
+                    value: elem,
+                    w,
+                    depth: depth + 1,
+                    path: Some(&elem_path),
+                })?;
             }
         }
 
@@ -255,7 +340,12 @@ impl Exporter for JsonExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
-        self.write_value(value, writer, 0, None)?;
+        self.write_value(JsonExporterWriteValueArgs {
+            value,
+            w: writer,
+            depth: 0,
+            path: None,
+        })?;
         if self.options.trailing_newline {
             writer.write_byte(b'\n')?;
         }
@@ -263,12 +353,22 @@ impl Exporter for JsonExporter {
     }
 }
 
+/// The `EscapeHtml` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EscapeHtml {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 /// Writes a JSON-quoted string directly into `w` with bulk unescaped slice copying.
 pub(crate) fn write_json_string<W: FormatWriter + ?Sized>(
     w: &mut W,
     s: &str,
-    escape_html: bool,
+    escape_html: EscapeHtml,
 ) -> Result<(), ExportError> {
+    let escape_html = matches!(escape_html, EscapeHtml::Yes);
     let escaping = if escape_html {
         JsonEscaping::StringWithHtml
     } else {
@@ -282,19 +382,26 @@ pub(crate) fn write_json_string<W: FormatWriter + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::options::{Lenient, TrailingNewline};
+    use rscue_core::value::Required;
     use rscue_core::{MaterializedStruct, MaterializedValue};
 
     #[test]
     fn json_string_escaping_and_custom_indent() {
         let mut buf = String::new();
-        write_json_string(&mut buf, "a<b>c&d\"e\\f\x00\x1fé\u{2028}\u{2029}", true).unwrap();
+        write_json_string(
+            &mut buf,
+            "a<b>c&d\"e\\f\x00\x1fé\u{2028}\u{2029}",
+            EscapeHtml::Yes,
+        )
+        .unwrap();
         assert_eq!(
             buf,
             "\"a\\u003cb\\u003ec\\u0026d\\\"e\\\\f\\u0000\\u001fé\\u2028\\u2029\""
         );
 
         let mut buf_plain = String::new();
-        write_json_string(&mut buf_plain, "a<b>c&d\u{2028}", false).unwrap();
+        write_json_string(&mut buf_plain, "a<b>c&d\u{2028}", EscapeHtml::No).unwrap();
         assert_eq!(buf_plain, "\"a<b>c&d\u{2028}\"");
 
         let obj = MaterializedValue::Struct(
@@ -303,7 +410,7 @@ mod tests {
         let out = JsonExporter::new(
             JsonOptions::pretty()
                 .with_indent(2)
-                .with_trailing_newline(false),
+                .with_trailing_newline(TrailingNewline::No),
         )
         .export_to_string(&obj)
         .unwrap();
@@ -356,13 +463,13 @@ mod tests {
             )
             .with_field("num", MaterializedValue::int(42))
             .with_field_info(
-                FieldInfo::regular("req").required(true),
+                FieldInfo::regular("req").required(Required::Yes),
                 MaterializedValue::String(None),
             );
         let root_val = MaterializedValue::Struct(root);
 
         assert!(JsonExporter::compact().export_to_string(&root_val).is_err());
-        let out = JsonExporter::new(JsonOptions::compact().with_lenient(true))
+        let out = JsonExporter::new(JsonOptions::compact().with_lenient(Lenient::Yes))
             .export_to_string(&root_val)
             .unwrap();
         assert_eq!(
@@ -375,7 +482,7 @@ mod tests {
             MaterializedValue::Bottom(BottomData::new(BottomKind::Conflict, "1 != 2")),
         ));
         assert!(
-            JsonExporter::new(JsonOptions::compact().with_lenient(true))
+            JsonExporter::new(JsonOptions::compact().with_lenient(Lenient::Yes))
                 .export_to_string(&hard)
                 .is_err()
         );

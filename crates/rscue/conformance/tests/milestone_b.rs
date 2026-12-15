@@ -3,6 +3,7 @@
     clippy::print_stderr,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use rscue_conformance::runner::TestCaseInputTxtarArgs;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -156,14 +157,18 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
             eprintln!("TRACE START: {rel}");
         }
 
-        let export_case = TestCaseInput::txtar(
-            rel.clone(),
-            archive.clone(),
-            "out/json",
-            CueCommand::ExportJson,
-        );
-        let eval_case =
-            TestCaseInput::txtar(rel.clone(), archive.clone(), "out/eval", CueCommand::Eval);
+        let export_case = TestCaseInput::txtar(TestCaseInputTxtarArgs {
+            id: rel.clone(),
+            archive: archive.clone(),
+            section: "out/json",
+            command: CueCommand::ExportJson,
+        });
+        let eval_case = TestCaseInput::txtar(TestCaseInputTxtarArgs {
+            id: rel.clone(),
+            archive: archive.clone(),
+            section: "out/eval",
+            command: CueCommand::Eval,
+        });
 
         let exp_diff = oracle
             .diff_case(&runner, &export_case)
@@ -197,12 +202,12 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
         };
 
         let parse_ok = if dir == "compile" {
-            let p_case = TestCaseInput::txtar(
-                rel.clone(),
-                archive.clone(),
-                "out/compile",
-                CueCommand::Parse,
-            );
+            let p_case = TestCaseInput::txtar(TestCaseInputTxtarArgs {
+                id: rel.clone(),
+                archive: archive.clone(),
+                section: "out/compile",
+                command: CueCommand::Parse,
+            });
             let p_diff = oracle.diff_case(&runner, &p_case).expect("diff Parse");
             Some(
                 p_diff.candidate.passed == p_diff.reference.passed

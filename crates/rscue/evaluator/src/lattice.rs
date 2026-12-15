@@ -42,6 +42,15 @@ pub struct CueBoundChecker {
     pub promote_float_bounds: bool,
 }
 
+/// The `Promote` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Promote {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl CueBoundChecker {
     #[must_use]
     /// Returns the fn.
@@ -53,7 +62,8 @@ impl CueBoundChecker {
 
     #[must_use]
     /// Returns the fn.
-    pub const fn with_float_promotion(promote: bool) -> Self {
+    pub const fn with_float_promotion(promote: Promote) -> Self {
+        let promote = matches!(promote, Promote::Yes);
         Self {
             promote_float_bounds: promote,
         }
@@ -135,9 +145,21 @@ impl BoundChecker for CueBoundChecker {
 
         let ops = CueNumericOps::default();
         match bound.op {
-            BoundOp::Ne => check_ne_bound(&bound.rhs, val, arena, ops, span),
+            BoundOp::Ne => check_ne_bound(CheckNeBoundArgs {
+                rhs: &bound.rhs,
+                val,
+                arena,
+                ops,
+                span,
+            }),
             BoundOp::Lt | BoundOp::Le | BoundOp::Gt | BoundOp::Ge => {
-                check_ord_bound(bound.op, &bound.rhs, val, ops, span)
+                check_ord_bound(CheckOrdBoundArgs {
+                    op: bound.op,
+                    rhs: &bound.rhs,
+                    val,
+                    ops,
+                    span,
+                })
             }
             BoundOp::Match | BoundOp::NotMatch => {
                 let pat = match &bound.rhs {
@@ -228,10 +250,14 @@ impl BoundChecker for CueBoundChecker {
                     });
                 }
                 BoundOp::Ne => {
-                    if !ne_bounds
-                        .iter()
-                        .any(|prev| bound_rhs_equal(&prev.rhs, &b.rhs, arena, ops))
-                    {
+                    if !ne_bounds.iter().any(|prev| {
+                        bound_rhs_equal(BoundRhsEqualArgs {
+                            a: &prev.rhs,
+                            b: &b.rhs,
+                            arena,
+                            ops,
+                        })
+                    }) {
                         ne_bounds.push(b.clone());
                     }
                 }
@@ -243,7 +269,13 @@ impl BoundChecker for CueBoundChecker {
                             .map_err(|e| BottomPayload::new(BottomKind::EvalError, e, span))?;
                     }
                     if !regex_bounds.iter().any(|prev| {
-                        prev.op == b.op && bound_rhs_equal(&prev.rhs, &b.rhs, arena, ops)
+                        prev.op == b.op
+                            && bound_rhs_equal(BoundRhsEqualArgs {
+                                a: &prev.rhs,
+                                b: &b.rhs,
+                                arena,
+                                ops,
+                            })
                     }) {
                         regex_bounds.push(b.clone());
                     }
@@ -252,7 +284,13 @@ impl BoundChecker for CueBoundChecker {
         }
 
         if let (Some(lo), Some(hi)) = (&lower, &upper) {
-            check_lower_upper_consistent(lo, hi, is_int_only, ops, span)?;
+            check_lower_upper_consistent(CheckLowerUpperConsistentArgs {
+                lo,
+                hi,
+                is_int_only,
+                ops,
+                span,
+            })?;
         }
 
         if let (Some(lo), Some(hi)) = (&lower, &upper)
@@ -261,7 +299,12 @@ impl BoundChecker for CueBoundChecker {
             && bound_rhs_cmp(&lo.rhs, &hi.rhs, ops) == Some(Ordering::Equal)
         {
             for neb in &ne_bounds {
-                if bound_rhs_equal(&lo.rhs, &neb.rhs, arena, ops) {
+                if bound_rhs_equal(BoundRhsEqualArgs {
+                    a: &lo.rhs,
+                    b: &neb.rhs,
+                    arena,
+                    ops,
+                }) {
                     return Err(BottomPayload::new(
                         BottomKind::Conflict,
                         "conflicting bounds: equality contradicts != bound",
@@ -288,12 +331,22 @@ impl BoundChecker for CueBoundChecker {
     }
 }
 
-fn check_ne_bound(
-    rhs: &BoundRhs,
-    val: &VertexValue,
-    arena: &EvalArena,
+struct CheckNeBoundArgs<'a0, 'a1, 'a2> {
+    rhs: &'a0 BoundRhs,
+    val: &'a1 VertexValue,
+    arena: &'a2 EvalArena,
     ops: CueNumericOps,
     span: Span,
+}
+
+fn check_ne_bound(
+    CheckNeBoundArgs {
+        rhs,
+        val,
+        arena,
+        ops,
+        span,
+    }: CheckNeBoundArgs<'_, '_, '_>,
 ) -> Result<(), BottomPayload> {
     match rhs {
         BoundRhs::Null => {
@@ -320,8 +373,18 @@ fn check_ne_bound(
                 span,
             )),
         },
-        BoundRhs::Int(i) => check_ne_number(&CueNumber::Int(i.clone()), val, ops, span),
-        BoundRhs::Float(f) => check_ne_number(&CueNumber::Float(f.clone()), val, ops, span),
+        BoundRhs::Int(i) => check_ne_number(CheckNeNumberArgs {
+            rhs_num: &CueNumber::Int(i.clone()),
+            val,
+            ops,
+            span,
+        }),
+        BoundRhs::Float(f) => check_ne_number(CheckNeNumberArgs {
+            rhs_num: &CueNumber::Float(f.clone()),
+            val,
+            ops,
+            span,
+        }),
         BoundRhs::String(s) => match val {
             VertexValue::String {
                 concrete: Some(vs), ..
@@ -353,8 +416,12 @@ fn check_ne_bound(
             )),
         },
         BoundRhs::Vertex(vid) => {
-            if vertex_values_structurally_equal(val, &arena.vertex(*vid).value, arena, ops)
-                == Some(true)
+            if vertex_values_structurally_equal(VertexValuesStructurallyEqualArgs {
+                a: val,
+                b: &arena.vertex(*vid).value,
+                arena,
+                ops,
+            }) == Some(true)
             {
                 Err(BottomPayload::new(
                     BottomKind::Conflict,
@@ -368,11 +435,20 @@ fn check_ne_bound(
     }
 }
 
-fn check_ne_number(
-    rhs_num: &CueNumber,
-    val: &VertexValue,
+struct CheckNeNumberArgs<'a0, 'a1> {
+    rhs_num: &'a0 CueNumber,
+    val: &'a1 VertexValue,
     ops: CueNumericOps,
     span: Span,
+}
+
+fn check_ne_number(
+    CheckNeNumberArgs {
+        rhs_num,
+        val,
+        ops,
+        span,
+    }: CheckNeNumberArgs<'_, '_>,
 ) -> Result<(), BottomPayload> {
     match val {
         VertexValue::Int {
@@ -415,16 +491,38 @@ fn check_ne_number(
     }
 }
 
-fn check_ord_bound(
+struct CheckOrdBoundArgs<'a0, 'a1> {
     op: BoundOp,
-    rhs: &BoundRhs,
-    val: &VertexValue,
+    rhs: &'a0 BoundRhs,
+    val: &'a1 VertexValue,
     ops: CueNumericOps,
     span: Span,
+}
+
+fn check_ord_bound(
+    CheckOrdBoundArgs {
+        op,
+        rhs,
+        val,
+        ops,
+        span,
+    }: CheckOrdBoundArgs<'_, '_>,
 ) -> Result<(), BottomPayload> {
     match rhs {
-        BoundRhs::Int(i) => check_ord_number(op, &CueNumber::Int(i.clone()), val, ops, span),
-        BoundRhs::Float(f) => check_ord_number(op, &CueNumber::Float(f.clone()), val, ops, span),
+        BoundRhs::Int(i) => check_ord_number(CheckOrdNumberArgs {
+            op,
+            rhs_num: &CueNumber::Int(i.clone()),
+            val,
+            ops,
+            span,
+        }),
+        BoundRhs::Float(f) => check_ord_number(CheckOrdNumberArgs {
+            op,
+            rhs_num: &CueNumber::Float(f.clone()),
+            val,
+            ops,
+            span,
+        }),
         BoundRhs::String(s) => match val {
             VertexValue::String {
                 concrete: Some(vs), ..
@@ -475,12 +573,22 @@ fn check_ord_bound(
     }
 }
 
-fn check_ord_number(
+struct CheckOrdNumberArgs<'a0, 'a1> {
     op: BoundOp,
-    rhs_num: &CueNumber,
-    val: &VertexValue,
+    rhs_num: &'a0 CueNumber,
+    val: &'a1 VertexValue,
     ops: CueNumericOps,
     span: Span,
+}
+
+fn check_ord_number(
+    CheckOrdNumberArgs {
+        op,
+        rhs_num,
+        val,
+        ops,
+        span,
+    }: CheckOrdNumberArgs<'_, '_>,
 ) -> Result<(), BottomPayload> {
     match val {
         VertexValue::Int {
@@ -552,7 +660,14 @@ fn bound_rhs_cmp(a: &BoundRhs, b: &BoundRhs, ops: CueNumericOps) -> Option<Order
     }
 }
 
-fn bound_rhs_equal(a: &BoundRhs, b: &BoundRhs, arena: &EvalArena, ops: CueNumericOps) -> bool {
+struct BoundRhsEqualArgs<'a0, 'a1, 'a2> {
+    a: &'a0 BoundRhs,
+    b: &'a1 BoundRhs,
+    arena: &'a2 EvalArena,
+    ops: CueNumericOps,
+}
+
+fn bound_rhs_equal(BoundRhsEqualArgs { a, b, arena, ops }: BoundRhsEqualArgs<'_, '_, '_>) -> bool {
     match (a, b) {
         (BoundRhs::Null, BoundRhs::Null) => true,
         (BoundRhs::Bool(x), BoundRhs::Bool(y)) => x == y,
@@ -562,12 +677,12 @@ fn bound_rhs_equal(a: &BoundRhs, b: &BoundRhs, arena: &EvalArena, ops: CueNumeri
         (BoundRhs::String(x), BoundRhs::String(y)) => x == y,
         (BoundRhs::Bytes(x), BoundRhs::Bytes(y)) => x == y,
         (BoundRhs::Vertex(va), BoundRhs::Vertex(vb)) => {
-            vertex_values_structurally_equal(
-                &arena.vertex(*va).value,
-                &arena.vertex(*vb).value,
+            vertex_values_structurally_equal(VertexValuesStructurallyEqualArgs {
+                a: &arena.vertex(*va).value,
+                b: &arena.vertex(*vb).value,
                 arena,
                 ops,
-            ) == Some(true)
+            }) == Some(true)
         }
         _ => false,
     }
@@ -607,12 +722,22 @@ fn pick_tighter_upper(
     }
 }
 
-fn check_lower_upper_consistent(
-    lo: &BoundConstraint,
-    hi: &BoundConstraint,
+struct CheckLowerUpperConsistentArgs<'a0, 'a1> {
+    lo: &'a0 BoundConstraint,
+    hi: &'a1 BoundConstraint,
     is_int_only: bool,
     ops: CueNumericOps,
     span: Span,
+}
+
+fn check_lower_upper_consistent(
+    CheckLowerUpperConsistentArgs {
+        lo,
+        hi,
+        is_int_only,
+        ops,
+        span,
+    }: CheckLowerUpperConsistentArgs<'_, '_>,
 ) -> Result<(), BottomPayload> {
     let Some(ord) = bound_rhs_cmp(&lo.rhs, &hi.rhs, ops) else {
         return Err(BottomPayload::new(
@@ -973,9 +1098,23 @@ impl CueBoundChecker {
     ) -> bool {
         let ops = CueNumericOps::default();
         match bound.op {
-            BoundOp::Ne => check_ne_bound(&bound.rhs, val, arena, ops, Span::dummy()).is_ok(),
+            BoundOp::Ne => check_ne_bound(CheckNeBoundArgs {
+                rhs: &bound.rhs,
+                val,
+                arena,
+                ops,
+                span: Span::dummy(),
+            })
+            .is_ok(),
             BoundOp::Lt | BoundOp::Le | BoundOp::Gt | BoundOp::Ge => {
-                check_ord_bound(bound.op, &bound.rhs, val, ops, Span::dummy()).is_ok()
+                check_ord_bound(CheckOrdBoundArgs {
+                    op: bound.op,
+                    rhs: &bound.rhs,
+                    val,
+                    ops,
+                    span: Span::dummy(),
+                })
+                .is_ok()
             }
             BoundOp::Match | BoundOp::NotMatch => {
                 let BoundRhs::String(pat) = &bound.rhs else {
@@ -1108,7 +1247,14 @@ impl ClosednessPolicy for CueClosednessPolicy {
     }
 
     fn apply_postfix_open(&self, val: &mut VertexValue, arena: &mut EvalArena) {
-        fn open_inherited(st: &mut StructData, arena: &mut EvalArena, is_root: bool) {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum IsRoot {
+            Yes,
+            No,
+        }
+
+        fn open_inherited(st: &mut StructData, arena: &mut EvalArena, is_root: IsRoot) {
+            let is_root = matches!(is_root, IsRoot::Yes);
             if is_root {
                 st.is_closed = false;
                 st.closed_sets.clear();
@@ -1142,7 +1288,7 @@ impl ClosednessPolicy for CueClosednessPolicy {
                         }
                     }
                     if let VertexValue::Struct(sub) = &mut opened.value {
-                        open_inherited(Arc::make_mut(sub), arena, false);
+                        open_inherited(Arc::make_mut(sub), arena, IsRoot::No);
                         opened.mat_flags = 0;
                     }
                     f.value = arena.alloc_vertex(opened);
@@ -1151,7 +1297,7 @@ impl ClosednessPolicy for CueClosednessPolicy {
         }
         if let VertexValue::Struct(st_arc) = val {
             let st = Arc::make_mut(st_arc);
-            open_inherited(st, arena, true);
+            open_inherited(st, arena, IsRoot::Yes);
         }
     }
 }
@@ -1176,6 +1322,14 @@ pub struct CueCycleDetector {
     struct_path: Vec<StructStackEntry>,
 }
 
+struct CueCycleDetectorEnterStructPathInnerArgs<'a0> {
+    struct_vertex: VertexId,
+    origin_structs: &'a0 [HirStructId],
+    conjunct_count: usize,
+    conjunct_key: Option<u64>,
+    span: Span,
+}
+
 impl CueCycleDetector {
     #[must_use]
     /// Creates a new instance.
@@ -1185,11 +1339,13 @@ impl CueCycleDetector {
 
     fn enter_struct_path_inner(
         &mut self,
-        struct_vertex: VertexId,
-        origin_structs: &[HirStructId],
-        conjunct_count: usize,
-        conjunct_key: Option<u64>,
-        span: Span,
+        CueCycleDetectorEnterStructPathInnerArgs {
+            struct_vertex,
+            origin_structs,
+            conjunct_count,
+            conjunct_key,
+            span,
+        }: CueCycleDetectorEnterStructPathInnerArgs<'_>,
     ) -> Result<(), BottomPayload> {
         let mut same_count = 0usize;
         let check_origins = !origin_structs.is_empty();
@@ -1261,7 +1417,13 @@ impl CycleDetector for CueCycleDetector {
         conjunct_count: usize,
         span: Span,
     ) -> Result<(), BottomPayload> {
-        self.enter_struct_path_inner(struct_vertex, origin_structs, conjunct_count, None, span)
+        self.enter_struct_path_inner(CueCycleDetectorEnterStructPathInnerArgs {
+            struct_vertex,
+            origin_structs,
+            conjunct_count,
+            conjunct_key: None,
+            span,
+        })
     }
 
     fn enter_struct_path_with_key(
@@ -1272,13 +1434,13 @@ impl CycleDetector for CueCycleDetector {
         conjunct_key: u64,
         span: Span,
     ) -> Result<(), BottomPayload> {
-        self.enter_struct_path_inner(
+        self.enter_struct_path_inner(CueCycleDetectorEnterStructPathInnerArgs {
             struct_vertex,
             origin_structs,
             conjunct_count,
-            Some(conjunct_key),
+            conjunct_key: Some(conjunct_key),
             span,
-        )
+        })
     }
 
     fn exit_struct_path(&mut self) {
@@ -1302,6 +1464,14 @@ impl CycleDetector for CueCycleDetector {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct CueDefaultResolver;
 
+struct CueDefaultResolverNormalizeDisjunctionInnerArgs<'a0, 'a1> {
+    branches: Vec<(bool, VertexId)>,
+    is_marked_disjunction: bool,
+    arena: &'a0 mut EvalArena,
+    interner: Option<&'a1 FxInterner>,
+    span: Span,
+}
+
 impl CueDefaultResolver {
     #[expect(
         clippy::trivially_copy_pass_by_ref,
@@ -1310,11 +1480,13 @@ impl CueDefaultResolver {
     )]
     fn normalize_disjunction_inner(
         &self,
-        branches: Vec<(bool, VertexId)>,
-        is_marked_disjunction: bool,
-        arena: &mut EvalArena,
-        interner: Option<&FxInterner>,
-        span: Span,
+        CueDefaultResolverNormalizeDisjunctionInnerArgs {
+            branches,
+            is_marked_disjunction,
+            arena,
+            interner,
+            span,
+        }: CueDefaultResolverNormalizeDisjunctionInnerArgs<'_, '_>,
     ) -> VertexValue {
         let ops = CueNumericOps::default();
         let mut flat_vals: SmallVec<[VertexId; 4]> = SmallVec::new();
@@ -1332,23 +1504,48 @@ impl CueDefaultResolver {
                 // Apply Rules M0–M3
                 if let VertexValue::Disjunction(inner) = bval {
                     for v in &inner.variants {
-                        push_unique_branch(&mut flat_vals, v.vertex, arena, ops);
+                        push_unique_branch(PushUniqueBranchArgs {
+                            out: &mut flat_vals,
+                            cand: v.vertex,
+                            arena,
+                            ops,
+                        });
                     }
                     if is_marked {
                         // M1 / M2: keep inner default if any, else entire value
                         if let Some(idv) = inner.default_vertex {
-                            push_unique_branch(&mut default_candidates, idv, arena, ops);
+                            push_unique_branch(PushUniqueBranchArgs {
+                                out: &mut default_candidates,
+                                cand: idv,
+                                arena,
+                                ops,
+                            });
                         } else {
                             let whole = arena.alloc_val(VertexValue::Disjunction(inner), span);
-                            push_unique_branch(&mut default_candidates, whole, arena, ops);
+                            push_unique_branch(PushUniqueBranchArgs {
+                                out: &mut default_candidates,
+                                cand: whole,
+                                arena,
+                                ops,
+                            });
                         }
                     }
                     // M3: if !is_marked, strip inner defaults!
                 } else {
-                    push_unique_branch(&mut flat_vals, bid, arena, ops);
+                    push_unique_branch(PushUniqueBranchArgs {
+                        out: &mut flat_vals,
+                        cand: bid,
+                        arena,
+                        ops,
+                    });
                     if is_marked {
                         // M1
-                        push_unique_branch(&mut default_candidates, bid, arena, ops);
+                        push_unique_branch(PushUniqueBranchArgs {
+                            out: &mut default_candidates,
+                            cand: bid,
+                            arena,
+                            ops,
+                        });
                     }
                 }
             } else {
@@ -1356,16 +1553,31 @@ impl CueDefaultResolver {
                 match bval {
                     VertexValue::Disjunction(inner) => {
                         for v in &inner.variants {
-                            push_unique_branch(&mut flat_vals, v.vertex, arena, ops);
+                            push_unique_branch(PushUniqueBranchArgs {
+                                out: &mut flat_vals,
+                                cand: v.vertex,
+                                arena,
+                                ops,
+                            });
                         }
                         if inner.has_marked_default
                             && let Some(idv) = inner.default_vertex
                         {
-                            push_unique_branch(&mut default_candidates, idv, arena, ops);
+                            push_unique_branch(PushUniqueBranchArgs {
+                                out: &mut default_candidates,
+                                cand: idv,
+                                arena,
+                                ops,
+                            });
                         }
                     }
                     _ => {
-                        push_unique_branch(&mut flat_vals, bid, arena, ops);
+                        push_unique_branch(PushUniqueBranchArgs {
+                            out: &mut flat_vals,
+                            cand: bid,
+                            arena,
+                            ops,
+                        });
                     }
                 }
             }
@@ -1432,12 +1644,12 @@ impl CueDefaultResolver {
         for vid in flat_vals {
             let is_def = default_vertex.is_some_and(|dv| {
                 dv == vid
-                    || branches_equivalent(
-                        &arena.vertex(dv).value,
-                        &arena.vertex(vid).value,
+                    || branches_equivalent(BranchesEquivalentArgs {
+                        a: &arena.vertex(dv).value,
+                        b: &arena.vertex(vid).value,
                         arena,
                         ops,
-                    )
+                    })
             });
             variants.push(DisjunctBranch {
                 is_default: is_def,
@@ -1465,7 +1677,13 @@ impl DefaultResolver for CueDefaultResolver {
         arena: &mut EvalArena,
         span: Span,
     ) -> VertexValue {
-        self.normalize_disjunction_inner(branches, is_marked_disjunction, arena, None, span)
+        self.normalize_disjunction_inner(CueDefaultResolverNormalizeDisjunctionInnerArgs {
+            branches,
+            is_marked_disjunction,
+            arena,
+            interner: None,
+            span,
+        })
     }
 
     fn normalize_disjunction_with_interner(
@@ -1476,14 +1694,26 @@ impl DefaultResolver for CueDefaultResolver {
         interner: &FxInterner,
         span: Span,
     ) -> VertexValue {
-        self.normalize_disjunction_inner(
+        self.normalize_disjunction_inner(CueDefaultResolverNormalizeDisjunctionInnerArgs {
             branches,
             is_marked_disjunction,
             arena,
-            Some(interner),
+            interner: Some(interner),
             span,
-        )
+        })
     }
+}
+
+/// Arguments for [`branches_equivalent`].
+pub(crate) struct BranchesEquivalentArgs<'a0, 'a1, 'a2> {
+    /// The `a` argument.
+    pub(crate) a: &'a0 VertexValue,
+    /// The `b` argument.
+    pub(crate) b: &'a1 VertexValue,
+    /// The `arena` argument.
+    pub(crate) arena: &'a2 EvalArena,
+    /// The `ops` argument.
+    pub(crate) ops: CueNumericOps,
 }
 
 #[expect(
@@ -1491,16 +1721,18 @@ impl DefaultResolver for CueDefaultResolver {
     reason = "kept for readability or API shape; see the lint's documentation"
 )]
 pub(crate) fn branches_equivalent(
-    a: &VertexValue,
-    b: &VertexValue,
-    arena: &EvalArena,
-    ops: CueNumericOps,
+    BranchesEquivalentArgs { a, b, arena, ops }: BranchesEquivalentArgs<'_, '_, '_>,
 ) -> bool {
     match (a, b) {
         (VertexValue::Struct(sa), VertexValue::Struct(sb)) => {
             match (&sa.embedded_scalar, &sb.embedded_scalar) {
                 (Some(sca), Some(scb)) => {
-                    if !branches_equivalent(sca, scb, arena, ops) {
+                    if !branches_equivalent(BranchesEquivalentArgs {
+                        a: sca,
+                        b: scb,
+                        arena,
+                        ops,
+                    }) {
                         return false;
                     }
                     // Two structs that both collapse to equal embedded scalars and have no regular
@@ -1511,12 +1743,12 @@ pub(crate) fn branches_equivalent(
                         return sa.fields.iter().all(|fa| {
                             sb.get_field(fa.label).is_some_and(|fb| {
                                 fa.constraint == fb.constraint
-                                    && branches_equivalent(
-                                        &arena.vertex(fa.value).value,
-                                        &arena.vertex(fb.value).value,
+                                    && branches_equivalent(BranchesEquivalentArgs {
+                                        a: &arena.vertex(fa.value).value,
+                                        b: &arena.vertex(fb.value).value,
                                         arena,
                                         ops,
-                                    )
+                                    })
                             })
                         });
                     }
@@ -1528,7 +1760,12 @@ pub(crate) fn branches_equivalent(
                     {
                         return false;
                     }
-                    return branches_equivalent(sca, b, arena, ops);
+                    return branches_equivalent(BranchesEquivalentArgs {
+                        a: sca,
+                        b,
+                        arena,
+                        ops,
+                    });
                 }
                 (None, Some(scb)) => {
                     if !sb.fields.is_empty()
@@ -1537,7 +1774,12 @@ pub(crate) fn branches_equivalent(
                     {
                         return false;
                     }
-                    return branches_equivalent(a, scb, arena, ops);
+                    return branches_equivalent(BranchesEquivalentArgs {
+                        a,
+                        b: scb,
+                        arena,
+                        ops,
+                    });
                 }
                 (None, None) => {}
             }
@@ -1551,12 +1793,12 @@ pub(crate) fn branches_equivalent(
                 return false;
             }
             for (pa, pb) in sa.patterns.iter().zip(sb.patterns.iter()) {
-                if !branches_equivalent(
-                    &arena.vertex(pa.pattern).value,
-                    &arena.vertex(pb.pattern).value,
+                if !branches_equivalent(BranchesEquivalentArgs {
+                    a: &arena.vertex(pa.pattern).value,
+                    b: &arena.vertex(pb.pattern).value,
                     arena,
                     ops,
-                ) {
+                }) {
                     return false;
                 }
             }
@@ -1609,12 +1851,12 @@ pub(crate) fn branches_equivalent(
                 {
                     return false;
                 }
-                if !branches_equivalent(
-                    &arena.vertex(slot_a.value).value,
-                    &arena.vertex(slot_b.value).value,
+                if !branches_equivalent(BranchesEquivalentArgs {
+                    a: &arena.vertex(slot_a.value).value,
+                    b: &arena.vertex(slot_b.value).value,
                     arena,
                     ops,
-                ) {
+                }) {
                     return false;
                 }
             }
@@ -1626,7 +1868,12 @@ pub(crate) fn branches_equivalent(
                 && sa.closed_sets.is_empty()
                 && sa.patterns.is_empty()
             {
-                return branches_equivalent(sca, b, arena, ops);
+                return branches_equivalent(BranchesEquivalentArgs {
+                    a: sca,
+                    b,
+                    arena,
+                    ops,
+                });
             }
             false
         }
@@ -1636,7 +1883,12 @@ pub(crate) fn branches_equivalent(
                 && sb.closed_sets.is_empty()
                 && sb.patterns.is_empty()
             {
-                return branches_equivalent(a, scb, arena, ops);
+                return branches_equivalent(BranchesEquivalentArgs {
+                    a,
+                    b: scb,
+                    arena,
+                    ops,
+                });
             }
             false
         }
@@ -1705,41 +1957,57 @@ pub(crate) fn branches_equivalent(
                 return false;
             }
             for (&ea, &eb) in la.elems.iter().zip(lb.elems.iter()) {
-                if !branches_equivalent(
-                    &arena.vertex(ea).value,
-                    &arena.vertex(eb).value,
+                if !branches_equivalent(BranchesEquivalentArgs {
+                    a: &arena.vertex(ea).value,
+                    b: &arena.vertex(eb).value,
                     arena,
                     ops,
-                ) {
+                }) {
                     return false;
                 }
             }
             match (la.open_elem, lb.open_elem) {
-                (Some(oa), Some(ob)) => branches_equivalent(
-                    &arena.vertex(oa).value,
-                    &arena.vertex(ob).value,
+                (Some(oa), Some(ob)) => branches_equivalent(BranchesEquivalentArgs {
+                    a: &arena.vertex(oa).value,
+                    b: &arena.vertex(ob).value,
                     arena,
                     ops,
-                ),
+                }),
                 (None, None) => true,
                 _ => false,
             }
         }
-        _ => vertex_values_structurally_equal(a, b, arena, ops) == Some(true),
+        _ => {
+            vertex_values_structurally_equal(VertexValuesStructurallyEqualArgs { a, b, arena, ops })
+                == Some(true)
+        }
     }
 }
 
-fn push_unique_branch(
-    out: &mut SmallVec<[VertexId; 4]>,
+struct PushUniqueBranchArgs<'a0, 'a1> {
+    out: &'a0 mut SmallVec<[VertexId; 4]>,
     cand: VertexId,
-    arena: &EvalArena,
+    arena: &'a1 EvalArena,
     ops: CueNumericOps,
+}
+
+fn push_unique_branch(
+    PushUniqueBranchArgs {
+        out,
+        cand,
+        arena,
+        ops,
+    }: PushUniqueBranchArgs<'_, '_>,
 ) {
     let cand_val = &arena.vertex(cand).value;
-    if !out
-        .iter()
-        .any(|&existing| branches_equivalent(&arena.vertex(existing).value, cand_val, arena, ops))
-    {
+    if !out.iter().any(|&existing| {
+        branches_equivalent(BranchesEquivalentArgs {
+            a: &arena.vertex(existing).value,
+            b: cand_val,
+            arena,
+            ops,
+        })
+    }) {
         out.push(cand);
     }
 }
@@ -1839,33 +2107,70 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
         // Disjunction distribution (`(a | b) & c => a&c | b&c`) with CUE Rules U0–U2.
         if matches!(lhs, VertexValue::Disjunction(_)) || matches!(rhs, VertexValue::Disjunction(_))
         {
-            return self.unify_disjunctions(lhs, rhs, lhs_vid, rhs_vid, span, ctx);
+            return self.unify_disjunctions(CueUnifierUnifyDisjunctionsArgs {
+                lhs,
+                rhs,
+                lhs_vid,
+                rhs_vid,
+                span,
+                ctx,
+            });
         }
 
         // Unconstrained Validator handling (including bare zero-arg stdlib validators like `net.IP`)
         if let VertexValue::Builtin(crate::graph::BuiltinTarget::StdlibFn(b)) = lhs
             && let Some(zv) = b.zero_arg_validator()
         {
-            return self.apply_validators_to_value(&[zv], rhs, span, ctx);
+            return self.apply_validators_to_value(CueUnifierApplyValidatorsToValueArgs {
+                vs: &[zv],
+                other: rhs,
+                span,
+                ctx,
+            });
         }
         if let VertexValue::Builtin(crate::graph::BuiltinTarget::StdlibFn(b)) = rhs
             && let Some(zv) = b.zero_arg_validator()
         {
-            return self.apply_validators_to_value(&[zv], lhs, span, ctx);
+            return self.apply_validators_to_value(CueUnifierApplyValidatorsToValueArgs {
+                vs: &[zv],
+                other: lhs,
+                span,
+                ctx,
+            });
         }
         if let VertexValue::Validator(va) = lhs {
-            return self.apply_validators_to_value(va, rhs, span, ctx);
+            return self.apply_validators_to_value(CueUnifierApplyValidatorsToValueArgs {
+                vs: va,
+                other: rhs,
+                span,
+                ctx,
+            });
         }
         if let VertexValue::Validator(vb) = rhs {
-            return self.apply_validators_to_value(vb, lhs, span, ctx);
+            return self.apply_validators_to_value(CueUnifierApplyValidatorsToValueArgs {
+                vs: vb,
+                other: lhs,
+                span,
+                ctx,
+            });
         }
 
         // Unconstrained Bound handling (e.g. `!= null`)
         if let VertexValue::Bound(ba) = lhs {
-            return self.apply_bound_data_to_value(ba, rhs, span, ctx);
+            return self.apply_bound_data_to_value(CueUnifierApplyBoundDataToValueArgs {
+                bd: ba,
+                other: rhs,
+                span,
+                ctx,
+            });
         }
         if let VertexValue::Bound(bb) = rhs {
-            return self.apply_bound_data_to_value(bb, lhs, span, ctx);
+            return self.apply_bound_data_to_value(CueUnifierApplyBoundDataToValueArgs {
+                bd: bb,
+                other: lhs,
+                span,
+                ctx,
+            });
         }
 
         // Struct with embedded_scalar handling
@@ -1929,7 +2234,16 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
                     bounds: bb,
                     validators: vb,
                 },
-            ) => self.unify_int_int(ca.as_ref(), ba, va, cb.as_ref(), bb, vb, span, ctx),
+            ) => self.unify_int_int(CueUnifierUnifyIntIntArgs {
+                ca: ca.as_ref(),
+                ba,
+                va,
+                cb: cb.as_ref(),
+                bb,
+                vb,
+                span,
+                ctx,
+            }),
 
             (
                 VertexValue::Float {
@@ -1942,7 +2256,16 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
                     bounds: bb,
                     validators: vb,
                 },
-            ) => self.unify_float_float(ca.as_ref(), ba, va, cb.as_ref(), bb, vb, span, ctx),
+            ) => self.unify_float_float(CueUnifierUnifyFloatFloatArgs {
+                ca: ca.as_ref(),
+                ba,
+                va,
+                cb: cb.as_ref(),
+                bb,
+                vb,
+                span,
+                ctx,
+            }),
 
             (
                 VertexValue::Int {
@@ -1972,27 +2295,27 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
                 let mut combined_vals = va.clone();
                 combined_vals.extend(vb.iter().cloned());
                 if is_lhs_int {
-                    self.unify_int_int(
-                        concrete.as_ref(),
-                        &combined_bounds,
-                        &combined_vals,
-                        None,
-                        &[],
-                        &[],
+                    self.unify_int_int(CueUnifierUnifyIntIntArgs {
+                        ca: concrete.as_ref(),
+                        ba: &combined_bounds,
+                        va: &combined_vals,
+                        cb: None,
+                        bb: &[],
+                        vb: &[],
                         span,
                         ctx,
-                    )
+                    })
                 } else {
-                    self.unify_int_int(
-                        None,
-                        &[],
-                        &[],
-                        concrete.as_ref(),
-                        &combined_bounds,
-                        &combined_vals,
+                    self.unify_int_int(CueUnifierUnifyIntIntArgs {
+                        ca: None,
+                        ba: &[],
+                        va: &[],
+                        cb: concrete.as_ref(),
+                        bb: &combined_bounds,
+                        vb: &combined_vals,
                         span,
                         ctx,
-                    )
+                    })
                 }
             }
 
@@ -2022,16 +2345,16 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
                 combined_bounds.extend(bb.iter().cloned());
                 let mut combined_vals = va.clone();
                 combined_vals.extend(vb.iter().cloned());
-                self.unify_float_float(
-                    concrete.as_ref(),
-                    &combined_bounds,
-                    &combined_vals,
-                    None,
-                    &[],
-                    &[],
+                self.unify_float_float(CueUnifierUnifyFloatFloatArgs {
+                    ca: concrete.as_ref(),
+                    ba: &combined_bounds,
+                    va: &combined_vals,
+                    cb: None,
+                    bb: &[],
+                    vb: &[],
                     span,
                     ctx,
-                )
+                })
             }
 
             (
@@ -2073,7 +2396,16 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
                     bounds: bb,
                     validators: vb,
                 },
-            ) => self.unify_string_string(ca.as_deref(), ba, va, cb.as_deref(), bb, vb, span, ctx),
+            ) => self.unify_string_string(CueUnifierUnifyStringStringArgs {
+                ca: ca.as_deref(),
+                ba,
+                va,
+                cb: cb.as_deref(),
+                bb,
+                vb,
+                span,
+                ctx,
+            }),
 
             (
                 VertexValue::Bytes {
@@ -2086,13 +2418,24 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
                     bounds: bb,
                     validators: vb,
                 },
-            ) => self.unify_bytes_bytes(ca.as_deref(), ba, va, cb.as_deref(), bb, vb, span, ctx),
+            ) => self.unify_bytes_bytes(CueUnifierUnifyBytesBytesArgs {
+                ca: ca.as_deref(),
+                ba,
+                va,
+                cb: cb.as_deref(),
+                bb,
+                vb,
+                span,
+                ctx,
+            }),
 
             (VertexValue::Struct(sa), VertexValue::Struct(sb)) => {
-                self.unify_structs(sa, sb, span, ctx)
+                self.unify_structs(CueUnifierUnifyStructsArgs { sa, sb, span, ctx })
             }
 
-            (VertexValue::List(la), VertexValue::List(lb)) => self.unify_lists(la, lb, span, ctx),
+            (VertexValue::List(la), VertexValue::List(lb)) => {
+                self.unify_lists(CueUnifierUnifyListsArgs { la, lb, span, ctx })
+            }
 
             _ => {
                 let _ = ops;
@@ -2110,15 +2453,112 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
     }
 }
 
+struct CueUnifierUnifyDisjunctionsArgs<'a0, 'a1, 'a2> {
+    lhs: &'a0 VertexValue,
+    rhs: &'a1 VertexValue,
+    lhs_vid: Option<VertexId>,
+    rhs_vid: Option<VertexId>,
+    span: Span,
+    ctx: &'a2 mut dyn UnifyHelper,
+}
+
+struct CueUnifierUnifyIntIntArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, 'a6> {
+    ca: Option<&'a0 CueInt>,
+    ba: &'a1 [BoundConstraint],
+    va: &'a2 [Arc<dyn ValidatorConstraint>],
+    cb: Option<&'a3 CueInt>,
+    bb: &'a4 [BoundConstraint],
+    vb: &'a5 [Arc<dyn ValidatorConstraint>],
+    span: Span,
+    ctx: &'a6 mut dyn UnifyHelper,
+}
+
+struct CueUnifierUnifyFloatFloatArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, 'a6> {
+    ca: Option<&'a0 CueFloat>,
+    ba: &'a1 [BoundConstraint],
+    va: &'a2 [Arc<dyn ValidatorConstraint>],
+    cb: Option<&'a3 CueFloat>,
+    bb: &'a4 [BoundConstraint],
+    vb: &'a5 [Arc<dyn ValidatorConstraint>],
+    span: Span,
+    ctx: &'a6 mut dyn UnifyHelper,
+}
+
+struct CueUnifierUnifyStringStringArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, 'a6> {
+    ca: Option<&'a0 str>,
+    ba: &'a1 [BoundConstraint],
+    va: &'a2 [Arc<dyn ValidatorConstraint>],
+    cb: Option<&'a3 str>,
+    bb: &'a4 [BoundConstraint],
+    vb: &'a5 [Arc<dyn ValidatorConstraint>],
+    span: Span,
+    ctx: &'a6 mut dyn UnifyHelper,
+}
+
+struct CueUnifierUnifyBytesBytesArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, 'a6> {
+    ca: Option<&'a0 [u8]>,
+    ba: &'a1 [BoundConstraint],
+    va: &'a2 [Arc<dyn ValidatorConstraint>],
+    cb: Option<&'a3 [u8]>,
+    bb: &'a4 [BoundConstraint],
+    vb: &'a5 [Arc<dyn ValidatorConstraint>],
+    span: Span,
+    ctx: &'a6 mut dyn UnifyHelper,
+}
+
+struct CueUnifierApplyBoundDataToValueArgs<'a0, 'a1, 'a2> {
+    bd: &'a0 BoundData,
+    other: &'a1 VertexValue,
+    span: Span,
+    ctx: &'a2 mut dyn UnifyHelper,
+}
+
+struct CueUnifierApplyValidatorsToValueArgs<'a0, 'a1, 'a2> {
+    vs: &'a0 [Arc<dyn ValidatorConstraint>],
+    other: &'a1 VertexValue,
+    span: Span,
+    ctx: &'a2 mut dyn UnifyHelper,
+}
+
+struct CueUnifierValidateConcreteAgainstListArgs<'a0, 'a1, 'a2> {
+    val: &'a0 VertexValue,
+    vs: &'a1 [Arc<dyn ValidatorConstraint>],
+    span: Span,
+    ctx: &'a2 mut dyn UnifyHelper,
+}
+
+struct CueUnifierUnifyStructsArgs<'a0, 'a1, 'a2> {
+    sa: &'a0 StructData,
+    sb: &'a1 StructData,
+    span: Span,
+    ctx: &'a2 mut dyn UnifyHelper,
+}
+
+struct CueUnifierUnifyListsArgs<'a0, 'a1, 'a2> {
+    la: &'a0 ListData,
+    lb: &'a1 ListData,
+    span: Span,
+    ctx: &'a2 mut dyn UnifyHelper,
+}
+
+struct CueUnifierUnifyClosedAndOpenListArgs<'a0, 'a1, 'a2> {
+    closed: &'a0 ListData,
+    open: &'a1 ListData,
+    span: Span,
+    ctx: &'a2 mut dyn UnifyHelper,
+}
+
 impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, D> {
     fn unify_disjunctions(
         &self,
-        lhs: &VertexValue,
-        rhs: &VertexValue,
-        lhs_vid: Option<VertexId>,
-        rhs_vid: Option<VertexId>,
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        CueUnifierUnifyDisjunctionsArgs {
+            lhs,
+            rhs,
+            lhs_vid,
+            rhs_vid,
+            span,
+            ctx,
+        }: CueUnifierUnifyDisjunctionsArgs<'_, '_, '_>,
     ) -> VertexValue {
         let lhs_id = lhs_vid.unwrap_or_else(|| ctx.arena_mut().alloc_val(lhs.clone(), span));
         let rhs_id = rhs_vid.unwrap_or_else(|| ctx.arena_mut().alloc_val(rhs.clone(), span));
@@ -2254,10 +2694,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     for v in &mut dd.variants {
                         v.is_default = v.vertex == dv
                             || vertex_values_structurally_equal(
-                                &ctx.arena().vertex(v.vertex).value,
-                                &ctx.arena().vertex(dv).value,
-                                ctx.arena(),
-                                ops,
+                                VertexValuesStructurallyEqualArgs {
+                                    a: &ctx.arena().vertex(v.vertex).value,
+                                    b: &ctx.arena().vertex(dv).value,
+                                    arena: ctx.arena(),
+                                    ops,
+                                },
                             ) == Some(true);
                     }
                 }
@@ -2274,14 +2716,16 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     #[allow(clippy::too_many_arguments)]
     fn unify_int_int(
         &self,
-        ca: Option<&CueInt>,
-        ba: &[BoundConstraint],
-        va: &[Arc<dyn ValidatorConstraint>],
-        cb: Option<&CueInt>,
-        bb: &[BoundConstraint],
-        vb: &[Arc<dyn ValidatorConstraint>],
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        CueUnifierUnifyIntIntArgs {
+            ca,
+            ba,
+            va,
+            cb,
+            bb,
+            vb,
+            span,
+            ctx,
+        }: CueUnifierUnifyIntIntArgs<'_, '_, '_, '_, '_, '_, '_>,
     ) -> VertexValue {
         let mut all_bounds: Vec<BoundConstraint> = Vec::with_capacity(ba.len() + bb.len());
         all_bounds.extend(ba.iter().cloned());
@@ -2326,7 +2770,14 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             }
             if !all_vals.is_empty() {
                 let mut temp = val_to_check.clone();
-                temp = self.validate_concrete_against_list(&temp, &all_vals, span, ctx);
+                temp = self.validate_concrete_against_list(
+                    CueUnifierValidateConcreteAgainstListArgs {
+                        val: &temp,
+                        vs: &all_vals,
+                        span,
+                        ctx,
+                    },
+                );
                 if temp.is_bottom() {
                     return temp;
                 }
@@ -2347,14 +2798,16 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     #[allow(clippy::too_many_arguments)]
     fn unify_float_float(
         &self,
-        ca: Option<&CueFloat>,
-        ba: &[BoundConstraint],
-        va: &[Arc<dyn ValidatorConstraint>],
-        cb: Option<&CueFloat>,
-        bb: &[BoundConstraint],
-        vb: &[Arc<dyn ValidatorConstraint>],
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        CueUnifierUnifyFloatFloatArgs {
+            ca,
+            ba,
+            va,
+            cb,
+            bb,
+            vb,
+            span,
+            ctx,
+        }: CueUnifierUnifyFloatFloatArgs<'_, '_, '_, '_, '_, '_, '_>,
     ) -> VertexValue {
         let mut all_bounds: Vec<BoundConstraint> = Vec::with_capacity(ba.len() + bb.len());
         all_bounds.extend(ba.iter().cloned());
@@ -2396,7 +2849,14 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 }
             }
             if !all_vals.is_empty() {
-                let temp = self.validate_concrete_against_list(&val_to_check, &all_vals, span, ctx);
+                let temp = self.validate_concrete_against_list(
+                    CueUnifierValidateConcreteAgainstListArgs {
+                        val: &val_to_check,
+                        vs: &all_vals,
+                        span,
+                        ctx,
+                    },
+                );
                 if temp.is_bottom() {
                     return temp;
                 }
@@ -2414,14 +2874,16 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     #[allow(clippy::too_many_arguments)]
     fn unify_string_string(
         &self,
-        ca: Option<&str>,
-        ba: &[BoundConstraint],
-        va: &[Arc<dyn ValidatorConstraint>],
-        cb: Option<&str>,
-        bb: &[BoundConstraint],
-        vb: &[Arc<dyn ValidatorConstraint>],
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        CueUnifierUnifyStringStringArgs {
+            ca,
+            ba,
+            va,
+            cb,
+            bb,
+            vb,
+            span,
+            ctx,
+        }: CueUnifierUnifyStringStringArgs<'_, '_, '_, '_, '_, '_, '_>,
     ) -> VertexValue {
         let mut all_bounds: Vec<BoundConstraint> = Vec::with_capacity(ba.len() + bb.len());
         all_bounds.extend(ba.iter().cloned());
@@ -2463,7 +2925,14 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 }
             }
             if !all_vals.is_empty() {
-                return self.validate_concrete_against_list(&val_to_check, &all_vals, span, ctx);
+                return self.validate_concrete_against_list(
+                    CueUnifierValidateConcreteAgainstListArgs {
+                        val: &val_to_check,
+                        vs: &all_vals,
+                        span,
+                        ctx,
+                    },
+                );
             }
             return val_to_check;
         }
@@ -2478,14 +2947,16 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     #[allow(clippy::too_many_arguments)]
     fn unify_bytes_bytes(
         &self,
-        ca: Option<&[u8]>,
-        ba: &[BoundConstraint],
-        va: &[Arc<dyn ValidatorConstraint>],
-        cb: Option<&[u8]>,
-        bb: &[BoundConstraint],
-        vb: &[Arc<dyn ValidatorConstraint>],
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        CueUnifierUnifyBytesBytesArgs {
+            ca,
+            ba,
+            va,
+            cb,
+            bb,
+            vb,
+            span,
+            ctx,
+        }: CueUnifierUnifyBytesBytesArgs<'_, '_, '_, '_, '_, '_, '_>,
     ) -> VertexValue {
         let mut all_bounds: Vec<BoundConstraint> = Vec::with_capacity(ba.len() + bb.len());
         all_bounds.extend(ba.iter().cloned());
@@ -2527,7 +2998,14 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 }
             }
             if !all_vals.is_empty() {
-                return self.validate_concrete_against_list(&val_to_check, &all_vals, span, ctx);
+                return self.validate_concrete_against_list(
+                    CueUnifierValidateConcreteAgainstListArgs {
+                        val: &val_to_check,
+                        vs: &all_vals,
+                        span,
+                        ctx,
+                    },
+                );
             }
             return val_to_check;
         }
@@ -2541,10 +3019,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
 
     fn apply_bound_data_to_value(
         &self,
-        bd: &BoundData,
-        other: &VertexValue,
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        CueUnifierApplyBoundDataToValueArgs {
+            bd,
+            other,
+            span,
+            ctx,
+        }: CueUnifierApplyBoundDataToValueArgs<'_, '_, '_>,
     ) -> VertexValue {
         match other {
             VertexValue::Bound(other_bd) => {
@@ -2569,30 +3049,30 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 concrete,
                 bounds,
                 validators,
-            } => self.unify_int_int(
-                concrete.as_ref(),
-                &bd.constraints,
-                &bd.validators,
-                None,
-                bounds,
-                validators,
+            } => self.unify_int_int(CueUnifierUnifyIntIntArgs {
+                ca: concrete.as_ref(),
+                ba: &bd.constraints,
+                va: &bd.validators,
+                cb: None,
+                bb: bounds,
+                vb: validators,
                 span,
                 ctx,
-            ),
+            }),
             VertexValue::Float {
                 concrete,
                 bounds,
                 validators,
-            } => self.unify_float_float(
-                concrete.as_ref(),
-                &bd.constraints,
-                &bd.validators,
-                None,
-                bounds,
-                validators,
+            } => self.unify_float_float(CueUnifierUnifyFloatFloatArgs {
+                ca: concrete.as_ref(),
+                ba: &bd.constraints,
+                va: &bd.validators,
+                cb: None,
+                bb: bounds,
+                vb: validators,
                 span,
                 ctx,
-            ),
+            }),
             VertexValue::Number { bounds, validators } => {
                 let mut all_bounds = bd.constraints.to_vec();
                 all_bounds.extend(bounds.iter().cloned());
@@ -2615,30 +3095,30 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 concrete,
                 bounds,
                 validators,
-            } => self.unify_string_string(
-                concrete.as_deref(),
-                &bd.constraints,
-                &bd.validators,
-                None,
-                bounds,
-                validators,
+            } => self.unify_string_string(CueUnifierUnifyStringStringArgs {
+                ca: concrete.as_deref(),
+                ba: &bd.constraints,
+                va: &bd.validators,
+                cb: None,
+                bb: bounds,
+                vb: validators,
                 span,
                 ctx,
-            ),
+            }),
             VertexValue::Bytes {
                 concrete,
                 bounds,
                 validators,
-            } => self.unify_bytes_bytes(
-                concrete.as_deref(),
-                &bd.constraints,
-                &bd.validators,
-                None,
-                bounds,
-                validators,
+            } => self.unify_bytes_bytes(CueUnifierUnifyBytesBytesArgs {
+                ca: concrete.as_deref(),
+                ba: &bd.constraints,
+                va: &bd.validators,
+                cb: None,
+                bb: bounds,
+                vb: validators,
                 span,
                 ctx,
-            ),
+            }),
             other_val => {
                 for b in &bd.constraints {
                     if let Err(e) = ctx.check_bound_vs_value(b, other_val, span) {
@@ -2647,10 +3127,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 }
                 if !bd.validators.is_empty() {
                     return self.validate_concrete_against_list(
-                        other_val,
-                        &bd.validators,
-                        span,
-                        ctx,
+                        CueUnifierValidateConcreteAgainstListArgs {
+                            val: other_val,
+                            vs: &bd.validators,
+                            span,
+                            ctx,
+                        },
                     );
                 }
                 other_val.clone()
@@ -2660,10 +3142,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
 
     fn apply_validators_to_value(
         &self,
-        vs: &[Arc<dyn ValidatorConstraint>],
-        other: &VertexValue,
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        CueUnifierApplyValidatorsToValueArgs {
+            vs,
+            other,
+            span,
+            ctx,
+        }: CueUnifierApplyValidatorsToValueArgs<'_, '_, '_>,
     ) -> VertexValue {
         // Check expected kind compatibility across validators
         for v in vs {
@@ -2786,7 +3270,14 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     validators: out_v,
                 }
             }
-            other_val => self.validate_concrete_against_list(other_val, vs, span, ctx),
+            other_val => {
+                self.validate_concrete_against_list(CueUnifierValidateConcreteAgainstListArgs {
+                    val: other_val,
+                    vs,
+                    span,
+                    ctx,
+                })
+            }
         }
     }
 
@@ -2796,10 +3287,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     )]
     fn validate_concrete_against_list(
         &self,
-        val: &VertexValue,
-        vs: &[Arc<dyn ValidatorConstraint>],
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        CueUnifierValidateConcreteAgainstListArgs { val, vs, span, ctx }: CueUnifierValidateConcreteAgainstListArgs<'_, '_, '_>,
     ) -> VertexValue {
         match val {
             VertexValue::List(list) => {
@@ -2859,10 +3347,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     )]
     fn unify_structs(
         &self,
-        sa: &StructData,
-        sb: &StructData,
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        CueUnifierUnifyStructsArgs { sa, sb, span, ctx }: CueUnifierUnifyStructsArgs<'_, '_, '_>,
     ) -> VertexValue {
         let mut combined_validators = sa.validators.clone();
         combined_validators.extend(sb.validators.iter().cloned());
@@ -3087,7 +3572,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         if combined_validators.is_empty() {
             res
         } else {
-            self.validate_concrete_against_list(&res, &combined_validators, span, ctx)
+            self.validate_concrete_against_list(CueUnifierValidateConcreteAgainstListArgs {
+                val: &res,
+                vs: &combined_validators,
+                span,
+                ctx,
+            })
         }
     }
 
@@ -3097,10 +3587,7 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     )]
     fn unify_lists(
         &self,
-        la: &ListData,
-        lb: &ListData,
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        CueUnifierUnifyListsArgs { la, lb, span, ctx }: CueUnifierUnifyListsArgs<'_, '_, '_>,
     ) -> VertexValue {
         let mut combined_validators = la.validators.clone();
         combined_validators.extend(lb.validators.iter().cloned());
@@ -3122,7 +3609,9 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     .elems
                     .iter()
                     .zip(lb.elems.iter())
-                    .map(|(&ea, &eb)| lazy_unify_list_elem(ea, eb, span, ctx))
+                    .map(|(&ea, &eb)| {
+                        lazy_unify_list_elem(LazyUnifyListElemArgs { ea, eb, span, ctx })
+                    })
                     .collect();
                 VertexValue::list_val(ListData {
                     elems,
@@ -3131,8 +3620,22 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                     validators: SmallVec::new(),
                 })
             }
-            (false, true) => self.unify_closed_and_open_list(la, lb, span, ctx),
-            (true, false) => self.unify_closed_and_open_list(lb, la, span, ctx),
+            (false, true) => {
+                self.unify_closed_and_open_list(CueUnifierUnifyClosedAndOpenListArgs {
+                    closed: la,
+                    open: lb,
+                    span,
+                    ctx,
+                })
+            }
+            (true, false) => {
+                self.unify_closed_and_open_list(CueUnifierUnifyClosedAndOpenListArgs {
+                    closed: lb,
+                    open: la,
+                    span,
+                    ctx,
+                })
+            }
             (true, true) => {
                 let max_len = la.elems.len().max(lb.elems.len());
                 let mut elems = Vec::with_capacity(max_len);
@@ -3145,7 +3648,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
                 for i in 0..max_len {
                     let ea = la.elems.get(i).copied().unwrap_or(tail_a);
                     let eb = lb.elems.get(i).copied().unwrap_or(tail_b);
-                    elems.push(lazy_unify_list_elem(ea, eb, span, ctx));
+                    elems.push(lazy_unify_list_elem(LazyUnifyListElemArgs {
+                        ea,
+                        eb,
+                        span,
+                        ctx,
+                    }));
                 }
                 let combined_tail = if tail_a == tail_b {
                     tail_a
@@ -3252,7 +3760,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         if base.is_bottom() || combined_validators.is_empty() {
             base
         } else {
-            self.validate_concrete_against_list(&base, &combined_validators, span, ctx)
+            self.validate_concrete_against_list(CueUnifierValidateConcreteAgainstListArgs {
+                val: &base,
+                vs: &combined_validators,
+                span,
+                ctx,
+            })
         }
     }
 
@@ -3262,10 +3775,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     )]
     fn unify_closed_and_open_list(
         &self,
-        closed: &ListData,
-        open: &ListData,
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        CueUnifierUnifyClosedAndOpenListArgs {
+            closed,
+            open,
+            span,
+            ctx,
+        }: CueUnifierUnifyClosedAndOpenListArgs<'_, '_, '_>,
     ) -> VertexValue {
         if closed.elems.len() < open.elems.len() {
             return VertexValue::bottom(
@@ -3284,7 +3799,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut elems = Vec::with_capacity(closed.elems.len());
         for (i, &ec) in closed.elems.iter().enumerate() {
             let eo = open.elems.get(i).copied().unwrap_or(tail);
-            elems.push(lazy_unify_list_elem(ec, eo, span, ctx));
+            elems.push(lazy_unify_list_elem(LazyUnifyListElemArgs {
+                ea: ec,
+                eb: eo,
+                span,
+                ctx,
+            }));
         }
         VertexValue::list_val(ListData {
             elems,
@@ -3295,11 +3815,15 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
     }
 }
 
-fn lazy_unify_list_elem(
+struct LazyUnifyListElemArgs<'a0> {
     ea: VertexId,
     eb: VertexId,
     span: Span,
-    ctx: &mut dyn UnifyHelper,
+    ctx: &'a0 mut dyn UnifyHelper,
+}
+
+fn lazy_unify_list_elem(
+    LazyUnifyListElemArgs { ea, eb, span, ctx }: LazyUnifyListElemArgs<'_>,
 ) -> VertexId {
     if ea == eb {
         return ea;
@@ -3348,14 +3872,27 @@ fn lazy_unify_list_elem(
 // Shared Lattice Helpers
 // ============================================================================
 
+/// Arguments for [`vertex_values_structurally_equal`].
+pub struct VertexValuesStructurallyEqualArgs<'a0, 'a1, 'a2> {
+    /// The `a` argument.
+    pub a: &'a0 VertexValue,
+    /// The `b` argument.
+    pub b: &'a1 VertexValue,
+    /// The `arena` argument.
+    pub arena: &'a2 EvalArena,
+    /// The `ops` argument.
+    pub ops: CueNumericOps,
+}
+
 /// Structural equality (`==` semantics) for two [`VertexValue`]s.
 /// Returns `None` if either value is incomplete/non-concrete (`==` requires concrete values).
 #[must_use]
 pub fn vertex_values_structurally_equal(
-    a: &VertexValue,
-    b: &VertexValue,
-    arena: &EvalArena,
-    ops: CueNumericOps,
+    VertexValuesStructurallyEqualArgs { a, b, arena, ops }: VertexValuesStructurallyEqualArgs<
+        '_,
+        '_,
+        '_,
+    >,
 ) -> Option<bool> {
     let a = unwrap_default_val(a, arena);
     let b = unwrap_default_val(b, arena);
@@ -3426,12 +3963,12 @@ pub fn vertex_values_structurally_equal(
                 return Some(false);
             }
             for (&ea, &eb) in la.elems.iter().zip(lb.elems.iter()) {
-                let eq = vertex_values_structurally_equal(
-                    &arena.vertex(ea).value,
-                    &arena.vertex(eb).value,
+                let eq = vertex_values_structurally_equal(VertexValuesStructurallyEqualArgs {
+                    a: &arena.vertex(ea).value,
+                    b: &arena.vertex(eb).value,
                     arena,
                     ops,
-                )?;
+                })?;
                 if !eq {
                     return Some(false);
                 }
@@ -3440,10 +3977,20 @@ pub fn vertex_values_structurally_equal(
         }
         (VertexValue::Struct(sa), VertexValue::Struct(sb)) => {
             if let Some(sca) = &sa.embedded_scalar {
-                return vertex_values_structurally_equal(sca, b, arena, ops);
+                return vertex_values_structurally_equal(VertexValuesStructurallyEqualArgs {
+                    a: sca,
+                    b,
+                    arena,
+                    ops,
+                });
             }
             if let Some(scb) = &sb.embedded_scalar {
-                return vertex_values_structurally_equal(a, scb, arena, ops);
+                return vertex_values_structurally_equal(VertexValuesStructurallyEqualArgs {
+                    a,
+                    b: scb,
+                    arena,
+                    ops,
+                });
             }
             let fa: Vec<&FieldSlot> = sa
                 .fields
@@ -3465,12 +4012,12 @@ pub fn vertex_values_structurally_equal(
                 if slot_b.constraint != FieldConstraint::None {
                     return Some(false);
                 }
-                let eq = vertex_values_structurally_equal(
-                    &arena.vertex(slot_a.value).value,
-                    &arena.vertex(slot_b.value).value,
+                let eq = vertex_values_structurally_equal(VertexValuesStructurallyEqualArgs {
+                    a: &arena.vertex(slot_a.value).value,
+                    b: &arena.vertex(slot_b.value).value,
                     arena,
                     ops,
-                )?;
+                })?;
                 if !eq {
                     return Some(false);
                 }
@@ -3531,7 +4078,12 @@ pub fn has_any_hard_or_immediate_bottom(val: &VertexValue, arena: &EvalArena) ->
 /// Returns the extract first hard bottom.
 pub fn extract_first_hard_bottom(val: &VertexValue, arena: &EvalArena) -> Option<BottomPayload> {
     let mut visited: Option<FxHashSet<usize>> = None;
-    extract_first_hard_bottom_inner(val, arena, &mut visited, 0)
+    extract_first_hard_bottom_inner(ExtractFirstHardBottomInnerArgs {
+        val,
+        arena,
+        visited: &mut visited,
+        depth: 0,
+    })
 }
 
 #[derive(Clone)]
@@ -3568,7 +4120,14 @@ pub(crate) fn extract_deepest_hard_bottom(
     let mut visited: Option<FxHashSet<usize>> = None;
     let mut path: SmallVec<[HardBottomSegment; 8]> = SmallVec::new();
     let mut best: Option<BestBottom> = None;
-    extract_deepest_hard_bottom_inner(val, arena, &mut visited, 0, &mut path, &mut best);
+    extract_deepest_hard_bottom_inner(ExtractDeepestHardBottomInnerArgs {
+        val,
+        arena,
+        visited: &mut visited,
+        depth: 0,
+        path: &mut path,
+        best: &mut best,
+    });
     best.map(|(depth, segs, mut bot)| {
         if depth > 0
             && !segs.is_empty()
@@ -3584,13 +4143,24 @@ pub(crate) fn extract_deepest_hard_bottom(
     })
 }
 
-fn extract_deepest_hard_bottom_inner(
-    val: &VertexValue,
-    arena: &EvalArena,
-    visited: &mut Option<FxHashSet<usize>>,
+struct ExtractDeepestHardBottomInnerArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    val: &'a0 VertexValue,
+    arena: &'a1 EvalArena,
+    visited: &'a2 mut Option<FxHashSet<usize>>,
     depth: usize,
-    path: &mut SmallVec<[HardBottomSegment; 8]>,
-    best: &mut Option<BestBottom>,
+    path: &'a3 mut SmallVec<[HardBottomSegment; 8]>,
+    best: &'a4 mut Option<BestBottom>,
+}
+
+fn extract_deepest_hard_bottom_inner(
+    ExtractDeepestHardBottomInnerArgs {
+        val,
+        arena,
+        visited,
+        depth,
+        path,
+        best,
+    }: ExtractDeepestHardBottomInnerArgs<'_, '_, '_, '_, '_>,
 ) {
     match val {
         VertexValue::Bottom(b) if b.is_hard_error() => {
@@ -3606,14 +4176,14 @@ fn extract_deepest_hard_bottom_inner(
                 }
             }
             if let Some(sc) = &st.embedded_scalar {
-                extract_deepest_hard_bottom_inner(
-                    sc,
+                extract_deepest_hard_bottom_inner(ExtractDeepestHardBottomInnerArgs {
+                    val: sc,
                     arena,
                     visited,
-                    depth.saturating_add(1),
+                    depth: depth.saturating_add(1),
                     path,
                     best,
-                );
+                });
             }
             for f in &st.fields {
                 if f.constraint == FieldConstraint::Optional {
@@ -3624,14 +4194,14 @@ fn extract_deepest_hard_bottom_inner(
                     continue;
                 }
                 path.push(HardBottomSegment::Field(f.label));
-                extract_deepest_hard_bottom_inner(
-                    &fv.value,
+                extract_deepest_hard_bottom_inner(ExtractDeepestHardBottomInnerArgs {
+                    val: &fv.value,
                     arena,
                     visited,
-                    depth.saturating_add(1),
+                    depth: depth.saturating_add(1),
                     path,
                     best,
-                );
+                });
                 path.pop();
             }
         }
@@ -3648,14 +4218,14 @@ fn extract_deepest_hard_bottom_inner(
                     continue;
                 }
                 path.push(HardBottomSegment::Index(idx));
-                extract_deepest_hard_bottom_inner(
-                    &ev.value,
+                extract_deepest_hard_bottom_inner(ExtractDeepestHardBottomInnerArgs {
+                    val: &ev.value,
                     arena,
                     visited,
-                    depth.saturating_add(1),
+                    depth: depth.saturating_add(1),
                     path,
                     best,
-                );
+                });
                 path.pop();
             }
         }
@@ -3663,14 +4233,14 @@ fn extract_deepest_hard_bottom_inner(
             if let Some(dv) = disj.default_vertex {
                 let dvv = arena.vertex(dv);
                 if (dvv.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) == 0 {
-                    extract_deepest_hard_bottom_inner(
-                        &dvv.value,
+                    extract_deepest_hard_bottom_inner(ExtractDeepestHardBottomInnerArgs {
+                        val: &dvv.value,
                         arena,
                         visited,
-                        depth.saturating_add(1),
+                        depth: depth.saturating_add(1),
                         path,
                         best,
-                    );
+                    });
                 }
             }
         }
@@ -3690,11 +4260,20 @@ fn collect_struct_parent_groups(st: &StructData) -> SmallVec<[EnvId; 2]> {
     groups
 }
 
-fn extract_first_hard_bottom_inner(
-    val: &VertexValue,
-    arena: &EvalArena,
-    visited: &mut Option<FxHashSet<usize>>,
+struct ExtractFirstHardBottomInnerArgs<'a0, 'a1, 'a2> {
+    val: &'a0 VertexValue,
+    arena: &'a1 EvalArena,
+    visited: &'a2 mut Option<FxHashSet<usize>>,
     depth: u8,
+}
+
+fn extract_first_hard_bottom_inner(
+    ExtractFirstHardBottomInnerArgs {
+        val,
+        arena,
+        visited,
+        depth,
+    }: ExtractFirstHardBottomInnerArgs<'_, '_, '_>,
 ) -> Option<BottomPayload> {
     match val {
         VertexValue::Bottom(b) if b.is_hard_error() => Some(b.clone()),
@@ -3706,8 +4285,12 @@ fn extract_first_hard_bottom_inner(
                 }
             }
             if let Some(sc) = &st.embedded_scalar
-                && let Some(b) =
-                    extract_first_hard_bottom_inner(sc, arena, visited, depth.saturating_add(1))
+                && let Some(b) = extract_first_hard_bottom_inner(ExtractFirstHardBottomInnerArgs {
+                    val: sc,
+                    arena,
+                    visited,
+                    depth: depth.saturating_add(1),
+                })
             {
                 return Some(b);
             }
@@ -3719,12 +4302,12 @@ fn extract_first_hard_bottom_inner(
                 if (fv.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
                     continue;
                 }
-                if let Some(b) = extract_first_hard_bottom_inner(
-                    &fv.value,
+                if let Some(b) = extract_first_hard_bottom_inner(ExtractFirstHardBottomInnerArgs {
+                    val: &fv.value,
                     arena,
                     visited,
-                    depth.saturating_add(1),
-                ) {
+                    depth: depth.saturating_add(1),
+                }) {
                     return Some(b);
                 }
             }
@@ -3742,12 +4325,12 @@ fn extract_first_hard_bottom_inner(
                 if (ev.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
                     continue;
                 }
-                if let Some(b) = extract_first_hard_bottom_inner(
-                    &ev.value,
+                if let Some(b) = extract_first_hard_bottom_inner(ExtractFirstHardBottomInnerArgs {
+                    val: &ev.value,
                     arena,
                     visited,
-                    depth.saturating_add(1),
-                ) {
+                    depth: depth.saturating_add(1),
+                }) {
                     return Some(b);
                 }
             }
@@ -3759,12 +4342,12 @@ fn extract_first_hard_bottom_inner(
                 if (dvv.mat_flags & crate::graph::MAT_NO_HARD_BOTTOM) != 0 {
                     None
                 } else {
-                    extract_first_hard_bottom_inner(
-                        &dvv.value,
+                    extract_first_hard_bottom_inner(ExtractFirstHardBottomInnerArgs {
+                        val: &dvv.value,
                         arena,
                         visited,
-                        depth.saturating_add(1),
-                    )
+                        depth: depth.saturating_add(1),
+                    })
                 }
             } else {
                 None
@@ -3797,7 +4380,12 @@ pub fn kind_label(v: &VertexValue) -> &'static str {
 }
 
 pub(crate) fn quick_branches_disjoint(a: &VertexValue, b: &VertexValue, arena: &EvalArena) -> bool {
-    quick_branches_disjoint_depth(a, b, arena, 0)
+    quick_branches_disjoint_depth(QuickBranchesDisjointDepthArgs {
+        a,
+        b,
+        arena,
+        depth: 0,
+    })
 }
 
 #[inline]
@@ -3838,11 +4426,19 @@ fn closed_struct_rejects_field(
     })
 }
 
-fn quick_branches_disjoint_depth(
-    a: &VertexValue,
-    b: &VertexValue,
-    arena: &EvalArena,
+struct QuickBranchesDisjointDepthArgs<'a0, 'a1, 'a2> {
+    a: &'a0 VertexValue,
+    b: &'a1 VertexValue,
+    arena: &'a2 EvalArena,
     depth: u8,
+}
+
+fn quick_branches_disjoint_depth(
+    QuickBranchesDisjointDepthArgs { a, b, arena, depth }: QuickBranchesDisjointDepthArgs<
+        '_,
+        '_,
+        '_,
+    >,
 ) -> bool {
     match (a, b) {
         (VertexValue::Null, VertexValue::Null) => false,
@@ -3947,7 +4543,12 @@ fn quick_branches_disjoint_depth(
                     let va = arena.vertex(fa.value);
                     if va.state == crate::graph::EvalState::Evaluated
                         && vb.state == crate::graph::EvalState::Evaluated
-                        && quick_branches_disjoint_depth(&va.value, &vb.value, arena, depth + 1)
+                        && quick_branches_disjoint_depth(QuickBranchesDisjointDepthArgs {
+                            a: &va.value,
+                            b: &vb.value,
+                            arena,
+                            depth: depth + 1,
+                        })
                     {
                         return true;
                     }

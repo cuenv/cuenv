@@ -11,8 +11,8 @@ use crate::traits::{DefaultStdlibPackage, StdlibPackage};
 /// Builds the `"encoding/csv"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("encoding/csv")
-        .with_fn("Encode", 1, 1, encode)
-        .with_fn("Decode", 1, 1, decode)
+        .with_fn("Encode", 1..=1, encode)
+        .with_fn("Decode", 1..=1, decode)
 }
 
 fn encode(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {

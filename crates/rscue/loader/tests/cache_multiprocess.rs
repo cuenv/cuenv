@@ -8,6 +8,7 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
+use rscue_loader::loader::{CueModuleRegistryNewArgs, CuePackageLoaderNewArgs};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -49,13 +50,18 @@ fn child_loads_shared_module() {
             "/nonexistent/rscue-test-config",
         )]),
     );
-    let registry = CueModuleRegistry::new(OsFileSystem, CueModFileParser, client, true);
-    let mut loader = CuePackageLoader::new(
+    let registry = CueModuleRegistry::new(CueModuleRegistryNewArgs {
+        fs: OsFileSystem,
+        mod_parser: CueModFileParser,
+        registry: client,
+        allow_disk_cache_write: true,
+    });
+    let mut loader = CuePackageLoader::new(CuePackageLoaderNewArgs {
         registry,
-        FastHeaderScanner,
-        CueModFileParser,
-        DefaultBuildFilter,
-    );
+        scanner: FastHeaderScanner,
+        mod_parser: CueModFileParser,
+        filter: DefaultBuildFilter,
+    });
     let cache = CueCacheLayout::from_cue_cache_dir(cache_dir);
     let options = LoadOptions {
         cache_roots: vec![cache.clone()],

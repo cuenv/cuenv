@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::error::LoaderError;
 use crate::import_path::{ImportPath, is_valid_cue_package_ident};
-use crate::scan_cursor::{ByteCursor, EscapeError};
+use crate::scan_cursor::{ByteCursor, EscapeError, Separators};
 
 /// An attribute name, body and byte range.
 type ScannedAttr = (String, String, (u32, u32));
@@ -177,7 +177,7 @@ impl<'a> Scanner<'a> {
         // Phase 1: pre-package attributes (`@if(...)`, `@ignore()`, `@extern(...)`, etc.)
         // and optional `package <ident>` clause.
         loop {
-            self.cursor.skip_trivia(true);
+            self.cursor.skip_trivia(Separators::Yes);
             if self.is_eof() {
                 return Ok(());
             }
@@ -213,7 +213,7 @@ impl<'a> Scanner<'a> {
 
             if self.try_keyword("package") {
                 let checkpoint = self.cursor.pos;
-                self.cursor.skip_trivia(false);
+                self.cursor.skip_trivia(Separators::No);
                 // Distinguish `package: ...` or `package = ...` (field label) from `package <ident>`.
                 if matches!(self.cursor.peek(), Some(b':' | b'=')) {
                     // Field named `package`: no package clause in this file.
@@ -237,7 +237,7 @@ impl<'a> Scanner<'a> {
 
         // Phase 2: `import` declarations (also skips non-build attributes if after `package`).
         loop {
-            self.cursor.skip_trivia(true);
+            self.cursor.skip_trivia(Separators::Yes);
             if self.is_eof() {
                 break;
             }
@@ -251,7 +251,7 @@ impl<'a> Scanner<'a> {
 
             if self.try_keyword("import") {
                 let checkpoint = self.cursor.pos;
-                self.cursor.skip_trivia(false);
+                self.cursor.skip_trivia(Separators::No);
                 if matches!(self.cursor.peek(), Some(b':' | b'=')) {
                     // Field named `import: ...`, body starts here.
                     self.cursor.pos = checkpoint;
@@ -273,11 +273,11 @@ impl<'a> Scanner<'a> {
         out: &mut Vec<ScannedImport>,
         scan_import: &mut impl FnMut(&mut Self) -> Result<ScannedImport, LoaderError>,
     ) -> Result<(), LoaderError> {
-        self.cursor.skip_trivia(false);
+        self.cursor.skip_trivia(Separators::No);
         if self.cursor.peek() == Some(b'(') {
             self.cursor.pos += 1;
             loop {
-                self.cursor.skip_trivia(true);
+                self.cursor.skip_trivia(Separators::Yes);
                 if self.cursor.peek() == Some(b')') {
                     self.cursor.pos += 1;
                     break;
@@ -298,7 +298,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn scan_import_alias(&mut self) -> Result<Option<String>, LoaderError> {
-        self.cursor.skip_trivia(false);
+        self.cursor.skip_trivia(Separators::No);
         if let Some(b) = self.cursor.peek()
             && b != b'"'
             && b != b'#'
@@ -309,7 +309,7 @@ impl<'a> Scanner<'a> {
                 message: "expected import alias or string path".to_owned(),
                 span: None,
             })?;
-            self.cursor.skip_trivia(false);
+            self.cursor.skip_trivia(Separators::No);
             return Ok(Some(ident.to_owned()));
         }
         Ok(None)
@@ -592,7 +592,7 @@ impl<'a> Scanner<'a> {
 
     fn scan_escape(&mut self) -> Result<char, LoaderError> {
         self.cursor
-            .read_escape(true)
+            .read_escape()
             .map_err(|err| LoaderError::SyntaxError {
                 path: self.path.to_path_buf(),
                 message: match err {
@@ -674,7 +674,7 @@ fn unquote_go_import(token: &str) -> Option<String> {
         if matches!(escape, b'/' | b'\'') {
             return None;
         }
-        let ch = cursor.read_escape(true).ok()?;
+        let ch = cursor.read_escape().ok()?;
         if matches!(escape, b'x' | b'0'..=b'7') {
             bytes.push(u8::try_from(u32::from(ch)).ok()?);
         } else {
@@ -959,7 +959,7 @@ mod cursor_tests {
         let input = r##"// é
 #"x/é\#u0061\#142"#"##;
         let mut scanner = Scanner::new(Path::new("test.cue"), input);
-        scanner.cursor.skip_trivia(false);
+        scanner.cursor.skip_trivia(Separators::No);
         let (decoded, (start, end)) = scanner.scan_string_lit().unwrap();
         assert_eq!(decoded, "x/éab");
         assert_eq!(

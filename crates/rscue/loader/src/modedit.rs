@@ -150,19 +150,38 @@ pub enum LocalChange {
     Remove,
 }
 
+/// Arguments for [`edit_module_files`].
+pub struct EditModuleFilesArgs<'a0, 'a1, 'a2, 'a3> {
+    /// The `module_root` argument.
+    pub module_root: &'a0 Path,
+    /// The `module_source` argument.
+    pub module_source: &'a1 str,
+    /// The `local_source` argument.
+    pub local_source: Option<&'a2 str>,
+    /// The `edits` argument.
+    pub edits: &'a3 [ModuleEdit],
+}
+
 /// Applies both groups of edits to the supplied source files.
 ///
 /// # Errors
 ///
 /// Returns an error if edit module files fails.
 pub fn edit_module_files(
-    module_root: &Path,
-    module_source: &str,
-    local_source: Option<&str>,
-    edits: &[ModuleEdit],
+    EditModuleFilesArgs {
+        module_root,
+        module_source,
+        local_source,
+        edits,
+    }: EditModuleFilesArgs<'_, '_, '_, '_>,
 ) -> Result<EditedFiles, ModFileError> {
     let (base, module) = edit_module_file(module_root, module_source, edits)?;
-    let local = edit_local_module_file(module_root, &base, local_source, edits)?;
+    let local = edit_local_module_file(EditLocalModuleFileArgs {
+        module_root,
+        base: &base,
+        local_source,
+        edits,
+    })?;
     Ok(EditedFiles { module, local })
 }
 
@@ -203,16 +222,30 @@ pub fn edit_module_file(
     Ok((file, formatted))
 }
 
+/// Arguments for [`edit_local_module_file`].
+pub struct EditLocalModuleFileArgs<'a0, 'a1, 'a2, 'a3> {
+    /// The `module_root` argument.
+    pub module_root: &'a0 Path,
+    /// The `base` argument.
+    pub base: &'a1 ModuleFile,
+    /// The `local_source` argument.
+    pub local_source: Option<&'a2 str>,
+    /// The `edits` argument.
+    pub edits: &'a3 [ModuleEdit],
+}
+
 /// Applies replacement edits using the edited module as the base of the overlay.
 ///
 /// # Errors
 ///
 /// Returns an error if edit local module file fails.
 pub fn edit_local_module_file(
-    module_root: &Path,
-    base: &ModuleFile,
-    local_source: Option<&str>,
-    edits: &[ModuleEdit],
+    EditLocalModuleFileArgs {
+        module_root,
+        base,
+        local_source,
+        edits,
+    }: EditLocalModuleFileArgs<'_, '_, '_, '_>,
 ) -> Result<LocalChange, ModFileError> {
     if !edits.iter().any(ModuleEdit::is_local) {
         return Ok(LocalChange::Unchanged);

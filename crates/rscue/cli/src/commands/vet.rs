@@ -4,7 +4,7 @@ use rscue_core::{Diagnostic, Severity, Span};
 use rscue_evaluator::{EvalOptions, TagBinding};
 
 use crate::args::VetArgs;
-use crate::diag::collect_value_diagnostics;
+use crate::diag::{AllErrors, collect_value_diagnostics};
 use crate::error::CliError;
 use crate::target::{EvalRequest, evaluate_for_vet};
 use crate::traits::{CliCommand, CliContext};
@@ -21,7 +21,8 @@ pub struct VetCommand {
 impl VetCommand {
     #[must_use]
     /// Creates a new instance.
-    pub fn new(args: VetArgs, all_errors: bool) -> Self {
+    pub fn new(args: VetArgs, all_errors: AllErrors) -> Self {
+        let all_errors = matches!(all_errors, AllErrors::Yes);
         Self { args, all_errors }
     }
 }
@@ -55,7 +56,14 @@ impl CliCommand for VetCommand {
         let mut incomplete_errors = Vec::new();
         let mut validate = |val: &rscue_evaluator::EvaluatedValue| {
             if self.all_errors || value_errors.is_empty() {
-                let collected = collect_value_diagnostics(val, self.all_errors);
+                let collected = collect_value_diagnostics(
+                    val,
+                    if self.all_errors {
+                        AllErrors::Yes
+                    } else {
+                        AllErrors::No
+                    },
+                );
                 value_errors.extend(collected.hard_errors);
                 incomplete_errors.extend(collected.incomplete_errors);
             }

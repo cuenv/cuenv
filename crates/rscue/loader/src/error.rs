@@ -105,7 +105,7 @@ pub enum LoaderError {
     /// The import failed variant.
     ImportFailed(String),
 
-    #[error("{}", format_import_diagnostic(.packages, .positions, .working_dir, .reasons))]
+    #[error("{}", format_import_diagnostic(FormatImportDiagnosticArgs(.packages, .positions, .working_dir, .reasons)))]
     /// The import diagnostic variant.
     ImportDiagnostic {
         /// The packages.
@@ -273,11 +273,15 @@ impl LoaderError {
     }
 }
 
+struct FormatImportDiagnosticArgs<'a0, 'a1, 'a2, 'a3>(
+    &'a0 [String],
+    &'a1 [(PathBuf, u32, u32)],
+    &'a2 Path,
+    &'a3 [String],
+);
+
 fn format_import_diagnostic(
-    packages: &[String],
-    positions: &[(PathBuf, u32, u32)],
-    working_dir: &Path,
-    reasons: &[String],
+    FormatImportDiagnosticArgs(packages, positions, working_dir, reasons): FormatImportDiagnosticArgs<'_, '_, '_, '_>,
 ) -> String {
     let path = packages
         .iter()

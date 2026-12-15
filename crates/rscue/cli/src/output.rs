@@ -171,16 +171,30 @@ impl BufferSink {
 
 impl_writer_sink!(BufferSink, buf);
 
+/// Arguments for [`write_to_outfile`].
+pub struct WriteToOutfileArgs<'a0, 'a1, 'a2, 'a3> {
+    /// The `work_dir` argument.
+    pub work_dir: &'a0 Path,
+    /// The `outfile` argument.
+    pub outfile: Option<&'a1 Path>,
+    /// The `default_stdout` argument.
+    pub default_stdout: &'a2 mut dyn OutputSink,
+    /// The `contents` argument.
+    pub contents: &'a3 [u8],
+}
+
 /// Writes a complete output buffer to stdout or to a file and flushes the destination.
 ///
 /// # Errors
 ///
 /// Returns an error if write to outfile fails.
 pub fn write_to_outfile(
-    work_dir: &Path,
-    outfile: Option<&Path>,
-    default_stdout: &mut dyn OutputSink,
-    contents: &[u8],
+    WriteToOutfileArgs {
+        work_dir,
+        outfile,
+        default_stdout,
+        contents,
+    }: WriteToOutfileArgs<'_, '_, '_, '_>,
 ) -> Result<(), CliError> {
     let Some(path) = outfile.filter(|path| *path != Path::new("-")) else {
         default_stdout.write_bytes(contents)?;
@@ -226,17 +240,23 @@ mod tests {
         let mut stdout = BufferSink::new();
 
         // `-` routes to default_stdout
-        write_to_outfile(tmp, Some(Path::new("-")), &mut stdout, b"via-stdout\n").unwrap();
+        write_to_outfile(WriteToOutfileArgs {
+            work_dir: tmp,
+            outfile: Some(Path::new("-")),
+            default_stdout: &mut stdout,
+            contents: b"via-stdout\n",
+        })
+        .unwrap();
         assert_eq!(stdout.to_string_lossy(), "via-stdout\n");
         assert!(!out_file.exists());
 
         // Relative path routes to FileSink under work_dir
-        write_to_outfile(
-            tmp,
-            Some(Path::new("out.json")),
-            &mut stdout,
-            b"{\"ok\":true}\n",
-        )
+        write_to_outfile(WriteToOutfileArgs {
+            work_dir: tmp,
+            outfile: Some(Path::new("out.json")),
+            default_stdout: &mut stdout,
+            contents: b"{\"ok\":true}\n",
+        })
         .unwrap();
         assert_eq!(
             std::fs::read_to_string(&out_file).unwrap(),

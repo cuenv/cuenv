@@ -11,7 +11,7 @@ use ureq::http::{HeaderMap, Method, Request, Response, StatusCode, Uri};
 use ureq::{Agent, AsSendBody, ResponseExt};
 
 use crate::auth::scope::Scope;
-use crate::auth::transport::{RegistryAuth, transport_error};
+use crate::auth::transport::{RegistryAuth, RegistryAuthSendArgs, transport_error};
 use crate::auth::{Environment, gzip_response, http_agent, read_http_body};
 use crate::error::LoaderError;
 use crate::modload_error::registry_message;
@@ -514,6 +514,51 @@ impl Default for UreqOciRegistryClient {
     }
 }
 
+struct UreqOciRegistryClientGetWithOciAuthArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    loc: &'a0 RegistryLocation,
+    url: &'a1 str,
+    required: &'a2 Scope,
+    resource: OciGet,
+    lookup: Option<(&'a3 str, &'a4 str)>,
+}
+
+struct UreqOciRegistryClientGetOciResponseArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    loc: &'a0 RegistryLocation,
+    url: &'a1 str,
+    required: &'a2 Scope,
+    resource: OciGet,
+    lookup: Option<(&'a3 str, &'a4 str)>,
+}
+
+struct UreqOciRegistryClientSendOciGetArgs<'a0, 'a1, 'a2> {
+    loc: &'a0 RegistryLocation,
+    url: &'a1 str,
+    required: &'a2 Scope,
+    resource: OciGet,
+}
+
+struct UreqOciRegistryClientSendOciRequestArgs<'a0, 'a1, 'a2> {
+    loc: &'a0 RegistryLocation,
+    required: &'a1 Scope,
+    request: Request<Option<&'a2 [u8]>>,
+    replayable: bool,
+}
+
+struct UreqOciRegistryClientExecuteOciRequestArgs<'a0, 'a1, 'a2, 'a3> {
+    loc: &'a0 RegistryLocation,
+    required: &'a1 Scope,
+    request: Request<Option<&'a2 [u8]>>,
+    replayable: bool,
+    expected: &'a3 [StatusCode],
+}
+
+struct UreqOciRegistryClientUploadBlobArgs<'a0, 'a1, 'a2> {
+    loc: &'a0 RegistryLocation,
+    desc: &'a1 OciDescriptor,
+    bytes: &'a2 [u8],
+    replayable: bool,
+}
+
 impl UreqOciRegistryClient {
     /// Creates an OCI client using the supplied [`CueRegistryConfig`], with credentials from
     /// this process's environment (`cue login` tokens, then Docker config).
@@ -576,13 +621,21 @@ impl UreqOciRegistryClient {
 
     fn get_with_oci_auth(
         &self,
-        loc: &RegistryLocation,
-        url: &str,
-        required: &Scope,
-        resource: OciGet,
-        lookup: Option<(&str, &str)>,
+        UreqOciRegistryClientGetWithOciAuthArgs {
+            loc,
+            url,
+            required,
+            resource,
+            lookup,
+        }: UreqOciRegistryClientGetWithOciAuthArgs<'_, '_, '_, '_, '_>,
     ) -> Result<(Vec<u8>, HeaderMap, Uri), LoaderError> {
-        let mut resp = self.get_oci_response(loc, url, required, resource, lookup)?;
+        let mut resp = self.get_oci_response(UreqOciRegistryClientGetOciResponseArgs {
+            loc,
+            url,
+            required,
+            resource,
+            lookup,
+        })?;
         let bytes = read_http_body(&mut resp, MAX_MODULE_BLOB_BYTES).map_err(|e| {
             LoaderError::RegistryError {
                 host: loc.host.clone(),
@@ -602,22 +655,36 @@ impl UreqOciRegistryClient {
 
     fn get_oci_response(
         &self,
-        loc: &RegistryLocation,
-        url: &str,
-        required: &Scope,
-        resource: OciGet,
-        lookup: Option<(&str, &str)>,
+        UreqOciRegistryClientGetOciResponseArgs {
+            loc,
+            url,
+            required,
+            resource,
+            lookup,
+        }: UreqOciRegistryClientGetOciResponseArgs<'_, '_, '_, '_, '_>,
     ) -> Result<Response<ureq::Body>, LoaderError> {
-        let response = self.send_oci_get(loc, url, required, resource)?;
-        check_oci_get(loc, response, resource, lookup)
+        let response = self.send_oci_get(UreqOciRegistryClientSendOciGetArgs {
+            loc,
+            url,
+            required,
+            resource,
+        })?;
+        check_oci_get(CheckOciGetArgs {
+            loc,
+            response,
+            resource,
+            lookup,
+        })
     }
 
     fn send_oci_get(
         &self,
-        loc: &RegistryLocation,
-        url: &str,
-        required: &Scope,
-        resource: OciGet,
+        UreqOciRegistryClientSendOciGetArgs {
+            loc,
+            url,
+            required,
+            resource,
+        }: UreqOciRegistryClientSendOciGetArgs<'_, '_, '_>,
     ) -> Result<Response<ureq::Body>, LoaderError> {
         let mut request = Request::get(url);
         if matches!(resource, OciGet::Manifest | OciGet::Blob) {
@@ -631,15 +698,22 @@ impl UreqOciRegistryClient {
         let request = request
             .body(None)
             .map_err(|error| registry_request_error(loc, error))?;
-        self.send_oci_request(loc, required, request, true)
+        self.send_oci_request(UreqOciRegistryClientSendOciRequestArgs {
+            loc,
+            required,
+            request,
+            replayable: true,
+        })
     }
 
     fn send_oci_request(
         &self,
-        loc: &RegistryLocation,
-        required: &Scope,
-        mut request: Request<Option<&[u8]>>,
-        replayable: bool,
+        UreqOciRegistryClientSendOciRequestArgs {
+            loc,
+            required,
+            mut request,
+            replayable,
+        }: UreqOciRegistryClientSendOciRequestArgs<'_, '_, '_>,
     ) -> Result<Response<ureq::Body>, LoaderError> {
         let method = request.method().clone();
         let operation = match method {
@@ -680,28 +754,33 @@ impl UreqOciRegistryClient {
             // copy an Authorization header injected for the previous request.
             let response = self
                 .auth
-                .send(scheme, host, required, |authorization| {
-                    let (parts, mut body) = request.clone().into_parts();
-                    let mut empty = ();
-                    let body = match &mut body {
-                        Some(bytes) => bytes.as_body(),
-                        None => empty.as_body(),
-                    };
-                    let mut request = Request::from_parts(parts, body);
-                    if let Some(authorization) = authorization {
-                        let value = authorization
-                            .parse()
-                            .map_err(|error| registry_request_error(loc, error))?;
-                        request.headers_mut().insert("authorization", value);
-                    }
-                    let request = self
-                        .agent
-                        .configure_request(request)
-                        .max_redirects(0)
-                        .build();
-                    self.agent
-                        .run(request)
-                        .map_err(|error| tags_error(loc, transport_error(uri, &error)))
+                .send(RegistryAuthSendArgs {
+                    scheme,
+                    host,
+                    required,
+                    send: |authorization| {
+                        let (parts, mut body) = request.clone().into_parts();
+                        let mut empty = ();
+                        let body = match &mut body {
+                            Some(bytes) => bytes.as_body(),
+                            None => empty.as_body(),
+                        };
+                        let mut request = Request::from_parts(parts, body);
+                        if let Some(authorization) = authorization {
+                            let value = authorization
+                                .parse()
+                                .map_err(|error| registry_request_error(loc, error))?;
+                            request.headers_mut().insert("authorization", value);
+                        }
+                        let request = self
+                            .agent
+                            .configure_request(request)
+                            .max_redirects(0)
+                            .build();
+                        self.agent
+                            .run(request)
+                            .map_err(|error| tags_error(loc, transport_error(uri, &error)))
+                    },
                 })
                 .map_err(|error| match error {
                     LoaderError::RegistryError {
@@ -766,17 +845,24 @@ impl UreqOciRegistryClient {
 
     fn execute_oci_request(
         &self,
-        loc: &RegistryLocation,
-        required: &Scope,
-        request: Request<Option<&[u8]>>,
-        replayable: bool,
-        expected: &[StatusCode],
+        UreqOciRegistryClientExecuteOciRequestArgs {
+            loc,
+            required,
+            request,
+            replayable,
+            expected,
+        }: UreqOciRegistryClientExecuteOciRequestArgs<'_, '_, '_, '_>,
     ) -> Result<Response<ureq::Body>, LoaderError> {
         let identity = request
             .headers()
             .get("accept-encoding")
             .is_some_and(|value| value == "identity");
-        let mut response = self.send_oci_request(loc, required, request, replayable)?;
+        let mut response = self.send_oci_request(UreqOciRegistryClientSendOciRequestArgs {
+            loc,
+            required,
+            request,
+            replayable,
+        })?;
         let status = response.status();
         if expected.contains(&status) {
             if identity {
@@ -807,7 +893,13 @@ impl UreqOciRegistryClient {
         check_reference(loc, reference)?;
         let url = format!("{}/manifests/{reference}", repository_url(loc));
         let required = Scope::repository_pull(&loc.repository);
-        let response = self.get_oci_response(loc, &url, &required, OciGet::Manifest, lookup)?;
+        let response = self.get_oci_response(UreqOciRegistryClientGetOciResponseArgs {
+            loc,
+            url: &url,
+            required: &required,
+            resource: OciGet::Manifest,
+            lookup,
+        })?;
         read_raw_manifest(loc, response, reference)
     }
 
@@ -828,7 +920,13 @@ impl UreqOciRegistryClient {
         let request = request
             .body(None)
             .map_err(|error| registry_request_error(loc, error))?;
-        match self.execute_oci_request(loc, &scope, request, true, &[StatusCode::OK]) {
+        match self.execute_oci_request(UreqOciRegistryClientExecuteOciRequestArgs {
+            loc,
+            required: &scope,
+            request,
+            replayable: true,
+            expected: &[StatusCode::OK],
+        }) {
             Ok(response) => {
                 // A tag alone says nothing about its current content. If HEAD omits
                 // the digest, read the manifest before deciding to skip the write.
@@ -868,15 +966,23 @@ impl UreqOciRegistryClient {
             .header("Content-Length", "0")
             .body(None)
             .map_err(|error| registry_request_error(loc, error))?;
-        self.execute_oci_request(loc, scope, request, true, &[StatusCode::ACCEPTED])
+        self.execute_oci_request(UreqOciRegistryClientExecuteOciRequestArgs {
+            loc,
+            required: scope,
+            request,
+            replayable: true,
+            expected: &[StatusCode::ACCEPTED],
+        })
     }
 
     fn upload_blob(
         &self,
-        loc: &RegistryLocation,
-        desc: &OciDescriptor,
-        bytes: &[u8],
-        replayable: bool,
+        UreqOciRegistryClientUploadBlobArgs {
+            loc,
+            desc,
+            bytes,
+            replayable,
+        }: UreqOciRegistryClientUploadBlobArgs<'_, '_, '_>,
     ) -> Result<(), LoaderError> {
         let scope = Scope::repository_push(&loc.repository);
         let response = self.start_blob_upload(loc, &scope)?;
@@ -887,7 +993,13 @@ impl UreqOciRegistryClient {
             .header("Expect", "100-continue")
             .body(Some(bytes))
             .map_err(|error| registry_request_error(loc, error))?;
-        self.execute_oci_request(loc, &scope, request, replayable, &[StatusCode::CREATED])?;
+        self.execute_oci_request(UreqOciRegistryClientExecuteOciRequestArgs {
+            loc,
+            required: &scope,
+            request,
+            replayable,
+            expected: &[StatusCode::CREATED],
+        })?;
         Ok(())
     }
 }
@@ -919,7 +1031,12 @@ impl OciPushClient for UreqOciRegistryClient {
         desc: &OciDescriptor,
         bytes: &[u8],
     ) -> Result<(), LoaderError> {
-        self.upload_blob(loc, desc, bytes, true)
+        self.upload_blob(UreqOciRegistryClientUploadBlobArgs {
+            loc,
+            desc,
+            bytes,
+            replayable: true,
+        })
     }
 
     fn push_module_zip(
@@ -929,7 +1046,12 @@ impl OciPushClient for UreqOciRegistryClient {
         bytes: &[u8],
     ) -> Result<(), LoaderError> {
         // CUE uploads the module ZIP through a section reader without GetBody.
-        self.upload_blob(loc, desc, bytes, bytes.is_empty())
+        self.upload_blob(UreqOciRegistryClientUploadBlobArgs {
+            loc,
+            desc,
+            bytes,
+            replayable: bytes.is_empty(),
+        })
     }
 
     fn push_manifest(&self, loc: &RegistryLocation, bytes: &[u8]) -> Result<(), LoaderError> {
@@ -950,8 +1072,13 @@ impl OciMirrorDestination for UreqOciRegistryClient {
             .header("Accept-Encoding", "identity")
             .body(None)
             .map_err(|error| registry_request_error(loc, error))?;
-        let response = match self.execute_oci_request(loc, &scope, request, true, &[StatusCode::OK])
-        {
+        let response = match self.execute_oci_request(UreqOciRegistryClientExecuteOciRequestArgs {
+            loc,
+            required: &scope,
+            request,
+            replayable: true,
+            expected: &[StatusCode::OK],
+        }) {
             Ok(response) => response,
             Err(LoaderError::RegistryError {
                 status: Some(404), ..
@@ -975,13 +1102,13 @@ impl OciMirrorDestination for UreqOciRegistryClient {
             .header("Range", "bytes=0-0")
             .body(None)
             .map_err(|error| registry_request_error(loc, error))?;
-        let response = self.execute_oci_request(
+        let response = self.execute_oci_request(UreqOciRegistryClientExecuteOciRequestArgs {
             loc,
-            &scope,
+            required: &scope,
             request,
-            true,
-            &[StatusCode::OK, StatusCode::PARTIAL_CONTENT],
-        )?;
+            replayable: true,
+            expected: &[StatusCode::OK, StatusCode::PARTIAL_CONTENT],
+        })?;
         let size = ranged_blob_size(loc, &response)?;
         response_digest(loc, &response, &digest)?;
         Ok(Some(size))
@@ -1019,7 +1146,13 @@ impl OciMirrorDestination for UreqOciRegistryClient {
             .header("Expect", "100-continue")
             .body(Some(bytes))
             .map_err(|error| registry_request_error(loc, error))?;
-        self.execute_oci_request(loc, &scope, request, true, &[StatusCode::CREATED])?;
+        self.execute_oci_request(UreqOciRegistryClientExecuteOciRequestArgs {
+            loc,
+            required: &scope,
+            request,
+            replayable: true,
+            expected: &[StatusCode::CREATED],
+        })?;
         Ok(())
     }
 }
@@ -1085,17 +1218,18 @@ impl OciRegistryClient for UreqOciRegistryClient {
             if !seen.insert(next.clone()) {
                 return Err(tags_error(&loc, "repeated pagination URL".to_owned()));
             }
-            let (bytes, headers, response_url) = match self.get_with_oci_auth(
-                &loc,
-                &next,
-                required,
-                OciGet::Tags,
-                Some((base_module, "")),
-            ) {
-                Ok(response) => response,
-                Err(LoaderError::ModuleNotFound { .. }) => break,
-                Err(error) => return Err(error),
-            };
+            let (bytes, headers, response_url) =
+                match self.get_with_oci_auth(UreqOciRegistryClientGetWithOciAuthArgs {
+                    loc: &loc,
+                    url: &next,
+                    required,
+                    resource: OciGet::Tags,
+                    lookup: Some((base_module, "")),
+                }) {
+                    Ok(response) => response,
+                    Err(LoaderError::ModuleNotFound { .. }) => break,
+                    Err(error) => return Err(error),
+                };
             let parsed: TagsListResponse = serde_json::from_slice(&bytes).map_err(|error| {
                 tags_error(
                     &loc,
@@ -1176,7 +1310,13 @@ impl UreqOciRegistryClient {
         check_repository(loc)?;
         let url = format!("{}/blobs/{digest}", repository_url(loc));
         let required = Scope::repository_pull(&loc.repository);
-        let (bytes, _, _) = self.get_with_oci_auth(loc, &url, &required, OciGet::Blob, None)?;
+        let (bytes, _, _) = self.get_with_oci_auth(UreqOciRegistryClientGetWithOciAuthArgs {
+            loc,
+            url: &url,
+            required: &required,
+            resource: OciGet::Blob,
+            lookup: None,
+        })?;
         Ok(bytes)
     }
 }
@@ -1584,24 +1724,33 @@ const BADLY_FORMED_DIGEST: &str = "invalid OCI request: digest invalid: badly fo
 /// ociclient's error when content does not match its digest.
 pub(crate) const DIGEST_MISMATCH: &str = "digest mismatch when reading blob";
 
+struct CheckOciGetArgs<'a0, 'a1, 'a2> {
+    loc: &'a0 RegistryLocation,
+    response: Response<ureq::Body>,
+    resource: OciGet,
+    lookup: Option<(&'a1 str, &'a2 str)>,
+}
+
 /// Checks the response to an OCI GET, mapping a missing module version to
 /// `ModuleNotFound` when `lookup` names it.
 fn check_oci_get(
-    loc: &RegistryLocation,
-    mut response: Response<ureq::Body>,
-    resource: OciGet,
-    lookup: Option<(&str, &str)>,
+    CheckOciGetArgs {
+        loc,
+        mut response,
+        resource,
+        lookup,
+    }: CheckOciGetArgs<'_, '_, '_>,
 ) -> Result<Response<ureq::Body>, LoaderError> {
     let status = response.status();
     if !status.is_success() {
         let body = read_http_body(&mut response, 64 * 1024).unwrap_or_default();
-        return Err(oci_get_error(
+        return Err(oci_get_error(OciGetErrorArgs {
             loc,
             status,
-            &body,
-            response.headers(),
+            body: &body,
+            headers: response.headers(),
             lookup,
-        ));
+        }));
     }
     if status != StatusCode::OK {
         return Err(LoaderError::RegistryError {
@@ -1616,12 +1765,22 @@ fn check_oci_get(
     Ok(response)
 }
 
-fn oci_get_error(
-    loc: &RegistryLocation,
+struct OciGetErrorArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    loc: &'a0 RegistryLocation,
     status: StatusCode,
-    body: &[u8],
-    headers: &HeaderMap,
-    lookup: Option<(&str, &str)>,
+    body: &'a1 [u8],
+    headers: &'a2 HeaderMap,
+    lookup: Option<(&'a3 str, &'a4 str)>,
+}
+
+fn oci_get_error(
+    OciGetErrorArgs {
+        loc,
+        status,
+        body,
+        headers,
+        lookup,
+    }: OciGetErrorArgs<'_, '_, '_, '_, '_>,
 ) -> LoaderError {
     let oci = first_wire_error(body, headers);
     if let Some((module, version)) = lookup
@@ -1639,7 +1798,12 @@ fn oci_get_error(
     LoaderError::RegistryError {
         host: loc.host.clone(),
         status: Some(status.as_u16()),
-        message: http_error_message_with_oci(status, body, oci.as_ref(), headers),
+        message: http_error_message_with_oci(HttpErrorMessageWithOciArgs {
+            status,
+            body,
+            oci: oci.as_ref(),
+            headers,
+        }),
     }
 }
 
@@ -1651,7 +1815,12 @@ fn has_wire_error(body: &[u8], headers: &HeaderMap, code: &str) -> bool {
 
 pub(crate) fn http_error_message(status: StatusCode, body: &[u8], headers: &HeaderMap) -> String {
     let oci = first_wire_error(body, headers);
-    http_error_message_with_oci(status, body, oci.as_ref(), headers)
+    http_error_message_with_oci(HttpErrorMessageWithOciArgs {
+        status,
+        body,
+        oci: oci.as_ref(),
+        headers,
+    })
 }
 
 /// Formats an HTTP error from its raw body, without OCI error parsing, as Go's
@@ -1661,7 +1830,12 @@ pub(crate) fn http_error_raw_message(
     body: &[u8],
     headers: &HeaderMap,
 ) -> String {
-    http_error_message_with_oci(status, body, None, headers)
+    http_error_message_with_oci(HttpErrorMessageWithOciArgs {
+        status,
+        body,
+        oci: None,
+        headers,
+    })
 }
 
 fn first_wire_error(body: &[u8], headers: &HeaderMap) -> Option<WireError> {
@@ -1697,12 +1871,21 @@ fn is_json_media_type(content_type: &str) -> bool {
         .is_some_and(|subtype| subtype.split('+').any(|part| part == "json"))
 }
 
+struct HttpErrorMessageWithOciArgs<'a0, 'a1, 'a2> {
+    status: StatusCode,
+    body: &'a0 [u8],
+    oci: Option<&'a1 WireError>,
+    headers: &'a2 HeaderMap,
+}
+
 /// Ports Go's `modregistry.registryHTTPError.Error`.
 fn http_error_message_with_oci(
-    status: StatusCode,
-    body: &[u8],
-    oci: Option<&WireError>,
-    headers: &HeaderMap,
+    HttpErrorMessageWithOciArgs {
+        status,
+        body,
+        oci,
+        headers,
+    }: HttpErrorMessageWithOciArgs<'_, '_, '_>,
 ) -> String {
     let reason = status.canonical_reason().unwrap_or_default();
     let mut message = format!("{} {reason}", status.as_u16());
@@ -1822,7 +2005,12 @@ mod tests {
             message: "Too Many Requests".to_owned(),
         };
         assert_eq!(
-            http_error_message_with_oci(StatusCode::TOO_MANY_REQUESTS, b"", Some(&oci), &headers),
+            http_error_message_with_oci(HttpErrorMessageWithOciArgs {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                body: b"",
+                oci: Some(&oci),
+                headers: &headers
+            }),
             "429 Too Many Requests (retry after 1m5s)"
         );
         assert_eq!(

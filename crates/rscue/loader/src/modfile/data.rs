@@ -76,13 +76,18 @@ pub(super) fn validate(
             diag.message.clone()
         };
         return Err(LoaderError::PlainDiagnostic(syntax_error(
-            path, source, offset, &message,
+            SyntaxErrorArgs {
+                path,
+                source,
+                offset,
+                message: &message,
+            },
         )));
     }
     for id in arena.import_decls(parsed.imports) {
         data.disallow(arena.import_decl(*id).span, "imports");
     }
-    data.decls(arena.decl_list(parsed.decls), true);
+    data.decls(arena.decl_list(parsed.decls), Active::Yes);
     if let Some(package) = parsed.package {
         data.disallow(package.name.span, "references");
     }
@@ -92,7 +97,14 @@ pub(super) fn validate(
             .syntax
             .iter()
             .take(11)
-            .map(|(span, message)| syntax_error(path, source, span.start as usize, message))
+            .map(|(span, message)| {
+                syntax_error(SyntaxErrorArgs {
+                    path,
+                    source,
+                    offset: span.start as usize,
+                    message,
+                })
+            })
             .collect::<Vec<_>>()
             .join("\n");
         return Err(LoaderError::PlainDiagnostic(diagnostics));
@@ -132,30 +144,80 @@ pub(super) fn validate(
     Err(LoaderError::PlainDiagnostic(diagnostics))
 }
 
+/// Arguments for [`decode`].
+pub(super) struct DecodeArgs<'a0, 'a1, 'a2, 'a3> {
+    /// The `path` argument.
+    pub(super) path: &'a0 Path,
+    /// The `source` argument.
+    pub(super) source: &'a1 str,
+    /// The `file` argument.
+    pub(super) file: &'a2 rscue_parser::File,
+    /// The `arena` argument.
+    pub(super) arena: &'a3 AstArena,
+}
+
 pub(super) fn decode(
-    path: &Path,
-    source: &str,
-    file: &rscue_parser::File,
-    arena: &AstArena,
+    DecodeArgs {
+        path,
+        source,
+        file,
+        arena,
+    }: DecodeArgs<'_, '_, '_, '_>,
 ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
-    decode_root(path, source, file, arena, false)
+    decode_root(DecodeRootArgs {
+        path,
+        source,
+        file,
+        arena,
+        legacy: false,
+    })
+}
+
+/// Arguments for [`decode_legacy`].
+pub(super) struct DecodeLegacyArgs<'a0, 'a1, 'a2, 'a3> {
+    /// The `path` argument.
+    pub(super) path: &'a0 Path,
+    /// The `source` argument.
+    pub(super) source: &'a1 str,
+    /// The `file` argument.
+    pub(super) file: &'a2 rscue_parser::File,
+    /// The `arena` argument.
+    pub(super) arena: &'a3 AstArena,
 }
 
 pub(super) fn decode_legacy(
-    path: &Path,
-    source: &str,
-    file: &rscue_parser::File,
-    arena: &AstArena,
+    DecodeLegacyArgs {
+        path,
+        source,
+        file,
+        arena,
+    }: DecodeLegacyArgs<'_, '_, '_, '_>,
 ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
-    decode_root(path, source, file, arena, true)
+    decode_root(DecodeRootArgs {
+        path,
+        source,
+        file,
+        arena,
+        legacy: true,
+    })
+}
+
+struct DecodeRootArgs<'a0, 'a1, 'a2, 'a3> {
+    path: &'a0 Path,
+    source: &'a1 str,
+    file: &'a2 rscue_parser::File,
+    arena: &'a3 AstArena,
+    legacy: bool,
 }
 
 fn decode_root(
-    path: &Path,
-    source: &str,
-    file: &rscue_parser::File,
-    arena: &AstArena,
-    legacy: bool,
+    DecodeRootArgs {
+        path,
+        source,
+        file,
+        arena,
+        legacy,
+    }: DecodeRootArgs<'_, '_, '_, '_>,
 ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
     let mut decoder = Decoder {
         path,
@@ -693,7 +755,21 @@ fn line_column(source: &str, offset: usize) -> (usize, usize) {
     (line, column)
 }
 
-fn syntax_error(path: &Path, source: &str, offset: usize, message: &str) -> String {
+struct SyntaxErrorArgs<'a0, 'a1, 'a2> {
+    path: &'a0 Path,
+    source: &'a1 str,
+    offset: usize,
+    message: &'a2 str,
+}
+
+fn syntax_error(
+    SyntaxErrorArgs {
+        path,
+        source,
+        offset,
+        message,
+    }: SyntaxErrorArgs<'_, '_, '_>,
+) -> String {
     format!(
         "invalid module file syntax: {message}:\n    {}",
         location(path, source, offset)
@@ -713,13 +789,27 @@ struct DataMode<'a> {
     present: Option<BTreeSet<String>>,
 }
 
+struct DataModeCheckSignArgs<'a0> {
+    span: Span,
+    sign: char,
+    operand: &'a0 Expr,
+    active: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Active {
+    Yes,
+    No,
+}
+
 impl DataMode<'_> {
     fn disallow(&mut self, span: Span, kind: &str) {
         self.syntax
             .push((span, format!("{kind} not allowed in data mode")));
     }
 
-    fn decls(&mut self, decls: &[DeclId], active: bool) {
+    fn decls(&mut self, decls: &[DeclId], active: Active) {
+        let active = matches!(active, Active::Yes);
         for decl in decls {
             match self.arena.decl(*decl) {
                 Decl::Field(id) => {
@@ -758,13 +848,19 @@ impl DataMode<'_> {
                             }
                         }
                     }
-                    self.expr(self.arena.expr(field.value), active);
+                    self.expr(
+                        self.arena.expr(field.value),
+                        if active { Active::Yes } else { Active::No },
+                    );
                     self.field_path.truncate(path_len);
                 }
                 Decl::Ellipsis(ellipsis) => self.disallow(ellipsis.span, "ellipsis"),
                 Decl::Let(binding) => self.disallow(binding.span, "references"),
                 Decl::Embedding(embedding) => match &embedding.kind {
-                    EmbeddingKind::Expr(expr) => self.expr(self.arena.expr(*expr), active),
+                    EmbeddingKind::Expr(expr) => self.expr(
+                        self.arena.expr(*expr),
+                        if active { Active::Yes } else { Active::No },
+                    ),
                     EmbeddingKind::Comprehension(comp) => self.disallow(comp.span, "expressions"),
                 },
                 Decl::Attr(_) | Decl::Bad(_) => {}
@@ -772,7 +868,8 @@ impl DataMode<'_> {
         }
     }
 
-    fn expr(&mut self, expr: &Expr, active: bool) {
+    fn expr(&mut self, expr: &Expr, active: Active) {
+        let active = matches!(active, Active::Yes);
         let span = expr.span();
         match expr {
             Expr::Struct(body) => {
@@ -782,7 +879,10 @@ impl DataMode<'_> {
                         "closed literals require @experiment(openlists)".into(),
                     ));
                 } else {
-                    self.decls(self.arena.decl_list(body.decls), active);
+                    self.decls(
+                        self.arena.decl_list(body.decls),
+                        if active { Active::Yes } else { Active::No },
+                    );
                 }
             }
             Expr::List(list) => {
@@ -797,7 +897,10 @@ impl DataMode<'_> {
                     }
                     let _ = write!(self.field_path, "{index}");
                     self.list_indices.push((path_len, self.field_path.len()));
-                    self.expr(self.arena.expr(*elem), active);
+                    self.expr(
+                        self.arena.expr(*elem),
+                        if active { Active::Yes } else { Active::No },
+                    );
                     self.list_indices.pop();
                     self.field_path.truncate(path_len);
                 }
@@ -819,7 +922,12 @@ impl DataMode<'_> {
             Expr::Unary { op, expr, .. } => match op {
                 UnaryOp::Plus | UnaryOp::Neg => {
                     let sign = if *op == UnaryOp::Neg { '-' } else { '+' };
-                    self.check_sign(span, sign, self.arena.expr(*expr), active);
+                    self.check_sign(DataModeCheckSignArgs {
+                        span,
+                        sign,
+                        operand: self.arena.expr(*expr),
+                        active,
+                    });
                 }
                 UnaryOp::Default => self.disallow(span, "default values"),
                 UnaryOp::Lt
@@ -835,7 +943,15 @@ impl DataMode<'_> {
         }
     }
 
-    fn check_sign(&mut self, span: Span, sign: char, operand: &Expr, active: bool) {
+    fn check_sign(
+        &mut self,
+        DataModeCheckSignArgs {
+            span,
+            sign,
+            operand,
+            active,
+        }: DataModeCheckSignArgs<'_>,
+    ) {
         let (literal, kind) = match operand {
             Expr::Int(value) => return self.check_number(value.raw, value.span),
             Expr::Float(value) => return self.check_number(value.raw, value.span),

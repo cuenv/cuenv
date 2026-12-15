@@ -14,22 +14,45 @@ pub fn label(name: &str) -> String {
     if !name.starts_with('_') && is_valid_cue_package_ident(name) {
         name.to_owned()
     } else {
-        quote(name.as_bytes(), '"', false)
+        quote(name.as_bytes(), '"', Multiline::No)
     }
 }
 
 /// CUE's `exporter.string` uses multiline form for values containing a newline.
 pub fn string(value: &str) -> String {
-    quote(value.as_bytes(), '"', value.contains('\n'))
+    quote(
+        value.as_bytes(),
+        '"',
+        if value.contains('\n') {
+            Multiline::Yes
+        } else {
+            Multiline::No
+        },
+    )
 }
 
 /// CUE's `exporter.bytes` uses single quotes and the same multiline rule.
 pub fn bytes(value: &[u8]) -> String {
-    quote(value, '\'', value.contains(&b'\n'))
+    quote(
+        value,
+        '\'',
+        if value.contains(&b'\n') {
+            Multiline::Yes
+        } else {
+            Multiline::No
+        },
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Multiline {
+    Yes,
+    No,
 }
 
 /// CUE's `literal.Form.Append` and `appendEscapedRune`, before reindentation.
-fn quote(value: &[u8], delimiter: char, multiline: bool) -> String {
+fn quote(value: &[u8], delimiter: char, multiline: Multiline) -> String {
+    let multiline = matches!(multiline, Multiline::Yes);
     let delim = delimiter.to_string().repeat(if multiline { 3 } else { 1 });
     let hashes = if multiline {
         "#".repeat(required_hash_count(value, delimiter as u8))

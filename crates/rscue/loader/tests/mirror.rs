@@ -3,10 +3,10 @@
     clippy::unwrap_used,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
-use rscue_loader::mirror::{MirrorOptions, mirror};
+use rscue_loader::mirror::{MirrorArgs, MirrorOptions, mirror};
 use rscue_loader::module::parse_version;
-use rscue_loader::publish::put_module;
-use rscue_loader::testing::MockRegistry;
+use rscue_loader::publish::{PutModuleArgs, put_module};
+use rscue_loader::testing::{MockRegistry, MockRegistryRespondToOciRequestArgs};
 use rscue_loader::{CueRegistryConfig, OciMirrorSource, OciRegistryClient, UreqOciRegistryClient};
 
 fn client(host: &str) -> UreqOciRegistryClient {
@@ -49,22 +49,28 @@ fn copies_the_go_manifest_and_blobs_unchanged_to_a_different_location() {
     let destination_client = client(&format!("{}/copy", destination.host()));
     let version = parse_version("example.com/publish@v0.1.0").unwrap();
     let zip = include_bytes!("fixtures/publish/module.zip");
-    put_module(&source_client, &version, zip, None).unwrap();
+    put_module(PutModuleArgs {
+        client: &source_client,
+        module: &version,
+        zip_bytes: zip,
+        metadata: None,
+    })
+    .unwrap();
 
     let mut output = String::new();
-    mirror(
-        &source_client,
-        &destination_client,
-        &[version],
-        MirrorOptions {
+    mirror(MirrorArgs {
+        source: &source_client,
+        destination: &destination_client,
+        versions: &[version],
+        options: MirrorOptions {
             follow_dependencies: true,
             dry_run: false,
         },
-        |line| {
+        report: |line| {
             output.push_str(line);
             Ok(())
         },
-    )
+    })
     .unwrap();
 
     assert_eq!(output, "mirroring example.com/publish@v0.1.0\n");
@@ -105,19 +111,19 @@ fn copies_dependencies_depth_first_before_the_requested_version() {
         source.push_module(repository, "v0.5.0", &[("cue.mod/module.cue", module_file)]);
     }
     let mut output = String::new();
-    mirror(
-        &client(&source.host()),
-        &client(&destination.host()),
-        &[parse_version("example.com@v0.5.0").unwrap()],
-        MirrorOptions {
+    mirror(MirrorArgs {
+        source: &client(&source.host()),
+        destination: &client(&destination.host()),
+        versions: &[parse_version("example.com@v0.5.0").unwrap()],
+        options: MirrorOptions {
             follow_dependencies: true,
             dry_run: false,
         },
-        |line| {
+        report: |line| {
             output.push_str(line);
             Ok(())
         },
-    )
+    })
     .unwrap();
 
     assert_eq!(
@@ -139,8 +145,20 @@ fn copies_referrers_by_digest_even_when_the_module_is_already_present() {
     let destination_client = client(&destination.host());
     let version = parse_version("example.com/publish@v0.1.0").unwrap();
     let zip = include_bytes!("fixtures/publish/module.zip");
-    let published = put_module(&source_client, &version, zip, None).unwrap();
-    put_module(&destination_client, &version, zip, None).unwrap();
+    let published = put_module(PutModuleArgs {
+        client: &source_client,
+        module: &version,
+        zip_bytes: zip,
+        metadata: None,
+    })
+    .unwrap();
+    put_module(PutModuleArgs {
+        client: &destination_client,
+        module: &version,
+        zip_bytes: zip,
+        metadata: None,
+    })
+    .unwrap();
 
     let module = include_bytes!("fixtures/publish/manifest.json");
     let mut referrer: serde_json::Value = serde_json::from_slice(module).unwrap();
@@ -166,16 +184,16 @@ fn copies_referrers_by_digest_even_when_the_module_is_already_present() {
         .push_manifest(&location, &serde_json::to_vec(&index).unwrap())
         .unwrap();
 
-    mirror(
-        &source_client,
-        &destination_client,
-        std::slice::from_ref(&version),
-        MirrorOptions {
+    mirror(MirrorArgs {
+        source: &source_client,
+        destination: &destination_client,
+        versions: std::slice::from_ref(&version),
+        options: MirrorOptions {
             follow_dependencies: true,
             dry_run: false,
         },
-        |_| Ok(()),
-    )
+        report: |_| Ok(()),
+    })
     .unwrap();
 
     assert_eq!(
@@ -211,10 +229,21 @@ fn reports_a_mismatched_destination_blob_size() {
     let destination_client = client(&destination.host());
     let version = parse_version("example.com/publish@v0.1.0").unwrap();
     let zip = include_bytes!("fixtures/publish/module.zip");
-    let mut location = put_module(&source_client, &version, zip, None)
-        .unwrap()
-        .location;
-    put_module(&destination_client, &version, zip, None).unwrap();
+    let mut location = put_module(PutModuleArgs {
+        client: &source_client,
+        module: &version,
+        zip_bytes: zip,
+        metadata: None,
+    })
+    .unwrap()
+    .location;
+    put_module(PutModuleArgs {
+        client: &destination_client,
+        module: &version,
+        zip_bytes: zip,
+        metadata: None,
+    })
+    .unwrap();
     let mut manifest: serde_json::Value =
         serde_json::from_slice(include_bytes!("fixtures/publish/manifest.json")).unwrap();
     manifest["config"]["size"] = 3.into();
@@ -223,16 +252,16 @@ fn reports_a_mismatched_destination_blob_size() {
         .push_manifest(&location, &serde_json::to_vec(&manifest).unwrap())
         .unwrap();
 
-    let error = mirror(
-        &source_client,
-        &destination_client,
-        &[parse_version("example.com/publish@v0.1.1").unwrap()],
-        MirrorOptions {
+    let error = mirror(MirrorArgs {
+        source: &source_client,
+        destination: &destination_client,
+        versions: &[parse_version("example.com/publish@v0.1.1").unwrap()],
+        options: MirrorOptions {
             follow_dependencies: true,
             dry_run: false,
         },
-        |_| Ok(()),
-    )
+        report: |_| Ok(()),
+    })
     .unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -275,12 +304,12 @@ fn reports_a_tag_conflict_at_the_destination() {
 fn reports_that_a_module_cannot_be_resolved_at_the_destination() {
     let source = MockRegistry::start();
     let version = parse_version("example.com/publish@v0.1.0").unwrap();
-    put_module(
-        &client(&source.host()),
-        &version,
-        include_bytes!("fixtures/publish/module.zip"),
-        None,
-    )
+    put_module(PutModuleArgs {
+        client: &client(&source.host()),
+        module: &version,
+        zip_bytes: include_bytes!("fixtures/publish/module.zip"),
+        metadata: None,
+    })
     .unwrap();
 
     assert_eq!(
@@ -294,16 +323,16 @@ fn reports_that_a_module_cannot_be_resolved_at_the_destination() {
 }
 
 fn mirror_error(source: &MockRegistry, destination: &str) -> String {
-    mirror(
-        &client(&source.host()),
-        &client(destination),
-        &[parse_version("example.com/publish@v0.1.0").unwrap()],
-        MirrorOptions {
+    mirror(MirrorArgs {
+        source: &client(&source.host()),
+        destination: &client(destination),
+        versions: &[parse_version("example.com/publish@v0.1.0").unwrap()],
+        options: MirrorOptions {
             follow_dependencies: true,
             dry_run: false,
         },
-        |_| Ok(()),
-    )
+        report: |_| Ok(()),
+    })
     .unwrap_err()
     .to_string()
 }
@@ -324,8 +353,20 @@ impl ReferrerFixture {
         let destination = MockRegistry::start();
         let version = parse_version("example.com/publish@v0.1.0").unwrap();
         let zip = include_bytes!("fixtures/publish/module.zip");
-        let published = put_module(&client(&source.host()), &version, zip, None).unwrap();
-        put_module(&client(&destination.host()), &version, zip, None).unwrap();
+        let published = put_module(PutModuleArgs {
+            client: &client(&source.host()),
+            module: &version,
+            zip_bytes: zip,
+            metadata: None,
+        })
+        .unwrap();
+        put_module(PutModuleArgs {
+            client: &client(&destination.host()),
+            module: &version,
+            zip_bytes: zip,
+            metadata: None,
+        })
+        .unwrap();
         Self {
             source,
             destination,
@@ -343,13 +384,14 @@ impl ReferrerFixture {
             "mediaType": OCI_INDEX,
             "manifests": [{ "mediaType": OCI_MANIFEST, "digest": digest, "size": size }],
         });
-        self.source.respond_to_oci_request(
-            "GET",
-            &self.list_path(),
-            "200 OK",
-            &[("Content-Type", OCI_INDEX)],
-            &serde_json::to_vec(&index).unwrap(),
-        );
+        self.source
+            .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+                method: "GET",
+                path: &self.list_path(),
+                status: "200 OK",
+                headers: &[("Content-Type", OCI_INDEX)],
+                body: &serde_json::to_vec(&index).unwrap(),
+            });
     }
 
     fn error(&self) -> String {
@@ -373,17 +415,19 @@ fn reports_a_truncated_referrer_manifest_body() {
     let fixture = ReferrerFixture::new();
     let manifest = referrer_manifest();
     fixture.list(REFERRER_DIGEST, manifest.len());
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}"),
-        "200 OK",
-        &[
-            ("Content-Type", OCI_MANIFEST),
-            ("Docker-Content-Digest", REFERRER_DIGEST),
-            ("Content-Length", &(manifest.len() + 10).to_string()),
-        ],
-        manifest.as_bytes(),
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}"),
+            status: "200 OK",
+            headers: &[
+                ("Content-Type", OCI_MANIFEST),
+                ("Docker-Content-Digest", REFERRER_DIGEST),
+                ("Content-Length", &(manifest.len() + 10).to_string()),
+            ],
+            body: manifest.as_bytes(),
+        });
 
     assert_eq!(
         fixture.error(),
@@ -396,13 +440,15 @@ fn reports_a_truncated_referrer_manifest_body() {
 #[test]
 fn reports_a_referrers_list_error() {
     let fixture = ReferrerFixture::new();
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &fixture.list_path(),
-        "400 Bad Request",
-        &[("Content-Type", "application/json")],
-        br#"{"errors":[{"code":"UNSUPPORTED","message":"referrer listing disabled"}]}"#,
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &fixture.list_path(),
+            status: "400 Bad Request",
+            headers: &[("Content-Type", "application/json")],
+            body: br#"{"errors":[{"code":"UNSUPPORTED","message":"referrer listing disabled"}]}"#,
+        });
 
     assert_eq!(
         fixture.error(),
@@ -415,13 +461,15 @@ fn reports_a_missing_referrer_manifest() {
     let fixture = ReferrerFixture::new();
     let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     fixture.list(digest, referrer_manifest().len());
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/manifests/{digest}"),
-        "404 Not Found",
-        &[("Content-Type", "application/json")],
-        br#"{"errors":[{"code":"MANIFEST_UNKNOWN"}]}"#,
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/manifests/{digest}"),
+            status: "404 Not Found",
+            headers: &[("Content-Type", "application/json")],
+            body: br#"{"errors":[{"code":"MANIFEST_UNKNOWN"}]}"#,
+        });
 
     assert_eq!(
         fixture.error(),
@@ -436,16 +484,18 @@ fn reports_a_non_json_referrer_manifest() {
     let fixture = ReferrerFixture::new();
     let manifest = referrer_manifest();
     fixture.list(REFERRER_DIGEST, manifest.len());
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}"),
-        "200 OK",
-        &[
-            ("Content-Type", "application/octet-stream"),
-            ("Docker-Content-Digest", REFERRER_DIGEST),
-        ],
-        manifest.as_bytes(),
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}"),
+            status: "200 OK",
+            headers: &[
+                ("Content-Type", "application/octet-stream"),
+                ("Docker-Content-Digest", REFERRER_DIGEST),
+            ],
+            body: manifest.as_bytes(),
+        });
 
     assert_eq!(
         fixture.error(),
@@ -466,23 +516,27 @@ fn reports_a_missing_blob_referenced_by_a_referrer() {
     );
     let digest = "sha256:c8d403c40fdb6e3460849c6ac5bc229fba82edacc12ad6e0da9da456e07ef643";
     fixture.list(digest, manifest.len());
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/manifests/{digest}"),
-        "200 OK",
-        &[
-            ("Content-Type", OCI_MANIFEST),
-            ("Docker-Content-Digest", digest),
-        ],
-        manifest.as_bytes(),
-    );
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/blobs/{blob_digest}"),
-        "404 Not Found",
-        &[("Content-Type", "application/json")],
-        br#"{"errors":[{"code":"BLOB_UNKNOWN"}]}"#,
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/manifests/{digest}"),
+            status: "200 OK",
+            headers: &[
+                ("Content-Type", OCI_MANIFEST),
+                ("Docker-Content-Digest", digest),
+            ],
+            body: manifest.as_bytes(),
+        });
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/blobs/{blob_digest}"),
+            status: "404 Not Found",
+            headers: &[("Content-Type", "application/json")],
+            body: br#"{"errors":[{"code":"BLOB_UNKNOWN"}]}"#,
+        });
 
     assert_eq!(
         fixture.error(),
@@ -498,23 +552,27 @@ fn reports_a_referrer_manifest_push_error() {
     let manifest = referrer_manifest();
     let path = format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}");
     fixture.list(REFERRER_DIGEST, manifest.len());
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &path,
-        "200 OK",
-        &[
-            ("Content-Type", OCI_MANIFEST),
-            ("Docker-Content-Digest", REFERRER_DIGEST),
-        ],
-        manifest.as_bytes(),
-    );
-    fixture.destination.respond_to_oci_request(
-        "PUT",
-        &path,
-        "403 Forbidden",
-        &[("Content-Type", "application/json")],
-        br#"{"errors":[{"code":"DENIED","message":"referrer push disabled"}]}"#,
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &path,
+            status: "200 OK",
+            headers: &[
+                ("Content-Type", OCI_MANIFEST),
+                ("Docker-Content-Digest", REFERRER_DIGEST),
+            ],
+            body: manifest.as_bytes(),
+        });
+    fixture
+        .destination
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "PUT",
+            path: &path,
+            status: "403 Forbidden",
+            headers: &[("Content-Type", "application/json")],
+            body: br#"{"errors":[{"code":"DENIED","message":"referrer push disabled"}]}"#,
+        });
 
     assert_eq!(
         fixture.error(),
@@ -527,15 +585,22 @@ fn reports_a_referrer_manifest_push_error() {
 impl ReferrerFixture {
     fn fall_back_to_tag(&self, status: &'static str, content_type: &str, body: &[u8]) {
         self.source
-            .respond_to_oci_request("GET", &self.list_path(), "404 Not Found", &[], b"");
+            .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+                method: "GET",
+                path: &self.list_path(),
+                status: "404 Not Found",
+                headers: &[],
+                body: b"",
+            });
         let tag = self.module_digest.replace(':', "-");
-        self.source.respond_to_oci_request(
-            "GET",
-            &format!("{REPOSITORY_API}/manifests/{tag}"),
-            status,
-            &[("Content-Type", content_type)],
-            body,
-        );
+        self.source
+            .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+                method: "GET",
+                path: &format!("{REPOSITORY_API}/manifests/{tag}"),
+                status,
+                headers: &[("Content-Type", content_type)],
+                body,
+            });
     }
 }
 
@@ -581,16 +646,18 @@ fn reports_a_plain_referrers_tag_404() {
 fn lists_referrers_without_a_page_size() {
     let fixture = ReferrerFixture::new();
     fixture.list(REFERRER_DIGEST, 0);
-    fixture.destination.respond_to_oci_request(
-        "HEAD",
-        &format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}"),
-        "200 OK",
-        &[
-            ("Docker-Content-Digest", REFERRER_DIGEST),
-            ("Content-Length", "0"),
-        ],
-        b"",
-    );
+    fixture
+        .destination
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "HEAD",
+            path: &format!("{REPOSITORY_API}/manifests/{REFERRER_DIGEST}"),
+            status: "200 OK",
+            headers: &[
+                ("Docker-Content-Digest", REFERRER_DIGEST),
+                ("Content-Length", "0"),
+            ],
+            body: b"",
+        });
 
     mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
 
@@ -616,16 +683,18 @@ fn reports_an_image_index_referrer_as_a_badly_formed_config_digest() {
         hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&index))
     );
     fixture.list(&digest, index.len());
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/manifests/{digest}"),
-        "200 OK",
-        &[
-            ("Content-Type", OCI_INDEX),
-            ("Docker-Content-Digest", &digest),
-        ],
-        &index,
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/manifests/{digest}"),
+            status: "200 OK",
+            headers: &[
+                ("Content-Type", OCI_INDEX),
+                ("Docker-Content-Digest", &digest),
+            ],
+            body: &index,
+        });
 
     assert_eq!(
         fixture.error(),
@@ -641,33 +710,39 @@ fn dry_run_reports_a_corrupt_source_blob_after_the_other_blobs() {
     let destination = MockRegistry::start();
     let version = parse_version("example.com/publish@v0.1.0").unwrap();
     let zip = include_bytes!("fixtures/publish/module.zip");
-    put_module(&client(&source.host()), &version, zip, None).unwrap();
+    put_module(PutModuleArgs {
+        client: &client(&source.host()),
+        module: &version,
+        zip_bytes: zip,
+        metadata: None,
+    })
+    .unwrap();
     let zip_digest = "sha256:b23351c4ead4c9a47779993e7da1454caaa1425af4272a3a7847de89ee0343d8";
-    source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/blobs/{zip_digest}"),
-        "200 OK",
-        &[
+    source.respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+        method: "GET",
+        path: &format!("{REPOSITORY_API}/blobs/{zip_digest}"),
+        status: "200 OK",
+        headers: &[
             ("Content-Type", "application/octet-stream"),
             ("Docker-Content-Digest", zip_digest),
         ],
-        b"corrupted!",
-    );
+        body: b"corrupted!",
+    });
 
     let mut output = String::new();
-    let error = mirror(
-        &client(&source.host()),
-        &client(&destination.host()),
-        &[version],
-        MirrorOptions {
+    let error = mirror(MirrorArgs {
+        source: &client(&source.host()),
+        destination: &client(&destination.host()),
+        versions: &[version],
+        options: MirrorOptions {
             follow_dependencies: false,
             dry_run: true,
         },
-        |line| {
+        report: |line| {
             output.push_str(line);
             Ok(())
         },
-    )
+    })
     .unwrap_err();
 
     let host = destination.host();
@@ -689,43 +764,44 @@ fn mirror_error_or_ok(
     source: &MockRegistry,
     destination: &str,
 ) -> Result<(), rscue_loader::modload::TidyError> {
-    mirror(
-        &client(&source.host()),
-        &client(destination),
-        &[parse_version("example.com/publish@v0.1.0").unwrap()],
-        MirrorOptions {
+    mirror(MirrorArgs {
+        source: &client(&source.host()),
+        destination: &client(destination),
+        versions: &[parse_version("example.com/publish@v0.1.0").unwrap()],
+        options: MirrorOptions {
             follow_dependencies: true,
             dry_run: false,
         },
-        |_| Ok(()),
-    )
+        report: |_| Ok(()),
+    })
 }
 
 impl ReferrerFixture {
     fn serve_referrer(&self, digest: &str, body: &[u8]) {
-        self.source.respond_to_oci_request(
-            "GET",
-            &format!("{REPOSITORY_API}/manifests/{digest}"),
-            "200 OK",
-            &[
-                ("Content-Type", OCI_MANIFEST),
-                ("Docker-Content-Digest", digest),
-            ],
-            body,
-        );
+        self.source
+            .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+                method: "GET",
+                path: &format!("{REPOSITORY_API}/manifests/{digest}"),
+                status: "200 OK",
+                headers: &[
+                    ("Content-Type", OCI_MANIFEST),
+                    ("Docker-Content-Digest", digest),
+                ],
+                body,
+            });
     }
 
     fn dry_run_error(&self) -> String {
-        mirror(
-            &client(&self.source.host()),
-            &client(&self.destination.host()),
-            &[parse_version("example.com/publish@v0.1.0").unwrap()],
-            MirrorOptions {
+        mirror(MirrorArgs {
+            source: &client(&self.source.host()),
+            destination: &client(&self.destination.host()),
+            versions: &[parse_version("example.com/publish@v0.1.0").unwrap()],
+            options: MirrorOptions {
                 follow_dependencies: true,
                 dry_run: true,
             },
-            |_| Ok(()),
-        )
+            report: |_| Ok(()),
+        })
         .unwrap_err()
         .to_string()
     }
@@ -781,16 +857,18 @@ fn dry_run_reports_a_corrupt_sha512_blob_of_a_referrer() {
     let digest = sha256_of(manifest.as_bytes());
     fixture.list(&digest, manifest.len());
     fixture.serve_referrer(&digest, manifest.as_bytes());
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/blobs/{blob}"),
-        "200 OK",
-        &[
-            ("Content-Type", "application/octet-stream"),
-            ("Docker-Content-Digest", &blob),
-        ],
-        b"corrupt",
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/blobs/{blob}"),
+            status: "200 OK",
+            headers: &[
+                ("Content-Type", "application/octet-stream"),
+                ("Docker-Content-Digest", &blob),
+            ],
+            body: b"corrupt",
+        });
 
     assert_eq!(
         fixture.dry_run_error(),
@@ -834,16 +912,18 @@ fn reports_a_module_manifest_that_does_not_match_its_digest_header() {
         .source
         .manifest_bytes("example.com/publish", "v0.1.0")
         .unwrap();
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/manifests/v0.1.0"),
-        "200 OK",
-        &[
-            ("Content-Type", OCI_MANIFEST),
-            ("Docker-Content-Digest", &sha256_of(b"other")),
-        ],
-        &manifest,
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/manifests/v0.1.0"),
+            status: "200 OK",
+            headers: &[
+                ("Content-Type", OCI_MANIFEST),
+                ("Docker-Content-Digest", &sha256_of(b"other")),
+            ],
+            body: &manifest,
+        });
 
     assert_eq!(
         fixture.error(),
@@ -860,13 +940,15 @@ fn reports_an_empty_config_descriptor_as_not_a_module() {
         .unwrap();
     let mut manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
     manifest["config"] = serde_json::json!({});
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/manifests/v0.1.0"),
-        "200 OK",
-        &[("Content-Type", OCI_MANIFEST)],
-        &serde_json::to_vec(&manifest).unwrap(),
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/manifests/v0.1.0"),
+            status: "200 OK",
+            headers: &[("Content-Type", OCI_MANIFEST)],
+            body: &serde_json::to_vec(&manifest).unwrap(),
+        });
 
     assert_eq!(
         fixture.error(),
@@ -880,12 +962,12 @@ fn mirrors_each_version_tag_even_if_manifests_are_identical() {
     let version = parse_version("example.com/publish@v0.1.1").unwrap();
     let source = client(&fixture.source.host());
     let destination = client(&fixture.destination.host());
-    let published = put_module(
-        &source,
-        &version,
-        include_bytes!("fixtures/publish/module.zip"),
-        None,
-    )
+    let published = put_module(PutModuleArgs {
+        client: &source,
+        module: &version,
+        zip_bytes: include_bytes!("fixtures/publish/module.zip"),
+        metadata: None,
+    })
     .unwrap();
     assert_eq!(published.manifest_digest, fixture.module_digest);
 
@@ -906,16 +988,18 @@ fn rejects_replacement_referrer_even_with_a_matching_digest_header() {
     let manifest = referrer_manifest();
     let digest = sha256_of(b"different manifest");
     fixture.list(&digest, manifest.len());
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/manifests/{digest}"),
-        "200 OK",
-        &[
-            ("Content-Type", OCI_MANIFEST),
-            ("Docker-Content-Digest", REFERRER_DIGEST),
-        ],
-        manifest.as_bytes(),
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/manifests/{digest}"),
+            status: "200 OK",
+            headers: &[
+                ("Content-Type", OCI_MANIFEST),
+                ("Docker-Content-Digest", REFERRER_DIGEST),
+            ],
+            body: manifest.as_bytes(),
+        });
     assert_eq!(
         fixture.error(),
         format!(
@@ -931,16 +1015,18 @@ fn normalizes_case_and_parameters_of_manifest_content_type() {
         .source
         .manifest_bytes("example.com/publish", "v0.1.0")
         .unwrap();
-    fixture.source.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/manifests/v0.1.0"),
-        "200 OK",
-        &[(
-            "Content-Type",
-            "Application/vnd.oci.image.manifest.v1+JSON; charset=utf-8",
-        )],
-        &manifest,
-    );
+    fixture
+        .source
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/manifests/v0.1.0"),
+            status: "200 OK",
+            headers: &[(
+                "Content-Type",
+                "Application/vnd.oci.image.manifest.v1+JSON; charset=utf-8",
+            )],
+            body: &manifest,
+        });
     mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
 }
 
@@ -962,13 +1048,15 @@ fn merges_existing_fallback_descriptors_without_dropping_metadata() {
             "annotations": { "example.com/key": "value" }
         }]
     });
-    fixture.destination.respond_to_oci_request(
-        "GET",
-        &format!("{REPOSITORY_API}/manifests/{tag}"),
-        "200 OK",
-        &[("Content-Type", OCI_INDEX)],
-        &serde_json::to_vec(&existing).unwrap(),
-    );
+    fixture
+        .destination
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &format!("{REPOSITORY_API}/manifests/{tag}"),
+            status: "200 OK",
+            headers: &[("Content-Type", OCI_INDEX)],
+            body: &serde_json::to_vec(&existing).unwrap(),
+        });
 
     mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
 
@@ -987,13 +1075,15 @@ fn does_not_write_a_fallback_index_when_referrers_are_native() {
     let manifest = referrer_manifest();
     fixture.list(REFERRER_DIGEST, manifest.len());
     fixture.serve_referrer(REFERRER_DIGEST, manifest.as_bytes());
-    fixture.destination.respond_to_oci_request(
-        "GET",
-        &fixture.list_path(),
-        "200 OK",
-        &[("Content-Type", OCI_INDEX)],
-        br#"{"schemaVersion":2,"manifests":[]}"#,
-    );
+    fixture
+        .destination
+        .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+            method: "GET",
+            path: &fixture.list_path(),
+            status: "200 OK",
+            headers: &[("Content-Type", OCI_INDEX)],
+            body: br#"{"schemaVersion":2,"manifests":[]}"#,
+        });
 
     mirror_error_or_ok(&fixture.source, &fixture.destination.host()).unwrap();
 

@@ -100,13 +100,28 @@ pub struct CliContext<'a> {
     pub diag_renderer: &'a dyn DiagnosticRenderer,
 }
 
+/// Arguments for [`new`].
+pub struct CliContextNewArgs<'a> {
+    /// The `work_dir` argument.
+    pub work_dir: PathBuf,
+    /// The `stdout` argument.
+    pub stdout: &'a mut dyn OutputSink,
+    /// The `stderr` argument.
+    pub stderr: &'a mut dyn OutputSink,
+    /// The `diag_renderer` argument.
+    pub diag_renderer: &'a dyn DiagnosticRenderer,
+}
+
 impl<'a> CliContext<'a> {
     /// Creates a new [`CliContext`].
+    #[must_use]
     pub fn new(
-        work_dir: PathBuf,
-        stdout: &'a mut dyn OutputSink,
-        stderr: &'a mut dyn OutputSink,
-        diag_renderer: &'a dyn DiagnosticRenderer,
+        CliContextNewArgs {
+            work_dir,
+            stdout,
+            stderr,
+            diag_renderer,
+        }: CliContextNewArgs<'a>,
     ) -> Self {
         Self {
             work_dir,

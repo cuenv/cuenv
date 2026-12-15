@@ -1,4 +1,5 @@
 //! Tests.
+use rscue_loader::modload::{CheckTidyArgs, TidyArgs};
 use std::path::{Path, PathBuf};
 
 use rscue_core::{FileSystem, MemoryFileSystem};
@@ -77,7 +78,14 @@ fn tidy_memory_filesystem_matches_go() {
     let registry = FakeRegistry(&fs);
     let options = TidyOptions::default();
 
-    let result = tidy(&fs, &CueModFileParser, root, &registry, Some(&options)).unwrap();
+    let result = tidy(TidyArgs {
+        fs: &fs,
+        parser: &CueModFileParser,
+        root,
+        registry: &registry,
+        options: Some(&options),
+    })
+    .unwrap();
     let contents = result.module.unwrap().format_checked().unwrap();
     // Captured with Go cue v0.18.0 mod tidy using these versions in a pre-populated cache.
     assert_eq!(
@@ -93,5 +101,12 @@ fn tidy_memory_filesystem_matches_go() {
     );
     assert!(result.local.is_none());
     fs.add_file(&module_file, contents);
-    check_tidy(&fs, &CueModFileParser, root, &registry, Some(&options)).unwrap();
+    check_tidy(CheckTidyArgs {
+        fs: &fs,
+        parser: &CueModFileParser,
+        root,
+        registry: &registry,
+        options: Some(&options),
+    })
+    .unwrap();
 }

@@ -1,5 +1,6 @@
 //! `rscue mod mirror`: copies modules and their dependencies between OCI registries.
 
+use rscue_loader::mirror::MirrorArgs;
 use std::borrow::Cow;
 
 use rscue_core::OsFileSystem;
@@ -67,22 +68,27 @@ impl CliCommand for ModMirrorCommand {
         } else {
             Cow::Borrowed(&args.modules)
         };
-        let versions = expand_modules(&source, &modules, module_file.as_ref(), args.all_versions)?;
+        let versions = expand_modules(ExpandModulesArgs {
+            source: &source,
+            modules: &modules,
+            module_file: module_file.as_ref(),
+            all_versions: args.all_versions,
+        })?;
 
-        mirror(
-            &source,
-            &destination,
-            &versions,
-            MirrorOptions {
+        mirror(MirrorArgs {
+            source: &source,
+            destination: &destination,
+            versions: &versions,
+            options: MirrorOptions {
                 follow_dependencies: !args.no_deps,
                 dry_run: args.dry_run,
             },
-            |line| {
+            report: |line| {
                 ctx.stdout
                     .write_str(line)
                     .map_err(|error| error.to_string().into())
             },
-        )
+        })
         .map_err(plain)?;
         ctx.stdout.flush()?;
         Ok(0)
@@ -98,11 +104,20 @@ fn registry(spec: Option<&str>) -> Result<UreqOciRegistryClient, CliError> {
     .map_err(registry_config_error)
 }
 
-fn expand_modules(
-    source: &impl OciRegistryClient,
-    modules: &[String],
-    module_file: Option<&ModuleFile>,
+struct ExpandModulesArgs<'a0, 'a1, 'a2, Impl0: OciRegistryClient> {
+    source: &'a0 Impl0,
+    modules: &'a1 [String],
+    module_file: Option<&'a2 ModuleFile>,
     all_versions: bool,
+}
+
+fn expand_modules(
+    ExpandModulesArgs {
+        source,
+        modules,
+        module_file,
+        all_versions,
+    }: ExpandModulesArgs<'_, '_, '_, impl OciRegistryClient>,
 ) -> Result<Vec<Version>, CliError> {
     let mut expanded = Vec::new();
     for module in modules {

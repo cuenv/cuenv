@@ -3,6 +3,7 @@
     clippy::unwrap_used,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use rscue_loader::publish::{PutModuleArgs, PutModuleWithOptionsArgs};
 use std::fs;
 use std::path::Path;
 
@@ -33,7 +34,13 @@ fn publishes_the_go_manifest_and_fetches_the_same_module_from_cache() {
     let registry = MockRegistry::start();
     let client = client(&registry.host());
     let version = version();
-    let published = put_module(&client, &version, ZIP, None).unwrap();
+    let published = put_module(PutModuleArgs {
+        client: &client,
+        module: &version,
+        zip_bytes: ZIP,
+        metadata: None,
+    })
+    .unwrap();
     assert_eq!(published.manifest_digest, DIGEST);
 
     let archive = client
@@ -65,16 +72,18 @@ fn writes_the_go_image_layout_and_records_the_archive_files_without_network() {
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("image");
     let client = client("registry.example");
-    let PublishOutcome::Json { published, files } = put_module_with_options(
-        &client,
-        &version(),
-        ZIP,
-        None,
-        PublishMode::Json {
-            out_dir: Some(&output),
-        },
-    )
-    .unwrap() else {
+    let PublishOutcome::Json { published, files } =
+        put_module_with_options(PutModuleWithOptionsArgs {
+            client: &client,
+            module: &version(),
+            zip_bytes: ZIP,
+            metadata: None,
+            mode: PublishMode::Json {
+                out_dir: Some(&output),
+            },
+        })
+        .unwrap()
+    else {
         panic!("expected publish information for JSON output");
     };
     let expected: serde_json::Value =
@@ -122,13 +131,13 @@ fn writes_the_go_manifest_with_git_annotations_byte_for_byte() {
         vcs_commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
         vcs_commit_time: Some("2025-06-07T08:09:10.1234Z".parse().unwrap()),
     };
-    let PublishOutcome::Published(published) = put_module_with_options(
-        &client("registry.example"),
-        &version(),
-        ZIP,
-        Some(&metadata),
-        PublishMode::Layout(&output),
-    )
+    let PublishOutcome::Published(published) = put_module_with_options(PutModuleWithOptionsArgs {
+        client: &client("registry.example"),
+        module: &version(),
+        zip_bytes: ZIP,
+        metadata: Some(&metadata),
+        mode: PublishMode::Layout(&output),
+    })
     .unwrap() else {
         panic!("expected layout publish result");
     };
@@ -144,14 +153,25 @@ fn preserves_the_existing_manifest_for_a_repacked_zip_with_the_same_files() {
     let registry = MockRegistry::start();
     let client = client(&registry.host());
     let version = version();
-    put_module(&client, &version, ZIP, None).unwrap();
+    put_module(PutModuleArgs {
+        client: &client,
+        module: &version,
+        zip_bytes: ZIP,
+        metadata: None,
+    })
+    .unwrap();
 
     let repacked = include_bytes!("fixtures/publish/repacked.zip");
     assert_ne!(ZIP, repacked);
     assert_eq!(
-        put_module(&client, &version, repacked, None)
-            .unwrap()
-            .manifest_digest,
+        put_module(PutModuleArgs {
+            client: &client,
+            module: &version,
+            zip_bytes: repacked,
+            metadata: None
+        })
+        .unwrap()
+        .manifest_digest,
         DIGEST
     );
     assert_eq!(
@@ -165,8 +185,13 @@ fn preserves_the_existing_manifest_for_a_repacked_zip_with_the_same_files() {
 
 #[test]
 fn rejects_non_zip_input_with_go_diagnostic() {
-    let error =
-        put_module(&client("registry.example"), &version(), b"not a zip", None).unwrap_err();
+    let error = put_module(PutModuleArgs {
+        client: &client("registry.example"),
+        module: &version(),
+        zip_bytes: b"not a zip",
+        metadata: None,
+    })
+    .unwrap_err();
     assert_eq!(
         error.to_string(),
         include_str!("fixtures/publish/zip-error.txt").trim_end()
@@ -178,9 +203,21 @@ fn accepts_the_same_digest_under_an_existing_immutable_tag() {
     let registry = MockRegistry::start();
     let client = client(&registry.host());
     let version = version();
-    let first = put_module(&client, &version, ZIP, None).unwrap();
+    let first = put_module(PutModuleArgs {
+        client: &client,
+        module: &version,
+        zip_bytes: ZIP,
+        metadata: None,
+    })
+    .unwrap();
     let request_count = registry.requests().len();
-    let second = put_module(&client, &version, ZIP, None).unwrap();
+    let second = put_module(PutModuleArgs {
+        client: &client,
+        module: &version,
+        zip_bytes: ZIP,
+        metadata: None,
+    })
+    .unwrap();
     assert_eq!(first, second);
     assert_eq!(second.manifest_digest, DIGEST);
     assert!(
@@ -195,10 +232,22 @@ fn refuses_to_overwrite_the_tag_with_different_module_contents() {
     let registry = MockRegistry::start();
     let client = client(&registry.host());
     let version = version();
-    put_module(&client, &version, ZIP, None).unwrap();
+    put_module(PutModuleArgs {
+        client: &client,
+        module: &version,
+        zip_bytes: ZIP,
+        metadata: None,
+    })
+    .unwrap();
 
     let changed = include_bytes!("fixtures/publish/changed.zip");
-    let error = put_module(&client, &version, changed, None).unwrap_err();
+    let error = put_module(PutModuleArgs {
+        client: &client,
+        module: &version,
+        zip_bytes: changed,
+        metadata: None,
+    })
+    .unwrap_err();
     assert_eq!(
         error.to_string(),
         include_str!("fixtures/publish/republish-error.txt")
@@ -219,7 +268,13 @@ fn obtains_a_token_with_pull_and_push_scope_for_the_resolved_repository() {
     let registry = MockRegistry::start();
     registry.require_bearer_token("registry-token");
     let client = client(&format!("{}/prefix", registry.host()));
-    let published = put_module(&client, &version(), ZIP, None).unwrap();
+    let published = put_module(PutModuleArgs {
+        client: &client,
+        module: &version(),
+        zip_bytes: ZIP,
+        metadata: None,
+    })
+    .unwrap();
     assert_eq!(published.manifest_digest, DIGEST);
     assert!(registry.requests().iter().any(|request| {
         request.starts_with("GET /token?")
@@ -230,7 +285,13 @@ fn obtains_a_token_with_pull_and_push_scope_for_the_resolved_repository() {
 #[test]
 fn rejects_a_zip_whose_module_path_differs_from_the_requested_version() {
     let other = new_version("example.com/other@v0", "v0.1.0").unwrap();
-    let error = put_module(&client("registry.example"), &other, ZIP, None).unwrap_err();
+    let error = put_module(PutModuleArgs {
+        client: &client("registry.example"),
+        module: &other,
+        zip_bytes: ZIP,
+        metadata: None,
+    })
+    .unwrap_err();
     assert_eq!(
         error.to_string(),
         include_str!("fixtures/publish/module-path-error.txt").trim_end()
@@ -241,13 +302,13 @@ fn rejects_a_zip_whose_module_path_differs_from_the_requested_version() {
 fn rejects_missing_commit_time_before_creating_an_image_layout() {
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("image");
-    let error = put_module_with_options(
-        &client("registry.example"),
-        &version(),
-        ZIP,
-        Some(&Metadata::default()),
-        PublishMode::Layout(&output),
-    )
+    let error = put_module_with_options(PutModuleWithOptionsArgs {
+        client: &client("registry.example"),
+        module: &version(),
+        zip_bytes: ZIP,
+        metadata: Some(&Metadata::default()),
+        mode: PublishMode::Layout(&output),
+    })
     .unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -259,7 +320,13 @@ fn rejects_missing_commit_time_before_creating_an_image_layout() {
 #[test]
 fn rejects_duplicate_file_names_in_the_archive() {
     let zip = include_bytes!("fixtures/publish/duplicate.zip");
-    let error = put_module(&client("registry.example"), &version(), zip, None).unwrap_err();
+    let error = put_module(PutModuleArgs {
+        client: &client("registry.example"),
+        module: &version(),
+        zip_bytes: zip,
+        metadata: None,
+    })
+    .unwrap_err();
     assert_eq!(
         error.to_string(),
         include_str!("fixtures/publish/duplicate-error.txt").trim_end()
@@ -269,13 +336,13 @@ fn rejects_duplicate_file_names_in_the_archive() {
 #[test]
 fn dry_run_returns_the_reference_and_sends_no_registry_requests() {
     let registry = MockRegistry::start();
-    let PublishOutcome::Published(published) = put_module_with_options(
-        &client(&registry.host()),
-        &version(),
-        ZIP,
-        None,
-        PublishMode::DryRun,
-    )
+    let PublishOutcome::Published(published) = put_module_with_options(PutModuleWithOptionsArgs {
+        client: &client(&registry.host()),
+        module: &version(),
+        zip_bytes: ZIP,
+        metadata: None,
+        mode: PublishMode::DryRun,
+    })
     .unwrap() else {
         panic!("expected dry-run publish result");
     };
@@ -285,13 +352,13 @@ fn dry_run_returns_the_reference_and_sends_no_registry_requests() {
 
 #[test]
 fn records_repeated_directory_entries_in_archive_order() {
-    let PublishOutcome::Json { files, .. } = put_module_with_options(
-        &client("registry.example"),
-        &version(),
-        include_bytes!("fixtures/publish/directory-entries.zip"),
-        None,
-        PublishMode::Json { out_dir: None },
-    )
+    let PublishOutcome::Json { files, .. } = put_module_with_options(PutModuleWithOptionsArgs {
+        client: &client("registry.example"),
+        module: &version(),
+        zip_bytes: include_bytes!("fixtures/publish/directory-entries.zip"),
+        metadata: None,
+        mode: PublishMode::Json { out_dir: None },
+    })
     .unwrap() else {
         panic!("expected publish information for JSON output");
     };

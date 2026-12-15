@@ -64,14 +64,25 @@ enum MaterializedBoundRhs {
     Node(Arc<EvalNode>),
 }
 
+struct CompositeConstraintFromPartsArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    base: BaseKindConstraint,
+    bounds: &'a0 [BoundConstraint],
+    validators: &'a1 [Arc<dyn ValidatorConstraint>],
+    arena: &'a2 EvalArena,
+    interner: &'a3 FxInterner,
+    memo: &'a4 mut FxHashMap<VertexId, Arc<EvalNode>>,
+}
+
 impl CompositeConstraint {
     fn from_parts(
-        base: BaseKindConstraint,
-        bounds: &[BoundConstraint],
-        validators: &[Arc<dyn ValidatorConstraint>],
-        arena: &EvalArena,
-        interner: &FxInterner,
-        memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
+        CompositeConstraintFromPartsArgs {
+            base,
+            bounds,
+            validators,
+            arena,
+            interner,
+            memo,
+        }: CompositeConstraintFromPartsArgs<'_, '_, '_, '_, '_>,
     ) -> Self {
         let mut bound_pairs = Vec::with_capacity(bounds.len());
         let mut parts: Vec<String> = Vec::new();
@@ -110,7 +121,12 @@ impl CompositeConstraint {
                     MaterializedBoundRhs::Bytes(bs.clone())
                 }
                 BoundRhs::Vertex(vid) => {
-                    let node = freeze_vertex(*vid, arena, interner, memo);
+                    let node = freeze_vertex(FreezeVertexArgs {
+                        id: *vid,
+                        arena,
+                        interner,
+                        memo,
+                    });
                     parts.push(format!("{}{:?}", b.op, node.kind()));
                     MaterializedBoundRhs::Node(node)
                 }
@@ -194,7 +210,12 @@ impl ValidatorConstraint for CompositeConstraint {
         }
         let ops = CueNumericOps::default();
         for (op, rhs) in &self.bounds {
-            check_materialized_bound(*op, rhs, value, ops)?;
+            check_materialized_bound(CheckMaterializedBoundArgs {
+                op: *op,
+                rhs,
+                val: value,
+                ops,
+            })?;
         }
         for v in &self.validators {
             v.validate(value)?;
@@ -207,11 +228,15 @@ impl ValidatorConstraint for CompositeConstraint {
     }
 }
 
-fn check_materialized_bound(
+struct CheckMaterializedBoundArgs<'a0, 'a1> {
     op: BoundOp,
-    rhs: &MaterializedBoundRhs,
-    val: &dyn ValueView,
+    rhs: &'a0 MaterializedBoundRhs,
+    val: &'a1 dyn ValueView,
     ops: CueNumericOps,
+}
+
+fn check_materialized_bound(
+    CheckMaterializedBoundArgs { op, rhs, val, ops }: CheckMaterializedBoundArgs<'_, '_>,
 ) -> Result<(), ValidatorError> {
     match op {
         BoundOp::Ne => {
@@ -443,12 +468,21 @@ pub enum EvalNode {
     },
 }
 
+struct EvalNodeBoundRhsToNodeArgs<'a0, 'a1, 'a2, 'a3> {
+    rhs: &'a0 BoundRhs,
+    arena: &'a1 EvalArena,
+    interner: &'a2 FxInterner,
+    memo: &'a3 mut FxHashMap<VertexId, Arc<EvalNode>>,
+}
+
 impl EvalNode {
     fn bound_rhs_to_node(
-        rhs: &BoundRhs,
-        arena: &EvalArena,
-        interner: &FxInterner,
-        memo: &mut FxHashMap<VertexId, Arc<Self>>,
+        EvalNodeBoundRhsToNodeArgs {
+            rhs,
+            arena,
+            interner,
+            memo,
+        }: EvalNodeBoundRhsToNodeArgs<'_, '_, '_, '_>,
     ) -> Arc<Self> {
         match rhs {
             BoundRhs::Null => Arc::new(Self::Null),
@@ -457,7 +491,12 @@ impl EvalNode {
             BoundRhs::Float(f) => Arc::new(Self::Float(Some(f.clone()))),
             BoundRhs::String(s) => Arc::new(Self::String(Some(s.clone()))),
             BoundRhs::Bytes(b) => Arc::new(Self::Bytes(Some(b.clone()))),
-            BoundRhs::Vertex(vid) => freeze_vertex(*vid, arena, interner, memo),
+            BoundRhs::Vertex(vid) => freeze_vertex(FreezeVertexArgs {
+                id: *vid,
+                arena,
+                interner,
+                memo,
+            }),
         }
     }
 }
@@ -1119,14 +1158,35 @@ impl ValueView for EvaluatedValue {
     }
 }
 
+/// Arguments for [`freeze_vertex`].
+pub struct FreezeVertexArgs<'a0, 'a1, 'a2> {
+    /// The `id` argument.
+    pub id: VertexId,
+    /// The `arena` argument.
+    pub arena: &'a0 EvalArena,
+    /// The `interner` argument.
+    pub interner: &'a1 FxInterner,
+    /// The `memo` argument.
+    pub memo: &'a2 mut FxHashMap<VertexId, Arc<EvalNode>>,
+}
+
 /// Converts a finalized `VertexId` in `EvalArena` into a memoized [`Arc<EvalNode>`] DAG.
+#[must_use]
 pub fn freeze_vertex(
-    id: VertexId,
-    arena: &EvalArena,
-    interner: &FxInterner,
-    memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
+    FreezeVertexArgs {
+        id,
+        arena,
+        interner,
+        memo,
+    }: FreezeVertexArgs<'_, '_, '_>,
 ) -> Arc<EvalNode> {
-    freeze_vertex_impl(id, arena, interner, memo, false)
+    freeze_vertex_impl(FreezeVertexImplArgs {
+        id,
+        arena,
+        interner,
+        memo,
+        export_only: false,
+    })
 }
 
 /// Like [`freeze_vertex`], but keeps only what data exporters need.
@@ -1136,13 +1196,22 @@ pub fn freeze_vertex(
 /// constraints are dropped. Field metadata (labels, optionality) is preserved.
 ///
 /// `memo` must not be shared with [`freeze_vertex`] calls.
+#[must_use]
 pub fn freeze_vertex_for_export(
-    id: VertexId,
-    arena: &EvalArena,
-    interner: &FxInterner,
-    memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
+    FreezeVertexArgs {
+        id,
+        arena,
+        interner,
+        memo,
+    }: FreezeVertexArgs<'_, '_, '_>,
 ) -> Arc<EvalNode> {
-    freeze_vertex_impl(id, arena, interner, memo, true)
+    freeze_vertex_impl(FreezeVertexImplArgs {
+        id,
+        arena,
+        interner,
+        memo,
+        export_only: true,
+    })
 }
 
 /// The source span of a vertex: its first conjunct that has a source, else the
@@ -1156,22 +1225,53 @@ fn vertex_origin_span(vertex: &crate::graph::Vertex) -> Span {
         .unwrap_or(vertex.span)
 }
 
+/// Arguments for [`freeze_value`].
+pub struct FreezeValueArgs<'a0, 'a1, 'a2, 'a3> {
+    /// The `val` argument.
+    pub val: &'a0 VertexValue,
+    /// The `arena` argument.
+    pub arena: &'a1 EvalArena,
+    /// The `interner` argument.
+    pub interner: &'a2 FxInterner,
+    /// The `memo` argument.
+    pub memo: &'a3 mut FxHashMap<VertexId, Arc<EvalNode>>,
+}
+
 /// Freezes value.
+#[must_use]
 pub fn freeze_value(
-    val: &VertexValue,
-    arena: &EvalArena,
-    interner: &FxInterner,
-    memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
+    FreezeValueArgs {
+        val,
+        arena,
+        interner,
+        memo,
+    }: FreezeValueArgs<'_, '_, '_, '_>,
 ) -> Arc<EvalNode> {
-    freeze_value_impl(val, arena, interner, memo, false)
+    freeze_value_impl(FreezeValueImplArgs {
+        val,
+        arena,
+        interner,
+        memo,
+        export_only: false,
+    })
+}
+
+struct FreezeVertexImplArgs<'a0, 'a1, 'a2> {
+    id: VertexId,
+    arena: &'a0 EvalArena,
+    interner: &'a1 FxInterner,
+    memo: &'a2 mut FxHashMap<VertexId, Arc<EvalNode>>,
+    export_only: bool,
 }
 
 fn freeze_vertex_impl(
-    id: VertexId,
-    arena: &EvalArena,
-    interner: &FxInterner,
-    memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
-    export_only: bool,
+    FreezeVertexImplArgs {
+        id,
+        arena,
+        interner,
+        memo,
+        export_only,
+    }: FreezeVertexImplArgs<'_, '_, '_>,
 ) -> Arc<EvalNode> {
     if let Some(cached) = memo.get(&id) {
         return Arc::clone(cached);
@@ -1184,18 +1284,34 @@ fn freeze_vertex_impl(
     let node = if vertex.state == EvalState::Unstarted && vertex.conjuncts.is_empty() {
         Arc::new(EvalNode::Top)
     } else {
-        freeze_value_impl(&vertex.value, arena, interner, memo, export_only)
+        freeze_value_impl(FreezeValueImplArgs {
+            val: &vertex.value,
+            arena,
+            interner,
+            memo,
+            export_only,
+        })
     };
     memo.insert(id, Arc::clone(&node));
     node
 }
 
-fn freeze_value_impl(
-    val: &VertexValue,
-    arena: &EvalArena,
-    interner: &FxInterner,
-    memo: &mut FxHashMap<VertexId, Arc<EvalNode>>,
+struct FreezeValueImplArgs<'a0, 'a1, 'a2, 'a3> {
+    val: &'a0 VertexValue,
+    arena: &'a1 EvalArena,
+    interner: &'a2 FxInterner,
+    memo: &'a3 mut FxHashMap<VertexId, Arc<EvalNode>>,
     export_only: bool,
+}
+
+fn freeze_value_impl(
+    FreezeValueImplArgs {
+        val,
+        arena,
+        interner,
+        memo,
+        export_only,
+    }: FreezeValueImplArgs<'_, '_, '_, '_>,
 ) -> Arc<EvalNode> {
     let node = match val {
         VertexValue::Top => EvalNode::Top,
@@ -1217,17 +1333,24 @@ fn freeze_value_impl(
                     .map(|b| {
                         (
                             b.op,
-                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                            EvalNode::bound_rhs_to_node(EvalNodeBoundRhsToNodeArgs {
+                                rhs: &b.rhs,
+                                arena,
+                                interner,
+                                memo,
+                            }),
                         )
                     })
                     .collect();
                 let constraint = Arc::new(CompositeConstraint::from_parts(
-                    BaseKindConstraint::Int,
-                    bounds,
-                    validators,
-                    arena,
-                    interner,
-                    memo,
+                    CompositeConstraintFromPartsArgs {
+                        base: BaseKindConstraint::Int,
+                        bounds,
+                        validators,
+                        arena,
+                        interner,
+                        memo,
+                    },
                 ));
                 EvalNode::Validator {
                     constraint,
@@ -1250,17 +1373,24 @@ fn freeze_value_impl(
                     .map(|b| {
                         (
                             b.op,
-                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                            EvalNode::bound_rhs_to_node(EvalNodeBoundRhsToNodeArgs {
+                                rhs: &b.rhs,
+                                arena,
+                                interner,
+                                memo,
+                            }),
                         )
                     })
                     .collect();
                 let constraint = Arc::new(CompositeConstraint::from_parts(
-                    BaseKindConstraint::Float,
-                    bounds,
-                    validators,
-                    arena,
-                    interner,
-                    memo,
+                    CompositeConstraintFromPartsArgs {
+                        base: BaseKindConstraint::Float,
+                        bounds,
+                        validators,
+                        arena,
+                        interner,
+                        memo,
+                    },
                 ));
                 EvalNode::Validator {
                     constraint,
@@ -1277,7 +1407,12 @@ fn freeze_value_impl(
                     .map(|b| {
                         (
                             b.op,
-                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                            EvalNode::bound_rhs_to_node(EvalNodeBoundRhsToNodeArgs {
+                                rhs: &b.rhs,
+                                arena,
+                                interner,
+                                memo,
+                            }),
                         )
                     })
                     .collect();
@@ -1290,17 +1425,24 @@ fn freeze_value_impl(
                     .map(|b| {
                         (
                             b.op,
-                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                            EvalNode::bound_rhs_to_node(EvalNodeBoundRhsToNodeArgs {
+                                rhs: &b.rhs,
+                                arena,
+                                interner,
+                                memo,
+                            }),
                         )
                     })
                     .collect();
                 let constraint = Arc::new(CompositeConstraint::from_parts(
-                    BaseKindConstraint::Number,
-                    bounds,
-                    validators,
-                    arena,
-                    interner,
-                    memo,
+                    CompositeConstraintFromPartsArgs {
+                        base: BaseKindConstraint::Number,
+                        bounds,
+                        validators,
+                        arena,
+                        interner,
+                        memo,
+                    },
                 ));
                 EvalNode::Validator {
                     constraint,
@@ -1323,17 +1465,24 @@ fn freeze_value_impl(
                     .map(|b| {
                         (
                             b.op,
-                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                            EvalNode::bound_rhs_to_node(EvalNodeBoundRhsToNodeArgs {
+                                rhs: &b.rhs,
+                                arena,
+                                interner,
+                                memo,
+                            }),
                         )
                     })
                     .collect();
                 let constraint = Arc::new(CompositeConstraint::from_parts(
-                    BaseKindConstraint::String,
-                    bounds,
-                    validators,
-                    arena,
-                    interner,
-                    memo,
+                    CompositeConstraintFromPartsArgs {
+                        base: BaseKindConstraint::String,
+                        bounds,
+                        validators,
+                        arena,
+                        interner,
+                        memo,
+                    },
                 ));
                 EvalNode::Validator {
                     constraint,
@@ -1356,17 +1505,24 @@ fn freeze_value_impl(
                     .map(|b| {
                         (
                             b.op,
-                            EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                            EvalNode::bound_rhs_to_node(EvalNodeBoundRhsToNodeArgs {
+                                rhs: &b.rhs,
+                                arena,
+                                interner,
+                                memo,
+                            }),
                         )
                     })
                     .collect();
                 let constraint = Arc::new(CompositeConstraint::from_parts(
-                    BaseKindConstraint::Bytes,
-                    bounds,
-                    validators,
-                    arena,
-                    interner,
-                    memo,
+                    CompositeConstraintFromPartsArgs {
+                        base: BaseKindConstraint::Bytes,
+                        bounds,
+                        validators,
+                        arena,
+                        interner,
+                        memo,
+                    },
                 ));
                 EvalNode::Validator {
                     constraint,
@@ -1379,7 +1535,13 @@ fn freeze_value_impl(
                 if let Some(b) = crate::lattice::extract_first_hard_bottom(val, arena) {
                     return Arc::new(EvalNode::Bottom(b.to_bottom_data()));
                 }
-                return freeze_value_impl(scalar, arena, interner, memo, export_only);
+                return freeze_value_impl(FreezeValueImplArgs {
+                    val: scalar,
+                    arena,
+                    interner,
+                    memo,
+                    export_only,
+                });
             }
             let mut fields = Vec::with_capacity(st.fields.len());
             let mut field_index = if !export_only && st.fields.len() > 8 {
@@ -1434,14 +1596,25 @@ fn freeze_value_impl(
                 {
                     Arc::clone(top)
                 } else {
-                    freeze_vertex_impl(slot.value, arena, interner, memo, export_only)
+                    freeze_vertex_impl(FreezeVertexImplArgs {
+                        id: slot.value,
+                        arena,
+                        interner,
+                        memo,
+                        export_only,
+                    })
                 };
                 fields.push((info, child));
             }
             let pattern_count = if export_only { 0 } else { st.patterns.len() };
             let mut patterns = Vec::with_capacity(pattern_count);
             for pat in &st.patterns[..pattern_count] {
-                let pat_node = freeze_vertex(pat.pattern, arena, interner, memo);
+                let pat_node = freeze_vertex(FreezeVertexArgs {
+                    id: pat.pattern,
+                    arena,
+                    interner,
+                    memo,
+                });
                 let val_node = Arc::new(EvalNode::Top);
                 patterns.push((pat_node, val_node));
             }
@@ -1462,11 +1635,25 @@ fn freeze_value_impl(
             let elems = list
                 .elems
                 .iter()
-                .map(|&eid| freeze_vertex_impl(eid, arena, interner, memo, export_only))
+                .map(|&eid| {
+                    freeze_vertex_impl(FreezeVertexImplArgs {
+                        id: eid,
+                        arena,
+                        interner,
+                        memo,
+                        export_only,
+                    })
+                })
                 .collect();
-            let open_elem = list
-                .open_elem
-                .map(|oe| freeze_vertex_impl(oe, arena, interner, memo, export_only));
+            let open_elem = list.open_elem.map(|oe| {
+                freeze_vertex_impl(FreezeVertexImplArgs {
+                    id: oe,
+                    arena,
+                    interner,
+                    memo,
+                    export_only,
+                })
+            });
             EvalNode::List {
                 elems,
                 is_open: list.is_open,
@@ -1480,7 +1667,12 @@ fn freeze_value_impl(
                 .map(|b| {
                     (
                         b.op,
-                        EvalNode::bound_rhs_to_node(&b.rhs, arena, interner, memo),
+                        EvalNode::bound_rhs_to_node(EvalNodeBoundRhsToNodeArgs {
+                            rhs: &b.rhs,
+                            arena,
+                            interner,
+                            memo,
+                        }),
                     )
                 })
                 .collect();
@@ -1490,12 +1682,14 @@ fn freeze_value_impl(
                 }
             } else {
                 let constraint = Arc::new(CompositeConstraint::from_parts(
-                    BaseKindConstraint::Any,
-                    &bdata.constraints,
-                    &bdata.validators,
-                    arena,
-                    interner,
-                    memo,
+                    CompositeConstraintFromPartsArgs {
+                        base: BaseKindConstraint::Any,
+                        bounds: &bdata.constraints,
+                        validators: &bdata.validators,
+                        arena,
+                        interner,
+                        memo,
+                    },
                 ));
                 EvalNode::Validator {
                     constraint,
@@ -1510,13 +1704,25 @@ fn freeze_value_impl(
                 .map(|b| {
                     (
                         b.is_default,
-                        freeze_vertex_impl(b.vertex, arena, interner, memo, export_only),
+                        freeze_vertex_impl(FreezeVertexImplArgs {
+                            id: b.vertex,
+                            arena,
+                            interner,
+                            memo,
+                            export_only,
+                        }),
                     )
                 })
                 .collect();
-            let default_node = disj
-                .default_vertex
-                .map(|dv| freeze_vertex_impl(dv, arena, interner, memo, export_only));
+            let default_node = disj.default_vertex.map(|dv| {
+                freeze_vertex_impl(FreezeVertexImplArgs {
+                    id: dv,
+                    arena,
+                    interner,
+                    memo,
+                    export_only,
+                })
+            });
             EvalNode::Disjunction {
                 variants,
                 default_node,
@@ -1530,12 +1736,14 @@ fn freeze_value_impl(
                 }
             } else {
                 let constraint = Arc::new(CompositeConstraint::from_parts(
-                    BaseKindConstraint::Any,
-                    &[],
-                    vs,
-                    arena,
-                    interner,
-                    memo,
+                    CompositeConstraintFromPartsArgs {
+                        base: BaseKindConstraint::Any,
+                        bounds: &[],
+                        validators: vs,
+                        arena,
+                        interner,
+                        memo,
+                    },
                 ));
                 EvalNode::Validator {
                     constraint,
@@ -1671,7 +1879,12 @@ impl<'a> ArenaView<'a> {
                     Self::Int(None)
                 } else {
                     let mut memo = FxHashMap::default();
-                    Self::OwnedNode(freeze_value(val, arena, interner, &mut memo))
+                    Self::OwnedNode(freeze_value(FreezeValueArgs {
+                        val,
+                        arena,
+                        interner,
+                        memo: &mut memo,
+                    }))
                 }
             }
             VertexValue::Float {
@@ -1686,7 +1899,12 @@ impl<'a> ArenaView<'a> {
                     Self::Float(None)
                 } else {
                     let mut memo = FxHashMap::default();
-                    Self::OwnedNode(freeze_value(val, arena, interner, &mut memo))
+                    Self::OwnedNode(freeze_value(FreezeValueArgs {
+                        val,
+                        arena,
+                        interner,
+                        memo: &mut memo,
+                    }))
                 }
             }
             VertexValue::Number { bounds, validators } => {
@@ -1694,7 +1912,12 @@ impl<'a> ArenaView<'a> {
                     Self::Number
                 } else {
                     let mut memo = FxHashMap::default();
-                    Self::OwnedNode(freeze_value(val, arena, interner, &mut memo))
+                    Self::OwnedNode(freeze_value(FreezeValueArgs {
+                        val,
+                        arena,
+                        interner,
+                        memo: &mut memo,
+                    }))
                 }
             }
             VertexValue::String {
@@ -1709,7 +1932,12 @@ impl<'a> ArenaView<'a> {
                     Self::String(None)
                 } else {
                     let mut memo = FxHashMap::default();
-                    Self::OwnedNode(freeze_value(val, arena, interner, &mut memo))
+                    Self::OwnedNode(freeze_value(FreezeValueArgs {
+                        val,
+                        arena,
+                        interner,
+                        memo: &mut memo,
+                    }))
                 }
             }
             VertexValue::Bytes {
@@ -1724,7 +1952,12 @@ impl<'a> ArenaView<'a> {
                     Self::Bytes(None)
                 } else {
                     let mut memo = FxHashMap::default();
-                    Self::OwnedNode(freeze_value(val, arena, interner, &mut memo))
+                    Self::OwnedNode(freeze_value(FreezeValueArgs {
+                        val,
+                        arena,
+                        interner,
+                        memo: &mut memo,
+                    }))
                 }
             }
             VertexValue::Struct(st) => {
@@ -1786,7 +2019,12 @@ impl<'a> ArenaView<'a> {
             VertexValue::Bound(bdata) => {
                 if !bdata.validators.is_empty() {
                     let mut memo = FxHashMap::default();
-                    return Self::OwnedNode(freeze_value(val, arena, interner, &mut memo));
+                    return Self::OwnedNode(freeze_value(FreezeValueArgs {
+                        val,
+                        arena,
+                        interner,
+                        memo: &mut memo,
+                    }));
                 }
                 let bounds = bdata
                     .constraints
@@ -1806,18 +2044,23 @@ impl<'a> ArenaView<'a> {
                     Self::Validator(vs[0].as_ref())
                 } else {
                     let mut memo = FxHashMap::default();
-                    Self::OwnedNode(freeze_value(val, arena, interner, &mut memo))
+                    Self::OwnedNode(freeze_value(FreezeValueArgs {
+                        val,
+                        arena,
+                        interner,
+                        memo: &mut memo,
+                    }))
                 }
             }
             VertexValue::Builtin(crate::graph::BuiltinTarget::StdlibFn(b)) => {
                 if let Some(zv) = b.zero_arg_validator() {
                     let mut memo = FxHashMap::default();
-                    Self::OwnedNode(freeze_value(
-                        &VertexValue::Validator(vec![zv]),
+                    Self::OwnedNode(freeze_value(FreezeValueArgs {
+                        val: &VertexValue::Validator(vec![zv]),
                         arena,
                         interner,
-                        &mut memo,
-                    ))
+                        memo: &mut memo,
+                    }))
                 } else {
                     Self::Bottom {
                         kind: BottomKind::Incomplete,
@@ -2114,12 +2357,27 @@ impl ValueView for ArenaView<'_> {
     }
 }
 
+/// Arguments for [`materialized_to_vertex_value`].
+pub struct MaterializedToVertexValueArgs<'a0, 'a1> {
+    /// The `mv` argument.
+    pub mv: rscue_core::MaterializedValue,
+    /// The `arena` argument.
+    pub arena: &'a0 mut EvalArena,
+    /// The `interner` argument.
+    pub interner: &'a1 mut FxInterner,
+    /// The `span` argument.
+    pub span: Span,
+}
+
 /// Converts a [`rscue_core::MaterializedValue`] returned by `rscue-stdlib` into an arena [`VertexValue`].
+#[must_use]
 pub fn materialized_to_vertex_value(
-    mv: rscue_core::MaterializedValue,
-    arena: &mut EvalArena,
-    interner: &mut FxInterner,
-    span: Span,
+    MaterializedToVertexValueArgs {
+        mv,
+        arena,
+        interner,
+        span,
+    }: MaterializedToVertexValueArgs<'_, '_>,
 ) -> VertexValue {
     use rscue_core::{LabelKind, MaterializedValue};
     match mv {
@@ -2160,7 +2418,12 @@ pub fn materialized_to_vertex_value(
                 } else {
                     FieldConstraint::None
                 };
-                let child_val = materialized_to_vertex_value(child_mv, arena, interner, span);
+                let child_val = materialized_to_vertex_value(MaterializedToVertexValueArgs {
+                    mv: child_mv,
+                    arena,
+                    interner,
+                    span,
+                });
                 let child_vid = arena.alloc_val(child_val, span);
                 let slot_idx = st.ensure_field(lid, constraint, || child_vid);
                 for a in info.attrs {
@@ -2175,12 +2438,22 @@ pub fn materialized_to_vertex_value(
                 .elements
                 .into_iter()
                 .map(|elem| {
-                    let ev = materialized_to_vertex_value(elem, arena, interner, span);
+                    let ev = materialized_to_vertex_value(MaterializedToVertexValueArgs {
+                        mv: elem,
+                        arena,
+                        interner,
+                        span,
+                    });
                     arena.alloc_val(ev, span)
                 })
                 .collect();
             let open_elem = ml.open_elem.map(|oe| {
-                let ov = materialized_to_vertex_value(*oe, arena, interner, span);
+                let ov = materialized_to_vertex_value(MaterializedToVertexValueArgs {
+                    mv: *oe,
+                    arena,
+                    interner,
+                    span,
+                });
                 arena.alloc_val(ov, span)
             });
             VertexValue::list_val(crate::graph::ListData {
@@ -2193,7 +2466,12 @@ pub fn materialized_to_vertex_value(
         MaterializedValue::Bound(bounds) => {
             let mut out = SmallVec::new();
             for (op, rhs_mv) in bounds {
-                let rhs_vv = materialized_to_vertex_value(rhs_mv, arena, interner, span);
+                let rhs_vv = materialized_to_vertex_value(MaterializedToVertexValueArgs {
+                    mv: rhs_mv,
+                    arena,
+                    interner,
+                    span,
+                });
                 let rhs_vid = arena.alloc_val(rhs_vv.clone(), span);
                 if let Some(br) = BoundRhs::from_value(&rhs_vv, Some(rhs_vid)) {
                     out.push(BoundConstraint { op, rhs: br, span });
@@ -2215,7 +2493,12 @@ pub fn materialized_to_vertex_value(
                 if v.is_default {
                     has_marked = true;
                 }
-                let vv = materialized_to_vertex_value(v.value, arena, interner, span);
+                let vv = materialized_to_vertex_value(MaterializedToVertexValueArgs {
+                    mv: v.value,
+                    arena,
+                    interner,
+                    span,
+                });
                 let vid = arena.alloc_val(vv, span);
                 if default_index == Some(idx) {
                     default_vertex = Some(vid);
@@ -2235,6 +2518,20 @@ pub fn materialized_to_vertex_value(
     }
 }
 
+/// Arguments for [`validate_with_constraint`].
+pub struct ValidateWithConstraintArgs<'a0, 'a1, 'a2, 'a3> {
+    /// The `constraint` argument.
+    pub constraint: &'a0 dyn ValidatorConstraint,
+    /// The `val` argument.
+    pub val: &'a1 VertexValue,
+    /// The `arena` argument.
+    pub arena: &'a2 EvalArena,
+    /// The `interner` argument.
+    pub interner: &'a3 FxInterner,
+    /// The `span` argument.
+    pub span: Span,
+}
+
 /// Helper to create a direct [`ArenaView`] from a [`VertexValue`] for validator calls.
 ///
 /// # Errors
@@ -2242,11 +2539,13 @@ pub fn materialized_to_vertex_value(
 /// Returns an error if validate with constraint fails.
 #[inline]
 pub fn validate_with_constraint(
-    constraint: &dyn ValidatorConstraint,
-    val: &VertexValue,
-    arena: &EvalArena,
-    interner: &FxInterner,
-    span: Span,
+    ValidateWithConstraintArgs {
+        constraint,
+        val,
+        arena,
+        interner,
+        span,
+    }: ValidateWithConstraintArgs<'_, '_, '_, '_>,
 ) -> Result<(), BottomPayload> {
     let view = ArenaView::from_value(val, arena, interner);
     constraint

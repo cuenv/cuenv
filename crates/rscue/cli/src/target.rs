@@ -1,5 +1,6 @@
 //! Input target resolution, JSON/YAML data ingestion, schema evaluation, and multi-root batching.
 
+use rscue_export::options::{Braces, Show, TrailingNewline};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -466,7 +467,24 @@ pub fn execute_eval_request(
     req: &EvalRequest<'_>,
 ) -> Result<EvalBatch, CliError> {
     let evaluator = CueEvaluator::new();
-    execute_eval_request_with_fs(ctx, &OsFileSystem, &evaluator, req)
+    execute_eval_request_with_fs(ExecuteEvalRequestWithFsArgs {
+        ctx,
+        fs: &OsFileSystem,
+        evaluator: &evaluator,
+        req,
+    })
+}
+
+/// Arguments for [`execute_eval_request_with_fs`].
+pub struct ExecuteEvalRequestWithFsArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, F: FileSystem + 'static> {
+    /// The `ctx` argument.
+    pub ctx: &'a0 mut CliContext<'a1>,
+    /// The `fs` argument.
+    pub fs: &'a2 F,
+    /// The `evaluator` argument.
+    pub evaluator: &'a3 CueEvaluator,
+    /// The `req` argument.
+    pub req: &'a4 EvalRequest<'a5>,
 }
 
 /// Evaluates CLI inputs over an arbitrary [`FileSystem`] (useful for `MemoryFileSystem` unit tests).
@@ -475,12 +493,20 @@ pub fn execute_eval_request(
 ///
 /// Returns an error if execute eval request with fs fails.
 pub fn execute_eval_request_with_fs<F: FileSystem + 'static>(
-    ctx: &mut CliContext<'_>,
-    fs: &F,
-    evaluator: &CueEvaluator,
-    req: &EvalRequest<'_>,
+    ExecuteEvalRequestWithFsArgs {
+        ctx,
+        fs,
+        evaluator,
+        req,
+    }: ExecuteEvalRequestWithFsArgs<'_, '_, '_, '_, '_, '_, F>,
 ) -> Result<EvalBatch, CliError> {
-    evaluate_inputs(ctx, fs, evaluator, req, None)
+    evaluate_inputs(EvaluateInputsArgs {
+        ctx,
+        fs,
+        evaluator,
+        req,
+        visit: None,
+    })
 }
 
 /// Consume independent document values immediately. CUE-only roots stay in the batch.
@@ -489,15 +515,31 @@ pub(crate) fn evaluate_for_vet(
     req: &EvalRequest<'_>,
     visit: &mut dyn FnMut(&EvaluatedValue),
 ) -> Result<EvalBatch, CliError> {
-    evaluate_inputs(ctx, &OsFileSystem, &CueEvaluator::new(), req, Some(visit))
+    evaluate_inputs(EvaluateInputsArgs {
+        ctx,
+        fs: &OsFileSystem,
+        evaluator: &CueEvaluator::new(),
+        req,
+        visit: Some(visit),
+    })
+}
+
+struct EvaluateInputsArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, 'a6, F: FileSystem + 'static> {
+    ctx: &'a0 mut CliContext<'a1>,
+    fs: &'a2 F,
+    evaluator: &'a3 CueEvaluator,
+    req: &'a4 EvalRequest<'a5>,
+    visit: Option<ValueVisitor<'a6>>,
 }
 
 fn evaluate_inputs<F: FileSystem + 'static>(
-    ctx: &mut CliContext<'_>,
-    fs: &F,
-    evaluator: &CueEvaluator,
-    req: &EvalRequest<'_>,
-    mut visit: Option<ValueVisitor<'_>>,
+    EvaluateInputsArgs {
+        ctx,
+        fs,
+        evaluator,
+        req,
+        mut visit,
+    }: EvaluateInputsArgs<'_, '_, '_, '_, '_, '_, '_, F>,
 ) -> Result<EvalBatch, CliError> {
     // The CUE lexer takes UTF-8. Report the first invalid byte before passing
     // flags to it, even if that byte is inside a string literal or comment.
@@ -538,14 +580,14 @@ fn evaluate_inputs<F: FileSystem + 'static>(
 
     let mut source_map = InMemorySourceMap::new();
     let mut loader_diags = VecDiagnosticSink::new();
-    let base_loaded = load_cue_targets_with_fs(
+    let base_loaded = load_cue_targets_with_fs(LoadCueTargetsWithFsArgs {
         fs,
-        &ctx.work_dir,
-        &classified.cue_targets,
-        req.eval_options,
-        &mut source_map,
-        &mut loader_diags,
-    )
+        work_dir: &ctx.work_dir,
+        targets: &classified.cue_targets,
+        eval_options: req.eval_options,
+        source_map: &mut source_map,
+        diags: &mut loader_diags,
+    })
     .map_err(|err| {
         if err.is_plain() {
             return CliError::Plain(err.to_string());
@@ -569,15 +611,15 @@ fn evaluate_inputs<F: FileSystem + 'static>(
     }
 
     if data_docs.is_empty() {
-        return eval_loaded_cue_only(
+        return eval_loaded_cue_only(EvalLoadedCueOnlyArgs {
             ctx,
             evaluator,
-            &base_loaded,
+            loaded: &base_loaded,
             source_map,
-            loader_diags.into_diagnostics(),
-            &options,
-            req.expressions,
-        );
+            base_diags: loader_diags.into_diagnostics(),
+            eval_options: &options,
+            expressions: req.expressions,
+        });
     }
 
     // Like Go CUE, reject ambiguous data targets before selecting a primary root.
@@ -588,18 +630,18 @@ fn evaluate_inputs<F: FileSystem + 'static>(
     }
 
     if !req.schemas.is_empty() {
-        return eval_data_against_schemas(
+        return eval_data_against_schemas(EvalDataAgainstSchemasArgs {
             ctx,
             evaluator,
-            &base_loaded,
+            base_loaded: &base_loaded,
             source_map,
-            loader_diags.into_diagnostics(),
-            &options,
-            req.schemas,
-            req.expressions,
+            all_diags: loader_diags.into_diagnostics(),
+            eval_options: &options,
+            schemas: req.schemas,
+            expressions: req.expressions,
             data_docs,
             visit,
-        );
+        });
     }
 
     // No `-d`: unify data docs into the primary root package.
@@ -621,15 +663,21 @@ fn evaluate_inputs<F: FileSystem + 'static>(
 
         let mut doc_loaded = base_loaded;
         for doc in data_docs {
-            inject_data_doc(
-                &mut doc_loaded,
-                primary_idx,
-                &mut batch_map,
-                &doc,
-                pkg_name.as_deref(),
-            );
+            inject_data_doc(InjectDataDocArgs {
+                loaded: &mut doc_loaded,
+                pkg_idx: primary_idx,
+                source_map: &mut batch_map,
+                doc: &doc,
+                pkg_name: pkg_name.as_deref(),
+            });
 
-            let out = run_eval_loaded(ctx, evaluator, &doc_loaded, batch_map, &options)?;
+            let out = run_eval_loaded(RunEvalLoadedArgs {
+                ctx,
+                evaluator,
+                loaded: &doc_loaded,
+                source_map: batch_map,
+                options: &options,
+            })?;
             merge_diags(&mut all_diags, out.diagnostics);
             batch_map = out.source_map;
             // Only the injected file changes between independent evaluations.
@@ -651,33 +699,44 @@ fn evaluate_inputs<F: FileSystem + 'static>(
     // Merge all data documents into the primary root package.
     let mut merged_loaded = base_loaded;
     for doc in &data_docs {
-        inject_data_doc(
-            &mut merged_loaded,
-            primary_idx,
-            &mut source_map,
+        inject_data_doc(InjectDataDocArgs {
+            loaded: &mut merged_loaded,
+            pkg_idx: primary_idx,
+            source_map: &mut source_map,
             doc,
-            pkg_name.as_deref(),
-        );
+            pkg_name: pkg_name.as_deref(),
+        });
     }
 
-    eval_loaded_cue_only(
+    eval_loaded_cue_only(EvalLoadedCueOnlyArgs {
         ctx,
         evaluator,
-        &merged_loaded,
+        loaded: &merged_loaded,
         source_map,
-        loader_diags.into_diagnostics(),
-        &options,
-        req.expressions,
-    )
+        base_diags: loader_diags.into_diagnostics(),
+        eval_options: &options,
+        expressions: req.expressions,
+    })
+}
+
+struct LoadCueTargetsWithFsArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, F: FileSystem + 'static> {
+    fs: &'a0 F,
+    work_dir: &'a1 Path,
+    targets: &'a2 [String],
+    eval_options: &'a3 EvalOptions,
+    source_map: &'a4 mut InMemorySourceMap,
+    diags: &'a5 mut VecDiagnosticSink,
 }
 
 fn load_cue_targets_with_fs<F: FileSystem + 'static>(
-    fs: &F,
-    work_dir: &Path,
-    targets: &[String],
-    eval_options: &EvalOptions,
-    source_map: &mut InMemorySourceMap,
-    diags: &mut VecDiagnosticSink,
+    LoadCueTargetsWithFsArgs {
+        fs,
+        work_dir,
+        targets,
+        eval_options,
+        source_map,
+        diags,
+    }: LoadCueTargetsWithFsArgs<'_, '_, '_, '_, '_, '_, F>,
 ) -> Result<LoadResult, rscue_loader::LoaderError> {
     let os_fs = std::any::TypeId::of::<F>() == std::any::TypeId::of::<OsFileSystem>();
     if targets.is_empty() {
@@ -744,12 +803,22 @@ fn make_empty_loaded_result(package_name: Option<String>) -> LoadResult {
     }
 }
 
-fn inject_data_doc(
-    loaded: &mut LoadResult,
+struct InjectDataDocArgs<'a0, 'a1, 'a2, 'a3> {
+    loaded: &'a0 mut LoadResult,
     pkg_idx: usize,
-    source_map: &mut InMemorySourceMap,
-    doc: &DataDocument,
-    pkg_name: Option<&str>,
+    source_map: &'a1 mut InMemorySourceMap,
+    doc: &'a2 DataDocument,
+    pkg_name: Option<&'a3 str>,
+}
+
+fn inject_data_doc(
+    InjectDataDocArgs {
+        loaded,
+        pkg_idx,
+        source_map,
+        doc,
+        pkg_name,
+    }: InjectDataDocArgs<'_, '_, '_, '_>,
 ) {
     let cue_src = materialized_to_cue_file(&doc.value, pkg_name);
     let label = doc.display_name();
@@ -772,17 +841,35 @@ fn merge_diags(dst: &mut Vec<Diagnostic>, src: Vec<Diagnostic>) {
     }
 }
 
-fn eval_loaded_cue_only(
-    ctx: &mut CliContext<'_>,
-    evaluator: &CueEvaluator,
-    loaded: &LoadResult,
+struct EvalLoadedCueOnlyArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5> {
+    ctx: &'a0 mut CliContext<'a1>,
+    evaluator: &'a2 CueEvaluator,
+    loaded: &'a3 LoadResult,
     source_map: InMemorySourceMap,
-    mut base_diags: Vec<Diagnostic>,
-    eval_options: &EvalOptions,
-    expressions: &[String],
+    base_diags: Vec<Diagnostic>,
+    eval_options: &'a4 EvalOptions,
+    expressions: &'a5 [String],
+}
+
+fn eval_loaded_cue_only(
+    EvalLoadedCueOnlyArgs {
+        ctx,
+        evaluator,
+        loaded,
+        source_map,
+        mut base_diags,
+        eval_options,
+        expressions,
+    }: EvalLoadedCueOnlyArgs<'_, '_, '_, '_, '_, '_>,
 ) -> Result<EvalBatch, CliError> {
     if expressions.is_empty() {
-        let out = run_eval_loaded(ctx, evaluator, loaded, source_map, eval_options)?;
+        let out = run_eval_loaded(RunEvalLoadedArgs {
+            ctx,
+            evaluator,
+            loaded,
+            source_map,
+            options: eval_options,
+        })?;
         merge_diags(&mut base_diags, out.diagnostics);
         return Ok(EvalBatch {
             items: out.roots,
@@ -800,7 +887,13 @@ fn eval_loaded_cue_only(
         single_loaded.roots = vec![ridx];
         for expr in expressions {
             let opts = eval_options.clone().with_expr(expr.clone());
-            let out = run_eval_loaded(ctx, evaluator, &single_loaded, batch_map, &opts)?;
+            let out = run_eval_loaded(RunEvalLoadedArgs {
+                ctx,
+                evaluator,
+                loaded: &single_loaded,
+                source_map: batch_map,
+                options: &opts,
+            })?;
             merge_diags(&mut all_diags, out.diagnostics);
             batch_map = out.source_map;
             items.push((expr.clone(), out.value));
@@ -814,18 +907,33 @@ fn eval_loaded_cue_only(
     })
 }
 
+struct EvalDataAgainstSchemasArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, 'a6, 'a7> {
+    ctx: &'a0 mut CliContext<'a1>,
+    evaluator: &'a2 CueEvaluator,
+    base_loaded: &'a3 LoadResult,
+    source_map: InMemorySourceMap,
+    all_diags: Vec<Diagnostic>,
+    eval_options: &'a4 EvalOptions,
+    schemas: &'a5 [String],
+    expressions: &'a6 [String],
+    data_docs: Vec<DataDocument>,
+    visit: Option<ValueVisitor<'a7>>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_data_against_schemas(
-    ctx: &mut CliContext<'_>,
-    evaluator: &CueEvaluator,
-    base_loaded: &LoadResult,
-    source_map: InMemorySourceMap,
-    mut all_diags: Vec<Diagnostic>,
-    eval_options: &EvalOptions,
-    schemas: &[String],
-    expressions: &[String],
-    data_docs: Vec<DataDocument>,
-    mut visit: Option<ValueVisitor<'_>>,
+    EvalDataAgainstSchemasArgs {
+        ctx,
+        evaluator,
+        base_loaded,
+        source_map,
+        mut all_diags,
+        eval_options,
+        schemas,
+        expressions,
+        data_docs,
+        mut visit,
+    }: EvalDataAgainstSchemasArgs<'_, '_, '_, '_, '_, '_, '_, '_>,
 ) -> Result<EvalBatch, CliError> {
     let schema_expr = if schemas.len() == 1 {
         format!("({})", schemas[0])
@@ -844,7 +952,13 @@ fn eval_data_against_schemas(
         let doc_expr = materialized_to_cue_expr(&doc.value);
         let combined = format!("({schema_expr}) & ({doc_expr})");
         let doc_opts = eval_options.clone().with_expr(combined);
-        let doc_out = run_eval_loaded(ctx, evaluator, base_loaded, batch_map, &doc_opts)?;
+        let doc_out = run_eval_loaded(RunEvalLoadedArgs {
+            ctx,
+            evaluator,
+            loaded: base_loaded,
+            source_map: batch_map,
+            options: &doc_opts,
+        })?;
         merge_diags(&mut all_diags, doc_out.diagnostics);
         batch_map = doc_out.source_map;
 
@@ -895,9 +1009,9 @@ fn evaluated_value_to_cue_top_level(val: &EvaluatedValue) -> Result<String, CliE
 
     let field_exporter = CueExporter::new(
         CueOptions::all()
-            .with_top_level_braces(true)
-            .with_bottom_comments(false)
-            .with_trailing_newline(false),
+            .with_top_level_braces(Braces::Yes)
+            .with_bottom_comments(Show::No)
+            .with_trailing_newline(TrailingNewline::No),
     );
     if val.kind() != ValueKind::Struct {
         return Ok(field_exporter.export_to_string(val)?);
@@ -920,12 +1034,22 @@ fn evaluated_value_to_cue_top_level(val: &EvaluatedValue) -> Result<String, CliE
     Ok(out)
 }
 
-fn run_eval_loaded(
-    ctx: &mut CliContext<'_>,
-    evaluator: &CueEvaluator,
-    loaded: &LoadResult,
+struct RunEvalLoadedArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    ctx: &'a0 mut CliContext<'a1>,
+    evaluator: &'a2 CueEvaluator,
+    loaded: &'a3 LoadResult,
     source_map: InMemorySourceMap,
-    options: &EvalOptions,
+    options: &'a4 EvalOptions,
+}
+
+fn run_eval_loaded(
+    RunEvalLoadedArgs {
+        ctx,
+        evaluator,
+        loaded,
+        source_map,
+        options,
+    }: RunEvalLoadedArgs<'_, '_, '_, '_, '_>,
 ) -> Result<EvalOutput, CliError> {
     match evaluator.eval_loaded(loaded, source_map, options) {
         Ok(out) => Ok(out),
@@ -948,6 +1072,7 @@ mod tests {
     use super::*;
     use crate::diag::RichDiagnosticRenderer;
     use crate::output::BufferSink;
+    use crate::traits::CliContextNewArgs;
     use rscue_core::{MemoryFileSystem, ValueView};
 
     #[test]
@@ -1016,16 +1141,21 @@ mod tests {
         let mut stdout = BufferSink::new();
         let mut stderr = BufferSink::new();
         let renderer = RichDiagnosticRenderer::new();
-        let mut ctx = CliContext::new(PathBuf::from("/ws"), &mut stdout, &mut stderr, &renderer);
+        let mut ctx = CliContext::new(CliContextNewArgs {
+            work_dir: PathBuf::from("/ws"),
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+            diag_renderer: &renderer,
+        });
         let evaluator = CueEvaluator::new();
         let opts = EvalOptions::default();
 
         // Valid JSON against closed #Person schema (also checks `"package"` key escaping)
-        let schemas_err = execute_eval_request_with_fs(
-            &mut ctx,
-            &fs,
-            &evaluator,
-            &EvalRequest {
+        let schemas_err = execute_eval_request_with_fs(ExecuteEvalRequestWithFsArgs {
+            ctx: &mut ctx,
+            fs: &fs,
+            evaluator: &evaluator,
+            req: &EvalRequest {
                 inputs: &["schema.cue".into(), "bad.json".into()],
                 eval_options: &opts,
                 expressions: &[],
@@ -1033,7 +1163,7 @@ mod tests {
                 independent_data_docs: true,
                 require_schema_for_data: true,
             },
-        )
+        })
         .unwrap();
         assert!(
             !schemas_err.items[0].1.collect_errors().is_empty(),
@@ -1041,11 +1171,11 @@ mod tests {
         );
 
         // Multi-document YAML validated against #Person
-        let multi_ok = execute_eval_request_with_fs(
-            &mut ctx,
-            &fs,
-            &evaluator,
-            &EvalRequest {
+        let multi_ok = execute_eval_request_with_fs(ExecuteEvalRequestWithFsArgs {
+            ctx: &mut ctx,
+            fs: &fs,
+            evaluator: &evaluator,
+            req: &EvalRequest {
                 inputs: &["schema.cue".into(), "multi.yaml".into()],
                 eval_options: &opts,
                 expressions: &[],
@@ -1053,7 +1183,7 @@ mod tests {
                 independent_data_docs: true,
                 require_schema_for_data: true,
             },
-        )
+        })
         .unwrap();
         assert_eq!(multi_ok.items.len(), 2);
         assert_eq!(
@@ -1066,11 +1196,11 @@ mod tests {
         );
 
         // `-d` + `-e` expression inside unified schema + json
-        let with_expr = execute_eval_request_with_fs(
-            &mut ctx,
-            &fs,
-            &evaluator,
-            &EvalRequest {
+        let with_expr = execute_eval_request_with_fs(ExecuteEvalRequestWithFsArgs {
+            ctx: &mut ctx,
+            fs: &fs,
+            evaluator: &evaluator,
+            req: &EvalRequest {
                 inputs: &["schema.cue".into(), "multi.yaml".into()],
                 eval_options: &opts,
                 expressions: &["age + 10".into()],
@@ -1078,7 +1208,7 @@ mod tests {
                 independent_data_docs: false,
                 require_schema_for_data: false,
             },
-        )
+        })
         .unwrap();
         assert_eq!(with_expr.items.len(), 2);
         assert_eq!(with_expr.items[0].1.as_int().unwrap().to_string(), "11");
@@ -1095,7 +1225,12 @@ mod tests {
         let mut stdout = BufferSink::new();
         let mut stderr = BufferSink::new();
         let renderer = RichDiagnosticRenderer::new();
-        let mut ctx = CliContext::new(PathBuf::from("/ws"), &mut stdout, &mut stderr, &renderer);
+        let mut ctx = CliContext::new(CliContextNewArgs {
+            work_dir: PathBuf::from("/ws"),
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+            diag_renderer: &renderer,
+        });
         let evaluator = CueEvaluator::new();
         let req = EvalRequest {
             inputs: &["schema.cue".into(), "input.jsonl".into()],
@@ -1105,7 +1240,13 @@ mod tests {
             independent_data_docs: true,
             require_schema_for_data: true,
         };
-        let batch = execute_eval_request_with_fs(&mut ctx, &fs, &evaluator, &req).unwrap();
+        let batch = execute_eval_request_with_fs(ExecuteEvalRequestWithFsArgs {
+            ctx: &mut ctx,
+            fs: &fs,
+            evaluator: &evaluator,
+            req: &req,
+        })
+        .unwrap();
         let map = batch.source_map;
         for (path, age) in [("input.jsonl", "11"), ("input.jsonl#2", "22")] {
             let id = map.file_by_path(path).unwrap();
@@ -1117,7 +1258,13 @@ mod tests {
             schemas: &["{age: int}".into()],
             ..req
         };
-        let batch = execute_eval_request_with_fs(&mut ctx, &fs, &evaluator, &expr_req).unwrap();
+        let batch = execute_eval_request_with_fs(ExecuteEvalRequestWithFsArgs {
+            ctx: &mut ctx,
+            fs: &fs,
+            evaluator: &evaluator,
+            req: &expr_req,
+        })
+        .unwrap();
         let ages: Vec<_> = batch
             .items
             .iter()
@@ -1144,15 +1291,20 @@ mod tests {
         let mut stdout = BufferSink::new();
         let mut stderr = BufferSink::new();
         let renderer = RichDiagnosticRenderer::new();
-        let mut ctx = CliContext::new(PathBuf::from("/ws"), &mut stdout, &mut stderr, &renderer);
+        let mut ctx = CliContext::new(CliContextNewArgs {
+            work_dir: PathBuf::from("/ws"),
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+            diag_renderer: &renderer,
+        });
         let evaluator = CueEvaluator::new();
         let opts = EvalOptions::default();
 
-        let batch = execute_eval_request_with_fs(
-            &mut ctx,
-            &fs,
-            &evaluator,
-            &EvalRequest {
+        let batch = execute_eval_request_with_fs(ExecuteEvalRequestWithFsArgs {
+            ctx: &mut ctx,
+            fs: &fs,
+            evaluator: &evaluator,
+            req: &EvalRequest {
                 inputs: &["doc.json".into()],
                 eval_options: &opts,
                 expressions: &[],
@@ -1160,7 +1312,7 @@ mod tests {
                 independent_data_docs: false,
                 require_schema_for_data: false,
             },
-        )
+        })
         .unwrap();
         assert!(!has_diagnostic_errors(&batch.diagnostics));
         let root = &batch.items[0].1;

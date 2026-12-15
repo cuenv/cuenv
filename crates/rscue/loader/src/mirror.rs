@@ -47,17 +47,47 @@ pub fn mirror_version(
     .copy_module(&module)
 }
 
+/// Arguments for [`mirror`].
+pub struct MirrorArgs<
+    'a0,
+    'a1,
+    'a2,
+    Impl0: OciMirrorSource,
+    Impl1: OciMirrorDestination,
+    Impl2: FnMut(&str) -> Result<(), TidyError>,
+> {
+    /// The `source` argument.
+    pub source: &'a0 Impl0,
+    /// The `destination` argument.
+    pub destination: &'a1 Impl1,
+    /// The `versions` argument.
+    pub versions: &'a2 [Version],
+    /// The `options` argument.
+    pub options: MirrorOptions,
+    /// The `report` argument.
+    pub report: Impl2,
+}
+
 /// Mirrors the requested module versions, reporting each copy and any simulated writes.
 ///
 /// # Errors
 ///
 /// Returns an error if mirror fails.
 pub fn mirror(
-    source: &impl OciMirrorSource,
-    destination: &impl OciMirrorDestination,
-    versions: &[Version],
-    options: MirrorOptions,
-    report: impl FnMut(&str) -> Result<(), TidyError>,
+    MirrorArgs {
+        source,
+        destination,
+        versions,
+        options,
+        report,
+    }: MirrorArgs<
+        '_,
+        '_,
+        '_,
+        impl OciMirrorSource,
+        impl OciMirrorDestination,
+        impl FnMut(&str) -> Result<(), TidyError>,
+    >,
 ) -> Result<(), TidyError> {
     let mut mirror = Mirror {
         source,
@@ -67,7 +97,15 @@ pub fn mirror(
     };
     let mut visited = HashSet::new();
     for version in versions {
-        mirror.fetch_and_copy(version, options.follow_dependencies, &mut visited)?;
+        mirror.fetch_and_copy(
+            version,
+            if options.follow_dependencies {
+                FollowDependencies::Yes
+            } else {
+                FollowDependencies::No
+            },
+            &mut visited,
+        )?;
     }
     Ok(())
 }
@@ -90,15 +128,29 @@ struct Mirror<'a, R, P, F> {
     report: F,
 }
 
+struct MirrorWriteManifestArgs<'a0, 'a1, 'a2, 'a3> {
+    location: &'a0 RegistryLocation,
+    tag: Option<&'a1 str>,
+    digest: &'a2 str,
+    raw: &'a3 RawManifest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FollowDependencies {
+    Yes,
+    No,
+}
+
 impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), TidyError>>
     Mirror<'_, R, P, F>
 {
     fn fetch_and_copy(
         &mut self,
         version: &Version,
-        follow_dependencies: bool,
+        follow_dependencies: FollowDependencies,
         visited: &mut HashSet<Version>,
     ) -> Result<(), TidyError> {
+        let follow_dependencies = matches!(follow_dependencies, FollowDependencies::Yes);
         visited.insert(version.clone());
         let fetch_error = |error| wrap_module_error("cannot fetch", version, error);
         let module = fetch_module(self.source, version).map_err(fetch_error)?;
@@ -117,7 +169,15 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
         if follow_dependencies {
             for dep in dep_versions(&file)? {
                 if !visited.contains(&dep) {
-                    self.fetch_and_copy(&dep, follow_dependencies, visited)?;
+                    self.fetch_and_copy(
+                        &dep,
+                        if follow_dependencies {
+                            FollowDependencies::Yes
+                        } else {
+                            FollowDependencies::No
+                        },
+                        visited,
+                    )?;
                 }
             }
         }
@@ -151,12 +211,12 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
             .tag_matches(&target.location, &digest)
             .unwrap_or(false)
         {
-            self.write_manifest(
-                &target.location,
-                Some(&target.location.tag),
-                &digest,
-                &module.raw,
-            )
+            self.write_manifest(MirrorWriteManifestArgs {
+                location: &target.location,
+                tag: Some(&target.location.tag),
+                digest: &digest,
+                raw: &module.raw,
+            })
             .map_err(|error| format!("cannot tag {version}: {error}"))?;
         }
 
@@ -210,8 +270,13 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
             .map_err(|error| format!("failed to parse referrer manifest {digest}: {error}"))?;
         first_error(manifest_blobs(&manifest).map(|blob| self.copy_blob(target, blob)))
             .map_err(|error| format!("failed to mirror blobs for referrer {digest}: {error}"))?;
-        self.write_manifest(&target.location, None, digest, &raw)
-            .map_err(|error| format!("failed to push referrer manifest {digest}: {error}").into())
+        self.write_manifest(MirrorWriteManifestArgs {
+            location: &target.location,
+            tag: None,
+            digest,
+            raw: &raw,
+        })
+        .map_err(|error| format!("failed to push referrer manifest {digest}: {error}").into())
     }
 
     fn copy_blob(
@@ -257,10 +322,12 @@ impl<R: OciMirrorSource, P: OciMirrorDestination, F: FnMut(&str) -> Result<(), T
 
     fn write_manifest(
         &mut self,
-        location: &RegistryLocation,
-        tag: Option<&str>,
-        digest: &str,
-        raw: &RawManifest,
+        MirrorWriteManifestArgs {
+            location,
+            tag,
+            digest,
+            raw,
+        }: MirrorWriteManifestArgs<'_, '_, '_, '_>,
     ) -> Result<(), TidyError> {
         self.write_or_report(
             || format!("tag {}@{digest}\n", location.reference(tag)),

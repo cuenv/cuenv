@@ -19,9 +19,9 @@ type Assignment = (Vec<String>, bool, Pipeline);
 /// Builds the `"text/template"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("text/template")
-        .with_fn("Execute", 2, 2, execute)
-        .with_fn("HTMLEscape", 1, 1, html_escape_fn)
-        .with_fn("JSEscape", 1, 1, js_escape_fn)
+        .with_fn("Execute", 2..=2, execute)
+        .with_fn("HTMLEscape", 1..=1, html_escape_fn)
+        .with_fn("JSEscape", 1..=1, js_escape_fn)
 }
 
 fn html_escape_fn(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
@@ -702,6 +702,12 @@ struct EvalCtx<'a> {
     vars: Vec<HashMap<String, MaterializedValue>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Declare {
+    Yes,
+    No,
+}
+
 impl EvalCtx<'_> {
     fn get_var(&self, name: &str) -> Option<&MaterializedValue> {
         if name == "$" {
@@ -715,7 +721,8 @@ impl EvalCtx<'_> {
         None
     }
 
-    fn set_var(&mut self, name: String, val: MaterializedValue, declare: bool) {
+    fn set_var(&mut self, name: String, val: MaterializedValue, declare: Declare) {
+        let declare = matches!(declare, Declare::Yes);
         if declare {
             if let Some(top) = self.vars.last_mut() {
                 top.insert(name, val);
@@ -744,8 +751,20 @@ fn render_template(templ: &str, data: &MaterializedValue) -> Result<String, Vali
         vars: vec![HashMap::new()],
     };
     let mut out = String::new();
-    eval_nodes(&nodes, data, &mut ctx, &mut out)?;
+    eval_nodes(EvalNodesArgs {
+        nodes: &nodes,
+        dot: data,
+        ctx: &mut ctx,
+        out: &mut out,
+    })?;
     Ok(out)
+}
+
+struct EvalNodesArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    nodes: &'a0 [Node],
+    dot: &'a1 MaterializedValue,
+    ctx: &'a2 mut EvalCtx<'a3>,
+    out: &'a4 mut String,
 }
 
 #[expect(
@@ -753,10 +772,12 @@ fn render_template(templ: &str, data: &MaterializedValue) -> Result<String, Vali
     reason = "kept for readability or API shape; see the lint's documentation"
 )]
 fn eval_nodes(
-    nodes: &[Node],
-    dot: &MaterializedValue,
-    ctx: &mut EvalCtx<'_>,
-    out: &mut String,
+    EvalNodesArgs {
+        nodes,
+        dot,
+        ctx,
+        out,
+    }: EvalNodesArgs<'_, '_, '_, '_, '_>,
 ) -> Result<FlowControl, ValidatorError> {
     for node in nodes {
         match node {
@@ -772,7 +793,11 @@ fn eval_nodes(
             } => {
                 let val = eval_pipeline(pipe, dot, ctx)?;
                 if let Some(name) = names.last() {
-                    ctx.set_var(name.clone(), val, *declare);
+                    ctx.set_var(
+                        name.clone(),
+                        val,
+                        if *declare { Declare::Yes } else { Declare::No },
+                    );
                 }
             }
             Node::If {
@@ -783,7 +808,12 @@ fn eval_nodes(
                 let cv = eval_pipeline(cond, dot, ctx)?;
                 let branch = if is_truthy(&cv) { then_body } else { else_body };
                 ctx.vars.push(HashMap::new());
-                let fc = eval_nodes(branch, dot, ctx, out)?;
+                let fc = eval_nodes(EvalNodesArgs {
+                    nodes: branch,
+                    dot,
+                    ctx,
+                    out,
+                })?;
                 ctx.vars.pop();
                 if !matches!(fc, FlowControl::None) {
                     return Ok(fc);
@@ -797,14 +827,24 @@ fn eval_nodes(
                 let v = eval_pipeline(pipe, dot, ctx)?;
                 if is_truthy(&v) {
                     ctx.vars.push(HashMap::new());
-                    let fc = eval_nodes(then_body, &v, ctx, out)?;
+                    let fc = eval_nodes(EvalNodesArgs {
+                        nodes: then_body,
+                        dot: &v,
+                        ctx,
+                        out,
+                    })?;
                     ctx.vars.pop();
                     if !matches!(fc, FlowControl::None) {
                         return Ok(fc);
                     }
                 } else {
                     ctx.vars.push(HashMap::new());
-                    let fc = eval_nodes(else_body, dot, ctx, out)?;
+                    let fc = eval_nodes(EvalNodesArgs {
+                        nodes: else_body,
+                        dot,
+                        ctx,
+                        out,
+                    })?;
                     ctx.vars.pop();
                     if !matches!(fc, FlowControl::None) {
                         return Ok(fc);
@@ -854,7 +894,12 @@ fn eval_nodes(
                 }
                 if entries.is_empty() {
                     ctx.vars.push(HashMap::new());
-                    let fc = eval_nodes(else_body, dot, ctx, out)?;
+                    let fc = eval_nodes(EvalNodesArgs {
+                        nodes: else_body,
+                        dot,
+                        ctx,
+                        out,
+                    })?;
                     ctx.vars.pop();
                     if !matches!(fc, FlowControl::None) {
                         return Ok(fc);
@@ -863,12 +908,17 @@ fn eval_nodes(
                     for (k, v) in entries {
                         ctx.vars.push(HashMap::new());
                         if vars.len() == 1 {
-                            ctx.set_var(vars[0].clone(), v.clone(), true);
+                            ctx.set_var(vars[0].clone(), v.clone(), Declare::Yes);
                         } else if vars.len() >= 2 {
-                            ctx.set_var(vars[0].clone(), k, true);
-                            ctx.set_var(vars[1].clone(), v.clone(), true);
+                            ctx.set_var(vars[0].clone(), k, Declare::Yes);
+                            ctx.set_var(vars[1].clone(), v.clone(), Declare::Yes);
                         }
-                        let fc = eval_nodes(body, &v, ctx, out)?;
+                        let fc = eval_nodes(EvalNodesArgs {
+                            nodes: body,
+                            dot: &v,
+                            ctx,
+                            out,
+                        })?;
                         ctx.vars.pop();
                         match fc {
                             FlowControl::None | FlowControl::Continue => {}
@@ -889,7 +939,12 @@ fn eval_nodes(
                     )
                 })?;
                 ctx.vars.push(HashMap::new());
-                eval_nodes(&body, &target_dot, ctx, out)?;
+                eval_nodes(EvalNodesArgs {
+                    nodes: &body,
+                    dot: &target_dot,
+                    ctx,
+                    out,
+                })?;
                 ctx.vars.pop();
             }
             Node::Break => return Ok(FlowControl::Break),
@@ -906,17 +961,31 @@ fn eval_pipeline(
 ) -> Result<MaterializedValue, ValidatorError> {
     let mut piped: Option<MaterializedValue> = None;
     for cmd in &pipe.cmds {
-        let val = eval_command(cmd, piped.take(), dot, ctx)?;
+        let val = eval_command(EvalCommandArgs {
+            cmd,
+            piped: piped.take(),
+            dot,
+            ctx,
+        })?;
         piped = Some(val);
     }
     Ok(piped.unwrap_or(MaterializedValue::Null))
 }
 
-fn eval_command(
-    cmd: &[Expr],
+struct EvalCommandArgs<'a0, 'a1, 'a2, 'a3> {
+    cmd: &'a0 [Expr],
     piped: Option<MaterializedValue>,
-    dot: &MaterializedValue,
-    ctx: &EvalCtx<'_>,
+    dot: &'a1 MaterializedValue,
+    ctx: &'a2 EvalCtx<'a3>,
+}
+
+fn eval_command(
+    EvalCommandArgs {
+        cmd,
+        piped,
+        dot,
+        ctx,
+    }: EvalCommandArgs<'_, '_, '_, '_>,
 ) -> Result<MaterializedValue, ValidatorError> {
     if cmd.len() == 1 && piped.is_none() {
         if let Expr::Ident(fn_name) = &cmd[0] {
@@ -979,7 +1048,7 @@ fn eval_expr(
                 .map_err(|e| ValidatorError::new(BottomKind::EvalError, e.to_string()))?;
             Ok(MaterializedValue::Float(Some(cf)))
         }
-        Expr::Bool(b) => Ok(MaterializedValue::bool(*b)),
+        Expr::Bool(b) => Ok(MaterializedValue::Bool(Some(*b))),
         Expr::Null => Ok(MaterializedValue::Null),
         Expr::Paren(pipe) => eval_pipeline(pipe, dot, ctx),
     }
@@ -1017,7 +1086,7 @@ fn call_tpl_fn(
 ) -> Result<MaterializedValue, ValidatorError> {
     match name {
         "and" => {
-            let mut last = MaterializedValue::bool(false);
+            let mut last = MaterializedValue::Bool(Some(false));
             for a in args {
                 last = a.clone();
                 if !is_truthy(a) {
@@ -1027,7 +1096,7 @@ fn call_tpl_fn(
             Ok(last)
         }
         "or" => {
-            let mut last = MaterializedValue::bool(false);
+            let mut last = MaterializedValue::Bool(Some(false));
             for a in args {
                 last = a.clone();
                 if is_truthy(a) {
@@ -1043,7 +1112,7 @@ fn call_tpl_fn(
                     "text/template: not takes 1 argument",
                 ));
             }
-            Ok(MaterializedValue::bool(!is_truthy(&args[0])))
+            Ok(MaterializedValue::Bool(Some(!is_truthy(&args[0]))))
         }
         "eq" => {
             if args.len() < 2 {
@@ -1054,10 +1123,10 @@ fn call_tpl_fn(
             }
             for b in &args[1..] {
                 if cue_values_equal(&args[0], b).unwrap_or(false) {
-                    return Ok(MaterializedValue::bool(true));
+                    return Ok(MaterializedValue::Bool(Some(true)));
                 }
             }
-            Ok(MaterializedValue::bool(false))
+            Ok(MaterializedValue::Bool(Some(false)))
         }
         "ne" => {
             if args.len() != 2 {
@@ -1066,9 +1135,9 @@ fn call_tpl_fn(
                     "text/template: ne takes 2 arguments",
                 ));
             }
-            Ok(MaterializedValue::bool(
+            Ok(MaterializedValue::Bool(Some(
                 !cue_values_equal(&args[0], &args[1]).unwrap_or(false),
-            ))
+            )))
         }
         "lt" | "le" | "gt" | "ge" => {
             if args.len() != 2 {
@@ -1085,7 +1154,7 @@ fn call_tpl_fn(
                 "ge" => ord != Ordering::Less,
                 _ => unreachable!(),
             };
-            Ok(MaterializedValue::bool(ok))
+            Ok(MaterializedValue::Bool(Some(ok)))
         }
         "len" => {
             if args.len() != 1 {

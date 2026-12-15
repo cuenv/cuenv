@@ -1,4 +1,6 @@
 //! Tests.
+use rscue_core::value::{Closed, Optional, Required};
+use rscue_export::options::{Braces, DocumentStart, EscapeHtml, Include, UseTabs};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -112,8 +114,8 @@ fn json_scalars_big_numbers_bytes_and_pretty_vs_compact() {
     let s = MaterializedValue::Struct(
         MaterializedStruct::new()
             .with_field("null_v", MaterializedValue::Null)
-            .with_field("bool_t", MaterializedValue::bool(true))
-            .with_field("bool_f", MaterializedValue::bool(false))
+            .with_field("bool_t", MaterializedValue::Bool(Some(true)))
+            .with_field("bool_f", MaterializedValue::Bool(Some(false)))
             .with_field("zero", MaterializedValue::int(0))
             .with_field(
                 "i128_min",
@@ -181,7 +183,7 @@ fn json_scalars_big_numbers_bytes_and_pretty_vs_compact() {
                 MaterializedValue::Bool(None),
             )
             .with_field_info(
-                FieldInfo::regular("opt").optional(true),
+                FieldInfo::regular("opt").optional(Optional::Yes),
                 MaterializedValue::bottom(BottomKind::Conflict, "ignored"),
             )
             .with_field_info(
@@ -231,7 +233,7 @@ fn json_scalars_big_numbers_bytes_and_pretty_vs_compact() {
     // HTML escaping enabled
     let escaped = export_json_with(
         &MaterializedValue::string("<b>a & c</b>\u{2028}\u{2029}"),
-        JsonOptions::pretty().with_escape_html(true),
+        JsonOptions::pretty().with_escape_html(EscapeHtml::Yes),
     )
     .unwrap();
     assert_eq!(
@@ -261,7 +263,7 @@ fn json_scalars_big_numbers_bytes_and_pretty_vs_compact() {
         MaterializedStruct::new()
             .with_field_info(FieldInfo::definition("#D"), MaterializedValue::Int(None))
             .with_field_info(
-                FieldInfo::regular("o").optional(true),
+                FieldInfo::regular("o").optional(Optional::Yes),
                 MaterializedValue::String(None),
             ),
     );
@@ -328,7 +330,7 @@ fn json_error_cases_and_paths() {
 
     // Required regular field fails even if value is concrete
     let req = MaterializedValue::Struct(MaterializedStruct::new().with_field_info(
-        FieldInfo::regular("token").required(true),
+        FieldInfo::regular("token").required(Required::Yes),
         MaterializedValue::int(42),
     ));
     let err = export_json(&req).unwrap_err();
@@ -527,7 +529,7 @@ fn yaml_scalars_quoting_multiline_bytes_and_nesting() {
     assert_eq!(
         export_yaml_with(
             &MaterializedValue::int(42),
-            YamlOptions::new().with_document_start(true)
+            YamlOptions::new().with_document_start(DocumentStart::Yes)
         )
         .unwrap(),
         "---\n42\n"
@@ -623,7 +625,7 @@ fn cue_exporter_symbolic_concrete_and_options() {
                 "closed_struct",
                 MaterializedValue::Struct(
                     MaterializedStruct::new()
-                        .closed(true)
+                        .closed(Closed::Yes)
                         .with_field("x", MaterializedValue::Int(None)),
                 ),
             )
@@ -638,13 +640,17 @@ fn cue_exporter_symbolic_concrete_and_options() {
             .with_field_info(FieldInfo::regular("_quoted"), MaterializedValue::int(9))
             .with_field_info(
                 FieldInfo::definition("#Schema"),
-                MaterializedValue::Struct(MaterializedStruct::new().closed(true).with_field_info(
-                    FieldInfo::regular("req").required(true),
-                    MaterializedValue::String(None),
-                )),
+                MaterializedValue::Struct(
+                    MaterializedStruct::new()
+                        .closed(Closed::Yes)
+                        .with_field_info(
+                            FieldInfo::regular("req").required(Required::Yes),
+                            MaterializedValue::String(None),
+                        ),
+                ),
             )
             .with_field_info(
-                FieldInfo::regular("opt").optional(true),
+                FieldInfo::regular("opt").optional(Optional::Yes),
                 MaterializedValue::String(None),
             )
             .with_field_info(
@@ -691,7 +697,7 @@ fn cue_exporter_symbolic_concrete_and_options() {
     assert!(!eval_out.contains("_#Internal:"));
 
     // `-a -A` (`all` + `attributes`)
-    let all_out = export_cue_with(&rich, CueOptions::all().with_attributes(true)).unwrap();
+    let all_out = export_cue_with(&rich, CueOptions::all().with_attributes(Include::Yes)).unwrap();
     assert!(all_out.starts_with("@pkg(demo)\n"));
     assert!(all_out.contains("opt?: string\n"));
     assert!(all_out.contains("_secret: 77\n"));
@@ -702,7 +708,9 @@ fn cue_exporter_symbolic_concrete_and_options() {
     // `-H` only (no `-O`, no definitions)
     let hidden_only = export_cue_with(
         &rich,
-        CueOptions::eval().with_definitions(false).with_hidden(true),
+        CueOptions::eval()
+            .with_definitions(Include::No)
+            .with_hidden(Include::Yes),
     )
     .unwrap();
     assert!(hidden_only.contains("_secret: 77\n"));
@@ -762,8 +770,8 @@ fn cue_exporter_symbolic_concrete_and_options() {
         export_cue_with(
             &idx_struct,
             CueOptions::eval()
-                .with_use_tabs(true)
-                .with_top_level_braces(true)
+                .with_use_tabs(UseTabs::Yes)
+                .with_top_level_braces(Braces::Yes)
         )
         .unwrap(),
         "{\n\t\"idx\": 5\n}\n"
@@ -880,7 +888,9 @@ fn static_dispatch_writers_and_dyn_cli_dispatch() {
     assert_eq!(CueOptions::default().format(), ExportFormat::Cue);
     assert_eq!(TextOptions::default().format(), ExportFormat::Text);
 
-    let json_opts = JsonOptions::pretty().with_escape_html(true).with_indent(2);
+    let json_opts = JsonOptions::pretty()
+        .with_escape_html(EscapeHtml::Yes)
+        .with_indent(2);
     let ser = serde_json::to_string(&json_opts).unwrap();
     let de: JsonOptions = serde_json::from_str(&ser).unwrap();
     assert_eq!(json_opts, de);
@@ -999,7 +1009,7 @@ fn go_cue_golden_differential_snapshots() {
                 MaterializedValue::string("hidden"),
             )
             .with_field_info(
-                FieldInfo::regular("opt").optional(true),
+                FieldInfo::regular("opt").optional(Optional::Yes),
                 MaterializedValue::Int(None),
             ),
     );
@@ -1047,7 +1057,11 @@ fn go_cue_golden_differential_snapshots() {
     // Exact byte-for-byte match with `/go/bin/cue export --out json --escape`
     let expected_json_esc = expected_json.replace("<world> &", "\\u003cworld\\u003e \\u0026");
     assert_eq!(
-        export_json_with(&doc, JsonOptions::pretty().with_escape_html(true)).unwrap(),
+        export_json_with(
+            &doc,
+            JsonOptions::pretty().with_escape_html(EscapeHtml::Yes)
+        )
+        .unwrap(),
         expected_json_esc
     );
 

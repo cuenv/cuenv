@@ -6,6 +6,7 @@
 mod huffman;
 mod lz;
 
+use crate::modzip::flate::huffman::Sync;
 use huffman::{BlockWriter, distance_code, length_code};
 use lz::MatchFinder;
 
@@ -28,7 +29,7 @@ pub fn deflate(input: &[u8]) -> Vec<u8> {
         let sync = block_end == input.len();
         match block.len() {
             0..=32 => writer.stored(block),
-            33..=127 => writer.huffman_only(block, sync),
+            33..=127 => writer.huffman_only(block, if sync { Sync::Yes } else { Sync::No }),
             _ => {
                 finder
                     .get_or_insert_with(|| MatchFinder::new(input))
@@ -36,9 +37,9 @@ pub fn deflate(input: &[u8]) -> Vec<u8> {
                 if tokens.values.is_empty() {
                     writer.stored(block);
                 } else if tokens.values.len() > block.len() - (block.len() >> 4) {
-                    writer.huffman_only(block, sync);
+                    writer.huffman_only(block, if sync { Sync::Yes } else { Sync::No });
                 } else {
-                    writer.dynamic(&tokens, block, sync);
+                    writer.dynamic(&tokens, block, if sync { Sync::Yes } else { Sync::No });
                 }
                 tokens.clear();
             }

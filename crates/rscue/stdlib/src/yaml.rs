@@ -5,6 +5,7 @@
 //! streams (`---` / `...`), anchors/aliases, flow collections, block scalars
 //! (`|`, `>`), and `!!binary` byte sequences.
 
+use rscue_core::encoding::IsKey;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt::Write as _;
@@ -118,7 +119,19 @@ pub fn parse_yaml_documents(src: &[u8]) -> Result<Vec<MaterializedValue>, Valida
 // ============================================================================
 
 fn emit_yaml_root(v: &dyn ValueView, out: &mut String) -> Result<(), ValidatorError> {
-    emit_yaml_value(v, 0, true, out)
+    emit_yaml_value(EmitYamlValueArgs {
+        v,
+        indent: 0,
+        is_root_or_after_newline: true,
+        out,
+    })
+}
+
+struct EmitYamlValueArgs<'a0, 'a1> {
+    v: &'a0 dyn ValueView,
+    indent: usize,
+    is_root_or_after_newline: bool,
+    out: &'a1 mut String,
 }
 
 #[expect(
@@ -126,10 +139,12 @@ fn emit_yaml_root(v: &dyn ValueView, out: &mut String) -> Result<(), ValidatorEr
     reason = "kept for readability or API shape; see the lint's documentation"
 )]
 fn emit_yaml_value(
-    v: &dyn ValueView,
-    indent: usize,
-    is_root_or_after_newline: bool,
-    out: &mut String,
+    EmitYamlValueArgs {
+        v,
+        indent,
+        is_root_or_after_newline,
+        out,
+    }: EmitYamlValueArgs<'_, '_>,
 ) -> Result<(), ValidatorError> {
     let v = unwrap_default(v);
     check_not_bottom(v)?;
@@ -166,7 +181,12 @@ fn emit_yaml_value(
             let s = v
                 .as_str()
                 .ok_or_else(|| ValidatorError::incomplete("non-concrete string in yaml.Marshal"))?;
-            emit_yaml_string(s, indent, is_root_or_after_newline, out);
+            emit_yaml_string(EmitYamlStringArgs {
+                s,
+                indent,
+                _at_line_start: is_root_or_after_newline,
+                out,
+            });
         }
         ValueKind::List => {
             if v.list_len() == 0 {
@@ -184,7 +204,12 @@ fn emit_yaml_value(
                     ValueKind::Struct => {
                         let has_fields = elem_u.iter_fields().any(|(i, _)| i.is_exported_data());
                         if has_fields {
-                            emit_yaml_value(elem_u, indent + 2, false, out)?;
+                            emit_yaml_value(EmitYamlValueArgs {
+                                v: elem_u,
+                                indent: indent + 2,
+                                is_root_or_after_newline: false,
+                                out,
+                            })?;
                         } else {
                             out.push_str("{}");
                         }
@@ -193,10 +218,20 @@ fn emit_yaml_value(
                         out.push_str("[]");
                     }
                     ValueKind::List => {
-                        emit_yaml_value(elem_u, indent + 2, false, out)?;
+                        emit_yaml_value(EmitYamlValueArgs {
+                            v: elem_u,
+                            indent: indent + 2,
+                            is_root_or_after_newline: false,
+                            out,
+                        })?;
                     }
                     _ => {
-                        emit_yaml_value(elem_u, indent + 2, false, out)?;
+                        emit_yaml_value(EmitYamlValueArgs {
+                            v: elem_u,
+                            indent: indent + 2,
+                            is_root_or_after_newline: false,
+                            out,
+                        })?;
                     }
                 }
             }
@@ -234,7 +269,12 @@ fn emit_yaml_value(
                         if child_has_fields {
                             out.push_str(":\n");
                             push_spaces(out, indent + 2);
-                            emit_yaml_value(fv, indent + 2, true, out)?;
+                            emit_yaml_value(EmitYamlValueArgs {
+                                v: fv,
+                                indent: indent + 2,
+                                is_root_or_after_newline: true,
+                                out,
+                            })?;
                         } else {
                             out.push_str(": {}");
                         }
@@ -245,12 +285,22 @@ fn emit_yaml_value(
                         } else {
                             out.push_str(":\n");
                             push_spaces(out, indent + 2);
-                            emit_yaml_value(fv, indent + 2, true, out)?;
+                            emit_yaml_value(EmitYamlValueArgs {
+                                v: fv,
+                                indent: indent + 2,
+                                is_root_or_after_newline: true,
+                                out,
+                            })?;
                         }
                     }
                     _ => {
                         out.push_str(": ");
-                        emit_yaml_value(fv, indent + 2, false, out)?;
+                        emit_yaml_value(EmitYamlValueArgs {
+                            v: fv,
+                            indent: indent + 2,
+                            is_root_or_after_newline: false,
+                            out,
+                        })?;
                     }
                 }
             }
@@ -277,14 +327,28 @@ fn push_spaces(out: &mut String, n: usize) {
 }
 
 fn emit_yaml_key(key: &str, out: &mut String) {
-    if is_safe_plain_yaml_scalar(key, true) {
+    if is_safe_plain_yaml_scalar(key, IsKey::Yes) {
         out.push_str(key);
     } else {
         emit_yaml_double_quoted(key, out);
     }
 }
 
-fn emit_yaml_string(s: &str, indent: usize, _at_line_start: bool, out: &mut String) {
+struct EmitYamlStringArgs<'a0, 'a1> {
+    s: &'a0 str,
+    indent: usize,
+    _at_line_start: bool,
+    out: &'a1 mut String,
+}
+
+fn emit_yaml_string(
+    EmitYamlStringArgs {
+        s,
+        indent,
+        _at_line_start,
+        out,
+    }: EmitYamlStringArgs<'_, '_>,
+) {
     if s.contains('\n')
         && !s.contains('\r')
         && !s.chars().any(|c| c != '\n' && c != '\t' && c.is_control())
@@ -320,7 +384,7 @@ fn emit_yaml_string(s: &str, indent: usize, _at_line_start: bool, out: &mut Stri
         return;
     }
 
-    if is_safe_plain_yaml_scalar(s, false) {
+    if is_safe_plain_yaml_scalar(s, IsKey::No) {
         out.push_str(s);
     } else {
         emit_yaml_double_quoted(s, out);
@@ -335,8 +399,13 @@ fn emit_yaml_double_quoted(s: &str, out: &mut String) {
     .unwrap();
 }
 
-fn is_safe_plain_yaml_scalar(s: &str, is_key: bool) -> bool {
-    !yaml_needs_quotes(s, is_key, YamlScalarStyle::Marshal) && !looks_like_yaml_number(s)
+fn is_safe_plain_yaml_scalar(s: &str, is_key: IsKey) -> bool {
+    let is_key = matches!(is_key, IsKey::Yes);
+    !yaml_needs_quotes(
+        s,
+        if is_key { IsKey::Yes } else { IsKey::No },
+        YamlScalarStyle::Marshal,
+    ) && !looks_like_yaml_number(s)
 }
 
 fn looks_like_yaml_number(s: &str) -> bool {
@@ -704,21 +773,41 @@ impl<'a> YamlParser<'a> {
             Some(b'{') => self.parse_flow_map()?,
             Some(b'"') => {
                 let s = self.parse_double_quoted()?;
-                apply_tag(tag.as_deref(), MaterializedValue::string(s), true, self)?
+                apply_tag(ApplyTagArgs {
+                    tag: tag.as_deref(),
+                    val: MaterializedValue::string(s),
+                    _quoted: true,
+                    parser: self,
+                })?
             }
             Some(b'\'') => {
                 let s = self.parse_single_quoted()?;
-                apply_tag(tag.as_deref(), MaterializedValue::string(s), true, self)?
+                apply_tag(ApplyTagArgs {
+                    tag: tag.as_deref(),
+                    val: MaterializedValue::string(s),
+                    _quoted: true,
+                    parser: self,
+                })?
             }
             Some(b'|' | b'>') if ctx == NodeCtx::Block => {
                 let s = self.parse_block_scalar(min_indent)?;
-                apply_tag(tag.as_deref(), MaterializedValue::string(s), true, self)?
+                apply_tag(ApplyTagArgs {
+                    tag: tag.as_deref(),
+                    val: MaterializedValue::string(s),
+                    _quoted: true,
+                    parser: self,
+                })?
             }
             _ => {
                 if ctx == NodeCtx::Flow {
                     let raw = self.parse_plain_scalar_flow()?;
                     let base = interpret_plain_scalar(&raw)?;
-                    apply_tag(tag.as_deref(), base, false, self)?
+                    apply_tag(ApplyTagArgs {
+                        tag: tag.as_deref(),
+                        val: base,
+                        _quoted: false,
+                        parser: self,
+                    })?
                 } else {
                     self.parse_block_value(min_indent, tag.as_deref())?
                 }
@@ -738,12 +827,22 @@ impl<'a> YamlParser<'a> {
     ) -> Result<MaterializedValue, ValidatorError> {
         self.skip_blank_and_comment_lines()?;
         if self.at_eof() || self.starts_doc_marker(b"---") || self.starts_doc_marker(b"...") {
-            return apply_tag(tag, MaterializedValue::Null, false, self);
+            return apply_tag(ApplyTagArgs {
+                tag,
+                val: MaterializedValue::Null,
+                _quoted: false,
+                parser: self,
+            });
         }
 
         let indent = self.current_col();
         if indent < min_indent {
-            return apply_tag(tag, MaterializedValue::Null, false, self);
+            return apply_tag(ApplyTagArgs {
+                tag,
+                val: MaterializedValue::Null,
+                _quoted: false,
+                parser: self,
+            });
         }
 
         // Block sequence `- ...`
@@ -759,7 +858,12 @@ impl<'a> YamlParser<'a> {
         // Plain scalar (possibly multiline).
         let raw = self.parse_plain_scalar_block(min_indent)?;
         let base = interpret_plain_scalar(&raw)?;
-        apply_tag(tag, base, false, self)
+        apply_tag(ApplyTagArgs {
+            tag,
+            val: base,
+            _quoted: false,
+            parser: self,
+        })
     }
 
     fn is_seq_entry_start(&self) -> bool {
@@ -1583,11 +1687,20 @@ fn apply_merge_key(
     }
 }
 
-fn apply_tag(
-    tag: Option<&str>,
+struct ApplyTagArgs<'a0, 'a1, 'a2> {
+    tag: Option<&'a0 str>,
     val: MaterializedValue,
     _quoted: bool,
-    parser: &YamlParser<'_>,
+    parser: &'a1 YamlParser<'a2>,
+}
+
+fn apply_tag(
+    ApplyTagArgs {
+        tag,
+        val,
+        _quoted,
+        parser,
+    }: ApplyTagArgs<'_, '_, '_>,
 ) -> Result<MaterializedValue, ValidatorError> {
     let Some(tag) = tag else {
         return Ok(val);
@@ -1605,8 +1718,8 @@ fn apply_tag(
         "!!bool" | "tag:yaml.org,2002:bool" => match val {
             MaterializedValue::Bool(_) => Ok(val),
             MaterializedValue::String(Some(ref s)) => match s.as_str() {
-                "true" | "True" | "TRUE" => Ok(MaterializedValue::bool(true)),
-                "false" | "False" | "FALSE" => Ok(MaterializedValue::bool(false)),
+                "true" | "True" | "TRUE" => Ok(MaterializedValue::Bool(Some(true))),
+                "false" | "False" | "FALSE" => Ok(MaterializedValue::Bool(Some(false))),
                 _ => Err(parser.err(format!("invalid !!bool value {s:?}"))),
             },
             _ => Err(parser.err("invalid !!bool value")),
@@ -1645,8 +1758,8 @@ fn apply_tag(
 fn interpret_plain_scalar(raw: &str) -> Result<MaterializedValue, ValidatorError> {
     match raw {
         "" | "null" | "Null" | "NULL" | "~" => Ok(MaterializedValue::Null),
-        "true" | "True" | "TRUE" => Ok(MaterializedValue::bool(true)),
-        "false" | "False" | "FALSE" => Ok(MaterializedValue::bool(false)),
+        "true" | "True" | "TRUE" => Ok(MaterializedValue::Bool(Some(true))),
+        "false" | "False" | "FALSE" => Ok(MaterializedValue::Bool(Some(false))),
         ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" | "-.inf" | "-.Inf" | "-.INF"
         | ".nan" | ".NaN" | ".NAN" => Err(ValidatorError::new(
             BottomKind::EvalError,

@@ -9,149 +9,168 @@ use rscue_core::value::{
 };
 
 use crate::helpers::{require_bytes_or_str, require_i64, require_str, require_string_list};
-use crate::traits::{DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage};
+use crate::traits::{
+    DefaultStdlibPackage, ParameterizedValidatorBuiltin, ParameterizedValidatorBuiltinNewArgs,
+    StdlibPackage,
+};
 
 const MAX_REPEAT_COUNT: i64 = 10_000_000;
 
 /// Builds the `"strings"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("strings")
-        .with_fn("ByteAt", 2, 2, byte_at)
-        .with_fn("ByteSlice", 3, 3, byte_slice)
-        .with_fn("Runes", 1, 1, runes)
-        .with_fn("Repeat", 2, 2, repeat)
+        .with_fn("ByteAt", 2..=2, byte_at)
+        .with_fn("ByteSlice", 3..=3, byte_slice)
+        .with_fn("Runes", 1..=1, runes)
+        .with_fn("Repeat", 2..=2, repeat)
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "strings",
-            "MinRunes",
-            1,
-            false,
-            |args| {
-                let min = require_i64(args[0], "strings.MinRunes min")?;
-                Ok(Arc::new(RuneBoundValidator {
-                    is_min: true,
-                    limit: min,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "strings",
+                symbol: "MinRunes",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let min = require_i64(args[0], "strings.MinRunes min")?;
+                    Ok(Arc::new(RuneBoundValidator {
+                        is_min: true,
+                        limit: min,
+                    }))
+                },
             },
         ))
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "strings",
-            "MaxRunes",
-            1,
-            false,
-            |args| {
-                let max = require_i64(args[0], "strings.MaxRunes max")?;
-                Ok(Arc::new(RuneBoundValidator {
-                    is_min: false,
-                    limit: max,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "strings",
+                symbol: "MaxRunes",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let max = require_i64(args[0], "strings.MaxRunes max")?;
+                    Ok(Arc::new(RuneBoundValidator {
+                        is_min: false,
+                        limit: max,
+                    }))
+                },
             },
         ))
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "strings",
-            "MinBytes",
-            1,
-            false,
-            |args| {
-                let min = require_i64(args[0], "strings.MinBytes min")?;
-                Ok(Arc::new(ByteBoundValidator {
-                    is_min: true,
-                    limit: min,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "strings",
+                symbol: "MinBytes",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let min = require_i64(args[0], "strings.MinBytes min")?;
+                    Ok(Arc::new(ByteBoundValidator {
+                        is_min: true,
+                        limit: min,
+                    }))
+                },
             },
         ))
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "strings",
-            "MaxBytes",
-            1,
-            false,
-            |args| {
-                let max = require_i64(args[0], "strings.MaxBytes max")?;
-                Ok(Arc::new(ByteBoundValidator {
-                    is_min: false,
-                    limit: max,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "strings",
+                symbol: "MaxBytes",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let max = require_i64(args[0], "strings.MaxBytes max")?;
+                    Ok(Arc::new(ByteBoundValidator {
+                        is_min: false,
+                        limit: max,
+                    }))
+                },
             },
         ))
-        .with_fn("ToTitle", 1, 1, to_title)
-        .with_fn("ToCamel", 1, 1, to_camel)
-        .with_fn("SliceRunes", 3, 3, slice_runes)
-        .with_fn("Compare", 2, 2, compare)
-        .with_fn("Count", 2, 2, count)
+        .with_fn("ToTitle", 1..=1, to_title)
+        .with_fn("ToCamel", 1..=1, to_camel)
+        .with_fn("SliceRunes", 3..=3, slice_runes)
+        .with_fn("Compare", 2..=2, compare)
+        .with_fn("Count", 2..=2, count)
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "strings",
-            "Contains",
-            1,
-            false,
-            |args| {
-                let sub = require_str(args[0], "strings.Contains substr")?.to_string();
-                Ok(Arc::new(StringPredicateValidator {
-                    fn_name: "strings.Contains",
-                    arg: sub,
-                    kind: StringPredKind::Contains,
-                }))
-            },
-        ))
-        .with_builtin(ParameterizedValidatorBuiltin::new(
-            "strings",
-            "ContainsAny",
-            1,
-            false,
-            |args| {
-                let chars = require_str(args[0], "strings.ContainsAny chars")?.to_string();
-                Ok(Arc::new(StringPredicateValidator {
-                    fn_name: "strings.ContainsAny",
-                    arg: chars,
-                    kind: StringPredKind::ContainsAny,
-                }))
-            },
-        ))
-        .with_fn("Index", 2, 2, index)
-        .with_fn("LastIndex", 2, 2, last_index)
-        .with_fn("IndexAny", 2, 2, index_any)
-        .with_fn("LastIndexAny", 2, 2, last_index_any)
-        .with_fn("SplitN", 3, 3, split_n)
-        .with_fn("SplitAfterN", 3, 3, split_after_n)
-        .with_fn("Split", 2, 2, split)
-        .with_fn("SplitAfter", 2, 2, split_after)
-        .with_fn("Fields", 1, 1, fields)
-        .with_fn("Join", 2, 2, join)
-        .with_builtin(ParameterizedValidatorBuiltin::new(
-            "strings",
-            "HasPrefix",
-            1,
-            false,
-            |args| {
-                let p = require_str(args[0], "strings.HasPrefix prefix")?.to_string();
-                Ok(Arc::new(StringPredicateValidator {
-                    fn_name: "strings.HasPrefix",
-                    arg: p,
-                    kind: StringPredKind::HasPrefix,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "strings",
+                symbol: "Contains",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let sub = require_str(args[0], "strings.Contains substr")?.to_string();
+                    Ok(Arc::new(StringPredicateValidator {
+                        fn_name: "strings.Contains",
+                        arg: sub,
+                        kind: StringPredKind::Contains,
+                    }))
+                },
             },
         ))
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "strings",
-            "HasSuffix",
-            1,
-            false,
-            |args| {
-                let p = require_str(args[0], "strings.HasSuffix suffix")?.to_string();
-                Ok(Arc::new(StringPredicateValidator {
-                    fn_name: "strings.HasSuffix",
-                    arg: p,
-                    kind: StringPredKind::HasSuffix,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "strings",
+                symbol: "ContainsAny",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let chars = require_str(args[0], "strings.ContainsAny chars")?.to_string();
+                    Ok(Arc::new(StringPredicateValidator {
+                        fn_name: "strings.ContainsAny",
+                        arg: chars,
+                        kind: StringPredKind::ContainsAny,
+                    }))
+                },
             },
         ))
-        .with_fn("ToUpper", 1, 1, to_upper)
-        .with_fn("ToLower", 1, 1, to_lower)
-        .with_fn("Trim", 2, 2, trim)
-        .with_fn("TrimLeft", 2, 2, trim_left)
-        .with_fn("TrimRight", 2, 2, trim_right)
-        .with_fn("TrimSpace", 1, 1, trim_space)
-        .with_fn("TrimPrefix", 2, 2, trim_prefix)
-        .with_fn("TrimSuffix", 2, 2, trim_suffix)
-        .with_fn("Replace", 4, 4, replace)
+        .with_fn("Index", 2..=2, index)
+        .with_fn("LastIndex", 2..=2, last_index)
+        .with_fn("IndexAny", 2..=2, index_any)
+        .with_fn("LastIndexAny", 2..=2, last_index_any)
+        .with_fn("SplitN", 3..=3, split_n)
+        .with_fn("SplitAfterN", 3..=3, split_after_n)
+        .with_fn("Split", 2..=2, split)
+        .with_fn("SplitAfter", 2..=2, split_after)
+        .with_fn("Fields", 1..=1, fields)
+        .with_fn("Join", 2..=2, join)
+        .with_builtin(ParameterizedValidatorBuiltin::new(
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "strings",
+                symbol: "HasPrefix",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let p = require_str(args[0], "strings.HasPrefix prefix")?.to_string();
+                    Ok(Arc::new(StringPredicateValidator {
+                        fn_name: "strings.HasPrefix",
+                        arg: p,
+                        kind: StringPredKind::HasPrefix,
+                    }))
+                },
+            },
+        ))
+        .with_builtin(ParameterizedValidatorBuiltin::new(
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "strings",
+                symbol: "HasSuffix",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let p = require_str(args[0], "strings.HasSuffix suffix")?.to_string();
+                    Ok(Arc::new(StringPredicateValidator {
+                        fn_name: "strings.HasSuffix",
+                        arg: p,
+                        kind: StringPredKind::HasSuffix,
+                    }))
+                },
+            },
+        ))
+        .with_fn("ToUpper", 1..=1, to_upper)
+        .with_fn("ToLower", 1..=1, to_lower)
+        .with_fn("Trim", 2..=2, trim)
+        .with_fn("TrimLeft", 2..=2, trim_left)
+        .with_fn("TrimRight", 2..=2, trim_right)
+        .with_fn("TrimSpace", 1..=1, trim_space)
+        .with_fn("TrimPrefix", 2..=2, trim_prefix)
+        .with_fn("TrimSuffix", 2..=2, trim_suffix)
+        .with_fn("Replace", 4..=4, replace)
 }
 
 #[derive(Debug)]
@@ -490,7 +509,21 @@ fn go_explode(s: &str, n: i64) -> Vec<String> {
     out
 }
 
-fn go_split_n(s: &str, sep: &str, sep_save: usize, n: i64) -> Vec<String> {
+struct GoSplitNArgs<'a0, 'a1> {
+    s: &'a0 str,
+    sep: &'a1 str,
+    sep_save: usize,
+    n: i64,
+}
+
+fn go_split_n(
+    GoSplitNArgs {
+        s,
+        sep,
+        sep_save,
+        n,
+    }: GoSplitNArgs<'_, '_>,
+) -> Vec<String> {
     if n == 0 {
         return Vec::new();
     }
@@ -519,10 +552,15 @@ fn split_n(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError>
     let s = require_str(args[0], "strings.SplitN arg 0")?;
     let sep = require_str(args[1], "strings.SplitN sep")?;
     let n = require_i64(args[2], "strings.SplitN n")?;
-    let parts = go_split_n(s, sep, 0, n)
-        .into_iter()
-        .map(MaterializedValue::string)
-        .collect();
+    let parts = go_split_n(GoSplitNArgs {
+        s,
+        sep,
+        sep_save: 0,
+        n,
+    })
+    .into_iter()
+    .map(MaterializedValue::string)
+    .collect();
     Ok(MaterializedValue::List(MaterializedList::closed(parts)))
 }
 
@@ -530,30 +568,45 @@ fn split_after_n(args: &[&dyn ValueView]) -> Result<MaterializedValue, Validator
     let s = require_str(args[0], "strings.SplitAfterN arg 0")?;
     let sep = require_str(args[1], "strings.SplitAfterN sep")?;
     let n = require_i64(args[2], "strings.SplitAfterN n")?;
-    let parts = go_split_n(s, sep, sep.len(), n)
-        .into_iter()
-        .map(MaterializedValue::string)
-        .collect();
+    let parts = go_split_n(GoSplitNArgs {
+        s,
+        sep,
+        sep_save: sep.len(),
+        n,
+    })
+    .into_iter()
+    .map(MaterializedValue::string)
+    .collect();
     Ok(MaterializedValue::List(MaterializedList::closed(parts)))
 }
 
 fn split(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strings.Split arg 0")?;
     let sep = require_str(args[1], "strings.Split sep")?;
-    let parts = go_split_n(s, sep, 0, -1)
-        .into_iter()
-        .map(MaterializedValue::string)
-        .collect();
+    let parts = go_split_n(GoSplitNArgs {
+        s,
+        sep,
+        sep_save: 0,
+        n: -1,
+    })
+    .into_iter()
+    .map(MaterializedValue::string)
+    .collect();
     Ok(MaterializedValue::List(MaterializedList::closed(parts)))
 }
 
 fn split_after(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strings.SplitAfter arg 0")?;
     let sep = require_str(args[1], "strings.SplitAfter sep")?;
-    let parts = go_split_n(s, sep, sep.len(), -1)
-        .into_iter()
-        .map(MaterializedValue::string)
-        .collect();
+    let parts = go_split_n(GoSplitNArgs {
+        s,
+        sep,
+        sep_save: sep.len(),
+        n: -1,
+    })
+    .into_iter()
+    .map(MaterializedValue::string)
+    .collect();
     Ok(MaterializedValue::List(MaterializedList::closed(parts)))
 }
 

@@ -44,12 +44,30 @@ pub use visit::{
 use rscue_core::{DiagnosticSink, PkgId};
 use rscue_parser::ast::{AstArena, ExprId, File};
 
+/// Arguments for [`compile_file`].
+pub struct CompileFileArgs<'a0, 'a1, 'a2, D: DiagnosticSink> {
+    /// The `file` argument.
+    pub file: &'a0 File,
+    /// The `ast` argument.
+    pub ast: &'a1 AstArena,
+    /// The `pkg_id` argument.
+    pub pkg_id: PkgId,
+    /// The `diags` argument.
+    pub diags: &'a2 mut D,
+}
+
 /// Convenience helper compiling a single parsed CUE file into a freshly allocated [`HirArena`].
+#[expect(
+    clippy::must_use_candidate,
+    reason = "the result is also reported through the `&mut` arguments, so callers may ignore it"
+)]
 pub fn compile_file<D: DiagnosticSink>(
-    file: &File,
-    ast: &AstArena,
-    pkg_id: PkgId,
-    diags: &mut D,
+    CompileFileArgs {
+        file,
+        ast,
+        pkg_id,
+        diags,
+    }: CompileFileArgs<'_, '_, '_, D>,
 ) -> (HirPackageId, HirArena) {
     let mut hir = HirArena::with_capacity_hint(ast.expr_count() * 16);
     let mut compiler = CueCompiler::new();
@@ -70,12 +88,30 @@ pub fn compile_package<D: DiagnosticSink>(
     (pkg, hir)
 }
 
+/// Arguments for [`compile_expr`].
+pub struct CompileExprArgs<'a0, 'a1, D: DiagnosticSink> {
+    /// The `expr` argument.
+    pub expr: ExprId,
+    /// The `ast` argument.
+    pub ast: &'a0 AstArena,
+    /// The `pkg_id` argument.
+    pub pkg_id: PkgId,
+    /// The `diags` argument.
+    pub diags: &'a1 mut D,
+}
+
 /// Convenience helper compiling a standalone CUE expression into a [`HirArena`].
+#[expect(
+    clippy::must_use_candidate,
+    reason = "the result is also reported through the `&mut` arguments, so callers may ignore it"
+)]
 pub fn compile_expr<D: DiagnosticSink>(
-    expr: ExprId,
-    ast: &AstArena,
-    pkg_id: PkgId,
-    diags: &mut D,
+    CompileExprArgs {
+        expr,
+        ast,
+        pkg_id,
+        diags,
+    }: CompileExprArgs<'_, '_, D>,
 ) -> (HirExprId, HirArena) {
     let mut hir = HirArena::with_capacity_hint(ast.expr_count() * 16);
     let mut compiler = CueCompiler::new();

@@ -263,6 +263,12 @@ struct Trees {
     distances: [Code; DISTANCE_COUNT],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndBlock {
+    Yes,
+    No,
+}
+
 impl Trees {
     const fn fixed() -> Self {
         let mut literals = [Code::NONE; LITERAL_COUNT];
@@ -298,7 +304,8 @@ impl Trees {
         bit_size(&self.literals, literals) + bit_size(&self.distances, distances)
     }
 
-    fn write(&self, bits: &mut Bits, tokens: &Tokens, end_block: bool) {
+    fn write(&self, bits: &mut Bits, tokens: &Tokens, end_block: EndBlock) {
+        let end_block = matches!(end_block, EndBlock::Yes);
         for &token in &tokens.values {
             match token {
                 Token::Literal(byte) => bits.code(self.literals[usize::from(byte)]),
@@ -429,6 +436,15 @@ pub(super) struct BlockWriter {
     literals_only: bool,
 }
 
+/// The `Sync` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sync {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl BlockWriter {
     #[expect(
         clippy::unwrap_used,
@@ -464,14 +480,15 @@ impl BlockWriter {
     fn fixed(&mut self, tokens: &Tokens) {
         self.end_previous();
         self.bits.write(2, 3);
-        FIXED.write(&mut self.bits, tokens, true);
+        FIXED.write(&mut self.bits, tokens, EndBlock::Yes);
     }
 
     #[expect(
         clippy::unwrap_used,
         reason = "invariant checked by the surrounding code; the message names it"
     )]
-    pub(super) fn dynamic(&mut self, tokens: &Tokens, input: &[u8], sync: bool) {
+    pub(super) fn dynamic(&mut self, tokens: &Tokens, input: &[u8], sync: Sync) {
+        let sync = matches!(sync, Sync::Yes);
         let mut literal_freq = tokens.literals;
         literal_freq[END_OF_BLOCK] = 1;
         let distance_freq = &tokens.distances;
@@ -494,7 +511,8 @@ impl BlockWriter {
 
         if self.prev_header != 0 {
             let tables = self.tables.as_ref().unwrap();
-            let estimated = self.prev_header + estimated_bits(tokens, extra, sync);
+            let estimated = self.prev_header
+                + estimated_bits(tokens, extra, if sync { Sync::Yes } else { Sync::No });
             let estimate_penalty = usize::from(tables.literals[END_OF_BLOCK].len)
                 + (estimated >> LOG_NEW_TABLE_PENALTY);
             let new_size = estimated + estimate_penalty;
@@ -550,17 +568,19 @@ impl BlockWriter {
         if sync {
             self.prev_header = 0;
         }
-        self.tables
-            .as_ref()
-            .unwrap()
-            .write(&mut self.bits, tokens, sync);
+        self.tables.as_ref().unwrap().write(
+            &mut self.bits,
+            tokens,
+            if sync { EndBlock::Yes } else { EndBlock::No },
+        );
     }
 
     #[expect(
         clippy::unwrap_used,
         reason = "invariant checked by the surrounding code; the message names it"
     )]
-    pub(super) fn huffman_only(&mut self, input: &[u8], sync: bool) {
+    pub(super) fn huffman_only(&mut self, input: &[u8], sync: Sync) {
+        let sync = matches!(sync, Sync::Yes);
         let mut freq = [0; LITERAL_COUNT];
         for &byte in input {
             freq[usize::from(byte)] += 1;
@@ -628,7 +648,8 @@ impl BlockWriter {
     }
 }
 
-fn estimated_bits(tokens: &Tokens, extra: usize, sync: bool) -> usize {
+fn estimated_bits(tokens: &Tokens, extra: usize, sync: Sync) -> usize {
+    let sync = matches!(sync, Sync::Yes);
     let mut shannon = 0.0;
     let inv_total = 1.0 / (tokens.values.len() + usize::from(sync)) as f32;
     for &v in &tokens.literals[..END_OF_BLOCK] {

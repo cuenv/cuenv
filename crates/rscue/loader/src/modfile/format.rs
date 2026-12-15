@@ -80,7 +80,7 @@ pub(super) fn local_module_file(file: &ModuleFile, base: &ModuleFile) -> String 
 
 fn render_file(fields: &[Field]) -> String {
     let mut renderer = Renderer::default();
-    renderer.fields(fields, 0, true);
+    renderer.fields(fields, 0, FileScope::Yes);
     renderer.newline(0);
     renderer.output
 }
@@ -222,6 +222,26 @@ struct Renderer {
     column: usize,
 }
 
+struct RendererFieldArgs<'a0> {
+    field: &'a0 Field,
+    indent: usize,
+    file_scope: bool,
+    width: usize,
+}
+
+struct RendererListArgs<'a0, 'a1> {
+    items: &'a0 [Value],
+    indent: usize,
+    flat: bool,
+    value: &'a1 Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileScope {
+    Yes,
+    No,
+}
+
 impl Renderer {
     fn text(&mut self, text: &str) {
         self.output.push_str(text);
@@ -241,17 +261,31 @@ impl Renderer {
 
     /// Implements converter.declSlice and renderer.renderTableInMode for
     /// two-column field rows. The file has an infinite-width outer scope.
-    fn fields(&mut self, mut fields: &[Field], indent: usize, file_scope: bool) {
+    fn fields(&mut self, mut fields: &[Field], indent: usize, file_scope: FileScope) {
+        let file_scope = matches!(file_scope, FileScope::Yes);
         let avail = line_budget(indent);
         let mut first = true;
         while !fields.is_empty() {
-            let (count, width) = aligned_prefix(fields, avail, file_scope);
+            let (count, width) = aligned_prefix(
+                fields,
+                avail,
+                if file_scope {
+                    FileScope::Yes
+                } else {
+                    FileScope::No
+                },
+            );
             for field in &fields[..count] {
                 if !first {
                     self.newline(indent);
                 }
                 first = false;
-                self.field(field, indent, file_scope, width);
+                self.field(RendererFieldArgs {
+                    field,
+                    indent,
+                    file_scope,
+                    width,
+                });
             }
             fields = &fields[count..];
         }
@@ -259,7 +293,15 @@ impl Renderer {
 
     /// Renders the two cells from converter.fieldRow, including the merged
     /// key-value chain used when the key column would overflow by itself.
-    fn field(&mut self, field: &Field, indent: usize, file_scope: bool, width: usize) {
+    fn field(
+        &mut self,
+        RendererFieldArgs {
+            field,
+            indent,
+            file_scope,
+            width,
+        }: RendererFieldArgs<'_>,
+    ) {
         let avail = line_budget(indent);
         let key = &field.labels;
         let mut value_indent = indent;
@@ -334,7 +376,7 @@ impl Renderer {
                     }
                     _ => {
                         self.newline(indent + 1);
-                        self.fields(fields, indent + 1, false);
+                        self.fields(fields, indent + 1, FileScope::No);
                         self.newline(indent);
                     }
                 }
@@ -342,14 +384,27 @@ impl Renderer {
             }
             Shape::List(items) => {
                 self.text("[");
-                self.list(items, indent, flat, value);
+                self.list(RendererListArgs {
+                    items,
+                    indent,
+                    flat,
+                    value,
+                });
                 self.text("]");
             }
         }
     }
 
     /// Implements converter.elementRows and renderer.renderBodyShape.
-    fn list(&mut self, items: &[Value], indent: usize, flat: bool, value: &Value) {
+    fn list(
+        &mut self,
+        RendererListArgs {
+            items,
+            indent,
+            flat,
+            value,
+        }: RendererListArgs<'_, '_>,
+    ) {
         if let [only] = items
             && only.decl_break
         {
@@ -400,7 +455,8 @@ fn line_budget(indent: usize) -> usize {
 
 /// The field-only case of renderer.longestAlignedPrefix. A wider key can
 /// force an earlier breakable value to a new line, ending the segment.
-fn aligned_prefix(fields: &[Field], avail: usize, file_scope: bool) -> (usize, usize) {
+fn aligned_prefix(fields: &[Field], avail: usize, file_scope: FileScope) -> (usize, usize) {
+    let file_scope = matches!(file_scope, FileScope::Yes);
     let chain_len = fields[0].labels.len();
     let mut widest_key = 0;
     let mut widest_breakable_value = 0;

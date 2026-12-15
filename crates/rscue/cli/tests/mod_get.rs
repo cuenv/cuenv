@@ -38,7 +38,21 @@ fn write_module_file(root: &Path, source: &str) -> PathBuf {
     path
 }
 
-fn push_module(registry: &MockRegistry, path: &str, version: &str, deps: &str) {
+struct PushModuleArgs<'a0, 'a1, 'a2, 'a3> {
+    registry: &'a0 MockRegistry,
+    path: &'a1 str,
+    version: &'a2 str,
+    deps: &'a3 str,
+}
+
+fn push_module(
+    PushModuleArgs {
+        registry,
+        path,
+        version,
+        deps,
+    }: PushModuleArgs<'_, '_, '_, '_>,
+) {
     let major = version.split('.').next().unwrap();
     let source = format!("module: \"{path}@{major}\"\nlanguage: version: \"v0.18.0\"\n{deps}");
     registry.push_module(path, version, &[(MODULE_FILE, source)]);
@@ -121,7 +135,12 @@ fn get_resolves_exact_and_partial_version_queries() {
         "v3.0.0-alpha.1",
         "v3.0.0-alpha.2",
     ] {
-        push_module(&registry, "example.com/dep", version, "");
+        push_module(PushModuleArgs {
+            registry: &registry,
+            path: "example.com/dep",
+            version,
+            deps: "",
+        });
     }
 
     // Captured with cue v0.18.0 using the same registry fixtures.
@@ -156,7 +175,12 @@ fn get_resolves_exact_and_partial_version_queries() {
 fn get_only_uses_explicit_default_majors_for_bare_queries() {
     let registry = MockRegistry::start();
     for version in ["v1.1.0", "v1.2.0", "v2.0.0"] {
-        push_module(&registry, "example.com/dep", version, "");
+        push_module(PushModuleArgs {
+            registry: &registry,
+            path: "example.com/dep",
+            version,
+            deps: "",
+        });
     }
     let default = "deps: \"example.com/dep@v1\": { v: \"v1.1.0\", default: true }\n";
     let implicit = "deps: \"example.com/dep@v1\": v: \"v1.1.0\"\n";
@@ -217,10 +241,25 @@ fn get_treats_an_unversioned_default_as_a_latest_query() {
 #[test]
 fn get_leaves_module_file_unchanged_after_a_blocked_downgrade() {
     let registry = MockRegistry::start();
-    push_module(&registry, "example.com/leaf", "v0.1.0", "");
-    push_module(&registry, "example.com/leaf", "v0.2.0", "");
+    push_module(PushModuleArgs {
+        registry: &registry,
+        path: "example.com/leaf",
+        version: "v0.1.0",
+        deps: "",
+    });
+    push_module(PushModuleArgs {
+        registry: &registry,
+        path: "example.com/leaf",
+        version: "v0.2.0",
+        deps: "",
+    });
     let dependency = "deps: \"example.com/leaf@v0\": v: \"v0.2.0\"\n";
-    push_module(&registry, "example.com/dep", "v0.1.0", dependency);
+    push_module(PushModuleArgs {
+        registry: &registry,
+        path: "example.com/dep",
+        version: "v0.1.0",
+        deps: dependency,
+    });
     let original = format!("{MAIN}deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n{dependency}");
     let dir = tempfile::tempdir().unwrap();
     let path = write_module_file(dir.path(), &original);
@@ -238,8 +277,18 @@ fn get_leaves_module_file_unchanged_after_a_blocked_downgrade() {
 #[test]
 fn get_can_replace_a_version_missing_from_the_registry() {
     let registry = MockRegistry::start();
-    push_module(&registry, "example.com/dep", "v1.2.0", "");
-    push_module(&registry, "example.com/other", "v0.1.0", "");
+    push_module(PushModuleArgs {
+        registry: &registry,
+        path: "example.com/dep",
+        version: "v1.2.0",
+        deps: "",
+    });
+    push_module(PushModuleArgs {
+        registry: &registry,
+        path: "example.com/other",
+        version: "v0.1.0",
+        deps: "",
+    });
     let dir = tempfile::tempdir().unwrap();
     let path = write_module_file(
         dir.path(),
@@ -265,7 +314,12 @@ fn get_can_replace_a_version_missing_from_the_registry() {
 #[test]
 fn get_reports_query_errors_without_writing_the_module_file() {
     let registry = MockRegistry::start();
-    push_module(&registry, "example.com/dep", "v1.2.0", "");
+    push_module(PushModuleArgs {
+        registry: &registry,
+        path: "example.com/dep",
+        version: "v1.2.0",
+        deps: "",
+    });
     for (query, expected) in [
         ("foo/", "no versions found: invalid module path in \"foo/\""),
         (

@@ -64,13 +64,28 @@ struct Manifest {
     bytes: Vec<u8>,
 }
 
+struct StateStoreManifestArgs<'a0, 'a1, 'a2> {
+    repository: &'a0 str,
+    reference: &'a1 str,
+    digest: &'a2 str,
+    manifest: Manifest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteMode {
+    Yes,
+    No,
+}
+
 impl State {
     fn store_manifest(
         &mut self,
-        repository: &str,
-        reference: &str,
-        digest: &str,
-        manifest: Manifest,
+        StateStoreManifestArgs {
+            repository,
+            reference,
+            digest,
+            manifest,
+        }: StateStoreManifestArgs<'_, '_, '_>,
     ) {
         if reference != digest {
             self.manifests.insert(
@@ -86,8 +101,9 @@ impl State {
         &self,
         authorization: Option<&str>,
         repository: &str,
-        write: bool,
+        write: WriteMode,
     ) -> bool {
+        let write = matches!(write, WriteMode::Yes);
         if self.unscoped_push_challenge && !write {
             return true;
         }
@@ -219,6 +235,48 @@ pub struct MockRegistry {
     accept_thread: Option<JoinHandle<()>>,
 }
 
+/// Arguments for [`respond_to_oci_request`].
+pub struct MockRegistryRespondToOciRequestArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    /// The `method` argument.
+    pub method: &'a0 str,
+    /// The `path` argument.
+    pub path: &'a1 str,
+    /// The `status` argument.
+    pub status: &'static str,
+    /// The `headers` argument.
+    pub headers: &'a2 [(&'static str, &'a3 str)],
+    /// The `body` argument.
+    pub body: &'a4 [u8],
+}
+
+/// Arguments for [`push_module_with_config_media_type`].
+pub struct MockRegistryPushModuleWithConfigMediaTypeArgs<
+    'a0,
+    'a1,
+    'a2,
+    'a3,
+    K: AsRef<str>,
+    V: AsRef<[u8]>,
+> {
+    /// The `repository` argument.
+    pub repository: &'a0 str,
+    /// The `tag` argument.
+    pub tag: &'a1 str,
+    /// The `files` argument.
+    pub files: &'a2 [(K, V)],
+    /// The `media_type` argument.
+    pub media_type: &'a3 str,
+}
+
+/// The `DenyWithUnauthorized` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DenyWithUnauthorized {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl MockRegistry {
     /// Starts the registry on a background thread.
     #[must_use]
@@ -288,11 +346,13 @@ impl MockRegistry {
     /// Scripts the response to an OCI operation after direct authentication.
     pub fn respond_to_oci_request(
         &self,
-        method: &str,
-        path: &str,
-        status: &'static str,
-        headers: &[(&'static str, &str)],
-        body: &[u8],
+        MockRegistryRespondToOciRequestArgs {
+            method,
+            path,
+            status,
+            headers,
+            body,
+        }: MockRegistryRespondToOciRequestArgs<'_, '_, '_, '_, '_>,
     ) {
         self.lock()
             .oci_responses
@@ -366,8 +426,9 @@ impl MockRegistry {
     pub fn restrict_repositories(
         &self,
         allowed: impl Fn(&str) -> bool + Send + Sync + 'static,
-        deny_with_unauthorized: bool,
+        deny_with_unauthorized: DenyWithUnauthorized,
     ) {
+        let deny_with_unauthorized = matches!(deny_with_unauthorized, DenyWithUnauthorized::Yes);
         self.lock().repository_access = Some(RepositoryAccess {
             allowed: Box::new(allowed),
             deny_with_unauthorized,
@@ -407,16 +468,23 @@ impl MockRegistry {
         tag: &str,
         files: &[(K, V)],
     ) {
-        self.push_module_with_config_media_type(repository, tag, files, CUE_MODULE_ARTIFACT_TYPE);
+        self.push_module_with_config_media_type(MockRegistryPushModuleWithConfigMediaTypeArgs {
+            repository,
+            tag,
+            files,
+            media_type: CUE_MODULE_ARTIFACT_TYPE,
+        });
     }
 
     /// Stores a module artifact with a custom manifest config media type.
     pub fn push_module_with_config_media_type<K: AsRef<str>, V: AsRef<[u8]>>(
         &self,
-        repository: &str,
-        tag: &str,
-        files: &[(K, V)],
-        media_type: &str,
+        MockRegistryPushModuleWithConfigMediaTypeArgs {
+            repository,
+            tag,
+            files,
+            media_type,
+        }: MockRegistryPushModuleWithConfigMediaTypeArgs<'_, '_, '_, '_, K, V>,
     ) {
         let DownloadedModuleArchive {
             module_file_bytes: module_file,
@@ -443,15 +511,15 @@ impl MockRegistry {
         })
         .to_string()
         .into_bytes();
-        state.store_manifest(
+        state.store_manifest(StateStoreManifestArgs {
             repository,
-            tag,
-            &sha256_digest(&manifest),
-            Manifest {
+            reference: tag,
+            digest: &sha256_digest(&manifest),
+            manifest: Manifest {
                 media_type: IMAGE_MANIFEST_MEDIA_TYPE.to_owned(),
                 bytes: manifest,
             },
-        );
+        });
     }
 
     /// Request lines received so far, as `"<METHOD> <target>"`.
@@ -656,14 +724,14 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<State>) -> std::
 
     let (mut response, delay, compress) = {
         let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-        let response = route(
-            &mut state,
+        let response = route(RouteArgs {
+            state: &mut state,
             addr,
-            &request,
+            request: &request,
             body,
-            &content_range,
-            &content_type,
-        );
+            content_range: &content_range,
+            content_type: &content_type,
+        });
         state.requests.push(request);
         (response, state.response_delay, state.compress_responses)
     };
@@ -756,13 +824,24 @@ impl<'a> Endpoint<'a> {
     }
 }
 
-fn route(
-    state: &mut State,
+struct RouteArgs<'a0, 'a1, 'a2, 'a3> {
+    state: &'a0 mut State,
     addr: SocketAddr,
-    request: &RecordedRequest,
+    request: &'a1 RecordedRequest,
     body: Vec<u8>,
-    content_range: &str,
-    content_type: &str,
+    content_range: &'a2 str,
+    content_type: &'a3 str,
+}
+
+fn route(
+    RouteArgs {
+        state,
+        addr,
+        request,
+        body,
+        content_range,
+        content_type,
+    }: RouteArgs<'_, '_, '_, '_>,
 ) -> Response {
     let target = request.target.as_str();
     let authorization = request.authorization.as_deref();
@@ -797,25 +876,29 @@ fn route(
         return Response::not_found();
     };
     let write = matches!(request.method.as_str(), "POST" | "PATCH" | "PUT");
-    if !state.bearer_authorizes(authorization, endpoint.repository(), write) {
-        return bearer_challenge(
+    if !state.bearer_authorizes(
+        authorization,
+        endpoint.repository(),
+        if write { WriteMode::Yes } else { WriteMode::No },
+    ) {
+        return bearer_challenge(BearerChallengeArgs {
             addr,
-            endpoint.repository(),
+            repository: endpoint.repository(),
             write,
-            state.unscoped_push_challenge,
-        );
+            unscoped: state.unscoped_push_challenge,
+        });
     }
     if let Some(access) = &state.repository_access
         && !endpoint.repository().is_empty()
         && !(access.allowed)(endpoint.repository())
     {
         return if access.deny_with_unauthorized {
-            bearer_challenge(
+            bearer_challenge(BearerChallengeArgs {
                 addr,
-                endpoint.repository(),
+                repository: endpoint.repository(),
                 write,
-                state.unscoped_push_challenge,
-            )
+                unscoped: state.unscoped_push_challenge,
+            })
         } else {
             json_response(
                 "403 Forbidden",
@@ -830,7 +913,13 @@ fn route(
             reference,
         } => {
             if request.method == "PUT" {
-                return put_manifest(state, repository, reference, content_type, body);
+                return put_manifest(PutManifestArgs {
+                    state,
+                    repository,
+                    reference,
+                    content_type,
+                    body,
+                });
             }
             match state
                 .manifests
@@ -866,15 +955,15 @@ fn route(
         }
         Endpoint::Upload { repository, id } => {
             let query = target.split_once('?').map_or("", |(_, query)| query);
-            upload(
+            upload(UploadArgs {
                 state,
                 repository,
                 id,
-                &request.method,
+                method: &request.method,
                 query,
                 body,
                 content_range,
-            )
+            })
         }
         Endpoint::Tags { repository } => {
             if let Some((tags, link)) = state.tag_pages.get(target) {
@@ -903,12 +992,22 @@ fn route(
     }
 }
 
-fn put_manifest(
-    state: &mut State,
-    repository: &str,
-    reference: &str,
-    content_type: &str,
+struct PutManifestArgs<'a0, 'a1, 'a2, 'a3> {
+    state: &'a0 mut State,
+    repository: &'a1 str,
+    reference: &'a2 str,
+    content_type: &'a3 str,
     body: Vec<u8>,
+}
+
+fn put_manifest(
+    PutManifestArgs {
+        state,
+        repository,
+        reference,
+        content_type,
+        body,
+    }: PutManifestArgs<'_, '_, '_, '_>,
 ) -> Response {
     let digest = sha256_digest(&body);
     if reference.starts_with("sha256:") && reference != digest {
@@ -936,34 +1035,42 @@ fn put_manifest(
             }] }),
         );
     }
-    state.store_manifest(
+    state.store_manifest(StateStoreManifestArgs {
         repository,
         reference,
-        &digest,
-        Manifest {
+        digest: &digest,
+        manifest: Manifest {
             media_type: content_type.to_owned(),
             bytes: body,
         },
-    );
+    });
     created_response(format!("/v2/{repository}/manifests/{digest}"), digest)
+}
+
+struct UploadArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5> {
+    state: &'a0 mut State,
+    repository: &'a1 str,
+    id: &'a2 str,
+    method: &'a3 str,
+    query: &'a4 str,
+    body: Vec<u8>,
+    content_range: &'a5 str,
 }
 
 #[expect(
     clippy::expect_used,
     reason = "invariant checked by the surrounding code; the message names it"
 )]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "kept for readability or API shape; see the lint's documentation"
-)]
 fn upload(
-    state: &mut State,
-    repository: &str,
-    id: &str,
-    method: &str,
-    query: &str,
-    body: Vec<u8>,
-    content_range: &str,
+    UploadArgs {
+        state,
+        repository,
+        id,
+        method,
+        query,
+        body,
+        content_range,
+    }: UploadArgs<'_, '_, '_, '_, '_, '_>,
 ) -> Response {
     match (method, id) {
         ("POST", "") => {
@@ -1057,7 +1164,21 @@ fn direct_auth_error(authorization: Option<&str>, challenge: &str, invalid: &str
     response
 }
 
-fn bearer_challenge(addr: SocketAddr, repository: &str, write: bool, unscoped: bool) -> Response {
+struct BearerChallengeArgs<'a0> {
+    addr: SocketAddr,
+    repository: &'a0 str,
+    write: bool,
+    unscoped: bool,
+}
+
+fn bearer_challenge(
+    BearerChallengeArgs {
+        addr,
+        repository,
+        write,
+        unscoped,
+    }: BearerChallengeArgs<'_>,
+) -> Response {
     let mut response = Response::new("401 Unauthorized", "application/json", Vec::new());
     let mut challenge = format!("Bearer realm=\"http://{addr}/token\",service=\"mock\"");
     if !unscoped {

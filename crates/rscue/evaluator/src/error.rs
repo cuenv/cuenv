@@ -80,6 +80,15 @@ pub struct BottomPayload {
     pub is_custom: bool,
 }
 
+/// The `IsMiss` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IsMiss {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl BottomPayload {
     /// Creates a new [`BottomPayload`].
     #[inline]
@@ -125,7 +134,8 @@ impl BottomPayload {
     /// Marks whether this bottom is catchable as a missing optional by `try`.
     #[inline]
     #[must_use]
-    pub fn with_optional_miss(mut self, is_miss: bool) -> Self {
+    pub fn with_optional_miss(mut self, is_miss: IsMiss) -> Self {
+        let is_miss = matches!(is_miss, IsMiss::Yes);
         self.optional_miss = is_miss;
         self
     }

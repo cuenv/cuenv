@@ -112,6 +112,20 @@ pub fn parse_embed_body(body: &str) -> Option<EmbedSpec> {
     })
 }
 
+/// Arguments for [`inject_embeds_in_package`].
+pub struct InjectEmbedsInPackageArgs<'a0, 'a1, 'a2, 'a3, F: FileSystem> {
+    /// The `fs` argument.
+    pub fs: &'a0 F,
+    /// The `module_root` argument.
+    pub module_root: &'a1 Path,
+    /// The `source_map` argument.
+    pub source_map: &'a2 InMemorySourceMap,
+    /// The `hir` argument.
+    pub hir: &'a3 mut HirArena,
+    /// The `hir_pkg` argument.
+    pub hir_pkg: HirPackageId,
+}
+
 /// Resolves and injects `@embed(...)` values into all fields of `hir_pkg`.
 ///
 /// Mutates matching [`HirFieldConjunct`] and [`HirDynamicField`] values directly inside `hir`,
@@ -121,11 +135,13 @@ pub fn parse_embed_body(body: &str) -> Option<EmbedSpec> {
 ///
 /// Returns an error if inject embeds in package fails.
 pub fn inject_embeds_in_package<F: FileSystem>(
-    fs: &F,
-    module_root: &Path,
-    source_map: &InMemorySourceMap,
-    hir: &mut HirArena,
-    hir_pkg: HirPackageId,
+    InjectEmbedsInPackageArgs {
+        fs,
+        module_root,
+        source_map,
+        hir,
+        hir_pkg,
+    }: InjectEmbedsInPackageArgs<'_, '_, '_, '_, F>,
 ) -> Result<(), EvalError> {
     let pkg = hir.package(hir_pkg).clone();
     let mut file_embed_enabled: FxHashMap<FileId, bool> = FxHashMap::default();
@@ -159,6 +175,13 @@ struct PackageEmbedInjector<'ctx, 'hir, F: FileSystem> {
     hir: &'hir mut HirArena,
     file_embed_enabled: FxHashMap<FileId, bool>,
     visited_structs: FxHashSet<HirStructId>,
+}
+
+struct PackageEmbedInjectorResolveEmbedGlobArgs<'a0, 'a1, 'a2> {
+    base_dir: &'a0 Path,
+    pattern: &'a1 str,
+    spec: &'a2 EmbedSpec,
+    span: Span,
 }
 
 impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
@@ -393,8 +416,12 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
 
         match &spec.target {
             EmbedTarget::File(rel_path) => {
-                let target_path =
-                    resolve_embed_path(self.fs, base_dir, rel_path, self.module_root)?;
+                let target_path = resolve_embed_path(ResolveEmbedPathArgs {
+                    fs: self.fs,
+                    base_dir,
+                    rel: rel_path,
+                    module_root: self.module_root,
+                })?;
                 if self.fs.is_dir(&target_path) {
                     return Err(EvalError::Embed(format!(
                         "@embed file {rel_path:?} is a directory"
@@ -404,18 +431,32 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
                     EvalError::Embed(format!("@embed file {rel_path:?}: {error}"))
                 })?;
                 let effective_kind = infer_embed_kind(&target_path, spec.kind.as_deref())?;
-                decode_embed_bytes(&data, effective_kind, span, self.hir)
+                decode_embed_bytes(DecodeEmbedBytesArgs {
+                    bytes: &data,
+                    kind: effective_kind,
+                    span,
+                    hir: self.hir,
+                })
             }
-            EmbedTarget::Glob(pattern) => self.resolve_embed_glob(base_dir, pattern, &spec, span),
+            EmbedTarget::Glob(pattern) => {
+                self.resolve_embed_glob(PackageEmbedInjectorResolveEmbedGlobArgs {
+                    base_dir,
+                    pattern,
+                    spec: &spec,
+                    span,
+                })
+            }
         }
     }
 
     fn resolve_embed_glob(
         &mut self,
-        base_dir: &Path,
-        pattern: &str,
-        spec: &EmbedSpec,
-        span: Span,
+        PackageEmbedInjectorResolveEmbedGlobArgs {
+            base_dir,
+            pattern,
+            spec,
+            span,
+        }: PackageEmbedInjectorResolveEmbedGlobArgs<'_, '_, '_>,
     ) -> Result<HirExprId, EvalError> {
         validate_relative_embed_spec(pattern)?;
         let normalized_pat = pattern.strip_prefix("./").unwrap_or(pattern);
@@ -433,14 +474,14 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
         let mut matched: Vec<(String, PathBuf)> = Vec::new();
         if self.fs.is_dir(base_dir) {
             let mut rel_parts = Vec::new();
-            walk_glob_dir(
-                self.fs,
-                self.module_root,
-                base_dir,
-                &pat_segs,
-                &mut rel_parts,
-                &mut matched,
-            )?;
+            walk_glob_dir(WalkGlobDirArgs {
+                fs: self.fs,
+                module_root: self.module_root,
+                dir: base_dir,
+                pat_segs: &pat_segs,
+                rel_parts: &mut rel_parts,
+                matched: &mut matched,
+            })?;
         }
         matched.sort_by(|left, right| left.0.cmp(&right.0));
 
@@ -457,7 +498,12 @@ impl<F: FileSystem> PackageEmbedInjector<'_, '_, F> {
                 EvalError::Embed(format!("@embed glob file {rel_key:?}: {error}"))
             })?;
             let effective_kind = infer_embed_kind(&file_path, spec.kind.as_deref())?;
-            let val_expr = decode_embed_bytes(&data, effective_kind, span, self.hir)?;
+            let val_expr = decode_embed_bytes(DecodeEmbedBytesArgs {
+                bytes: &data,
+                kind: effective_kind,
+                span,
+                hir: self.hir,
+            })?;
             let label = self
                 .hir
                 .interner_mut()
@@ -540,11 +586,20 @@ fn validate_relative_embed_spec(rel: &str) -> Result<(), EvalError> {
     Ok(())
 }
 
+struct ResolveEmbedPathArgs<'a0, 'a1, 'a2, 'a3, F: FileSystem> {
+    fs: &'a0 F,
+    base_dir: &'a1 Path,
+    rel: &'a2 str,
+    module_root: &'a3 Path,
+}
+
 fn resolve_embed_path<F: FileSystem>(
-    fs: &F,
-    base_dir: &Path,
-    rel: &str,
-    module_root: &Path,
+    ResolveEmbedPathArgs {
+        fs,
+        base_dir,
+        rel,
+        module_root,
+    }: ResolveEmbedPathArgs<'_, '_, '_, '_, F>,
 ) -> Result<PathBuf, EvalError> {
     validate_relative_embed_spec(rel)?;
     let full = lexical_normalize(&base_dir.join(rel));
@@ -636,11 +691,20 @@ fn infer_embed_kind(path: &Path, explicit: Option<&str>) -> Result<EmbedKind, Ev
     }
 }
 
-fn decode_embed_bytes(
-    bytes: &[u8],
+struct DecodeEmbedBytesArgs<'a0, 'a1> {
+    bytes: &'a0 [u8],
     kind: EmbedKind,
     span: Span,
-    hir: &mut HirArena,
+    hir: &'a1 mut HirArena,
+}
+
+fn decode_embed_bytes(
+    DecodeEmbedBytesArgs {
+        bytes,
+        kind,
+        span,
+        hir,
+    }: DecodeEmbedBytesArgs<'_, '_>,
 ) -> Result<HirExprId, EvalError> {
     match kind {
         EmbedKind::Text => {
@@ -771,13 +835,24 @@ fn materialized_to_hir_expr(
     }
 }
 
+struct WalkGlobDirArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, 'a6, F: FileSystem> {
+    fs: &'a0 F,
+    module_root: &'a1 Path,
+    dir: &'a2 Path,
+    pat_segs: &'a3 [&'a4 str],
+    rel_parts: &'a5 mut Vec<String>,
+    matched: &'a6 mut Vec<(String, PathBuf)>,
+}
+
 fn walk_glob_dir<F: FileSystem>(
-    fs: &F,
-    module_root: &Path,
-    dir: &Path,
-    pat_segs: &[&str],
-    rel_parts: &mut Vec<String>,
-    matched: &mut Vec<(String, PathBuf)>,
+    WalkGlobDirArgs {
+        fs,
+        module_root,
+        dir,
+        pat_segs,
+        rel_parts,
+        matched,
+    }: WalkGlobDirArgs<'_, '_, '_, '_, '_, '_, '_, F>,
 ) -> Result<(), EvalError> {
     let entries = fs.read_dir(dir).map_err(|error| {
         EvalError::Embed(format!(
@@ -802,7 +877,14 @@ fn walk_glob_dir<F: FileSystem>(
                 continue;
             }
             rel_parts.push(entry.file_name);
-            walk_glob_dir(fs, module_root, &entry.path, pat_segs, rel_parts, matched)?;
+            walk_glob_dir(WalkGlobDirArgs {
+                fs,
+                module_root,
+                dir: &entry.path,
+                pat_segs,
+                rel_parts,
+                matched,
+            })?;
             rel_parts.pop();
         } else if entry.is_file || (fs.exists(&entry.path) && !fs.is_dir(&entry.path)) {
             rel_parts.push(entry.file_name);
@@ -1043,16 +1125,23 @@ mod tests {
     use rscue_core::MemoryFileSystem;
     use rscue_export::{Exporter, JsonExporter, JsonOptions};
 
+    use crate::session::CueEvaluatorEvalFsArgs;
     use crate::{CueEvaluator, EvalOptions};
+    use rscue_export::options::TrailingNewline;
 
     fn eval_json(fs: MemoryFileSystem, dir: &str) -> Result<String, crate::EvalError> {
         let evaluator = CueEvaluator::new();
-        let out = evaluator.eval_fs(fs, std::path::Path::new(dir), &[], &EvalOptions::default())?;
+        let out = evaluator.eval_fs(CueEvaluatorEvalFsArgs {
+            fs,
+            work_dir: std::path::Path::new(dir),
+            targets: &[],
+            options: &EvalOptions::default(),
+        })?;
         if out.has_errors() {
             return Err(crate::EvalError::Embed(format!("{:?}", out.diagnostics)));
         }
         Ok(
-            JsonExporter::new(JsonOptions::compact().with_trailing_newline(false))
+            JsonExporter::new(JsonOptions::compact().with_trailing_newline(TrailingNewline::No))
                 .export_to_string(&out.value)
                 .expect("json export"),
         )

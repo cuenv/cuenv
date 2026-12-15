@@ -375,7 +375,12 @@ pub fn unquote_segment_bytes(
                     was_escaped_newline = true;
                     continue;
                 }
-                let (decoded_len, consumed) = decode_escape(esc, after, info, &mut out)?;
+                let (decoded_len, consumed) = decode_escape(DecodeEscapeArgs {
+                    esc,
+                    after,
+                    info,
+                    out: &mut out,
+                })?;
                 let _ = decoded_len;
                 s = &after[consumed..];
                 strip_nl = false;
@@ -456,11 +461,20 @@ fn skip_ws_after_newline<'a>(s: &'a str, info: &QuoteInfo<'_>) -> Result<&'a str
     })
 }
 
-fn decode_escape(
+struct DecodeEscapeArgs<'a0, 'a1, 'a2, 'a3> {
     esc: u8,
-    after: &str,
-    info: &QuoteInfo<'_>,
-    out: &mut Vec<u8>,
+    after: &'a0 str,
+    info: &'a1 QuoteInfo<'a2>,
+    out: &'a3 mut Vec<u8>,
+}
+
+fn decode_escape(
+    DecodeEscapeArgs {
+        esc,
+        after,
+        info,
+        out,
+    }: DecodeEscapeArgs<'_, '_, '_, '_>,
 ) -> Result<(usize, usize), LiteralError> {
     match esc {
         b'a' => {

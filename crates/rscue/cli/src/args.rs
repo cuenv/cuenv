@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use rscue_export::ExportFormat;
 use rscue_loader::modedit::ModuleEdit;
 
-mod mod_compat;
+pub(crate) mod mod_compat;
 pub(crate) use mod_compat::{pflag_bool, try_parse_mod};
 
 /// Output encoding accepted by `--out`.

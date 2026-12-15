@@ -6,9 +6,11 @@ use rscue_core::{Diagnostic, Severity, rawarg};
 use rscue_evaluator::EvaluatedValue;
 use rscue_export::{AnyExporter, ExportError, ExportFormat};
 
-use crate::diag::{CollectedValidation, collect_value_diagnostics, export_error_to_diagnostic};
+use crate::diag::{
+    AllErrors, CollectedValidation, collect_value_diagnostics, export_error_to_diagnostic,
+};
 use crate::error::CliError;
-use crate::output::write_to_outfile;
+use crate::output::{WriteToOutfileArgs, write_to_outfile};
 use crate::target::EvalBatch;
 use crate::traits::CliContext;
 
@@ -20,8 +22,18 @@ pub(super) struct BatchRenderPlan<'a> {
     separator: &'static [u8],
 }
 
+/// The `RequireConcrete` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RequireConcrete {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl BatchRenderPlan<'_> {
-    pub(super) fn new(format: ExportFormat, require_concrete: bool) -> Self {
+    pub(super) fn new(format: ExportFormat, require_concrete: RequireConcrete) -> Self {
+        let require_concrete = matches!(require_concrete, RequireConcrete::Yes);
         Self {
             exporter: AnyExporter::from_format(format),
             package_header: None,
@@ -42,12 +54,28 @@ struct RenderedItem {
     exported: Result<Vec<u8>, ExportError>,
 }
 
+/// Arguments for [`render_batch`].
+pub(super) struct RenderBatchArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5> {
+    /// The `ctx` argument.
+    pub(super) ctx: &'a0 mut CliContext<'a1>,
+    /// The `batch` argument.
+    pub(super) batch: &'a2 EvalBatch,
+    /// The `plan` argument.
+    pub(super) plan: &'a3 BatchRenderPlan<'a4>,
+    /// The `all_errors` argument.
+    pub(super) all_errors: bool,
+    /// The `outfile` argument.
+    pub(super) outfile: Option<&'a5 Path>,
+}
+
 pub(super) fn render_batch(
-    ctx: &mut CliContext<'_>,
-    batch: &EvalBatch,
-    plan: &BatchRenderPlan<'_>,
-    all_errors: bool,
-    outfile: Option<&Path>,
+    RenderBatchArgs {
+        ctx,
+        batch,
+        plan,
+        all_errors,
+        outfile,
+    }: RenderBatchArgs<'_, '_, '_, '_, '_, '_>,
 ) -> Result<(), CliError> {
     let mut errors: Vec<Diagnostic> = batch
         .diagnostics
@@ -59,7 +87,15 @@ pub(super) fn render_batch(
     // Validate and export every item up front (in parallel for multi-package batches such
     // as `./...`); results are then consumed in item order, exactly as a sequential pass.
     let rendered = if errors.is_empty() || all_errors {
-        render_items(&batch.items, plan, all_errors)
+        render_items(
+            &batch.items,
+            plan,
+            if all_errors {
+                AllErrors::Yes
+            } else {
+                AllErrors::No
+            },
+        )
     } else {
         Vec::new()
     };
@@ -112,15 +148,28 @@ pub(super) fn render_batch(
         }
     }
 
-    write_to_outfile(&ctx.work_dir, outfile, ctx.stdout, &output)
+    write_to_outfile(WriteToOutfileArgs {
+        work_dir: &ctx.work_dir,
+        outfile,
+        default_stdout: ctx.stdout,
+        contents: &output,
+    })
 }
 
 fn render_item(
     value: &EvaluatedValue,
     plan: &BatchRenderPlan<'_>,
-    all_errors: bool,
+    all_errors: AllErrors,
 ) -> RenderedItem {
-    let collected = collect_value_diagnostics(value, all_errors);
+    let all_errors = matches!(all_errors, AllErrors::Yes);
+    let collected = collect_value_diagnostics(
+        value,
+        if all_errors {
+            AllErrors::Yes
+        } else {
+            AllErrors::No
+        },
+    );
     let mut bytes = Vec::new();
     let exported = plan.exporter.export_to(value, &mut bytes).map(|()| bytes);
     RenderedItem {
@@ -132,17 +181,38 @@ fn render_item(
 fn render_items(
     items: &[(String, EvaluatedValue)],
     plan: &BatchRenderPlan<'_>,
-    all_errors: bool,
+    all_errors: AllErrors,
 ) -> Vec<RenderedItem> {
+    let all_errors = matches!(all_errors, AllErrors::Yes);
     if items.len() < 4 {
         return items
             .iter()
-            .map(|(_, value)| render_item(value, plan, all_errors))
+            .map(|(_, value)| {
+                render_item(
+                    value,
+                    plan,
+                    if all_errors {
+                        AllErrors::Yes
+                    } else {
+                        AllErrors::No
+                    },
+                )
+            })
             .collect();
     }
 
     items
         .par_iter()
-        .map(|(_, value)| render_item(value, plan, all_errors))
+        .map(|(_, value)| {
+            render_item(
+                value,
+                plan,
+                if all_errors {
+                    AllErrors::Yes
+                } else {
+                    AllErrors::No
+                },
+            )
+        })
         .collect()
 }

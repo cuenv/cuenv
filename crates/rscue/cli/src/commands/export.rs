@@ -1,10 +1,13 @@
 //! `rscue export` subcommand implementation.
 
+use crate::diag::AllErrors;
 use rscue_evaluator::{EvalOptions, TagBinding};
+use rscue_export::options::{EscapeHtml, TrailingNewline};
 use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat, JsonOptions};
 
 use super::render::{BatchRenderPlan, render_batch};
 use crate::args::ExportArgs;
+use crate::commands::render::{RenderBatchArgs, RequireConcrete};
 use crate::error::CliError;
 use crate::target::{EvalRequest, execute_eval_request};
 use crate::traits::{CliCommand, CliContext};
@@ -21,7 +24,8 @@ pub struct ExportCommand {
 impl ExportCommand {
     #[must_use]
     /// Creates a new instance.
-    pub fn new(args: ExportArgs, all_errors: bool) -> Self {
+    pub fn new(args: ExportArgs, all_errors: AllErrors) -> Self {
+        let all_errors = matches!(all_errors, AllErrors::Yes);
         Self { args, all_errors }
     }
 }
@@ -67,31 +71,35 @@ impl CliCommand for ExportCommand {
             },
         )?;
 
-        let mut plan = BatchRenderPlan::new(format, true);
+        let mut plan = BatchRenderPlan::new(format, RequireConcrete::Yes);
         match format {
             ExportFormat::Cue => {
                 plan.exporter = AnyExporter::Cue(CueExporter::new(CueOptions::export()));
             }
             ExportFormat::Json => {
                 let options = if self.args.compact {
-                    JsonOptions::compact().with_trailing_newline(true)
+                    JsonOptions::compact().with_trailing_newline(TrailingNewline::Yes)
                 } else {
                     JsonOptions::pretty()
                 };
                 plan.exporter = AnyExporter::Json(rscue_export::JsonExporter::new(
-                    options.with_escape_html(self.args.escape_html()),
+                    options.with_escape_html(if self.args.escape_html() {
+                        EscapeHtml::Yes
+                    } else {
+                        EscapeHtml::No
+                    }),
                 ));
             }
             _ => {}
         }
 
-        let rendered = render_batch(
+        let rendered = render_batch(RenderBatchArgs {
             ctx,
-            &batch,
-            &plan,
-            self.all_errors,
-            self.args.outfile.as_deref(),
-        );
+            batch: &batch,
+            plan: &plan,
+            all_errors: self.all_errors,
+            outfile: self.args.outfile.as_deref(),
+        });
         // The process exits right after export; skip recursively dropping the value DAG.
         std::mem::forget(batch);
         rendered?;

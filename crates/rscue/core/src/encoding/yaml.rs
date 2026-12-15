@@ -7,11 +7,21 @@ pub enum YamlScalarStyle {
     Marshal,
 }
 
+/// The `IsKey` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IsKey {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 /// Returns whether YAML syntax or an implicitly typed keyword requires quoting.
 ///
 /// The streaming exporter also checks numeric and timestamp spellings lexically.
 /// The stdlib caller checks number spellings against its existing scalar parser.
-pub fn yaml_needs_quotes(s: &str, is_key: bool, style: YamlScalarStyle) -> bool {
+pub fn yaml_needs_quotes(s: &str, is_key: IsKey, style: YamlScalarStyle) -> bool {
+    let is_key = matches!(is_key, IsKey::Yes);
     if s.is_empty() {
         return true;
     }

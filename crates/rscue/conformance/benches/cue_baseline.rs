@@ -5,6 +5,7 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
+use rscue_conformance::runner::TestCaseInputDiskArgs;
 use std::path::Path;
 
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -72,12 +73,12 @@ fn bench_rscue_vs_go_cue_export(c: &mut Criterion) {
     group.sample_size(10);
     for target in sample_targets {
         let id = format!("{}:{}", target.repo, target.target);
-        let case = TestCaseInput::disk(
-            id.clone(),
-            target.work_dir,
-            target.target,
-            CueCommand::ExportJson,
-        );
+        let case = TestCaseInput::disk(TestCaseInputDiskArgs {
+            id: id.clone(),
+            work_dir: target.work_dir,
+            target: target.target,
+            command: CueCommand::ExportJson,
+        });
 
         group.bench_function(format!("rscue_eval/{id}"), |b| {
             b.iter(|| {

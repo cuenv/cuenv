@@ -335,9 +335,43 @@ impl CueModuleRegistry<OsFileSystem, CueModFileParser, UreqOciRegistryClient> {
     }
 }
 
+/// Arguments for [`new`].
+pub struct CueModuleRegistryNewArgs<F: FileSystem, M: ModFileParser, R: OciRegistryClient> {
+    /// The `fs` argument.
+    pub fs: F,
+    /// The `mod_parser` argument.
+    pub mod_parser: M,
+    /// The `registry` argument.
+    pub registry: R,
+    /// The `allow_disk_cache_write` argument.
+    pub allow_disk_cache_write: bool,
+}
+
+struct CueModuleRegistryFindImportPackageArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    main: &'a0 ModuleContext,
+    defaults: Option<&'a1 ModuleFile>,
+    import: &'a2 ImportPath,
+    build_list: Option<&'a3 BTreeMap<String, String>>,
+    options: &'a4 LoadOptions,
+}
+
+struct CueModuleRegistryPackageLookupReasonArgs<'a0, 'a1, 'a2, 'a3> {
+    main: Option<&'a0 ModuleContext>,
+    parsed: &'a1 ImportPath,
+    import: ModuleImportPath<'a2>,
+    error: &'a3 LoaderError,
+}
+
 impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F, M, R> {
     /// Constructs a [`CueModuleRegistry`] with explicit components.
-    pub fn new(fs: F, mod_parser: M, registry: R, allow_disk_cache_write: bool) -> Self {
+    pub fn new(
+        CueModuleRegistryNewArgs {
+            fs,
+            mod_parser,
+            registry,
+            allow_disk_cache_write,
+        }: CueModuleRegistryNewArgs<F, M, R>,
+    ) -> Self {
         Self {
             fs,
             mod_parser,
@@ -836,11 +870,13 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
     )]
     fn find_import_package(
         &self,
-        main: &ModuleContext,
-        defaults: Option<&ModuleFile>,
-        import: &ImportPath,
-        build_list: Option<&BTreeMap<String, String>>,
-        options: &LoadOptions,
+        CueModuleRegistryFindImportPackageArgs {
+            main,
+            defaults,
+            import,
+            build_list,
+            options,
+        }: CueModuleRegistryFindImportPackageArgs<'_, '_, '_, '_, '_>,
     ) -> Result<Option<ResolvedImportTarget>, LoaderError> {
         let local_dirs = self.find_local_cue_mod_pkg_dirs(&main.root, &import.path);
         let local_path = local_dirs
@@ -993,10 +1029,12 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
 
     fn package_lookup_reason(
         &self,
-        main: Option<&ModuleContext>,
-        parsed: &ImportPath,
-        import: ModuleImportPath<'_>,
-        error: &LoaderError,
+        CueModuleRegistryPackageLookupReasonArgs {
+            main,
+            parsed,
+            import,
+            error,
+        }: CueModuleRegistryPackageLookupReasonArgs<'_, '_, '_, '_>,
     ) -> String {
         let mut reason = match error {
             LoaderError::PackageNotFound { reason, .. } if reason == MODULE_PROVIDING_PACKAGE => {
@@ -1153,17 +1191,31 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
         options: &LoadOptions,
     ) -> Result<ResolvedImportTarget, LoaderError> {
         let import_path = canonicalize_replaced_import(from_module, import_path);
-        self.resolve_canonical_import(main_module, from_module, &import_path, options)
+        self.resolve_canonical_import(CueModuleRegistryResolveCanonicalImportArgs {
+            main_module,
+            from_module,
+            import_path: &import_path,
+            options,
+        })
     }
+}
+
+struct CueModuleRegistryResolveCanonicalImportArgs<'a0, 'a1, 'a2, 'a3> {
+    main_module: Option<&'a0 ModuleContext>,
+    from_module: Option<&'a1 ModuleContext>,
+    import_path: &'a2 ImportPath,
+    options: &'a3 LoadOptions,
 }
 
 impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F, M, R> {
     fn resolve_canonical_import(
         &self,
-        main_module: Option<&ModuleContext>,
-        from_module: Option<&ModuleContext>,
-        import_path: &ImportPath,
-        options: &LoadOptions,
+        CueModuleRegistryResolveCanonicalImportArgs {
+            main_module,
+            from_module,
+            import_path,
+            options,
+        }: CueModuleRegistryResolveCanonicalImportArgs<'_, '_, '_, '_>,
     ) -> Result<ResolvedImportTarget, LoaderError> {
         if import_path.is_stdlib() {
             return Ok(ResolvedImportTarget::Stdlib(import_path.clone()));
@@ -1182,20 +1234,25 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> CueModuleRegistry<F,
             for (defaults, external) in default_sources {
                 // Go tries the main module's roots before expanding the graph.
                 let found = if let Some(found) =
-                    self.find_import_package(main, defaults, import_path, None, options)?
-                {
+                    self.find_import_package(CueModuleRegistryFindImportPackageArgs {
+                        main,
+                        defaults,
+                        import: import_path,
+                        build_list: None,
+                        options,
+                    })? {
                     Some(found)
                 } else {
                     if build_list.is_none() {
                         build_list = Some(self.build_list(main, options)?);
                     }
-                    self.find_import_package(
+                    self.find_import_package(CueModuleRegistryFindImportPackageArgs {
                         main,
                         defaults,
-                        import_path,
-                        build_list.as_ref(),
+                        import: import_path,
+                        build_list: build_list.as_ref(),
                         options,
-                    )?
+                    })?
                 };
                 if let Some(found) = found {
                     // Go rewrites an external unqualified import only when the
@@ -1240,12 +1297,12 @@ pub type DefaultCueLoader = CuePackageLoader<
 
 impl Default for DefaultCueLoader {
     fn default() -> Self {
-        Self::new(
-            CueModuleRegistry::os_default(),
-            FastHeaderScanner,
-            CueModFileParser,
-            DefaultBuildFilter,
-        )
+        Self::new(CuePackageLoaderNewArgs {
+            registry: CueModuleRegistry::os_default(),
+            scanner: FastHeaderScanner,
+            mod_parser: CueModFileParser,
+            filter: DefaultBuildFilter,
+        })
     }
 }
 
@@ -1274,6 +1331,47 @@ struct Candidate {
     header: ScannedFileHeader,
 }
 
+/// Arguments for [`new`].
+pub struct CuePackageLoaderNewArgs<F, S, M, B, R>
+where
+    F: FileSystem,
+    S: HeaderScanner,
+    M: ModFileParser,
+    B: BuildFilter,
+    R: OciRegistryClient,
+{
+    /// The `registry` argument.
+    pub registry: CueModuleRegistry<F, M, R>,
+    /// The `scanner` argument.
+    pub scanner: S,
+    /// The `mod_parser` argument.
+    pub mod_parser: M,
+    /// The `filter` argument.
+    pub filter: B,
+}
+
+struct CuePackageLoaderLoadWildcardPatternArgs<'a0, 'a1, 'a2, 'a3, 'a4, SM: SourceMap> {
+    session: &'a0 mut LoadSession<'a1, SM>,
+    working_dir: &'a2 Path,
+    pattern: &'a3 str,
+    requested_pkg: Option<&'a4 str>,
+}
+
+struct CuePackageLoaderVisitWildcardDirArgs<'a0, 's> {
+    scope: &'a0 rayon::Scope<'s>,
+    cur: PathBuf,
+    depth: usize,
+    prune_build_dirs: bool,
+    found: &'s Mutex<Vec<PathBuf>>,
+    first_err: &'s Mutex<Option<LoaderError>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PruneBuildDirs {
+    Yes,
+    No,
+}
+
 impl<F, S, M, B, R> CuePackageLoader<F, S, M, B, R>
 where
     F: FileSystem,
@@ -1284,10 +1382,12 @@ where
 {
     /// Constructs a [`CuePackageLoader`] with explicit components.
     pub fn new(
-        registry: CueModuleRegistry<F, M, R>,
-        scanner: S,
-        _mod_parser: M,
-        filter: B,
+        CuePackageLoaderNewArgs {
+            registry,
+            scanner,
+            mod_parser: _,
+            filter,
+        }: CuePackageLoaderNewArgs<F, S, M, B, R>,
     ) -> Self {
         Self {
             registry,
@@ -1799,13 +1899,13 @@ where
                 && !raw.trim_start_matches('.').starts_with('\\')
             {
                 let quoted = go_quote(&import.canonical().to_string(), '"');
-                return Err(session.import_diagnostic(
-                    &input.files,
-                    &raw,
-                    String::new(),
-                    format!("relative import paths not allowed ({quoted})"),
-                    None,
-                ));
+                return Err(session.import_diagnostic(LoadSessionImportDiagnosticArgs {
+                    files: &input.files,
+                    raw: &raw,
+                    package: String::new(),
+                    reason: format!("relative import paths not allowed ({quoted})"),
+                    qualifier_error: None,
+                }));
             }
             let is_external = import
                 .path
@@ -1815,25 +1915,30 @@ where
             if is_external && !session.options.skip_imports {
                 if let Err(error) = check_import_path(&raw) {
                     return Err(if has_module {
-                        input.import_failed(session, &raw, import, &error.to_string())
+                        input.import_failed(FinalizedPackageInputImportFailedArgs {
+                            session,
+                            raw: &raw,
+                            import,
+                            reason: &error.to_string(),
+                        })
                     } else {
-                        session.import_diagnostic(
-                            &input.files,
-                            &raw,
-                            String::new(),
-                            error.to_string(),
-                            import_qualifier_error(import),
-                        )
+                        session.import_diagnostic(LoadSessionImportDiagnosticArgs {
+                            files: &input.files,
+                            raw: &raw,
+                            package: String::new(),
+                            reason: error.to_string(),
+                            qualifier_error: import_qualifier_error(import),
+                        })
                     });
                 }
                 if !has_module {
-                    return Err(session.import_diagnostic(
-                        &input.files,
-                        &raw,
-                        String::new(),
-                        NO_MODULE_IMPORTS.to_owned(),
-                        import_qualifier_error(import),
-                    ));
+                    return Err(session.import_diagnostic(LoadSessionImportDiagnosticArgs {
+                        files: &input.files,
+                        raw: &raw,
+                        package: String::new(),
+                        reason: NO_MODULE_IMPORTS.to_owned(),
+                        qualifier_error: import_qualifier_error(import),
+                    }));
                 }
             }
             let parsed = if is_external {
@@ -1864,29 +1969,36 @@ where
 
             let target = self
                 .registry
-                .resolve_canonical_import(
-                    input.main_module,
-                    input.from_module,
-                    &parsed,
-                    session.options,
-                )
+                .resolve_canonical_import(CueModuleRegistryResolveCanonicalImportArgs {
+                    main_module: input.main_module,
+                    from_module: input.from_module,
+                    import_path: &parsed,
+                    options: session.options,
+                })
                 .map_err(|error| {
                     if let LoaderError::ImportFailed(message) = error {
-                        return session.import_diagnostic(
-                            &input.files,
-                            &raw,
-                            String::new(),
-                            message,
-                            import_qualifier_error(import),
-                        );
+                        return session.import_diagnostic(LoadSessionImportDiagnosticArgs {
+                            files: &input.files,
+                            raw: &raw,
+                            package: String::new(),
+                            reason: message,
+                            qualifier_error: import_qualifier_error(import),
+                        });
                     }
                     let reason = self.registry.package_lookup_reason(
-                        input.main_module,
-                        &parsed,
-                        import,
-                        &error,
+                        CueModuleRegistryPackageLookupReasonArgs {
+                            main: input.main_module,
+                            parsed: &parsed,
+                            import,
+                            error: &error,
+                        },
                     );
-                    input.import_failed(session, &raw, import, &reason)
+                    input.import_failed(FinalizedPackageInputImportFailedArgs {
+                        session,
+                        raw: &raw,
+                        import,
+                        reason: &reason,
+                    })
                 })?;
 
             if let ResolvedImportTarget::Package {
@@ -1902,21 +2014,21 @@ where
                     .or_else(|| resolved_module_version.as_deref().and_then(semver_major))
                     .unwrap_or_default();
                 if import.qualifier.is_empty() {
-                    return Err(session.import_diagnostic(
-                        &input.files,
-                        &raw,
-                        input.instance_import_path.to_owned(),
-                        missing_package_name(ModuleImportPath { version, ..import }),
-                        None,
-                    ));
+                    return Err(session.import_diagnostic(LoadSessionImportDiagnosticArgs {
+                        files: &input.files,
+                        raw: &raw,
+                        package: input.instance_import_path.to_owned(),
+                        reason: missing_package_name(ModuleImportPath { version, ..import }),
+                        qualifier_error: None,
+                    }));
                 }
                 if import.qualifier == "_" {
-                    return Err(input.import_failed(
+                    return Err(input.import_failed(FinalizedPackageInputImportFailedArgs {
                         session,
-                        &raw,
+                        raw: &raw,
                         import,
-                        &underscore_qualifier(import),
-                    ));
+                        reason: &underscore_qualifier(import),
+                    }));
                 }
                 let want_pkg = parsed.effective_package_name().unwrap_or(import.qualifier);
                 let dep_display = parsed.unqualified();
@@ -1945,15 +2057,24 @@ where
                     .map_err(|mut error| {
                         match &mut error {
                             LoaderError::ModulePackageNotFound { reason, .. } => {
-                                return input.import_failed(session, &raw, import, reason);
+                                return input.import_failed(
+                                    FinalizedPackageInputImportFailedArgs {
+                                        session,
+                                        raw: &raw,
+                                        import,
+                                        reason,
+                                    },
+                                );
                             }
                             LoaderError::PlainDiagnostic(reason) if want_pkg == "*" => {
                                 return session.import_diagnostic(
-                                    &input.files,
-                                    &raw,
-                                    String::new(),
-                                    std::mem::take(reason),
-                                    None,
+                                    LoadSessionImportDiagnosticArgs {
+                                        files: &input.files,
+                                        raw: &raw,
+                                        package: String::new(),
+                                        reason: std::mem::take(reason),
+                                        qualifier_error: None,
+                                    },
                                 );
                             }
                             LoaderError::ImportDiagnostic {
@@ -2015,10 +2136,12 @@ where
 
     fn load_wildcard_pattern<SM: SourceMap>(
         &mut self,
-        session: &mut LoadSession<'_, SM>,
-        working_dir: &Path,
-        pattern: &str,
-        requested_pkg: Option<&str>,
+        CuePackageLoaderLoadWildcardPatternArgs {
+            session,
+            working_dir,
+            pattern,
+            requested_pkg,
+        }: CuePackageLoaderLoadWildcardPatternArgs<'_, '_, '_, '_, '_, SM>,
     ) -> Result<(), LoaderError> {
         let before = pattern.split("...").next().unwrap_or("");
         let base_rel = rawarg::path(before);
@@ -2041,7 +2164,11 @@ where
         let matched_dirs = self.collect_wildcard_dirs(
             &search_root,
             &search_root,
-            session.options.prune_build_dirs,
+            if session.options.prune_build_dirs {
+                PruneBuildDirs::Yes
+            } else {
+                PruneBuildDirs::No
+            },
         )?;
 
         for dir in matched_dirs {
@@ -2087,8 +2214,9 @@ where
         &self,
         _top_root: &Path,
         cur: &Path,
-        prune_build_dirs: bool,
+        prune_build_dirs: PruneBuildDirs,
     ) -> Result<Vec<PathBuf>, LoaderError> {
+        let prune_build_dirs = matches!(prune_build_dirs, PruneBuildDirs::Yes);
         let root_scan = self.registry.fs().scan_wildcard_dir(
             cur,
             WildcardScanOptions {
@@ -2114,7 +2242,14 @@ where
             }
             for sub in root_scan.subdirs {
                 scope.spawn(|scope| {
-                    self.visit_wildcard_dir(scope, sub, 1, prune_build_dirs, &found, &first_err);
+                    self.visit_wildcard_dir(CuePackageLoaderVisitWildcardDirArgs {
+                        scope,
+                        cur: sub,
+                        depth: 1,
+                        prune_build_dirs,
+                        found: &found,
+                        first_err: &first_err,
+                    });
                 });
             }
         });
@@ -2132,12 +2267,14 @@ where
 
     fn visit_wildcard_dir<'s>(
         &'s self,
-        scope: &rayon::Scope<'s>,
-        mut cur: PathBuf,
-        mut depth: usize,
-        prune_build_dirs: bool,
-        found: &'s Mutex<Vec<PathBuf>>,
-        first_err: &'s Mutex<Option<LoaderError>>,
+        CuePackageLoaderVisitWildcardDirArgs {
+            scope,
+            mut cur,
+            mut depth,
+            prune_build_dirs,
+            found,
+            first_err,
+        }: CuePackageLoaderVisitWildcardDirArgs<'_, 's>,
     ) {
         let sub_opts = WildcardScanOptions {
             skip_testdata: true,
@@ -2168,14 +2305,14 @@ where
             };
             for sub in scan.subdirs {
                 scope.spawn(move |scope| {
-                    self.visit_wildcard_dir(
+                    self.visit_wildcard_dir(CuePackageLoaderVisitWildcardDirArgs {
                         scope,
-                        sub,
-                        depth + 1,
+                        cur: sub,
+                        depth: depth + 1,
                         prune_build_dirs,
                         found,
                         first_err,
-                    );
+                    });
                 });
             }
             cur = first;
@@ -2244,14 +2381,24 @@ impl<'a, SM> LoadSession<'a, SM> {
     }
 }
 
+struct LoadSessionImportDiagnosticArgs<'a0, 'a1> {
+    files: &'a0 [LoadedFile],
+    raw: &'a1 str,
+    package: String,
+    reason: String,
+    qualifier_error: Option<String>,
+}
+
 impl<SM: SourceMap> LoadSession<'_, SM> {
     fn import_diagnostic(
         &self,
-        files: &[LoadedFile],
-        raw: &str,
-        package: String,
-        reason: String,
-        qualifier_error: Option<String>,
+        LoadSessionImportDiagnosticArgs {
+            files,
+            raw,
+            package,
+            reason,
+            qualifier_error,
+        }: LoadSessionImportDiagnosticArgs<'_, '_>,
     ) -> LoaderError {
         LoaderError::ImportDiagnostic {
             packages: vec![package],
@@ -2293,21 +2440,30 @@ struct FinalizedPackageInput<'a> {
     raw_imports: BTreeSet<String>,
 }
 
+struct FinalizedPackageInputImportFailedArgs<'a0, 'a1, 'a2, 'a3, 'a4, Impl0: SourceMap> {
+    session: &'a0 LoadSession<'a1, Impl0>,
+    raw: &'a2 str,
+    import: ModuleImportPath<'a3>,
+    reason: &'a4 str,
+}
+
 impl FinalizedPackageInput<'_> {
     fn import_failed(
         &self,
-        session: &LoadSession<'_, impl SourceMap>,
-        raw: &str,
-        import: ModuleImportPath<'_>,
-        reason: &str,
-    ) -> LoaderError {
-        session.import_diagnostic(
-            &self.files,
+        FinalizedPackageInputImportFailedArgs {
+            session,
             raw,
-            self.instance_import_path.to_owned(),
-            package_lookup_error(import, reason),
-            import_qualifier_error(import),
-        )
+            import,
+            reason,
+        }: FinalizedPackageInputImportFailedArgs<'_, '_, '_, '_, '_, impl SourceMap>,
+    ) -> LoaderError {
+        session.import_diagnostic(LoadSessionImportDiagnosticArgs {
+            files: &self.files,
+            raw,
+            package: self.instance_import_path.to_owned(),
+            reason: package_lookup_error(import, reason),
+            qualifier_error: import_qualifier_error(import),
+        })
     }
 }
 
@@ -2397,8 +2553,13 @@ where
         source_map: &mut SM,
         diagnostics: &mut D,
     ) -> Result<LoadResult, LoaderError> {
-        self.load_package_target(working_dir, target, options, source_map)
-            .inspect_err(|error| diagnostics.emit(error.to_diagnostic()))
+        self.load_package_target(CuePackageLoaderLoadPackageTargetArgs {
+            working_dir,
+            target,
+            options,
+            source_map,
+        })
+        .inspect_err(|error| diagnostics.emit(error.to_diagnostic()))
     }
 
     fn load_files<SM: SourceMap, D: DiagnosticSink>(
@@ -2409,9 +2570,28 @@ where
         source_map: &mut SM,
         diagnostics: &mut D,
     ) -> Result<LoadResult, LoaderError> {
-        self.load_explicit_files(working_dir, files, options, source_map)
-            .inspect_err(|error| diagnostics.emit(error.to_diagnostic()))
+        self.load_explicit_files(CuePackageLoaderLoadExplicitFilesArgs {
+            working_dir,
+            files,
+            options,
+            source_map,
+        })
+        .inspect_err(|error| diagnostics.emit(error.to_diagnostic()))
     }
+}
+
+struct CuePackageLoaderLoadPackageTargetArgs<'a0, 'a1, 'a2, 'a3, SM: SourceMap> {
+    working_dir: &'a0 Path,
+    target: &'a1 str,
+    options: &'a2 LoadOptions,
+    source_map: &'a3 mut SM,
+}
+
+struct CuePackageLoaderLoadExplicitFilesArgs<'a0, 'a1, 'a2, 'a3, 'a4, SM: SourceMap> {
+    working_dir: &'a0 Path,
+    files: &'a1 [&'a2 Path],
+    options: &'a3 LoadOptions,
+    source_map: &'a4 mut SM,
 }
 
 impl<F, S, M, B, R> CuePackageLoader<F, S, M, B, R>
@@ -2424,10 +2604,12 @@ where
 {
     fn load_package_target<SM: SourceMap>(
         &mut self,
-        working_dir: &Path,
-        target: &str,
-        options: &LoadOptions,
-        source_map: &mut SM,
+        CuePackageLoaderLoadPackageTargetArgs {
+            working_dir,
+            target,
+            options,
+            source_map,
+        }: CuePackageLoaderLoadPackageTargetArgs<'_, '_, '_, '_, SM>,
     ) -> Result<LoadResult, LoaderError> {
         let clean_wd = clean_path(working_dir);
         let (base_target, explicit_pkg) = split_target_qualifier(target);
@@ -2454,7 +2636,12 @@ where
         }
 
         if base_target.contains("...") {
-            self.load_wildcard_pattern(&mut session, &clean_wd, base_target, explicit_pkg)?;
+            self.load_wildcard_pattern(CuePackageLoaderLoadWildcardPatternArgs {
+                session: &mut session,
+                working_dir: &clean_wd,
+                pattern: base_target,
+                requested_pkg: explicit_pkg,
+            })?;
             return Ok(session.result);
         }
 
@@ -2548,7 +2735,12 @@ where
                 }
                 let reason =
                     self.registry
-                        .package_lookup_reason(main_mod.as_ref(), &parsed, import, &error);
+                        .package_lookup_reason(CueModuleRegistryPackageLookupReasonArgs {
+                            main: main_mod.as_ref(),
+                            parsed: &parsed,
+                            import,
+                            error: &error,
+                        });
                 package_target_error(
                     qualifier_error.as_deref(),
                     package_lookup_error(import, &reason),
@@ -2682,10 +2874,12 @@ where
 
     fn load_explicit_files<SM: SourceMap>(
         &mut self,
-        working_dir: &Path,
-        files: &[&Path],
-        options: &LoadOptions,
-        source_map: &mut SM,
+        CuePackageLoaderLoadExplicitFilesArgs {
+            working_dir,
+            files,
+            options,
+            source_map,
+        }: CuePackageLoaderLoadExplicitFilesArgs<'_, '_, '_, '_, '_, SM>,
     ) -> Result<LoadResult, LoaderError> {
         if files.is_empty() {
             return Err(LoaderError::NoCueFiles {
@@ -3020,6 +3214,7 @@ fn is_inside_cue_mod(abs_dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::CueCacheLayoutWriteExtractedToMemoryArgs;
     use rscue_core::{InMemorySourceMap, MemoryFileSystem, VecDiagnosticSink};
     use std::io::Write;
     use std::sync::Arc;
@@ -3289,13 +3484,13 @@ deps: {
         }
         let cache = CueCacheLayout::from_cue_cache_dir("/cuecache");
         cache
-            .write_extracted_to_memory(
-                &mem,
-                "example.com/remote",
-                "v0.3.0",
-                b"module: \"example.com/remote@v0\"\n",
-                &zip_bytes,
-            )
+            .write_extracted_to_memory(CueCacheLayoutWriteExtractedToMemoryArgs {
+                mem_fs: &mem,
+                base_module: "example.com/remote",
+                version: "v0.3.0",
+                mod_file_bytes: b"module: \"example.com/remote@v0\"\n",
+                zip_bytes: &zip_bytes,
+            })
             .unwrap();
 
         let mut loader = CuePackageLoader::with_offline_fs(Arc::clone(&mem));
@@ -3575,9 +3770,18 @@ deps: {
                 "/nonexistent/rscue-test-config",
             )]),
         );
-        let reg = CueModuleRegistry::new(OsFileSystem, CueModFileParser, oci, true);
-        let mut loader =
-            CuePackageLoader::new(reg, FastHeaderScanner, CueModFileParser, DefaultBuildFilter);
+        let reg = CueModuleRegistry::new(CueModuleRegistryNewArgs {
+            fs: OsFileSystem,
+            mod_parser: CueModFileParser,
+            registry: oci,
+            allow_disk_cache_write: true,
+        });
+        let mut loader = CuePackageLoader::new(CuePackageLoaderNewArgs {
+            registry: reg,
+            scanner: FastHeaderScanner,
+            mod_parser: CueModFileParser,
+            filter: DefaultBuildFilter,
+        });
 
         let cache_layout = CueCacheLayout::from_cue_cache_dir(&cache_dir);
         let opts = LoadOptions {

@@ -13,41 +13,47 @@ use crate::helpers::{
     check_not_bottom, is_incomplete_kind, require_bool, require_f64, require_i64, require_int,
     require_str, unwrap_default,
 };
-use crate::traits::{DefaultStdlibPackage, StdlibPackage, ZeroArgValidatorBuiltin};
+use crate::traits::{
+    DefaultStdlibPackage, StdlibPackage, ZeroArgValidatorBuiltin, ZeroArgValidatorBuiltinNewArgs,
+};
 
 /// Builds the `"strconv"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("strconv")
         .with_const("IntSize", MaterializedValue::int(64))
-        .with_fn("Atoi", 1, 1, atoi)
-        .with_fn("FormatBool", 1, 1, format_bool)
-        .with_fn("FormatFloat", 4, 4, format_float)
-        .with_fn("FormatInt", 2, 2, format_int)
-        .with_fn("FormatUint", 2, 2, format_uint)
+        .with_fn("Atoi", 1..=1, atoi)
+        .with_fn("FormatBool", 1..=1, format_bool)
+        .with_fn("FormatFloat", 4..=4, format_float)
+        .with_fn("FormatInt", 2..=2, format_int)
+        .with_fn("FormatUint", 2..=2, format_uint)
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "strconv",
-            "IsGraphic",
-            RunePredValidator { graphic: true },
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "strconv",
+                symbol: "IsGraphic",
+                constraint: RunePredValidator { graphic: true },
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "strconv",
-            "IsPrint",
-            RunePredValidator { graphic: false },
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "strconv",
+                symbol: "IsPrint",
+                constraint: RunePredValidator { graphic: false },
+                error_on_direct_false: false,
+            },
         ))
         .with_builtin(ParseBoolBuiltin)
-        .with_fn("ParseFloat", 2, 2, parse_float)
-        .with_fn("ParseInt", 3, 3, parse_int)
-        .with_fn("ParseNumber", 1, 1, parse_number)
-        .with_fn("ParseUint", 3, 3, parse_uint)
-        .with_fn("Quote", 1, 1, quote)
-        .with_fn("QuoteToASCII", 1, 1, quote_to_ascii)
-        .with_fn("QuoteToGraphic", 1, 1, quote_to_graphic)
-        .with_fn("QuoteRune", 1, 1, quote_rune)
-        .with_fn("QuoteRuneToASCII", 1, 1, quote_rune_to_ascii)
-        .with_fn("QuoteRuneToGraphic", 1, 1, quote_rune_to_graphic)
-        .with_fn("Unquote", 1, 1, unquote)
+        .with_fn("ParseFloat", 2..=2, parse_float)
+        .with_fn("ParseInt", 3..=3, parse_int)
+        .with_fn("ParseNumber", 1..=1, parse_number)
+        .with_fn("ParseUint", 3..=3, parse_uint)
+        .with_fn("Quote", 1..=1, quote)
+        .with_fn("QuoteToASCII", 1..=1, quote_to_ascii)
+        .with_fn("QuoteToGraphic", 1..=1, quote_to_graphic)
+        .with_fn("QuoteRune", 1..=1, quote_rune)
+        .with_fn("QuoteRuneToASCII", 1..=1, quote_rune_to_ascii)
+        .with_fn("QuoteRuneToGraphic", 1..=1, quote_rune_to_graphic)
+        .with_fn("Unquote", 1..=1, unquote)
 }
 
 #[derive(Debug)]
@@ -65,7 +71,7 @@ impl rscue_core::value::ValidatorFn for ParseBoolBuiltin {
             ))),
             [arg] => {
                 let s = require_str(*arg, "strconv.ParseBool")?;
-                Ok(MaterializedValue::bool(parse_go_bool(s)?))
+                Ok(MaterializedValue::Bool(Some(parse_go_bool(s)?)))
             }
             _ => Err(ValidatorError::new(
                 BottomKind::EvalError,
@@ -194,7 +200,12 @@ fn parse_go_bool(s: &str) -> Result<bool, ValidatorError> {
 
 fn atoi(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strconv.Atoi")?;
-    let val = parse_go_int(s, 10, 0, true)?;
+    let val = parse_go_int(ParseGoIntArgs {
+        s,
+        base: 10,
+        bit_size: 0,
+        signed: true,
+    })?;
     Ok(MaterializedValue::Int(Some(val)))
 }
 
@@ -202,7 +213,12 @@ fn parse_int(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErro
     let s = require_str(args[0], "strconv.ParseInt s")?;
     let base = require_i64(args[1], "strconv.ParseInt base")?;
     let bit_size = require_i64(args[2], "strconv.ParseInt bitSize")?;
-    let val = parse_go_int(s, base, bit_size, true)?;
+    let val = parse_go_int(ParseGoIntArgs {
+        s,
+        base,
+        bit_size,
+        signed: true,
+    })?;
     Ok(MaterializedValue::Int(Some(val)))
 }
 
@@ -210,11 +226,30 @@ fn parse_uint(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
     let s = require_str(args[0], "strconv.ParseUint s")?;
     let base = require_i64(args[1], "strconv.ParseUint base")?;
     let bit_size = require_i64(args[2], "strconv.ParseUint bitSize")?;
-    let val = parse_go_int(s, base, bit_size, false)?;
+    let val = parse_go_int(ParseGoIntArgs {
+        s,
+        base,
+        bit_size,
+        signed: false,
+    })?;
     Ok(MaterializedValue::Int(Some(val)))
 }
 
-fn parse_go_int(s: &str, base: i64, bit_size: i64, signed: bool) -> Result<CueInt, ValidatorError> {
+struct ParseGoIntArgs<'a0> {
+    s: &'a0 str,
+    base: i64,
+    bit_size: i64,
+    signed: bool,
+}
+
+fn parse_go_int(
+    ParseGoIntArgs {
+        s,
+        base,
+        bit_size,
+        signed,
+    }: ParseGoIntArgs<'_>,
+) -> Result<CueInt, ValidatorError> {
     if bit_size < 0 {
         return Err(ValidatorError::new(
             BottomKind::EvalError,
@@ -581,9 +616,24 @@ fn format_float(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorE
                 format_go_exp(val, 'E', usize::try_from(prec).unwrap_or(0))
             }
         }
-        b'g' | b'G' => format_go_g(val, fmt_byte == b'G', prec),
+        b'g' | b'G' => format_go_g(
+            val,
+            if fmt_byte == b'G' {
+                Upper::Yes
+            } else {
+                Upper::No
+            },
+            prec,
+        ),
         b'b' => format_go_binary_float(val),
-        b'x' | b'X' => format_go_hex_float(val, fmt_byte == b'X'),
+        b'x' | b'X' => format_go_hex_float(
+            val,
+            if fmt_byte == b'X' {
+                Upper::Yes
+            } else {
+                Upper::No
+            },
+        ),
         other => {
             return Err(ValidatorError::new(
                 BottomKind::EvalError,
@@ -616,11 +666,18 @@ fn format_go_exp(val: f64, e_char: char, prec: usize) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Upper {
+    Yes,
+    No,
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "float and counter conversions here are intentional and bounded"
 )]
-fn format_go_g(val: f64, upper: bool, prec: i64) -> String {
+fn format_go_g(val: f64, upper: Upper, prec: i64) -> String {
+    let upper = matches!(upper, Upper::Yes);
     if val == 0.0 {
         return if val.is_sign_negative() {
             "-0".to_string()
@@ -684,7 +741,8 @@ fn format_go_binary_float(val: f64) -> String {
     format!("{sign}{mant}p{exp:+}")
 }
 
-fn format_go_hex_float(val: f64, upper: bool) -> String {
+fn format_go_hex_float(val: f64, upper: Upper) -> String {
+    let upper = matches!(upper, Upper::Yes);
     let bits = val.to_bits();
     let neg = (bits >> 63) != 0;
     let exp_bits = ((bits >> 52) & 0x7ff) as i32;
@@ -723,7 +781,23 @@ fn is_go_graphic(c: char) -> bool {
     !c.is_control() && !c.is_whitespace()
 }
 
-fn escape_go_char(c: char, out: &mut String, ascii_only: bool, graphic: bool, quote_char: char) {
+struct EscapeGoCharArgs<'a0> {
+    c: char,
+    out: &'a0 mut String,
+    ascii_only: bool,
+    graphic: bool,
+    quote_char: char,
+}
+
+fn escape_go_char(
+    EscapeGoCharArgs {
+        c,
+        out,
+        ascii_only,
+        graphic,
+        quote_char,
+    }: EscapeGoCharArgs<'_>,
+) {
     if c == quote_char || c == '\\' {
         out.push('\\');
         out.push(c);
@@ -759,11 +833,31 @@ fn escape_go_char(c: char, out: &mut String, ascii_only: bool, graphic: bool, qu
     }
 }
 
-fn quote_with(s: &str, ascii_only: bool, graphic: bool) -> String {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AsciiOnly {
+    Yes,
+    No,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Graphic {
+    Yes,
+    No,
+}
+
+fn quote_with(s: &str, ascii_only: AsciiOnly, graphic: Graphic) -> String {
+    let ascii_only = matches!(ascii_only, AsciiOnly::Yes);
+    let graphic = matches!(graphic, Graphic::Yes);
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for ch in s.chars() {
-        escape_go_char(ch, &mut out, ascii_only, graphic, '"');
+        escape_go_char(EscapeGoCharArgs {
+            c: ch,
+            out: &mut out,
+            ascii_only,
+            graphic,
+            quote_char: '"',
+        });
     }
     out.push('"');
     out
@@ -773,46 +867,70 @@ fn quote_with(s: &str, ascii_only: bool, graphic: bool) -> String {
     clippy::unnecessary_wraps,
     reason = "kept for readability or API shape; see the lint's documentation"
 )]
-fn quote_rune_with(r: i64, ascii_only: bool, graphic: bool) -> Result<String, ValidatorError> {
+fn quote_rune_with(
+    r: i64,
+    ascii_only: AsciiOnly,
+    graphic: Graphic,
+) -> Result<String, ValidatorError> {
+    let ascii_only = matches!(ascii_only, AsciiOnly::Yes);
+    let graphic = matches!(graphic, Graphic::Yes);
     let ch = u32::try_from(r)
         .ok()
         .and_then(char::from_u32)
         .unwrap_or('\u{FFFD}');
     let mut out = String::new();
     out.push('\'');
-    escape_go_char(ch, &mut out, ascii_only, graphic, '\'');
+    escape_go_char(EscapeGoCharArgs {
+        c: ch,
+        out: &mut out,
+        ascii_only,
+        graphic,
+        quote_char: '\'',
+    });
     out.push('\'');
     Ok(out)
 }
 
 fn quote(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strconv.Quote")?;
-    Ok(MaterializedValue::string(quote_with(s, false, false)))
+    Ok(MaterializedValue::string(quote_with(
+        s,
+        AsciiOnly::No,
+        Graphic::No,
+    )))
 }
 
 fn quote_to_ascii(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strconv.QuoteToASCII")?;
-    Ok(MaterializedValue::string(quote_with(s, true, false)))
+    Ok(MaterializedValue::string(quote_with(
+        s,
+        AsciiOnly::Yes,
+        Graphic::No,
+    )))
 }
 
 fn quote_to_graphic(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let s = require_str(args[0], "strconv.QuoteToGraphic")?;
-    Ok(MaterializedValue::string(quote_with(s, false, true)))
+    Ok(MaterializedValue::string(quote_with(
+        s,
+        AsciiOnly::No,
+        Graphic::Yes,
+    )))
 }
 
 fn quote_rune(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let r = require_i64(args[0], "strconv.QuoteRune")?;
-    quote_rune_with(r, false, false).map(MaterializedValue::string)
+    quote_rune_with(r, AsciiOnly::No, Graphic::No).map(MaterializedValue::string)
 }
 
 fn quote_rune_to_ascii(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let r = require_i64(args[0], "strconv.QuoteRuneToASCII")?;
-    quote_rune_with(r, true, false).map(MaterializedValue::string)
+    quote_rune_with(r, AsciiOnly::Yes, Graphic::No).map(MaterializedValue::string)
 }
 
 fn quote_rune_to_graphic(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let r = require_i64(args[0], "strconv.QuoteRuneToGraphic")?;
-    quote_rune_with(r, false, true).map(MaterializedValue::string)
+    quote_rune_with(r, AsciiOnly::No, Graphic::Yes).map(MaterializedValue::string)
 }
 
 fn unquote(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {

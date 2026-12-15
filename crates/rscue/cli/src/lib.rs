@@ -18,16 +18,20 @@ use rscue_core::{Diagnostic, InMemorySourceMap, Span, rawarg};
 
 use crate::args::{Cli, Command};
 use crate::commands::build_command;
-use crate::diag::RichDiagnosticRenderer;
+use crate::diag::{RichDiagnosticRenderer, UseColor};
 use crate::error::CliError;
 use crate::output::{StderrSink, StdoutSink};
-use crate::traits::{CliContext, OutputSink};
+use crate::traits::{CliContext, CliContextNewArgs, OutputSink};
 
 /// Runs the `rscue` CLI using process arguments, stdout, stderr, and working directory.
 #[must_use]
 pub fn run() -> i32 {
     let use_color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    let renderer = RichDiagnosticRenderer::new().with_color(use_color);
+    let renderer = RichDiagnosticRenderer::new().with_color(if use_color {
+        UseColor::Yes
+    } else {
+        UseColor::No
+    });
     let mut stdout = StdoutSink::new();
     let mut stderr = StderrSink::new();
     let cwd = match std::env::current_dir() {
@@ -41,24 +45,42 @@ pub fn run() -> i32 {
         }
     };
 
-    run_with_args(
-        std::env::args_os(),
-        cwd,
-        true,
-        &mut stdout,
-        &mut stderr,
-        &renderer,
-    )
+    run_with_args(RunWithArgsArgs {
+        args: std::env::args_os(),
+        work_dir: cwd,
+        allow_set_cwd: true,
+        stdout: &mut stdout,
+        stderr: &mut stderr,
+        renderer: &renderer,
+    })
+}
+
+/// Arguments for [`run_with_args`].
+pub struct RunWithArgsArgs<'a0, 'a1, 'a2, I> {
+    /// The `args` argument.
+    pub args: I,
+    /// The `work_dir` argument.
+    pub work_dir: PathBuf,
+    /// The `allow_set_cwd` argument.
+    pub allow_set_cwd: bool,
+    /// The `stdout` argument.
+    pub stdout: &'a0 mut dyn OutputSink,
+    /// The `stderr` argument.
+    pub stderr: &'a1 mut dyn OutputSink,
+    /// The `renderer` argument.
+    pub renderer: &'a2 dyn traits::DiagnosticRenderer,
 }
 
 /// Runs the `rscue` CLI with explicit arguments, working directory, sinks, and diagnostic renderer.
 pub fn run_with_args<I, T>(
-    args: I,
-    work_dir: PathBuf,
-    allow_set_cwd: bool,
-    stdout: &mut dyn OutputSink,
-    stderr: &mut dyn OutputSink,
-    renderer: &dyn traits::DiagnosticRenderer,
+    RunWithArgsArgs {
+        args,
+        work_dir,
+        allow_set_cwd,
+        stdout,
+        stderr,
+        renderer,
+    }: RunWithArgsArgs<'_, '_, '_, I>,
 ) -> i32
 where
     I: IntoIterator<Item = T>,
@@ -147,7 +169,12 @@ where
     };
 
     let cmd = build_command(cli);
-    let mut ctx = CliContext::new(effective_dir, stdout, stderr, renderer);
+    let mut ctx = CliContext::new(CliContextNewArgs {
+        work_dir: effective_dir,
+        stdout,
+        stderr,
+        diag_renderer: renderer,
+    });
 
     match cmd.execute(&mut ctx) {
         Ok(code) => code,

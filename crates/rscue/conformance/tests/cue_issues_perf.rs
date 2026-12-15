@@ -5,6 +5,10 @@
     clippy::unwrap_used,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use rscue_conformance::perf_issues::{
+    FormatScalingTableArgs, MeasureCurveWithCutoffArgs, MeasureDepthMedianArgs,
+    VerifyExportParityAtDepthArgs,
+};
 use std::time::Duration;
 
 use rscue_conformance::{
@@ -16,12 +20,22 @@ use rscue_conformance::{
     measure_curve_with_cutoff, measure_depth_median, verify_export_parity_at_depth,
 };
 
-fn assert_scenario_export_parity<S: PerfScenario>(
-    scenario: &S,
+struct AssertScenarioExportParityArgs<'a0, 'a1, 'a2, 'a3, S: PerfScenario> {
+    scenario: &'a0 S,
     depth: usize,
-    eval_runner: &RscueEvalRunner,
-    bin_runner: Option<&RscueBinaryRunner>,
-    oracle: Option<&GoCueOracle>,
+    eval_runner: &'a1 RscueEvalRunner,
+    bin_runner: Option<&'a2 RscueBinaryRunner>,
+    oracle: Option<&'a3 GoCueOracle>,
+}
+
+fn assert_scenario_export_parity<S: PerfScenario>(
+    AssertScenarioExportParityArgs {
+        scenario,
+        depth,
+        eval_runner,
+        bin_runner,
+        oracle,
+    }: AssertScenarioExportParityArgs<'_, '_, '_, '_, S>,
 ) {
     assert!(scenario.check_export_parity());
     let export_case = scenario.build_export_case(depth);
@@ -36,8 +50,13 @@ fn assert_scenario_export_parity<S: PerfScenario>(
     );
 
     if let Some(go) = oracle {
-        let diff = verify_export_parity_at_depth(scenario, depth, eval_runner, go)
-            .expect("GoCueOracle diff should execute");
+        let diff = verify_export_parity_at_depth(VerifyExportParityAtDepthArgs {
+            scenario,
+            depth,
+            runner: eval_runner,
+            oracle: go,
+        })
+        .expect("GoCueOracle diff should execute");
         assert!(
             diff.matches && diff.kind == DiffKind::JsonStructuralMatch,
             "{} d={depth} JSON parity mismatch vs go-cue: {:?}",
@@ -46,8 +65,13 @@ fn assert_scenario_export_parity<S: PerfScenario>(
         );
 
         if let Some(cli) = bin_runner {
-            let cli_diff = verify_export_parity_at_depth(scenario, depth, cli, go)
-                .expect("GoCueOracle CLI diff should execute");
+            let cli_diff = verify_export_parity_at_depth(VerifyExportParityAtDepthArgs {
+                scenario,
+                depth,
+                runner: cli,
+                oracle: go,
+            })
+            .expect("GoCueOracle CLI diff should execute");
             assert!(
                 cli_diff.matches && cli_diff.kind == DiffKind::JsonStructuralMatch,
                 "{} d={depth} CLI JSON parity mismatch vs go-cue: {:?}",
@@ -58,19 +82,42 @@ fn assert_scenario_export_parity<S: PerfScenario>(
     }
 }
 
-fn measure_eval_curve_median<S: PerfScenario>(
-    runner: &RscueEvalRunner,
-    scenario: &S,
-    depths: &[usize],
+struct MeasureEvalCurveMedianArgs<'a0, 'a1, 'a2, S: PerfScenario> {
+    runner: &'a0 RscueEvalRunner,
+    scenario: &'a1 S,
+    depths: &'a2 [usize],
     timeout: Duration,
+}
+
+fn measure_eval_curve_median<S: PerfScenario>(
+    MeasureEvalCurveMedianArgs {
+        runner,
+        scenario,
+        depths,
+        timeout,
+    }: MeasureEvalCurveMedianArgs<'_, '_, '_, S>,
 ) -> Vec<ScalingMeasurement> {
     depths
         .iter()
         .map(|&d| {
-            measure_depth_median(runner, scenario, d, timeout, 1, 3)
-                .expect("RscueEvalRunner measurement should execute")
+            measure_depth_median(MeasureDepthMedianArgs {
+                runner,
+                scenario,
+                depth: d,
+                timeout,
+                warmup: 1,
+                samples: 3,
+            })
+            .expect("RscueEvalRunner measurement should execute")
         })
         .collect()
+}
+
+struct AssertNearLinearCurveArgs<'a0, 'a1, 'a2, 'a3, S: PerfScenario, R: ScalingRunner> {
+    runner: &'a0 R,
+    scenario: &'a1 S,
+    eval_curve: &'a2 [ScalingMeasurement],
+    cli_curve: Option<&'a3 [ScalingMeasurement]>,
 }
 
 #[expect(
@@ -78,10 +125,12 @@ fn measure_eval_curve_median<S: PerfScenario>(
     reason = "float and counter conversions here are intentional and bounded"
 )]
 fn assert_near_linear_curve<S: PerfScenario, R: ScalingRunner>(
-    runner: &R,
-    scenario: &S,
-    eval_curve: &[ScalingMeasurement],
-    cli_curve: Option<&[ScalingMeasurement]>,
+    AssertNearLinearCurveArgs {
+        runner,
+        scenario,
+        eval_curve,
+        cli_curve,
+    }: AssertNearLinearCurveArgs<'_, '_, '_, '_, S, R>,
 ) {
     assert!(
         eval_curve.len() >= 2,
@@ -170,12 +219,22 @@ fn assert_near_linear_curve<S: PerfScenario, R: ScalingRunner>(
     }
 }
 
+struct RunAndCheckScenarioArgs<'a0, 'a1, 'a2, 'a3, 'a4, S: PerfScenario> {
+    scenario: &'a0 S,
+    depths: &'a1 [usize],
+    eval_runner: &'a2 RscueEvalRunner,
+    bin_runner: Option<&'a3 RscueBinaryRunner>,
+    oracle: Option<&'a4 GoCueOracle>,
+}
+
 fn run_and_check_scenario<S: PerfScenario>(
-    scenario: &S,
-    depths: &[usize],
-    eval_runner: &RscueEvalRunner,
-    bin_runner: Option<&RscueBinaryRunner>,
-    oracle: Option<&GoCueOracle>,
+    RunAndCheckScenarioArgs {
+        scenario,
+        depths,
+        eval_runner,
+        bin_runner,
+        oracle,
+    }: RunAndCheckScenarioArgs<'_, '_, '_, '_, '_, S>,
 ) -> Vec<ScalingMeasurement> {
     let eval_timeout = if cfg!(debug_assertions) {
         Duration::from_secs(30)
@@ -185,32 +244,54 @@ fn run_and_check_scenario<S: PerfScenario>(
     let cli_timeout = Duration::from_secs(10);
     let go_timeout = Duration::from_millis(1500);
 
-    let eval_curve = measure_eval_curve_median(eval_runner, scenario, depths, eval_timeout);
+    let eval_curve = measure_eval_curve_median(MeasureEvalCurveMedianArgs {
+        runner: eval_runner,
+        scenario,
+        depths,
+        timeout: eval_timeout,
+    });
     let cli_curve = bin_runner.map(|cli| {
         depths
             .iter()
             .map(|&d| {
-                measure_depth_median(cli, scenario, d, cli_timeout, 1, 3)
-                    .expect("RscueBinaryRunner measurement should execute")
+                measure_depth_median(MeasureDepthMedianArgs {
+                    runner: cli,
+                    scenario,
+                    depth: d,
+                    timeout: cli_timeout,
+                    warmup: 1,
+                    samples: 3,
+                })
+                .expect("RscueBinaryRunner measurement should execute")
             })
             .collect::<Vec<_>>()
     });
     let go_curve = oracle.map(|go| {
-        measure_curve_with_cutoff(go, scenario, depths, go_timeout)
-            .expect("GoCueOracle curve should execute")
+        measure_curve_with_cutoff(MeasureCurveWithCutoffArgs {
+            runner: go,
+            scenario,
+            depths,
+            timeout: go_timeout,
+        })
+        .expect("GoCueOracle curve should execute")
     });
 
     eprintln!(
         "\n{}",
-        format_scaling_table(
-            scenario.id(),
-            &eval_curve,
-            cli_curve.as_deref(),
-            go_curve.as_deref(),
-        )
+        format_scaling_table(FormatScalingTableArgs {
+            scenario_id: scenario.id(),
+            eval_curve: &eval_curve,
+            cli_curve: cli_curve.as_deref(),
+            go_curve: go_curve.as_deref()
+        },)
     );
 
-    assert_near_linear_curve(eval_runner, scenario, &eval_curve, cli_curve.as_deref());
+    assert_near_linear_curve(AssertNearLinearCurveArgs {
+        runner: eval_runner,
+        scenario,
+        eval_curve: &eval_curve,
+        cli_curve: cli_curve.as_deref(),
+    });
     eval_curve
 }
 
@@ -221,62 +302,62 @@ fn cue_issues_export_parity_at_depth_4() {
     let go_oracle = GoCueOracle::discover();
     let oracle = go_oracle.bin_path().exists().then_some(&go_oracle);
 
-    assert_scenario_export_parity(
-        &Issue4512FanInScenario,
-        4,
-        &eval_runner,
-        bin_runner.as_ref(),
+    assert_scenario_export_parity(AssertScenarioExportParityArgs {
+        scenario: &Issue4512FanInScenario,
+        depth: 4,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    assert_scenario_export_parity(
-        &Issue4512EmbeddedScenario,
-        4,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    assert_scenario_export_parity(AssertScenarioExportParityArgs {
+        scenario: &Issue4512EmbeddedScenario,
+        depth: 4,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    assert_scenario_export_parity(
-        &Issue4512UnionScenario,
-        4,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    assert_scenario_export_parity(AssertScenarioExportParityArgs {
+        scenario: &Issue4512UnionScenario,
+        depth: 4,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    assert_scenario_export_parity(
-        &Issue4513OrderScenario::forward(),
-        4,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    assert_scenario_export_parity(AssertScenarioExportParityArgs {
+        scenario: &Issue4513OrderScenario::forward(),
+        depth: 4,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    assert_scenario_export_parity(
-        &Issue4513OrderScenario::reverse(),
-        4,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    assert_scenario_export_parity(AssertScenarioExportParityArgs {
+        scenario: &Issue4513OrderScenario::reverse(),
+        depth: 4,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    assert_scenario_export_parity(
-        &Issue4540InlineUnionScenario::inline(),
-        4,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    assert_scenario_export_parity(AssertScenarioExportParityArgs {
+        scenario: &Issue4540InlineUnionScenario::inline(),
+        depth: 4,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    assert_scenario_export_parity(
-        &Issue4540InlineUnionScenario::inline_reversed(),
-        4,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    assert_scenario_export_parity(AssertScenarioExportParityArgs {
+        scenario: &Issue4540InlineUnionScenario::inline_reversed(),
+        depth: 4,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    assert_scenario_export_parity(
-        &Issue4540InlineUnionScenario::named(),
-        4,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    assert_scenario_export_parity(AssertScenarioExportParityArgs {
+        scenario: &Issue4540InlineUnionScenario::named(),
+        depth: 4,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
+    });
 }
 
 #[expect(
@@ -290,43 +371,43 @@ fn run_all_scaling_curves() {
     let oracle = go_oracle.bin_path().exists().then_some(&go_oracle);
 
     // #4512: fan-in (4..40), embedded (4..40), union (4..30)
-    run_and_check_scenario(
-        &Issue4512FanInScenario,
-        ISSUE_4512_CHAIN_DEPTHS,
-        &eval_runner,
-        bin_runner.as_ref(),
+    run_and_check_scenario(RunAndCheckScenarioArgs {
+        scenario: &Issue4512FanInScenario,
+        depths: ISSUE_4512_CHAIN_DEPTHS,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    run_and_check_scenario(
-        &Issue4512EmbeddedScenario,
-        ISSUE_4512_CHAIN_DEPTHS,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    run_and_check_scenario(RunAndCheckScenarioArgs {
+        scenario: &Issue4512EmbeddedScenario,
+        depths: ISSUE_4512_CHAIN_DEPTHS,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    run_and_check_scenario(
-        &Issue4512UnionScenario,
-        ISSUE_4512_UNION_DEPTHS,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    run_and_check_scenario(RunAndCheckScenarioArgs {
+        scenario: &Issue4512UnionScenario,
+        depths: ISSUE_4512_UNION_DEPTHS,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
+    });
 
     // #4513: forward vs reverse order (8..50)
-    let fwd_4513 = run_and_check_scenario(
-        &Issue4513OrderScenario::forward(),
-        ISSUE_4513_ORDER_DEPTHS,
-        &eval_runner,
-        bin_runner.as_ref(),
+    let fwd_4513 = run_and_check_scenario(RunAndCheckScenarioArgs {
+        scenario: &Issue4513OrderScenario::forward(),
+        depths: ISSUE_4513_ORDER_DEPTHS,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    let rev_4513 = run_and_check_scenario(
-        &Issue4513OrderScenario::reverse(),
-        ISSUE_4513_ORDER_DEPTHS,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    let rev_4513 = run_and_check_scenario(RunAndCheckScenarioArgs {
+        scenario: &Issue4513OrderScenario::reverse(),
+        depths: ISSUE_4513_ORDER_DEPTHS,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
+    });
 
     let fwd_d50 = fwd_4513.last().unwrap().elapsed_ms;
     let rev_d50 = rev_4513.last().unwrap().elapsed_ms;
@@ -338,27 +419,27 @@ fn run_all_scaling_curves() {
     );
 
     // #4540: inline, inline-rev, named control (4..100)
-    let inline_4540 = run_and_check_scenario(
-        &Issue4540InlineUnionScenario::inline(),
-        ISSUE_4540_DEPTHS,
-        &eval_runner,
-        bin_runner.as_ref(),
+    let inline_4540 = run_and_check_scenario(RunAndCheckScenarioArgs {
+        scenario: &Issue4540InlineUnionScenario::inline(),
+        depths: ISSUE_4540_DEPTHS,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    let inline_rev_4540 = run_and_check_scenario(
-        &Issue4540InlineUnionScenario::inline_reversed(),
-        ISSUE_4540_DEPTHS,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    let inline_rev_4540 = run_and_check_scenario(RunAndCheckScenarioArgs {
+        scenario: &Issue4540InlineUnionScenario::inline_reversed(),
+        depths: ISSUE_4540_DEPTHS,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
-    let named_4540 = run_and_check_scenario(
-        &Issue4540InlineUnionScenario::named(),
-        ISSUE_4540_DEPTHS,
-        &eval_runner,
-        bin_runner.as_ref(),
+    });
+    let named_4540 = run_and_check_scenario(RunAndCheckScenarioArgs {
+        scenario: &Issue4540InlineUnionScenario::named(),
+        depths: ISSUE_4540_DEPTHS,
+        eval_runner: &eval_runner,
+        bin_runner: bin_runner.as_ref(),
         oracle,
-    );
+    });
 
     let inline_d100 = inline_4540.last().unwrap().elapsed_ms;
     let inline_rev_d100 = inline_rev_4540.last().unwrap().elapsed_ms;

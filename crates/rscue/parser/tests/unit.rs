@@ -3,6 +3,8 @@ use rscue_core::{
     Arena, DiagnosticSink, FileId, InMemorySourceMap, SourceMap, Span, VecDiagnosticSink,
     parse_cue_number,
 };
+use rscue_parser::lexer::TokenizeAllArgs;
+use rscue_parser::parser::{ParseExprFromStreamArgs, ParseFileFromStreamArgs};
 use rscue_parser::visit::AstVisitor;
 use rscue_parser::{
     AstArena, BinaryOp, CueLexer, CueParser, CueTokenStream, Decl, DeclId, EmbeddingKind, Expr,
@@ -14,15 +16,15 @@ use rscue_parser::{
 
 fn lex(src: &str) -> (Vec<(TokenKind, String, bool)>, VecDiagnosticSink) {
     let mut diags = VecDiagnosticSink::new();
-    let toks = tokenize_all(
-        FileId::new(0),
+    let toks = tokenize_all(TokenizeAllArgs {
+        file_id: FileId::new(0),
         src,
-        LexerConfig {
+        config: LexerConfig {
             scan_comments: false,
             insert_commas: true,
         },
-        &mut diags,
-    );
+        diags: &mut diags,
+    });
     let summary = toks
         .into_iter()
         .map(|t| (t.kind, t.slice.to_string(), t.is_elided_comma()))
@@ -32,15 +34,15 @@ fn lex(src: &str) -> (Vec<(TokenKind, String, bool)>, VecDiagnosticSink) {
 
 fn lex_no_commas(src: &str) -> (Vec<(TokenKind, String)>, VecDiagnosticSink) {
     let mut diags = VecDiagnosticSink::new();
-    let toks = tokenize_all(
-        FileId::new(0),
+    let toks = tokenize_all(TokenizeAllArgs {
+        file_id: FileId::new(0),
         src,
-        LexerConfig {
+        config: LexerConfig {
             scan_comments: true,
             insert_commas: false,
         },
-        &mut diags,
-    );
+        diags: &mut diags,
+    });
     let summary = toks
         .into_iter()
         .map(|t| (t.kind, t.slice.to_string()))
@@ -787,18 +789,36 @@ impl AstVisitor for Counter {
 
 #[test]
 fn trait_static_dispatch_arena_and_visitor() {
+    struct ParseViaTraitsArgs<'a0, 'a1, 'a2, S, P, D>
+    where
+        P: Parser,
+        D: DiagnosticSink,
+    {
+        stream: S,
+        arena: &'a0 mut AstArena,
+        diags: &'a1 mut D,
+        _parser: &'a2 mut P,
+    }
+
     fn parse_via_traits<'src, S, P, D>(
-        mut stream: S,
-        arena: &mut AstArena,
-        diags: &mut D,
-        _parser: &mut P,
+        ParseViaTraitsArgs {
+            mut stream,
+            arena,
+            diags,
+            _parser,
+        }: ParseViaTraitsArgs<'_, '_, '_, S, P, D>,
     ) -> rscue_parser::File
     where
         S: TokenStream<'src>,
         P: Parser,
         D: DiagnosticSink,
     {
-        parse_file_from_stream(&mut stream, ParserConfig::default(), arena, diags)
+        parse_file_from_stream(ParseFileFromStreamArgs {
+            stream: &mut stream,
+            config: ParserConfig::default(),
+            arena,
+            diags,
+        })
     }
 
     fn make_stream<'src, L: Lexer<'src>, D: DiagnosticSink>(
@@ -816,7 +836,12 @@ fn trait_static_dispatch_arena_and_visitor() {
     let mut parser = CueParser::new();
 
     let stream = make_stream(CueLexer::new(fid, src), &mut diags);
-    let file = parse_via_traits(stream, &mut arena, &mut diags, &mut parser);
+    let file = parse_via_traits(ParseViaTraitsArgs {
+        stream,
+        arena: &mut arena,
+        diags: &mut diags,
+        _parser: &mut parser,
+    });
     assert!(!diags.has_errors());
 
     // Verify rscue_core::Arena trait implementations on AstArena
@@ -844,12 +869,12 @@ fn trait_static_dispatch_arena_and_visitor() {
     let mut diags2 = VecDiagnosticSink::new();
     let mut arena2 = AstArena::new();
     let mut stream2 = CueTokenStream::new(CueLexer::new(fid, "1 + 2"), &mut diags2);
-    let eid = parse_expr_from_stream(
-        &mut stream2,
-        ParserConfig::default(),
-        &mut arena2,
-        &mut diags2,
-    );
+    let eid = parse_expr_from_stream(ParseExprFromStreamArgs {
+        stream: &mut stream2,
+        config: ParserConfig::default(),
+        arena: &mut arena2,
+        diags: &mut diags2,
+    });
     assert!(!diags2.has_errors());
     assert!(matches!(arena2.expr(eid), Expr::Binary { .. }));
 }

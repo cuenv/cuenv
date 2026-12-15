@@ -46,7 +46,21 @@ fn mirror_in(dir: &Path, registry: &str, args: &[&str]) -> Output {
 }
 
 // Captured from cue v0.18.0 against local immutable OCI registries.
-fn assert_output(output: Output, code: i32, stdout: &str, stderr: &str) {
+struct AssertOutputArgs<'a0, 'a1> {
+    output: Output,
+    code: i32,
+    stdout: &'a0 str,
+    stderr: &'a1 str,
+}
+
+fn assert_output(
+    AssertOutputArgs {
+        output,
+        code,
+        stdout,
+        stderr,
+    }: AssertOutputArgs<'_, '_>,
+) {
     assert_eq!(
         (
             output.status.code(),
@@ -73,7 +87,12 @@ fn mirror_uses_the_explicit_source_registry() {
             "mirror.test/demo@v0.2.0",
         ],
     );
-    assert_output(output, 0, "mirroring mirror.test/demo@v0.2.0\n", "");
+    assert_output(AssertOutputArgs {
+        output,
+        code: 0,
+        stdout: "mirroring mirror.test/demo@v0.2.0\n",
+        stderr: "",
+    });
     let original = source.manifest_bytes(MODULE, "v0.2.0").unwrap();
     assert_eq!(destination.manifest_bytes(MODULE, "v0.2.0"), Some(original));
 }
@@ -95,16 +114,16 @@ fn mirror_all_versions_includes_prereleases_of_the_requested_major() {
         &destination.host(),
         &["--from", &source.host(), "-a", "mirror.test/demo@v0"],
     );
-    assert_output(
+    assert_output(AssertOutputArgs {
         output,
-        0,
-        concat!(
+        code: 0,
+        stdout: concat!(
             "mirroring mirror.test/demo@v0.1.0\n",
             "mirroring mirror.test/demo@v0.2.0\n",
             "mirroring mirror.test/demo@v0.3.0-rc.1\n",
         ),
-        "",
-    );
+        stderr: "",
+    });
     for version in ["v0.1.0", "v0.2.0", "v0.3.0-rc.1"] {
         assert!(destination.manifest_bytes(MODULE, version).is_some());
     }
@@ -123,7 +142,12 @@ fn mirror_dry_run_skips_existing_artifacts() {
         &source.host(),
         &["-n", "--to", &destination.host(), "mirror.test/demo@v0.1.0"],
     );
-    assert_output(output, 0, "mirroring mirror.test/demo@v0.1.0\n", "");
+    assert_output(AssertOutputArgs {
+        output,
+        code: 0,
+        stdout: "mirroring mirror.test/demo@v0.1.0\n",
+        stderr: "",
+    });
     assert!(
         destination
             .recorded_requests()
@@ -143,12 +167,12 @@ fn mirror_reports_an_unauthorized_destination() {
         &source.host(),
         &["--to", &destination.host(), "mirror.test/demo@v0.1.0"],
     );
-    assert_output(
+    assert_output(AssertOutputArgs {
         output,
-        1,
-        "mirroring mirror.test/demo@v0.1.0\n",
-        "cannot mirror mirror.test/demo@v0.1.0: 401 Unauthorized: authentication required: no credentials\n",
-    );
+        code: 1,
+        stdout: "mirroring mirror.test/demo@v0.1.0\n",
+        stderr: "cannot mirror mirror.test/demo@v0.1.0: 401 Unauthorized: authentication required: no credentials\n",
+    });
 }
 
 #[test]
@@ -163,14 +187,14 @@ fn mirror_reports_an_unreachable_destination() {
         &source.host(),
         &["--to", &destination, "mirror.test/demo@v0.1.0"],
     );
-    assert_output(
+    assert_output(AssertOutputArgs {
         output,
-        1,
-        "mirroring mirror.test/demo@v0.1.0\n",
-        &format!(
+        code: 1,
+        stdout: "mirroring mirror.test/demo@v0.1.0\n",
+        stderr: &format!(
             "cannot mirror mirror.test/demo@v0.1.0: cannot do HTTP request: Post \"http://{destination}/v2/mirror.test/demo/blobs/uploads/\": dial tcp {destination}: connect: connection refused\n"
         ),
-    );
+    });
 }
 
 #[test]
@@ -184,12 +208,12 @@ fn mirror_mod_mode_reports_an_unversioned_main_module() {
     .unwrap();
 
     let output = mirror_in(dir.path(), "127.0.0.1:1", &["--mod", "self.example"]);
-    assert_output(
+    assert_output(AssertOutputArgs {
         output,
-        1,
-        "",
-        "cannot fetch self.example@v0: module self.example@v0 unexpectedly resolved to empty tag\n",
-    );
+        code: 1,
+        stdout: "",
+        stderr: "cannot fetch self.example@v0: module self.example@v0 unexpectedly resolved to empty tag\n",
+    });
 }
 
 #[test]
@@ -208,15 +232,15 @@ fn mirror_rejects_invalid_oci_repository_names_for_canonical_versions() {
             &source.host(),
             &["-n", "--to", &destination.host(), &version],
         );
-        assert_output(
+        assert_output(AssertOutputArgs {
             output,
-            1,
-            "",
-            &format!(
+            code: 1,
+            stdout: "",
+            stderr: &format!(
                 "module {version} in registry {:?}: invalid OCI request: name invalid: invalid repository name\n",
                 source.host()
             ),
-        );
+        });
     }
     assert_eq!(source.requests(), [] as [std::string::String; 0]);
 }
@@ -229,7 +253,12 @@ fn mirror_reports_an_empty_module_path_as_not_found() {
         &source.host(),
         &["-n", "--to", &destination.host(), "@v0.0.1"],
     );
-    assert_output(output, 1, "", "module @v0.0.1 not found\n");
+    assert_output(AssertOutputArgs {
+        output,
+        code: 1,
+        stdout: "",
+        stderr: "module @v0.0.1 not found\n",
+    });
 }
 
 #[test]
@@ -242,12 +271,12 @@ fn mirror_reports_http_response_from_an_https_destination() {
         &source.host(),
         &["--to", &format!("{host}+secure"), "mirror.test/demo@v0.1.0"],
     );
-    assert_output(
+    assert_output(AssertOutputArgs {
         output,
-        1,
-        "mirroring mirror.test/demo@v0.1.0\n",
-        &format!(
+        code: 1,
+        stdout: "mirroring mirror.test/demo@v0.1.0\n",
+        stderr: &format!(
             "cannot mirror mirror.test/demo@v0.1.0: cannot do HTTP request: Post \"https://{host}/v2/mirror.test/demo/blobs/uploads/\": http: server gave HTTP response to HTTPS client\n"
         ),
-    );
+    });
 }

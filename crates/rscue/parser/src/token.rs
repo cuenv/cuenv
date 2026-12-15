@@ -408,11 +408,30 @@ pub struct Token<'src> {
     pub flags: TokenFlags,
 }
 
+/// Arguments for [`new`].
+pub struct TokenNewArgs<'src> {
+    /// The `kind` argument.
+    pub kind: TokenKind,
+    /// The `slice` argument.
+    pub slice: &'src str,
+    /// The `span` argument.
+    pub span: Span,
+    /// The `flags` argument.
+    pub flags: TokenFlags,
+}
+
 impl<'src> Token<'src> {
     /// Constructs a new [`Token`].
     #[inline]
     #[must_use]
-    pub const fn new(kind: TokenKind, slice: &'src str, span: Span, flags: TokenFlags) -> Self {
+    pub const fn new(
+        TokenNewArgs {
+            kind,
+            slice,
+            span,
+            flags,
+        }: TokenNewArgs<'src>,
+    ) -> Self {
         Self {
             kind,
             slice,

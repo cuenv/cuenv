@@ -6,6 +6,7 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
+use rscue_loader::loader::{CueModuleRegistryNewArgs, CuePackageLoaderNewArgs};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -93,14 +94,18 @@ impl Setup {
     }
 
     fn import_error(&self, env: Environment) -> String {
-        let registry =
-            CueModuleRegistry::new(OsFileSystem, CueModFileParser, self.client(env), true);
-        let mut loader = CuePackageLoader::new(
+        let registry = CueModuleRegistry::new(CueModuleRegistryNewArgs {
+            fs: OsFileSystem,
+            mod_parser: CueModFileParser,
+            registry: self.client(env),
+            allow_disk_cache_write: true,
+        });
+        let mut loader = CuePackageLoader::new(CuePackageLoaderNewArgs {
             registry,
-            FastHeaderScanner,
-            CueModFileParser,
-            DefaultBuildFilter,
-        );
+            scanner: FastHeaderScanner,
+            mod_parser: CueModFileParser,
+            filter: DefaultBuildFilter,
+        });
         let work = self.dir.path();
         std::fs::create_dir(work.join("cue.mod")).unwrap();
         std::fs::write(

@@ -144,8 +144,9 @@ fn parse(version: &str) -> Option<Parsed<'_>> {
 
     let build_start = rest.find('+').unwrap_or(rest.len());
     (parsed.prerelease, parsed.build) = rest.split_at(build_start);
-    (validate_suffix(parsed.prerelease, '-', true) && validate_suffix(parsed.build, '+', false))
-        .then_some(parsed)
+    (validate_suffix(parsed.prerelease, '-', Prerelease::Yes)
+        && validate_suffix(parsed.build, '+', Prerelease::No))
+    .then_some(parsed)
 }
 
 fn parse_number(input: &str) -> Option<(&str, &str)> {
@@ -157,7 +158,14 @@ fn parse_number(input: &str) -> Option<(&str, &str)> {
     (end != 0 && !has_leading_zero(digits)).then_some((digits, rest))
 }
 
-fn validate_suffix(suffix: &str, prefix: char, prerelease: bool) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Prerelease {
+    Yes,
+    No,
+}
+
+fn validate_suffix(suffix: &str, prefix: char, prerelease: Prerelease) -> bool {
+    let prerelease = matches!(prerelease, Prerelease::Yes);
     suffix.is_empty()
         || suffix.strip_prefix(prefix).is_some_and(|identifiers| {
             identifiers.split('.').all(|id| {

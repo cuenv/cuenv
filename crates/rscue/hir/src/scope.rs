@@ -4,8 +4,8 @@ use rscue_core::{DiagnosticSink, FileId, FxInterner, Interner, LabelId, PkgId, S
 use rustc_hash::FxHashMap;
 
 use crate::error::{
-    E_DUPLICATE_BINDING, E_FIELD_ALIAS_CONFLICT, E_INVALID_BINDING, emit_error,
-    emit_error_with_prev,
+    E_DUPLICATE_BINDING, E_FIELD_ALIAS_CONFLICT, E_INVALID_BINDING, EmitErrorArgs,
+    EmitErrorWithPrevArgs, emit_error, emit_error_with_prev,
 };
 use crate::hir::{ResolvedRef, UniverseSymbol};
 
@@ -332,12 +332,12 @@ impl ScopeResolver for CueScopeResolver {
     ) -> DeclareOutcome {
         let name_str = interner.resolve_str(name);
         if name_str == "_" {
-            emit_error(
+            emit_error(EmitErrorArgs {
                 diags,
-                E_INVALID_BINDING,
+                code: E_INVALID_BINDING,
                 span,
-                "cannot use '_' as imported package name",
-            );
+                message: "cannot use '_' as imported package name",
+            });
             return DeclareOutcome::Conflict;
         }
         let root = self
@@ -345,47 +345,47 @@ impl ScopeResolver for CueScopeResolver {
             .first_mut()
             .expect("begin_package must be called before declare_import");
         if let Some(&(_, prev_span)) = root.file_imports.get(&name) {
-            emit_error_with_prev(
+            emit_error_with_prev(EmitErrorWithPrevArgs {
                 diags,
-                E_DUPLICATE_BINDING,
+                code: E_DUPLICATE_BINDING,
                 span,
-                format!("import '{name_str}' redeclared in the same file"),
+                message: format!("import '{name_str}' redeclared in the same file"),
                 prev_span,
-                "previously imported here",
-            );
+                prev_message: "previously imported here",
+            });
             return DeclareOutcome::Conflict;
         }
         if let Some(&(_, prev_span)) = root.file_lets.get(&name) {
-            emit_error_with_prev(
+            emit_error_with_prev(EmitErrorWithPrevArgs {
                 diags,
-                E_DUPLICATE_BINDING,
+                code: E_DUPLICATE_BINDING,
                 span,
-                format!("import '{name_str}' conflicts with top-level let declaration"),
+                message: format!("import '{name_str}' conflicts with top-level let declaration"),
                 prev_span,
-                "previous let declared here",
-            );
+                prev_message: "previous let declared here",
+            });
             return DeclareOutcome::Conflict;
         }
         if let Some(&(_, prev_span)) = root.file_aliases.get(&name) {
-            emit_error_with_prev(
+            emit_error_with_prev(EmitErrorWithPrevArgs {
                 diags,
-                E_DUPLICATE_BINDING,
+                code: E_DUPLICATE_BINDING,
                 span,
-                format!("import '{name_str}' conflicts with top-level alias"),
+                message: format!("import '{name_str}' conflicts with top-level alias"),
                 prev_span,
-                "previous alias declared here",
-            );
+                prev_message: "previous alias declared here",
+            });
             return DeclareOutcome::Conflict;
         }
         if let Some(&prev_span) = root.file_fields.get(&name) {
-            emit_error_with_prev(
+            emit_error_with_prev(EmitErrorWithPrevArgs {
                 diags,
-                E_FIELD_ALIAS_CONFLICT,
+                code: E_FIELD_ALIAS_CONFLICT,
                 span,
-                format!("'{name_str}' redeclared as imported package name"),
+                message: format!("'{name_str}' redeclared as imported package name"),
                 prev_span,
-                "field previously declared here",
-            );
+                prev_message: "field previously declared here",
+            });
             return DeclareOutcome::Conflict;
         }
         root.file_imports.insert(name, (import_id, span));
@@ -412,16 +412,16 @@ impl ScopeResolver for CueScopeResolver {
             .first_mut()
             .expect("begin_package must be called before mark_file_field");
         if let Some(&(_, prev_span)) = root.file_imports.get(&name) {
-            emit_error_with_prev(
+            emit_error_with_prev(EmitErrorWithPrevArgs {
                 diags,
-                E_FIELD_ALIAS_CONFLICT,
+                code: E_FIELD_ALIAS_CONFLICT,
                 span,
-                format!(
+                message: format!(
                     "cannot declare both field and import with name '{name_str}' in the same file"
                 ),
                 prev_span,
-                "imported here",
-            );
+                prev_message: "imported here",
+            });
             return;
         }
         root.file_fields.entry(name).or_insert(span);
@@ -448,48 +448,53 @@ impl ScopeResolver for CueScopeResolver {
     ) -> DeclareOutcome {
         let name_str = interner.resolve_str(name);
         if name_str == "_" {
-            emit_error(diags, E_INVALID_BINDING, span, "cannot use '_' as label");
+            emit_error(EmitErrorArgs {
+                diags,
+                code: E_INVALID_BINDING,
+                span,
+                message: "cannot use '_' as label",
+            });
             return DeclareOutcome::Conflict;
         }
         let frame = self.current_frame_mut();
         if frame.kind == ScopeKind::PackageRoot {
             if let Some(&(_, prev_span)) = frame.file_imports.get(&name) {
-                emit_error_with_prev(
+                emit_error_with_prev(EmitErrorWithPrevArgs {
                     diags,
-                    E_FIELD_ALIAS_CONFLICT,
+                    code: E_FIELD_ALIAS_CONFLICT,
                     span,
-                    format!(
+                    message: format!(
                         "cannot declare both field and import with name '{name_str}' in the same file"
                     ),
                     prev_span,
-                    "imported here",
-                );
+                    prev_message: "imported here",
+                });
                 return DeclareOutcome::Conflict;
             }
             if let Some(&(_, prev_span)) = frame.file_lets.get(&name) {
-                emit_error_with_prev(
+                emit_error_with_prev(EmitErrorWithPrevArgs {
                     diags,
-                    E_FIELD_ALIAS_CONFLICT,
+                    code: E_FIELD_ALIAS_CONFLICT,
                     span,
-                    format!(
+                    message: format!(
                         "cannot have both let and field with name '{name_str}' in the same file"
                     ),
                     prev_span,
-                    "let declared here",
-                );
+                    prev_message: "let declared here",
+                });
                 return DeclareOutcome::Conflict;
             }
             if let Some(&(_, prev_span)) = frame.file_aliases.get(&name) {
-                emit_error_with_prev(
+                emit_error_with_prev(EmitErrorWithPrevArgs {
                     diags,
-                    E_FIELD_ALIAS_CONFLICT,
+                    code: E_FIELD_ALIAS_CONFLICT,
                     span,
-                    format!(
+                    message: format!(
                         "cannot have both alias and field with name '{name_str}' in the same file"
                     ),
                     prev_span,
-                    "alias declared here",
-                );
+                    prev_message: "alias declared here",
+                });
                 return DeclareOutcome::Conflict;
             }
             frame.file_fields.entry(name).or_insert(span);
@@ -516,16 +521,16 @@ impl ScopeResolver for CueScopeResolver {
                     span: prev_span, ..
                 },
             ) => {
-                emit_error_with_prev(
+                emit_error_with_prev(EmitErrorWithPrevArgs {
                     diags,
-                    E_FIELD_ALIAS_CONFLICT,
+                    code: E_FIELD_ALIAS_CONFLICT,
                     span,
-                    format!(
+                    message: format!(
                         "cannot have both alias/let and field with name '{name_str}' in same scope"
                     ),
                     prev_span,
-                    "previous declaration here",
-                );
+                    prev_message: "previous declaration here",
+                });
                 DeclareOutcome::Conflict
             }
         }
@@ -540,15 +545,20 @@ impl ScopeResolver for CueScopeResolver {
     ) -> Option<u32> {
         let name_str = interner.resolve_str(name);
         if name_str == "_" {
-            emit_error(
+            emit_error(EmitErrorArgs {
                 diags,
-                E_INVALID_BINDING,
+                code: E_INVALID_BINDING,
                 span,
-                "cannot use '_' as alias or let clause",
-            );
+                message: "cannot use '_' as alias or let clause",
+            });
             return None;
         }
-        self.declare_let_inner(name, name_str, span, diags)
+        self.declare_let_inner(CueScopeResolverDeclareLetInnerArgs {
+            name,
+            name_str,
+            span,
+            diags,
+        })
     }
 
     fn declare_binder_allow_blank<D: DiagnosticSink>(
@@ -564,9 +574,19 @@ impl ScopeResolver for CueScopeResolver {
             return None;
         }
         if is_alias {
-            self.declare_alias_inner(name, name_str, span, diags)
+            self.declare_alias_inner(CueScopeResolverDeclareAliasInnerArgs {
+                name,
+                name_str,
+                span,
+                diags,
+            })
         } else {
-            self.declare_let_inner(name, name_str, span, diags)
+            self.declare_let_inner(CueScopeResolverDeclareLetInnerArgs {
+                name,
+                name_str,
+                span,
+                diags,
+            })
         }
     }
 
@@ -579,10 +599,20 @@ impl ScopeResolver for CueScopeResolver {
     ) -> Option<u32> {
         let name_str = interner.resolve_str(name);
         if name_str == "_" {
-            emit_error(diags, E_INVALID_BINDING, span, "cannot use '_' as alias");
+            emit_error(EmitErrorArgs {
+                diags,
+                code: E_INVALID_BINDING,
+                span,
+                message: "cannot use '_' as alias",
+            });
             return None;
         }
-        self.declare_alias_inner(name, name_str, span, diags)
+        self.declare_alias_inner(CueScopeResolverDeclareAliasInnerArgs {
+            name,
+            name_str,
+            span,
+            diags,
+        })
     }
 
     fn set_hidden_in_current(&mut self, name: Option<StrId>, name2: Option<StrId>) {
@@ -665,13 +695,29 @@ impl ScopeResolver for CueScopeResolver {
     }
 }
 
+struct CueScopeResolverDeclareLetInnerArgs<'a0, 'a1, D: DiagnosticSink> {
+    name: StrId,
+    name_str: &'a0 str,
+    span: Span,
+    diags: &'a1 mut D,
+}
+
+struct CueScopeResolverDeclareAliasInnerArgs<'a0, 'a1, D: DiagnosticSink> {
+    name: StrId,
+    name_str: &'a0 str,
+    span: Span,
+    diags: &'a1 mut D,
+}
+
 impl CueScopeResolver {
     fn declare_let_inner<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        name_str: &str,
-        span: Span,
-        diags: &mut D,
+        CueScopeResolverDeclareLetInnerArgs {
+            name,
+            name_str,
+            span,
+            diags,
+        }: CueScopeResolverDeclareLetInnerArgs<'_, '_, D>,
     ) -> Option<u32> {
         let frame = self.current_frame_mut();
         let file_scope = frame.kind == ScopeKind::PackageRoot;
@@ -704,7 +750,14 @@ impl CueScopeResolver {
                     "field declared here",
                 ),
             };
-            emit_error_with_prev(diags, code, span, message, prev_span, note);
+            emit_error_with_prev(EmitErrorWithPrevArgs {
+                diags,
+                code,
+                span,
+                message,
+                prev_span,
+                prev_message: note,
+            });
             return None;
         }
 
@@ -720,10 +773,12 @@ impl CueScopeResolver {
 
     fn declare_alias_inner<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        name_str: &str,
-        span: Span,
-        diags: &mut D,
+        CueScopeResolverDeclareAliasInnerArgs {
+            name,
+            name_str,
+            span,
+            diags,
+        }: CueScopeResolverDeclareAliasInnerArgs<'_, '_, D>,
     ) -> Option<u32> {
         let frame = self.current_frame_mut();
         let file_scope = frame.kind == ScopeKind::PackageRoot;
@@ -762,7 +817,14 @@ impl CueScopeResolver {
                     "field declared here",
                 ),
             };
-            emit_error_with_prev(diags, code, span, message, prev_span, note);
+            emit_error_with_prev(EmitErrorWithPrevArgs {
+                diags,
+                code,
+                span,
+                message,
+                prev_span,
+                prev_message: note,
+            });
             return None;
         }
 

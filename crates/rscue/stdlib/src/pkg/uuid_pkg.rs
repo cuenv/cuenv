@@ -8,7 +8,9 @@ use rscue_core::value::{
 use uuid::{Uuid, Variant};
 
 use crate::helpers::{require_bytes_or_str, require_int, require_str};
-use crate::traits::{DefaultStdlibPackage, StdlibPackage, ZeroArgValidatorBuiltin};
+use crate::traits::{
+    DefaultStdlibPackage, StdlibPackage, ZeroArgValidatorBuiltin, ZeroArgValidatorBuiltinNewArgs,
+};
 
 /// Builds the `"uuid"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
@@ -48,20 +50,22 @@ pub fn build_package() -> impl StdlibPackage {
         .with_const("ns", ns_struct)
         .with_const("variants", variants_struct)
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "uuid",
-            "Valid",
-            UuidValidValidator,
-            true,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "uuid",
+                symbol: "Valid",
+                constraint: UuidValidValidator,
+                error_on_direct_false: true,
+            },
         ))
-        .with_fn("Parse", 1, 1, parse_fn)
-        .with_fn("URN", 1, 1, urn_fn)
-        .with_fn("ToURN", 1, 1, urn_fn)
-        .with_fn("FromInt", 1, 1, from_int)
-        .with_fn("ToInt", 1, 1, to_int)
-        .with_fn("Variant", 1, 1, variant_fn)
-        .with_fn("Version", 1, 1, version_fn)
-        .with_fn("SHA1", 2, 2, sha1_fn)
-        .with_fn("MD5", 2, 2, md5_fn)
+        .with_fn("Parse", 1..=1, parse_fn)
+        .with_fn("URN", 1..=1, urn_fn)
+        .with_fn("ToURN", 1..=1, urn_fn)
+        .with_fn("FromInt", 1..=1, from_int)
+        .with_fn("ToInt", 1..=1, to_int)
+        .with_fn("Variant", 1..=1, variant_fn)
+        .with_fn("Version", 1..=1, version_fn)
+        .with_fn("SHA1", 2..=2, sha1_fn)
+        .with_fn("MD5", 2..=2, md5_fn)
 }
 
 #[derive(Debug)]

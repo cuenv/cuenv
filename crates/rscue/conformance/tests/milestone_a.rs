@@ -3,6 +3,7 @@
     clippy::print_stderr,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use rscue_conformance::runner::TestCaseInputDiskArgs;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -218,12 +219,12 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             valid_files
                 .par_iter()
                 .filter(|rel| {
-                    let case = TestCaseInput::disk(
-                        format!("tartan-valid:{rel}"),
-                        tartan_dir,
-                        *rel,
-                        CueCommand::ExportJson,
-                    );
+                    let case = TestCaseInput::disk(TestCaseInputDiskArgs {
+                        id: format!("tartan-valid:{rel}"),
+                        work_dir: tartan_dir,
+                        target: *rel,
+                        command: CueCommand::ExportJson,
+                    });
                     let cand = runner.run_case(&case).unwrap();
                     let ref_out = oracle.run_reference(&case).unwrap();
                     let diff = oracle.compare_outcomes(&case.id, case.command, &cand, &ref_out);
@@ -252,12 +253,12 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             invalid_files
                 .par_iter()
                 .filter(|rel| {
-                    let case = TestCaseInput::disk(
-                        format!("tartan-invalid:{rel}"),
-                        tartan_dir,
-                        *rel,
-                        CueCommand::Vet,
-                    );
+                    let case = TestCaseInput::disk(TestCaseInputDiskArgs {
+                        id: format!("tartan-invalid:{rel}"),
+                        work_dir: tartan_dir,
+                        target: *rel,
+                        command: CueCommand::Vet,
+                    });
                     let cand = runner.run_case(&case).unwrap();
                     assert!(
                         !cand.passed,
@@ -296,12 +297,12 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             accept_targets
                 .par_iter()
                 .filter(|rel| {
-                    let case = TestCaseInput::disk(
-                        format!("cuenv-accept:{rel}"),
-                        cuenv_root,
-                        *rel,
-                        CueCommand::ExportJson,
-                    );
+                    let case = TestCaseInput::disk(TestCaseInputDiskArgs {
+                        id: format!("cuenv-accept:{rel}"),
+                        work_dir: cuenv_root,
+                        target: *rel,
+                        command: CueCommand::ExportJson,
+                    });
                     let cand = runner.run_case(&case).unwrap();
                     let ref_out = oracle.run_reference(&case).unwrap();
                     let diff = oracle.compare_outcomes(&case.id, case.command, &cand, &ref_out);
@@ -330,12 +331,12 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             reject_targets
                 .par_iter()
                 .filter(|rel| {
-                    let case = TestCaseInput::disk(
-                        format!("cuenv-reject:{rel}"),
-                        cuenv_root,
-                        *rel,
-                        CueCommand::Vet,
-                    );
+                    let case = TestCaseInput::disk(TestCaseInputDiskArgs {
+                        id: format!("cuenv-reject:{rel}"),
+                        work_dir: cuenv_root,
+                        target: *rel,
+                        command: CueCommand::Vet,
+                    });
                     let cand = runner.run_case(&case).unwrap();
                     assert!(
                         !cand.passed,
@@ -377,18 +378,18 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             entries
                 .par_iter()
                 .map(|(repo_name, work_dir, pkg)| {
-                    let eval_case = TestCaseInput::disk(
-                        format!("{repo_name}:{}:eval", pkg.target),
-                        work_dir.clone(),
-                        pkg.target.clone(),
-                        CueCommand::Eval,
-                    );
-                    let vet_case = TestCaseInput::disk(
-                        format!("{repo_name}:{}:vet", pkg.target),
-                        work_dir.clone(),
-                        pkg.target.clone(),
-                        CueCommand::Vet,
-                    );
+                    let eval_case = TestCaseInput::disk(TestCaseInputDiskArgs {
+                        id: format!("{repo_name}:{}:eval", pkg.target),
+                        work_dir: work_dir.clone(),
+                        target: pkg.target.clone(),
+                        command: CueCommand::Eval,
+                    });
+                    let vet_case = TestCaseInput::disk(TestCaseInputDiskArgs {
+                        id: format!("{repo_name}:{}:vet", pkg.target),
+                        work_dir: work_dir.clone(),
+                        target: pkg.target.clone(),
+                        command: CueCommand::Vet,
+                    });
                     let ev = runner.run_case(&eval_case).unwrap();
                     let vt = runner.run_case(&vet_case).unwrap();
                     (ev.passed == pkg.eval.ok, vt.passed == pkg.vet.ok)
@@ -437,12 +438,12 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             if !p.exists() {
                 continue;
             }
-            let case = TestCaseInput::disk(
-                format!("cli:{repo}:{target}"),
-                p,
+            let case = TestCaseInput::disk(TestCaseInputDiskArgs {
+                id: format!("cli:{repo}:{target}"),
+                work_dir: p,
                 target,
-                CueCommand::ExportJson,
-            );
+                command: CueCommand::ExportJson,
+            });
             let cand = bin_runner.run_case(&case).unwrap();
             let go = oracle.run_reference(&case).unwrap();
             let diff = oracle.compare_outcomes(&case.id, CueCommand::ExportJson, &cand, &go);

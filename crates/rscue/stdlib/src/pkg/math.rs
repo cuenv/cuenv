@@ -13,7 +13,8 @@ use rscue_core::value::{
 
 use crate::helpers::{f64_to_cue_value, require_f64, require_i64, require_int, require_number};
 use crate::traits::{
-    DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage, ZeroArgValidatorBuiltin,
+    DefaultStdlibPackage, ParameterizedValidatorBuiltin, ParameterizedValidatorBuiltinNewArgs,
+    StdlibPackage, ZeroArgValidatorBuiltin, ZeroArgValidatorBuiltinNewArgs,
 };
 
 #[expect(
@@ -103,82 +104,86 @@ pub fn build_package() -> impl StdlibPackage {
             MaterializedValue::Int(Some(CueInt::Small(i128::from(u64::MAX)))),
         )
         // Arbitrary-precision exact decimal / integer operations
-        .with_fn("Abs", 1, 1, abs_val)
-        .with_fn("Copysign", 2, 2, copysign)
-        .with_fn("Dim", 2, 2, dim)
-        .with_fn("Floor", 1, 1, floor_val)
-        .with_fn("Ceil", 1, 1, ceil_val)
-        .with_fn("Trunc", 1, 1, trunc_val)
-        .with_fn("Round", 1, 1, round_val)
-        .with_fn("RoundToEven", 1, 1, round_to_even)
-        .with_fn("Jacobi", 2, 2, jacobi)
-        .with_fn("Max", 2, 2, max_val)
-        .with_fn("Min", 2, 2, min_val)
-        .with_fn("Pow10", 1, 1, pow10)
+        .with_fn("Abs", 1..=1, abs_val)
+        .with_fn("Copysign", 2..=2, copysign)
+        .with_fn("Dim", 2..=2, dim)
+        .with_fn("Floor", 1..=1, floor_val)
+        .with_fn("Ceil", 1..=1, ceil_val)
+        .with_fn("Trunc", 1..=1, trunc_val)
+        .with_fn("Round", 1..=1, round_val)
+        .with_fn("RoundToEven", 1..=1, round_to_even)
+        .with_fn("Jacobi", 2..=2, jacobi)
+        .with_fn("Max", 2..=2, max_val)
+        .with_fn("Min", 2..=2, min_val)
+        .with_fn("Pow10", 1..=1, pow10)
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "math",
-            "MultipleOf",
-            1,
-            false,
-            |args| {
-                let divisor = require_number(args[0], "math.MultipleOf divisor")?;
-                if is_number_zero(&divisor) {
-                    return Err(ValidatorError::new(
-                        BottomKind::EvalError,
-                        "division by zero in math.MultipleOf",
-                    ));
-                }
-                Ok(Arc::new(MultipleOfValidator { divisor }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "math",
+                symbol: "MultipleOf",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let divisor = require_number(args[0], "math.MultipleOf divisor")?;
+                    if is_number_zero(&divisor) {
+                        return Err(ValidatorError::new(
+                            BottomKind::EvalError,
+                            "division by zero in math.MultipleOf",
+                        ));
+                    }
+                    Ok(Arc::new(MultipleOfValidator { divisor }))
+                },
             },
         ))
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "math",
-            "Signbit",
-            SignbitValidator,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "math",
+                symbol: "Signbit",
+                constraint: SignbitValidator,
+                error_on_direct_false: false,
+            },
         ))
         // Transcendental & IEEE float64 operations
-        .with_fn("Acos", 1, 1, |a| unary_f64(a, "math.Acos", f64::acos))
-        .with_fn("Acosh", 1, 1, |a| unary_f64(a, "math.Acosh", f64::acosh))
-        .with_fn("Asin", 1, 1, |a| unary_f64(a, "math.Asin", f64::asin))
-        .with_fn("Asinh", 1, 1, |a| unary_f64(a, "math.Asinh", f64::asinh))
-        .with_fn("Atan", 1, 1, |a| unary_f64(a, "math.Atan", f64::atan))
-        .with_fn("Atan2", 2, 2, |a| {
+        .with_fn("Acos", 1..=1, |a| unary_f64(a, "math.Acos", f64::acos))
+        .with_fn("Acosh", 1..=1, |a| unary_f64(a, "math.Acosh", f64::acosh))
+        .with_fn("Asin", 1..=1, |a| unary_f64(a, "math.Asin", f64::asin))
+        .with_fn("Asinh", 1..=1, |a| unary_f64(a, "math.Asinh", f64::asinh))
+        .with_fn("Atan", 1..=1, |a| unary_f64(a, "math.Atan", f64::atan))
+        .with_fn("Atan2", 2..=2, |a| {
             let y = require_f64(a[0], "math.Atan2 y")?;
             let x = require_f64(a[1], "math.Atan2 x")?;
             f64_to_cue_value(y.atan2(x), "math.Atan2")
         })
-        .with_fn("Atanh", 1, 1, |a| unary_f64(a, "math.Atanh", f64::atanh))
-        .with_fn("Cbrt", 1, 1, |a| unary_f64(a, "math.Cbrt", f64::cbrt))
-        .with_fn("Cos", 1, 1, |a| unary_f64(a, "math.Cos", f64::cos))
-        .with_fn("Cosh", 1, 1, |a| unary_f64(a, "math.Cosh", f64::cosh))
-        .with_fn("Exp", 1, 1, |a| unary_f64(a, "math.Exp", f64::exp))
-        .with_fn("Exp2", 1, 1, |a| unary_f64(a, "math.Exp2", f64::exp2))
-        .with_fn("Expm1", 1, 1, |a| unary_f64(a, "math.Expm1", f64::exp_m1))
-        .with_fn("Hypot", 2, 2, |a| {
+        .with_fn("Atanh", 1..=1, |a| unary_f64(a, "math.Atanh", f64::atanh))
+        .with_fn("Cbrt", 1..=1, |a| unary_f64(a, "math.Cbrt", f64::cbrt))
+        .with_fn("Cos", 1..=1, |a| unary_f64(a, "math.Cos", f64::cos))
+        .with_fn("Cosh", 1..=1, |a| unary_f64(a, "math.Cosh", f64::cosh))
+        .with_fn("Exp", 1..=1, |a| unary_f64(a, "math.Exp", f64::exp))
+        .with_fn("Exp2", 1..=1, |a| unary_f64(a, "math.Exp2", f64::exp2))
+        .with_fn("Expm1", 1..=1, |a| unary_f64(a, "math.Expm1", f64::exp_m1))
+        .with_fn("Hypot", 2..=2, |a| {
             let p = require_f64(a[0], "math.Hypot p")?;
             let q = require_f64(a[1], "math.Hypot q")?;
             f64_to_cue_value(p.hypot(q), "math.Hypot")
         })
-        .with_fn("Ilogb", 1, 1, ilogb)
-        .with_fn("Ldexp", 2, 2, ldexp)
-        .with_fn("Log", 1, 1, |a| unary_f64(a, "math.Log", f64::ln))
-        .with_fn("Log10", 1, 1, |a| unary_f64(a, "math.Log10", f64::log10))
-        .with_fn("Log1p", 1, 1, |a| unary_f64(a, "math.Log1p", f64::ln_1p))
-        .with_fn("Log2", 1, 1, |a| unary_f64(a, "math.Log2", f64::log2))
-        .with_fn("Logb", 1, 1, logb)
-        .with_fn("Mod", 2, 2, |a| {
+        .with_fn("Ilogb", 1..=1, ilogb)
+        .with_fn("Ldexp", 2..=2, ldexp)
+        .with_fn("Log", 1..=1, |a| unary_f64(a, "math.Log", f64::ln))
+        .with_fn("Log10", 1..=1, |a| unary_f64(a, "math.Log10", f64::log10))
+        .with_fn("Log1p", 1..=1, |a| unary_f64(a, "math.Log1p", f64::ln_1p))
+        .with_fn("Log2", 1..=1, |a| unary_f64(a, "math.Log2", f64::log2))
+        .with_fn("Logb", 1..=1, logb)
+        .with_fn("Mod", 2..=2, |a| {
             let x = require_f64(a[0], "math.Mod x")?;
             let y = require_f64(a[1], "math.Mod y")?;
             f64_to_cue_value(x % y, "math.Mod")
         })
-        .with_fn("Pow", 2, 2, pow_val)
-        .with_fn("Remainder", 2, 2, ieee_remainder)
-        .with_fn("Sin", 1, 1, |a| unary_f64(a, "math.Sin", f64::sin))
-        .with_fn("Sinh", 1, 1, |a| unary_f64(a, "math.Sinh", f64::sinh))
-        .with_fn("Sqrt", 1, 1, |a| unary_f64(a, "math.Sqrt", f64::sqrt))
-        .with_fn("Tan", 1, 1, |a| unary_f64(a, "math.Tan", f64::tan))
-        .with_fn("Tanh", 1, 1, |a| unary_f64(a, "math.Tanh", f64::tanh))
+        .with_fn("Pow", 2..=2, pow_val)
+        .with_fn("Remainder", 2..=2, ieee_remainder)
+        .with_fn("Sin", 1..=1, |a| unary_f64(a, "math.Sin", f64::sin))
+        .with_fn("Sinh", 1..=1, |a| unary_f64(a, "math.Sinh", f64::sinh))
+        .with_fn("Sqrt", 1..=1, |a| unary_f64(a, "math.Sqrt", f64::sqrt))
+        .with_fn("Tan", 1..=1, |a| unary_f64(a, "math.Tan", f64::tan))
+        .with_fn("Tanh", 1..=1, |a| unary_f64(a, "math.Tanh", f64::tanh))
 }
 
 #[derive(Debug)]

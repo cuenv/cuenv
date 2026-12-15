@@ -103,6 +103,12 @@ impl Default for CueRegistryConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ForDisplay {
+    Yes,
+    No,
+}
+
 impl CueRegistryConfig {
     /// Discovers configuration from `$CUE_REGISTRY`, falling back to `registry.cue.works`.
     ///
@@ -307,7 +313,7 @@ impl CueRegistryConfig {
     /// With an empty `version`, the returned tag is the prefix shared by all of the module's version tags.
     #[must_use]
     pub fn resolve(&self, base_module: &str, version: &str) -> Option<RegistryLocation> {
-        self.resolve_inner(base_module, version, false)
+        self.resolve_inner(base_module, version, ForDisplay::No)
     }
 
     /// Matches the reference printed by Go `cue mod resolve`, including the empty
@@ -318,15 +324,16 @@ impl CueRegistryConfig {
         base_module: &str,
         version: &str,
     ) -> Option<RegistryLocation> {
-        self.resolve_inner(base_module, version, true)
+        self.resolve_inner(base_module, version, ForDisplay::Yes)
     }
 
     fn resolve_inner(
         &self,
         base_module: &str,
         version: &str,
-        for_display: bool,
+        for_display: ForDisplay,
     ) -> Option<RegistryLocation> {
+        let for_display = matches!(for_display, ForDisplay::Yes);
         if base_module.is_empty() {
             return None;
         }

@@ -18,6 +18,7 @@ use crate::semver;
 
 use super::imports::package_imports;
 use super::{Registry, TidyError, read_error};
+use crate::modload::imports::PackageImportsArgs;
 
 /// Ports the states of Go's modrequirements.MajorVersionDefaultStatus.
 pub(super) enum DefaultMajor<'a> {
@@ -89,6 +90,13 @@ pub(super) struct PackageLocation {
     pub(super) dirs: Vec<PathBuf>,
 }
 
+struct PackageLoaderFindPackageLocationsArgs<'a0, 'a1, 'a2, Impl0: PackageRequirements> {
+    requirements: &'a0 Impl0,
+    import: &'a1 str,
+    importing: Option<&'a2 Version>,
+    full_graph: bool,
+}
+
 impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R, P> {
     /// Ports Go's modpkgload.LoadPackages and Packages.buildStacks in breadth-first order.
     pub(super) fn load_packages(
@@ -153,7 +161,13 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
         let mut found = false;
         let mut excluded = 0;
         for dir in &location.dirs {
-            match package_imports(self.fs, &location.root, dir, qualifier, external) {
+            match package_imports(PackageImportsArgs {
+                fs: self.fs,
+                root: &location.root,
+                dir,
+                qualifier,
+                external,
+            }) {
                 Ok(files) => {
                     if let Some(paths) = files.imports {
                         found = true;
@@ -216,12 +230,24 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
 
         let locals = self.find_local_package(parts.path)?;
         let mut locations: Vec<_> = locals.into_iter().collect();
-        locations.extend(self.find_package_locations(requirements, import, importing, false)?);
+        locations.extend(
+            self.find_package_locations(PackageLoaderFindPackageLocationsArgs {
+                requirements,
+                import,
+                importing,
+                full_graph: false,
+            })?,
+        );
         if locations.is_empty() {
             requirements
                 .load_graph()
                 .map_err(|error| error.with_context("cannot expand module graph: "))?;
-            locations = self.find_package_locations(requirements, import, importing, true)?;
+            locations = self.find_package_locations(PackageLoaderFindPackageLocationsArgs {
+                requirements,
+                import,
+                importing,
+                full_graph: true,
+            })?;
         }
         match locations.len() {
             0 => Err(PackageError::Missing),
@@ -239,10 +265,12 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
 
     fn find_package_locations(
         &self,
-        requirements: &impl PackageRequirements,
-        import: &str,
-        importing: Option<&Version>,
-        full_graph: bool,
+        PackageLoaderFindPackageLocationsArgs {
+            requirements,
+            import,
+            importing,
+            full_graph,
+        }: PackageLoaderFindPackageLocationsArgs<'_, '_, '_, impl PackageRequirements>,
     ) -> Result<Vec<PackageLocation>, TidyError> {
         let lookup = SelectedPackageLookup {
             loader: self,
@@ -250,12 +278,12 @@ impl<F: FileSystem, R: Registry, P: PackageReplacements> PackageLoader<'_, F, R,
             importing,
             full_graph,
         };
-        find_package_locations(
-            self.fs,
-            parse_import_path(import),
-            &lookup,
-            FetchMode::AllowDownload,
-        )
+        find_package_locations(FindPackageLocationsArgs {
+            fs: self.fs,
+            import: parse_import_path(import),
+            lookup: &lookup,
+            mode: FetchMode::AllowDownload,
+        })
     }
 
     /// Ports Go's modpkgload.Packages.findLocalPackage.
@@ -374,7 +402,12 @@ pub fn resolve_absolute_package(
     check_import_path(&unversioned.to_string())?;
 
     let try_resolve = |mode| {
-        let mut locations = find_package_locations(fs, import, lookup, mode)?;
+        let mut locations = find_package_locations(FindPackageLocationsArgs {
+            fs,
+            import,
+            lookup,
+            mode,
+        })?;
         if locations.len() > 1 {
             return Err(TidyError::from(ambiguous_import(
                 package,
@@ -395,12 +428,21 @@ pub fn resolve_absolute_package(
         .ok_or_else(|| format!("cannot find module providing package {package}").into())
 }
 
+struct FindPackageLocationsArgs<'a0, 'a1, 'a2, Impl0: FileSystem, Impl1: PackageLookup> {
+    fs: &'a0 Impl0,
+    import: ImportPath<'a1>,
+    lookup: &'a2 Impl1,
+    mode: FetchMode,
+}
+
 /// Ports Go's modpkgload.FindPackageLocations.
 fn find_package_locations(
-    fs: &impl FileSystem,
-    import: ImportPath<'_>,
-    lookup: &impl PackageLookup,
-    mode: FetchMode,
+    FindPackageLocationsArgs {
+        fs,
+        import,
+        lookup,
+        mode,
+    }: FindPackageLocationsArgs<'_, '_, '_, impl FileSystem, impl PackageLookup>,
 ) -> Result<Vec<PackageLocation>, TidyError> {
     let path = import.path;
     let mut locations = Vec::new();
@@ -415,8 +457,13 @@ fn find_package_locations(
             continue;
         };
         let dir = PathBuf::from(path[prefix.len()..].trim_start_matches('/'));
-        if loc_in_module(fs, &root, &dir, local)
-            .map_err(|error| error.with_context("cannot find package: "))?
+        if loc_in_module(LocInModuleArgs {
+            fs,
+            root: &root,
+            dir: &dir,
+            local,
+        })
+        .map_err(|error| error.with_context("cannot find package: "))?
         {
             locations.push(PackageLocation {
                 module,
@@ -428,12 +475,21 @@ fn find_package_locations(
     Ok(locations)
 }
 
+struct LocInModuleArgs<'a0, 'a1, 'a2, Impl0: FileSystem> {
+    fs: &'a0 Impl0,
+    root: &'a1 Path,
+    dir: &'a2 Path,
+    local: bool,
+}
+
 /// Ports Go's modpkgload.locInModule after computing the path suffix.
 fn loc_in_module(
-    fs: &impl FileSystem,
-    root: &Path,
-    dir: &Path,
-    local: bool,
+    LocInModuleArgs {
+        fs,
+        root,
+        dir,
+        local,
+    }: LocInModuleArgs<'_, '_, '_, impl FileSystem>,
 ) -> Result<bool, TidyError> {
     if local
         && dir

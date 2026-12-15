@@ -8,7 +8,10 @@ use rscue_parser::FieldConstraint;
 use rustc_hash::FxHashSet;
 
 use crate::graph::{EvalArena, VertexId, VertexValue};
-use crate::lattice::{has_any_hard_or_immediate_bottom, vertex_values_structurally_equal};
+use crate::lattice::{
+    VertexValuesStructurallyEqualArgs, has_any_hard_or_immediate_bottom,
+    vertex_values_structurally_equal,
+};
 use crate::traits::UnifyHelper;
 
 #[derive(Debug)]
@@ -38,11 +41,25 @@ impl ValidatorConstraint for MatchN {
     }
 }
 
+/// Arguments for [`constraint`].
+pub struct ConstraintArgs<'a0, 'a1, 'a2> {
+    /// The `args` argument.
+    pub args: &'a0 [VertexId],
+    /// The `arena` argument.
+    pub arena: &'a1 EvalArena,
+    /// The `span` argument.
+    pub span: Span,
+    /// The `source` argument.
+    pub source: Option<&'a2 str>,
+}
+
 pub fn constraint(
-    args: &[VertexId],
-    arena: &EvalArena,
-    span: Span,
-    source: Option<&str>,
+    ConstraintArgs {
+        args,
+        arena,
+        span,
+        source,
+    }: ConstraintArgs<'_, '_, '_>,
 ) -> VertexValue {
     let [count, schemas] = args else {
         return VertexValue::bottom(BottomKind::EvalError, "matchN expects 2 arguments", span);
@@ -86,8 +103,12 @@ impl MatchN {
                 (VertexValue::Struct(a), VertexValue::Struct(b)) => Arc::ptr_eq(a, b),
                 (VertexValue::List(a), VertexValue::List(b)) => Arc::ptr_eq(a, b),
                 _ => {
-                    vertex_values_structurally_equal(old, value, arena, CueNumericOps::default())
-                        == Some(true)
+                    vertex_values_structurally_equal(VertexValuesStructurallyEqualArgs {
+                        a: old,
+                        b: value,
+                        arena,
+                        ops: CueNumericOps::default(),
+                    }) == Some(true)
                 }
             };
             if same {
@@ -107,14 +128,24 @@ impl MatchN {
             .push((self.count, self.schemas, subject));
         let mut matched = 0u64;
         for &schema in &list.elems {
-            if compatible(subject, schema, span, ctx) {
+            if compatible(CompatibleArgs {
+                value: subject,
+                schema,
+                span,
+                ctx,
+            }) {
                 matched += 1;
             }
         }
         let actual = ctx
             .arena_mut()
             .alloc_val(VertexValue::int(CueInt::from(matched)), span);
-        let valid = compatible(actual, self.count, span, ctx);
+        let valid = compatible(CompatibleArgs {
+            value: actual,
+            schema: self.count,
+            span,
+            ctx,
+        });
         ctx.arena_mut().active_matches.pop();
         if valid {
             Ok(())
@@ -127,7 +158,21 @@ impl MatchN {
     }
 }
 
-fn compatible(value: VertexId, schema: VertexId, span: Span, ctx: &mut dyn UnifyHelper) -> bool {
+struct CompatibleArgs<'a0> {
+    value: VertexId,
+    schema: VertexId,
+    span: Span,
+    ctx: &'a0 mut dyn UnifyHelper,
+}
+
+fn compatible(
+    CompatibleArgs {
+        value,
+        schema,
+        span,
+        ctx,
+    }: CompatibleArgs<'_>,
+) -> bool {
     let result = ctx.unify_vertices(value, schema, span);
     ctx.eval_vertex_id(result);
     ctx.materialize_for_disjunction_check(result);

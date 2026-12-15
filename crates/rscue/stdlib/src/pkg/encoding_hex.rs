@@ -11,11 +11,11 @@ use crate::traits::{DefaultStdlibPackage, StdlibPackage};
 /// Builds the `"encoding/hex"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("encoding/hex")
-        .with_fn("EncodedLen", 1, 1, encoded_len)
-        .with_fn("DecodedLen", 1, 1, decoded_len)
-        .with_fn("Encode", 1, 1, encode)
-        .with_fn("Decode", 1, 1, decode)
-        .with_fn("Dump", 1, 1, dump)
+        .with_fn("EncodedLen", 1..=1, encoded_len)
+        .with_fn("DecodedLen", 1..=1, decoded_len)
+        .with_fn("Encode", 1..=1, encode)
+        .with_fn("Decode", 1..=1, decode)
+        .with_fn("Dump", 1..=1, dump)
 }
 
 fn encoded_len(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {

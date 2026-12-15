@@ -125,7 +125,12 @@ impl Parser for CueParser {
             },
         );
         let mut stream = CueTokenStream::new(lexer, diags);
-        parse_file_from_stream(&mut stream, self.config, arena, diags)
+        parse_file_from_stream(ParseFileFromStreamArgs {
+            stream: &mut stream,
+            config: self.config,
+            arena,
+            diags,
+        })
     }
 
     fn parse_expr<D: DiagnosticSink>(
@@ -144,30 +149,81 @@ impl Parser for CueParser {
             },
         );
         let mut stream = CueTokenStream::new(lexer, diags);
-        parse_expr_from_stream(&mut stream, self.config, arena, diags)
+        parse_expr_from_stream(ParseExprFromStreamArgs {
+            stream: &mut stream,
+            config: self.config,
+            arena,
+            diags,
+        })
     }
 }
 
+/// Arguments for [`parse_file_from_stream`].
+pub struct ParseFileFromStreamArgs<'a0, 'a1, 'a2, S, D: DiagnosticSink> {
+    /// The `stream` argument.
+    pub stream: &'a0 mut S,
+    /// The `config` argument.
+    pub config: ParserConfig,
+    /// The `arena` argument.
+    pub arena: &'a1 mut AstArena,
+    /// The `diags` argument.
+    pub diags: &'a2 mut D,
+}
+
 /// Parses a complete CUE file from any [`TokenStream`] using static dispatch.
+#[expect(
+    clippy::must_use_candidate,
+    reason = "the result is also reported through the `&mut` arguments, so callers may ignore it"
+)]
 pub fn parse_file_from_stream<'src, S: TokenStream<'src>, D: DiagnosticSink>(
-    stream: &mut S,
-    config: ParserConfig,
-    arena: &mut AstArena,
-    diags: &mut D,
+    ParseFileFromStreamArgs {
+        stream,
+        config,
+        arena,
+        diags,
+    }: ParseFileFromStreamArgs<'_, '_, '_, S, D>,
 ) -> File {
-    let mut state = ParserState::new(stream, config, arena, diags);
+    let mut state = ParserState::new(ParserStateNewArgs {
+        stream,
+        config,
+        arena,
+        diags,
+    });
     let file = state.parse_file();
     state.finish_comments(file)
 }
 
+/// Arguments for [`parse_expr_from_stream`].
+pub struct ParseExprFromStreamArgs<'a0, 'a1, 'a2, S, D: DiagnosticSink> {
+    /// The `stream` argument.
+    pub stream: &'a0 mut S,
+    /// The `config` argument.
+    pub config: ParserConfig,
+    /// The `arena` argument.
+    pub arena: &'a1 mut AstArena,
+    /// The `diags` argument.
+    pub diags: &'a2 mut D,
+}
+
 /// Parses a standalone CUE expression from any [`TokenStream`] using static dispatch.
+#[expect(
+    clippy::must_use_candidate,
+    reason = "the result is also reported through the `&mut` arguments, so callers may ignore it"
+)]
 pub fn parse_expr_from_stream<'src, S: TokenStream<'src>, D: DiagnosticSink>(
-    stream: &mut S,
-    config: ParserConfig,
-    arena: &mut AstArena,
-    diags: &mut D,
+    ParseExprFromStreamArgs {
+        stream,
+        config,
+        arena,
+        diags,
+    }: ParseExprFromStreamArgs<'_, '_, '_, S, D>,
 ) -> ExprId {
-    let mut state = ParserState::new(stream, config, arena, diags);
+    let mut state = ParserState::new(ParserStateNewArgs {
+        stream,
+        config,
+        arena,
+        diags,
+    });
     let expr = state.parse_rhs();
     if state.cur().kind != TokenKind::Eof && !state.cur().is_elided_comma() {
         let span = state.cur().span;
@@ -196,12 +252,45 @@ enum LabelOutcome {
     Candidate { expr: ExprId, is_label: bool },
 }
 
+struct ParserStateNewArgs<'a, S, D: DiagnosticSink> {
+    stream: &'a mut S,
+    config: ParserConfig,
+    arena: &'a mut AstArena,
+    diags: &'a mut D,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClosedHash {
+    Yes,
+    No,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Grouped {
+    Yes,
+    No,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IsBytes {
+    Yes,
+    No,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rhs {
+    Yes,
+    No,
+}
+
 impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S, D> {
     fn new(
-        stream: &'a mut S,
-        config: ParserConfig,
-        arena: &'a mut AstArena,
-        diags: &'a mut D,
+        ParserStateNewArgs {
+            stream,
+            config,
+            arena,
+            diags,
+        }: ParserStateNewArgs<'a, S, D>,
     ) -> Self {
         Self {
             stream,
@@ -478,14 +567,14 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             let lp = self.bump();
             lparen = Some(lp.span);
             while self.cur().kind != TokenKind::RParen && self.cur().kind != TokenKind::Eof {
-                specs.push(self.parse_import_spec(true));
+                specs.push(self.parse_import_spec(Grouped::Yes));
             }
             let rp = self.expect_closing(TokenKind::RParen, "import declaration");
             rparen = Some(rp.span);
             end_span = rp.span;
             self.expect_comma_or(TokenKind::Eof, TokenKind::Eof);
         } else {
-            let spec_id = self.parse_import_spec(false);
+            let spec_id = self.parse_import_spec(Grouped::No);
             end_span = self.arena.import_spec(spec_id).span;
             specs.push(spec_id);
         }
@@ -499,7 +588,8 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         })
     }
 
-    fn parse_import_spec(&mut self, grouped: bool) -> ImportSpecId {
+    fn parse_import_spec(&mut self, grouped: Grouped) -> ImportSpecId {
+        let grouped = matches!(grouped, Grouped::Yes);
         let mut start_span = self.cur().span;
         let alias = if self.cur().kind.is_ident_like() {
             let ident = self.parse_ident_decl();
@@ -606,7 +696,8 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
     // Structs & Declarations
     // ------------------------------------------------------------------------
 
-    fn parse_struct(&mut self, closed_hash: bool, hash_span: Option<Span>) -> ExprId {
+    fn parse_struct(&mut self, closed_hash: ClosedHash, hash_span: Option<Span>) -> ExprId {
+        let closed_hash = matches!(closed_hash, ClosedHash::Yes);
         if !self.enter_nest() {
             let span = self.cur().span;
             return self.arena.alloc_expr(Expr::Bad(span));
@@ -693,7 +784,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
     fn parse_field_or_decl_inner(&mut self, stop: TokenKind) -> Decl {
         let start_span = self.cur().span;
 
-        let outcome = self.parse_label_candidate(false, stop);
+        let outcome = self.parse_label_candidate(Rhs::No, stop);
         let (first_expr, is_label) = match outcome {
             LabelOutcome::Decl(decl) => {
                 self.consume_decl_comma(stop, "struct literal");
@@ -755,7 +846,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         self.expect(TokenKind::Colon);
 
         let value = loop {
-            match self.parse_label_candidate(true, stop) {
+            match self.parse_label_candidate(Rhs::Yes, stop) {
                 LabelOutcome::Decl(_) => unreachable!("rhs never produces standalone decl"),
                 LabelOutcome::Candidate { expr, is_label } => {
                     if is_label
@@ -914,7 +1005,8 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         }
     }
 
-    fn parse_label_candidate(&mut self, rhs: bool, _stop: TokenKind) -> LabelOutcome {
+    fn parse_label_candidate(&mut self, rhs: Rhs, _stop: TokenKind) -> LabelOutcome {
+        let rhs = matches!(rhs, Rhs::Yes);
         let tok = self.cur();
         if !rhs {
             match tok.kind {
@@ -977,7 +1069,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
     fn try_parse_comprehension_in_struct(&mut self) -> Result<Comprehension, Option<Ident>> {
         let clauses = self.try_parse_comprehension_clauses()?;
         let body = if self.cur().kind == TokenKind::LBrace {
-            self.parse_struct(false, None)
+            self.parse_struct(ClosedHash::No, None)
         } else {
             self.error_expected("'{'");
             self.arena.alloc_expr(Expr::Bad(self.cur().span))
@@ -1161,7 +1253,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             return None;
         }
         let kw_tok = self.bump();
-        let body = self.parse_struct(false, None);
+        let body = self.parse_struct(ClosedHash::No, None);
         let body_span = self.arena.expr(body).span();
         Some(FallbackClause {
             kind,
@@ -1219,7 +1311,8 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
     // Lists & List Comprehensions
     // ------------------------------------------------------------------------
 
-    fn parse_list(&mut self, closed_hash: bool, hash_span: Option<Span>) -> ExprId {
+    fn parse_list(&mut self, closed_hash: ClosedHash, hash_span: Option<Span>) -> ExprId {
+        let closed_hash = matches!(closed_hash, ClosedHash::Yes);
         if !self.enter_nest() {
             let span = self.cur().span;
             return self.arena.alloc_expr(Expr::Bad(span));
@@ -1304,7 +1397,7 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             match self.try_parse_comprehension_clauses() {
                 Ok(clauses) => {
                     let body = if self.cur().kind == TokenKind::LBrace {
-                        self.parse_struct(false, None)
+                        self.parse_struct(ClosedHash::No, None)
                     } else {
                         self.error_expected("'{'");
                         self.arena.alloc_expr(Expr::Bad(self.cur().span))
@@ -1627,11 +1720,11 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                 let adjacent = pk.span.start == tok.span.end;
                 if adjacent && pk.kind == TokenKind::LBrace {
                     let hash_tok = self.bump();
-                    return self.parse_struct(true, Some(hash_tok.span));
+                    return self.parse_struct(ClosedHash::Yes, Some(hash_tok.span));
                 }
                 if adjacent && pk.kind == TokenKind::LBracket {
                     let hash_tok = self.bump();
-                    return self.parse_list(true, Some(hash_tok.span));
+                    return self.parse_list(ClosedHash::Yes, Some(hash_tok.span));
                 }
                 let ident = self.parse_ident();
                 let node = self.arena.alloc_expr(Expr::Ident(ident));
@@ -1693,8 +1786,8 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                 self.arena.alloc_expr(Expr::Bytes(lit))
             }
             TokenKind::Interpolation => self.parse_interpolation(),
-            TokenKind::LBrace => self.parse_struct(false, None),
-            TokenKind::LBracket => self.parse_list(false, None),
+            TokenKind::LBrace => self.parse_struct(ClosedHash::No, None),
+            TokenKind::LBracket => self.parse_list(ClosedHash::No, None),
             TokenKind::LParen => {
                 if !self.enter_nest() {
                     return self.arena.alloc_expr(Expr::Bad(tok.span));
@@ -1768,7 +1861,11 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                         &info,
                         SegmentKind::InterpFirst,
                     );
-                    parts.push(self.build_interp_literal_part(first_tok, first_decoded, is_bytes));
+                    parts.push(self.build_interp_literal_part(
+                        first_tok,
+                        first_decoded,
+                        if is_bytes { IsBytes::Yes } else { IsBytes::No },
+                    ));
 
                     for (idx, &expr_id) in exprs.iter().enumerate() {
                         let expr_span = self.arena.expr(expr_id).span();
@@ -1783,20 +1880,31 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                                 &info,
                                 SegmentKind::InterpMiddle,
                             );
-                            parts.push(self.build_interp_literal_part(mt, dec, is_bytes));
+                            parts.push(self.build_interp_literal_part(
+                                mt,
+                                dec,
+                                if is_bytes { IsBytes::Yes } else { IsBytes::No },
+                            ));
                         }
                     }
 
                     let last_decoded =
                         literal::unquote_segment_bytes(last.slice, &info, SegmentKind::InterpLast);
-                    parts.push(self.build_interp_literal_part(last, last_decoded, is_bytes));
+                    parts.push(self.build_interp_literal_part(
+                        last,
+                        last_decoded,
+                        if is_bytes { IsBytes::Yes } else { IsBytes::No },
+                    ));
                 }
                 Err(err) => {
                     self.error(
                         start_span.merge(end_span),
                         format!("invalid interpolation: {err}"),
                     );
-                    parts.push(self.build_fallback_interp_part(first_tok, is_bytes));
+                    parts.push(self.build_fallback_interp_part(
+                        first_tok,
+                        if is_bytes { IsBytes::Yes } else { IsBytes::No },
+                    ));
                     for (idx, &expr_id) in exprs.iter().enumerate() {
                         let expr_span = self.arena.expr(expr_id).span();
                         parts.push(InterpPart::Expr {
@@ -1804,15 +1912,24 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
                             span: expr_span,
                         });
                         if idx < mid_tokens.len() {
-                            parts.push(self.build_fallback_interp_part(mid_tokens[idx], is_bytes));
+                            parts.push(self.build_fallback_interp_part(
+                                mid_tokens[idx],
+                                if is_bytes { IsBytes::Yes } else { IsBytes::No },
+                            ));
                         }
                     }
-                    parts.push(self.build_fallback_interp_part(last, is_bytes));
+                    parts.push(self.build_fallback_interp_part(
+                        last,
+                        if is_bytes { IsBytes::Yes } else { IsBytes::No },
+                    ));
                 }
             }
         } else {
             // Unclosed interpolation recovery
-            parts.push(self.build_fallback_interp_part(first_tok, is_bytes));
+            parts.push(self.build_fallback_interp_part(
+                first_tok,
+                if is_bytes { IsBytes::Yes } else { IsBytes::No },
+            ));
             for &expr_id in &exprs {
                 let expr_span = self.arena.expr(expr_id).span();
                 parts.push(InterpPart::Expr {
@@ -1835,8 +1952,9 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
         &mut self,
         tok: Token<'src>,
         decoded: Result<Vec<u8>, LiteralError>,
-        is_bytes: bool,
+        is_bytes: IsBytes,
     ) -> InterpPart {
+        let is_bytes = matches!(is_bytes, IsBytes::Yes);
         let raw = self.arena.intern(tok.slice);
         match decoded {
             Ok(bytes) => {
@@ -1866,12 +1984,16 @@ impl<'a, 'src, S: TokenStream<'src>, D: DiagnosticSink> ParserState<'a, 'src, S,
             }
             Err(err) => {
                 self.error(tok.span, format!("{err}"));
-                self.build_fallback_interp_part(tok, is_bytes)
+                self.build_fallback_interp_part(
+                    tok,
+                    if is_bytes { IsBytes::Yes } else { IsBytes::No },
+                )
             }
         }
     }
 
-    fn build_fallback_interp_part(&mut self, tok: Token<'src>, is_bytes: bool) -> InterpPart {
+    fn build_fallback_interp_part(&mut self, tok: Token<'src>, is_bytes: IsBytes) -> InterpPart {
+        let is_bytes = matches!(is_bytes, IsBytes::Yes);
         let raw = self.arena.intern(tok.slice);
         if is_bytes {
             InterpPart::Bytes {

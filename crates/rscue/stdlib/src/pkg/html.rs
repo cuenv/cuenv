@@ -8,8 +8,8 @@ use crate::traits::{DefaultStdlibPackage, StdlibPackage};
 /// Builds the `"html"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("html")
-        .with_fn("Escape", 1, 1, escape)
-        .with_fn("Unescape", 1, 1, unescape)
+        .with_fn("Escape", 1..=1, escape)
+        .with_fn("Unescape", 1..=1, unescape)
 }
 
 fn escape(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {

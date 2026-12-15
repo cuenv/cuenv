@@ -90,13 +90,39 @@ pub struct TestCaseInput {
     pub include_tests: bool,
 }
 
+/// Arguments for [`disk`].
+pub struct TestCaseInputDiskArgs<Impl0: Into<String>, Impl1: Into<PathBuf>, Impl2: Into<String>> {
+    /// The `id` argument.
+    pub id: Impl0,
+    /// The `work_dir` argument.
+    pub work_dir: Impl1,
+    /// The `target` argument.
+    pub target: Impl2,
+    /// The `command` argument.
+    pub command: CueCommand,
+}
+
+/// Arguments for [`txtar`].
+pub struct TestCaseInputTxtarArgs<Impl0: Into<String>, Impl1: Into<String>> {
+    /// The `id` argument.
+    pub id: Impl0,
+    /// The `archive` argument.
+    pub archive: TxtarArchive,
+    /// The `section` argument.
+    pub section: Impl1,
+    /// The `command` argument.
+    pub command: CueCommand,
+}
+
 impl TestCaseInput {
     /// Creates a disk-backed conformance case targeting `target` inside `work_dir`.
     pub fn disk(
-        id: impl Into<String>,
-        work_dir: impl Into<PathBuf>,
-        target: impl Into<String>,
-        command: CueCommand,
+        TestCaseInputDiskArgs {
+            id,
+            work_dir,
+            target,
+            command,
+        }: TestCaseInputDiskArgs<impl Into<String>, impl Into<PathBuf>, impl Into<String>>,
     ) -> Self {
         Self {
             id: id.into(),
@@ -112,10 +138,12 @@ impl TestCaseInput {
 
     /// Creates a conformance case backed by a [`TxtarArchive`].
     pub fn txtar(
-        id: impl Into<String>,
-        archive: TxtarArchive,
-        section: impl Into<String>,
-        command: CueCommand,
+        TestCaseInputTxtarArgs {
+            id,
+            archive,
+            section,
+            command,
+        }: TestCaseInputTxtarArgs<impl Into<String>, impl Into<String>>,
     ) -> Self {
         let id = id.into();
         Self {
@@ -262,7 +290,12 @@ pub trait TestCaseRunner {
             "compile" | "out/compile" => CueCommand::Parse,
             _ => CueCommand::Eval,
         };
-        let case = TestCaseInput::txtar(id, archive.clone(), section, cmd);
+        let case = TestCaseInput::txtar(TestCaseInputTxtarArgs {
+            id,
+            archive: archive.clone(),
+            section,
+            command: cmd,
+        });
         self.run_case(&case)
     }
 
@@ -531,8 +564,18 @@ mod tests {
         );
 
         let cases = vec![
-            TestCaseInput::txtar("c1", arc_ok.clone(), "out/eval", CueCommand::Eval),
-            TestCaseInput::txtar("c2", arc_ok, "out/eval", CueCommand::Eval),
+            TestCaseInput::txtar(TestCaseInputTxtarArgs {
+                id: "c1",
+                archive: arc_ok.clone(),
+                section: "out/eval",
+                command: CueCommand::Eval,
+            }),
+            TestCaseInput::txtar(TestCaseInputTxtarArgs {
+                id: "c2",
+                archive: arc_ok,
+                section: "out/eval",
+                command: CueCommand::Eval,
+            }),
         ];
         let report = run_suite_parallel(&runner, &cases).unwrap();
         assert_eq!(report.total, 2);

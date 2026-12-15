@@ -88,7 +88,13 @@ pub(super) fn seed_targets(
         } else {
             ""
         };
-        let resolved = seed_version(registry, published, &target, floor).map_err(|err| {
+        let resolved = seed_version(SeedVersionArgs {
+            registry,
+            published,
+            target: &target,
+            floor,
+        })
+        .map_err(|err| {
             err.module_context(format!(
                 "cannot determine version for replacement target {}: ",
                 go_quote(&target, '"')
@@ -132,12 +138,21 @@ fn default_major_for_base<'a>(
     Ok(first)
 }
 
+struct SeedVersionArgs<'a0, 'a1, 'a2, 'a3, Impl0: Registry> {
+    registry: &'a0 Impl0,
+    published: Option<&'a1 Roots>,
+    target: &'a2 str,
+    floor: &'a3 str,
+}
+
 /// Ports modload.seedVersion.
 fn seed_version(
-    registry: &impl Registry,
-    published: Option<&Roots>,
-    target: &str,
-    floor: &str,
+    SeedVersionArgs {
+        registry,
+        published,
+        target,
+        floor,
+    }: SeedVersionArgs<'_, '_, '_, '_, impl Registry>,
 ) -> Result<String, TidyError> {
     let selected = published
         .and_then(|roots| roots.selected(target))
@@ -182,14 +197,30 @@ pub(super) struct ReplacingRegistry<'a, F, P, R> {
     reverse: BTreeMap<String, String>,
 }
 
+/// Arguments for [`new`].
+pub(super) struct ReplacingRegistryNewArgs<'a0, 'a, F, P, R> {
+    /// The `fs` argument.
+    pub(super) fs: &'a F,
+    /// The `parser` argument.
+    pub(super) parser: &'a P,
+    /// The `root` argument.
+    pub(super) root: &'a Path,
+    /// The `registry` argument.
+    pub(super) registry: &'a R,
+    /// The `file` argument.
+    pub(super) file: &'a0 ModuleFile,
+}
+
 impl<'a, F, P, R> ReplacingRegistry<'a, F, P, R> {
     /// Ports modpkgload.NewReplacements.
     pub(super) fn new(
-        fs: &'a F,
-        parser: &'a P,
-        root: &'a Path,
-        registry: &'a R,
-        file: &ModuleFile,
+        ReplacingRegistryNewArgs {
+            fs,
+            parser,
+            root,
+            registry,
+            file,
+        }: ReplacingRegistryNewArgs<'_, 'a, F, P, R>,
     ) -> Result<Self, TidyError> {
         let mut replacements = Self {
             fs,

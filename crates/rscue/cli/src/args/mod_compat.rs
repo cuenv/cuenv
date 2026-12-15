@@ -73,8 +73,12 @@ fn parse_mod(mut args: Vec<&str>) -> Result<Cli, (i32, String)> {
         args.remove(position.expect("a matched subcommand has a position"));
     }
 
-    let flags = ParsedFlags::parse(&args, local_flags.unwrap_or_default(), group)
-        .map_err(|message| (1, format!("{message}\n")))?;
+    let flags = ParsedFlags::parse(
+        &args,
+        local_flags.unwrap_or_default(),
+        if group { Group::Yes } else { Group::No },
+    )
+    .map_err(|message| (1, format!("{message}\n")))?;
     if flags.enabled("help") {
         return Err((0, help(command)));
     }
@@ -182,7 +186,7 @@ fn parse_help_topic(args: &[&str]) -> Option<Result<Cli, (i32, String)>> {
     if !args.contains(&"mod") {
         return None;
     }
-    let flags = match ParsedFlags::parse(args, &[], false) {
+    let flags = match ParsedFlags::parse(args, &[], Group::No) {
         Ok(flags) => flags,
         Err(message) => return Some(Err((1, format!("{message}\n")))),
     };
@@ -289,8 +293,15 @@ struct Flag {
     edit: Option<EditParser>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Boolean {
+    Yes,
+    No,
+}
+
 impl Flag {
-    const fn new(name: &'static str, short: Option<char>, boolean: bool) -> Self {
+    const fn new(name: &'static str, short: Option<char>, boolean: Boolean) -> Self {
+        let boolean = matches!(boolean, Boolean::Yes);
         Self {
             name,
             short,
@@ -299,7 +310,8 @@ impl Flag {
         }
     }
 
-    const fn editing(name: &'static str, boolean: bool, edit: EditParser) -> Self {
+    const fn editing(name: &'static str, boolean: Boolean, edit: EditParser) -> Self {
+        let boolean = matches!(boolean, Boolean::Yes);
         Self {
             name,
             short: None,
@@ -317,43 +329,47 @@ impl Flag {
 }
 
 const GLOBAL_FLAGS: &[Flag] = &[
-    Flag::new("all-errors", Some('E'), true),
-    Flag::new("chdir", Some('C'), false),
-    Flag::new("help", Some('h'), true),
-    Flag::new("ignore", Some('i'), true),
+    Flag::new("all-errors", Some('E'), Boolean::Yes),
+    Flag::new("chdir", Some('C'), Boolean::No),
+    Flag::new("help", Some('h'), Boolean::Yes),
+    Flag::new("ignore", Some('i'), Boolean::Yes),
 ];
 const EDIT_FLAGS: &[Flag] = &[
-    Flag::editing("drop-replace", false, ModuleEdit::drop_replace),
-    Flag::editing("drop-require", false, ModuleEdit::drop_require),
-    Flag::editing("drop-source", true, drop_source),
-    Flag::editing("language-version", false, ModuleEdit::language_version),
-    Flag::editing("module", false, ModuleEdit::module),
-    Flag::editing("replace", false, ModuleEdit::replace),
-    Flag::editing("require", false, ModuleEdit::require),
-    Flag::editing("source", false, ModuleEdit::source),
+    Flag::editing("drop-replace", Boolean::No, ModuleEdit::drop_replace),
+    Flag::editing("drop-require", Boolean::No, ModuleEdit::drop_require),
+    Flag::editing("drop-source", Boolean::Yes, drop_source),
+    Flag::editing(
+        "language-version",
+        Boolean::No,
+        ModuleEdit::language_version,
+    ),
+    Flag::editing("module", Boolean::No, ModuleEdit::module),
+    Flag::editing("replace", Boolean::No, ModuleEdit::replace),
+    Flag::editing("require", Boolean::No, ModuleEdit::require),
+    Flag::editing("source", Boolean::No, ModuleEdit::source),
 ];
 const INIT_FLAGS: &[Flag] = &[
-    Flag::new("force", Some('f'), true),
-    Flag::new("language-version", None, false),
-    Flag::new("source", None, false),
+    Flag::new("force", Some('f'), Boolean::Yes),
+    Flag::new("language-version", None, Boolean::No),
+    Flag::new("source", None, Boolean::No),
 ];
 const MIRROR_FLAGS: &[Flag] = &[
-    Flag::new("all-versions", Some('a'), true),
-    Flag::new("dry-run", Some('n'), true),
-    Flag::new("from", None, false),
-    Flag::new("mod", Some('m'), true),
-    Flag::new("no-deps", None, true),
-    Flag::new("to", None, false),
+    Flag::new("all-versions", Some('a'), Boolean::Yes),
+    Flag::new("dry-run", Some('n'), Boolean::Yes),
+    Flag::new("from", None, Boolean::No),
+    Flag::new("mod", Some('m'), Boolean::Yes),
+    Flag::new("no-deps", None, Boolean::Yes),
+    Flag::new("to", None, Boolean::No),
 ];
 const PUBLISH_FLAGS: &[Flag] = &[
-    Flag::new("dry-run", Some('n'), true),
-    Flag::new("json", None, true),
-    Flag::new("out", None, false),
+    Flag::new("dry-run", Some('n'), Boolean::Yes),
+    Flag::new("json", None, Boolean::Yes),
+    Flag::new("out", None, Boolean::No),
 ];
-const RESOLVE_FLAGS: &[Flag] = &[Flag::new("deps", None, true)];
+const RESOLVE_FLAGS: &[Flag] = &[Flag::new("deps", None, Boolean::Yes)];
 const TIDY_FLAGS: &[Flag] = &[
-    Flag::new("check", None, true),
-    Flag::new("local-only", None, true),
+    Flag::new("check", None, Boolean::Yes),
+    Flag::new("local-only", None, Boolean::Yes),
 ];
 
 #[derive(Default)]
@@ -363,8 +379,15 @@ struct ParsedFlags<'a> {
     edits: Vec<ModuleEdit>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    Yes,
+    No,
+}
+
 impl<'a> ParsedFlags<'a> {
-    fn parse(mut args: &[&'a str], local_flags: &[Flag], group: bool) -> Result<Self, String> {
+    fn parse(mut args: &[&'a str], local_flags: &[Flag], group: Group) -> Result<Self, String> {
+        let group = matches!(group, Group::Yes);
         let lookup = || GLOBAL_FLAGS.iter().chain(local_flags);
         let mut parsed = Self::default();
         while let Some((&arg, rest)) = args.split_first() {

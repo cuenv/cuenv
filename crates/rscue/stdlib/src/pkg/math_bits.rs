@@ -10,17 +10,17 @@ use crate::traits::{DefaultStdlibPackage, StdlibPackage};
 /// Builds the `"math/bits"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("math/bits")
-        .with_fn("Lsh", 2, 2, lsh)
-        .with_fn("Rsh", 2, 2, rsh)
-        .with_fn("At", 2, 2, at)
-        .with_fn("Set", 3, 3, set)
-        .with_fn("And", 2, 2, bit_and)
-        .with_fn("Or", 2, 2, bit_or)
-        .with_fn("Xor", 2, 2, bit_xor)
-        .with_fn("Clear", 2, 2, clear)
-        .with_fn("Not", 1, 1, bit_not)
-        .with_fn("OnesCount", 1, 1, ones_count)
-        .with_fn("Len", 1, 1, bit_len)
+        .with_fn("Lsh", 2..=2, lsh)
+        .with_fn("Rsh", 2..=2, rsh)
+        .with_fn("At", 2..=2, at)
+        .with_fn("Set", 3..=3, set)
+        .with_fn("And", 2..=2, bit_and)
+        .with_fn("Or", 2..=2, bit_or)
+        .with_fn("Xor", 2..=2, bit_xor)
+        .with_fn("Clear", 2..=2, clear)
+        .with_fn("Not", 1..=1, bit_not)
+        .with_fn("OnesCount", 1..=1, ones_count)
+        .with_fn("Len", 1..=1, bit_len)
 }
 
 fn lsh(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {

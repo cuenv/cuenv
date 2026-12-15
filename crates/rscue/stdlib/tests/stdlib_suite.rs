@@ -5,6 +5,7 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
+use rscue_core::value::{Closed, Optional};
 use std::sync::Arc;
 
 use num_bigint::BigInt;
@@ -61,11 +62,20 @@ fn elem(v: &dyn ValueView, idx: usize) -> MaterializedValue {
     materialize_view(e).expect("materialize elem")
 }
 
+struct CallPkgArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    reg: &'a0 DefaultStdlibRegistry,
+    pkg: &'a1 str,
+    sym: &'a2 str,
+    args: &'a3 [&'a4 dyn ValueView],
+}
+
 fn call_pkg(
-    reg: &DefaultStdlibRegistry,
-    pkg: &str,
-    sym: &str,
-    args: &[&dyn ValueView],
+    CallPkgArgs {
+        reg,
+        pkg,
+        sym,
+        args,
+    }: CallPkgArgs<'_, '_, '_, '_, '_>,
 ) -> MaterializedValue {
     let builtin = reg
         .lookup_builtin(pkg, sym)
@@ -75,11 +85,20 @@ fn call_pkg(
         .unwrap_or_else(|e| panic!("{pkg}.{sym} unexpectedly failed: {e}"))
 }
 
+struct CallPkgErrArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    reg: &'a0 DefaultStdlibRegistry,
+    pkg: &'a1 str,
+    sym: &'a2 str,
+    args: &'a3 [&'a4 dyn ValueView],
+}
+
 fn call_pkg_err(
-    reg: &DefaultStdlibRegistry,
-    pkg: &str,
-    sym: &str,
-    args: &[&dyn ValueView],
+    CallPkgErrArgs {
+        reg,
+        pkg,
+        sym,
+        args,
+    }: CallPkgErrArgs<'_, '_, '_, '_, '_>,
 ) -> rscue_core::value::ValidatorError {
     let builtin = reg
         .lookup_builtin(pkg, sym)
@@ -89,11 +108,20 @@ fn call_pkg_err(
         .expect_err(&format!("{pkg}.{sym} unexpectedly succeeded"))
 }
 
+struct MakeValidatorArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    reg: &'a0 DefaultStdlibRegistry,
+    pkg: &'a1 str,
+    sym: &'a2 str,
+    args: &'a3 [&'a4 dyn ValueView],
+}
+
 fn make_validator(
-    reg: &DefaultStdlibRegistry,
-    pkg: &str,
-    sym: &str,
-    args: &[&dyn ValueView],
+    MakeValidatorArgs {
+        reg,
+        pkg,
+        sym,
+        args,
+    }: MakeValidatorArgs<'_, '_, '_, '_, '_>,
 ) -> Arc<dyn ValidatorConstraint> {
     let builtin = reg
         .lookup_builtin(pkg, sym)
@@ -167,73 +195,173 @@ fn universe_builtins() {
     let reg = DefaultStdlibRegistry::new();
 
     // len on UTF-8 strings (byte count), bytes, lists (closed & open), structs (regular exported only)
-    assert_eq!(call_pkg(&reg, "", "len", &[&str_v("héllo")]), int_v(6));
-    assert_eq!(call_pkg(&reg, "", "len", &[&bytes_v(b"abc")]), int_v(3));
     assert_eq!(
-        call_pkg(&reg, "", "len", &[&list_v(vec![int_v(1), int_v(2)])]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "len",
+            args: &[&str_v("héllo")]
+        }),
+        int_v(6)
+    );
+    assert_eq!(
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "len",
+            args: &[&bytes_v(b"abc")]
+        }),
+        int_v(3)
+    );
+    assert_eq!(
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "len",
+            args: &[&list_v(vec![int_v(1), int_v(2)])]
+        }),
         int_v(2)
     );
     let open_l = MaterializedValue::List(MaterializedList::open(vec![int_v(1), int_v(2)], None));
-    assert_eq!(call_pkg(&reg, "", "len", &[&open_l]), int_v(2));
+    assert_eq!(
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "len",
+            args: &[&open_l]
+        }),
+        int_v(2)
+    );
 
     let st = MaterializedValue::Struct(
         MaterializedStruct::new()
             .with_field("a", int_v(1))
-            .with_field_info(FieldInfo::regular("b").optional(true), int_v(2))
+            .with_field_info(FieldInfo::regular("b").optional(Optional::Yes), int_v(2))
             .with_field_info(FieldInfo::definition("#D"), int_v(3))
             .with_field_info(hidden_info("_h"), int_v(4)),
     );
-    assert_eq!(call_pkg(&reg, "", "len", &[&st]), int_v(1));
     assert_eq!(
-        call_pkg_err(&reg, "", "len", &[&int_v(42)]).kind,
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "len",
+            args: &[&st]
+        }),
+        int_v(1)
+    );
+    assert_eq!(
+        call_pkg_err(CallPkgErrArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "len",
+            args: &[&int_v(42)]
+        })
+        .kind,
         BottomKind::EvalError
     );
 
     // div, mod, quo, rem matching Go CUE
     assert_eq!(
-        call_pkg(&reg, "", "div", &[&int_v(-15), &int_v(4)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "div",
+            args: &[&int_v(-15), &int_v(4)]
+        }),
         int_v(-4)
     );
     assert_eq!(
-        call_pkg(&reg, "", "mod", &[&int_v(-15), &int_v(4)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "mod",
+            args: &[&int_v(-15), &int_v(4)]
+        }),
         int_v(1)
     );
     assert_eq!(
-        call_pkg(&reg, "", "quo", &[&int_v(-15), &int_v(4)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "quo",
+            args: &[&int_v(-15), &int_v(4)]
+        }),
         int_v(-3)
     );
     assert_eq!(
-        call_pkg(&reg, "", "rem", &[&int_v(-15), &int_v(4)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "rem",
+            args: &[&int_v(-15), &int_v(4)]
+        }),
         int_v(-3)
     );
     assert_eq!(
-        call_pkg_err(&reg, "", "div", &[&int_v(1), &int_v(0)]).kind,
+        call_pkg_err(CallPkgErrArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "div",
+            args: &[&int_v(1), &int_v(0)]
+        })
+        .kind,
         BottomKind::EvalError
     );
 
     // close, and, or, error
-    let closed = call_pkg(&reg, "", "close", &[&st]);
+    let closed = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "",
+        sym: "close",
+        args: &[&st],
+    });
     assert!(closed.struct_is_closed());
     assert_eq!(
-        call_pkg(&reg, "", "and", &[&list_v(vec![])]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "and",
+            args: &[&list_v(vec![])]
+        }),
         MaterializedValue::Top
     );
 
     let b1 = MaterializedValue::Bound(vec![(BoundOp::Ge, int_v(1))]);
     let b2 = MaterializedValue::Bound(vec![(BoundOp::Le, int_v(5))]);
-    let unified = call_pkg(&reg, "", "and", &[&list_v(vec![b1, b2])]);
+    let unified = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "",
+        sym: "and",
+        args: &[&list_v(vec![b1, b2])],
+    });
     assert_eq!(unified.kind(), ValueKind::Bound);
     assert_eq!(unified.bound_len(), 2);
 
     assert_eq!(
-        call_pkg_err(&reg, "", "or", &[&list_v(vec![])]).kind,
+        call_pkg_err(CallPkgErrArgs {
+            reg: &reg,
+            pkg: "",
+            sym: "or",
+            args: &[&list_v(vec![])]
+        })
+        .kind,
         BottomKind::Incomplete
     );
-    let disj = call_pkg(&reg, "", "or", &[&list_v(vec![int_v(1), int_v(2)])]);
+    let disj = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "",
+        sym: "or",
+        args: &[&list_v(vec![int_v(1), int_v(2)])],
+    });
     assert_eq!(disj.kind(), ValueKind::Disjunction);
     assert_eq!(disj.disjunction_len(), 2);
 
-    let uerr = call_pkg_err(&reg, "", "error", &[&str_v("boom")]);
+    let uerr = call_pkg_err(CallPkgErrArgs {
+        reg: &reg,
+        pkg: "",
+        sym: "error",
+        args: &[&str_v("boom")],
+    });
     assert_eq!(uerr.kind, BottomKind::UserError);
     assert_eq!(uerr.message, "boom");
 }
@@ -244,156 +372,263 @@ fn strings_package_and_validators() {
 
     // Go CUE ToTitle & ToCamel semantics (CRITICAL for platform-service.cue!)
     assert_eq!(
-        call_pkg(&reg, "strings", "ToTitle", &[&str_v("foo")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "ToTitle",
+            args: &[&str_v("foo")]
+        }),
         str_v("Foo")
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "ToTitle", &[&str_v("foo bar baz")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "ToTitle",
+            args: &[&str_v("foo bar baz")]
+        }),
         str_v("Foo Bar Baz")
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "ToTitle", &[&str_v("foo-bar")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "ToTitle",
+            args: &[&str_v("foo-bar")]
+        }),
         str_v("Foo-bar")
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "ToCamel", &[&str_v("Foo Bar")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "ToCamel",
+            args: &[&str_v("Foo Bar")]
+        }),
         str_v("foo bar")
     );
 
     // platform-service.cue pascalName pipeline:
     // strings.Join([for p in strings.Split("user-profiles", "-") {strings.ToTitle(p)}], "")
-    let parts = call_pkg(
-        &reg,
-        "strings",
-        "Split",
-        &[&str_v("user-profiles"), &str_v("-")],
-    );
+    let parts = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "strings",
+        sym: "Split",
+        args: &[&str_v("user-profiles"), &str_v("-")],
+    });
     let titled: Vec<MaterializedValue> = parts
         .iter_list()
-        .map(|p| call_pkg(&reg, "strings", "ToTitle", &[p]))
+        .map(|p| {
+            call_pkg(CallPkgArgs {
+                reg: &reg,
+                pkg: "strings",
+                sym: "ToTitle",
+                args: &[p],
+            })
+        })
         .collect();
-    let pascal = call_pkg(&reg, "strings", "Join", &[&list_v(titled), &str_v("")]);
+    let pascal = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "strings",
+        sym: "Join",
+        args: &[&list_v(titled), &str_v("")],
+    });
     assert_eq!(pascal, str_v("UserProfiles"));
 
     // rawkode-academy records.cue TXT chunking: Runes / SliceRunes / list.Range / list.Min
     let long_txt = str_v(&"a".repeat(300));
-    let runes = call_pkg(&reg, "strings", "Runes", &[&long_txt]);
-    let size = call_pkg(&reg, "", "len", &[&runes]);
-    let ranges = call_pkg(&reg, "list", "Range", &[&int_v(0), &size, &int_v(255)]);
+    let runes = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "strings",
+        sym: "Runes",
+        args: &[&long_txt],
+    });
+    let size = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "",
+        sym: "len",
+        args: &[&runes],
+    });
+    let ranges = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "list",
+        sym: "Range",
+        args: &[&int_v(0), &size, &int_v(255)],
+    });
     assert_eq!(ranges, list_v(vec![int_v(0), int_v(255)]));
-    let first_chunk = call_pkg(
-        &reg,
-        "strings",
-        "SliceRunes",
-        &[&long_txt, &int_v(0), &int_v(255)],
-    );
+    let first_chunk = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "strings",
+        sym: "SliceRunes",
+        args: &[&long_txt, &int_v(0), &int_v(255)],
+    });
     assert_eq!(first_chunk.as_str().unwrap().len(), 255);
 
     // Validators and dual-mode bool checks
-    let min_r = make_validator(&reg, "strings", "MinRunes", &[&int_v(3)]);
+    let min_r = make_validator(MakeValidatorArgs {
+        reg: &reg,
+        pkg: "strings",
+        sym: "MinRunes",
+        args: &[&int_v(3)],
+    });
     assert!(min_r.validate(&str_v("héy")).is_ok()); // 3 runes, 4 bytes
     assert!(min_r.validate(&str_v("ab")).is_err());
     assert_eq!(
-        call_pkg(&reg, "strings", "MinRunes", &[&str_v("ab"), &int_v(3)]),
-        MaterializedValue::bool(false)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "MinRunes",
+            args: &[&str_v("ab"), &int_v(3)]
+        }),
+        MaterializedValue::Bool(Some(false))
     );
 
-    let max_b = make_validator(&reg, "strings", "MaxBytes", &[&int_v(3)]);
+    let max_b = make_validator(MakeValidatorArgs {
+        reg: &reg,
+        pkg: "strings",
+        sym: "MaxBytes",
+        args: &[&int_v(3)],
+    });
     assert!(max_b.validate(&str_v("hé")).is_ok()); // 3 bytes
     assert!(max_b.validate(&str_v("héy")).is_err()); // 4 bytes
 
     assert!(
-        make_validator(&reg, "strings", "HasPrefix", &[&str_v("pre")])
-            .validate(&str_v("prefix"))
-            .is_ok()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "HasPrefix",
+            args: &[&str_v("pre")]
+        })
+        .validate(&str_v("prefix"))
+        .is_ok()
     );
     assert!(
-        make_validator(&reg, "strings", "Contains", &[&str_v("mid")])
-            .validate(&str_v("xmidy"))
-            .is_ok()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "Contains",
+            args: &[&str_v("mid")]
+        })
+        .validate(&str_v("xmidy"))
+        .is_ok()
     );
 
     // Splitting, counting, replacing, slicing
     assert_eq!(
-        call_pkg(&reg, "strings", "Split", &[&str_v(""), &str_v("")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "Split",
+            args: &[&str_v(""), &str_v("")]
+        }),
         list_v(vec![])
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "Split", &[&str_v("abc"), &str_v("")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "Split",
+            args: &[&str_v("abc"), &str_v("")]
+        }),
         list_v(vec![str_v("a"), str_v("b"), str_v("c")])
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "strings",
-            "SplitAfter",
-            &[&str_v("a,b,"), &str_v(",")]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "SplitAfter",
+            args: &[&str_v("a,b,"), &str_v(",")]
+        }),
         list_v(vec![str_v("a,"), str_v("b,"), str_v("")])
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "strings",
-            "SplitN",
-            &[&str_v("a,b,c"), &str_v(","), &int_v(2)]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "SplitN",
+            args: &[&str_v("a,b,c"), &str_v(","), &int_v(2)]
+        }),
         list_v(vec![str_v("a"), str_v("b,c")])
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "Count", &[&str_v("aaa"), &str_v("")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "Count",
+            args: &[&str_v("aaa"), &str_v("")]
+        }),
         int_v(4)
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "strings",
-            "Replace",
-            &[&str_v("aaa"), &str_v(""), &str_v("x"), &int_v(2)]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "Replace",
+            args: &[&str_v("aaa"), &str_v(""), &str_v("x"), &int_v(2)]
+        }),
         str_v("xaxaa")
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "ByteAt", &[&str_v("abc"), &int_v(1)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "ByteAt",
+            args: &[&str_v("abc"), &int_v(1)]
+        }),
         int_v(98)
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "strings",
-            "ByteSlice",
-            &[&str_v("hello"), &int_v(1), &int_v(4)]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "ByteSlice",
+            args: &[&str_v("hello"), &int_v(1), &int_v(4)]
+        }),
         bytes_v(b"ell")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "strings",
-            "SliceRunes",
-            &[&str_v("héllo"), &int_v(1), &int_v(4)]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "SliceRunes",
+            args: &[&str_v("héllo"), &int_v(1), &int_v(4)]
+        }),
         str_v("éll")
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "Runes", &[&str_v("hé")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "Runes",
+            args: &[&str_v("hé")]
+        }),
         list_v(vec![int_v(104), int_v(233)])
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "Fields", &[&str_v("  a\tb\n c  ")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "Fields",
+            args: &[&str_v("  a\tb\n c  ")]
+        }),
         list_v(vec![str_v("a"), str_v("b"), str_v("c")])
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "strings",
-            "TrimPrefix",
-            &[&str_v("./foo"), &str_v("./")]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "TrimPrefix",
+            args: &[&str_v("./foo"), &str_v("./")]
+        }),
         str_v("foo")
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "TrimLeft", &[&str_v("__foo"), &str_v("_")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "TrimLeft",
+            args: &[&str_v("__foo"), &str_v("_")]
+        }),
         str_v("foo")
     );
 }
@@ -403,27 +638,48 @@ fn list_and_struct_packages() {
     let reg = DefaultStdlibRegistry::new();
 
     let nums = list_v(vec![int_v(1), int_v(3)]);
-    assert_eq!(call_pkg(&reg, "list", "Avg", &[&nums]), float_v("2"));
-    assert_eq!(call_pkg(&reg, "list", "Sum", &[&nums]), int_v(4));
     assert_eq!(
-        call_pkg(
-            &reg,
-            "list",
-            "Product",
-            &[&list_v(vec![int_v(2), int_v(5)])]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "Avg",
+            args: &[&nums]
+        }),
+        float_v("2")
+    );
+    assert_eq!(
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "Sum",
+            args: &[&nums]
+        }),
+        int_v(4)
+    );
+    assert_eq!(
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "Product",
+            args: &[&list_v(vec![int_v(2), int_v(5)])]
+        }),
         int_v(10)
     );
     assert_eq!(
-        call_pkg(&reg, "list", "Range", &[&int_v(0), &int_v(5), &int_v(2)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "Range",
+            args: &[&int_v(0), &int_v(5), &int_v(2)]
+        }),
         list_v(vec![int_v(0), int_v(2), int_v(4)])
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "list",
-            "FlattenN",
-            &[
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "FlattenN",
+            args: &[
                 &list_v(vec![
                     int_v(1),
                     list_v(vec![list_v(vec![int_v(2), int_v(3)]), list_v(vec![])]),
@@ -431,7 +687,7 @@ fn list_and_struct_packages() {
                 ]),
                 &int_v(1)
             ]
-        ),
+        }),
         list_v(vec![
             int_v(1),
             list_v(vec![int_v(2), int_v(3)]),
@@ -440,31 +696,41 @@ fn list_and_struct_packages() {
         ])
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "list",
-            "Reverse",
-            &[&list_v(vec![int_v(1), int_v(2), int_v(3)])]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "Reverse",
+            args: &[&list_v(vec![int_v(1), int_v(2), int_v(3)])]
+        }),
         list_v(vec![int_v(3), int_v(2), int_v(1)])
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "list",
-            "Contains",
-            &[&list_v(vec![int_v(1)]), &float_v("1.0")]
-        ),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "Contains",
+            args: &[&list_v(vec![int_v(1)]), &float_v("1.0")]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert!(
-        make_validator(&reg, "list", "Contains", &[&str_v("select")])
-            .validate(&list_v(vec![str_v("select"), str_v("person")]))
-            .is_ok()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "Contains",
+            args: &[&str_v("select")]
+        })
+        .validate(&list_v(vec![str_v("select"), str_v("person")]))
+        .is_ok()
     );
 
     // UniqueItems
-    let uniq_v = make_validator(&reg, "list", "UniqueItems", &[]);
+    let uniq_v = make_validator(MakeValidatorArgs {
+        reg: &reg,
+        pkg: "list",
+        sym: "UniqueItems",
+        args: &[],
+    });
     assert!(uniq_v.validate(&list_v(vec![int_v(1), int_v(2)])).is_ok());
     assert!(
         uniq_v
@@ -476,14 +742,29 @@ fn list_and_struct_packages() {
     let asc = reg.lookup_constant("list", "Ascending").unwrap();
     let desc = reg.lookup_constant("list", "Descending").unwrap();
     let unsorted = list_v(vec![int_v(3), float_v("1.5"), int_v(2)]);
-    let sorted = call_pkg(&reg, "list", "Sort", &[&unsorted, asc]);
+    let sorted = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "list",
+        sym: "Sort",
+        args: &[&unsorted, asc],
+    });
     assert_eq!(sorted, list_v(vec![float_v("1.5"), int_v(2), int_v(3)]));
     assert_eq!(
-        call_pkg(&reg, "list", "IsSorted", &[&sorted, asc]),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "IsSorted",
+            args: &[&sorted, asc]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert_eq!(
-        call_pkg(&reg, "list", "Sort", &[&unsorted, desc]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "Sort",
+            args: &[&unsorted, desc]
+        }),
         list_v(vec![int_v(3), int_v(2), float_v("1.5")])
     );
 
@@ -501,15 +782,15 @@ fn list_and_struct_packages() {
     );
 
     // MatchN validator
-    let match_v = make_validator(
-        &reg,
-        "list",
-        "MatchN",
-        &[
+    let match_v = make_validator(MakeValidatorArgs {
+        reg: &reg,
+        pkg: "list",
+        sym: "MatchN",
+        args: &[
             &MaterializedValue::Bound(vec![(BoundOp::Ge, int_v(2))]),
             &MaterializedValue::Int(None),
         ],
-    );
+    });
     assert!(
         match_v
             .validate(&list_v(vec![int_v(1), str_v("a"), int_v(2)]))
@@ -524,36 +805,61 @@ fn list_and_struct_packages() {
     // struct package
     let obj = MaterializedValue::Struct(
         MaterializedStruct::new()
-            .closed(true)
+            .closed(Closed::Yes)
             .with_field("a", int_v(1))
-            .with_field_info(FieldInfo::regular("b").optional(true), int_v(2))
+            .with_field_info(FieldInfo::regular("b").optional(Optional::Yes), int_v(2))
             .with_field_info(FieldInfo::definition("#C"), int_v(3))
             .with_field_info(hidden_info("_d"), int_v(4)),
     );
     assert!(
-        make_validator(&reg, "struct", "MinFields", &[&int_v(1)])
-            .validate(&obj)
-            .is_ok()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "struct",
+            sym: "MinFields",
+            args: &[&int_v(1)]
+        })
+        .validate(&obj)
+        .is_ok()
     );
     assert!(
-        make_validator(&reg, "struct", "MinFields", &[&int_v(2)])
-            .validate(&obj)
-            .is_err()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "struct",
+            sym: "MinFields",
+            args: &[&int_v(2)]
+        })
+        .validate(&obj)
+        .is_err()
     );
     assert!(
-        make_validator(&reg, "struct", "MaxFields", &[&int_v(1)])
-            .validate(&obj)
-            .is_ok()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "struct",
+            sym: "MaxFields",
+            args: &[&int_v(1)]
+        })
+        .validate(&obj)
+        .is_ok()
     );
     assert!(
-        make_validator(&reg, "struct", "HasField", &[&str_v("a")])
-            .validate(&obj)
-            .is_ok()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "struct",
+            sym: "HasField",
+            args: &[&str_v("a")]
+        })
+        .validate(&obj)
+        .is_ok()
     );
     assert!(
-        make_validator(&reg, "struct", "HasField", &[&str_v("b")])
-            .validate(&obj)
-            .is_err()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "struct",
+            sym: "HasField",
+            args: &[&str_v("b")]
+        })
+        .validate(&obj)
+        .is_err()
     );
 }
 
@@ -563,38 +869,53 @@ fn encoding_json_and_yaml() {
 
     // JSON formatting & arbitrary precision
     assert_eq!(
-        call_pkg(&reg, "encoding/json", "Valid", &[&str_v(r#"{"a":[1,2]}"#)]),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "Valid",
+            args: &[&str_v(r#"{"a":[1,2]}"#)]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert_eq!(
-        call_pkg(&reg, "encoding/json", "Valid", &[&str_v("{bad}")]),
-        MaterializedValue::bool(false)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "Valid",
+            args: &[&str_v("{bad}")]
+        }),
+        MaterializedValue::Bool(Some(false))
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "encoding/json",
-            "Indent",
-            &[
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "Indent",
+            args: &[
                 &str_v("{\"a\":{},\"b\":[1,2]}\n"),
                 &str_v(">>"),
                 &str_v("  ")
             ]
-        ),
+        }),
         str_v("{\n>>  \"a\": {},\n>>  \"b\": [\n>>    1,\n>>    2\n>>  ]\n>>}\n")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "encoding/json",
-            "HTMLEscape",
-            &[&str_v("<a>&\u{2028}")]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "HTMLEscape",
+            args: &[&str_v("<a>&\u{2028}")]
+        }),
         str_v("\\u003ca\\u003e\\u0026\\u2028")
     );
 
     let big_json = r#"{"big": 999999999999999999999999999999, "flt": 1.0, "sci": 1e5}"#;
-    let unm = call_pkg(&reg, "encoding/json", "Unmarshal", &[&str_v(big_json)]);
+    let unm = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "encoding/json",
+        sym: "Unmarshal",
+        args: &[&str_v(big_json)],
+    });
     assert_eq!(
         field(&unm, "big").as_int().unwrap(),
         &parse_cue_int("999999999999999999999999999999").unwrap()
@@ -610,23 +931,23 @@ fn encoding_json_and_yaml() {
         MaterializedStruct::new().with_field("x", MaterializedValue::Number),
     );
     assert_eq!(
-        call_pkg_err(
-            &reg,
-            "encoding/json",
-            "Validate",
-            &[&str_v(r#"{"x": 1}"#), &float_schema]
-        )
+        call_pkg_err(CallPkgErrArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "Validate",
+            args: &[&str_v(r#"{"x": 1}"#), &float_schema]
+        })
         .kind,
         BottomKind::Conflict
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "encoding/json",
-            "Validate",
-            &[&str_v(r#"{"x": 1}"#), &num_schema]
-        ),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "Validate",
+            args: &[&str_v(r#"{"x": 1}"#), &num_schema]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
 
     // YAML 1.2 compliance
@@ -649,13 +970,18 @@ nested:
   - - 1
     - 2
 ";
-    let decoded = call_pkg(&reg, "encoding/yaml", "Unmarshal", &[&str_v(yml)]);
+    let decoded = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "encoding/yaml",
+        sym: "Unmarshal",
+        args: &[&str_v(yml)],
+    });
     assert_eq!(field(&decoded, "y1"), str_v("yes"));
     assert_eq!(field(&decoded, "n1"), str_v("no"));
     assert_eq!(field(&decoded, "on1"), str_v("on"));
     assert_eq!(field(&decoded, "off1"), str_v("off"));
-    assert_eq!(field(&decoded, "t1"), MaterializedValue::bool(true));
-    assert_eq!(field(&decoded, "f1"), MaterializedValue::bool(false));
+    assert_eq!(field(&decoded, "t1"), MaterializedValue::Bool(Some(true)));
+    assert_eq!(field(&decoded, "f1"), MaterializedValue::Bool(Some(false)));
     assert_eq!(field(&decoded, "oct"), int_v(8));
     assert_eq!(field(&decoded, "oct2"), int_v(8));
     assert_eq!(field(&decoded, "flt").kind(), ValueKind::Float);
@@ -670,10 +996,21 @@ nested:
     // Multi-document stream: Unmarshal rejects, UnmarshalStream returns list
     let multi = "---\na: 1\n---\na: 2\n";
     assert_eq!(
-        call_pkg_err(&reg, "encoding/yaml", "Unmarshal", &[&str_v(multi)]).kind,
+        call_pkg_err(CallPkgErrArgs {
+            reg: &reg,
+            pkg: "encoding/yaml",
+            sym: "Unmarshal",
+            args: &[&str_v(multi)]
+        })
+        .kind,
         BottomKind::EvalError
     );
-    let stream_res = call_pkg(&reg, "encoding/yaml", "UnmarshalStream", &[&str_v(multi)]);
+    let stream_res = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "encoding/yaml",
+        sym: "UnmarshalStream",
+        args: &[&str_v(multi)],
+    });
     assert_eq!(stream_res.list_len(), 2);
 
     // Marshal / MarshalStream roundtrip including quoting & binary
@@ -683,21 +1020,31 @@ nested:
             .with_field("raw", bytes_v(b"hello"))
             .with_field("multi", str_v("line1\nline2")),
     );
-    let marshaled = call_pkg(&reg, "encoding/yaml", "Marshal", &[&obj_yaml]);
-    let roundtrip = call_pkg(&reg, "encoding/yaml", "Unmarshal", &[&marshaled]);
+    let marshaled = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "encoding/yaml",
+        sym: "Marshal",
+        args: &[&obj_yaml],
+    });
+    let roundtrip = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "encoding/yaml",
+        sym: "Unmarshal",
+        args: &[&marshaled],
+    });
     assert_eq!(field(&roundtrip, "flag"), str_v("yes"));
     assert_eq!(field(&roundtrip, "raw"), bytes_v(b"hello"));
     assert_eq!(field(&roundtrip, "multi"), str_v("line1\nline2"));
 
-    let stream_text = call_pkg(
-        &reg,
-        "encoding/yaml",
-        "MarshalStream",
-        &[&list_v(vec![
+    let stream_text = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "encoding/yaml",
+        sym: "MarshalStream",
+        args: &[&list_v(vec![
             MaterializedValue::Struct(MaterializedStruct::new().with_field("a", int_v(1))),
             MaterializedValue::Struct(MaterializedStruct::new().with_field("b", int_v(2))),
         ])],
-    );
+    });
     assert_eq!(stream_text, str_v("a: 1\n---\nb: 2\n"));
 
     // Validate vs ValidatePartial
@@ -707,23 +1054,23 @@ nested:
             .with_field("b", MaterializedValue::String(None)),
     );
     assert_eq!(
-        call_pkg_err(
-            &reg,
-            "encoding/yaml",
-            "Validate",
-            &[&str_v("a: 1"), &partial_schema]
-        )
+        call_pkg_err(CallPkgErrArgs {
+            reg: &reg,
+            pkg: "encoding/yaml",
+            sym: "Validate",
+            args: &[&str_v("a: 1"), &partial_schema]
+        })
         .kind,
         BottomKind::Incomplete
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "encoding/yaml",
-            "ValidatePartial",
-            &[&str_v("a: 1"), &partial_schema]
-        ),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/yaml",
+            sym: "ValidatePartial",
+            args: &[&str_v("a: 1"), &partial_schema]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
 }
 
@@ -732,83 +1079,113 @@ fn regexp_and_strconv_packages() {
     let reg = DefaultStdlibRegistry::new();
 
     assert_eq!(
-        call_pkg(
-            &reg,
-            "regexp",
-            "FindNamedSubmatch",
-            &[&str_v(r"Hello (?P<person>\w*)!"), &str_v("Hello World!")]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "regexp",
+            sym: "FindNamedSubmatch",
+            args: &[&str_v(r"Hello (?P<person>\w*)!"), &str_v("Hello World!")]
+        }),
         MaterializedValue::Struct(MaterializedStruct::new().with_field("person", str_v("World")))
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "regexp",
-            "ReplaceAll",
-            &[&str_v(r"(\w+)-(\d+)"), &str_v("a-1 b-2"), &str_v("$2:$1")]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "regexp",
+            sym: "ReplaceAll",
+            args: &[&str_v(r"(\w+)-(\d+)"), &str_v("a-1 b-2"), &str_v("$2:$1")]
+        }),
         str_v("1:a 2:b")
     );
     assert_eq!(
-        call_pkg(&reg, "regexp", "QuoteMeta", &[&str_v("a+b*(c)?")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "regexp",
+            sym: "QuoteMeta",
+            args: &[&str_v("a+b*(c)?")]
+        }),
         str_v(r"a\+b\*\(c\)\?")
     );
 
     // strconv
     assert_eq!(
-        call_pkg(&reg, "strconv", "Atoi", &[&str_v("-42")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strconv",
+            sym: "Atoi",
+            args: &[&str_v("-42")]
+        }),
         int_v(-42)
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "strconv",
-            "ParseInt",
-            &[&str_v("0x1_f"), &int_v(0), &int_v(64)]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strconv",
+            sym: "ParseInt",
+            args: &[&str_v("0x1_f"), &int_v(0), &int_v(64)]
+        }),
         int_v(31)
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "strconv",
-            "ParseFloat",
-            &[&str_v("0x1.fp3"), &int_v(64)]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strconv",
+            sym: "ParseFloat",
+            args: &[&str_v("0x1.fp3"), &int_v(64)]
+        }),
         float_v("15.5")
     );
     assert_eq!(
-        call_pkg(&reg, "strconv", "ParseNumber", &[&str_v("2Ki")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strconv",
+            sym: "ParseNumber",
+            args: &[&str_v("2Ki")]
+        }),
         int_v(2048)
     );
     assert_eq!(
-        call_pkg(&reg, "strconv", "ParseBool", &[&str_v("false")]),
-        MaterializedValue::bool(false)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strconv",
+            sym: "ParseBool",
+            args: &[&str_v("false")]
+        }),
+        MaterializedValue::Bool(Some(false))
     );
     assert_eq!(
-        call_pkg(&reg, "strconv", "FormatInt", &[&int_v(255), &int_v(16)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strconv",
+            sym: "FormatInt",
+            args: &[&int_v(255), &int_v(16)]
+        }),
         str_v("ff")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "strconv",
-            "FormatFloat",
-            &[&float_v("3.14159"), &str_v("f"), &int_v(2), &int_v(64)]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strconv",
+            sym: "FormatFloat",
+            args: &[&float_v("3.14159"), &str_v("f"), &int_v(2), &int_v(64)]
+        }),
         str_v("3.14")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "strconv",
-            "FormatFloat",
-            &[&float_v("3.14159"), &int_v(102), &int_v(2), &int_v(64)]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strconv",
+            sym: "FormatFloat",
+            args: &[&float_v("3.14159"), &int_v(102), &int_v(2), &int_v(64)]
+        }),
         str_v("3.14")
     );
     assert_eq!(
-        call_pkg(&reg, "strconv", "Unquote", &[&str_v(r#""a\tb""#)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strconv",
+            sym: "Unquote",
+            args: &[&str_v(r#""a\tb""#)]
+        }),
         str_v("a\tb")
     );
 }
@@ -833,7 +1210,12 @@ fn math_rounding_and_exponent_guards() {
         let number = float_v(input);
         for (function, result) in functions.into_iter().zip(expected) {
             assert_eq!(
-                call_pkg(&reg, "math", function, &[&number]),
+                call_pkg(CallPkgArgs {
+                    reg: &reg,
+                    pkg: "math",
+                    sym: function,
+                    args: &[&number]
+                }),
                 int_v(result),
                 "{function}({input})"
             );
@@ -861,7 +1243,12 @@ fn math_rounding_and_exponent_guards() {
         let number = float_v(&input);
         for (function, result) in functions.into_iter().zip(expected) {
             assert_eq!(
-                call_pkg(&reg, "math", function, &[&number]),
+                call_pkg(CallPkgArgs {
+                    reg: &reg,
+                    pkg: "math",
+                    sym: function,
+                    args: &[&number]
+                }),
                 MaterializedValue::Int(Some(CueInt::from_bigint(result))),
                 "{function}({input})"
             );
@@ -871,11 +1258,22 @@ fn math_rounding_and_exponent_guards() {
     let boundary =
         MaterializedValue::Int(Some(CueInt::from_bigint(BigInt::from(10u8).pow(100_000))));
     assert_eq!(
-        call_pkg(&reg, "math", "Round", &[&float_v("1e100000")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math",
+            sym: "Round",
+            args: &[&float_v("1e100000")]
+        }),
         boundary
     );
     assert_eq!(
-        call_pkg_err(&reg, "math", "Round", &[&float_v("1e100001")]).kind,
+        call_pkg_err(CallPkgErrArgs {
+            reg: &reg,
+            pkg: "math",
+            sym: "Round",
+            args: &[&float_v("1e100001")]
+        })
+        .kind,
         BottomKind::EvalError
     );
 }
@@ -885,44 +1283,88 @@ fn math_and_bits_packages() {
     let reg = DefaultStdlibRegistry::new();
     // Exact decimal MultipleOf!
     assert_eq!(
-        call_pkg(
-            &reg,
-            "math",
-            "MultipleOf",
-            &[&float_v("0.3"), &float_v("0.1")]
-        ),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math",
+            sym: "MultipleOf",
+            args: &[&float_v("0.3"), &float_v("0.1")]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert!(
-        make_validator(&reg, "math", "MultipleOf", &[&int_v(3)])
-            .validate(&int_v(9))
-            .is_ok()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "math",
+            sym: "MultipleOf",
+            args: &[&int_v(3)]
+        })
+        .validate(&int_v(9))
+        .is_ok()
     );
-    assert_eq!(call_pkg(&reg, "math", "Abs", &[&int_v(-7)]), int_v(7));
     assert_eq!(
-        call_pkg(&reg, "math", "Pow10", &[&int_v(-2)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math",
+            sym: "Abs",
+            args: &[&int_v(-7)]
+        }),
+        int_v(7)
+    );
+    assert_eq!(
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math",
+            sym: "Pow10",
+            args: &[&int_v(-2)]
+        }),
         float_v("0.01")
     );
     assert_eq!(
-        call_pkg(&reg, "math", "Jacobi", &[&int_v(5), &int_v(9)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math",
+            sym: "Jacobi",
+            args: &[&int_v(5), &int_v(9)]
+        }),
         int_v(1)
     );
 
     // math/bits arbitrary precision
     let big = MaterializedValue::Int(Some(CueInt::from_bigint(BigInt::from(1u128 << 70))));
-    assert_eq!(call_pkg(&reg, "math/bits", "Len", &[&big]), int_v(71));
-    assert_eq!(call_pkg(&reg, "math/bits", "OnesCount", &[&big]), int_v(1));
     assert_eq!(
-        call_pkg(&reg, "math/bits", "Lsh", &[&int_v(1), &int_v(70)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math/bits",
+            sym: "Len",
+            args: &[&big]
+        }),
+        int_v(71)
+    );
+    assert_eq!(
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math/bits",
+            sym: "OnesCount",
+            args: &[&big]
+        }),
+        int_v(1)
+    );
+    assert_eq!(
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math/bits",
+            sym: "Lsh",
+            args: &[&int_v(1), &int_v(70)]
+        }),
         big
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "math/bits",
-            "Clear",
-            &[&int_v(0b1111), &int_v(0b0101)]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math/bits",
+            sym: "Clear",
+            args: &[&int_v(0b1111), &int_v(0b0101)]
+        }),
         int_v(0b1010)
     );
 }
@@ -933,141 +1375,221 @@ fn path_net_and_time_packages() {
 
     // path
     assert_eq!(
-        call_pkg(&reg, "path", "Clean", &[&str_v("/a/b/../c//d")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "path",
+            sym: "Clean",
+            args: &[&str_v("/a/b/../c//d")]
+        }),
         str_v("/a/c/d")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "path",
-            "Join",
-            &[&list_v(vec![str_v("a"), str_v("b/c")])]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "path",
+            sym: "Join",
+            args: &[&list_v(vec![str_v("a"), str_v("b/c")])]
+        }),
         str_v("a/b/c")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "path",
-            "Match",
-            &[&str_v("*.cue"), &str_v("main.cue")]
-        ),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "path",
+            sym: "Match",
+            args: &[&str_v("*.cue"), &str_v("main.cue")]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert_eq!(
-        call_pkg_err(
-            &reg,
-            "path",
-            "Match",
-            &[&str_v("**/*.cue"), &str_v("a/b.cue")]
-        )
+        call_pkg_err(CallPkgErrArgs {
+            reg: &reg,
+            pkg: "path",
+            sym: "Match",
+            args: &[&str_v("**/*.cue"), &str_v("a/b.cue")]
+        })
         .kind,
         BottomKind::EvalError
     );
     assert_eq!(
-        call_pkg(&reg, "path", "Rel", &[&str_v("/a/b"), &str_v("/a/c/d")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "path",
+            sym: "Rel",
+            args: &[&str_v("/a/b"), &str_v("/a/c/d")]
+        }),
         str_v("../c/d")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "path",
-            "VolumeName",
-            &[&str_v(r"C:\foo\bar"), &str_v("windows")]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "path",
+            sym: "VolumeName",
+            args: &[&str_v(r"C:\foo\bar"), &str_v("windows")]
+        }),
         str_v("C:")
     );
 
     // net
     assert_eq!(
-        call_pkg(&reg, "net", "IPv4", &[&str_v("192.168.1.1")]),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "IPv4",
+            args: &[&str_v("192.168.1.1")]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert_eq!(
-        call_pkg(&reg, "net", "IPv4", &[&str_v("::1")]),
-        MaterializedValue::bool(false)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "IPv4",
+            args: &[&str_v("::1")]
+        }),
+        MaterializedValue::Bool(Some(false))
     );
     assert_eq!(
-        call_pkg(&reg, "net", "ToIP4", &[&str_v("10.0.0.1")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "ToIP4",
+            args: &[&str_v("10.0.0.1")]
+        }),
         list_v(vec![int_v(10), int_v(0), int_v(0), int_v(1)])
     );
     assert_eq!(
-        call_pkg(&reg, "net", "SplitHostPort", &[&str_v("[::1]:8080")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "SplitHostPort",
+            args: &[&str_v("[::1]:8080")]
+        }),
         list_v(vec![str_v("::1"), str_v("8080")])
     );
     assert_eq!(
-        call_pkg(&reg, "net", "JoinHostPort", &[&str_v("::1"), &int_v(8080)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "JoinHostPort",
+            args: &[&str_v("::1"), &int_v(8080)]
+        }),
         str_v("[::1]:8080")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "net",
-            "InCIDR",
-            &[&str_v("10.20.30.40"), &str_v("10.20.0.0/16")]
-        ),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "InCIDR",
+            args: &[&str_v("10.20.30.40"), &str_v("10.20.0.0/16")]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
-    let cidr_info = call_pkg(&reg, "net", "ParseCIDR", &[&str_v("10.20.30.5/24")]);
+    let cidr_info = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "net",
+        sym: "ParseCIDR",
+        args: &[&str_v("10.20.30.5/24")],
+    });
     assert_eq!(field(&cidr_info, "prefix_addr"), str_v("10.20.30.0"));
     assert_eq!(field(&cidr_info, "broadcast_addr"), str_v("10.20.30.255"));
     assert_eq!(
-        call_pkg(&reg, "net", "FQDN", &[&str_v("example.com")]),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "FQDN",
+            args: &[&str_v("example.com")]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert_eq!(
-        call_pkg(&reg, "net", "AbsDomain", &[&str_v("example.com.")]),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "AbsDomain",
+            args: &[&str_v("example.com.")]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert_eq!(
-        call_pkg(&reg, "net", "AbsDomain", &[&str_v("example.com")]),
-        MaterializedValue::bool(false)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "AbsDomain",
+            args: &[&str_v("example.com")]
+        }),
+        MaterializedValue::Bool(Some(false))
     );
     assert!(
-        make_validator(&reg, "net", "MaxIP", &[&str_v("10.0.0.10")])
-            .validate(&str_v("10.0.0.5"))
-            .is_ok()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "MaxIP",
+            args: &[&str_v("10.0.0.10")]
+        })
+        .validate(&str_v("10.0.0.5"))
+        .is_ok()
     );
 
     // time (tartan date check + Go layouts + duration)
-    let date_v = make_validator(&reg, "time", "Format", &[&str_v("2006-01-02")]);
+    let date_v = make_validator(MakeValidatorArgs {
+        reg: &reg,
+        pkg: "time",
+        sym: "Format",
+        args: &[&str_v("2006-01-02")],
+    });
     assert!(date_v.validate(&str_v("2024-02-29")).is_ok());
     assert!(date_v.validate(&str_v("2025-02-29")).is_err());
 
     assert_eq!(
-        call_pkg(
-            &reg,
-            "time",
-            "Parse",
-            &[
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "time",
+            sym: "Parse",
+            args: &[
                 &str_v("2006-01-02T15:04:05Z07:00"),
                 &str_v("2024-05-01T12:00:00+02:00")
             ]
-        ),
+        }),
         str_v("2024-05-01T10:00:00Z")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "time",
-            "Parse",
-            &[
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "time",
+            sym: "Parse",
+            args: &[
                 &str_v("Mon Jan _2 15:04:05 2006"),
                 &str_v("Wed May  1 03:04:05 2024")
             ]
-        ),
+        }),
         str_v("2024-05-01T03:04:05Z")
     );
     assert_eq!(
-        call_pkg(&reg, "time", "Unix", &[&int_v(0), &int_v(0)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "time",
+            sym: "Unix",
+            args: &[&int_v(0), &int_v(0)]
+        }),
         str_v("1970-01-01T00:00:00Z")
     );
     assert_eq!(
-        call_pkg(&reg, "time", "ParseDuration", &[&str_v("1h30m")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "time",
+            sym: "ParseDuration",
+            args: &[&str_v("1h30m")]
+        }),
         int_v(5_400_000_000_000)
     );
     assert_eq!(
-        call_pkg(&reg, "time", "FormatDuration", &[&int_v(5_400_000_000_000)]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "time",
+            sym: "FormatDuration",
+            args: &[&int_v(5_400_000_000_000)]
+        }),
         str_v("1h30m0s")
     );
 }
@@ -1077,60 +1599,89 @@ fn encoding_crypto_uuid_html_template_packages() {
     let reg = DefaultStdlibRegistry::new();
 
     // base64
-    let b64 = call_pkg(
-        &reg,
-        "encoding/base64",
-        "Encode",
-        &[&MaterializedValue::Null, &str_v("hello")],
-    );
+    let b64 = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "encoding/base64",
+        sym: "Encode",
+        args: &[&MaterializedValue::Null, &str_v("hello")],
+    });
     assert_eq!(b64, str_v("aGVsbG8="));
     assert_eq!(
-        call_pkg(
-            &reg,
-            "encoding/base64",
-            "Decode",
-            &[&MaterializedValue::Null, &b64]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/base64",
+            sym: "Decode",
+            args: &[&MaterializedValue::Null, &b64]
+        }),
         bytes_v(b"hello")
     );
 
     // hex + crypto/sha256 + crypto/sha512 + crypto/md5
-    let sha = call_pkg(&reg, "crypto/sha256", "Sum256", &[&str_v("hello")]);
+    let sha = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "crypto/sha256",
+        sym: "Sum256",
+        args: &[&str_v("hello")],
+    });
     assert_eq!(sha.as_bytes().unwrap().len(), 32);
     assert_eq!(
-        call_pkg(&reg, "encoding/hex", "Encode", &[&sha]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/hex",
+            sym: "Encode",
+            args: &[&sha]
+        }),
         str_v("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "encoding/hex",
-            "Encode",
-            &[&call_pkg(&reg, "crypto/md5", "Sum", &[&str_v("hello")])]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/hex",
+            sym: "Encode",
+            args: &[&call_pkg(CallPkgArgs {
+                reg: &reg,
+                pkg: "crypto/md5",
+                sym: "Sum",
+                args: &[&str_v("hello")]
+            })]
+        }),
         str_v("5d41402abc4b2a76b9719d911017c592")
     );
     assert_eq!(
-        call_pkg(&reg, "crypto/sha512", "Sum512", &[&str_v("hello")])
-            .as_bytes()
-            .unwrap()
-            .len(),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "crypto/sha512",
+            sym: "Sum512",
+            args: &[&str_v("hello")]
+        })
+        .as_bytes()
+        .unwrap()
+        .len(),
         64
     );
 
     // csv
-    let csv_str = call_pkg(
-        &reg,
-        "encoding/csv",
-        "Encode",
-        &[&list_v(vec![
-            list_v(vec![int_v(1), str_v("a,b"), MaterializedValue::bool(true)]),
+    let csv_str = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "encoding/csv",
+        sym: "Encode",
+        args: &[&list_v(vec![
+            list_v(vec![
+                int_v(1),
+                str_v("a,b"),
+                MaterializedValue::Bool(Some(true)),
+            ]),
             list_v(vec![str_v("x"), MaterializedValue::Null, float_v("2.5")]),
         ])],
-    );
+    });
     assert_eq!(csv_str, str_v("1,\"a,b\",true\nx,null,2.5\n"));
     assert_eq!(
-        call_pkg(&reg, "encoding/csv", "Decode", &[&str_v("a,b\n1,2\n")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/csv",
+            sym: "Decode",
+            args: &[&str_v("a,b\n1,2\n")]
+        }),
         list_v(vec![
             list_v(vec![str_v("a"), str_v("b")]),
             list_v(vec![str_v("1"), str_v("2")]),
@@ -1140,56 +1691,94 @@ fn encoding_crypto_uuid_html_template_packages() {
     // uuid
     let ns_dns = field(reg.lookup_constant("uuid", "ns").unwrap(), "DNS");
     assert_eq!(
-        call_pkg(&reg, "uuid", "SHA1", &[&ns_dns, &str_v("python.org")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "uuid",
+            sym: "SHA1",
+            args: &[&ns_dns, &str_v("python.org")]
+        }),
         str_v("886313e1-3b8a-5372-9b90-0c9aee199e5d")
     );
     assert_eq!(
-        call_pkg(&reg, "uuid", "MD5", &[&ns_dns, &str_v("python.org")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "uuid",
+            sym: "MD5",
+            args: &[&ns_dns, &str_v("python.org")]
+        }),
         str_v("6fa459ea-ee8a-3ca4-894e-db77e160355e")
     );
     assert_eq!(
-        call_pkg(&reg, "uuid", "URN", &[&ns_dns]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "uuid",
+            sym: "URN",
+            args: &[&ns_dns]
+        }),
         str_v("urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8")
     );
-    let as_int = call_pkg(&reg, "uuid", "ToInt", &[&ns_dns]);
-    assert_eq!(call_pkg(&reg, "uuid", "FromInt", &[&as_int]), ns_dns);
+    let as_int = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "uuid",
+        sym: "ToInt",
+        args: &[&ns_dns],
+    });
+    assert_eq!(
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "uuid",
+            sym: "FromInt",
+            args: &[&as_int]
+        }),
+        ns_dns
+    );
 
     // html
     assert_eq!(
-        call_pkg(&reg, "html", "Escape", &[&str_v("<a href=\"x\">&'")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "html",
+            sym: "Escape",
+            args: &[&str_v("<a href=\"x\">&'")]
+        }),
         str_v("&lt;a href=&#34;x&#34;&gt;&amp;&#39;")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "html",
-            "Unescape",
-            &[&str_v("&lt;a&gt;&#225;&#xE1;&apos;&quot;")]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "html",
+            sym: "Unescape",
+            args: &[&str_v("&lt;a&gt;&#225;&#xE1;&apos;&quot;")]
+        }),
         str_v("<a>áá'\"")
     );
 
     // text/template
     assert_eq!(
-        call_pkg(&reg, "text/template", "JSEscape", &[&str_v("a<b&c=d\n'\"")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "text/template",
+            sym: "JSEscape",
+            args: &[&str_v("a<b&c=d\n'\"")]
+        }),
         str_v("a\\u003Cb\\u0026c\\u003Dd\\u000A\\'\\\"")
     );
     let tpl_data = MaterializedValue::Struct(
         MaterializedStruct::new()
             .with_field("name", str_v("CUE"))
             .with_field("xs", list_v(vec![int_v(1), int_v(2)]))
-            .with_field("ok", MaterializedValue::bool(true)),
+            .with_field("ok", MaterializedValue::Bool(Some(true))),
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "text/template",
-            "Execute",
-            &[
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "text/template",
+            sym: "Execute",
+            args: &[
                 &str_v("Hello {{.name}}! {{if .ok}}{{range .xs}}[{{.}}]{{end}}{{end}}"),
                 &tpl_data
             ]
-        ),
+        }),
         str_v("Hello CUE! [1][2]")
     );
 }
@@ -1200,175 +1789,215 @@ fn official_cue_txtar_parity() {
 
     // strings/testdata/gen.txtar
     assert_eq!(
-        call_pkg(
-            &reg,
-            "strings",
-            "SliceRunes",
-            &[&str_v("✓ Hello"), &int_v(0), &int_v(3)]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "SliceRunes",
+            args: &[&str_v("✓ Hello"), &int_v(0), &int_v(3)]
+        }),
         str_v("✓ H")
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "Runes", &[&str_v("Café")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "Runes",
+            args: &[&str_v("Café")]
+        }),
         list_v(vec![int_v(67), int_v(97), int_v(102), int_v(233)])
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "ToCamel", &[&str_v("AlphaBeta")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "ToCamel",
+            args: &[&str_v("AlphaBeta")]
+        }),
         str_v("alphaBeta")
     );
     assert_eq!(
-        call_pkg(&reg, "strings", "ToTitle", &[&str_v("alpha")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "strings",
+            sym: "ToTitle",
+            args: &[&str_v("alpha")]
+        }),
         str_v("Alpha")
     );
 
     // math/testdata/round.txtar
     assert_eq!(
-        call_pkg(
-            &reg,
-            "math",
-            "MultipleOf",
-            &[&float_v("100e100"), &int_v(10)]
-        ),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math",
+            sym: "MultipleOf",
+            args: &[&float_v("100e100"), &int_v(10)]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "math",
-            "MultipleOf",
-            &[&int_v(100), &float_v("1.00001")]
-        ),
-        MaterializedValue::bool(false)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math",
+            sym: "MultipleOf",
+            args: &[&int_v(100), &float_v("1.00001")]
+        }),
+        MaterializedValue::Bool(Some(false))
     );
     assert_eq!(
-        call_pkg(&reg, "math", "Floor", &[&float_v("29E2")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "math",
+            sym: "Floor",
+            args: &[&float_v("29E2")]
+        }),
         int_v(2900)
     );
 
     // net/testdata/gen.txtar
     assert!(
-        make_validator(&reg, "net", "FQDN", &[])
-            .validate(&str_v("foo.bar."))
-            .is_ok()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "FQDN",
+            args: &[]
+        })
+        .validate(&str_v("foo.bar."))
+        .is_ok()
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "net",
-            "FQDN",
-            &[&str_v(
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "FQDN",
+            args: &[&str_v(
                 "foo.bararararararararararararararararararararararararararararararararara"
             )]
-        ),
-        MaterializedValue::bool(false)
+        }),
+        MaterializedValue::Bool(Some(false))
     );
     assert_eq!(
-        call_pkg(&reg, "net", "SplitHostPort", &[&str_v("[::%lo0]:80")]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "SplitHostPort",
+            args: &[&str_v("[::%lo0]:80")]
+        }),
         list_v(vec![str_v("::%lo0"), str_v("80")])
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "net",
-            "JoinHostPort",
-            &[
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "JoinHostPort",
+            args: &[
                 &list_v(vec![int_v(192), int_v(30), int_v(4), int_v(2)]),
                 &int_v(80)
             ]
-        ),
+        }),
         str_v("192.30.4.2:80")
     );
     assert_eq!(
-        call_pkg(&reg, "net", "IPv4", &[&str_v("2001:db8::1")]),
-        MaterializedValue::bool(false)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "IPv4",
+            args: &[&str_v("2001:db8::1")]
+        }),
+        MaterializedValue::Bool(Some(false))
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "net",
-            "LoopbackIP",
-            &[&list_v(vec![int_v(127), int_v(0), int_v(0), int_v(1)])]
-        ),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "net",
+            sym: "LoopbackIP",
+            args: &[&list_v(vec![int_v(127), int_v(0), int_v(0), int_v(1)])]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
 
     // time/testdata/gen.txtar
     assert!(
-        make_validator(&reg, "time", "Time", &[])
-            .validate(&str_v("1937-01-01T12:00:27.87+00:20"))
-            .is_ok()
+        make_validator(MakeValidatorArgs {
+            reg: &reg,
+            pkg: "time",
+            sym: "Time",
+            args: &[]
+        })
+        .validate(&str_v("1937-01-01T12:00:27.87+00:20"))
+        .is_ok()
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "time",
-            "Unix",
-            &[&int_v(1_500_000_000), &int_v(123_456)]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "time",
+            sym: "Unix",
+            args: &[&int_v(1_500_000_000), &int_v(123_456)]
+        }),
         str_v("2017-07-14T02:40:00.000123456Z")
     );
 
     // path/testdata/join.txtar (Windows & Unix tricky cases!)
     assert_eq!(
-        call_pkg(
-            &reg,
-            "path",
-            "Join",
-            &[&list_v(vec![str_v("C:"), str_v(r"a\b")]), &str_v("windows")]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "path",
+            sym: "Join",
+            args: &[&list_v(vec![str_v("C:"), str_v(r"a\b")]), &str_v("windows")]
+        }),
         str_v(r"C:a\b")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "path",
-            "Join",
-            &[
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "path",
+            sym: "Join",
+            args: &[
                 &list_v(vec![str_v("C:"), str_v("a"), str_v("b")]),
                 &str_v("windows")
             ]
-        ),
+        }),
         str_v(r"C:a\b")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "path",
-            "Join",
-            &[&list_v(vec![str_v("C:"), str_v("")]), &str_v("windows")]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "path",
+            sym: "Join",
+            args: &[&list_v(vec![str_v("C:"), str_v("")]), &str_v("windows")]
+        }),
         str_v("C:.")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "path",
-            "Join",
-            &[
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "path",
+            sym: "Join",
+            args: &[
                 &list_v(vec![str_v(r"\\host\share"), str_v("foo")]),
                 &str_v("windows")
             ]
-        ),
+        }),
         str_v(r"\\host\share\foo")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "path",
-            "Join",
-            &[&list_v(vec![str_v("//"), str_v("a")]), &str_v("unix")]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "path",
+            sym: "Join",
+            args: &[&list_v(vec![str_v("//"), str_v("a")]), &str_v("unix")]
+        }),
         str_v("/a")
     );
 
     // encoding/hex.Dump parity
     assert_eq!(
-        call_pkg(
-            &reg,
-            "encoding/hex",
-            "Dump",
-            &[&str_v("Go is an open source programming language.")]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/hex",
+            sym: "Dump",
+            args: &[&str_v("Go is an open source programming language.")]
+        }),
         str_v(
             "00000000  47 6f 20 69 73 20 61 6e  20 6f 70 65 6e 20 73 6f  |Go is an open so|\n\
              00000010  75 72 63 65 20 70 72 6f  67 72 61 6d 6d 69 6e 67  |urce programming|\n\
@@ -1384,7 +2013,7 @@ fn advanced_schema_and_template_edge_cases() {
     // Closed struct + pattern constraint validation via encoding/json.Validate
     let closed_schema = MaterializedValue::Struct(
         MaterializedStruct::new()
-            .closed(true)
+            .closed(Closed::Yes)
             .with_field("name", MaterializedValue::String(None))
             .with_pattern(
                 MaterializedValue::Bound(vec![(BoundOp::Match, str_v("^env_"))]),
@@ -1392,33 +2021,33 @@ fn advanced_schema_and_template_edge_cases() {
             ),
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "encoding/json",
-            "Validate",
-            &[&str_v(r#"{"name":"app","env_FOO":"bar"}"#), &closed_schema]
-        ),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "Validate",
+            args: &[&str_v(r#"{"name":"app","env_FOO":"bar"}"#), &closed_schema]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert_eq!(
-        call_pkg_err(
-            &reg,
-            "encoding/json",
-            "Validate",
-            &[&str_v(r#"{"name":"app","extra":"nope"}"#), &closed_schema]
-        )
+        call_pkg_err(CallPkgErrArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "Validate",
+            args: &[&str_v(r#"{"name":"app","extra":"nope"}"#), &closed_schema]
+        })
         .kind,
         BottomKind::NotAllowedField
     );
 
     // Duplicate conflicting JSON keys fail Unmarshal
     assert_eq!(
-        call_pkg_err(
-            &reg,
-            "encoding/json",
-            "Unmarshal",
-            &[&str_v(r#"{"a": 1, "a": 2}"#)]
-        )
+        call_pkg_err(CallPkgErrArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "Unmarshal",
+            args: &[&str_v(r#"{"a": 1, "a": 2}"#)]
+        })
         .kind,
         BottomKind::Conflict
     );
@@ -1429,7 +2058,12 @@ fn advanced_schema_and_template_edge_cases() {
         MaterializedStruct::new().with_field("items", list_v(vec![str_v("<b>"), str_v("ok")])),
     );
     assert_eq!(
-        call_pkg(&reg, "text/template", "Execute", &[&str_v(tpl), &data]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "text/template",
+            sym: "Execute",
+            args: &[&str_v(tpl), &data]
+        }),
         str_v("<li>&lt;b&gt;</li><li>ok</li>")
     );
 }
@@ -1457,33 +2091,48 @@ fn open_list_and_yaml_plain_scalar_parity() {
 
     // list.* operations on open lists use fixed prefix elements matching Go CUE
     assert_eq!(
-        call_pkg(
-            &reg,
-            "list",
-            "Concat",
-            &[&list_v(vec![list_v(vec![str_v("hi")]), open_empty.clone()])]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "Concat",
+            args: &[&list_v(vec![list_v(vec![str_v("hi")]), open_empty.clone()])]
+        }),
         list_v(vec![str_v("hi")])
     );
     assert_eq!(
-        call_pkg(&reg, "list", "UniqueItems", &[&open_two]),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "UniqueItems",
+            args: &[&open_two]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert_eq!(
-        call_pkg(&reg, "list", "UniqueItems", &[&open_dup]),
-        MaterializedValue::bool(false)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "UniqueItems",
+            args: &[&open_dup]
+        }),
+        MaterializedValue::Bool(Some(false))
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "list",
-            "Contains",
-            &[&list_v(vec![open_one.clone()]), &list_v(vec![int_v(1)])]
-        ),
-        MaterializedValue::bool(true)
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "Contains",
+            args: &[&list_v(vec![open_one.clone()]), &list_v(vec![int_v(1)])]
+        }),
+        MaterializedValue::Bool(Some(true))
     );
     assert_eq!(
-        call_pkg(&reg, "list", "Reverse", &[&open_two]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "list",
+            sym: "Reverse",
+            args: &[&open_two]
+        }),
         list_v(vec![int_v(2), int_v(1)])
     );
 
@@ -1492,39 +2141,59 @@ fn open_list_and_yaml_plain_scalar_parity() {
         MaterializedValue::Struct(MaterializedStruct::new().with_field("k", open_empty));
     let obj_one = MaterializedValue::Struct(MaterializedStruct::new().with_field("k", open_one));
     assert_eq!(
-        call_pkg(&reg, "encoding/json", "Marshal", &[&obj_empty]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "Marshal",
+            args: &[&obj_empty]
+        }),
         str_v(r#"{"k":[]}"#)
     );
     assert_eq!(
-        call_pkg(&reg, "encoding/json", "Marshal", &[&obj_one]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "Marshal",
+            args: &[&obj_one]
+        }),
         str_v(r#"{"k":[1]}"#)
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "encoding/json",
-            "MarshalStream",
-            &[&list_v(vec![obj_empty.clone()])]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/json",
+            sym: "MarshalStream",
+            args: &[&list_v(vec![obj_empty.clone()])]
+        }),
         str_v("{\"k\":[]}\n")
     );
 
     // yaml.Marshal / yaml.MarshalStream with open lists
     assert_eq!(
-        call_pkg(&reg, "encoding/yaml", "Marshal", &[&obj_empty]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/yaml",
+            sym: "Marshal",
+            args: &[&obj_empty]
+        }),
         str_v("k: []\n")
     );
     assert_eq!(
-        call_pkg(&reg, "encoding/yaml", "Marshal", &[&obj_one]),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/yaml",
+            sym: "Marshal",
+            args: &[&obj_one]
+        }),
         str_v("k:\n  - 1\n")
     );
     assert_eq!(
-        call_pkg(
-            &reg,
-            "encoding/yaml",
-            "MarshalStream",
-            &[&list_v(vec![obj_empty])]
-        ),
+        call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "encoding/yaml",
+            sym: "MarshalStream",
+            args: &[&list_v(vec![obj_empty])]
+        }),
         str_v("k: []\n")
     );
 
@@ -1541,7 +2210,12 @@ fn open_list_and_yaml_plain_scalar_parity() {
             .with_field("g", str_v(": bar"))
             .with_field("h", str_v("? bar")),
     );
-    let yaml_out = call_pkg(&reg, "encoding/yaml", "Marshal", &[&plain_obj]);
+    let yaml_out = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "encoding/yaml",
+        sym: "Marshal",
+        args: &[&plain_obj],
+    });
     assert_eq!(
         yaml_out,
         str_v(
@@ -1556,7 +2230,12 @@ fn open_list_and_yaml_plain_scalar_parity() {
              h: \"? bar\"\n"
         )
     );
-    let roundtrip = call_pkg(&reg, "encoding/yaml", "Unmarshal", &[&yaml_out]);
+    let roundtrip = call_pkg(CallPkgArgs {
+        reg: &reg,
+        pkg: "encoding/yaml",
+        sym: "Unmarshal",
+        args: &[&yaml_out],
+    });
     assert_eq!(field(&roundtrip, "opt"), str_v("--ipc=host"));
     assert_eq!(field(&roundtrip, "a"), str_v("-foo"));
     assert_eq!(field(&roundtrip, "b"), str_v("?foo"));

@@ -126,10 +126,26 @@ fn seconds(value: Option<&serde_json::Value>) -> u64 {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuthInHeader {
+    Yes,
+    No,
+}
+
+/// The `Insecure` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Insecure {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl RegistryOAuth {
     /// The endpoints of `host` (`host[:port]`), over plain HTTP if `insecure`.
     #[must_use]
-    pub fn new(host: &str, insecure: bool) -> Self {
+    pub fn new(host: &str, insecure: Insecure) -> Self {
+        let insecure = matches!(insecure, Insecure::Yes);
         Self::with_agent(http_agent(), if insecure { "http" } else { "https" }, host)
     }
 
@@ -260,8 +276,8 @@ impl RegistryOAuth {
     /// as `oauth2` does when it does not yet know the server's style.
     fn retrieve_token(&self, form: &[(&str, &str)]) -> Result<RegistryLogin, TokenError> {
         let mut token = self
-            .token_request(form, true)
-            .or_else(|_| self.token_request(form, false))?;
+            .token_request(form, AuthInHeader::Yes)
+            .or_else(|_| self.token_request(form, AuthInHeader::No))?;
         if token.refresh_token.is_empty()
             && let Some((_, refresh)) = form.iter().find(|(k, _)| *k == "refresh_token")
         {
@@ -273,8 +289,9 @@ impl RegistryOAuth {
     fn token_request(
         &self,
         form: &[(&str, &str)],
-        auth_in_header: bool,
+        auth_in_header: AuthInHeader,
     ) -> Result<RegistryLogin, TokenError> {
+        let auth_in_header = matches!(auth_in_header, AuthInHeader::Yes);
         let mut request = self.agent.post(self.token_url());
         if auth_in_header {
             request = request.header("Authorization", EMPTY_CLIENT_BASIC);

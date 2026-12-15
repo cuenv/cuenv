@@ -15,9 +15,10 @@ base64.workspace = true
 indexmap.workspace = true
 rscue-core.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 
-# Keep pre-wired workspace dependencies untouched (`serde_json` is used in integration tests).
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

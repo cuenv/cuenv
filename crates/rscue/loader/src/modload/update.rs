@@ -13,6 +13,30 @@ use super::pkgload::latest_version;
 use super::requirements::{Requirements, Roots};
 use super::tidy::{modfile_from_requirements, read_published};
 use super::{Registry, TidyError};
+use crate::modload::tidy::ModfileFromRequirementsArgs;
+
+/// Arguments for [`update_versions`].
+pub struct UpdateVersionsArgs<
+    'a0,
+    'a1,
+    'a2,
+    'a3,
+    'a4,
+    Impl0: FileSystem,
+    Impl1: ModFileParser,
+    Impl2: Registry,
+> {
+    /// The `fs` argument.
+    pub fs: &'a0 Impl0,
+    /// The `parser` argument.
+    pub parser: &'a1 Impl1,
+    /// The `root` argument.
+    pub root: &'a2 Path,
+    /// The `registry` argument.
+    pub registry: &'a3 Impl2,
+    /// The `queries` argument.
+    pub queries: &'a4 [String],
+}
 
 /// Ports Go's `modload.UpdateVersions`, selecting the requested dependencies by MVS.
 ///
@@ -24,18 +48,34 @@ use super::{Registry, TidyError};
 ///
 /// Returns an error if update versions fails.
 pub fn update_versions(
-    fs: &impl FileSystem,
-    parser: &impl ModFileParser,
-    root: &Path,
-    registry: &impl Registry,
-    queries: &[String],
+    UpdateVersionsArgs {
+        fs,
+        parser,
+        root,
+        registry,
+        queries,
+    }: UpdateVersionsArgs<
+        '_,
+        '_,
+        '_,
+        '_,
+        '_,
+        impl FileSystem,
+        impl ModFileParser,
+        impl Registry,
+    >,
 ) -> Result<ModuleFile, TidyError> {
     let file = read_published(fs, parser, root)?;
     let main = module::new_version(&tidy_module_path(&file), "").map_err(|error| {
         TidyError::from(error).with_context(format!("{MODULE_FILE}: invalid module path: "))
     })?;
     let mut roots = Roots::from_file(&file)?;
-    let updates = resolve_update_versions(registry, &roots, &main, queries)?;
+    let updates = resolve_update_versions(ResolveUpdateVersionsArgs {
+        registry,
+        roots: &roots,
+        main: &main,
+        queries,
+    })?;
     let mut by_path: BTreeMap<_, &Version> = BTreeMap::new();
     for update in &updates {
         if let Some(previous) = by_path.insert(update.path(), update)
@@ -80,21 +120,30 @@ pub fn update_versions(
         }
     }
     roots.versions = build_list(selected, &main)?;
-    Ok(modfile_from_requirements(
-        &file,
-        &roots,
-        &BTreeMap::new(),
-        &roots.defaults,
-        None,
-    ))
+    Ok(modfile_from_requirements(ModfileFromRequirementsArgs {
+        base: &file,
+        roots: &roots,
+        versions: &BTreeMap::new(),
+        defaults: &roots.defaults,
+        replaces: None,
+    }))
+}
+
+struct ResolveUpdateVersionsArgs<'a0, 'a1, 'a2, 'a3, Impl0: Registry> {
+    registry: &'a0 Impl0,
+    roots: &'a1 Roots,
+    main: &'a2 Version,
+    queries: &'a3 [String],
 }
 
 /// Ports Go's `modload.resolveUpdateVersions`, validating the requested versions.
 fn resolve_update_versions(
-    registry: &impl Registry,
-    roots: &Roots,
-    main: &Version,
-    queries: &[String],
+    ResolveUpdateVersionsArgs {
+        registry,
+        roots,
+        main,
+        queries,
+    }: ResolveUpdateVersionsArgs<'_, '_, '_, '_, impl Registry>,
 ) -> Result<Vec<Version>, TidyError> {
     let updates = queries
         .iter()

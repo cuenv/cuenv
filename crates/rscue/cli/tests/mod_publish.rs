@@ -50,7 +50,21 @@ fn command(dir: &Path, registry: &str, scratch: &Path) -> Command {
     command
 }
 
-fn assert_output(output: Output, code: i32, stdout: &str, stderr: &str) {
+struct AssertOutputArgs<'a0, 'a1> {
+    output: Output,
+    code: i32,
+    stdout: &'a0 str,
+    stderr: &'a1 str,
+}
+
+fn assert_output(
+    AssertOutputArgs {
+        output,
+        code,
+        stdout,
+        stderr,
+    }: AssertOutputArgs<'_, '_>,
+) {
     assert_eq!(
         (
             output.status.code(),
@@ -69,15 +83,15 @@ fn publish_dry_run_prints_short_reference_without_contacting_registry() {
 
     for flag in ["--dry-run", "-n"] {
         let output = run(dir.path(), &registry, &["mod", "publish", flag, VERSION]);
-        assert_output(
+        assert_output(AssertOutputArgs {
             output,
-            0,
-            &format!(
+            code: 0,
+            stdout: &format!(
                 "dry-run published {MODULE}@{VERSION} to {}/{MODULE}:{VERSION}\n",
                 registry.host()
             ),
-            "",
-        );
+            stderr: "",
+        });
     }
     assert_eq!(registry.requests(), [] as [std::string::String; 0]);
 }
@@ -94,12 +108,12 @@ fn publish_out_writes_a_readable_oci_image_layout() {
         &registry,
         &["mod", "publish", "--out", "../image", VERSION],
     );
-    assert_output(
+    assert_output(AssertOutputArgs {
         output,
-        0,
-        "wrote image for example.com/publish@v0.1.0 to ../image\n",
-        "",
-    );
+        code: 0,
+        stdout: "wrote image for example.com/publish@v0.1.0 to ../image\n",
+        stderr: "",
+    });
     let image = dir.path().join("image");
     assert_eq!(
         fs::read_to_string(image.join("oci-layout")).unwrap(),
@@ -174,7 +188,12 @@ fn publish_rejects_a_dirty_git_tree() {
     .unwrap();
 
     let output = run(dir.path(), &registry, &["mod", "publish", "-n", VERSION]);
-    assert_output(output, 1, "", "VCS state is not clean\n");
+    assert_output(AssertOutputArgs {
+        output,
+        code: 1,
+        stdout: "",
+        stderr: "VCS state is not clean\n",
+    });
     assert_eq!(registry.requests(), [] as [std::string::String; 0]);
 }
 
@@ -197,7 +216,12 @@ fn publish_json_matches_go_format_and_escaping() {
          \t\t\"cue.mod/module.cue\"\n\t]\n}}\n",
         registry.host()
     );
-    assert_output(output, 0, &expected, "");
+    assert_output(AssertOutputArgs {
+        output,
+        code: 0,
+        stdout: &expected,
+        stderr: "",
+    });
     assert_eq!(registry.requests(), [] as [std::string::String; 0]);
 }
 
@@ -210,23 +234,33 @@ fn publish_is_idempotent_and_rejects_changed_content_at_the_same_version() {
     let args = ["mod", "publish", VERSION];
     let expected = format!("published {MODULE}@{VERSION} to {host}/{MODULE}:{VERSION}\n");
 
-    assert_output(run(dir.path(), &registry, &args), 0, &expected, "");
-    assert_output(run(dir.path(), &registry, &args), 0, &expected, "");
+    assert_output(AssertOutputArgs {
+        output: run(dir.path(), &registry, &args),
+        code: 0,
+        stdout: &expected,
+        stderr: "",
+    });
+    assert_output(AssertOutputArgs {
+        output: run(dir.path(), &registry, &args),
+        code: 0,
+        stdout: &expected,
+        stderr: "",
+    });
 
     fs::write(
         dir.path().join("data.cue"),
         "package example\n\nvalue: 43\n",
     )
     .unwrap();
-    assert_output(
-        run(dir.path(), &registry, &args),
-        1,
-        "",
-        &format!(
+    assert_output(AssertOutputArgs {
+        output: run(dir.path(), &registry, &args),
+        code: 1,
+        stdout: "",
+        stderr: &format!(
             "cannot put module \"{MODULE}@{VERSION}\" to registry \"{host}\": cannot tag {MODULE}@{VERSION}: \
              403 Forbidden: requested access to the resource is denied: cannot overwrite tag\n"
         ),
-    );
+    });
 }
 
 #[test]
@@ -235,15 +269,15 @@ fn export_fetches_a_module_published_by_rscue() {
     let registry = MockRegistry::start();
     let provider = dir.path().join("provider");
     write_module(&provider, "self");
-    assert_output(
-        run(&provider, &registry, &["mod", "publish", VERSION]),
-        0,
-        &format!(
+    assert_output(AssertOutputArgs {
+        output: run(&provider, &registry, &["mod", "publish", VERSION]),
+        code: 0,
+        stdout: &format!(
             "published {MODULE}@{VERSION} to {}/{MODULE}:{VERSION}\n",
             registry.host()
         ),
-        "",
-    );
+        stderr: "",
+    });
 
     let consumer = dir.path().join("consumer");
     fs::create_dir_all(consumer.join("cue.mod")).unwrap();
@@ -260,12 +294,12 @@ fn export_fetches_a_module_published_by_rscue() {
     )
     .unwrap();
     let before_fetch = registry.recorded_requests().len();
-    assert_output(
-        run(&consumer, &registry, &["export"]),
-        0,
-        "{\n    \"result\": 42\n}\n",
-        "",
-    );
+    assert_output(AssertOutputArgs {
+        output: run(&consumer, &registry, &["export"]),
+        code: 0,
+        stdout: "{\n    \"result\": 42\n}\n",
+        stderr: "",
+    });
     let requests = registry.recorded_requests();
     let manifest = requests[before_fetch..]
         .iter()
@@ -293,12 +327,12 @@ fn publish_reports_a_missing_registry_config_before_looking_for_the_module() {
         "file:registry.cue",
         &["mod", "publish", "-n", VERSION],
     );
-    assert_output(
+    assert_output(AssertOutputArgs {
         output,
-        1,
-        "",
-        "open registry.cue: no such file or directory\n",
-    );
+        code: 1,
+        stdout: "",
+        stderr: "open registry.cue: no such file or directory\n",
+    });
 }
 
 #[test]
@@ -327,14 +361,14 @@ fn publish_dry_run_surfaces_invalid_registry_logins() {
         .args(["mod", "publish", "-n", VERSION])
         .output()
         .unwrap();
-        assert_output(
+        assert_output(AssertOutputArgs {
             output,
-            1,
-            "",
-            &format!(
+            code: 1,
+            stdout: "",
+            stderr: &format!(
                 "cannot put module \"{MODULE}@{VERSION}\": cannot load CUE registry logins: {reason}\n"
             ),
-        );
+        });
     }
     assert_eq!(registry.requests(), [] as [std::string::String; 0]);
 }
@@ -349,12 +383,12 @@ fn malformed_inline_registry_config_has_go_diagnostics() {
         &["mod", "resolve", "example.com/publish@v0.1.0"][..],
         &["login"][..],
     ] {
-        assert_output(
-            run_with_registry(dir.path(), "inline:{", args),
-            1,
-            "",
-            "bad value for registry: invalid registry configuration file: expected '}', found 'EOF'\n",
-        );
+        assert_output(AssertOutputArgs {
+            output: run_with_registry(dir.path(), "inline:{", args),
+            code: 1,
+            stdout: "",
+            stderr: "bad value for registry: invalid registry configuration file: expected '}', found 'EOF'\n",
+        });
     }
 }
 
@@ -369,12 +403,12 @@ fn unknown_default_registry_field_has_go_diagnostics() {
         &["mod", "resolve", "example.com/publish@v0.1.0"][..],
         &["login"][..],
     ] {
-        assert_output(
-            run_with_registry(dir.path(), registry, args),
-            1,
-            "",
-            "bad value for registry: invalid configuration file: defaultRegistry.bogus: field not allowed\n",
-        );
+        assert_output(AssertOutputArgs {
+            output: run_with_registry(dir.path(), registry, args),
+            code: 1,
+            stdout: "",
+            stderr: "bad value for registry: invalid configuration file: defaultRegistry.bogus: field not allowed\n",
+        });
     }
 }
 
@@ -425,14 +459,14 @@ fn trailing_brace_in_module_metadata_has_go_diagnostics() {
             (&["export"][..], "./"),
             (&["vet", "-c=false"][..], "./"),
         ] {
-            assert_output(
-                run_with_registry(dir.path(), "none", args),
-                1,
-                "",
-                &format!(
+            assert_output(AssertOutputArgs {
+                output: run_with_registry(dir.path(), "none", args),
+                code: 1,
+                stdout: "",
+                stderr: &format!(
                     "invalid module file syntax: expected 'EOF', found '}}':\n    {prefix}cue.mod/{file}:{line}:1\n"
                 ),
-            );
+            });
         }
         if file == "local-module.cue" {
             fs::remove_file(dir.path().join("cue.mod").join(file)).unwrap();
@@ -448,15 +482,15 @@ fn publish_reports_a_forbidden_token_response_as_an_http_error() {
     registry.require_bearer_token("required");
     registry.deny_token_requests("no");
 
-    assert_output(
-        run(dir.path(), &registry, &["mod", "publish", VERSION]),
-        1,
-        "",
-        &format!(
+    assert_output(AssertOutputArgs {
+        output: run(dir.path(), &registry, &["mod", "publish", VERSION]),
+        code: 1,
+        stdout: "",
+        stderr: &format!(
             "cannot put module \"{MODULE}@{VERSION}\" to registry \"{}\": 403 Forbidden: no\n",
             registry.host()
         ),
-    );
+    });
 }
 
 #[test]
@@ -468,15 +502,15 @@ fn publish_reports_an_oci_error_body_from_the_token_server_verbatim() {
     let body = r#"{"errors": [{"code": "UNAUTHORIZED", "message": "bad creds"}]}"#;
     registry.deny_token_requests(body);
 
-    assert_output(
-        run(dir.path(), &registry, &["mod", "publish", VERSION]),
-        1,
-        "",
-        &format!(
+    assert_output(AssertOutputArgs {
+        output: run(dir.path(), &registry, &["mod", "publish", VERSION]),
+        code: 1,
+        stdout: "",
+        stderr: &format!(
             "cannot put module \"{MODULE}@{VERSION}\" to registry \"{}\": 403 Forbidden: {body}\n",
             registry.host()
         ),
-    );
+    });
 }
 
 #[test]
@@ -487,16 +521,16 @@ fn publish_reports_a_freshly_issued_token_rejection_as_forbidden() {
     registry.require_bearer_token("required");
     registry.set_issued_token("rejected");
 
-    assert_output(
-        run(dir.path(), &registry, &["mod", "publish", VERSION]),
-        1,
-        "",
-        &format!(
+    assert_output(AssertOutputArgs {
+        output: run(dir.path(), &registry, &["mod", "publish", VERSION]),
+        code: 1,
+        stdout: "",
+        stderr: &format!(
             "cannot put module \"{MODULE}@{VERSION}\" to registry \"{}\": \
              403 Forbidden: unauthorized response with freshly acquired auth token\n",
             registry.host()
         ),
-    );
+    });
 }
 
 #[test]
@@ -507,15 +541,15 @@ fn publish_requests_push_scope_then_empty_scope_after_an_unscoped_challenge() {
     registry.require_bearer_token_for_push("required");
     registry.require_token_credentials(TokenCredential::basic("test", "secret"));
 
-    assert_output(
-        run(dir.path(), &registry, &["mod", "publish", VERSION]),
-        1,
-        "",
-        &format!(
+    assert_output(AssertOutputArgs {
+        output: run(dir.path(), &registry, &["mod", "publish", VERSION]),
+        code: 1,
+        stdout: "",
+        stderr: &format!(
             "cannot put module \"{MODULE}@{VERSION}\" to registry \"{}\": 401 Unauthorized: {{}}\n",
             registry.host()
         ),
-    );
+    });
     let requests = registry.recorded_requests();
     let trace: Vec<_> = requests
         .iter()
@@ -549,11 +583,11 @@ fn trailing_brace_in_a_cue_file_has_go_diagnostics() {
     .unwrap();
 
     for args in [&["export"][..], &["vet", "-c=false"][..]] {
-        assert_output(
-            run_with_registry(dir.path(), "none", args),
-            1,
-            "",
-            "expected 'EOF', found '}':\n    ./data.cue:3:1\n",
-        );
+        assert_output(AssertOutputArgs {
+            output: run_with_registry(dir.path(), "none", args),
+            code: 1,
+            stdout: "",
+            stderr: "expected 'EOF', found '}':\n    ./data.cue:3:1\n",
+        });
     }
 }

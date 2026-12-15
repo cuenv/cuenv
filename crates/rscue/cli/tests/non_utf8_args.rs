@@ -40,8 +40,22 @@ fn rscue(dir: &Path, args: &[&[u8]]) -> Output {
         .unwrap()
 }
 
+struct AssertOutputArgs<'a0, 'a1, 'a2> {
+    output: &'a0 Output,
+    code: i32,
+    stdout: &'a1 [u8],
+    stderr: &'a2 [u8],
+}
+
 #[track_caller]
-fn assert_output(output: &Output, code: i32, stdout: &[u8], stderr: &[u8]) {
+fn assert_output(
+    AssertOutputArgs {
+        output,
+        code,
+        stdout,
+        stderr,
+    }: AssertOutputArgs<'_, '_, '_>,
+) {
     assert_eq!(
         (
             output.status.code(),
@@ -137,7 +151,12 @@ fn invalid_arguments_report_their_bytes_as_cue_does() {
     for (args, stderr) in cases {
         let dir = workspace();
         let output = rscue(dir.path(), args);
-        assert_output(&output, 1, b"", stderr);
+        assert_output(AssertOutputArgs {
+            output: &output,
+            code: 1,
+            stdout: b"",
+            stderr,
+        });
         assert_eq!(
             fs::read_to_string(dir.path().join("cue.mod/module.cue")).unwrap(),
             MODULE
@@ -171,7 +190,12 @@ fn invalid_bytes_become_replacement_characters_in_values() {
         dir.path(),
         &[b"mod", b"edit", b"--replace", b"a.com@v0=./d\xff\xff"],
     );
-    assert_output(&output, 0, b"", b"");
+    assert_output(AssertOutputArgs {
+        output: &output,
+        code: 0,
+        stdout: b"",
+        stderr: b"",
+    });
     assert_eq!(
         fs::read_to_string(dir.path().join("cue.mod/local-module.cue")).unwrap(),
         "deps: \"a.com@v0\": replaceWith: \"./d\u{fffd}\"\n"
@@ -179,10 +203,10 @@ fn invalid_bytes_become_replacement_characters_in_values() {
 
     // A tag value becomes one U+FFFD for each bad byte.
     let output = rscue(dir.path(), &[b"export", b"-t", b"x=a\xff\xffb"]);
-    assert_output(
-        &output,
-        0,
-        "{\n    \"x\": \"a\u{fffd}\u{fffd}b\"\n}\n".as_bytes(),
-        b"",
-    );
+    assert_output(AssertOutputArgs {
+        output: &output,
+        code: 0,
+        stdout: "{\n    \"x\": \"a\u{fffd}\u{fffd}b\"\n}\n".as_bytes(),
+        stderr: b"",
+    });
 }

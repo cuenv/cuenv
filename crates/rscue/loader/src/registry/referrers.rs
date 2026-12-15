@@ -12,6 +12,10 @@ use super::{
 use crate::auth::read_http_body;
 use crate::auth::scope::Scope;
 use crate::error::LoaderError;
+use crate::registry::{
+    CheckOciGetArgs, OciGetErrorArgs, UreqOciRegistryClientGetOciResponseArgs,
+    UreqOciRegistryClientGetWithOciAuthArgs, UreqOciRegistryClientSendOciGetArgs,
+};
 
 const IMAGE_INDEX: &str = "application/vnd.oci.image.index.v1+json";
 
@@ -43,7 +47,13 @@ impl UreqOciRegistryClient {
                 return Err(tags_error(loc, "repeated pagination URL".to_owned()));
             }
             let (bytes, headers, response_url) =
-                match self.get_with_oci_auth(loc, &next, scope, OciGet::Manifest, None) {
+                match self.get_with_oci_auth(UreqOciRegistryClientGetWithOciAuthArgs {
+                    loc,
+                    url: &next,
+                    required: scope,
+                    resource: OciGet::Manifest,
+                    lookup: None,
+                }) {
                     Ok(response) => response,
                     Err(LoaderError::RegistryError {
                         status: Some(404), ..
@@ -84,7 +94,13 @@ impl UreqOciRegistryClient {
         let tag = fallback_tag(loc, subject)?;
         let url = format!("{}/referrers/{subject}", repository_url(loc));
         let pull = Scope::repository_pull(&loc.repository);
-        match self.get_oci_response(loc, &url, &pull, OciGet::Manifest, None) {
+        match self.get_oci_response(UreqOciRegistryClientGetOciResponseArgs {
+            loc,
+            url: &url,
+            required: &pull,
+            resource: OciGet::Manifest,
+            lookup: None,
+        }) {
             Ok(_) => return Ok(()), // The registry maintains the index itself.
             Err(LoaderError::RegistryError {
                 status: Some(404), ..
@@ -141,7 +157,12 @@ impl UreqOciRegistryClient {
     ) -> Result<Option<Vec<u8>>, LoaderError> {
         let url = format!("{}/manifests/{tag}", repository_url(loc));
         let scope = Scope::repository_pull(&loc.repository);
-        let mut response = self.send_oci_get(loc, &url, &scope, OciGet::Manifest)?;
+        let mut response = self.send_oci_get(UreqOciRegistryClientSendOciGetArgs {
+            loc,
+            url: &url,
+            required: &scope,
+            resource: OciGet::Manifest,
+        })?;
         let status = response.status();
         if !status.is_success() {
             let body = read_http_body(&mut response, 64 * 1024).unwrap_or_default();
@@ -149,9 +170,20 @@ impl UreqOciRegistryClient {
             if has_wire_error(&body, response.headers(), "MANIFEST_UNKNOWN") {
                 return Ok(None);
             }
-            return Err(oci_get_error(loc, status, &body, response.headers(), None));
+            return Err(oci_get_error(OciGetErrorArgs {
+                loc,
+                status,
+                body: &body,
+                headers: response.headers(),
+                lookup: None,
+            }));
         }
-        let response = check_oci_get(loc, response, OciGet::Manifest, None)?;
+        let response = check_oci_get(CheckOciGetArgs {
+            loc,
+            response,
+            resource: OciGet::Manifest,
+            lookup: None,
+        })?;
         let raw =
             read_raw_manifest(loc, response, tag).map_err(|error| error.into_loader_error())?;
         Ok(Some(raw.bytes))

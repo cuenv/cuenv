@@ -50,26 +50,63 @@ pub enum HirError {
     },
 }
 
+/// Arguments for [`emit_error`].
+pub(crate) struct EmitErrorArgs<'a0, D: DiagnosticSink, Impl0: Into<String>> {
+    /// The `diags` argument.
+    pub(crate) diags: &'a0 mut D,
+    /// The `code` argument.
+    pub(crate) code: &'static str,
+    /// The `span` argument.
+    pub(crate) span: Span,
+    /// The `message` argument.
+    pub(crate) message: Impl0,
+}
+
 /// Emits an error diagnostic with an attached HIR diagnostic code.
 #[inline]
 pub(crate) fn emit_error<D: DiagnosticSink>(
-    diags: &mut D,
-    code: &'static str,
-    span: Span,
-    message: impl Into<String>,
+    EmitErrorArgs {
+        diags,
+        code,
+        span,
+        message,
+    }: EmitErrorArgs<'_, D, impl Into<String>>,
 ) {
     diags.emit(Diagnostic::error(span, message).with_code(code));
+}
+
+/// Arguments for [`emit_error_with_prev`].
+pub(crate) struct EmitErrorWithPrevArgs<
+    'a0,
+    D: DiagnosticSink,
+    Impl0: Into<String>,
+    Impl1: Into<String>,
+> {
+    /// The `diags` argument.
+    pub(crate) diags: &'a0 mut D,
+    /// The `code` argument.
+    pub(crate) code: &'static str,
+    /// The `span` argument.
+    pub(crate) span: Span,
+    /// The `message` argument.
+    pub(crate) message: Impl0,
+    /// The `prev_span` argument.
+    pub(crate) prev_span: Span,
+    /// The `prev_message` argument.
+    pub(crate) prev_message: Impl1,
 }
 
 /// Emits an error diagnostic with a code and a secondary span pointing to a prior declaration.
 #[inline]
 pub(crate) fn emit_error_with_prev<D: DiagnosticSink>(
-    diags: &mut D,
-    code: &'static str,
-    span: Span,
-    message: impl Into<String>,
-    prev_span: Span,
-    prev_message: impl Into<String>,
+    EmitErrorWithPrevArgs {
+        diags,
+        code,
+        span,
+        message,
+        prev_span,
+        prev_message,
+    }: EmitErrorWithPrevArgs<'_, D, impl Into<String>, impl Into<String>>,
 ) {
     let mut diag = Diagnostic::error(span, message).with_code(code);
     if !prev_span.is_dummy() {

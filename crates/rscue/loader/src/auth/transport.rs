@@ -130,6 +130,23 @@ pub fn transport_error(uri: &Uri, error: &ureq::Error) -> String {
     error.to_string()
 }
 
+/// Arguments for [`send`].
+pub struct RegistryAuthSendArgs<
+    'a0,
+    'a1,
+    'a2,
+    Impl0: FnMut(Option<&str>) -> Result<Response<ureq::Body>, LoaderError>,
+> {
+    /// The `scheme` argument.
+    pub(crate) scheme: &'a0 str,
+    /// The `host` argument.
+    pub(crate) host: &'a1 str,
+    /// The `required` argument.
+    pub(crate) required: &'a2 Scope,
+    /// The `send` argument.
+    pub(crate) send: Impl0,
+}
+
 impl RegistryAuth {
     pub(crate) fn new(env: Environment, agent: Agent) -> Self {
         Self {
@@ -208,10 +225,17 @@ impl RegistryAuth {
     /// the given `Authorization` header value, and may be called twice.
     pub(crate) fn send(
         &self,
-        scheme: &str,
-        host: &str,
-        required: &Scope,
-        mut send: impl FnMut(Option<&str>) -> Result<Response<ureq::Body>, LoaderError>,
+        RegistryAuthSendArgs {
+            scheme,
+            host,
+            required,
+            mut send,
+        }: RegistryAuthSendArgs<
+            '_,
+            '_,
+            '_,
+            impl FnMut(Option<&str>) -> Result<Response<ureq::Body>, LoaderError>,
+        >,
     ) -> Result<Response<ureq::Body>, LoaderError> {
         let sources = self.sources().map_err(auth_error)?;
         let slot = Arc::clone(lock(&self.hosts).entry(host.to_owned()).or_default());
@@ -246,7 +270,12 @@ impl RegistryAuth {
             return Ok(response);
         };
         let (header, token_acquired) =
-            lock(&auth.oci).answer_challenge(&self.agent, host, challenge, required)?;
+            lock(&auth.oci).answer_challenge(OciHostAnswerChallengeArgs {
+                agent: &self.agent,
+                host,
+                challenge,
+                required,
+            })?;
         let Some(header) = header else {
             return Ok(response);
         };
@@ -290,6 +319,21 @@ impl RegistryAuth {
     }
 }
 
+struct OciHostAnswerChallengeArgs<'a0, 'a1, 'a2> {
+    agent: &'a0 Agent,
+    host: &'a1 str,
+    challenge: Challenge,
+    required: &'a2 Scope,
+}
+
+struct OciHostAcquireAccessTokenArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    agent: &'a0 Agent,
+    host: &'a1 str,
+    challenge: &'a2 Challenge,
+    required: &'a3 Scope,
+    want: &'a4 Scope,
+}
+
 impl OciHost {
     /// The header to send up front (Go `setAuthorization`).
     fn authorization(
@@ -313,30 +357,39 @@ impl OciHost {
         if self.refresh_token.is_empty() {
             return Ok(None);
         }
-        let token =
-            self.acquire_access_token(agent, host, &challenge, required, &Scope::default())?;
+        let token = self.acquire_access_token(OciHostAcquireAccessTokenArgs {
+            agent,
+            host,
+            challenge: &challenge,
+            required,
+            want: &Scope::default(),
+        })?;
         Ok(Some(format!("Bearer {token}")))
     }
 
     /// The header to retry with after a 401 challenge, and whether a token was acquired for it
     /// (Go `setAuthorizationFromChallenge`).
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "kept for readability or API shape; see the lint's documentation"
-    )]
     fn answer_challenge(
         &mut self,
-        agent: &Agent,
-        host: &str,
-        challenge: Challenge,
-        required: &Scope,
+        OciHostAnswerChallengeArgs {
+            agent,
+            host,
+            challenge,
+            required,
+        }: OciHostAnswerChallengeArgs<'_, '_, '_>,
     ) -> Result<(Option<String>, bool), LoaderError> {
         self.challenge = Some(challenge.clone());
         if challenge.scheme != "bearer" {
             return Ok((self.basic_header.clone(), false));
         }
         let scope = Scope::parse(challenge.params.get("scope").map_or("", String::as_str));
-        let token = self.acquire_access_token(agent, host, &challenge, &scope, required)?;
+        let token = self.acquire_access_token(OciHostAcquireAccessTokenArgs {
+            agent,
+            host,
+            challenge: &challenge,
+            required: &scope,
+            want: required,
+        })?;
         Ok((Some(format!("Bearer {token}")), true))
     }
 
@@ -344,18 +397,26 @@ impl OciHost {
     /// (Go `acquireAccessToken`).
     fn acquire_access_token(
         &mut self,
-        agent: &Agent,
-        host: &str,
-        challenge: &Challenge,
-        required: &Scope,
-        want: &Scope,
+        OciHostAcquireAccessTokenArgs {
+            agent,
+            host,
+            challenge,
+            required,
+            want,
+        }: OciHostAcquireAccessTokenArgs<'_, '_, '_, '_, '_>,
     ) -> Result<String, LoaderError> {
         let request = |scope: &Scope| {
             let credentials = TokenCredentials {
                 refresh_token: &self.refresh_token,
                 basic_header: self.basic_header.as_deref(),
             };
-            token_request(agent, host, challenge, scope, &credentials)
+            token_request(TokenRequestArgs {
+                agent,
+                host,
+                challenge,
+                scope,
+                credentials: &credentials,
+            })
         };
         let mut scope = required.union(want);
         let token = match request(&scope) {
@@ -427,14 +488,24 @@ impl TokenRequestError {
     }
 }
 
+struct TokenRequestArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5> {
+    agent: &'a0 Agent,
+    host: &'a1 str,
+    challenge: &'a2 Challenge,
+    scope: &'a3 Scope,
+    credentials: &'a4 TokenCredentials<'a5>,
+}
+
 /// Asks the challenge's realm for a token (Go `acquireToken`): a refresh grant when there is a
 /// refresh token (falling back on 404), else a GET, with Basic credentials if any.
 fn token_request(
-    agent: &Agent,
-    host: &str,
-    challenge: &Challenge,
-    scope: &Scope,
-    credentials: &TokenCredentials<'_>,
+    TokenRequestArgs {
+        agent,
+        host,
+        challenge,
+        scope,
+        credentials,
+    }: TokenRequestArgs<'_, '_, '_, '_, '_, '_>,
 ) -> Result<WireToken, TokenRequestError> {
     let realm = challenge
         .params

@@ -6,9 +6,12 @@ use rscue_core::value::{
     MaterializedValue, ValidatorConstraint, ValidatorError, ValueKind, ValueView,
 };
 
-use crate::helpers::{materialize_view, require_bytes_or_str, validate_against_schema};
+use crate::helpers::{
+    ConcreteRequired, materialize_view, require_bytes_or_str, validate_against_schema,
+};
 use crate::traits::{
-    DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage, ZeroArgValidatorBuiltin,
+    DefaultStdlibPackage, ParameterizedValidatorBuiltin, ParameterizedValidatorBuiltinNewArgs,
+    StdlibPackage, ZeroArgValidatorBuiltin, ZeroArgValidatorBuiltinNewArgs,
 };
 use crate::yaml::{
     is_valid_yaml, marshal_yaml, marshal_yaml_stream, parse_yaml_documents, unmarshal_yaml,
@@ -19,39 +22,45 @@ use crate::yaml::{
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("encoding/yaml")
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "encoding/yaml",
-            "Valid",
-            YamlValidValidator,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "encoding/yaml",
+                symbol: "Valid",
+                constraint: YamlValidValidator,
+                error_on_direct_false: false,
+            },
         ))
-        .with_fn("Marshal", 1, 1, marshal)
-        .with_fn("MarshalStream", 1, 1, marshal_stream)
-        .with_fn("Unmarshal", 1, 1, unmarshal)
-        .with_fn("UnmarshalStream", 1, 1, unmarshal_stream)
+        .with_fn("Marshal", 1..=1, marshal)
+        .with_fn("MarshalStream", 1..=1, marshal_stream)
+        .with_fn("Unmarshal", 1..=1, unmarshal)
+        .with_fn("UnmarshalStream", 1..=1, unmarshal_stream)
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "encoding/yaml",
-            "Validate",
-            1,
-            true,
-            |args| {
-                let schema = materialize_view(args[0])?;
-                Ok(Arc::new(YamlValidateConstraint {
-                    schema,
-                    concrete_required: true,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "encoding/yaml",
+                symbol: "Validate",
+                constraint_arity: 1,
+                error_on_direct_false: true,
+                factory: |args| {
+                    let schema = materialize_view(args[0])?;
+                    Ok(Arc::new(YamlValidateConstraint {
+                        schema,
+                        concrete_required: true,
+                    }))
+                },
             },
         ))
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "encoding/yaml",
-            "ValidatePartial",
-            1,
-            true,
-            |args| {
-                let schema = materialize_view(args[0])?;
-                Ok(Arc::new(YamlValidateConstraint {
-                    schema,
-                    concrete_required: false,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "encoding/yaml",
+                symbol: "ValidatePartial",
+                constraint_arity: 1,
+                error_on_direct_false: true,
+                factory: |args| {
+                    let schema = materialize_view(args[0])?;
+                    Ok(Arc::new(YamlValidateConstraint {
+                        schema,
+                        concrete_required: false,
+                    }))
+                },
             },
         ))
 }
@@ -105,7 +114,15 @@ impl ValidatorConstraint for YamlValidateConstraint {
         let data = require_bytes_or_str(value, self.name())?;
         let docs = parse_yaml_documents(data)?;
         for doc in &docs {
-            validate_against_schema(doc, &self.schema, self.concrete_required)?;
+            validate_against_schema(
+                doc,
+                &self.schema,
+                if self.concrete_required {
+                    ConcreteRequired::Yes
+                } else {
+                    ConcreteRequired::No
+                },
+            )?;
         }
         Ok(())
     }

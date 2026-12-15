@@ -268,6 +268,24 @@ pub struct FieldInfo {
     pub span: Span,
 }
 
+/// The `Optional` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Optional {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `Required` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Required {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl FieldInfo {
     /// Creates metadata for a regular concrete field.
     pub fn regular(label: impl Into<String>) -> Self {
@@ -301,14 +319,16 @@ impl FieldInfo {
 
     /// Marks the field as optional (`foo?: ...`).
     #[must_use]
-    pub fn optional(mut self, optional: bool) -> Self {
+    pub fn optional(mut self, optional: Optional) -> Self {
+        let optional = matches!(optional, Optional::Yes);
         self.is_optional = optional;
         self
     }
 
     /// Marks the field as required (`foo!: ...`).
     #[must_use]
-    pub fn required(mut self, required: bool) -> Self {
+    pub fn required(mut self, required: Required) -> Self {
+        let required = matches!(required, Required::Yes);
         self.is_required = required;
         self
     }
@@ -656,6 +676,15 @@ pub struct MaterializedStruct {
     pub is_closed: bool,
 }
 
+/// The `Closed` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closed {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl MaterializedStruct {
     /// Creates an empty open struct.
     #[must_use]
@@ -665,7 +694,8 @@ impl MaterializedStruct {
 
     /// Marks the struct as closed.
     #[must_use]
-    pub fn closed(mut self, closed: bool) -> Self {
+    pub fn closed(mut self, closed: Closed) -> Self {
+        let closed = matches!(closed, Closed::Yes);
         self.is_closed = closed;
         self
     }
@@ -785,13 +815,6 @@ pub enum MaterializedValue {
 }
 
 impl MaterializedValue {
-    /// Concrete boolean constructor.
-    #[inline]
-    #[must_use]
-    pub const fn bool(v: bool) -> Self {
-        Self::Bool(Some(v))
-    }
-
     /// Concrete integer constructor from `i64`.
     #[inline]
     #[must_use]
@@ -1185,7 +1208,7 @@ mod tests {
                 [s, n] => {
                     let v = self.as_validator(&[*n])?;
                     v.validate(*s)?;
-                    Ok(MaterializedValue::bool(true))
+                    Ok(MaterializedValue::Bool(Some(true)))
                 }
                 _ => Err(ValidatorError::new(
                     BottomKind::EvalError,
@@ -1223,11 +1246,11 @@ mod tests {
     fn value_view_struct_list_bound_disjunction_and_bottom() {
         let s = MaterializedValue::Struct(
             MaterializedStruct::new()
-                .closed(true)
+                .closed(Closed::Yes)
                 .with_attr(Attr::new("pkg", "demo", "@pkg(demo)").with_target(AttrTarget::Struct))
                 .with_field("name", MaterializedValue::string("rscue"))
                 .with_field_info(
-                    FieldInfo::regular("opt").optional(true),
+                    FieldInfo::regular("opt").optional(Optional::Yes),
                     MaterializedValue::Int(None),
                 )
                 .with_field_info(

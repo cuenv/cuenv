@@ -16,11 +16,20 @@ use rscue_conformance::{
     RscueEvalRunner, ScalingRunner,
 };
 
+struct BenchScenarioDepthsArgs<'a0, 'a1, 'a2, 'a3, 'a4, S: PerfScenario, R: ScalingRunner> {
+    group: &'a0 mut BenchmarkGroup<'a1, WallTime>,
+    runner: &'a2 R,
+    scenario: &'a3 S,
+    depths: &'a4 [usize],
+}
+
 fn bench_scenario_depths<S: PerfScenario, R: ScalingRunner>(
-    group: &mut BenchmarkGroup<'_, WallTime>,
-    runner: &R,
-    scenario: &S,
-    depths: &[usize],
+    BenchScenarioDepthsArgs {
+        group,
+        runner,
+        scenario,
+        depths,
+    }: BenchScenarioDepthsArgs<'_, '_, '_, '_, '_, S, R>,
 ) {
     for &depth in depths {
         let case = scenario.build_case(depth);
@@ -58,21 +67,66 @@ fn bench_issue_4512(c: &mut Criterion) {
     let embedded = Issue4512EmbeddedScenario;
     let union = Issue4512UnionScenario;
 
-    bench_scenario_depths(&mut group, &eval_runner, &fanin, &[4, 16, 40]);
-    bench_scenario_depths(&mut group, &eval_runner, &embedded, &[4, 16, 40]);
-    bench_scenario_depths(&mut group, &eval_runner, &union, &[4, 16, 30]);
+    bench_scenario_depths(BenchScenarioDepthsArgs {
+        group: &mut group,
+        runner: &eval_runner,
+        scenario: &fanin,
+        depths: &[4, 16, 40],
+    });
+    bench_scenario_depths(BenchScenarioDepthsArgs {
+        group: &mut group,
+        runner: &eval_runner,
+        scenario: &embedded,
+        depths: &[4, 16, 40],
+    });
+    bench_scenario_depths(BenchScenarioDepthsArgs {
+        group: &mut group,
+        runner: &eval_runner,
+        scenario: &union,
+        depths: &[4, 16, 30],
+    });
 
     if let Some(ref cli) = bin_runner {
-        bench_scenario_depths(&mut group, cli, &fanin, &[4, 40]);
-        bench_scenario_depths(&mut group, cli, &embedded, &[4, 40]);
-        bench_scenario_depths(&mut group, cli, &union, &[4, 30]);
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: cli,
+            scenario: &fanin,
+            depths: &[4, 40],
+        });
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: cli,
+            scenario: &embedded,
+            depths: &[4, 40],
+        });
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: cli,
+            scenario: &union,
+            depths: &[4, 30],
+        });
     }
 
     if has_go {
         // Restrict Go `cue` Criterion points to fast small depths (larger depths blow up >60s).
-        bench_scenario_depths(&mut group, &go, &fanin, &[4, 8]);
-        bench_scenario_depths(&mut group, &go, &embedded, &[4, 8]);
-        bench_scenario_depths(&mut group, &go, &union, &[4]);
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: &go,
+            scenario: &fanin,
+            depths: &[4, 8],
+        });
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: &go,
+            scenario: &embedded,
+            depths: &[4, 8],
+        });
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: &go,
+            scenario: &union,
+            depths: &[4],
+        });
     }
 
     group.finish();
@@ -91,17 +145,47 @@ fn bench_issue_4513(c: &mut Criterion) {
     let fwd = Issue4513OrderScenario::forward();
     let rev = Issue4513OrderScenario::reverse();
 
-    bench_scenario_depths(&mut group, &eval_runner, &fwd, &[8, 20, 50]);
-    bench_scenario_depths(&mut group, &eval_runner, &rev, &[8, 20, 50]);
+    bench_scenario_depths(BenchScenarioDepthsArgs {
+        group: &mut group,
+        runner: &eval_runner,
+        scenario: &fwd,
+        depths: &[8, 20, 50],
+    });
+    bench_scenario_depths(BenchScenarioDepthsArgs {
+        group: &mut group,
+        runner: &eval_runner,
+        scenario: &rev,
+        depths: &[8, 20, 50],
+    });
 
     if let Some(ref cli) = bin_runner {
-        bench_scenario_depths(&mut group, cli, &fwd, &[8, 50]);
-        bench_scenario_depths(&mut group, cli, &rev, &[8, 50]);
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: cli,
+            scenario: &fwd,
+            depths: &[8, 50],
+        });
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: cli,
+            scenario: &rev,
+            depths: &[8, 50],
+        });
     }
 
     if has_go {
-        bench_scenario_depths(&mut group, &go, &fwd, &[8]);
-        bench_scenario_depths(&mut group, &go, &rev, &[8, 20, 50]);
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: &go,
+            scenario: &fwd,
+            depths: &[8],
+        });
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: &go,
+            scenario: &rev,
+            depths: &[8, 20, 50],
+        });
     }
 
     group.finish();
@@ -121,20 +205,65 @@ fn bench_issue_4540(c: &mut Criterion) {
     let inline_rev = Issue4540InlineUnionScenario::inline_reversed();
     let named = Issue4540InlineUnionScenario::named();
 
-    bench_scenario_depths(&mut group, &eval_runner, &inline, &[4, 20, 50, 100]);
-    bench_scenario_depths(&mut group, &eval_runner, &inline_rev, &[4, 20, 50, 100]);
-    bench_scenario_depths(&mut group, &eval_runner, &named, &[4, 20, 50, 100]);
+    bench_scenario_depths(BenchScenarioDepthsArgs {
+        group: &mut group,
+        runner: &eval_runner,
+        scenario: &inline,
+        depths: &[4, 20, 50, 100],
+    });
+    bench_scenario_depths(BenchScenarioDepthsArgs {
+        group: &mut group,
+        runner: &eval_runner,
+        scenario: &inline_rev,
+        depths: &[4, 20, 50, 100],
+    });
+    bench_scenario_depths(BenchScenarioDepthsArgs {
+        group: &mut group,
+        runner: &eval_runner,
+        scenario: &named,
+        depths: &[4, 20, 50, 100],
+    });
 
     if let Some(ref cli) = bin_runner {
-        bench_scenario_depths(&mut group, cli, &inline, &[4, 100]);
-        bench_scenario_depths(&mut group, cli, &inline_rev, &[4, 100]);
-        bench_scenario_depths(&mut group, cli, &named, &[4, 100]);
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: cli,
+            scenario: &inline,
+            depths: &[4, 100],
+        });
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: cli,
+            scenario: &inline_rev,
+            depths: &[4, 100],
+        });
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: cli,
+            scenario: &named,
+            depths: &[4, 100],
+        });
     }
 
     if has_go {
-        bench_scenario_depths(&mut group, &go, &inline, &[4, 8]);
-        bench_scenario_depths(&mut group, &go, &inline_rev, &[4, 8]);
-        bench_scenario_depths(&mut group, &go, &named, &[4, 20, 100]);
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: &go,
+            scenario: &inline,
+            depths: &[4, 8],
+        });
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: &go,
+            scenario: &inline_rev,
+            depths: &[4, 8],
+        });
+        bench_scenario_depths(BenchScenarioDepthsArgs {
+            group: &mut group,
+            runner: &go,
+            scenario: &named,
+            depths: &[4, 20, 100],
+        });
     }
 
     group.finish();

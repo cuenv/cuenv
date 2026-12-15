@@ -18,11 +18,17 @@ use rscue_parser::parse_file;
 use rscue_stdlib::{DefaultStdlibRegistry, StdlibRegistry};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
-use crate::engine::{CueEvalEngine, EngineSnapshot, TagBinding};
+use crate::embed::InjectEmbedsInPackageArgs;
+use crate::engine::{
+    CueEvalEngine, CueEvalEngineFromSnapshotArgs, CueEvalEngineNewArgs,
+    CueEvalEngineRegisterPackageArgs, EngineSnapshot, TagBinding,
+};
 use crate::error::EvalError;
 use crate::graph::{ResolvedImportEntry, VertexValue};
 use crate::traits::Evaluator;
-use crate::value_view::{EvalNode, EvaluatedValue, freeze_vertex, freeze_vertex_for_export};
+use crate::value_view::{
+    EvalNode, EvaluatedValue, FreezeVertexArgs, freeze_vertex, freeze_vertex_for_export,
+};
 
 const EXPR_SYNTHETIC_FIELD: &str = "_rscue_eval_expr_";
 
@@ -79,6 +85,42 @@ pub struct EvalOptions {
     pub export_data_only: bool,
 }
 
+/// The `All` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum All {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `Concrete` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Concrete {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `InjectVars` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InjectVars {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// The `Promote` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Promote {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl EvalOptions {
     #[must_use]
     /// Creates a new instance.
@@ -108,7 +150,8 @@ impl EvalOptions {
 
     #[must_use]
     /// Sets the inject vars.
-    pub fn with_inject_vars(mut self, inject_vars: bool) -> Self {
+    pub fn with_inject_vars(mut self, inject_vars: InjectVars) -> Self {
+        let inject_vars = matches!(inject_vars, InjectVars::Yes);
         self.inject_vars = inject_vars;
         self
     }
@@ -129,21 +172,24 @@ impl EvalOptions {
 
     #[must_use]
     /// Sets the concrete.
-    pub fn with_concrete(mut self, concrete: bool) -> Self {
+    pub fn with_concrete(mut self, concrete: Concrete) -> Self {
+        let concrete = matches!(concrete, Concrete::Yes);
         self.concrete = concrete;
         self
     }
 
     #[must_use]
     /// Sets the all definitions.
-    pub fn with_all_definitions(mut self, all: bool) -> Self {
+    pub fn with_all_definitions(mut self, all: All) -> Self {
+        let all = matches!(all, All::Yes);
         self.all_definitions = all;
         self
     }
 
     #[must_use]
     /// Sets the promote float bounds.
-    pub fn with_promote_float_bounds(mut self, promote: bool) -> Self {
+    pub fn with_promote_float_bounds(mut self, promote: Promote) -> Self {
+        let promote = matches!(promote, Promote::Yes);
         self.promote_float_bounds = promote;
         self
     }
@@ -211,6 +257,46 @@ impl Default for CueEvaluator {
     }
 }
 
+/// Arguments for [`eval_fs`].
+pub struct CueEvaluatorEvalFsArgs<'a0, 'a1, 'a2, 'a3, F: FileSystem> {
+    /// The `fs` argument.
+    pub fs: F,
+    /// The `work_dir` argument.
+    pub work_dir: &'a0 Path,
+    /// The `targets` argument.
+    pub targets: &'a1 [&'a2 str],
+    /// The `options` argument.
+    pub options: &'a3 EvalOptions,
+}
+
+/// Arguments for [`eval_files_fs`].
+pub struct CueEvaluatorEvalFilesFsArgs<'a0, 'a1, 'a2, 'a3, F: FileSystem> {
+    /// The `fs` argument.
+    pub fs: F,
+    /// The `work_dir` argument.
+    pub work_dir: &'a0 Path,
+    /// The `files` argument.
+    pub files: &'a1 [&'a2 Path],
+    /// The `options` argument.
+    pub options: &'a3 EvalOptions,
+}
+
+struct CueEvaluatorEvalFilesInMapArgs<'a0, 'a1, 'a2, 'a3, F: FileSystem> {
+    fs: F,
+    work_dir: &'a0 Path,
+    files: &'a1 [&'a2 Path],
+    options: &'a3 EvalOptions,
+    source_map: InMemorySourceMap,
+}
+
+struct CueEvaluatorEvalLoadedWithFsArgs<'a0, 'a1, 'a2, F: FileSystem> {
+    loaded: &'a0 LoadResult,
+    source_map: InMemorySourceMap,
+    diags: VecDiagnosticSink,
+    fs: &'a1 F,
+    options: &'a2 EvalOptions,
+}
+
 impl CueEvaluator {
     #[must_use]
     /// Creates a new instance.
@@ -245,7 +331,13 @@ impl CueEvaluator {
             targets.to_vec()
         };
         let loaded = loader.load_args(work_dir, &args, &load_opts, &mut source_map, &mut diags)?;
-        self.eval_loaded_with_fs(&loaded, source_map, diags, &OsFileSystem, options)
+        self.eval_loaded_with_fs(CueEvaluatorEvalLoadedWithFsArgs {
+            loaded: &loaded,
+            source_map,
+            diags,
+            fs: &OsFileSystem,
+            options,
+        })
     }
 
     /// Evaluates targets inside any [`FileSystem`] (ideal for [`MemoryFileSystem`] tests).
@@ -259,10 +351,12 @@ impl CueEvaluator {
     )]
     pub fn eval_fs<F: FileSystem>(
         &self,
-        fs: F,
-        work_dir: &Path,
-        targets: &[&str],
-        options: &EvalOptions,
+        CueEvaluatorEvalFsArgs {
+            fs,
+            work_dir,
+            targets,
+            options,
+        }: CueEvaluatorEvalFsArgs<'_, '_, '_, '_, F>,
     ) -> Result<EvalOutput, EvalError> {
         let mut loader = CuePackageLoader::with_offline_fs(fs);
         let mut source_map = InMemorySourceMap::new();
@@ -275,7 +369,13 @@ impl CueEvaluator {
         };
         let loaded = loader.load_args(work_dir, &args, &load_opts, &mut source_map, &mut diags)?;
         let fs_ref = loader.fs();
-        self.eval_loaded_with_fs(&loaded, source_map, diags, fs_ref, options)
+        self.eval_loaded_with_fs(CueEvaluatorEvalLoadedWithFsArgs {
+            loaded: &loaded,
+            source_map,
+            diags,
+            fs: fs_ref,
+            options,
+        })
     }
 
     /// Evaluates an explicit list of `.cue` files on the OS filesystem.
@@ -298,7 +398,13 @@ impl CueEvaluator {
         let mut diags = VecDiagnosticSink::new();
         let load_opts = options.effective_load_options();
         let loaded = loader.load_files(work_dir, files, &load_opts, &mut source_map, &mut diags)?;
-        self.eval_loaded_with_fs(&loaded, source_map, diags, &OsFileSystem, options)
+        self.eval_loaded_with_fs(CueEvaluatorEvalLoadedWithFsArgs {
+            loaded: &loaded,
+            source_map,
+            diags,
+            fs: &OsFileSystem,
+            options,
+        })
     }
 
     /// Evaluates an explicit list of `.cue` files inside any [`FileSystem`].
@@ -308,12 +414,20 @@ impl CueEvaluator {
     /// Returns an error if eval files fs fails.
     pub fn eval_files_fs<F: FileSystem>(
         &self,
-        fs: F,
-        work_dir: &Path,
-        files: &[&Path],
-        options: &EvalOptions,
+        CueEvaluatorEvalFilesFsArgs {
+            fs,
+            work_dir,
+            files,
+            options,
+        }: CueEvaluatorEvalFilesFsArgs<'_, '_, '_, '_, F>,
     ) -> Result<EvalOutput, EvalError> {
-        self.eval_files_in_map(fs, work_dir, files, options, InMemorySourceMap::new())
+        self.eval_files_in_map(CueEvaluatorEvalFilesInMapArgs {
+            fs,
+            work_dir,
+            files,
+            options,
+            source_map: InMemorySourceMap::new(),
+        })
     }
 
     #[expect(
@@ -322,18 +436,26 @@ impl CueEvaluator {
     )]
     fn eval_files_in_map<F: FileSystem>(
         &self,
-        fs: F,
-        work_dir: &Path,
-        files: &[&Path],
-        options: &EvalOptions,
-        mut source_map: InMemorySourceMap,
+        CueEvaluatorEvalFilesInMapArgs {
+            fs,
+            work_dir,
+            files,
+            options,
+            mut source_map,
+        }: CueEvaluatorEvalFilesInMapArgs<'_, '_, '_, '_, F>,
     ) -> Result<EvalOutput, EvalError> {
         let mut loader = CuePackageLoader::with_offline_fs(fs);
         let mut diags = VecDiagnosticSink::new();
         let load_opts = options.effective_load_options();
         let loaded = loader.load_files(work_dir, files, &load_opts, &mut source_map, &mut diags)?;
         let fs_ref = loader.fs();
-        self.eval_loaded_with_fs(&loaded, source_map, diags, fs_ref, options)
+        self.eval_loaded_with_fs(CueEvaluatorEvalLoadedWithFsArgs {
+            loaded: &loaded,
+            source_map,
+            diags,
+            fs: fs_ref,
+            options,
+        })
     }
 
     /// Evaluates a standalone inline CUE source string in an isolated [`MemoryFileSystem`].
@@ -371,7 +493,13 @@ impl CueEvaluator {
             index += 1;
         }
         fs.add_file(&path, source.as_bytes());
-        self.eval_files_in_map(fs, root, &[&path], options, source_map)
+        self.eval_files_in_map(CueEvaluatorEvalFilesInMapArgs {
+            fs,
+            work_dir: root,
+            files: &[&path],
+            options,
+            source_map,
+        })
     }
 
     /// Evaluates an already-loaded [`LoadResult`] + [`InMemorySourceMap`].
@@ -385,22 +513,24 @@ impl CueEvaluator {
         source_map: InMemorySourceMap,
         options: &EvalOptions,
     ) -> Result<EvalOutput, EvalError> {
-        self.eval_loaded_with_fs(
+        self.eval_loaded_with_fs(CueEvaluatorEvalLoadedWithFsArgs {
             loaded,
             source_map,
-            VecDiagnosticSink::new(),
-            &OsFileSystem,
+            diags: VecDiagnosticSink::new(),
+            fs: &OsFileSystem,
             options,
-        )
+        })
     }
 
     fn eval_loaded_with_fs<F: FileSystem>(
         &self,
-        loaded: &LoadResult,
-        mut source_map: InMemorySourceMap,
-        mut diags: VecDiagnosticSink,
-        fs: &F,
-        options: &EvalOptions,
+        CueEvaluatorEvalLoadedWithFsArgs {
+            loaded,
+            mut source_map,
+            mut diags,
+            fs,
+            options,
+        }: CueEvaluatorEvalLoadedWithFsArgs<'_, '_, '_, F>,
     ) -> Result<EvalOutput, EvalError> {
         if loaded.packages.is_empty() || loaded.roots.is_empty() {
             return Err(EvalError::MissingPackage(
@@ -502,21 +632,22 @@ impl CueEvaluator {
             let hir_pkg = compiler.compile_package(&pfs, pkg_id, &mut hir, &mut diags);
 
             let pkg_module_root = lpkg.module_root.as_deref().unwrap_or(lpkg.dir.as_path());
-            crate::embed::inject_embeds_in_package(
+            crate::embed::inject_embeds_in_package(InjectEmbedsInPackageArgs {
                 fs,
-                pkg_module_root,
-                &source_map,
-                &mut hir,
+                module_root: pkg_module_root,
+                source_map: &source_map,
+                hir: &mut hir,
                 hir_pkg,
-            )?;
+            })?;
 
-            let allow_siblings = determine_allow_embedding_siblings(
-                lpkg.module_root.as_deref(),
-                options.language_version_override.as_deref(),
-                fs,
-                mod_parser,
-                &mut mod_allow_siblings_cache,
-            );
+            let allow_siblings =
+                determine_allow_embedding_siblings(DetermineAllowEmbeddingSiblingsArgs {
+                    module_root: lpkg.module_root.as_deref(),
+                    override_ver: options.language_version_override.as_deref(),
+                    fs,
+                    parser: mod_parser,
+                    cache: &mut mod_allow_siblings_cache,
+                });
             compiled_pkgs.push((idx, pkg_id, hir_pkg, allow_siblings));
         }
         if options.skip_teardown {
@@ -537,15 +668,15 @@ impl CueEvaluator {
             .min(PARALLEL_EVAL_MAX_WORKERS);
         if expr_file_id.is_none() && workers > 1 && loaded.roots.len() >= PARALLEL_ROOTS_MIN {
             let all_diags = diags.into_diagnostics();
-            let roots = self.eval_roots_parallel(
+            let roots = self.eval_roots_parallel(CueEvaluatorEvalRootsParallelArgs {
                 loaded,
-                &mut hir,
-                &compiled_pkgs,
+                hir: &mut hir,
+                compiled_pkgs: &compiled_pkgs,
                 options,
-                &all_diags,
-                &source_map,
+                all_diags: &all_diags,
+                sources: &source_map,
                 workers,
-            )?;
+            })?;
             if options.skip_teardown {
                 std::mem::forget(hir);
             }
@@ -559,16 +690,21 @@ impl CueEvaluator {
         }
 
         let run_eval = || -> Result<EvalOutput, EvalError> {
-            let mut engine = CueEvalEngine::new(
-                &mut hir,
-                self.stdlib,
-                options.tags.clone(),
-                options.inject_vars,
-                options.promote_float_bounds,
-            );
+            let mut engine = CueEvalEngine::new(CueEvalEngineNewArgs {
+                hir: &mut hir,
+                stdlib: self.stdlib,
+                tags: options.tags.clone(),
+                inject_vars: options.inject_vars,
+                promote_float_bounds: options.promote_float_bounds,
+            });
 
             engine.state.sources = Some(&source_map);
-            register_packages(&mut engine, self.stdlib, loaded, &compiled_pkgs);
+            register_packages(RegisterPackagesArgs {
+                engine: &mut engine,
+                stdlib: self.stdlib,
+                loaded,
+                compiled_pkgs: &compiled_pkgs,
+            });
 
             let all_diags: Vec<Diagnostic> = diags.into_diagnostics();
 
@@ -591,21 +727,21 @@ impl CueEvaluator {
                     engine.eval_vertex(tv);
                     engine.materialize_recursive(tv);
                     let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
-                    let node = freeze_vertex(
-                        tv,
-                        &engine.state.arena,
-                        engine.state.hir.interner(),
-                        &mut memo,
-                    );
+                    let node = freeze_vertex(FreezeVertexArgs {
+                        id: tv,
+                        arena: &engine.state.arena,
+                        interner: engine.state.hir.interner(),
+                        memo: &mut memo,
+                    });
                     EvaluatedValue::new(node, all_diags.clone())
                 } else {
                     let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
-                    let node = freeze_vertex(
-                        root_vid,
-                        &engine.state.arena,
-                        engine.state.hir.interner(),
-                        &mut memo,
-                    );
+                    let node = freeze_vertex(FreezeVertexArgs {
+                        id: root_vid,
+                        arena: &engine.state.arena,
+                        interner: engine.state.hir.interner(),
+                        memo: &mut memo,
+                    });
                     EvaluatedValue::new(node, all_diags.clone())
                 };
                 let key = loaded.packages[primary_root_idx].import_path.clone();
@@ -626,12 +762,12 @@ impl CueEvaluator {
                 } else {
                     freeze_vertex
                 };
-                let node = freeze(
-                    root_vid,
-                    &engine.state.arena,
-                    engine.state.hir.interner(),
-                    &mut memo,
-                );
+                let node = freeze(FreezeVertexArgs {
+                    id: root_vid,
+                    arena: &engine.state.arena,
+                    interner: engine.state.hir.interner(),
+                    memo: &mut memo,
+                });
                 let eval_val = EvaluatedValue::new(node, all_diags.clone());
                 let key = loaded.packages[ridx].import_path.clone();
                 roots_out.push((key, eval_val));
@@ -672,6 +808,16 @@ impl CueEvaluator {
     }
 }
 
+struct CueEvaluatorEvalRootsParallelArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5> {
+    loaded: &'a0 LoadResult,
+    hir: &'a1 mut HirArena,
+    compiled_pkgs: &'a2 [CompiledPkg],
+    options: &'a3 EvalOptions,
+    all_diags: &'a4 [Diagnostic],
+    sources: &'a5 InMemorySourceMap,
+    workers: usize,
+}
+
 impl CueEvaluator {
     /// Evaluates every root package on `workers` threads. Each worker owns a clone of the
     /// compiled HIR and an independent engine (optionally seeded with pre-evaluated shared
@@ -683,13 +829,15 @@ impl CueEvaluator {
     )]
     fn eval_roots_parallel(
         &self,
-        loaded: &LoadResult,
-        hir: &mut HirArena,
-        compiled_pkgs: &[CompiledPkg],
-        options: &EvalOptions,
-        all_diags: &[Diagnostic],
-        sources: &InMemorySourceMap,
-        workers: usize,
+        CueEvaluatorEvalRootsParallelArgs {
+            loaded,
+            hir,
+            compiled_pkgs,
+            options,
+            all_diags,
+            sources,
+            workers,
+        }: CueEvaluatorEvalRootsParallelArgs<'_, '_, '_, '_, '_, '_>,
     ) -> Result<Vec<(String, EvaluatedValue)>, EvalError> {
         let n = loaded.roots.len();
         let next = AtomicUsize::new(0);
@@ -701,41 +849,41 @@ impl CueEvaluator {
             freeze_vertex
         };
         let import_targets_by_pkg = build_import_targets(self.stdlib, loaded, compiled_pkgs);
-        let base_snapshot = preevaluate_shared_deps(
-            self.stdlib,
+        let base_snapshot = preevaluate_shared_deps(PreevaluateSharedDepsArgs {
+            stdlib: self.stdlib,
             loaded,
             hir,
             compiled_pkgs,
-            &import_targets_by_pkg,
+            import_targets_by_pkg: &import_targets_by_pkg,
             sources,
             options,
-        )?;
+        })?;
         let shared_hir: &HirArena = &*hir;
         let worker = || {
             let mut local_hir = shared_hir.clone();
             let mut engine = if let Some(ref snap) = base_snapshot {
-                CueEvalEngine::from_snapshot(
-                    &mut local_hir,
-                    self.stdlib,
-                    snap,
-                    options.tags.clone(),
-                    options.inject_vars,
-                    options.promote_float_bounds,
-                )
+                CueEvalEngine::from_snapshot(CueEvalEngineFromSnapshotArgs {
+                    hir: &mut local_hir,
+                    stdlib: self.stdlib,
+                    snapshot: snap,
+                    tags: options.tags.clone(),
+                    inject_vars: options.inject_vars,
+                    promote_float_bounds: options.promote_float_bounds,
+                })
             } else {
-                let mut e = CueEvalEngine::new(
-                    &mut local_hir,
-                    self.stdlib,
-                    options.tags.clone(),
-                    options.inject_vars,
-                    options.promote_float_bounds,
-                );
-                register_packages_with_targets(
-                    &mut e,
+                let mut e = CueEvalEngine::new(CueEvalEngineNewArgs {
+                    hir: &mut local_hir,
+                    stdlib: self.stdlib,
+                    tags: options.tags.clone(),
+                    inject_vars: options.inject_vars,
+                    promote_float_bounds: options.promote_float_bounds,
+                });
+                register_packages_with_targets(RegisterPackagesWithTargetsArgs {
+                    engine: &mut e,
                     loaded,
                     compiled_pkgs,
-                    &import_targets_by_pkg,
-                );
+                    import_targets_by_pkg: &import_targets_by_pkg,
+                });
                 e
             };
             engine.state.sources = Some(sources);
@@ -747,12 +895,12 @@ impl CueEvaluator {
                 }
                 let ridx = loaded.roots[i];
                 let root_vid = engine.eval_package(ridx);
-                let node = freeze(
-                    root_vid,
-                    &engine.state.arena,
-                    engine.state.hir.interner(),
-                    &mut memo,
-                );
+                let node = freeze(FreezeVertexArgs {
+                    id: root_vid,
+                    arena: &engine.state.arena,
+                    interner: engine.state.hir.interner(),
+                    memo: &mut memo,
+                });
                 let item = (
                     loaded.packages[ridx].import_path.clone(),
                     EvaluatedValue::new(node, all_diags.to_vec()),
@@ -822,16 +970,28 @@ fn build_import_targets(
         .collect()
 }
 
+struct PreevaluateSharedDepsArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, 'a6> {
+    stdlib: &'a0 DefaultStdlibRegistry,
+    loaded: &'a1 LoadResult,
+    hir: &'a2 mut HirArena,
+    compiled_pkgs: &'a3 [CompiledPkg],
+    import_targets_by_pkg: &'a4 [FxHashMap<String, ResolvedImportEntry>],
+    sources: &'a5 InMemorySourceMap,
+    options: &'a6 EvalOptions,
+}
+
 /// Evaluates non-root dependency packages referenced by 2+ roots once on a base engine and
 /// captures a quiescent snapshot for parallel worker engines.
 fn preevaluate_shared_deps(
-    stdlib: &DefaultStdlibRegistry,
-    loaded: &LoadResult,
-    hir: &mut HirArena,
-    compiled_pkgs: &[CompiledPkg],
-    import_targets_by_pkg: &[FxHashMap<String, ResolvedImportEntry>],
-    sources: &InMemorySourceMap,
-    options: &EvalOptions,
+    PreevaluateSharedDepsArgs {
+        stdlib,
+        loaded,
+        hir,
+        compiled_pkgs,
+        import_targets_by_pkg,
+        sources,
+        options,
+    }: PreevaluateSharedDepsArgs<'_, '_, '_, '_, '_, '_, '_>,
 ) -> Result<Option<EngineSnapshot>, EvalError> {
     let root_set: FxHashSet<usize> = loaded.roots.iter().copied().collect();
     let mut dep_ref_counts = vec![0usize; loaded.packages.len()];
@@ -881,20 +1041,20 @@ fn preevaluate_shared_deps(
             .name("rscue-pre-eval".to_string())
             .stack_size(EVAL_STACK_SIZE)
             .spawn_scoped(s, || {
-                let mut base_engine = CueEvalEngine::new(
+                let mut base_engine = CueEvalEngine::new(CueEvalEngineNewArgs {
                     hir,
                     stdlib,
-                    options.tags.clone(),
-                    options.inject_vars,
-                    options.promote_float_bounds,
-                );
+                    tags: options.tags.clone(),
+                    inject_vars: options.inject_vars,
+                    promote_float_bounds: options.promote_float_bounds,
+                });
                 base_engine.state.sources = Some(sources);
-                register_packages_with_targets(
-                    &mut base_engine,
+                register_packages_with_targets(RegisterPackagesWithTargetsArgs {
+                    engine: &mut base_engine,
                     loaded,
                     compiled_pkgs,
                     import_targets_by_pkg,
-                );
+                });
                 for &dep_idx in &shared_deps {
                     let dep_root_vid = base_engine.state.packages[dep_idx].root_vertex;
                     base_engine.eval_vertex_inner(dep_root_vid);
@@ -926,35 +1086,58 @@ fn preevaluate_shared_deps(
     Ok(Some(snapshot))
 }
 
+struct RegisterPackagesWithTargetsArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    engine: &'a0 mut CueEvalEngine<'a1, DefaultStdlibRegistry>,
+    loaded: &'a2 LoadResult,
+    compiled_pkgs: &'a3 [CompiledPkg],
+    import_targets_by_pkg: &'a4 [FxHashMap<String, ResolvedImportEntry>],
+}
+
 /// Registers every compiled package (with pre-computed import targets) in `engine`.
 fn register_packages_with_targets(
-    engine: &mut CueEvalEngine<'_, DefaultStdlibRegistry>,
-    loaded: &LoadResult,
-    compiled_pkgs: &[CompiledPkg],
-    import_targets_by_pkg: &[FxHashMap<String, ResolvedImportEntry>],
+    RegisterPackagesWithTargetsArgs {
+        engine,
+        loaded,
+        compiled_pkgs,
+        import_targets_by_pkg,
+    }: RegisterPackagesWithTargetsArgs<'_, '_, '_, '_, '_>,
 ) {
     for (&(idx, pkg_id, hir_pkg, allow_siblings), targets) in
         compiled_pkgs.iter().zip(import_targets_by_pkg)
     {
-        engine.register_package(
-            loaded.packages[idx].import_path.clone(),
+        engine.register_package(CueEvalEngineRegisterPackageArgs {
+            canonical_key: loaded.packages[idx].import_path.clone(),
             pkg_id,
             hir_pkg,
-            allow_siblings,
-            targets.clone(),
-        );
+            allow_embedding_siblings: allow_siblings,
+            import_targets: targets.clone(),
+        });
     }
+}
+
+struct RegisterPackagesArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    engine: &'a0 mut CueEvalEngine<'a1, DefaultStdlibRegistry>,
+    stdlib: &'a2 DefaultStdlibRegistry,
+    loaded: &'a3 LoadResult,
+    compiled_pkgs: &'a4 [CompiledPkg],
 }
 
 /// Registers every compiled package (with resolved package/stdlib imports) in `engine`.
 fn register_packages(
-    engine: &mut CueEvalEngine<'_, DefaultStdlibRegistry>,
-    stdlib: &DefaultStdlibRegistry,
-    loaded: &LoadResult,
-    compiled_pkgs: &[CompiledPkg],
+    RegisterPackagesArgs {
+        engine,
+        stdlib,
+        loaded,
+        compiled_pkgs,
+    }: RegisterPackagesArgs<'_, '_, '_, '_, '_>,
 ) {
     let targets = build_import_targets(stdlib, loaded, compiled_pkgs);
-    register_packages_with_targets(engine, loaded, compiled_pkgs, &targets);
+    register_packages_with_targets(RegisterPackagesWithTargetsArgs {
+        engine,
+        loaded,
+        compiled_pkgs,
+        import_targets_by_pkg: &targets,
+    });
 }
 
 /// Session-oriented alias for [`CueEvaluator`] with bound default [`EvalOptions`].
@@ -994,7 +1177,12 @@ impl EvalSession {
         work_dir: &Path,
         targets: &[&str],
     ) -> Result<EvalOutput, EvalError> {
-        self.evaluator.eval_fs(fs, work_dir, targets, &self.options)
+        self.evaluator.eval_fs(CueEvaluatorEvalFsArgs {
+            fs,
+            work_dir,
+            targets,
+            options: &self.options,
+        })
     }
 
     /// Evaluates source.
@@ -1016,12 +1204,22 @@ impl EvalSession {
     }
 }
 
-fn determine_allow_embedding_siblings<F: FileSystem>(
-    module_root: Option<&Path>,
-    override_ver: Option<&str>,
-    fs: &F,
+struct DetermineAllowEmbeddingSiblingsArgs<'a0, 'a1, 'a2, 'a3, F: FileSystem> {
+    module_root: Option<&'a0 Path>,
+    override_ver: Option<&'a1 str>,
+    fs: &'a2 F,
     parser: CueModFileParser,
-    cache: &mut FxHashMap<PathBuf, bool>,
+    cache: &'a3 mut FxHashMap<PathBuf, bool>,
+}
+
+fn determine_allow_embedding_siblings<F: FileSystem>(
+    DetermineAllowEmbeddingSiblingsArgs {
+        module_root,
+        override_ver,
+        fs,
+        parser,
+        cache,
+    }: DetermineAllowEmbeddingSiblingsArgs<'_, '_, '_, '_, F>,
 ) -> bool {
     if let Some(v) = override_ver {
         return version_allows_embedding_siblings(v);

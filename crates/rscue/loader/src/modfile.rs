@@ -155,6 +155,7 @@ mod format;
 mod literal;
 mod tidy;
 
+use crate::modfile::data::{DecodeArgs, DecodeLegacyArgs};
 pub(crate) use literal::go_number_type;
 pub(crate) use tidy::{init_non_strict, tidy_module_path, validate_strict};
 
@@ -639,7 +640,12 @@ pub(crate) fn parse_static_cue(
     source: &str,
 ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
     let (parsed, arena) = data::validate(path, source)?;
-    data::decode(path, source, &parsed, &arena)
+    data::decode(DecodeArgs {
+        path,
+        source,
+        file: &parsed,
+        arena: &arena,
+    })
 }
 
 pub(crate) fn parse_legacy_cue(
@@ -647,7 +653,12 @@ pub(crate) fn parse_legacy_cue(
     source: &str,
 ) -> Result<BTreeMap<String, ModValue>, LoaderError> {
     let (parsed, arena) = data::validate(path, source)?;
-    data::decode_legacy(path, source, &parsed, &arena)
+    data::decode_legacy(DecodeLegacyArgs {
+        path,
+        source,
+        file: &parsed,
+        arena: &arena,
+    })
 }
 
 /// A data value read from a static CUE file such as `cue.mod/module.cue`.

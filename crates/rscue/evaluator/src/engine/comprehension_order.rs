@@ -23,11 +23,25 @@ pub(super) enum Step {
     Comp(usize),
 }
 
+/// Arguments for [`pending`].
+pub(super) struct PendingArgs<'a0, 'a1, 'a2> {
+    /// The `comps` argument.
+    pub(super) comps: &'a0 [PendingComp],
+    /// The `target` argument.
+    pub(super) target: VertexId,
+    /// The `hir` argument.
+    pub(super) hir: &'a1 HirArena,
+    /// The `arena` argument.
+    pub(super) arena: &'a2 EvalArena,
+}
+
 pub(super) fn pending(
-    comps: &[PendingComp],
-    target: VertexId,
-    hir: &HirArena,
-    arena: &EvalArena,
+    PendingArgs {
+        comps,
+        target,
+        hir,
+        arena,
+    }: PendingArgs<'_, '_, '_>,
 ) -> SmallVec<[(Step, bool); 4]> {
     let mut steps = SmallVec::<[(Step, bool); 4]>::new();
     let VertexValue::Struct(st) = &arena.vertex(target).value else {

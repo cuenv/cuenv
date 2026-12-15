@@ -1,5 +1,6 @@
 //! Shared `ValueView` extraction, comparison, materialization, and schema validation helpers.
 
+use rscue_core::value::Closed;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
@@ -591,7 +592,11 @@ pub fn materialize_view(v: &dyn ValueView) -> Result<MaterializedValue, Validato
         ValueKind::String => Ok(MaterializedValue::String(v.as_str().map(str::to_string))),
         ValueKind::Bytes => Ok(MaterializedValue::Bytes(v.as_bytes().map(|b| b.to_vec()))),
         ValueKind::Struct => {
-            let mut s = MaterializedStruct::new().closed(v.struct_is_closed());
+            let mut s = MaterializedStruct::new().closed(if v.struct_is_closed() {
+                Closed::Yes
+            } else {
+                Closed::No
+            });
             s.attrs = v.struct_attrs().to_vec();
             for (info, field_val) in v.iter_fields() {
                 s = s.with_field_info(info, materialize_view(field_val)?);
@@ -649,6 +654,15 @@ pub fn materialize_view(v: &dyn ValueView) -> Result<MaterializedValue, Validato
     }
 }
 
+/// The `ConcreteRequired` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConcreteRequired {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 /// Validates concrete/decoded data `val` against a CUE schema/constraint `schema`.
 ///
 /// Supports scalars, exact `int` vs `float` vs `number`, bounds (`!=`, `<`, `<=`, `>`, `>=`,
@@ -673,8 +687,9 @@ pub fn materialize_view(v: &dyn ValueView) -> Result<MaterializedValue, Validato
 pub fn validate_against_schema(
     val: &dyn ValueView,
     schema: &dyn ValueView,
-    concrete_required: bool,
+    concrete_required: ConcreteRequired,
 ) -> Result<(), ValidatorError> {
+    let concrete_required = matches!(concrete_required, ConcreteRequired::Yes);
     let val = unwrap_default(val);
     check_not_bottom(val)?;
     check_not_bottom(schema)?;
@@ -841,7 +856,15 @@ pub fn validate_against_schema(
                 Ok(())
             }
         }
-        ValueKind::Bound => validate_against_bounds(val, schema, concrete_required),
+        ValueKind::Bound => validate_against_bounds(
+            val,
+            schema,
+            if concrete_required {
+                ConcreteRequired::Yes
+            } else {
+                ConcreteRequired::No
+            },
+        ),
         ValueKind::Validator => {
             let Some(validator) = schema.validator() else {
                 return Err(ValidatorError::incomplete("missing validator constraint"));
@@ -857,7 +880,15 @@ pub fn validate_against_schema(
             }
             let mut last_err = ValidatorError::conflict("no disjunction branch matched");
             for (_, branch) in schema.iter_disjunction() {
-                match validate_against_schema(val, branch, concrete_required) {
+                match validate_against_schema(
+                    val,
+                    branch,
+                    if concrete_required {
+                        ConcreteRequired::Yes
+                    } else {
+                        ConcreteRequired::No
+                    },
+                ) {
                     Ok(()) => return Ok(()),
                     Err(e) => last_err = e,
                 }
@@ -889,12 +920,28 @@ pub fn validate_against_schema(
                 for i in 0..val_len.min(sch_len) {
                     let ev = val.list_elem(i).expect("index in range");
                     let es = schema.list_elem(i).expect("index in range");
-                    validate_against_schema(ev, es, concrete_required)?;
+                    validate_against_schema(
+                        ev,
+                        es,
+                        if concrete_required {
+                            ConcreteRequired::Yes
+                        } else {
+                            ConcreteRequired::No
+                        },
+                    )?;
                 }
                 if let Some(open_elem) = schema.list_open_elem() {
                     for i in sch_len..val_len {
                         let ev = val.list_elem(i).expect("index in range");
-                        validate_against_schema(ev, open_elem, concrete_required)?;
+                        validate_against_schema(
+                            ev,
+                            open_elem,
+                            if concrete_required {
+                                ConcreteRequired::Yes
+                            } else {
+                                ConcreteRequired::No
+                            },
+                        )?;
                     }
                 }
                 Ok(())
@@ -907,7 +954,15 @@ pub fn validate_against_schema(
                 for i in 0..sch_len {
                     let ev = val.list_elem(i).expect("index in range");
                     let es = schema.list_elem(i).expect("index in range");
-                    validate_against_schema(ev, es, concrete_required)?;
+                    validate_against_schema(
+                        ev,
+                        es,
+                        if concrete_required {
+                            ConcreteRequired::Yes
+                        } else {
+                            ConcreteRequired::No
+                        },
+                    )?;
                 }
                 Ok(())
             }
@@ -930,7 +985,15 @@ pub fn validate_against_schema(
                 }
                 if let Some(v_field) = val.lookup_field(&s_info.label) {
                     matched_val_fields.insert(s_info.label.clone());
-                    validate_against_schema(v_field, s_val, concrete_required)?;
+                    validate_against_schema(
+                        v_field,
+                        s_val,
+                        if concrete_required {
+                            ConcreteRequired::Yes
+                        } else {
+                            ConcreteRequired::No
+                        },
+                    )?;
                 } else if (s_info.is_required || !s_info.is_optional) && concrete_required {
                     return Err(ValidatorError::incomplete(format!(
                         "missing required/regular field '{}'",
@@ -949,9 +1012,17 @@ pub fn validate_against_schema(
                 if has_patterns {
                     let key_val = MaterializedValue::string(v_info.label.clone());
                     for (pat, constraint) in schema.iter_pattern_constraints() {
-                        if validate_against_schema(&key_val, pat, false).is_ok() {
+                        if validate_against_schema(&key_val, pat, ConcreteRequired::No).is_ok() {
                             allowed_by_schema = true;
-                            validate_against_schema(v_field, constraint, concrete_required)?;
+                            validate_against_schema(
+                                v_field,
+                                constraint,
+                                if concrete_required {
+                                    ConcreteRequired::Yes
+                                } else {
+                                    ConcreteRequired::No
+                                },
+                            )?;
                         }
                     }
                 }
@@ -970,8 +1041,9 @@ pub fn validate_against_schema(
 fn validate_against_bounds(
     val: &dyn ValueView,
     schema: &dyn ValueView,
-    concrete_required: bool,
+    concrete_required: ConcreteRequired,
 ) -> Result<(), ValidatorError> {
+    let concrete_required = matches!(concrete_required, ConcreteRequired::Yes);
     if val.kind() == ValueKind::Top {
         return if concrete_required {
             Err(ValidatorError::incomplete("incomplete value against bound"))
@@ -1100,19 +1172,19 @@ pub fn unify_values(
             Ok(MaterializedValue::Bound(bounds))
         }
         (ValueKind::Bound, _) => {
-            validate_against_schema(b, a, false)?;
+            validate_against_schema(b, a, ConcreteRequired::No)?;
             materialize_view(b)
         }
         (_, ValueKind::Bound) => {
-            validate_against_schema(a, b, false)?;
+            validate_against_schema(a, b, ConcreteRequired::No)?;
             materialize_view(a)
         }
         (ValueKind::Validator, _) => {
-            validate_against_schema(b, a, false)?;
+            validate_against_schema(b, a, ConcreteRequired::No)?;
             materialize_view(b)
         }
         (_, ValueKind::Validator) => {
-            validate_against_schema(a, b, false)?;
+            validate_against_schema(a, b, ConcreteRequired::No)?;
             materialize_view(a)
         }
         (ValueKind::Disjunction, _) => {
@@ -1136,7 +1208,11 @@ pub fn unify_values(
         (_, ValueKind::Disjunction) => unify_values(b, a),
         (ValueKind::Struct, ValueKind::Struct) => {
             let mut out =
-                MaterializedStruct::new().closed(a.struct_is_closed() || b.struct_is_closed());
+                MaterializedStruct::new().closed(if a.struct_is_closed() || b.struct_is_closed() {
+                    Closed::Yes
+                } else {
+                    Closed::No
+                });
             out.attrs = a.struct_attrs().to_vec();
             out.attrs.extend(b.struct_attrs().iter().cloned());
 

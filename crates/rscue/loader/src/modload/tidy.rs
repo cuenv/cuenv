@@ -14,6 +14,7 @@ use super::replace::{
 };
 use super::requirements::{Requirements, Roots};
 use super::{Registry, TidyError, imports, read_error};
+use crate::modload::replace::ReplacingRegistryNewArgs;
 
 /// Options for Go modload.Tidy's two-file resolution.
 /// Passing no options selects only the published module file.
@@ -32,19 +33,74 @@ pub struct TidyResult {
     pub local: Option<ModuleFile>,
 }
 
+/// Arguments for [`tidy`].
+pub struct TidyArgs<
+    'a0,
+    'a1,
+    'a2,
+    'a3,
+    'a4,
+    Impl0: FileSystem,
+    Impl1: ModFileParser,
+    Impl2: Registry,
+> {
+    /// The `fs` argument.
+    pub fs: &'a0 Impl0,
+    /// The `parser` argument.
+    pub parser: &'a1 Impl1,
+    /// The `root` argument.
+    pub root: &'a2 Path,
+    /// The `registry` argument.
+    pub registry: &'a3 Impl2,
+    /// The `options` argument.
+    pub options: Option<&'a4 TidyOptions>,
+}
+
 /// Ports modload.Tidy, resolving requirements and returning module files to write.
 ///
 /// # Errors
 ///
 /// Returns an error if tidy fails.
 pub fn tidy(
-    fs: &impl FileSystem,
-    parser: &impl ModFileParser,
-    root: &Path,
-    registry: &impl Registry,
-    options: Option<&TidyOptions>,
+    TidyArgs {
+        fs,
+        parser,
+        root,
+        registry,
+        options,
+    }: TidyArgs<'_, '_, '_, '_, '_, impl FileSystem, impl ModFileParser, impl Registry>,
 ) -> Result<TidyResult, TidyError> {
-    tidy_impl(fs, parser, root, registry, options, false)
+    tidy_impl(TidyImplArgs {
+        fs,
+        parser,
+        root,
+        registry,
+        options,
+        check: false,
+    })
+}
+
+/// Arguments for [`check_tidy`].
+pub struct CheckTidyArgs<
+    'a0,
+    'a1,
+    'a2,
+    'a3,
+    'a4,
+    Impl0: FileSystem,
+    Impl1: ModFileParser,
+    Impl2: Registry,
+> {
+    /// The `fs` argument.
+    pub fs: &'a0 Impl0,
+    /// The `parser` argument.
+    pub parser: &'a1 Impl1,
+    /// The `root` argument.
+    pub root: &'a2 Path,
+    /// The `registry` argument.
+    pub registry: &'a3 Impl2,
+    /// The `options` argument.
+    pub options: Option<&'a4 TidyOptions>,
 }
 
 /// Ports modload.CheckTidy, verifying requirements while leaving the files untouched.
@@ -53,30 +109,65 @@ pub fn tidy(
 ///
 /// Returns an error if check tidy fails.
 pub fn check_tidy(
-    fs: &impl FileSystem,
-    parser: &impl ModFileParser,
-    root: &Path,
-    registry: &impl Registry,
-    options: Option<&TidyOptions>,
+    CheckTidyArgs {
+        fs,
+        parser,
+        root,
+        registry,
+        options,
+    }: CheckTidyArgs<'_, '_, '_, '_, '_, impl FileSystem, impl ModFileParser, impl Registry>,
 ) -> Result<(), TidyError> {
-    tidy_impl(fs, parser, root, registry, options, true).map(|_| ())
+    tidy_impl(TidyImplArgs {
+        fs,
+        parser,
+        root,
+        registry,
+        options,
+        check: true,
+    })
+    .map(|_| ())
+}
+
+struct TidyImplArgs<
+    'a0,
+    'a1,
+    'a2,
+    'a3,
+    'a4,
+    Impl0: FileSystem,
+    Impl1: ModFileParser,
+    Impl2: Registry,
+> {
+    fs: &'a0 Impl0,
+    parser: &'a1 Impl1,
+    root: &'a2 Path,
+    registry: &'a3 Impl2,
+    options: Option<&'a4 TidyOptions>,
+    check: bool,
 }
 
 /// Ports modload.tidy, resolving the published and replaced views in order.
 fn tidy_impl(
-    fs: &impl FileSystem,
-    parser: &impl ModFileParser,
-    root: &Path,
-    registry: &impl Registry,
-    options: Option<&TidyOptions>,
-    check: bool,
+    TidyImplArgs {
+        fs,
+        parser,
+        root,
+        registry,
+        options,
+        check,
+    }: TidyImplArgs<'_, '_, '_, '_, '_, impl FileSystem, impl ModFileParser, impl Registry>,
 ) -> Result<TidyResult, TidyError> {
     let base = read_published(fs, parser, root)?;
     let main = module::new_version(&tidy_module_path(&base), "").map_err(|error| {
         TidyError::from(error).with_context(format!("{MODULE_FILE}: invalid module path: "))
     })?;
     let (local, local_exists) = if options.is_some() {
-        let on_disk = read_local(fs, parser, root, &base)?;
+        let on_disk = read_local(ReadLocalArgs {
+            fs,
+            parser,
+            root,
+            base: &base,
+        })?;
         let exists = on_disk.is_some();
         (merge_local(&base, on_disk)?, exists)
     } else {
@@ -95,7 +186,14 @@ fn tidy_impl(
             registry,
             replacements: &(),
         };
-        let resolved = tidy_once(&loader, &paths, &original, &[], check).map_err(|err| {
+        let resolved = tidy_once(TidyOnceArgs {
+            loader: &loader,
+            paths: &paths,
+            original: &original,
+            targets: &[],
+            check,
+        })
+        .map_err(|err| {
             if local.is_none() {
                 return err;
             }
@@ -112,7 +210,13 @@ fn tidy_impl(
 
     let replaced = if let Some(local) = &local {
         let seeded = seed_targets(local, published.as_ref(), registry)?;
-        let replacements = ReplacingRegistry::new(fs, parser, root, registry, &seeded)?;
+        let replacements = ReplacingRegistry::new(ReplacingRegistryNewArgs {
+            fs,
+            parser,
+            root,
+            registry,
+            file: &seeded,
+        })?;
         let targets = replacements.targets().cloned().collect::<Vec<_>>();
         let loader = PackageLoader {
             fs,
@@ -121,13 +225,13 @@ fn tidy_impl(
             registry: &replacements,
             replacements: &replacements,
         };
-        let resolved = tidy_once(
-            &loader,
-            &paths,
-            &Roots::from_file(&seeded)?,
-            &targets,
+        let resolved = tidy_once(TidyOnceArgs {
+            loader: &loader,
+            paths: &paths,
+            original: &Roots::from_file(&seeded)?,
+            targets: &targets,
             check,
-        )?;
+        })?;
         if check && !Roots::from_file(local)?.equal_to_tidy(&resolved) {
             return Err(TidyError::NotTidy(String::new()));
         }
@@ -149,7 +253,13 @@ fn tidy_impl(
             )));
         }
         if let Some(published) = published.as_ref().filter(|_| replaced.is_some()) {
-            let expected = modfile_from_requirements(&base, published, &versions, &defaults, None);
+            let expected = modfile_from_requirements(ModfileFromRequirementsArgs {
+                base: &base,
+                roots: published,
+                versions: &versions,
+                defaults: &defaults,
+                replaces: None,
+            });
             if expected.deps != base.deps {
                 return Err(TidyError::NotTidy(String::new()));
             }
@@ -158,13 +268,25 @@ fn tidy_impl(
     }
 
     Ok(TidyResult {
-        module: published
-            .as_ref()
-            .map(|roots| modfile_from_requirements(&base, roots, &versions, &defaults, None)),
+        module: published.as_ref().map(|roots| {
+            modfile_from_requirements(ModfileFromRequirementsArgs {
+                base: &base,
+                roots,
+                versions: &versions,
+                defaults: &defaults,
+                replaces: None,
+            })
+        }),
         local: replaced
             .as_ref()
             .map(|roots| {
-                modfile_from_requirements(&base, roots, &versions, &defaults, local.as_ref())
+                modfile_from_requirements(ModfileFromRequirementsArgs {
+                    base: &base,
+                    roots,
+                    versions: &versions,
+                    defaults: &defaults,
+                    replaces: local.as_ref(),
+                })
             })
             .filter(has_replace),
     })
@@ -182,12 +304,21 @@ pub(super) fn read_published(
     Ok(parser.parse_non_strict(Path::new(MODULE_FILE), &data)?)
 }
 
+struct ReadLocalArgs<'a0, 'a1, 'a2, 'a3, Impl0: FileSystem, Impl1: ModFileParser> {
+    fs: &'a0 Impl0,
+    parser: &'a1 Impl1,
+    root: &'a2 Path,
+    base: &'a3 ModuleFile,
+}
+
 /// Ports modload.readLocalModuleFile.
 fn read_local(
-    fs: &impl FileSystem,
-    parser: &impl ModFileParser,
-    root: &Path,
-    base: &ModuleFile,
+    ReadLocalArgs {
+        fs,
+        parser,
+        root,
+        base,
+    }: ReadLocalArgs<'_, '_, '_, '_, impl FileSystem, impl ModFileParser>,
 ) -> Result<Option<ModuleFile>, TidyError> {
     match fs.read_source(&root.join(LOCAL_MODULE_FILE)) {
         Ok(data) => Ok(Some(parser.parse_local(
@@ -201,13 +332,41 @@ fn read_local(
     }
 }
 
+struct TidyOnceArgs<
+    'a0,
+    'a1,
+    'a2,
+    'a3,
+    'a4,
+    Impl0: FileSystem,
+    Impl1: Registry,
+    Impl2: PackageReplacements,
+> {
+    loader: &'a0 PackageLoader<'a1, Impl0, Impl1, Impl2>,
+    paths: &'a2 [String],
+    original: &'a3 Roots,
+    targets: &'a4 [Version],
+    check: bool,
+}
+
 /// Ports modload.tidyOnce and resolveDependencies.
 fn tidy_once(
-    loader: &PackageLoader<'_, impl FileSystem, impl Registry, impl PackageReplacements>,
-    paths: &[String],
-    original: &Roots,
-    targets: &[Version],
-    check: bool,
+    TidyOnceArgs {
+        loader,
+        paths,
+        original,
+        targets,
+        check,
+    }: TidyOnceArgs<
+        '_,
+        '_,
+        '_,
+        '_,
+        '_,
+        impl FileSystem,
+        impl Registry,
+        impl PackageReplacements,
+    >,
 ) -> Result<Roots, TidyError> {
     let mut roots = original.clone();
     loop {
@@ -262,8 +421,14 @@ fn tidy_once(
                     )));
                 }
             }
-            return tidy_roots(loader, &roots, defaults, providers, targets)
-                .map_err(|error| error.with_context("cannot tidy requirements: "));
+            return tidy_roots(TidyRootsArgs {
+                loader,
+                old: &roots,
+                defaults,
+                providers,
+                targets,
+            })
+            .map_err(|error| error.with_context("cannot tidy requirements: "));
         }
         let mut versions = roots.versions.clone();
         versions.extend(
@@ -323,13 +488,43 @@ fn update_roots(
     }
 }
 
+struct TidyRootsArgs<
+    'a,
+    'a0,
+    'a1,
+    'a2,
+    'a3,
+    Impl0: FileSystem,
+    Impl1: Registry,
+    Impl2: PackageReplacements,
+    Impl3: Iterator<Item = &'a Version>,
+> {
+    loader: &'a0 PackageLoader<'a1, Impl0, Impl1, Impl2>,
+    old: &'a2 Roots,
+    defaults: BTreeMap<String, String>,
+    providers: Impl3,
+    targets: &'a3 [Version],
+}
+
 /// Ports modload.tidyRoots, retaining package providers and replacement targets.
 fn tidy_roots<'a>(
-    loader: &PackageLoader<'_, impl FileSystem, impl Registry, impl PackageReplacements>,
-    old: &Roots,
-    defaults: BTreeMap<String, String>,
-    providers: impl Iterator<Item = &'a Version>,
-    targets: &[Version],
+    TidyRootsArgs {
+        loader,
+        old,
+        defaults,
+        providers,
+        targets,
+    }: TidyRootsArgs<
+        'a,
+        '_,
+        '_,
+        '_,
+        '_,
+        impl FileSystem,
+        impl Registry,
+        impl PackageReplacements,
+        impl Iterator<Item = &'a Version>,
+    >,
 ) -> Result<Roots, TidyError> {
     let mut seen = BTreeSet::from([loader.main.path()]);
     let mut versions = providers
@@ -372,13 +567,29 @@ fn merge_requirements<'a>(
     (max, defaults)
 }
 
+/// Arguments for [`modfile_from_requirements`].
+pub(super) struct ModfileFromRequirementsArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    /// The `base` argument.
+    pub(super) base: &'a0 ModuleFile,
+    /// The `roots` argument.
+    pub(super) roots: &'a1 Roots,
+    /// The `versions` argument.
+    pub(super) versions: &'a2 BTreeMap<String, String>,
+    /// The `defaults` argument.
+    pub(super) defaults: &'a3 BTreeMap<String, String>,
+    /// The `replaces` argument.
+    pub(super) replaces: Option<&'a4 ModuleFile>,
+}
+
 /// Ports modload.modfileFromRequirements.
 pub(super) fn modfile_from_requirements(
-    base: &ModuleFile,
-    roots: &Roots,
-    versions: &BTreeMap<String, String>,
-    defaults: &BTreeMap<String, String>,
-    replaces: Option<&ModuleFile>,
+    ModfileFromRequirementsArgs {
+        base,
+        roots,
+        versions,
+        defaults,
+        replaces,
+    }: ModfileFromRequirementsArgs<'_, '_, '_, '_, '_>,
 ) -> ModuleFile {
     let directives = replaces.map_or_default(output_directives);
     let deps = roots

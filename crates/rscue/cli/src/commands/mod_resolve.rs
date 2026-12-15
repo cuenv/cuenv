@@ -16,6 +16,21 @@ pub struct ModResolveCommand {
     args: ModResolveArgs,
 }
 
+struct ModResolveCommandResolveDepsArgs<
+    'a0,
+    'a1,
+    'a2,
+    'a3,
+    'a4,
+    Impl0: FileSystem,
+    Impl1: ModFileParser,
+> {
+    fs: &'a0 Impl0,
+    parser: &'a1 Impl1,
+    config: &'a2 CueRegistryConfig,
+    ctx: &'a3 mut CliContext<'a4>,
+}
+
 impl ModResolveCommand {
     #[must_use]
     /// Creates a new instance.
@@ -30,16 +45,31 @@ impl ModResolveCommand {
     )]
     fn resolve_deps(
         &self,
-        fs: &impl FileSystem,
-        parser: &impl ModFileParser,
-        config: &CueRegistryConfig,
-        ctx: &mut CliContext<'_>,
+        ModResolveCommandResolveDepsArgs {
+            fs,
+            parser,
+            config,
+            ctx,
+        }: ModResolveCommandResolveDepsArgs<
+            '_,
+            '_,
+            '_,
+            '_,
+            '_,
+            impl FileSystem,
+            impl ModFileParser,
+        >,
     ) -> Result<i32, CliError> {
         let file = read_module_file(fs, parser, &ctx.work_dir)?;
         let mut failures = 0;
         for (key, dep) in &file.deps {
             let (base, _, _) = module::split_package_version(key);
-            match reference(config, base, dep.v.as_deref().unwrap_or(""), key) {
+            match reference(ReferenceArgs {
+                config,
+                base,
+                version: dep.v.as_deref().unwrap_or(""),
+                arg: key,
+            }) {
                 Ok(reference) => ctx.stdout.write_str(&format!("{key}: {reference}\n"))?,
                 Err(message) => {
                     failures += 1;
@@ -68,7 +98,12 @@ impl ModResolveCommand {
             if !self.args.args.is_empty() {
                 return Err(plain("cannot specify module arguments with --deps flag"));
             }
-            return self.resolve_deps(fs, parser, &config, ctx);
+            return self.resolve_deps(ModResolveCommandResolveDepsArgs {
+                fs,
+                parser,
+                config: &config,
+                ctx,
+            });
         }
 
         let current = [".".to_owned()];
@@ -95,7 +130,13 @@ impl ModResolveCommand {
                 module::check_path_without_version(arg).map_err(invalid)?;
                 (arg, "")
             };
-            let reference = reference(&config, base, version, arg).map_err(plain)?;
+            let reference = reference(ReferenceArgs {
+                config: &config,
+                base,
+                version,
+                arg,
+            })
+            .map_err(plain)?;
             ctx.stdout.write_str(&format!("{reference}\n"))?;
             ctx.stdout.flush()?;
         }
@@ -103,12 +144,21 @@ impl ModResolveCommand {
     }
 }
 
+struct ReferenceArgs<'a0, 'a1, 'a2, 'a3> {
+    config: &'a0 CueRegistryConfig,
+    base: &'a1 str,
+    version: &'a2 str,
+    arg: &'a3 str,
+}
+
 /// The OCI reference for `base@version`; the tag is left out without a version, as in Go.
 fn reference(
-    config: &CueRegistryConfig,
-    base: &str,
-    version: &str,
-    arg: &str,
+    ReferenceArgs {
+        config,
+        base,
+        version,
+        arg,
+    }: ReferenceArgs<'_, '_, '_, '_>,
 ) -> Result<String, String> {
     let location = config.resolve_for_display(base, version).ok_or_else(|| {
         format!(

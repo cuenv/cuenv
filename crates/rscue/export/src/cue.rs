@@ -20,6 +20,72 @@ pub struct CueExporter {
     options: CueOptions,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "mirrors the exporter's traversal state flags one to one"
+)]
+struct CueExporterWriteValueArgs<'a0, 'a1, 'a2, 'a3, V, W>
+where
+    V: ValueView + ?Sized,
+    W: FormatWriter + ?Sized,
+{
+    value: &'a0 V,
+    w: &'a1 mut W,
+    depth: usize,
+    path: Option<&'a2 PathNode<'a3>>,
+    is_root: bool,
+    in_definition: bool,
+    allow_multiline: bool,
+    allow_trailing_comment: bool,
+}
+
+struct CueExporterWriteStructArgs<'a0, 'a1, 'a2, 'a3, V, W>
+where
+    V: ValueView + ?Sized,
+    W: FormatWriter + ?Sized,
+{
+    value: &'a0 V,
+    w: &'a1 mut W,
+    depth: usize,
+    path: Option<&'a2 PathNode<'a3>>,
+    is_root: bool,
+    in_definition: bool,
+}
+
+struct CueExporterWriteListArgs<'a0, 'a1, 'a2, 'a3, V, W>
+where
+    V: ValueView + ?Sized,
+    W: FormatWriter + ?Sized,
+{
+    value: &'a0 V,
+    w: &'a1 mut W,
+    depth: usize,
+    path: Option<&'a2 PathNode<'a3>>,
+}
+
+struct CueExporterWriteBoundsArgs<'a0, 'a1, 'a2, 'a3, V, W>
+where
+    V: ValueView + ?Sized,
+    W: FormatWriter + ?Sized,
+{
+    value: &'a0 V,
+    w: &'a1 mut W,
+    depth: usize,
+    path: Option<&'a2 PathNode<'a3>>,
+}
+
+struct CueExporterWriteDisjunctionArgs<'a0, 'a1, 'a2, 'a3, V, W>
+where
+    V: ValueView + ?Sized,
+    W: FormatWriter + ?Sized,
+{
+    value: &'a0 V,
+    w: &'a1 mut W,
+    depth: usize,
+    path: Option<&'a2 PathNode<'a3>>,
+    in_definition: bool,
+}
+
 impl CueExporter {
     /// Creates a [`CueExporter`] with the specified [`CueOptions`].
     #[inline]
@@ -65,20 +131,18 @@ impl CueExporter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "kept for readability or API shape; see the lint's documentation"
-    )]
     fn write_value<V, W>(
         &self,
-        value: &V,
-        w: &mut W,
-        depth: usize,
-        path: Option<&PathNode<'_>>,
-        is_root: bool,
-        in_definition: bool,
-        allow_multiline: bool,
-        allow_trailing_comment: bool,
+        CueExporterWriteValueArgs {
+            value,
+            w,
+            depth,
+            path,
+            is_root,
+            in_definition,
+            allow_multiline,
+            allow_trailing_comment,
+        }: CueExporterWriteValueArgs<'_, '_, '_, '_, V, W>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -120,7 +184,7 @@ impl CueExporter {
                 None => Err(incomplete_error(value, path)),
             },
             ValueKind::Float => match value.as_float() {
-                Some(f) => write_cue_float(w, f, true),
+                Some(f) => write_cue_float(w, f),
                 None if !self.options.concrete_only => w.write_str("float"),
                 None => Err(incomplete_error(value, path)),
             },
@@ -147,13 +211,30 @@ impl CueExporter {
                 None if !self.options.concrete_only => w.write_str("bytes"),
                 None => Err(incomplete_error(value, path)),
             },
-            ValueKind::Struct => self.write_struct(value, w, depth, path, is_root, in_definition),
-            ValueKind::List => self.write_list(value, w, depth, path),
+            ValueKind::Struct => self.write_struct(CueExporterWriteStructArgs {
+                value,
+                w,
+                depth,
+                path,
+                is_root,
+                in_definition,
+            }),
+            ValueKind::List => self.write_list(CueExporterWriteListArgs {
+                value,
+                w,
+                depth,
+                path,
+            }),
             ValueKind::Bound => {
                 if self.options.concrete_only {
                     Err(incomplete_error(value, path))
                 } else {
-                    self.write_bounds(value, w, depth, path)
+                    self.write_bounds(CueExporterWriteBoundsArgs {
+                        value,
+                        w,
+                        depth,
+                        path,
+                    })
                 }
             }
             ValueKind::Disjunction => {
@@ -164,8 +245,8 @@ impl CueExporter {
                         } else {
                             def
                         };
-                        return self.write_value(
-                            resolved,
+                        return self.write_value(CueExporterWriteValueArgs {
+                            value: resolved,
                             w,
                             depth,
                             path,
@@ -173,7 +254,7 @@ impl CueExporter {
                             in_definition,
                             allow_multiline,
                             allow_trailing_comment,
-                        );
+                        });
                     }
                     if self.options.concrete_only {
                         return Err(ExportError::AmbiguousDisjunction {
@@ -181,7 +262,13 @@ impl CueExporter {
                         });
                     }
                 }
-                self.write_disjunction(value, w, depth, path, in_definition)
+                self.write_disjunction(CueExporterWriteDisjunctionArgs {
+                    value,
+                    w,
+                    depth,
+                    path,
+                    in_definition,
+                })
             }
             ValueKind::Validator => {
                 if self.options.concrete_only {
@@ -197,12 +284,14 @@ impl CueExporter {
 
     fn write_struct<V, W>(
         &self,
-        value: &V,
-        w: &mut W,
-        depth: usize,
-        path: Option<&PathNode<'_>>,
-        is_root: bool,
-        in_definition: bool,
+        CueExporterWriteStructArgs {
+            value,
+            w,
+            depth,
+            path,
+            is_root,
+            in_definition,
+        }: CueExporterWriteStructArgs<'_, '_, '_, '_, V, W>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -291,9 +380,27 @@ impl CueExporter {
                 need_newline = true;
                 self.write_indent(w, inner_depth)?;
                 w.write_byte(b'[')?;
-                self.write_value(pat, w, inner_depth, path, false, false, false, false)?;
+                self.write_value(CueExporterWriteValueArgs {
+                    value: pat,
+                    w,
+                    depth: inner_depth,
+                    path,
+                    is_root: false,
+                    in_definition: false,
+                    allow_multiline: false,
+                    allow_trailing_comment: false,
+                })?;
                 w.write_str("]: ")?;
-                self.write_value(val, w, inner_depth, path, false, false, true, true)?;
+                self.write_value(CueExporterWriteValueArgs {
+                    value: val,
+                    w,
+                    depth: inner_depth,
+                    path,
+                    is_root: false,
+                    in_definition: false,
+                    allow_multiline: true,
+                    allow_trailing_comment: true,
+                })?;
             }
         }
 
@@ -323,16 +430,16 @@ impl CueExporter {
             let child_is_def = info.label_kind.is_definition();
             let has_attrs = self.options.include_attributes && !info.attrs.is_empty();
 
-            self.write_value(
-                child,
+            self.write_value(CueExporterWriteValueArgs {
+                value: child,
                 w,
-                inner_depth,
-                Some(&field_path),
-                false,
-                child_is_def,
-                true,
-                !has_attrs,
-            )?;
+                depth: inner_depth,
+                path: Some(&field_path),
+                is_root: false,
+                in_definition: child_is_def,
+                allow_multiline: true,
+                allow_trailing_comment: !has_attrs,
+            })?;
 
             if has_attrs {
                 let field_attrs = collect_dedup_attrs(&info.attrs);
@@ -357,10 +464,12 @@ impl CueExporter {
 
     fn write_list<V, W>(
         &self,
-        value: &V,
-        w: &mut W,
-        depth: usize,
-        path: Option<&PathNode<'_>>,
+        CueExporterWriteListArgs {
+            value,
+            w,
+            depth,
+            path,
+        }: CueExporterWriteListArgs<'_, '_, '_, '_, V, W>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -416,16 +525,16 @@ impl CueExporter {
             }
 
             let elem_path = PathNode::index(path, i);
-            self.write_value(
-                elem,
+            self.write_value(CueExporterWriteValueArgs {
+                value: elem,
                 w,
-                if multiline { inner_depth } else { depth },
-                Some(&elem_path),
-                false,
-                false,
-                multiline,
-                false,
-            )?;
+                depth: if multiline { inner_depth } else { depth },
+                path: Some(&elem_path),
+                is_root: false,
+                in_definition: false,
+                allow_multiline: multiline,
+                allow_trailing_comment: false,
+            })?;
         }
 
         if has_open_tail {
@@ -446,16 +555,16 @@ impl CueExporter {
             if let Some(tail) = value.list_open_elem()
                 && !tail.is_top()
             {
-                self.write_value(
-                    tail,
+                self.write_value(CueExporterWriteValueArgs {
+                    value: tail,
                     w,
-                    if multiline { inner_depth } else { depth },
+                    depth: if multiline { inner_depth } else { depth },
                     path,
-                    false,
-                    false,
-                    multiline,
-                    false,
-                )?;
+                    is_root: false,
+                    in_definition: false,
+                    allow_multiline: multiline,
+                    allow_trailing_comment: false,
+                })?;
             }
         }
 
@@ -468,10 +577,12 @@ impl CueExporter {
 
     fn write_bounds<V, W>(
         &self,
-        value: &V,
-        w: &mut W,
-        depth: usize,
-        path: Option<&PathNode<'_>>,
+        CueExporterWriteBoundsArgs {
+            value,
+            w,
+            depth,
+            path,
+        }: CueExporterWriteBoundsArgs<'_, '_, '_, '_, V, W>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -494,7 +605,16 @@ impl CueExporter {
             if needs_parens {
                 w.write_byte(b'(')?;
             }
-            self.write_value(rhs, w, depth, path, false, false, false, false)?;
+            self.write_value(CueExporterWriteValueArgs {
+                value: rhs,
+                w,
+                depth,
+                path,
+                is_root: false,
+                in_definition: false,
+                allow_multiline: false,
+                allow_trailing_comment: false,
+            })?;
             if needs_parens {
                 w.write_byte(b')')?;
             }
@@ -504,11 +624,13 @@ impl CueExporter {
 
     fn write_disjunction<V, W>(
         &self,
-        value: &V,
-        w: &mut W,
-        depth: usize,
-        path: Option<&PathNode<'_>>,
-        in_definition: bool,
+        CueExporterWriteDisjunctionArgs {
+            value,
+            w,
+            depth,
+            path,
+            in_definition,
+        }: CueExporterWriteDisjunctionArgs<'_, '_, '_, '_, V, W>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -533,7 +655,16 @@ impl CueExporter {
             if needs_parens {
                 w.write_byte(b'(')?;
             }
-            self.write_value(branch, w, depth, path, false, in_definition, false, false)?;
+            self.write_value(CueExporterWriteValueArgs {
+                value: branch,
+                w,
+                depth,
+                path,
+                is_root: false,
+                in_definition,
+                allow_multiline: false,
+                allow_trailing_comment: false,
+            })?;
             if needs_parens {
                 w.write_byte(b')')?;
             }
@@ -558,7 +689,12 @@ impl CueExporter {
         for line in s.split('\n') {
             if !line.is_empty() {
                 self.write_indent(w, content_depth)?;
-                write_cue_string_body(w, line, true, hashes)?;
+                write_cue_string_body(WriteCueStringBodyArgs {
+                    w,
+                    s: line,
+                    multiline: true,
+                    hash_count: hashes,
+                })?;
             }
             w.write_byte(b'\n')?;
         }
@@ -602,7 +738,16 @@ impl Exporter for CueExporter {
         V: ValueView + ?Sized,
         W: FormatWriter + ?Sized,
     {
-        self.write_value(value, writer, 0, None, true, false, true, true)?;
+        self.write_value(CueExporterWriteValueArgs {
+            value,
+            w: writer,
+            depth: 0,
+            path: None,
+            is_root: true,
+            in_definition: false,
+            allow_multiline: true,
+            allow_trailing_comment: true,
+        })?;
         if self.options.trailing_newline {
             writer.write_byte(b'\n')?;
         }
@@ -759,15 +904,29 @@ fn required_hash_count(s: &str) -> usize {
 
 fn write_cue_string<W: FormatWriter + ?Sized>(w: &mut W, s: &str) -> Result<(), ExportError> {
     w.write_byte(b'"')?;
-    write_cue_string_body(w, s, false, 0)?;
+    write_cue_string_body(WriteCueStringBodyArgs {
+        w,
+        s,
+        multiline: false,
+        hash_count: 0,
+    })?;
     w.write_byte(b'"')
 }
 
-fn write_cue_string_body<W: FormatWriter + ?Sized>(
-    w: &mut W,
-    s: &str,
+struct WriteCueStringBodyArgs<'a0, 'a1, W: FormatWriter + ?Sized> {
+    w: &'a0 mut W,
+    s: &'a1 str,
     multiline: bool,
     hash_count: usize,
+}
+
+fn write_cue_string_body<W: FormatWriter + ?Sized>(
+    WriteCueStringBodyArgs {
+        w,
+        s,
+        multiline,
+        hash_count,
+    }: WriteCueStringBodyArgs<'_, '_, W>,
 ) -> Result<(), ExportError> {
     let mut start = 0usize;
     for (idx, ch) in s.char_indices() {
@@ -895,6 +1054,7 @@ fn write_single_line_comment<W: FormatWriter + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::options::{Show, TrailingNewline};
     use rscue_core::{BottomKind, MaterializedStruct, MaterializedValue};
 
     #[test]
@@ -918,8 +1078,8 @@ mod tests {
         let err_val = MaterializedValue::bottom(BottomKind::Conflict, "conflict");
         let without_comment = CueExporter::new(
             CueOptions::eval()
-                .with_bottom_comments(false)
-                .with_trailing_newline(false),
+                .with_bottom_comments(Show::No)
+                .with_trailing_newline(TrailingNewline::No),
         )
         .export_to_string(&err_val)
         .unwrap();

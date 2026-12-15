@@ -3,6 +3,7 @@
     clippy::panic,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use rscue_loader::modload::UpdateVersionsArgs;
 use std::path::{Path, PathBuf};
 
 use rscue_core::{FileSystem, MemoryFileSystem};
@@ -70,13 +71,13 @@ fn update_returns_the_selected_graph_without_writing_module_files() {
             "module: \"example.com/leaf@v0\"\nlanguage: version: \"v0.18.0\"\n",
         );
 
-    let updated = update_versions(
-        &fs,
-        &CueModFileParser,
+    let updated = update_versions(UpdateVersionsArgs {
+        fs: &fs,
+        parser: &CueModFileParser,
         root,
-        &MemoryRegistry(&fs),
-        &["example.com/dep@v0.1.0".into()],
-    )
+        registry: &MemoryRegistry(&fs),
+        queries: &["example.com/dep@v0.1.0".into()],
+    })
     .unwrap();
     // Captured with cue v0.18.0 mod get and a fresh cache seeded with these module files.
     assert_eq!(
@@ -123,8 +124,14 @@ fn update_resolves_major_and_latest_queries() {
             "deps: \"example.com/dep@v1\": v: \"v1.0.0\"\n",
         ),
     ] {
-        let updated =
-            update_versions(&fs, &CueModFileParser, root, &registry, &[query.into()]).unwrap();
+        let updated = update_versions(UpdateVersionsArgs {
+            fs: &fs,
+            parser: &CueModFileParser,
+            root,
+            registry: &registry,
+            queries: &[query.into()],
+        })
+        .unwrap();
         assert_eq!(updated.format(), format!("{MAIN}{dependency}"), "{query}");
         assert_eq!(fs.read_to_string(&path).unwrap(), MAIN);
     }
@@ -140,13 +147,13 @@ fn update_can_downgrade_a_direct_requirement() {
         .with_file("/cache/example.com/dep@v0.1.0/cue.mod/module.cue", DEP)
         .with_file("/cache/example.com/dep@v0.2.0/cue.mod/module.cue", DEP);
 
-    let updated = update_versions(
-        &fs,
-        &CueModFileParser,
+    let updated = update_versions(UpdateVersionsArgs {
+        fs: &fs,
+        parser: &CueModFileParser,
         root,
-        &MemoryRegistry(&fs),
-        &["example.com/dep@v0.1.0".into()],
-    )
+        registry: &MemoryRegistry(&fs),
+        queries: &["example.com/dep@v0.1.0".into()],
+    })
     .unwrap();
     assert_eq!(
         updated.format(),
@@ -169,13 +176,13 @@ fn update_reports_a_conflicting_requirement() {
             format!("module: \"example.com/top@v0\"\nlanguage: version: \"v0.18.0\"\n{DEP_V0_2}"),
         );
 
-    let error = update_versions(
-        &fs,
-        &CueModFileParser,
+    let error = update_versions(UpdateVersionsArgs {
+        fs: &fs,
+        parser: &CueModFileParser,
         root,
-        &MemoryRegistry(&fs),
-        &["example.com/dep@v0.1.0".into()],
-    )
+        registry: &MemoryRegistry(&fs),
+        queries: &["example.com/dep@v0.1.0".into()],
+    })
     .unwrap_err();
     assert_eq!(
         error.to_string(),

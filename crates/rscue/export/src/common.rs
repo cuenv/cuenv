@@ -93,19 +93,18 @@ impl fmt::Write for FloatBuf {
 
 /// Writes an exact base-10 [`CueFloat`] verbatim without `f64` precision loss.
 ///
-/// When `ensure_decimal` is `true`, appends `.0` if the formatted float has no
+/// Appends `.0` if the formatted float has no
 /// `.` or exponent (`e`/`E`) so CUE/YAML preserve its `float` type instead of `int`.
 pub(crate) fn write_cue_float<W: FormatWriter + ?Sized>(
     w: &mut W,
     val: &CueFloat,
-    ensure_decimal: bool,
 ) -> Result<(), ExportError> {
     let mut buf = FloatBuf::new();
     fmt::Write::write_fmt(&mut buf, format_args!("{}", val.as_bigdecimal()))
         .map_err(|e| ExportError::Io(e.to_string()))?;
     let bytes = buf.as_bytes();
     w.write_bytes_raw(bytes)?;
-    if ensure_decimal && !bytes.iter().any(|&b| b == b'.' || b == b'e' || b == b'E') {
+    if !bytes.iter().any(|&b| b == b'.' || b == b'e' || b == b'E') {
         w.write_str(".0")?;
     }
     Ok(())
@@ -332,21 +331,21 @@ mod tests {
         for (input, expected) in cases {
             let fl = parse_cue_float(input).unwrap();
             let mut out = String::new();
-            write_cue_float(&mut out, &fl, true).unwrap();
+            write_cue_float(&mut out, &fl).unwrap();
             assert_eq!(out, expected, "input={input}");
         }
 
         // Whole float from int promotes to `<n>.0` when ensure_decimal = true
         let whole = CueFloat::from_cue_int(&CueInt::Small(42));
         let mut out = String::new();
-        write_cue_float(&mut out, &whole, true).unwrap();
+        write_cue_float(&mut out, &whole).unwrap();
         assert_eq!(out, "42.0");
 
         // Scientific / huge exponent does NOT OOM and formats concisely
         for sci in ["1e20", "1e100", "1e-50", "1e100000000"] {
             let fl = parse_cue_float(sci).unwrap();
             let mut s = String::new();
-            write_cue_float(&mut s, &fl, true).unwrap();
+            write_cue_float(&mut s, &fl).unwrap();
             assert!(
                 s.len() < 128 && (s.contains('E') || s.contains('e') || s.contains('.')),
                 "unexpected formatting for {sci}: {s}"
@@ -362,7 +361,7 @@ mod tests {
             )
             .unwrap();
         let mut out = String::new();
-        write_cue_float(&mut out, &third, true).unwrap();
+        write_cue_float(&mut out, &third).unwrap();
         assert!(out.starts_with("0.333333333333333333333333333333"));
         assert!(out.len() >= 100);
     }

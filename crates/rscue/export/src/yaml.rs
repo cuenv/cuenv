@@ -1,6 +1,6 @@
 //! Native zero-dependency YAML 1.2 exporter matching Go `cue export --out yaml` semantics.
 
-use rscue_core::encoding::{YamlScalarStyle, write_yaml_quoted, yaml_needs_quotes};
+use rscue_core::encoding::{IsKey, YamlScalarStyle, write_yaml_quoted, yaml_needs_quotes};
 use rscue_core::{ValueKind, ValueView};
 
 use crate::common::{
@@ -25,6 +25,42 @@ pub struct YamlExporter {
     options: YamlOptions,
 }
 
+struct YamlExporterWriteValueArgs<'a0, 'a1, 'a2, 'a3, V, W>
+where
+    V: ValueView + ?Sized,
+    W: FormatWriter + ?Sized,
+{
+    value: &'a0 V,
+    w: &'a1 mut W,
+    indent: usize,
+    pos: YamlPos,
+    path: Option<&'a2 PathNode<'a3>>,
+}
+
+struct YamlExporterWriteStructArgs<'a0, 'a1, 'a2, 'a3, V, W>
+where
+    V: ValueView + ?Sized,
+    W: FormatWriter + ?Sized,
+{
+    value: &'a0 V,
+    w: &'a1 mut W,
+    indent: usize,
+    pos: YamlPos,
+    path: Option<&'a2 PathNode<'a3>>,
+}
+
+struct YamlExporterWriteListArgs<'a0, 'a1, 'a2, 'a3, V, W>
+where
+    V: ValueView + ?Sized,
+    W: FormatWriter + ?Sized,
+{
+    value: &'a0 V,
+    w: &'a1 mut W,
+    indent: usize,
+    pos: YamlPos,
+    path: Option<&'a2 PathNode<'a3>>,
+}
+
 impl YamlExporter {
     /// Creates a [`YamlExporter`] with the given [`YamlOptions`].
     #[inline]
@@ -35,11 +71,13 @@ impl YamlExporter {
 
     fn write_value<V, W>(
         &self,
-        value: &V,
-        w: &mut W,
-        indent: usize,
-        pos: YamlPos,
-        path: Option<&PathNode<'_>>,
+        YamlExporterWriteValueArgs {
+            value,
+            w,
+            indent,
+            pos,
+            path,
+        }: YamlExporterWriteValueArgs<'_, '_, '_, '_, V, W>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -67,7 +105,7 @@ impl YamlExporter {
             ValueKind::Float => match value.as_float() {
                 Some(f) => {
                     self.write_inline_prefix(w, pos)?;
-                    write_cue_float(w, f, true)
+                    write_cue_float(w, f)
                 }
                 None => Err(incomplete_error(value, path)),
             },
@@ -90,12 +128,30 @@ impl YamlExporter {
                 }
                 None => Err(incomplete_error(value, path)),
             },
-            ValueKind::Struct => self.write_struct(value, w, indent, pos, path),
-            ValueKind::List => self.write_list(value, w, indent, pos, path),
+            ValueKind::Struct => self.write_struct(YamlExporterWriteStructArgs {
+                value,
+                w,
+                indent,
+                pos,
+                path,
+            }),
+            ValueKind::List => self.write_list(YamlExporterWriteListArgs {
+                value,
+                w,
+                indent,
+                pos,
+                path,
+            }),
             ValueKind::Disjunction => match value.default_view() {
                 Some(def) => {
                     let resolved = resolve_concrete_view(def, path)?;
-                    self.write_value(resolved, w, indent, pos, path)
+                    self.write_value(YamlExporterWriteValueArgs {
+                        value: resolved,
+                        w,
+                        indent,
+                        pos,
+                        path,
+                    })
                 }
                 None => Err(ExportError::AmbiguousDisjunction {
                     path: format_path(path),
@@ -126,11 +182,13 @@ impl YamlExporter {
 
     fn write_struct<V, W>(
         &self,
-        value: &V,
-        w: &mut W,
-        indent: usize,
-        pos: YamlPos,
-        path: Option<&PathNode<'_>>,
+        YamlExporterWriteStructArgs {
+            value,
+            w,
+            indent,
+            pos,
+            path,
+        }: YamlExporterWriteStructArgs<'_, '_, '_, '_, V, W>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -185,7 +243,13 @@ impl YamlExporter {
 
             write_yaml_key(w, &info.label)?;
             w.write_byte(b':')?;
-            self.write_value(child, w, field_indent, YamlPos::MapValue, Some(&field_path))?;
+            self.write_value(YamlExporterWriteValueArgs {
+                value: child,
+                w,
+                indent: field_indent,
+                pos: YamlPos::MapValue,
+                path: Some(&field_path),
+            })?;
         }
 
         Ok(())
@@ -193,11 +257,13 @@ impl YamlExporter {
 
     fn write_list<V, W>(
         &self,
-        value: &V,
-        w: &mut W,
-        indent: usize,
-        pos: YamlPos,
-        path: Option<&PathNode<'_>>,
+        YamlExporterWriteListArgs {
+            value,
+            w,
+            indent,
+            pos,
+            path,
+        }: YamlExporterWriteListArgs<'_, '_, '_, '_, V, W>,
     ) -> Result<(), ExportError>
     where
         V: ValueView + ?Sized,
@@ -244,7 +310,13 @@ impl YamlExporter {
             w.write_str("- ")?;
             if let Some(elem) = value.list_elem(i) {
                 let elem_path = PathNode::index(path, i);
-                self.write_value(elem, w, item_indent, YamlPos::SeqItem, Some(&elem_path))?;
+                self.write_value(YamlExporterWriteValueArgs {
+                    value: elem,
+                    w,
+                    indent: item_indent,
+                    pos: YamlPos::SeqItem,
+                    path: Some(&elem_path),
+                })?;
             }
         }
 
@@ -260,7 +332,7 @@ impl YamlExporter {
         if can_use_block_scalar(s) {
             return self.write_block_scalar(w, s, parent_indent);
         }
-        if needs_yaml_quotes(s, false) {
+        if needs_yaml_quotes(s, IsKey::No) {
             write_yaml_double_quoted(w, s)
         } else {
             w.write_str(s)
@@ -323,7 +395,13 @@ impl Exporter for YamlExporter {
         if self.options.document_start {
             writer.write_str("---\n")?;
         }
-        self.write_value(value, writer, 0, YamlPos::Root, None)?;
+        self.write_value(YamlExporterWriteValueArgs {
+            value,
+            w: writer,
+            indent: 0,
+            pos: YamlPos::Root,
+            path: None,
+        })?;
         if self.options.trailing_newline {
             writer.write_byte(b'\n')?;
         }
@@ -358,7 +436,7 @@ fn analyze_struct_fields<V: ValueView + ?Sized>(
 }
 
 fn write_yaml_key<W: FormatWriter + ?Sized>(w: &mut W, key: &str) -> Result<(), ExportError> {
-    if needs_yaml_quotes(key, true) {
+    if needs_yaml_quotes(key, IsKey::Yes) {
         write_yaml_double_quoted(w, key)
     } else {
         w.write_str(key)
@@ -389,8 +467,13 @@ fn can_use_block_scalar(s: &str) -> bool {
     })
 }
 
-fn needs_yaml_quotes(s: &str, is_key: bool) -> bool {
-    yaml_needs_quotes(s, is_key, YamlScalarStyle::Export)
+fn needs_yaml_quotes(s: &str, is_key: IsKey) -> bool {
+    let is_key = matches!(is_key, IsKey::Yes);
+    yaml_needs_quotes(
+        s,
+        if is_key { IsKey::Yes } else { IsKey::No },
+        YamlScalarStyle::Export,
+    )
 }
 
 fn write_yaml_double_quoted<W: FormatWriter + ?Sized>(
@@ -403,6 +486,7 @@ fn write_yaml_double_quoted<W: FormatWriter + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::options::{IndentSequences, TrailingNewline};
     use rscue_core::{MaterializedList, MaterializedStruct, MaterializedValue};
 
     #[test]
@@ -428,14 +512,14 @@ mod tests {
 
     #[test]
     fn yaml_quoting_predicates_and_options() {
-        assert!(needs_yaml_quotes("", false));
-        assert!(needs_yaml_quotes("true", false));
-        assert!(needs_yaml_quotes("12:30", false));
-        assert!(needs_yaml_quotes("2025-05-01", false));
-        assert!(needs_yaml_quotes("foo:bar", true));
-        assert!(!needs_yaml_quotes("foo:bar", false));
-        assert!(!needs_yaml_quotes("v1.2.3", false));
-        assert!(!needs_yaml_quotes("--flag", false));
+        assert!(needs_yaml_quotes("", IsKey::No));
+        assert!(needs_yaml_quotes("true", IsKey::No));
+        assert!(needs_yaml_quotes("12:30", IsKey::No));
+        assert!(needs_yaml_quotes("2025-05-01", IsKey::No));
+        assert!(needs_yaml_quotes("foo:bar", IsKey::Yes));
+        assert!(!needs_yaml_quotes("foo:bar", IsKey::No));
+        assert!(!needs_yaml_quotes("v1.2.3", IsKey::No));
+        assert!(!needs_yaml_quotes("--flag", IsKey::No));
 
         let val = MaterializedValue::Struct(MaterializedStruct::new().with_field(
             "items",
@@ -446,8 +530,8 @@ mod tests {
         ));
         let no_indent_seq = YamlExporter::new(
             YamlOptions::new()
-                .with_indent_sequences(false)
-                .with_trailing_newline(false),
+                .with_indent_sequences(IndentSequences::No)
+                .with_trailing_newline(TrailingNewline::No),
         )
         .export_to_string(&val)
         .unwrap();

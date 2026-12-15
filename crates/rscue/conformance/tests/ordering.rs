@@ -4,6 +4,7 @@
     clippy::unwrap_used,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use rscue_conformance::runner::TestCaseInputTxtarArgs;
 use rscue_conformance::{
     CueCommand, DiffOracle, GoCueOracle, RscueEvalRunner, TestCaseInput, TestCaseRunner,
     TxtarArchive,
@@ -28,7 +29,12 @@ fn check_orders(parts: [&str; 3], separator: &str, expected: Value) {
     ] {
         let source = order.map(|i| parts[i]).join(separator);
         let archive = TxtarArchive::parse(&format!("-- in.cue --\n{source}\n"));
-        let case = TestCaseInput::txtar(&source, archive, "out/json", CueCommand::ExportJson);
+        let case = TestCaseInput::txtar(TestCaseInputTxtarArgs {
+            id: &source,
+            archive,
+            section: "out/json",
+            command: CueCommand::ExportJson,
+        });
         let result = runner.run_case(&case).unwrap();
         assert!(result.passed, "{source}\n{}", result.stderr);
         assert_eq!(

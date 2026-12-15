@@ -1,6 +1,8 @@
 //! Native in-process (`RscueEvalRunner`) and compiled binary (`RscueBinaryRunner`)
 //! implementations of [`TestCaseRunner`] for conformance and differential testing.
 
+use rscue_evaluator::session::CueEvaluatorEvalFsArgs;
+use rscue_export::options::{All, EscapeHtml};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,7 +19,8 @@ use rscue_parser::parse_file;
 
 use crate::cli_runner::run_cli_case;
 use crate::runner::{
-    CaseOutcome, CaseSource, ConformanceError, CueCommand, TestCaseInput, TestCaseRunner,
+    CaseOutcome, CaseSource, ConformanceError, CueCommand, TestCaseInput, TestCaseInputDiskArgs,
+    TestCaseRunner,
 };
 
 /// Parsed CLI-style options extracted from [`TestCaseInput::extra_args`].
@@ -107,6 +110,13 @@ pub struct RscueEvalRunner {
     base_options: EvalOptions,
 }
 
+struct RscueEvalRunnerRunParseOnlyFsArgs<'a0, 'a1, 'a2> {
+    fs: MemoryFileSystem,
+    work_dir: &'a0 Path,
+    target: &'a1 str,
+    opts: &'a2 EvalOptions,
+}
+
 impl RscueEvalRunner {
     /// Creates a [`RscueEvalRunner`] with default [`EvalOptions`].
     #[must_use]
@@ -163,7 +173,12 @@ impl RscueEvalRunner {
             &mut source_map,
             &mut diags,
         );
-        finish_parse_only(res, &source_map, diags, t0.elapsed().as_secs_f64() * 1000.0)
+        finish_parse_only(FinishParseOnlyArgs {
+            load_res: res,
+            source_map: &source_map,
+            diags,
+            _load_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        })
     }
 
     #[expect(
@@ -172,10 +187,12 @@ impl RscueEvalRunner {
     )]
     fn run_parse_only_fs(
         &self,
-        fs: MemoryFileSystem,
-        work_dir: &Path,
-        target: &str,
-        opts: &EvalOptions,
+        RscueEvalRunnerRunParseOnlyFsArgs {
+            fs,
+            work_dir,
+            target,
+            opts,
+        }: RscueEvalRunnerRunParseOnlyFsArgs<'_, '_, '_>,
     ) -> CaseOutcome {
         let t0 = Instant::now();
         let mut loader = CuePackageLoader::with_offline_fs(fs);
@@ -193,15 +210,29 @@ impl RscueEvalRunner {
             &mut source_map,
             &mut diags,
         );
-        finish_parse_only(res, &source_map, diags, t0.elapsed().as_secs_f64() * 1000.0)
+        finish_parse_only(FinishParseOnlyArgs {
+            load_res: res,
+            source_map: &source_map,
+            diags,
+            _load_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        })
     }
 }
 
-fn finish_parse_only(
+struct FinishParseOnlyArgs<'a0> {
     load_res: Result<rscue_loader::LoadResult, rscue_loader::LoaderError>,
-    source_map: &InMemorySourceMap,
-    mut diags: VecDiagnosticSink,
+    source_map: &'a0 InMemorySourceMap,
+    diags: VecDiagnosticSink,
     _load_ms: f64,
+}
+
+fn finish_parse_only(
+    FinishParseOnlyArgs {
+        load_res,
+        source_map,
+        mut diags,
+        _load_ms,
+    }: FinishParseOnlyArgs<'_>,
 ) -> CaseOutcome {
     let t0 = Instant::now();
     let loaded = match load_res {
@@ -269,11 +300,20 @@ fn finish_parse_only(
     }
 }
 
-fn format_eval_output(
+struct FormatEvalOutputArgs<'a0> {
     command: CueCommand,
-    extra: &ParsedExtraArgs,
+    extra: &'a0 ParsedExtraArgs,
     out: rscue_evaluator::EvalOutput,
     elapsed_ms: f64,
+}
+
+fn format_eval_output(
+    FormatEvalOutputArgs {
+        command,
+        extra,
+        out,
+        elapsed_ms,
+    }: FormatEvalOutputArgs<'_>,
 ) -> CaseOutcome {
     let diag_errors: Vec<Diagnostic> = out
         .diagnostics
@@ -306,8 +346,13 @@ fn format_eval_output(
 
     match command {
         CueCommand::ExportJson => {
-            let exporter =
-                JsonExporter::new(JsonOptions::pretty().with_escape_html(extra.escape_html));
+            let exporter = JsonExporter::new(JsonOptions::pretty().with_escape_html(
+                if extra.escape_html {
+                    EscapeHtml::Yes
+                } else {
+                    EscapeHtml::No
+                },
+            ));
             match exporter.export_to_string(&out.value) {
                 Ok(stdout) => CaseOutcome {
                     passed: true,
@@ -378,17 +423,25 @@ fn format_eval_output(
                 };
             }
             let opts = if extra.eval.concrete {
-                CueOptions::export().with_all(extra.eval.all_definitions)
+                CueOptions::export().with_all(if extra.eval.all_definitions {
+                    All::Yes
+                } else {
+                    All::No
+                })
             } else if extra.eval.all_definitions {
                 CueOptions::all()
             } else {
                 CueOptions::eval()
             };
             let res = match extra.out_format.as_deref() {
-                Some("json") => {
-                    JsonExporter::new(JsonOptions::pretty().with_escape_html(extra.escape_html))
-                        .export_to_string(&out.value)
-                }
+                Some("json") => JsonExporter::new(JsonOptions::pretty().with_escape_html(
+                    if extra.escape_html {
+                        EscapeHtml::Yes
+                    } else {
+                        EscapeHtml::No
+                    },
+                ))
+                .export_to_string(&out.value),
                 Some("yaml" | "yml") => YamlExporter::default().export_to_string(&out.value),
                 Some("text" | "txt") => TextExporter::default().export_to_string(&out.value),
                 _ => CueExporter::new(opts).export_to_string(&out.value),
@@ -499,7 +552,12 @@ impl TestCaseRunner for RscueEvalRunner {
                 let res = self.evaluator.eval_dir(work_dir, &targets, &opts);
                 let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                 Ok(match res {
-                    Ok(out) => format_eval_output(case.command, &extra, out, elapsed_ms),
+                    Ok(out) => format_eval_output(FormatEvalOutputArgs {
+                        command: case.command,
+                        extra: &extra,
+                        out,
+                        elapsed_ms,
+                    }),
                     Err(e) => {
                         let msg = e.to_string();
                         CaseOutcome {
@@ -521,13 +579,28 @@ impl TestCaseRunner for RscueEvalRunner {
                 archive.materialize_into_vfs(root, &fs);
                 let target = archive.cli_target();
                 if case.command == CueCommand::Parse {
-                    return Ok(self.run_parse_only_fs(fs, root, &target, &opts));
+                    return Ok(self.run_parse_only_fs(RscueEvalRunnerRunParseOnlyFsArgs {
+                        fs,
+                        work_dir: root,
+                        target: &target,
+                        opts: &opts,
+                    }));
                 }
                 let t0 = Instant::now();
-                let res = self.evaluator.eval_fs(fs, root, &[&target], &opts);
+                let res = self.evaluator.eval_fs(CueEvaluatorEvalFsArgs {
+                    fs,
+                    work_dir: root,
+                    targets: &[&target],
+                    options: &opts,
+                });
                 let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                 Ok(match res {
-                    Ok(out) => format_eval_output(case.command, &extra, out, elapsed_ms),
+                    Ok(out) => format_eval_output(FormatEvalOutputArgs {
+                        command: case.command,
+                        extra: &extra,
+                        out,
+                        elapsed_ms,
+                    }),
                     Err(e) => {
                         let msg = e.to_string();
                         CaseOutcome {
@@ -551,13 +624,28 @@ impl TestCaseRunner for RscueEvalRunner {
                     fs.add_file(root.join(rel), body.as_bytes());
                 }
                 if case.command == CueCommand::Parse {
-                    return Ok(self.run_parse_only_fs(fs, root, target, &opts));
+                    return Ok(self.run_parse_only_fs(RscueEvalRunnerRunParseOnlyFsArgs {
+                        fs,
+                        work_dir: root,
+                        target,
+                        opts: &opts,
+                    }));
                 }
                 let t0 = Instant::now();
-                let res = self.evaluator.eval_fs(fs, root, &[target.as_str()], &opts);
+                let res = self.evaluator.eval_fs(CueEvaluatorEvalFsArgs {
+                    fs,
+                    work_dir: root,
+                    targets: &[target.as_str()],
+                    options: &opts,
+                });
                 let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                 Ok(match res {
-                    Ok(out) => format_eval_output(case.command, &extra, out, elapsed_ms),
+                    Ok(out) => format_eval_output(FormatEvalOutputArgs {
+                        command: case.command,
+                        extra: &extra,
+                        out,
+                        elapsed_ms,
+                    }),
                     Err(e) => {
                         let msg = e.to_string();
                         CaseOutcome {
@@ -670,8 +758,12 @@ pub fn all_baseline_export_cases(
                 None => repo.path.clone(),
             };
             let id = format!("{repo_name}:{}", pkg.target);
-            let case =
-                TestCaseInput::disk(id, work_dir, pkg.target.clone(), CueCommand::ExportJson);
+            let case = TestCaseInput::disk(TestCaseInputDiskArgs {
+                id,
+                work_dir,
+                target: pkg.target.clone(),
+                command: CueCommand::ExportJson,
+            });
             cases.push((case, pkg.export.ok, pkg.failure_category.clone()));
         }
     }

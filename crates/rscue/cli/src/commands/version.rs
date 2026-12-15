@@ -42,6 +42,7 @@ mod tests {
     use super::*;
     use crate::diag::RichDiagnosticRenderer;
     use crate::output::BufferSink;
+    use crate::traits::CliContextNewArgs;
     use std::path::PathBuf;
 
     #[test]
@@ -49,7 +50,12 @@ mod tests {
         let mut stdout = BufferSink::new();
         let mut stderr = BufferSink::new();
         let renderer = RichDiagnosticRenderer::new();
-        let mut ctx = CliContext::new(PathBuf::from("."), &mut stdout, &mut stderr, &renderer);
+        let mut ctx = CliContext::new(CliContextNewArgs {
+            work_dir: PathBuf::from("."),
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+            diag_renderer: &renderer,
+        });
 
         let code = VersionCommand.execute(&mut ctx).unwrap();
         assert_eq!(code, 0);

@@ -5,6 +5,7 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
+use rscue_loader::testing::MockRegistryRespondToOciRequestArgs;
 use std::fs;
 use std::process::Command;
 
@@ -46,21 +47,28 @@ impl Fixture {
     }
 
     fn corrupt_blob(&self, digest: &str) {
-        self.registry.respond_to_oci_request(
-            "GET",
-            &format!("/v2/{MODULE}/blobs/{digest}"),
-            "200 OK",
-            &[
-                ("Content-Type", "application/octet-stream"),
-                ("Docker-Content-Digest", digest),
-            ],
-            b"corrupt",
-        );
+        self.registry
+            .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+                method: "GET",
+                path: &format!("/v2/{MODULE}/blobs/{digest}"),
+                status: "200 OK",
+                headers: &[
+                    ("Content-Type", "application/octet-stream"),
+                    ("Docker-Content-Digest", digest),
+                ],
+                body: b"corrupt",
+            });
     }
 
     fn serve_manifest(&self, headers: &[(&'static str, &str)], body: &[u8]) {
         self.registry
-            .respond_to_oci_request("GET", MANIFEST_PATH, "200 OK", headers, body);
+            .respond_to_oci_request(MockRegistryRespondToOciRequestArgs {
+                method: "GET",
+                path: MANIFEST_PATH,
+                status: "200 OK",
+                headers,
+                body,
+            });
     }
 
     /// Runs `rscue mod tidy` in a module importing example.com/m1 and returns its stderr.

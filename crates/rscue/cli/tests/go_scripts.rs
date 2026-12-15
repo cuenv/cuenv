@@ -11,6 +11,8 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
+use rscue_loader::publish::PutModuleArgs;
+use rscue_loader::testing::DenyWithUnauthorized;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -173,6 +175,19 @@ struct Script {
     registries: Vec<MockRegistry>,
 }
 
+struct ScriptCompareArgs<'a0, 'a1> {
+    got: &'a0 str,
+    want: &'a1 str,
+    expand: bool,
+    negated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Negated {
+    Yes,
+    No,
+}
+
 impl Script {
     fn run(name: &str, text: &str) -> Result<(), String> {
         let (commands, files) = parse_txtar(text);
@@ -299,13 +314,27 @@ impl Script {
         let (name, args) = words.split_first().ok_or("empty command")?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         match (name.as_str(), args.as_slice()) {
-            ("exec", [program @ ("cue" | "git"), rest @ ..]) => self.exec(program, rest, negated),
+            ("exec", [program @ ("cue" | "git"), rest @ ..]) => self.exec(
+                program,
+                rest,
+                if negated { Negated::Yes } else { Negated::No },
+            ),
             ("stdin", [file]) if !negated => {
                 self.stdin = Some(self.contents(file)?);
                 Ok(())
             }
-            ("cmp", [a, b]) => self.compare(a, b, false, negated),
-            ("cmpenv", [a, b]) => self.compare(a, b, true, negated),
+            ("cmp", [a, b]) => self.compare(ScriptCompareArgs {
+                got: a,
+                want: b,
+                expand: false,
+                negated,
+            }),
+            ("cmpenv", [a, b]) => self.compare(ScriptCompareArgs {
+                got: a,
+                want: b,
+                expand: true,
+                negated,
+            }),
             ("env", assignments) => {
                 for assignment in assignments {
                     let (key, value) = assignment.split_once('=').ok_or("env needs KEY=VALUE")?;
@@ -415,7 +444,8 @@ impl Script {
         }
     }
 
-    fn exec(&mut self, program: &str, args: &[&str], negated: bool) -> Result<(), String> {
+    fn exec(&mut self, program: &str, args: &[&str], negated: Negated) -> Result<(), String> {
+        let negated = matches!(negated, Negated::Yes);
         let executable = if program == "cue" {
             env!("CARGO_BIN_EXE_rscue")
         } else {
@@ -505,7 +535,15 @@ impl Script {
         std::fs::write(self.path(file), bytes).map_err(|e| e.to_string())
     }
 
-    fn compare(&self, got: &str, want: &str, expand: bool, negated: bool) -> Result<(), String> {
+    fn compare(
+        &self,
+        ScriptCompareArgs {
+            got,
+            want,
+            expand,
+            negated,
+        }: ScriptCompareArgs<'_, '_>,
+    ) -> Result<(), String> {
         let got = self.contents(got)?;
         let mut want = self.contents(want)?;
         if expand {
@@ -632,7 +670,11 @@ fn configure_auth(registry: &MockRegistry, path: &Path) {
             regex::RegexSet::new(allow.iter().map(|pattern| pattern.as_str().unwrap())).unwrap();
         registry.restrict_repositories(
             move |repository| allowed.is_match(repository),
-            config["always401"].as_bool().unwrap_or(false),
+            if config["always401"].as_bool().unwrap_or(false) {
+                DenyWithUnauthorized::Yes
+            } else {
+                DenyWithUnauthorized::No
+            },
         );
     }
 }
@@ -676,8 +718,13 @@ fn push_modules(publisher: &UreqOciRegistryClient, dir: &Path) {
         let mut zip = Vec::new();
         modzip::create_from_dir(&mut zip, &OsFileSystem, &module_dir)
             .unwrap_or_else(|error| panic!("creating archive for {version}: {error}"));
-        publish::put_module(publisher, &version, &zip, None)
-            .unwrap_or_else(|error| panic!("seeding {version}: {error}"));
+        publish::put_module(PutModuleArgs {
+            client: publisher,
+            module: &version,
+            zip_bytes: &zip,
+            metadata: None,
+        })
+        .unwrap_or_else(|error| panic!("seeding {version}: {error}"));
     }
 }
 

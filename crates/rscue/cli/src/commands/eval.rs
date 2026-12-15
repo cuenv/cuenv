@@ -1,10 +1,13 @@
 //! `rscue eval` subcommand implementation.
 
+use crate::diag::AllErrors;
 use rscue_evaluator::{EvalOptions, TagBinding};
+use rscue_export::options::{ConcreteOnly, Include};
 use rscue_export::{AnyExporter, CueExporter, CueOptions, ExportFormat};
 
 use super::render::{BatchRenderPlan, render_batch};
 use crate::args::EvalArgs;
+use crate::commands::render::{RenderBatchArgs, RequireConcrete};
 use crate::error::CliError;
 use crate::target::{EvalRequest, execute_eval_request};
 use crate::traits::{CliCommand, CliContext};
@@ -21,7 +24,8 @@ pub struct EvalCommand {
 impl EvalCommand {
     #[must_use]
     /// Creates a new instance.
-    pub fn new(args: EvalArgs, all_errors: bool) -> Self {
+    pub fn new(args: EvalArgs, all_errors: AllErrors) -> Self {
+        let all_errors = matches!(all_errors, AllErrors::Yes);
         Self { args, all_errors }
     }
 }
@@ -65,7 +69,14 @@ impl CliCommand for EvalCommand {
             },
         )?;
 
-        let mut plan = BatchRenderPlan::new(format, require_concrete);
+        let mut plan = BatchRenderPlan::new(
+            format,
+            if require_concrete {
+                RequireConcrete::Yes
+            } else {
+                RequireConcrete::No
+            },
+        );
         if format == ExportFormat::Cue {
             let mut options = if self.args.all {
                 CueOptions::all()
@@ -73,18 +84,18 @@ impl CliCommand for EvalCommand {
                 CueOptions::eval()
             };
             if self.args.show_hidden {
-                options = options.with_hidden(true);
+                options = options.with_hidden(Include::Yes);
             }
             if self.args.show_optional {
-                options = options.with_optional(true);
+                options = options.with_optional(Include::Yes);
             }
             if self.args.show_attributes {
-                options = options.with_attributes(true);
+                options = options.with_attributes(Include::Yes);
             }
             if self.args.is_concrete() {
-                options = options.with_concrete_only(true);
+                options = options.with_concrete_only(ConcreteOnly::Yes);
                 if !self.args.all {
-                    options = options.with_definitions(false);
+                    options = options.with_definitions(Include::No);
                 }
             }
             plan.exporter = AnyExporter::Cue(CueExporter::new(options));
@@ -94,13 +105,13 @@ impl CliCommand for EvalCommand {
             plan.expression_headers = self.args.expressions.len() > 1;
         }
 
-        render_batch(
+        render_batch(RenderBatchArgs {
             ctx,
-            &batch,
-            &plan,
-            self.all_errors,
-            self.args.outfile.as_deref(),
-        )?;
+            batch: &batch,
+            plan: &plan,
+            all_errors: self.all_errors,
+            outfile: self.args.outfile.as_deref(),
+        })?;
         Ok(0)
     }
 }

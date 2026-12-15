@@ -4,10 +4,13 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 use rscue_core::{BottomKind, MemoryFileSystem, ValueKind, ValueView};
+use rscue_evaluator::engine::{CueEvalEngineNewArgs, CueEvalEngineRegisterPackageArgs};
+use rscue_evaluator::session::{CueEvaluatorEvalFsArgs, Promote};
 use rscue_evaluator::{
     CueEvaluator, CueSubsumer, EvalArena, EvalOptions, Subsumer, VertexValue, translate_re2_pattern,
 };
 use rscue_export::{export_cue, export_json, export_yaml};
+use rscue_hir::CompileFileArgs;
 use std::path::Path;
 
 fn eval_src(src: &str) -> rscue_evaluator::EvalOutput {
@@ -114,7 +117,7 @@ fn bounds_simplification_and_float_promotion() {
     let out_spec = CueEvaluator::new()
         .eval_source(
             "x: 2 & >1.0 & <3.0",
-            &EvalOptions::default().with_promote_float_bounds(true),
+            &EvalOptions::default().with_promote_float_bounds(Promote::Yes),
         )
         .unwrap();
     let x_spec = out_spec.value.lookup_field("x").unwrap();
@@ -447,7 +450,12 @@ fn closed_definition_lookup_observes_a_new_conjunct() {
     let mut diagnostics = VecDiagnosticSink::new();
     let (file, ast) = parse_file(FileId::new(0), source, &mut diagnostics);
     let pkg_id = PkgId::new(0);
-    let (package, mut hir) = compile_file(&file, &ast, pkg_id, &mut diagnostics);
+    let (package, mut hir) = compile_file(CompileFileArgs {
+        file: &file,
+        ast: &ast,
+        pkg_id,
+        diags: &mut diagnostics,
+    });
     assert_eq!(diagnostics.diagnostics(), []);
 
     let root = hir.hir_struct(hir.package(package).root_struct);
@@ -466,14 +474,20 @@ fn closed_definition_lookup_observes_a_new_conjunct() {
         .interner_mut()
         .intern_label("#Def", LabelKind::Definition, None);
     let stdlib = DefaultStdlibRegistry::new();
-    let mut engine = CueEvalEngine::new(&mut hir, &stdlib, Vec::new(), false, false);
-    let index = engine.register_package(
-        "test".into(),
+    let mut engine = CueEvalEngine::new(CueEvalEngineNewArgs {
+        hir: &mut hir,
+        stdlib: &stdlib,
+        tags: Vec::new(),
+        inject_vars: false,
+        promote_float_bounds: false,
+    });
+    let index = engine.register_package(CueEvalEngineRegisterPackageArgs {
+        canonical_key: "test".into(),
         pkg_id,
-        package,
-        false,
-        std::collections::HashMap::default(),
-    );
+        hir_pkg: package,
+        allow_embedding_siblings: false,
+        import_targets: std::collections::HashMap::default(),
+    });
     let pkg = &engine.state.packages[index];
     let (root, env) = (pkg.root_vertex, pkg.root_env);
     engine.eval_vertex(root);
@@ -1008,7 +1022,12 @@ fn tags_build_filtering_expr_selection_and_exporters() {
         .with_tag("debug");
 
     let out = CueEvaluator::new()
-        .eval_fs(make_fs(), root, &["."], &opts)
+        .eval_fs(CueEvaluatorEvalFsArgs {
+            fs: make_fs(),
+            work_dir: root,
+            targets: &["."],
+            options: &opts,
+        })
         .unwrap();
     let json: serde_json::Value = serde_json::from_str(&export_json(&out.value).unwrap()).unwrap();
     assert_eq!(
@@ -1026,7 +1045,12 @@ fn tags_build_filtering_expr_selection_and_exporters() {
     // `-e` expression selection (must produce zero diagnostics)
     let expr_opts = opts.clone().with_expr("cfg.listen");
     let expr_out = CueEvaluator::new()
-        .eval_fs(make_fs(), root, &["."], &expr_opts)
+        .eval_fs(CueEvaluatorEvalFsArgs {
+            fs: make_fs(),
+            work_dir: root,
+            targets: &["."],
+            options: &expr_opts,
+        })
         .unwrap();
     assert!(
         expr_out.diagnostics.is_empty(),
@@ -1263,7 +1287,12 @@ fn milestone_a_closedness_comprehensions_lists_and_imports() {
         b"package main\nimport \"example.com/mod/sub:custompkg\"\nout: custompkg.#Val\n",
     );
     let out6 = CueEvaluator::new()
-        .eval_fs(fs, root, &["."], &EvalOptions::default())
+        .eval_fs(CueEvaluatorEvalFsArgs {
+            fs,
+            work_dir: root,
+            targets: &["."],
+            options: &EvalOptions::default(),
+        })
         .unwrap();
     let j6: serde_json::Value = serde_json::from_str(&export_json(&out6.value).unwrap()).unwrap();
     assert_eq!(j6["out"], serde_json::json!(42));

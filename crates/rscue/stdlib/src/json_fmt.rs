@@ -608,7 +608,7 @@ impl<'a> JsonParser<'a> {
             b't' => {
                 if self.bytes[self.pos..].starts_with(b"true") {
                     self.pos += 4;
-                    Ok(MaterializedValue::bool(true))
+                    Ok(MaterializedValue::Bool(Some(true)))
                 } else {
                     Err(self.err("invalid literal"))
                 }
@@ -616,7 +616,7 @@ impl<'a> JsonParser<'a> {
             b'f' => {
                 if self.bytes[self.pos..].starts_with(b"false") {
                     self.pos += 5;
-                    Ok(MaterializedValue::bool(false))
+                    Ok(MaterializedValue::Bool(Some(false)))
                 } else {
                     Err(self.err("invalid literal"))
                 }
@@ -826,6 +826,7 @@ impl<'a> JsonParser<'a> {
 mod tests {
     use super::*;
     use rscue_core::FieldInfo;
+    use rscue_core::value::Required;
 
     #[test]
     fn json_duplicate_fields_and_exact_number_spelling() {
@@ -866,7 +867,8 @@ mod tests {
             r#"{"\u003ckey\u003e":"\u003c\u003e\u0026\u2028\u2029"}"#
         );
 
-        let value = value.with_field_info(hidden.required(true), MaterializedValue::int(1));
+        let value =
+            value.with_field_info(hidden.required(Required::Yes), MaterializedValue::int(1));
         let error = marshal_json(&MaterializedValue::Struct(value)).unwrap_err();
         assert_eq!(error.kind, BottomKind::Incomplete);
     }

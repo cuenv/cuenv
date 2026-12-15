@@ -116,20 +116,27 @@ pub fn path(text: &str) -> Cow<'_, Path> {
 /// Replaces each invalid byte with U+FFFD.
 #[must_use]
 pub fn lossy(text: &str) -> Cow<'_, str> {
-    replace(text, false)
+    replace(text, CollapseRuns::No)
 }
 
 /// Replaces each run of invalid bytes with one U+FFFD, as Go's `strings.ToValidUTF8` does.
 #[must_use]
 pub fn to_valid_utf8(text: &str) -> Cow<'_, str> {
-    replace(text, true)
+    replace(text, CollapseRuns::Yes)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollapseRuns {
+    Yes,
+    No,
 }
 
 #[expect(
     clippy::unwrap_used,
     reason = "invariant checked by the surrounding code; the message names it"
 )]
-fn replace(text: &str, collapse_runs: bool) -> Cow<'_, str> {
+fn replace(text: &str, collapse_runs: CollapseRuns) -> Cow<'_, str> {
+    let collapse_runs = matches!(collapse_runs, CollapseRuns::Yes);
     let Some(first) = first_escaped_byte(text) else {
         return Cow::Borrowed(text);
     };

@@ -15,7 +15,8 @@ use crate::go_time::{
 };
 use crate::helpers::{require_i64, require_str};
 use crate::traits::{
-    DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage, ZeroArgValidatorBuiltin,
+    DefaultStdlibPackage, ParameterizedValidatorBuiltin, ParameterizedValidatorBuiltinNewArgs,
+    StdlibPackage, ZeroArgValidatorBuiltin, ZeroArgValidatorBuiltinNewArgs,
 };
 
 const RFC3339_NANO_LAYOUT: &str = "2006-01-02T15:04:05.999999999Z07:00";
@@ -98,41 +99,47 @@ pub fn build_package() -> impl StdlibPackage {
         .with_const("Saturday", MaterializedValue::int(6))
         // Validators and functions
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "time",
-            "Time",
-            TimeFormatValidator {
-                fn_name: "time.Time",
-                layout: RFC3339_NANO_LAYOUT.to_string(),
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "time",
+                symbol: "Time",
+                constraint: TimeFormatValidator {
+                    fn_name: "time.Time",
+                    layout: RFC3339_NANO_LAYOUT.to_string(),
+                },
+                error_on_direct_false: true,
             },
-            true,
         ))
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "time",
-            "Format",
-            1,
-            true,
-            |args| {
-                let layout = require_str(args[0], "time.Format layout")?.to_string();
-                Ok(Arc::new(TimeFormatValidator {
-                    fn_name: "time.Format",
-                    layout,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "time",
+                symbol: "Format",
+                constraint_arity: 1,
+                error_on_direct_false: true,
+                factory: |args| {
+                    let layout = require_str(args[0], "time.Format layout")?.to_string();
+                    Ok(Arc::new(TimeFormatValidator {
+                        fn_name: "time.Format",
+                        layout,
+                    }))
+                },
             },
         ))
-        .with_fn("FormatString", 2, 2, format_string)
-        .with_fn("Parse", 2, 2, parse_fn)
-        .with_fn("Unix", 2, 2, unix_fn)
-        .with_fn("ToUnix", 1, 1, to_unix)
-        .with_fn("ToUnixNano", 1, 1, to_unix_nano)
-        .with_fn("Split", 1, 1, split)
+        .with_fn("FormatString", 2..=2, format_string)
+        .with_fn("Parse", 2..=2, parse_fn)
+        .with_fn("Unix", 2..=2, unix_fn)
+        .with_fn("ToUnix", 1..=1, to_unix)
+        .with_fn("ToUnixNano", 1..=1, to_unix_nano)
+        .with_fn("Split", 1..=1, split)
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "time",
-            "Duration",
-            DurationValidator,
-            true,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "time",
+                symbol: "Duration",
+                constraint: DurationValidator,
+                error_on_direct_false: true,
+            },
         ))
-        .with_fn("ParseDuration", 1, 1, parse_duration_fn)
-        .with_fn("FormatDuration", 1, 1, format_duration_fn)
+        .with_fn("ParseDuration", 1..=1, parse_duration_fn)
+        .with_fn("FormatDuration", 1..=1, format_duration_fn)
 }
 
 #[derive(Debug)]

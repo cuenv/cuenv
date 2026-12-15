@@ -6,6 +6,7 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
+use rscue_loader::modedit::EditModuleFilesArgs;
 use std::fs;
 use std::path::Path;
 
@@ -94,7 +95,13 @@ fn edits_are_validated_like_go_flags() {
 }
 
 fn edit(module: &str, local: Option<&str>, edits: &[ModuleEdit]) -> EditedFiles {
-    edit_module_files(Path::new(ROOT), module, local, edits).unwrap()
+    edit_module_files(EditModuleFilesArgs {
+        module_root: Path::new(ROOT),
+        module_source: module,
+        local_source: local,
+        edits,
+    })
+    .unwrap()
 }
 
 #[test]
@@ -240,12 +247,12 @@ fn leaves_the_local_module_file_alone_without_local_edits() {
 
 #[test]
 fn reports_a_module_file_that_does_not_parse() {
-    let error = edit_module_files(
-        Path::new(ROOT),
-        "module: {",
-        None,
-        &[ModuleEdit::drop_source()],
-    )
+    let error = edit_module_files(EditModuleFilesArgs {
+        module_root: Path::new(ROOT),
+        module_source: "module: {",
+        local_source: None,
+        edits: &[ModuleEdit::drop_source()],
+    })
     .unwrap_err();
 
     // cue mod edit: the same message, with the position relative to the working directory.

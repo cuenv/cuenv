@@ -13,16 +13,30 @@ use crate::scanner::{BuildAttr, FastHeaderScanner, TidyHeader, eval_build_expr, 
 /// withoutIgnoredFiles filter.
 pub(super) fn all_imports(fs: &impl FileSystem, root: &Path) -> Result<Vec<String>, TidyError> {
     let mut imports = BTreeSet::new();
-    walk_module(fs, root, Path::new(""), &mut imports)?;
+    walk_module(WalkModuleArgs {
+        fs,
+        root,
+        dir: Path::new(""),
+        imports: &mut imports,
+    })?;
     Ok(imports.into_iter().collect())
+}
+
+struct WalkModuleArgs<'a0, 'a1, 'a2, 'a3, Impl0: FileSystem> {
+    fs: &'a0 Impl0,
+    root: &'a1 Path,
+    dir: &'a2 Path,
+    imports: &'a3 mut BTreeSet<String>,
 }
 
 /// Ports modimports.yieldAllModFiles with the default WalkOptions.
 fn walk_module(
-    fs: &impl FileSystem,
-    root: &Path,
-    dir: &Path,
-    imports: &mut BTreeSet<String>,
+    WalkModuleArgs {
+        fs,
+        root,
+        dir,
+        imports,
+    }: WalkModuleArgs<'_, '_, '_, '_, impl FileSystem>,
 ) -> Result<(), TidyError> {
     let entries = read_dir(fs, root, dir)?;
     if !dir.as_os_str().is_empty() && entries.iter().any(|entry| entry.file_name == "cue.mod") {
@@ -42,13 +56,18 @@ fn walk_module(
             .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
         {
             let header = read_header(fs, root, &path)?;
-            if should_include(&path, &header, false) {
+            if should_include(&path, &header, External::No) {
                 add_imports(&path, header, imports)?;
             }
         }
     }
     for child in children {
-        walk_module(fs, root, &child, imports)?;
+        walk_module(WalkModuleArgs {
+            fs,
+            root,
+            dir: &child,
+            imports,
+        })?;
     }
     Ok(())
 }
@@ -58,13 +77,29 @@ pub(super) struct PackageImports {
     pub(super) excluded: usize,
 }
 
+/// Arguments for [`package_imports`].
+pub(super) struct PackageImportsArgs<'a0, 'a1, 'a2, 'a3, Impl0: FileSystem> {
+    /// The `fs` argument.
+    pub(super) fs: &'a0 Impl0,
+    /// The `root` argument.
+    pub(super) root: &'a1 Path,
+    /// The `dir` argument.
+    pub(super) dir: &'a2 Path,
+    /// The `qualifier` argument.
+    pub(super) qualifier: &'a3 str,
+    /// The `external` argument.
+    pub(super) external: bool,
+}
+
 /// Ports modimports.PackageFiles and its import filtering in modpkgload.load.
 pub(super) fn package_imports(
-    fs: &impl FileSystem,
-    root: &Path,
-    dir: &Path,
-    qualifier: &str,
-    external: bool,
+    PackageImportsArgs {
+        fs,
+        root,
+        dir,
+        qualifier,
+        external,
+    }: PackageImportsArgs<'_, '_, '_, '_, impl FileSystem>,
 ) -> Result<PackageImports, TidyError> {
     let in_cue_mod = dir.iter().any(|part| part == "cue.mod");
     let mut imports = BTreeSet::new();
@@ -99,7 +134,15 @@ pub(super) fn package_imports(
             } else if !packages.contains(package) {
                 continue;
             }
-            if should_include(&path, &header, external) {
+            if should_include(
+                &path,
+                &header,
+                if external {
+                    External::Yes
+                } else {
+                    External::No
+                },
+            ) {
                 found = true;
                 add_imports(&path, header, &mut imports)?;
             } else {
@@ -116,8 +159,15 @@ pub(super) fn package_imports(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum External {
+    Yes,
+    No,
+}
+
 /// Ports the build-attribute filter in modload.loader.shouldIncludePkgFile.
-fn should_include(path: &Path, header: &TidyHeader, external: bool) -> bool {
+fn should_include(path: &Path, header: &TidyHeader, external: External) -> bool {
+    let external = matches!(external, External::Yes);
     if matches!(header.header.build_attr, Some(BuildAttr::Ignore { .. })) {
         return false;
     }

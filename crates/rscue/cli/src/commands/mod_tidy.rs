@@ -1,5 +1,6 @@
 //! `rscue mod tidy`: resolves and writes the published and local module files.
 
+use rscue_loader::modload::{CheckTidyArgs, TidyArgs};
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
@@ -56,13 +57,25 @@ impl ModTidyCommand {
             inner: OnceCell::new(),
         };
         if check {
-            modload::check_tidy(&fs, parser, &root, &registry, Some(&options))
-                .map_err(suggest_mod_command)?;
+            modload::check_tidy(CheckTidyArgs {
+                fs: &fs,
+                parser,
+                root: &root,
+                registry: &registry,
+                options: Some(&options),
+            })
+            .map_err(suggest_mod_command)?;
             return Ok(0);
         }
 
-        let result = modload::tidy(&fs, parser, &root, &registry, Some(&options))
-            .map_err(suggest_mod_command)?;
+        let result = modload::tidy(TidyArgs {
+            fs: &fs,
+            parser,
+            root: &root,
+            registry: &registry,
+            options: Some(&options),
+        })
+        .map_err(suggest_mod_command)?;
         let module_path = root.join(MODULE_FILE);
         if let Some(module) = &result.module {
             let data = module.format();

@@ -7,7 +7,7 @@
 use memchr::{memchr, memchr3};
 use rscue_core::{DiagnosticSink, FileId, Span};
 
-use crate::token::{Token, TokenFlags, TokenKind, lookup_keyword};
+use crate::token::{Token, TokenFlags, TokenKind, TokenNewArgs, lookup_keyword};
 
 /// ASCII lookup table for identifier start bytes (`a-z`, `A-Z`, `$`).
 /// Note: `_` and `#` are handled specially for `_|_`, `_#`, `#Def`, and `#"..."#`.
@@ -242,6 +242,42 @@ pub struct CueLexer<'src> {
     quote_stack: Vec<QuoteState<'src>>,
 }
 
+struct CueLexerEmitTokenArgs {
+    kind: TokenKind,
+    start: usize,
+    end: usize,
+    flags: TokenFlags,
+}
+
+struct CueLexerScanStringOpenArgs<'a0, D: DiagnosticSink> {
+    start: usize,
+    quote_char: u8,
+    num_hashes: usize,
+    diags: &'a0 mut D,
+}
+
+struct CueLexerScanEscapeDigitsArgs<'a0, D: DiagnosticSink> {
+    esc_pos: usize,
+    count: usize,
+    radix: u8,
+    max_val: u32,
+    _is_unicode: bool,
+    diags: &'a0 mut D,
+}
+
+struct CueLexerScanStringBodyArgs<'a0, 'src, D: DiagnosticSink> {
+    start: usize,
+    state: QuoteState<'src>,
+    continuation: bool,
+    diags: &'a0 mut D,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SeenDot {
+    Yes,
+    No,
+}
+
 impl<'src> CueLexer<'src> {
     /// Creates a new [`CueLexer`] with default configuration (`scan_comments = false`, `insert_commas = true`).
     #[must_use]
@@ -277,28 +313,35 @@ impl<'src> CueLexer<'src> {
     #[inline]
     fn emit_token(
         &mut self,
-        kind: TokenKind,
-        start: usize,
-        end: usize,
-        flags: TokenFlags,
+        CueLexerEmitTokenArgs {
+            kind,
+            start,
+            end,
+            flags,
+        }: CueLexerEmitTokenArgs,
     ) -> Token<'src> {
         if self.config.insert_commas {
             self.insert_eol = kind.triggers_comma();
         }
         self.allow_float_or_si = !kind.disallows_float_or_si();
-        Token::new(kind, &self.src[start..end], self.span(start, end), flags)
+        Token::new(TokenNewArgs {
+            kind,
+            slice: &self.src[start..end],
+            span: self.span(start, end),
+            flags,
+        })
     }
 
     #[inline]
     fn emit_elided_comma(&mut self, at: usize) -> Token<'src> {
         self.insert_eol = false;
         self.allow_float_or_si = true;
-        Token::new(
-            TokenKind::Comma,
-            "",
-            self.span(at, at),
-            TokenFlags::ELIDED_COMMA,
-        )
+        Token::new(TokenNewArgs {
+            kind: TokenKind::Comma,
+            slice: "",
+            span: self.span(at, at),
+            flags: TokenFlags::ELIDED_COMMA,
+        })
     }
 
     /// Skips horizontal whitespace and newlines. If an automatic comma should be inserted
@@ -368,7 +411,12 @@ impl<'src> CueLexer<'src> {
         // Check bottom `_|_`
         if self.bytes.get(start + 1) == Some(&b'|') && self.bytes.get(start + 2) == Some(&b'_') {
             self.pos = start + 3;
-            return self.emit_token(TokenKind::Bottom, start, self.pos, TokenFlags::NONE);
+            return self.emit_token(CueLexerEmitTokenArgs {
+                kind: TokenKind::Bottom,
+                start,
+                end: self.pos,
+                flags: TokenFlags::NONE,
+            });
         }
         if self.bytes.get(start + 1) == Some(&b'|') {
             self.pos = start + 2;
@@ -376,12 +424,12 @@ impl<'src> CueLexer<'src> {
                 self.span(start, self.pos),
                 "illegal token '_|'; expected '_'",
             );
-            return Token::new(
-                TokenKind::Illegal,
-                &self.src[start..self.pos],
-                self.span(start, self.pos),
-                TokenFlags::NONE,
-            );
+            return Token::new(TokenNewArgs {
+                kind: TokenKind::Illegal,
+                slice: &self.src[start..self.pos],
+                span: self.span(start, self.pos),
+                flags: TokenFlags::NONE,
+            });
         }
 
         self.pos = start + 1;
@@ -394,7 +442,12 @@ impl<'src> CueLexer<'src> {
                     || (next_b >= 0x80
                         && is_unicode_digit(self.src[self.pos..].chars().next().unwrap()))
                 {
-                    return self.emit_token(TokenKind::Ident, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Ident,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
             }
         }
@@ -405,14 +458,19 @@ impl<'src> CueLexer<'src> {
             self.scan_ascii_or_unicode_ident(start);
             let bad = &self.src[start..self.pos];
             diags.error(self.span(start, self.pos), format!("illegal token {bad:?}"));
-            return Token::new(
-                TokenKind::Illegal,
-                bad,
-                self.span(start, self.pos),
-                TokenFlags::NONE,
-            );
+            return Token::new(TokenNewArgs {
+                kind: TokenKind::Illegal,
+                slice: bad,
+                span: self.span(start, self.pos),
+                flags: TokenFlags::NONE,
+            });
         }
-        self.emit_token(TokenKind::Ident, start, self.pos, TokenFlags::NONE)
+        self.emit_token(CueLexerEmitTokenArgs {
+            kind: TokenKind::Ident,
+            start,
+            end: self.pos,
+            flags: TokenFlags::NONE,
+        })
     }
 
     #[expect(
@@ -428,7 +486,12 @@ impl<'src> CueLexer<'src> {
         if self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b'"' | b'\'') {
             let q = self.bytes[self.pos];
             self.pos += 1;
-            return self.scan_string_open(start, q, n_hash, diags);
+            return self.scan_string_open(CueLexerScanStringOpenArgs {
+                start,
+                quote_char: q,
+                num_hashes: n_hash,
+                diags,
+            });
         }
         if n_hash == 1 {
             if self.pos < self.bytes.len() {
@@ -440,7 +503,12 @@ impl<'src> CueLexer<'src> {
                     self.scan_ascii_or_unicode_ident(start);
                 }
             }
-            return self.emit_token(TokenKind::Ident, start, self.pos, TokenFlags::NONE);
+            return self.emit_token(CueLexerEmitTokenArgs {
+                kind: TokenKind::Ident,
+                start,
+                end: self.pos,
+                flags: TokenFlags::NONE,
+            });
         }
 
         // Multiple '#' not followed by quotes (e.g. `##`)
@@ -449,12 +517,12 @@ impl<'src> CueLexer<'src> {
             self.span(start, self.pos),
             format!("illegal token {:?}", &self.src[start..self.pos]),
         );
-        Token::new(
-            TokenKind::Illegal,
-            &self.src[start..self.pos],
-            self.span(start, self.pos),
-            TokenFlags::NONE,
-        )
+        Token::new(TokenNewArgs {
+            kind: TokenKind::Illegal,
+            slice: &self.src[start..self.pos],
+            span: self.span(start, self.pos),
+            flags: TokenFlags::NONE,
+        })
     }
 
     fn scan_mantissa<D: DiagnosticSink>(&mut self, radix: u8, diags: &mut D) -> bool {
@@ -501,19 +569,30 @@ impl<'src> CueLexer<'src> {
     fn scan_number<D: DiagnosticSink>(
         &mut self,
         start: usize,
-        seen_dot: bool,
+        seen_dot: SeenDot,
         diags: &mut D,
     ) -> Token<'src> {
+        let seen_dot = matches!(seen_dot, SeenDot::Yes);
         let allow_float_or_si = self.allow_float_or_si;
 
         if seen_dot {
             // `start` was at `.`, `self.pos` is at first digit after `.`
             self.scan_mantissa(10, diags);
             if self.try_scan_si_multiplier() {
-                return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
+                return self.emit_token(CueLexerEmitTokenArgs {
+                    kind: TokenKind::Int,
+                    start,
+                    end: self.pos,
+                    flags: TokenFlags::NONE,
+                });
             }
             self.scan_exponent(diags);
-            return self.emit_token(TokenKind::Float, start, self.pos, TokenFlags::NONE);
+            return self.emit_token(CueLexerEmitTokenArgs {
+                kind: TokenKind::Float,
+                start,
+                end: self.pos,
+                flags: TokenFlags::NONE,
+            });
         }
 
         if self.bytes[start] == b'0' {
@@ -525,21 +604,36 @@ impl<'src> CueLexer<'src> {
                         if !self.scan_mantissa(16, diags) {
                             diags.error(self.span(start, self.pos), "illegal hexadecimal number");
                         }
-                        return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::Int,
+                            start,
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     b'b' => {
                         self.pos += 1;
                         if !self.scan_mantissa(2, diags) {
                             diags.error(self.span(start, self.pos), "illegal binary number");
                         }
-                        return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::Int,
+                            start,
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     b'o' => {
                         self.pos += 1;
                         if !self.scan_mantissa(8, diags) {
                             diags.error(self.span(start, self.pos), "illegal octal number");
                         }
-                        return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::Int,
+                            start,
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     _ => {}
                 }
@@ -560,7 +654,12 @@ impl<'src> CueLexer<'src> {
                 if seen_extra_digits {
                     diags.error(self.span(start, self.pos), "illegal integer number");
                 }
-                return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
+                return self.emit_token(CueLexerEmitTokenArgs {
+                    kind: TokenKind::Int,
+                    start,
+                    end: self.pos,
+                    flags: TokenFlags::NONE,
+                });
             }
 
             let next_is_frac_or_exp =
@@ -571,9 +670,19 @@ impl<'src> CueLexer<'src> {
             if seen_extra_digits {
                 diags.error(self.span(start, self.pos), "illegal integer number");
             } else if allow_float_or_si && self.try_scan_si_multiplier() {
-                return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
+                return self.emit_token(CueLexerEmitTokenArgs {
+                    kind: TokenKind::Int,
+                    start,
+                    end: self.pos,
+                    flags: TokenFlags::NONE,
+                });
             }
-            return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
+            return self.emit_token(CueLexerEmitTokenArgs {
+                kind: TokenKind::Int,
+                start,
+                end: self.pos,
+                flags: TokenFlags::NONE,
+            });
         }
 
         // Non-zero decimal integer / float / si_lit
@@ -581,7 +690,12 @@ impl<'src> CueLexer<'src> {
         self.scan_mantissa(10, diags);
 
         if !allow_float_or_si {
-            return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
+            return self.emit_token(CueLexerEmitTokenArgs {
+                kind: TokenKind::Int,
+                start,
+                end: self.pos,
+                flags: TokenFlags::NONE,
+            });
         }
 
         self.scan_number_fraction_and_suffix(start, diags)
@@ -597,7 +711,12 @@ impl<'src> CueLexer<'src> {
         let saw_frac_digits = if self.pos < self.bytes.len() && self.bytes[self.pos] == b'.' {
             if self.pos + 1 < self.bytes.len() && self.bytes[self.pos + 1] == b'.' {
                 // Part of `..` / `...` (e.g. `1...`).
-                return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
+                return self.emit_token(CueLexerEmitTokenArgs {
+                    kind: TokenKind::Int,
+                    start,
+                    end: self.pos,
+                    flags: TokenFlags::NONE,
+                });
             }
             saw_dot = true;
             kind = TokenKind::Float;
@@ -608,14 +727,24 @@ impl<'src> CueLexer<'src> {
         };
 
         if (!saw_dot || saw_frac_digits) && self.try_scan_si_multiplier() {
-            return self.emit_token(TokenKind::Int, start, self.pos, TokenFlags::NONE);
+            return self.emit_token(CueLexerEmitTokenArgs {
+                kind: TokenKind::Int,
+                start,
+                end: self.pos,
+                flags: TokenFlags::NONE,
+            });
         }
 
         if self.scan_exponent(diags) {
             kind = TokenKind::Float;
         }
 
-        self.emit_token(kind, start, self.pos, TokenFlags::NONE)
+        self.emit_token(CueLexerEmitTokenArgs {
+            kind,
+            start,
+            end: self.pos,
+            flags: TokenFlags::NONE,
+        })
     }
 
     fn scan_exponent<D: DiagnosticSink>(&mut self, diags: &mut D) -> bool {
@@ -639,10 +768,12 @@ impl<'src> CueLexer<'src> {
 
     fn scan_string_open<D: DiagnosticSink>(
         &mut self,
-        start: usize,
-        quote_char: u8,
-        num_hashes: usize,
-        diags: &mut D,
+        CueLexerScanStringOpenArgs {
+            start,
+            quote_char,
+            num_hashes,
+            diags,
+        }: CueLexerScanStringOpenArgs<'_, D>,
     ) -> Token<'src> {
         let mut flags = if quote_char == b'\'' {
             TokenFlags::BYTES
@@ -709,7 +840,12 @@ impl<'src> CueLexer<'src> {
             min_line_ws: None,
             flags,
         };
-        self.scan_string_body(start, state, false, diags)
+        self.scan_string_body(CueLexerScanStringBodyArgs {
+            start,
+            state,
+            continuation: false,
+            diags,
+        })
     }
 
     #[inline]
@@ -727,7 +863,12 @@ impl<'src> CueLexer<'src> {
         } else {
             TokenKind::String
         };
-        self.emit_token(kind, start, end, flags)
+        self.emit_token(CueLexerEmitTokenArgs {
+            kind,
+            start,
+            end,
+            flags,
+        })
     }
 
     fn scan_escape<D: DiagnosticSink>(
@@ -786,7 +927,14 @@ impl<'src> CueLexer<'src> {
                     );
                     return EscapeOutcome::Invalid;
                 }
-                self.scan_escape_digits(esc_pos, 3, 8, 255, false, diags)
+                self.scan_escape_digits(CueLexerScanEscapeDigitsArgs {
+                    esc_pos,
+                    count: 3,
+                    radix: 8,
+                    max_val: 255,
+                    _is_unicode: false,
+                    diags,
+                })
             }
             b'x' => {
                 if state.quote_char == b'"' {
@@ -797,15 +945,36 @@ impl<'src> CueLexer<'src> {
                     return EscapeOutcome::Invalid;
                 }
                 self.pos += 1;
-                self.scan_escape_digits(esc_pos, 2, 16, 255, false, diags)
+                self.scan_escape_digits(CueLexerScanEscapeDigitsArgs {
+                    esc_pos,
+                    count: 2,
+                    radix: 16,
+                    max_val: 255,
+                    _is_unicode: false,
+                    diags,
+                })
             }
             b'u' => {
                 self.pos += 1;
-                self.scan_escape_digits(esc_pos, 4, 16, 0x10_ffff, true, diags)
+                self.scan_escape_digits(CueLexerScanEscapeDigitsArgs {
+                    esc_pos,
+                    count: 4,
+                    radix: 16,
+                    max_val: 0x10_ffff,
+                    _is_unicode: true,
+                    diags,
+                })
             }
             b'U' => {
                 self.pos += 1;
-                self.scan_escape_digits(esc_pos, 8, 16, 0x10_ffff, true, diags)
+                self.scan_escape_digits(CueLexerScanEscapeDigitsArgs {
+                    esc_pos,
+                    count: 8,
+                    radix: 16,
+                    max_val: 0x10_ffff,
+                    _is_unicode: true,
+                    diags,
+                })
             }
             _ => {
                 diags.error(self.span(esc_pos, esc_pos + 1), "unknown escape sequence");
@@ -816,12 +985,14 @@ impl<'src> CueLexer<'src> {
 
     fn scan_escape_digits<D: DiagnosticSink>(
         &mut self,
-        esc_pos: usize,
-        count: usize,
-        radix: u8,
-        max_val: u32,
-        _is_unicode: bool,
-        diags: &mut D,
+        CueLexerScanEscapeDigitsArgs {
+            esc_pos,
+            count,
+            radix,
+            max_val,
+            _is_unicode,
+            diags,
+        }: CueLexerScanEscapeDigitsArgs<'_, D>,
     ) -> EscapeOutcome {
         let mut val = 0u32;
         for _ in 0..count {
@@ -868,10 +1039,12 @@ impl<'src> CueLexer<'src> {
     )]
     fn scan_string_body<D: DiagnosticSink>(
         &mut self,
-        start: usize,
-        mut state: QuoteState<'src>,
-        continuation: bool,
-        diags: &mut D,
+        CueLexerScanStringBodyArgs {
+            start,
+            mut state,
+            continuation,
+            diags,
+        }: CueLexerScanStringBodyArgs<'_, 'src, D>,
     ) -> Token<'src> {
         if state.num_quotes == 1 {
             return self.scan_single_line_string(start, state, diags);
@@ -953,12 +1126,12 @@ impl<'src> CueLexer<'src> {
                             self.quote_stack.push(state);
                             self.insert_eol = false;
                             self.allow_float_or_si = true;
-                            return Token::new(
-                                TokenKind::Interpolation,
-                                &self.src[start..self.pos],
-                                self.span(start, self.pos),
-                                state.flags,
-                            );
+                            return Token::new(TokenNewArgs {
+                                kind: TokenKind::Interpolation,
+                                slice: &self.src[start..self.pos],
+                                span: self.span(start, self.pos),
+                                flags: state.flags,
+                            });
                         }
                         EscapeOutcome::EscapedNewline => {
                             close_allowed = true;
@@ -1042,12 +1215,12 @@ impl<'src> CueLexer<'src> {
                         self.quote_stack.push(state);
                         self.insert_eol = false;
                         self.allow_float_or_si = true;
-                        return Token::new(
-                            TokenKind::Interpolation,
-                            &self.src[start..self.pos],
-                            self.span(start, self.pos),
-                            state.flags,
-                        );
+                        return Token::new(TokenNewArgs {
+                            kind: TokenKind::Interpolation,
+                            slice: &self.src[start..self.pos],
+                            span: self.span(start, self.pos),
+                            flags: state.flags,
+                        });
                     }
                 }
             }
@@ -1084,7 +1257,12 @@ impl<'src> CueLexer<'src> {
                 self.span(self.pos, self.pos),
                 "invalid attribute: expected '('",
             );
-            return self.emit_token(TokenKind::Attr, start, self.pos, TokenFlags::NONE);
+            return self.emit_token(CueLexerEmitTokenArgs {
+                kind: TokenKind::Attr,
+                start,
+                end: self.pos,
+                flags: TokenFlags::NONE,
+            });
         }
 
         self.pos += 1; // consume `(`
@@ -1132,7 +1310,12 @@ impl<'src> CueLexer<'src> {
         let _ = saved_insert_eol;
         let _ = saved_allow_float;
 
-        self.emit_token(TokenKind::Attr, start, self.pos, TokenFlags::NONE)
+        self.emit_token(CueLexerEmitTokenArgs {
+            kind: TokenKind::Attr,
+            start,
+            end: self.pos,
+            flags: TokenFlags::NONE,
+        })
     }
 
     fn recover_paren_in_attr(&mut self) {
@@ -1199,12 +1382,12 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
                 if self.insert_eol && self.config.insert_commas {
                     return self.emit_elided_comma(self.bytes.len());
                 }
-                return Token::new(
-                    TokenKind::Eof,
-                    "",
-                    self.span(self.bytes.len(), self.bytes.len()),
-                    TokenFlags::NONE,
-                );
+                return Token::new(TokenNewArgs {
+                    kind: TokenKind::Eof,
+                    slice: "",
+                    span: self.span(self.bytes.len(), self.bytes.len()),
+                    flags: TokenFlags::NONE,
+                });
             }
 
             let start = self.pos;
@@ -1216,10 +1399,15 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
                     self.scan_ascii_or_unicode_ident(start);
                     let slice = &self.src[start..self.pos];
                     let kind = lookup_keyword(slice);
-                    return self.emit_token(kind, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'0'..=b'9' => {
-                    return self.scan_number(start, false, diags);
+                    return self.scan_number(start, SeenDot::No, diags);
                 }
                 b'_' => {
                     return self.scan_underscore(start, diags);
@@ -1230,7 +1418,12 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
                 }
                 b'"' | b'\'' => {
                     self.pos = start + 1;
-                    return self.scan_string_open(start, b, 0, diags);
+                    return self.scan_string_open(CueLexerScanStringOpenArgs {
+                        start,
+                        quote_char: b,
+                        num_hashes: 0,
+                        diags,
+                    });
                 }
                 b'@' => {
                     return self.scan_attribute(start, diags);
@@ -1252,18 +1445,23 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
                             } else {
                                 end
                             };
-                            return Token::new(
-                                TokenKind::Comment,
-                                &self.src[start..trim_end],
-                                self.span(start, trim_end),
-                                TokenFlags::NONE,
-                            );
+                            return Token::new(TokenNewArgs {
+                                kind: TokenKind::Comment,
+                                slice: &self.src[start..trim_end],
+                                span: self.span(start, trim_end),
+                                flags: TokenFlags::NONE,
+                            });
                         }
                         self.insert_eol = false;
                         continue;
                     }
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Slash, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Slash,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'.' => {
                     let next = self.bytes.get(start + 1).copied();
@@ -1272,179 +1470,299 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
                         && self.allow_float_or_si
                     {
                         self.pos = start + 1;
-                        return self.scan_number(start, true, diags);
+                        return self.scan_number(start, SeenDot::Yes, diags);
                     }
                     if next == Some(b'.') {
                         if self.bytes.get(start + 2) == Some(&b'.') {
                             self.pos = start + 3;
-                            return self.emit_token(
-                                TokenKind::Ellipsis,
+                            return self.emit_token(CueLexerEmitTokenArgs {
+                                kind: TokenKind::Ellipsis,
                                 start,
-                                self.pos,
-                                TokenFlags::NONE,
-                            );
+                                end: self.pos,
+                                flags: TokenFlags::NONE,
+                            });
                         }
                         self.pos = start + 2;
                         diags.error(
                             self.span(start, self.pos),
                             "illegal token '..'; expected '.'",
                         );
-                        return Token::new(
-                            TokenKind::Illegal,
-                            &self.src[start..self.pos],
-                            self.span(start, self.pos),
-                            TokenFlags::NONE,
-                        );
+                        return Token::new(TokenNewArgs {
+                            kind: TokenKind::Illegal,
+                            slice: &self.src[start..self.pos],
+                            span: self.span(start, self.pos),
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Dot, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Dot,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b',' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Comma, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Comma,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b';' => {
                     self.pos = start + 1;
-                    return self.emit_token(
-                        TokenKind::Semicolon,
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Semicolon,
                         start,
-                        self.pos,
-                        TokenFlags::NONE,
-                    );
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b':' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Colon, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Colon,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'?' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Question, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Question,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'~' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Tilde, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Tilde,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'(' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::LParen, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::LParen,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b')' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::RParen, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::RParen,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'[' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::LBracket, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::LBracket,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b']' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::RBracket, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::RBracket,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'{' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::LBrace, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::LBrace,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'}' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::RBrace, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::RBrace,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'+' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Plus, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Plus,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'-' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Minus, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Minus,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'*' => {
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Star, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Star,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'&' => {
                     if self.bytes.get(start + 1) == Some(&b'&') {
                         self.pos = start + 2;
-                        return self.emit_token(
-                            TokenKind::AmpAmp,
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::AmpAmp,
                             start,
-                            self.pos,
-                            TokenFlags::NONE,
-                        );
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Amp, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Amp,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'|' => {
                     if self.bytes.get(start + 1) == Some(&b'|') {
                         self.pos = start + 2;
-                        return self.emit_token(
-                            TokenKind::PipePipe,
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::PipePipe,
                             start,
-                            self.pos,
-                            TokenFlags::NONE,
-                        );
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Pipe, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Pipe,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'=' => {
                     if self.bytes.get(start + 1) == Some(&b'=') {
                         self.pos = start + 2;
-                        return self.emit_token(TokenKind::EqEq, start, self.pos, TokenFlags::NONE);
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::EqEq,
+                            start,
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     if self.bytes.get(start + 1) == Some(&b'~') {
                         self.pos = start + 2;
-                        return self.emit_token(
-                            TokenKind::Match,
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::Match,
                             start,
-                            self.pos,
-                            TokenFlags::NONE,
-                        );
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Eq, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Eq,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'!' => {
                     if self.bytes.get(start + 1) == Some(&b'=') {
                         self.pos = start + 2;
-                        return self.emit_token(TokenKind::Ne, start, self.pos, TokenFlags::NONE);
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::Ne,
+                            start,
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     if self.bytes.get(start + 1) == Some(&b'~') {
                         self.pos = start + 2;
-                        return self.emit_token(
-                            TokenKind::NotMatch,
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::NotMatch,
                             start,
-                            self.pos,
-                            TokenFlags::NONE,
-                        );
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Bang, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Bang,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'<' => {
                     if self.bytes.get(start + 1) == Some(&b'=') {
                         self.pos = start + 2;
-                        return self.emit_token(TokenKind::Le, start, self.pos, TokenFlags::NONE);
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::Le,
+                            start,
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Lt, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Lt,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b'>' => {
                     if self.bytes.get(start + 1) == Some(&b'=') {
                         self.pos = start + 2;
-                        return self.emit_token(TokenKind::Ge, start, self.pos, TokenFlags::NONE);
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::Ge,
+                            start,
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     self.pos = start + 1;
-                    return self.emit_token(TokenKind::Gt, start, self.pos, TokenFlags::NONE);
+                    return self.emit_token(CueLexerEmitTokenArgs {
+                        kind: TokenKind::Gt,
+                        start,
+                        end: self.pos,
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 0 => {
                     self.pos = start + 1;
                     diags.error(self.span(start, self.pos), "illegal character NUL");
-                    return Token::new(
-                        TokenKind::Illegal,
-                        &self.src[start..self.pos],
-                        self.span(start, self.pos),
-                        TokenFlags::NONE,
-                    );
+                    return Token::new(TokenNewArgs {
+                        kind: TokenKind::Illegal,
+                        slice: &self.src[start..self.pos],
+                        span: self.span(start, self.pos),
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 b if b < 0x80 => {
                     self.pos = start + 1;
@@ -1452,24 +1770,24 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
                         self.span(start, self.pos),
                         format!("illegal character {:?}", b as char),
                     );
-                    return Token::new(
-                        TokenKind::Illegal,
-                        &self.src[start..self.pos],
-                        self.span(start, self.pos),
-                        TokenFlags::NONE,
-                    );
+                    return Token::new(TokenNewArgs {
+                        kind: TokenKind::Illegal,
+                        slice: &self.src[start..self.pos],
+                        span: self.span(start, self.pos),
+                        flags: TokenFlags::NONE,
+                    });
                 }
                 _ => {
                     let ch = self.src[start..].chars().next().unwrap();
                     if is_unicode_letter(ch) {
                         self.pos = start + ch.len_utf8();
                         self.scan_ascii_or_unicode_ident(start);
-                        return self.emit_token(
-                            TokenKind::Ident,
+                        return self.emit_token(CueLexerEmitTokenArgs {
+                            kind: TokenKind::Ident,
                             start,
-                            self.pos,
-                            TokenFlags::NONE,
-                        );
+                            end: self.pos,
+                            flags: TokenFlags::NONE,
+                        });
                     }
                     self.pos = start + ch.len_utf8();
                     let msg = match ch {
@@ -1484,12 +1802,12 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
                         _ => format!("illegal character {ch:?}"),
                     };
                     diags.error(self.span(start, self.pos), msg);
-                    return Token::new(
-                        TokenKind::Illegal,
-                        &self.src[start..self.pos],
-                        self.span(start, self.pos),
-                        TokenFlags::NONE,
-                    );
+                    return Token::new(TokenNewArgs {
+                        kind: TokenKind::Illegal,
+                        slice: &self.src[start..self.pos],
+                        span: self.span(start, self.pos),
+                        flags: TokenFlags::NONE,
+                    });
                 }
             }
         }
@@ -1504,7 +1822,12 @@ impl<'src> Lexer<'src> for CueLexer<'src> {
             return self.next_token(diags);
         };
         let start = self.pos;
-        self.scan_string_body(start, state, true, diags)
+        self.scan_string_body(CueLexerScanStringBodyArgs {
+            start,
+            state,
+            continuation: true,
+            diags,
+        })
     }
 
     #[inline]
@@ -1616,15 +1939,33 @@ impl<'src, L: Lexer<'src>> TokenStream<'src> for CueTokenStream<'src, L> {
     }
 }
 
+/// Arguments for [`tokenize_all`].
+pub struct TokenizeAllArgs<'a0, 'src, D: DiagnosticSink> {
+    /// The `file_id` argument.
+    pub file_id: FileId,
+    /// The `src` argument.
+    pub src: &'src str,
+    /// The `config` argument.
+    pub config: LexerConfig,
+    /// The `diags` argument.
+    pub diags: &'a0 mut D,
+}
+
 /// Convenience helper that tokenizes an entire CUE source string into a `Vec<Token<'src>>`.
 ///
 /// Automatically drives interpolation resumption by tracking parenthesis depth so standalone
 /// tokenization succeeds on interpolated strings as well.
+#[expect(
+    clippy::must_use_candidate,
+    reason = "the result is also reported through the `&mut` arguments, so callers may ignore it"
+)]
 pub fn tokenize_all<'src, D: DiagnosticSink>(
-    file_id: FileId,
-    src: &'src str,
-    config: LexerConfig,
-    diags: &mut D,
+    TokenizeAllArgs {
+        file_id,
+        src,
+        config,
+        diags,
+    }: TokenizeAllArgs<'_, 'src, D>,
 ) -> Vec<Token<'src>> {
     let mut lexer = CueLexer::with_config(file_id, src, config);
     let mut tokens = Vec::with_capacity(src.len() / 6 + 4);

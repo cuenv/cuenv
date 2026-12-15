@@ -4,6 +4,7 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
+use rscue_loader::testing::MockRegistryPushModuleWithConfigMediaTypeArgs;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -19,10 +20,29 @@ fn write(root: &Path, file: &str, contents: &str) {
 
 fn run(root: &Path, registry: &str, args: &[&str]) -> Output {
     let cache = tempfile::tempdir_in(root).unwrap();
-    run_with_cache(root, registry, cache.path(), args)
+    run_with_cache(RunWithCacheArgs {
+        root,
+        registry,
+        cache: cache.path(),
+        args,
+    })
 }
 
-fn run_with_cache(root: &Path, registry: &str, cache: &Path, args: &[&str]) -> Output {
+struct RunWithCacheArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    root: &'a0 Path,
+    registry: &'a1 str,
+    cache: &'a2 Path,
+    args: &'a3 [&'a4 str],
+}
+
+fn run_with_cache(
+    RunWithCacheArgs {
+        root,
+        registry,
+        cache,
+        args,
+    }: RunWithCacheArgs<'_, '_, '_, '_, '_>,
+) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rscue"))
         .current_dir(root)
         .env("CUE_REGISTRY", registry)
@@ -164,7 +184,12 @@ fn cached_dependency_requires_a_language_version() {
     write(&dep, "b.cue", "package baddep\nx: 1\n");
 
     for command in ["export", "eval"] {
-        let output = run_with_cache(&work, "none", &cache, &[command, "."]);
+        let output = run_with_cache(RunWithCacheArgs {
+            root: &work,
+            registry: "none",
+            cache: &cache,
+            args: &[command, "."],
+        });
         assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
         assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(
@@ -172,7 +197,12 @@ fn cached_dependency_requires_a_language_version() {
             "import failed: example.com/baddep@v0.1.0: no language version declared in module.cue:\n    ./main.cue:2:8\n"
         );
     }
-    let output = run_with_cache(&work, "none", &cache, &["export", "example.com/baddep"]);
+    let output = run_with_cache(RunWithCacheArgs {
+        root: &work,
+        registry: "none",
+        cache: &cache,
+        args: &["export", "example.com/baddep"],
+    });
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
@@ -200,7 +230,12 @@ fn graph_metadata_requires_a_language_version_on_download_and_cache_hits() {
     );
     let check = |host: &str| {
         // Resolving an unlisted package expands the graph without fetching dep's source.
-        let output = run_with_cache(&work, host, &cache, &["export", "example.com/missing"]);
+        let output = run_with_cache(RunWithCacheArgs {
+            root: &work,
+            registry: host,
+            cache: &cache,
+            args: &["export", "example.com/missing"],
+        });
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(
@@ -470,7 +505,12 @@ fn module_replacement_resolves_imports_in_the_replacement_namespace() {
         ("export", "{\n    \"x\": \"from-b-sub\"\n}\n"),
         ("eval", "x: \"from-b-sub\"\n"),
     ] {
-        let output = run_with_cache(&root, "none", &cache, &[command]);
+        let output = run_with_cache(RunWithCacheArgs {
+            root: &root,
+            registry: "none",
+            cache: &cache,
+            args: &[command],
+        });
         assert_eq!(output.status.code(), Some(0), "{command}: {output:?}");
         assert_eq!(output.stdout, expected.as_bytes());
         assert_eq!(output.stderr, [] as [u8; 0]);
@@ -506,7 +546,23 @@ fn dependency_local_module_file_is_ignored() {
     assert_result(root, "none", "42\n");
 }
 
-fn push(registry: &MockRegistry, path: &str, version: &str, deps: &str, source: &str) {
+struct PushArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    registry: &'a0 MockRegistry,
+    path: &'a1 str,
+    version: &'a2 str,
+    deps: &'a3 str,
+    source: &'a4 str,
+}
+
+fn push(
+    PushArgs {
+        registry,
+        path,
+        version,
+        deps,
+        source,
+    }: PushArgs<'_, '_, '_, '_, '_>,
+) {
     let major = version.split('.').next().unwrap();
     let modfile = format!("module: \"{path}@{major}\"\nlanguage: version: \"v0.18.0\"\n{deps}");
     registry.push_module(
@@ -582,18 +638,18 @@ fn import_rejects_a_manifest_with_the_wrong_config_media_type() {
         "main.cue",
         "package main\nimport \"example.com/dep\"\nx: dep.x\n",
     );
-    registry.push_module_with_config_media_type(
-        "example.com/dep",
-        "v0.1.0",
-        &[
+    registry.push_module_with_config_media_type(MockRegistryPushModuleWithConfigMediaTypeArgs {
+        repository: "example.com/dep",
+        tag: "v0.1.0",
+        files: &[
             (
                 "cue.mod/module.cue",
                 "module: \"example.com/dep@v0\"\nlanguage: version: \"v0.18.0\"\n",
             ),
             ("pkg.cue", "package dep\nx: 1\n"),
         ],
-        "application/vnd.cue.modulefile.v1",
-    );
+        media_type: "application/vnd.cue.modulefile.v1",
+    });
 
     let expected = concat!(
         "example.com/main@v0: import failed: cannot find package \"example.com/dep\": ",
@@ -623,20 +679,25 @@ fn missing_transitive_import_reports_the_package_stack_and_positions() {
         "main.cue",
         "package main\nimport \"example.com/dep\"\nresult: dep.value\n",
     );
-    push(
-        &registry,
-        "example.com/dep",
-        "v0.1.0",
-        "",
-        "package dep\nimport \"example.com/missing:lib\"\nvalue: lib.value\n",
-    );
+    push(PushArgs {
+        registry: &registry,
+        path: "example.com/dep",
+        version: "v0.1.0",
+        deps: "",
+        source: "package dep\nimport \"example.com/missing:lib\"\nvalue: lib.value\n",
+    });
     let expected = concat!(
         "example.com/app@v0.example.com/dep@v0: import failed: import failed: ",
         "cannot find package \"example.com/missing\": cannot find module providing package example.com/missing:lib:\n",
         "    ./main.cue:2:8\n",
         "    ./cache/mod/extract/example.com/dep@v0.1.0/pkg.cue:2:8\n",
     );
-    let output = run_with_cache(&root, &host, &root.join("cache"), &["export", "."]);
+    let output = run_with_cache(RunWithCacheArgs {
+        root: &root,
+        registry: &host,
+        cache: &root.join("cache"),
+        args: &["export", "."],
+    });
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
@@ -712,7 +773,12 @@ fn import_diagnostics_use_the_import_paths_of_the_package_instances() {
             "main.cue",
             &format!("package main\nimport \"{import}\"\nx: {package}.x\n"),
         );
-        let output = run_with_cache(&work, "none", &cache, &["export", target]);
+        let output = run_with_cache(RunWithCacheArgs {
+            root: &work,
+            registry: "none",
+            cache: &cache,
+            args: &["export", target],
+        });
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(output.stdout, [] as [u8; 0]);
         let root_position = if target == "." {
@@ -785,20 +851,20 @@ fn module_package_qualifiers_follow_cue_lookup_rules() {
     let root = base.join("main");
     let registry = MockRegistry::start();
     let host = format!("{}+insecure", registry.host());
-    push(
-        &registry,
-        "example.com/dep-foo",
-        "v0.1.0",
-        "",
-        "package depfoo\nx: 1\n",
-    );
-    push(
-        &registry,
-        "example.com/dep",
-        "v0.1.0",
-        "",
-        "package dep\nx: 1\n",
-    );
+    push(PushArgs {
+        registry: &registry,
+        path: "example.com/dep-foo",
+        version: "v0.1.0",
+        deps: "",
+        source: "package depfoo\nx: 1\n",
+    });
+    push(PushArgs {
+        registry: &registry,
+        path: "example.com/dep",
+        version: "v0.1.0",
+        deps: "",
+        source: "package dep\nx: 1\n",
+    });
     module(
         &root,
         "main",
@@ -891,7 +957,12 @@ fn module_package_qualifiers_follow_cue_lookup_rules() {
     }
 
     let cache = base.join("cache");
-    let output = run_with_cache(&root, &host, &cache, &["export", "example.com/dep:*"]);
+    let output = run_with_cache(RunWithCacheArgs {
+        root: &root,
+        registry: &host,
+        cache: &cache,
+        args: &["export", "example.com/dep:*"],
+    });
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
@@ -963,13 +1034,13 @@ fn malformed_registry_is_checked_only_when_a_dependency_is_loaded() {
     module(root, "app", "deps: \"example.com/dep@v0\": v: \"v0.1.0\"\n");
     write(root, "main.cue", "package app\nresult: 1\n");
     assert_result(root, bad_registry, "1\n");
-    push(
-        &registry,
-        "example.com/dep",
-        "v0.1.0",
-        "",
-        "package dep\nvalue: 2\n",
-    );
+    push(PushArgs {
+        registry: &registry,
+        path: "example.com/dep",
+        version: "v0.1.0",
+        deps: "",
+        source: "package dep\nvalue: 2\n",
+    });
     write(
         root,
         "main.cue",
@@ -977,16 +1048,21 @@ fn malformed_registry_is_checked_only_when_a_dependency_is_loaded() {
     );
 
     let cache = tempfile::tempdir_in(root).unwrap();
-    let cached = run_with_cache(root, &host, cache.path(), &["export", "-e", "result"]);
+    let cached = run_with_cache(RunWithCacheArgs {
+        root,
+        registry: &host,
+        cache: cache.path(),
+        args: &["export", "-e", "result"],
+    });
     assert_eq!(cached.status.code(), Some(0));
     assert_eq!(cached.stderr, [] as [u8; 0]);
     assert_eq!(cached.stdout, b"2\n");
-    let output = run_with_cache(
+    let output = run_with_cache(RunWithCacheArgs {
         root,
-        bad_registry,
-        cache.path(),
-        &["export", "-e", "result"],
-    );
+        registry: bad_registry,
+        cache: cache.path(),
+        args: &["export", "-e", "result"],
+    });
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
@@ -1024,41 +1100,41 @@ fn transitive_import_uses_main_version_and_dependency_default_major() {
             "main.cue",
             "package main\nimport \"example.com/a\"\nresult: a.value\n",
         );
-        push(
-            &registry,
-            "example.com/a",
-            "v0.1.0",
-            "deps: \"example.com/b@v0\": v: \"v0.1.0\"\n",
-            "package a\nimport \"example.com/b\"\nvalue: b.value\n",
-        );
-        push(
-            &registry,
-            "example.com/b",
-            "v0.1.0",
-            "",
-            "package b\nvalue: 1\n",
-        );
-        push(
-            &registry,
-            "example.com/b",
-            "v0.2.0",
-            "",
-            "package b\nvalue: 2\n",
-        );
-        push(
-            &registry,
-            "example.com/b",
-            "v1.0.0",
-            "",
-            "package b\nvalue: 3\n",
-        );
-        push(
-            &registry,
-            "example.com/b",
-            "v0.0.1",
-            "",
-            "package b\nvalue: 0\n",
-        );
+        push(PushArgs {
+            registry: &registry,
+            path: "example.com/a",
+            version: "v0.1.0",
+            deps: "deps: \"example.com/b@v0\": v: \"v0.1.0\"\n",
+            source: "package a\nimport \"example.com/b\"\nvalue: b.value\n",
+        });
+        push(PushArgs {
+            registry: &registry,
+            path: "example.com/b",
+            version: "v0.1.0",
+            deps: "",
+            source: "package b\nvalue: 1\n",
+        });
+        push(PushArgs {
+            registry: &registry,
+            path: "example.com/b",
+            version: "v0.2.0",
+            deps: "",
+            source: "package b\nvalue: 2\n",
+        });
+        push(PushArgs {
+            registry: &registry,
+            path: "example.com/b",
+            version: "v1.0.0",
+            deps: "",
+            source: "package b\nvalue: 3\n",
+        });
+        push(PushArgs {
+            registry: &registry,
+            path: "example.com/b",
+            version: "v0.0.1",
+            deps: "",
+            source: "package b\nvalue: 0\n",
+        });
         assert_result(root, &host, expected);
     }
 }
@@ -1083,34 +1159,34 @@ fn transitive_import_expands_build_list_when_absent_from_roots() {
         "main.cue",
         "package main\nimport \"example.com/a\"\nresult: a.value\n",
     );
-    push(
-        &registry,
-        "example.com/a",
-        "v0.1.0",
-        "deps: \"example.com/b@v0\": v: \"v0.1.0\"\n",
-        "package a\nimport \"example.com/b\"\nvalue: b.value\n",
-    );
-    push(
-        &registry,
-        "example.com/c",
-        "v0.1.0",
-        "deps: \"example.com/b@v0\": v: \"v0.2.0\"\n",
-        "package c\n",
-    );
-    push(
-        &registry,
-        "example.com/b",
-        "v0.1.0",
-        "",
-        "package b\nvalue: 1\n",
-    );
-    push(
-        &registry,
-        "example.com/b",
-        "v0.2.0",
-        "",
-        "package b\nvalue: 2\n",
-    );
+    push(PushArgs {
+        registry: &registry,
+        path: "example.com/a",
+        version: "v0.1.0",
+        deps: "deps: \"example.com/b@v0\": v: \"v0.1.0\"\n",
+        source: "package a\nimport \"example.com/b\"\nvalue: b.value\n",
+    });
+    push(PushArgs {
+        registry: &registry,
+        path: "example.com/c",
+        version: "v0.1.0",
+        deps: "deps: \"example.com/b@v0\": v: \"v0.2.0\"\n",
+        source: "package c\n",
+    });
+    push(PushArgs {
+        registry: &registry,
+        path: "example.com/b",
+        version: "v0.1.0",
+        deps: "",
+        source: "package b\nvalue: 1\n",
+    });
+    push(PushArgs {
+        registry: &registry,
+        path: "example.com/b",
+        version: "v0.2.0",
+        deps: "",
+        source: "package b\nvalue: 2\n",
+    });
     assert_result(root, &host, "2\n");
 }
 
@@ -1146,7 +1222,12 @@ fn absolute_package_resolves_exact_version_in_subdirectory() {
         "example.com/versioned/sub@v0.1.0:lib",
     ];
     for registry in [host.as_str(), "none"] {
-        let output = run_with_cache(tmp.path(), registry, cache.path(), &args);
+        let output = run_with_cache(RunWithCacheArgs {
+            root: tmp.path(),
+            registry,
+            cache: cache.path(),
+            args: &args,
+        });
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert_eq!(output.stdout, b"1\n");
         assert_eq!(output.stderr, [] as [u8; 0]);
@@ -1302,7 +1383,12 @@ fn absolute_package_reports_cache_setup_on_first_registry_use() {
             "\"example.com/thing@bad\" does not specify a valid semantic version\n".to_owned(),
         ),
     ] {
-        let output = run_with_cache(tmp.path(), "none", &cache, &["export", target]);
+        let output = run_with_cache(RunWithCacheArgs {
+            root: tmp.path(),
+            registry: "none",
+            cache: &cache,
+            args: &["export", target],
+        });
         assert_eq!(output.status.code(), Some(1), "{target}");
         assert!(output.stdout.is_empty(), "{target}");
         assert_eq!(
@@ -1352,12 +1438,12 @@ fn absolute_package_suggests_mod_fix_for_a_missing_language_version() {
     );
     write(&dep, "b.cue", "package badmod\nx: 1\n");
 
-    let output = run_with_cache(
-        &work,
-        "none",
-        &cache,
-        &["export", "example.com/badmod@v0.1.0"],
-    );
+    let output = run_with_cache(RunWithCacheArgs {
+        root: &work,
+        registry: "none",
+        cache: &cache,
+        args: &["export", "example.com/badmod@v0.1.0"],
+    });
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
@@ -1429,7 +1515,12 @@ fn absolute_package_rejects_a_wildcard_as_a_package_name() {
     let host = format!("{}+insecure", registry.host());
     push_versioned_package(&registry, "v0.1.0", 1);
     let args = ["export", "example.com/versioned/sub@v0.1.0:*"];
-    let output = run_with_cache(&work, &host, &cache, &args);
+    let output = run_with_cache(RunWithCacheArgs {
+        root: &work,
+        registry: &host,
+        cache: &cache,
+        args: &args,
+    });
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
@@ -1484,12 +1575,12 @@ fn absolute_wildcard_reports_each_excluded_file_in_filename_order() {
         for (path, source) in files {
             write(&dep, path, source);
         }
-        let output = run_with_cache(
-            &work,
-            "none",
-            cache.path(),
-            &["export", "-t", "foo", "example.com/ign2@v0.1.0:*"],
-        );
+        let output = run_with_cache(RunWithCacheArgs {
+            root: &work,
+            registry: "none",
+            cache: cache.path(),
+            args: &["export", "-t", "foo", "example.com/ign2@v0.1.0:*"],
+        });
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(output.stdout, [] as [u8; 0]);
         let prefix = dep.strip_prefix(&root).unwrap().display();
@@ -1555,13 +1646,13 @@ fn absolute_package_reports_ambiguity_between_modules() {
     let host = format!("{}+insecure", registry.host());
     push_versioned_package(&registry, "v0.2.0", 3);
     push_versioned_package(&registry, "v1.0.0", 4);
-    push(
-        &registry,
-        "example.com/versioned/sub",
-        "v0.2.0",
-        "",
-        "package lib\nvalue: 10\n",
-    );
+    push(PushArgs {
+        registry: &registry,
+        path: "example.com/versioned/sub",
+        version: "v0.2.0",
+        deps: "",
+        source: "package lib\nvalue: 10\n",
+    });
     for (target, candidate) in [
         (
             "example.com/versioned/sub@v0.2.0:lib",

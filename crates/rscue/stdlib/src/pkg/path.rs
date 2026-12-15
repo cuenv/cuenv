@@ -13,20 +13,20 @@ pub fn build_package() -> impl StdlibPackage {
         .with_const("Unix", MaterializedValue::string("unix"))
         .with_const("Windows", MaterializedValue::string("windows"))
         .with_const("Plan9", MaterializedValue::string("plan9"))
-        .with_fn("Base", 1, 2, |a| unary_os(a, "path.Base", path_base))
-        .with_fn("Clean", 1, 2, |a| unary_os(a, "path.Clean", path_clean))
-        .with_fn("Dir", 1, 2, |a| unary_os(a, "path.Dir", path_dir))
-        .with_fn("Ext", 1, 2, |a| unary_os(a, "path.Ext", path_ext))
-        .with_fn("IsAbs", 1, 2, is_abs)
-        .with_fn("Join", 1, 2, join)
-        .with_fn("Match", 2, 3, path_match)
-        .with_fn("Rel", 2, 3, rel)
-        .with_fn("Resolve", 2, 3, resolve)
-        .with_fn("Split", 1, 2, split)
-        .with_fn("SplitList", 2, 2, split_list)
-        .with_fn("ToSlash", 2, 2, to_slash)
-        .with_fn("FromSlash", 2, 2, from_slash)
-        .with_fn("VolumeName", 1, 2, volume_name)
+        .with_fn("Base", 1..=2, |a| unary_os(a, "path.Base", path_base))
+        .with_fn("Clean", 1..=2, |a| unary_os(a, "path.Clean", path_clean))
+        .with_fn("Dir", 1..=2, |a| unary_os(a, "path.Dir", path_dir))
+        .with_fn("Ext", 1..=2, |a| unary_os(a, "path.Ext", path_ext))
+        .with_fn("IsAbs", 1..=2, is_abs)
+        .with_fn("Join", 1..=2, join)
+        .with_fn("Match", 2..=3, path_match)
+        .with_fn("Rel", 2..=3, rel)
+        .with_fn("Resolve", 2..=3, resolve)
+        .with_fn("Split", 1..=2, split)
+        .with_fn("SplitList", 2..=2, split_list)
+        .with_fn("ToSlash", 2..=2, to_slash)
+        .with_fn("FromSlash", 2..=2, from_slash)
+        .with_fn("VolumeName", 1..=2, volume_name)
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -273,7 +273,7 @@ fn path_ext(path: &str, os: OsKind) -> String {
 fn is_abs(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
     let p = require_str(args[0], "path.IsAbs")?;
     let os = opt_os(args, 1, "unix")?;
-    Ok(MaterializedValue::bool(os.is_abs(p)))
+    Ok(MaterializedValue::Bool(Some(os.is_abs(p))))
 }
 
 fn join(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {
@@ -446,7 +446,7 @@ fn path_match(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErr
     let name = require_str(args[1], "path.Match name")?;
     let os = opt_os(args, 2, "unix")?;
     let matched = filepath_match(pattern, name, os)?;
-    Ok(MaterializedValue::bool(matched))
+    Ok(MaterializedValue::Bool(Some(matched)))
 }
 
 fn filepath_match(mut pattern: &str, mut name: &str, os: OsKind) -> Result<bool, ValidatorError> {

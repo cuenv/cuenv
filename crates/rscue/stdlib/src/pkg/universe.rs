@@ -15,15 +15,15 @@ use crate::traits::{DefaultStdlibPackage, StdlibPackage};
 /// Builds the universe (`""`) builtin package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("")
-        .with_fn("len", 1, 1, builtin_len)
-        .with_fn("div", 2, 2, builtin_div)
-        .with_fn("mod", 2, 2, builtin_mod)
-        .with_fn("quo", 2, 2, builtin_quo)
-        .with_fn("rem", 2, 2, builtin_rem)
-        .with_special("close", 1, 1, builtin_close)
-        .with_special("and", 1, 1, builtin_and)
-        .with_special("or", 1, 1, builtin_or)
-        .with_special("error", 1, 1, builtin_error)
+        .with_fn("len", 1..=1, builtin_len)
+        .with_fn("div", 2..=2, builtin_div)
+        .with_fn("mod", 2..=2, builtin_mod)
+        .with_fn("quo", 2..=2, builtin_quo)
+        .with_fn("rem", 2..=2, builtin_rem)
+        .with_special("close", 1..=1, builtin_close)
+        .with_special("and", 1..=1, builtin_and)
+        .with_special("or", 1..=1, builtin_or)
+        .with_special("error", 1..=1, builtin_error)
 }
 
 fn builtin_len(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorError> {

@@ -7,40 +7,45 @@ use rscue_core::value::{
 };
 
 use crate::helpers::{
-    materialize_view, require_bytes_or_str, require_str, validate_against_schema,
+    ConcreteRequired, materialize_view, require_bytes_or_str, require_str, validate_against_schema,
 };
 use crate::json_fmt::{
     compact_json, html_escape_json, indent_json, is_valid_json, marshal_json, marshal_json_stream,
     unmarshal_json, unmarshal_json_stream,
 };
 use crate::traits::{
-    DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage, ZeroArgValidatorBuiltin,
+    DefaultStdlibPackage, ParameterizedValidatorBuiltin, ParameterizedValidatorBuiltinNewArgs,
+    StdlibPackage, ZeroArgValidatorBuiltin, ZeroArgValidatorBuiltinNewArgs,
 };
 
 /// Builds the `"encoding/json"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("encoding/json")
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "encoding/json",
-            "Valid",
-            JsonValidValidator,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "encoding/json",
+                symbol: "Valid",
+                constraint: JsonValidValidator,
+                error_on_direct_false: false,
+            },
         ))
-        .with_fn("Compact", 1, 1, compact)
-        .with_fn("Indent", 3, 3, indent)
-        .with_fn("HTMLEscape", 1, 1, html_escape)
-        .with_fn("Marshal", 1, 1, marshal)
-        .with_fn("MarshalStream", 1, 1, marshal_stream)
-        .with_fn("Unmarshal", 1, 1, unmarshal)
-        .with_fn("UnmarshalStream", 1, 1, unmarshal_stream)
+        .with_fn("Compact", 1..=1, compact)
+        .with_fn("Indent", 3..=3, indent)
+        .with_fn("HTMLEscape", 1..=1, html_escape)
+        .with_fn("Marshal", 1..=1, marshal)
+        .with_fn("MarshalStream", 1..=1, marshal_stream)
+        .with_fn("Unmarshal", 1..=1, unmarshal)
+        .with_fn("UnmarshalStream", 1..=1, unmarshal_stream)
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "encoding/json",
-            "Validate",
-            1,
-            true,
-            |args| {
-                let schema = materialize_view(args[0])?;
-                Ok(Arc::new(JsonValidateConstraint { schema }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "encoding/json",
+                symbol: "Validate",
+                constraint_arity: 1,
+                error_on_direct_false: true,
+                factory: |args| {
+                    let schema = materialize_view(args[0])?;
+                    Ok(Arc::new(JsonValidateConstraint { schema }))
+                },
             },
         ))
 }
@@ -88,7 +93,7 @@ impl ValidatorConstraint for JsonValidateConstraint {
     fn validate(&self, value: &dyn ValueView) -> Result<(), ValidatorError> {
         let data = require_bytes_or_str(value, "encoding/json.Validate")?;
         let parsed = unmarshal_json(data)?;
-        validate_against_schema(&parsed, &self.schema, true)
+        validate_against_schema(&parsed, &self.schema, ConcreteRequired::Yes)
     }
 
     fn describe(&self) -> String {

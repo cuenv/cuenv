@@ -4,6 +4,7 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
+use rscue_loader::auth::oauth::Insecure;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 
@@ -34,7 +35,7 @@ fn verification_uri(body: &'static str) -> String {
         );
         reader.get_mut().write_all(response.as_bytes()).unwrap();
     });
-    let authorization = RegistryOAuth::new(&host, true)
+    let authorization = RegistryOAuth::new(&host, Insecure::Yes)
         .device_authorization()
         .unwrap();
     server.join().unwrap();

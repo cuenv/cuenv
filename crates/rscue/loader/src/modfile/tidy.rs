@@ -12,25 +12,36 @@ use super::{
 };
 use crate::cueversion::{EARLIEST_LANGUAGE_VERSION, LANGUAGE_VERSION};
 use crate::error::LoaderError;
+use crate::modfile::data::DecodeArgs;
 use crate::module::{check_path_without_version, go_quote, new_version, split_package_version};
 use crate::semver;
 
 impl ModFileParser for CueModFileParser {
     fn parse_mod_file(&self, path: &Path, source: &str) -> Result<ModuleFile, LoaderError> {
         let (parsed, arena) = data::validate(path, source)?;
-        let root = data::decode(path, source, &parsed, &arena)?;
-        let doc = ModuleSource::new(path, source, &parsed, &arena);
+        let root = data::decode(DecodeArgs {
+            path,
+            source,
+            file: &parsed,
+            arena: &arena,
+        })?;
+        let doc = ModuleSource::new(ModuleSourceNewArgs {
+            path,
+            source,
+            parsed: &parsed,
+            arena: &arena,
+        });
         doc.validate_custom(&root)
             .map_err(|err| LoaderError::PlainDiagnostic(err.to_string()))?;
         Self::decode_fields(&doc, &root)
     }
 
     fn parse_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError> {
-        parse_module_file(path, source, true)
+        parse_module_file(path, source, Strict::Yes)
     }
 
     fn parse_non_strict(&self, path: &Path, source: &str) -> Result<ModuleFile, ModFileError> {
-        parse_module_file(path, source, false)
+        parse_module_file(path, source, Strict::No)
     }
 
     fn parse_local(
@@ -73,19 +84,31 @@ impl ModFileParser for CueModFileParser {
                 .into());
             }
         }
-        init_with_path(path, &file, false)?;
+        init_with_path(path, &file, Strict::No)?;
         Ok(file)
     }
 }
 
-fn parse_module_file(path: &Path, source: &str, strict: bool) -> Result<ModuleFile, ModFileError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Strict {
+    Yes,
+    No,
+}
+
+fn parse_module_file(
+    path: &Path,
+    source: &str,
+    strict: Strict,
+) -> Result<ModuleFile, ModFileError> {
+    let strict = matches!(strict, Strict::Yes);
     let file = parse(path, source, "")?;
-    init_with_path(path, &file, strict)?;
+    init_with_path(path, &file, if strict { Strict::Yes } else { Strict::No })?;
     Ok(file)
 }
 
-fn init_with_path(path: &Path, file: &ModuleFile, strict: bool) -> Result<(), ModFileError> {
-    init(file, strict)
+fn init_with_path(path: &Path, file: &ModuleFile, strict: Strict) -> Result<(), ModFileError> {
+    let strict = matches!(strict, Strict::Yes);
+    init(file, if strict { Strict::Yes } else { Strict::No })
         .map_err(|err| format!("invalid module file {}: {err}", path.display()).into())
 }
 
@@ -101,12 +124,12 @@ pub fn tidy_module_path(file: &ModuleFile) -> String {
 /// Ports the validation done by modfile.File.InitNonStrict.
 /// Dependency versions and defaults are derived by modload requirements.
 pub fn init_non_strict(file: &ModuleFile) -> Result<(), ModFileError> {
-    init(file, false).map_err(Into::into)
+    init(file, Strict::No).map_err(Into::into)
 }
 
 /// Validates a decoded module file for loading a published package.
 pub fn validate_strict(path: &Path, file: &ModuleFile) -> Result<(), ModFileError> {
-    init_with_path(path, file, true)
+    init_with_path(path, file, Strict::Yes)
 }
 
 /// Go's modfile.Format parses its output before initializing it without a path prefix.
@@ -118,8 +141,18 @@ pub(super) fn validate_formatted(source: &str) -> Result<(), ModFileError> {
 /// Ports language-version selection and validation from modfile.parse.
 fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile, ModFileError> {
     let (parsed, arena) = data::validate(path, source)?;
-    let fields = data::decode(path, source, &parsed, &arena)?;
-    let doc = ModuleSource::new(path, source, &parsed, &arena);
+    let fields = data::decode(DecodeArgs {
+        path,
+        source,
+        file: &parsed,
+        arena: &arena,
+    })?;
+    let doc = ModuleSource::new(ModuleSourceNewArgs {
+        path,
+        source,
+        parsed: &parsed,
+        arena: &arena,
+    });
     let mut declared_version = None;
     if let Some(language) = fields.get("language") {
         let language = language
@@ -134,7 +167,7 @@ fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile
     }
     if declared_version == Some("") && !default_language.is_empty() {
         // Go sorts positions by filename, with absolute paths first.
-        let pos = doc.location(&["language", "version"], true);
+        let pos = doc.location(&["language", "version"], Value::Yes);
         let positions = if path.is_absolute() {
             format!("{pos}\n    1:20")
         } else {
@@ -173,10 +206,23 @@ fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile
         .into());
     }
     let allows_replaces = semver::compare(version, "v0.17.0").is_ge();
-    if let Some(error) = doc.first_version_gate(&fields, version, allows_replaces) {
+    if let Some(error) = doc.first_version_gate(
+        &fields,
+        version,
+        if allows_replaces {
+            AllowsReplaces::Yes
+        } else {
+            AllowsReplaces::No
+        },
+    ) {
         return Err(error.into());
     }
-    validate_schema(&doc, &fields, allows_source(version), allows_replaces)?;
+    validate_schema(ValidateSchemaArgs {
+        doc: &doc,
+        fields: &fields,
+        allows_source: allows_source(version),
+        allows_replaces,
+    })?;
     let mut file = CueModFileParser::decode_fields(&doc, &fields)?;
     for dep in file.deps.values_mut() {
         if dep.replace_with.as_deref() == Some("") {
@@ -186,12 +232,21 @@ fn parse(path: &Path, source: &str, default_language: &str) -> Result<ModuleFile
     Ok(file)
 }
 
-/// Validates the closed fields and dependency constraints in modfile/schema.cue.
-fn validate_schema(
-    doc: &ModuleSource<'_>,
-    fields: &BTreeMap<String, ModValue>,
+struct ValidateSchemaArgs<'a0, 'a1, 'a2> {
+    doc: &'a0 ModuleSource<'a1>,
+    fields: &'a2 BTreeMap<String, ModValue>,
     allows_source: bool,
     allows_replaces: bool,
+}
+
+/// Validates the closed fields and dependency constraints in modfile/schema.cue.
+fn validate_schema(
+    ValidateSchemaArgs {
+        doc,
+        fields,
+        allows_source,
+        allows_replaces,
+    }: ValidateSchemaArgs<'_, '_, '_>,
 ) -> Result<(), ModFileError> {
     doc.check_fields(
         fields,
@@ -228,7 +283,12 @@ fn validate_schema(
             if allows_source {
                 error
             } else {
-                with_gate(error, "source", "v0.9.0-alpha.0", "50:18")
+                with_gate(WithGateArgs {
+                    error,
+                    field: "source",
+                    need: "v0.9.0-alpha.0",
+                    schema_pos: "50:18",
+                })
             }
         };
         let source = source.as_struct().ok_or_else(|| {
@@ -297,24 +357,24 @@ fn validate_schema(
             return Err(if allows_replaces {
                 error
             } else {
-                with_gate(
+                with_gate(WithGateArgs {
                     error,
-                    &format!("deps.{key_label}.replaceWith"),
-                    "v0.17.0",
-                    "62:17",
-                )
+                    field: &format!("deps.{key_label}.replaceWith"),
+                    need: "v0.17.0",
+                    schema_pos: "62:17",
+                })
             });
         }
         let dep_field = format!("deps.{key_label}.v");
         match dep.get("v") {
             Some(ModValue::Null) => {
-                let position = doc.location(&["deps", key, "v"], true);
+                let position = doc.location(&["deps", key, "v"], Value::Yes);
                 return Err(format!(
                     "{dep_field}: internal error: cannot decode into modFile struct: cannot use value null (type null) as string:\n    {position}"
                 ).into());
             }
             Some(ModValue::Str(v)) if v.is_empty() => {
-                let position = doc.location(&["deps", key, "v"], true);
+                let position = doc.location(&["deps", key, "v"], Value::Yes);
                 return Err(format!(
                     "{dep_field}: 2 errors in empty disjunction:\n{dep_field}: conflicting values \"\" and null (mismatched types string and null):\n    {position}\n    cuelang.org/go/mod/modfile/schema.cue:89:21\n    cuelang.org/go/mod/modfile/schema.cue:103:18\n{dep_field}: invalid value \"\" (out of bound =~\".\"):\n    cuelang.org/go/mod/modfile/schema.cue:131:12\n    {position}\n    cuelang.org/go/mod/modfile/schema.cue:103:8"
                 ).into());
@@ -341,12 +401,33 @@ pub(super) struct ModuleSource<'a> {
     decls: &'a [DeclId],
 }
 
+struct ModuleSourceNewArgs<'a0, 'a> {
+    path: &'a Path,
+    source: &'a str,
+    parsed: &'a0 rscue_parser::File,
+    arena: &'a AstArena,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AllowsReplaces {
+    Yes,
+    No,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Value {
+    Yes,
+    No,
+}
+
 impl<'a> ModuleSource<'a> {
     fn new(
-        path: &'a Path,
-        source: &'a str,
-        parsed: &rscue_parser::File,
-        arena: &'a AstArena,
+        ModuleSourceNewArgs {
+            path,
+            source,
+            parsed,
+            arena,
+        }: ModuleSourceNewArgs<'_, 'a>,
     ) -> Self {
         Self {
             path,
@@ -358,7 +439,7 @@ impl<'a> ModuleSource<'a> {
 
     pub(super) fn source_kind(&self, kind: &str) -> Result<SourceKind, String> {
         kind.parse().map_err(|_| {
-            let position = self.location(&["source", "kind"], true);
+            let position = self.location(&["source", "kind"], Value::Yes);
             let kind = go_quote(kind, '"');
             format!(
                 "source.kind: 2 errors in empty disjunction:\nsource.kind: conflicting values \"git\" and {kind}:\n    {position}\n    cuelang.org/go/mod/modfile/schema.cue:83:12\n    cuelang.org/go/mod/modfile/schema.cue:166:19\nsource.kind: conflicting values \"self\" and {kind}:\n    {position}\n    cuelang.org/go/mod/modfile/schema.cue:83:12\n    cuelang.org/go/mod/modfile/schema.cue:166:10"
@@ -398,7 +479,7 @@ impl<'a> ModuleSource<'a> {
         const SCHEMA_PATH: &str = "cuelang.org/go/mod/modfile/schema.cue";
 
         let field = display_path(path);
-        let position = format!("\n    {}", self.location(path, true));
+        let position = format!("\n    {}", self.location(path, Value::Yes));
         // Go sorts input positions by filename, with absolute paths first.
         let schema_first =
             !self.path.is_absolute() && self.path.to_string_lossy().as_ref() > SCHEMA_PATH;
@@ -439,7 +520,7 @@ impl<'a> ModuleSource<'a> {
 
     fn language_type(&self, path: &[&str], value: &ModValue, expected: &str) -> ModFileError {
         let field = display_path(path);
-        let position = self.location(path, true);
+        let position = self.location(path, Value::Yes);
         let (repr, kind) = value_for_diagnostic(value);
         format!("{field}: cannot determine language version: cannot use value {repr} (type {kind}) as {expected}:\n    {position}").into()
     }
@@ -452,7 +533,7 @@ impl<'a> ModuleSource<'a> {
     ) -> Result<(), ModFileError> {
         if let Some(key) = fields.keys().find(|key| !allowed.contains(&key.as_str())) {
             let parts = [prefix, &[key.as_str()]].concat();
-            let pos = self.location(&parts, false);
+            let pos = self.location(&parts, Value::No);
             let field = display_path(&parts);
             return Err(format!("{field}: field not allowed:\n    {pos}").into());
         }
@@ -465,10 +546,17 @@ impl<'a> ModuleSource<'a> {
         &self,
         fields: &BTreeMap<String, ModValue>,
         version: &str,
-        allows_replaces: bool,
+        allows_replaces: AllowsReplaces,
     ) -> Option<String> {
+        let allows_replaces = matches!(allows_replaces, AllowsReplaces::Yes);
         let gate = |path: &[&str], need: &str| {
-            let offset = field_span(self.arena, self.decls, path, false).map(|span| span.start);
+            let offset = field_span(FieldSpanArgs {
+                arena: self.arena,
+                decls: self.decls,
+                path,
+                value: false,
+            })
+            .map(|span| span.start);
             let field = display_path(path);
             (
                 offset,
@@ -506,9 +594,15 @@ impl<'a> ModuleSource<'a> {
             .map(|(_, message)| message)
     }
 
-    fn location(&self, field: &[&str], value: bool) -> String {
-        let offset =
-            field_span(self.arena, self.decls, field, value).map_or(0, |span| span.start as usize);
+    fn location(&self, field: &[&str], value: Value) -> String {
+        let value = matches!(value, Value::Yes);
+        let offset = field_span(FieldSpanArgs {
+            arena: self.arena,
+            decls: self.decls,
+            path: field,
+            value,
+        })
+        .map_or(0, |span| span.start as usize);
         data::location(self.path, self.source, offset)
     }
 }
@@ -517,13 +611,23 @@ fn allows_source(version: &str) -> bool {
     semver::compare(version, "v0.9.0-alpha.0").is_ge()
 }
 
+struct WithGateArgs<'a0, 'a1, 'a2> {
+    error: ModFileError,
+    field: &'a0 str,
+    need: &'a1 str,
+    schema_pos: &'a2 str,
+}
+
 /// A schema conflict on a field whose `error(...)` version gate also fails: Go then
 /// reports both, the gate with its schema position.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "kept for readability or API shape; see the lint's documentation"
-)]
-fn with_gate(error: ModFileError, field: &str, need: &str, schema_pos: &str) -> ModFileError {
+fn with_gate(
+    WithGateArgs {
+        error,
+        field,
+        need,
+        schema_pos,
+    }: WithGateArgs<'_, '_, '_>,
+) -> ModFileError {
     format!(
         "{error}\n{field}: not allowed at this language version; need at least {need}:\n    cuelang.org/go/mod/modfile/schema.cue:{schema_pos}"
     )
@@ -569,7 +673,21 @@ pub(super) fn value_for_diagnostic(value: &ModValue) -> (String, &'static str) {
     }
 }
 
-fn field_span(arena: &AstArena, decls: &[DeclId], path: &[&str], value: bool) -> Option<Span> {
+struct FieldSpanArgs<'a0, 'a1, 'a2, 'a3> {
+    arena: &'a0 AstArena,
+    decls: &'a1 [DeclId],
+    path: &'a2 [&'a3 str],
+    value: bool,
+}
+
+fn field_span(
+    FieldSpanArgs {
+        arena,
+        decls,
+        path,
+        value,
+    }: FieldSpanArgs<'_, '_, '_, '_>,
+) -> Option<Span> {
     for decl in decls {
         let (expr, remaining) = match arena.decl(*decl) {
             Decl::Embedding(embedding) => match embedding.kind {
@@ -606,7 +724,12 @@ fn field_span(arena: &AstArena, decls: &[DeclId], path: &[&str], value: bool) ->
             _ => continue,
         };
         if let Expr::Struct(body) = arena.expr(expr)
-            && let Some(span) = field_span(arena, arena.decl_list(body.decls), remaining, value)
+            && let Some(span) = field_span(FieldSpanArgs {
+                arena,
+                decls: arena.decl_list(body.decls),
+                path: remaining,
+                value,
+            })
         {
             return Some(span);
         }
@@ -615,7 +738,8 @@ fn field_span(arena: &AstArena, decls: &[DeclId], path: &[&str], value: bool) ->
 }
 
 /// Ports the validation in modfile.File.init.
-fn init(file: &ModuleFile, strict: bool) -> Result<(), String> {
+fn init(file: &ModuleFile, strict: Strict) -> Result<(), String> {
+    let strict = matches!(strict, Strict::Yes);
     let (main, major, has_major) = split_package_version(&file.module);
     if has_major {
         if semver::major(major) != major {

@@ -14,6 +14,15 @@ pub enum EscapeError<'a> {
     InvalidOctal,
 }
 
+/// The `Separators` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Separators {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
 impl<'a> ByteCursor<'a> {
     pub(super) fn new(src: &'a str) -> Self {
         let bom = '\u{FEFF}';
@@ -32,7 +41,8 @@ impl<'a> ByteCursor<'a> {
         self.bytes.get(self.pos).copied()
     }
 
-    pub(super) fn skip_trivia(&mut self, separators: bool) {
+    pub(super) fn skip_trivia(&mut self, separators: Separators) {
+        let separators = matches!(separators, Separators::Yes);
         while let Some(byte) = self.peek() {
             if byte.is_ascii_whitespace() || (separators && matches!(byte, b',' | b';')) {
                 self.pos += 1;
@@ -81,7 +91,7 @@ impl<'a> ByteCursor<'a> {
         clippy::expect_used,
         reason = "invariant checked by the surrounding code; the message names it"
     )]
-    pub(super) fn read_escape(&mut self, allow_octal: bool) -> Result<char, EscapeError<'a>> {
+    pub(super) fn read_escape(&mut self) -> Result<char, EscapeError<'a>> {
         let esc = self.peek().ok_or(EscapeError::Unterminated)?;
         self.pos += 1;
         let ch = match esc {
@@ -96,7 +106,7 @@ impl<'a> ByteCursor<'a> {
             b'x' => return self.read_hex(2),
             b'u' => return self.read_hex(4),
             b'U' => return self.read_hex(8),
-            b'0'..=b'7' if allow_octal => {
+            b'0'..=b'7' => {
                 let mut value = u32::from(esc - b'0');
                 for _ in 0..2 {
                     let Some(digit @ b'0'..=b'7') = self.peek() else {

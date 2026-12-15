@@ -42,14 +42,14 @@ pub fn run_cli_case(
             (fixture.path(), target.as_str())
         }
     };
-    invoke_cli(
+    invoke_cli(InvokeCliArgs {
         bin,
         work_dir,
-        case.command,
+        command: case.command,
         target,
-        &case.extra_args,
+        extra_args: &case.extra_args,
         timeout,
-    )
+    })
 }
 
 fn stage_fixture<'a>(
@@ -80,13 +80,24 @@ fn stage_fixture<'a>(
     Ok(fixture)
 }
 
-fn invoke_cli(
-    bin: &Path,
-    work_dir: &Path,
+struct InvokeCliArgs<'a0, 'a1, 'a2, 'a3> {
+    bin: &'a0 Path,
+    work_dir: &'a1 Path,
     command: CueCommand,
-    target: &str,
-    extra_args: &[String],
+    target: &'a2 str,
+    extra_args: &'a3 [String],
     timeout: Option<Duration>,
+}
+
+fn invoke_cli(
+    InvokeCliArgs {
+        bin,
+        work_dir,
+        command,
+        target,
+        extra_args,
+        timeout,
+    }: InvokeCliArgs<'_, '_, '_, '_>,
 ) -> Result<(CaseOutcome, bool), ConformanceError> {
     let mut cmd = Command::new(bin);
     cmd.current_dir(work_dir);
@@ -138,6 +149,7 @@ fn invoke_cli(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runner::{TestCaseInputDiskArgs, TestCaseInputTxtarArgs};
     use crate::txtar::TxtarArchive;
 
     #[test]
@@ -210,7 +222,12 @@ mod tests {
         let disk = stage_fixture("rscue-disk-", [("main.cue", "disk: 1\n")]).unwrap();
         let cases = [
             (
-                TestCaseInput::disk("disk", disk.path(), "", CueCommand::Eval),
+                TestCaseInput::disk(TestCaseInputDiskArgs {
+                    id: "disk",
+                    work_dir: disk.path(),
+                    target: "",
+                    command: CueCommand::Eval,
+                }),
                 "eval\ndisk: 1\n",
             ),
             (
@@ -228,25 +245,25 @@ mod tests {
                 "eval\n./sub/input.cue\ninline: 2\n",
             ),
             (
-                TestCaseInput::txtar(
-                    "single",
-                    TxtarArchive::parse(
+                TestCaseInput::txtar(TestCaseInputTxtarArgs {
+                    id: "single",
+                    archive: TxtarArchive::parse(
                         "-- input.cue --\nsingle: 3\n-- out/golden.cue --\nskipped\n-- stdin --\nskipped\n",
                     ),
-                    "out/eval",
-                    CueCommand::Eval,
-                ),
+                    section: "out/eval",
+                    command: CueCommand::Eval,
+                }),
                 "eval\n./input.cue\nsingle: 3\n",
             ),
             (
-                TestCaseInput::txtar(
-                    "module",
-                    TxtarArchive::parse(
+                TestCaseInput::txtar(TestCaseInputTxtarArgs {
+                    id: "module",
+                    archive: TxtarArchive::parse(
                         "-- cue.mod/module.cue --\nmodule: \"example.com/mod\"\n-- main.cue --\nmoduleCase: 4\n",
                     ),
-                    "out/eval",
-                    CueCommand::Eval,
-                ),
+                    section: "out/eval",
+                    command: CueCommand::Eval,
+                }),
                 "eval\n.\nmodule: \"example.com/mod\"\nmoduleCase: 4\n",
             ),
         ];
@@ -272,12 +289,12 @@ mod tests {
         let oracle = GoCueOracle::with_bin(&bin);
         let rust = RscueBinaryRunner::with_bin(&bin);
 
-        let skipped = TestCaseInput::txtar(
-            "skip-go",
-            TxtarArchive::parse("#skip-go-cue\n-- in.cue --\na: 1\n"),
-            "out/eval",
-            CueCommand::Eval,
-        );
+        let skipped = TestCaseInput::txtar(TestCaseInputTxtarArgs {
+            id: "skip-go",
+            archive: TxtarArchive::parse("#skip-go-cue\n-- in.cue --\na: 1\n"),
+            section: "out/eval",
+            command: CueCommand::Eval,
+        });
         assert!(
             oracle
                 .run_reference_with_timeout(&skipped, None)
@@ -293,7 +310,12 @@ mod tests {
                 .skipped
         );
 
-        let mut case = TestCaseInput::disk("failure", dir.path(), "", CueCommand::Eval);
+        let mut case = TestCaseInput::disk(TestCaseInputDiskArgs {
+            id: "failure",
+            work_dir: dir.path(),
+            target: "",
+            command: CueCommand::Eval,
+        });
         for result in [
             oracle.run_reference_with_timeout(&case, None),
             rust.run_case_with_timeout(&case, None),

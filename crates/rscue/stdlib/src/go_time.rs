@@ -279,12 +279,12 @@ pub fn parse_go_time(layout: &str, value: &str) -> Result<DateTime<Utc>, Validat
                 year = Some(if n >= 69 { 1900 + n } else { 2000 + n });
             }
             Token::MonthFull => {
-                let (m, consumed) = match_month_name(&value[pos..], true).ok_or_else(err)?;
+                let (m, consumed) = match_month_name(&value[pos..], Full::Yes).ok_or_else(err)?;
                 month = Some(m);
                 pos += consumed;
             }
             Token::MonthAbbr => {
-                let (m, consumed) = match_month_name(&value[pos..], false).ok_or_else(err)?;
+                let (m, consumed) = match_month_name(&value[pos..], Full::No).ok_or_else(err)?;
                 month = Some(m);
                 pos += consumed;
             }
@@ -303,11 +303,11 @@ pub fn parse_go_time(layout: &str, value: &str) -> Result<DateTime<Utc>, Validat
                 month = Some(m);
             }
             Token::WeekdayFull => {
-                let consumed = match_weekday_name(&value[pos..], true).ok_or_else(err)?;
+                let consumed = match_weekday_name(&value[pos..], Full::Yes).ok_or_else(err)?;
                 pos += consumed;
             }
             Token::WeekdayAbbr => {
-                let consumed = match_weekday_name(&value[pos..], false).ok_or_else(err)?;
+                let consumed = match_weekday_name(&value[pos..], Full::No).ok_or_else(err)?;
                 pos += consumed;
             }
             Token::Day2 => {
@@ -887,7 +887,14 @@ const WEEKDAYS_FULL: [&str; 7] = [
 ];
 const WEEKDAYS_ABBR: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-fn match_month_name(s: &str, full: bool) -> Option<(u32, usize)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Full {
+    Yes,
+    No,
+}
+
+fn match_month_name(s: &str, full: Full) -> Option<(u32, usize)> {
+    let full = matches!(full, Full::Yes);
     let table = if full { &MONTHS_FULL } else { &MONTHS_ABBR };
     for (idx, &name) in table.iter().enumerate() {
         if s.len() >= name.len() && s[..name.len()].eq_ignore_ascii_case(name) {
@@ -897,7 +904,8 @@ fn match_month_name(s: &str, full: bool) -> Option<(u32, usize)> {
     None
 }
 
-fn match_weekday_name(s: &str, full: bool) -> Option<usize> {
+fn match_weekday_name(s: &str, full: Full) -> Option<usize> {
+    let full = matches!(full, Full::Yes);
     let table = if full { &WEEKDAYS_FULL } else { &WEEKDAYS_ABBR };
     for &name in table {
         if s.len() >= name.len() && s[..name.len()].eq_ignore_ascii_case(name) {

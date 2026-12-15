@@ -2,6 +2,7 @@
 
 use rscue_core::rawarg;
 use rscue_loader::CueRegistryConfig;
+use rscue_loader::auth::oauth::Insecure;
 use rscue_loader::auth::{CueLogins, Environment, RegistryLogin, RegistryOAuth, logins_path};
 
 use super::mod_common::registry_config_error;
@@ -87,7 +88,14 @@ impl CliCommand for LoginCommand {
                 ));
             }
             None => {
-                let oauth = RegistryOAuth::new(&host.name, host.insecure);
+                let oauth = RegistryOAuth::new(
+                    &host.name,
+                    if host.insecure {
+                        Insecure::Yes
+                    } else {
+                        Insecure::No
+                    },
+                );
                 let device = oauth.device_authorization().map_err(|e| {
                     failure(format!(
                         "cannot start the OAuth2 device flow: {}",

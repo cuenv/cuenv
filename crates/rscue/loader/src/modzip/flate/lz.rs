@@ -154,9 +154,19 @@ impl<'a> MatchFinder<'a> {
             };
 
             if len == 0 {
-                len = 4 + match_len(src, s + 4, t + 4, src.len() as i32);
+                len = 4 + match_len(MatchLenArgs {
+                    src,
+                    s: s + 4,
+                    t: t + 4,
+                    end: src.len() as i32,
+                });
             } else if len == MAX_MATCH_LENGTH as i32 {
-                len += match_len(src, s + len, t + len, src.len() as i32);
+                len += match_len(MatchLenArgs {
+                    src,
+                    s: s + len,
+                    t: t + len,
+                    end: src.len() as i32,
+                });
             }
 
             // Try to extend the match by probing its end. Skip two bytes in
@@ -167,7 +177,12 @@ impl<'a> MatchFinder<'a> {
                 let s2 = s + 2;
                 let distance = s2 - t2;
                 if t2 >= 0 && (1..MAX_DISTANCE).contains(&distance) {
-                    let len2 = match_len(src, s2, t2, src.len() as i32);
+                    let len2 = match_len(MatchLenArgs {
+                        src,
+                        s: s2,
+                        t: t2,
+                        end: src.len() as i32,
+                    });
                     if len2 > len {
                         t = t2;
                         len = len2;
@@ -274,10 +289,29 @@ fn load64(src: &[u8], i: i32) -> u64 {
 
 fn limited_match(src: &[u8], s: i32, t: i32) -> i32 {
     let end = (s + MAX_MATCH_LENGTH as i32).min(src.len() as i32);
-    4 + match_len(src, s + 4, t + 4, end)
+    4 + match_len(MatchLenArgs {
+        src,
+        s: s + 4,
+        t: t + 4,
+        end,
+    })
 }
 
-fn match_len(src: &[u8], mut s: i32, mut t: i32, end: i32) -> i32 {
+struct MatchLenArgs<'a0> {
+    src: &'a0 [u8],
+    s: i32,
+    t: i32,
+    end: i32,
+}
+
+fn match_len(
+    MatchLenArgs {
+        src,
+        mut s,
+        mut t,
+        end,
+    }: MatchLenArgs<'_>,
+) -> i32 {
     let start = s;
     while end - s >= 8 {
         let difference = load64(src, s) ^ load64(src, t);

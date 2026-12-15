@@ -3,7 +3,21 @@
 
 use rscue_loader::{CueRegistryConfig, RegistryLocation};
 
-fn loc(scheme: &'static str, host: &str, repository: &str, tag: &str) -> RegistryLocation {
+struct LocArgs<'a0, 'a1, 'a2> {
+    scheme: &'static str,
+    host: &'a0 str,
+    repository: &'a1 str,
+    tag: &'a2 str,
+}
+
+fn loc(
+    LocArgs {
+        scheme,
+        host,
+        repository,
+        tag,
+    }: LocArgs<'_, '_, '_>,
+) -> RegistryLocation {
     RegistryLocation {
         scheme,
         host: host.to_owned(),
@@ -27,25 +41,30 @@ moduleRegistries: {
 
     assert_eq!(
         cfg.resolve("example.com/foo/bar", "v0.1.0"),
-        Some(loc(
-            "https",
-            "r2.example",
-            "xxx/example.com/foo/bar",
-            "v0.1.0"
-        ))
+        Some(loc(LocArgs {
+            scheme: "https",
+            host: "r2.example",
+            repository: "xxx/example.com/foo/bar",
+            tag: "v0.1.0"
+        }))
     );
     assert_eq!(
         cfg.resolve("example.com/fooey", "v0.1.0"),
-        Some(loc("http", "r1.example", "a/b/example.com/fooey", "v0.1.0"))
+        Some(loc(LocArgs {
+            scheme: "http",
+            host: "r1.example",
+            repository: "a/b/example.com/fooey",
+            tag: "v0.1.0"
+        }))
     );
     assert_eq!(
         cfg.resolve("github.com/x/y", "v1.2.3"),
-        Some(loc(
-            "https",
-            "registry.somewhere",
-            "github.com/x/y",
-            "v1.2.3"
-        ))
+        Some(loc(LocArgs {
+            scheme: "https",
+            host: "registry.somewhere",
+            repository: "github.com/x/y",
+            tag: "v1.2.3"
+        }))
     );
     assert_eq!(cfg.resolve("other.org/z", "v0.0.1"), None);
 }
@@ -63,32 +82,32 @@ fn inline_config_applies_path_encodings_and_tag_prefixes() {
 
     assert_eq!(
         resolve(r#""registry": "r.example/mods", "prefixForTags": "cue-""#),
-        loc(
-            "https",
-            "r.example",
-            "mods/example.com/foo/bar",
-            "cue-v0.2.0"
-        )
+        loc(LocArgs {
+            scheme: "https",
+            host: "r.example",
+            repository: "mods/example.com/foo/bar",
+            tag: "cue-v0.2.0"
+        })
     );
     assert_eq!(
         resolve(r#""registry": "r.example/mods", "pathEncoding": "hashAsRepo""#),
-        loc(
-            "https",
-            "r.example",
-            &format!("mods/{FOO_BAR_SHA256}"),
-            "v0.2.0"
-        )
+        loc(LocArgs {
+            scheme: "https",
+            host: "r.example",
+            repository: &format!("mods/{FOO_BAR_SHA256}"),
+            tag: "v0.2.0"
+        })
     );
     assert_eq!(
         resolve(
             r#""registry": "r.example/all", "pathEncoding": "hashAsTag", "prefixForTags": "p_""#
         ),
-        loc(
-            "https",
-            "r.example",
-            "all",
-            &format!("p_{FOO_BAR_SHA256}-v0.2.0")
-        )
+        loc(LocArgs {
+            scheme: "https",
+            host: "r.example",
+            repository: "all",
+            tag: &format!("p_{FOO_BAR_SHA256}-v0.2.0")
+        })
     );
 }
 
@@ -103,7 +122,12 @@ fn strip_prefix_removes_matched_module_prefix() {
     .unwrap();
     assert_eq!(
         cfg.resolve("example.com/foo/bar", "v1.0.0"),
-        Some(loc("http", "localhost:5000", "repo/bar", "v1.0.0"))
+        Some(loc(LocArgs {
+            scheme: "http",
+            host: "localhost:5000",
+            repository: "repo/bar",
+            tag: "v1.0.0"
+        }))
     );
 }
 
@@ -135,11 +159,21 @@ fn file_config_is_read_from_path() {
 
     assert_eq!(
         cfg.resolve("example.com/x", "v0.1.0"),
-        Some(loc("http", "r1.example", "example.com/x", "v0.1.0"))
+        Some(loc(LocArgs {
+            scheme: "http",
+            host: "r1.example",
+            repository: "example.com/x",
+            tag: "v0.1.0"
+        }))
     );
     assert_eq!(
         cfg.resolve("cue.dev/x", "v0.1.0"),
-        Some(loc("https", "registry.cue.works", "cue.dev/x", "v0.1.0"))
+        Some(loc(LocArgs {
+            scheme: "https",
+            host: "registry.cue.works",
+            repository: "cue.dev/x",
+            tag: "v0.1.0"
+        }))
     );
 }
 
@@ -239,12 +273,12 @@ fn accepts_empty_tag_prefix_and_oci_repository_separators() {
     .unwrap();
     assert_eq!(
         cfg.resolve("example.com/x", "v0.1.0"),
-        Some(loc(
-            "https",
-            "ok.com",
-            "a__b-c.d/e--f/example.com/x",
-            "v0.1.0"
-        ))
+        Some(loc(LocArgs {
+            scheme: "https",
+            host: "ok.com",
+            repository: "a__b-c.d/e--f/example.com/x",
+            tag: "v0.1.0"
+        }))
     );
 }
 
@@ -258,40 +292,60 @@ fn simple_specs_match_go_host_and_prefix_forms() {
 
     assert_eq!(
         resolve("simple:", "example.com/x"),
-        Some(loc(
-            "https",
-            "registry.cue.works",
-            "example.com/x",
-            "v0.1.0"
-        ))
+        Some(loc(LocArgs {
+            scheme: "https",
+            host: "registry.cue.works",
+            repository: "example.com/x",
+            tag: "v0.1.0"
+        }))
     );
     assert_eq!(
         resolve("simple:r.example", "example.com/x"),
-        Some(loc("https", "r.example", "example.com/x", "v0.1.0"))
+        Some(loc(LocArgs {
+            scheme: "https",
+            host: "r.example",
+            repository: "example.com/x",
+            tag: "v0.1.0"
+        }))
     );
     assert_eq!(
         resolve("myreg:5000", "example.com/x"),
-        Some(loc("https", "myreg:5000", "example.com/x", "v0.1.0"))
+        Some(loc(LocArgs {
+            scheme: "https",
+            host: "myreg:5000",
+            repository: "example.com/x",
+            tag: "v0.1.0"
+        }))
     );
     assert_eq!(
         resolve("[::1]", "example.com/x"),
-        Some(loc("http", "[::1]", "example.com/x", "v0.1.0"))
+        Some(loc(LocArgs {
+            scheme: "http",
+            host: "[::1]",
+            repository: "example.com/x",
+            tag: "v0.1.0"
+        }))
     );
     assert_eq!(
         resolve("[0:0:0:0:0:0:0:1]:5000", "example.com/x"),
-        Some(loc(
-            "http",
-            "[0:0:0:0:0:0:0:1]:5000",
-            "example.com/x",
-            "v0.1.0"
-        ))
+        Some(loc(LocArgs {
+            scheme: "http",
+            host: "[0:0:0:0:0:0:0:1]:5000",
+            repository: "example.com/x",
+            tag: "v0.1.0"
+        }))
     );
     assert_eq!(
         resolve(
             r#"inline:moduleRegistries: "example.com/x": {registry: "r.example/repo", stripPrefix: true}"#,
             "example.com/x",
         ),
-        Some(loc("https", "r.example", "repo", "v0.1.0"))
+        Some(loc(LocArgs {
+            scheme: "https",
+            host: "r.example",
+            repository: "repo",
+            tag: "v0.1.0"
+        }))
     );
 }
 
@@ -326,7 +380,12 @@ fn hash_as_repo_without_a_prefix_is_a_valid_repository() {
     .unwrap();
     assert_eq!(
         cfg.resolve("example.com/foo/bar", "v0.2.0"),
-        Some(loc("https", "r.example", FOO_BAR_SHA256, "v0.2.0"))
+        Some(loc(LocArgs {
+            scheme: "https",
+            host: "r.example",
+            repository: FOO_BAR_SHA256,
+            tag: "v0.2.0"
+        }))
     );
 }
 

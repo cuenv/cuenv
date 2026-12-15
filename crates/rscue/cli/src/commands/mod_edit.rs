@@ -1,7 +1,9 @@
 //! `rscue mod edit`: edits module metadata and local replacements.
 
 use rscue_core::{FileSystem, OsFileSystem, decode_source};
-use rscue_loader::modedit::{LocalChange, ModuleEdit, edit_local_module_file, edit_module_file};
+use rscue_loader::modedit::{
+    EditLocalModuleFileArgs, LocalChange, ModuleEdit, edit_local_module_file, edit_module_file,
+};
 use rscue_loader::{LOCAL_MODULE_FILE, MODULE_FILE};
 
 use super::mod_common::{plain, read_optional, remove_local_file, write_file_if_changed};
@@ -46,8 +48,13 @@ impl CliCommand for ModEditCommand {
         let local_path = root.join(LOCAL_MODULE_FILE);
         let old_local = read_optional(fs, &local_path)?;
         let source = old_local.as_deref().map(decode_source);
-        let change = edit_local_module_file(&root, &base, source.as_deref(), &self.args.edits)
-            .map_err(plain)?;
+        let change = edit_local_module_file(EditLocalModuleFileArgs {
+            module_root: &root,
+            base: &base,
+            local_source: source.as_deref(),
+            edits: &self.args.edits,
+        })
+        .map_err(plain)?;
         match change {
             LocalChange::Write(data) => {
                 write_file_if_changed(&local_path, old_local.as_deref(), &data)?;

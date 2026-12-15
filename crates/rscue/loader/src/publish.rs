@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 use zip::result::ZipError;
 
-use crate::cache::{CollisionChecker, open_zip};
+use crate::cache::{CollisionChecker, IsDir, open_zip};
 use crate::modfile::{CueModFileParser, MODULE_FILE, ModFileParser, tidy_module_path};
 use crate::modload::format_path_error;
 use crate::modload_error::registry_message;
@@ -163,18 +163,53 @@ struct Manifest {
 
 type PublishResult<T> = Result<T, PublishError>;
 
+/// Arguments for [`put_module`].
+pub struct PutModuleArgs<'a0, 'a1, 'a2, 'a3, Impl0: OciPushClient + ?Sized> {
+    /// The `client` argument.
+    pub client: &'a0 Impl0,
+    /// The `module` argument.
+    pub module: &'a1 Version,
+    /// The `zip_bytes` argument.
+    pub zip_bytes: &'a2 [u8],
+    /// The `metadata` argument.
+    pub metadata: Option<&'a3 Metadata>,
+}
+
 /// Validates a CUE module ZIP and uploads its layers and manifest.
 ///
 /// # Errors
 ///
 /// Returns an error if put module fails.
 pub fn put_module(
-    client: &(impl OciPushClient + ?Sized),
-    module: &Version,
-    zip_bytes: &[u8],
-    metadata: Option<&Metadata>,
+    PutModuleArgs {
+        client,
+        module,
+        zip_bytes,
+        metadata,
+    }: PutModuleArgs<'_, '_, '_, '_, impl OciPushClient + ?Sized>,
 ) -> PublishResult<PublishedModule> {
-    publish(client, module, zip_bytes, metadata, PublishMode::Push).map(|(published, _)| published)
+    publish(PublishArgs {
+        client,
+        module,
+        zip_bytes,
+        metadata,
+        mode: PublishMode::Push,
+    })
+    .map(|(published, _)| published)
+}
+
+/// Arguments for [`put_module_with_options`].
+pub struct PutModuleWithOptionsArgs<'a0, 'a1, 'a2, 'a3, 'a4, Impl0: OciPushClient + ?Sized> {
+    /// The `client` argument.
+    pub client: &'a0 Impl0,
+    /// The `module` argument.
+    pub module: &'a1 Version,
+    /// The `zip_bytes` argument.
+    pub zip_bytes: &'a2 [u8],
+    /// The `metadata` argument.
+    pub metadata: Option<&'a3 Metadata>,
+    /// The `mode` argument.
+    pub mode: PublishMode<'a4>,
 }
 
 /// Validates and publishes a module in the selected mode.
@@ -183,29 +218,55 @@ pub fn put_module(
 ///
 /// Returns an error if put module with options fails.
 pub fn put_module_with_options(
-    client: &(impl OciPushClient + ?Sized),
-    module: &Version,
-    zip_bytes: &[u8],
-    metadata: Option<&Metadata>,
-    mode: PublishMode<'_>,
+    PutModuleWithOptionsArgs {
+        client,
+        module,
+        zip_bytes,
+        metadata,
+        mode,
+    }: PutModuleWithOptionsArgs<'_, '_, '_, '_, '_, impl OciPushClient + ?Sized>,
 ) -> PublishResult<PublishOutcome> {
-    let (published, files) = publish(client, module, zip_bytes, metadata, mode)?;
+    let (published, files) = publish(PublishArgs {
+        client,
+        module,
+        zip_bytes,
+        metadata,
+        mode,
+    })?;
     Ok(match mode {
         PublishMode::Json { .. } => PublishOutcome::Json { published, files },
         _ => PublishOutcome::Published(published),
     })
 }
 
+struct PublishArgs<'a0, 'a1, 'a2, 'a3, 'a4, Impl0: OciPushClient + ?Sized> {
+    client: &'a0 Impl0,
+    module: &'a1 Version,
+    zip_bytes: &'a2 [u8],
+    metadata: Option<&'a3 Metadata>,
+    mode: PublishMode<'a4>,
+}
+
 fn publish(
-    client: &(impl OciPushClient + ?Sized),
-    module: &Version,
-    zip_bytes: &[u8],
-    metadata: Option<&Metadata>,
-    mode: PublishMode<'_>,
+    PublishArgs {
+        client,
+        module,
+        zip_bytes,
+        metadata,
+        mode,
+    }: PublishArgs<'_, '_, '_, '_, '_, impl OciPushClient + ?Sized>,
 ) -> PublishResult<(PublishedModule, Vec<String>)> {
     let context = format!("cannot put module {}", go_quote(&module.to_string(), '"'));
-    let mut checked = check_module(module, zip_bytes, matches!(mode, PublishMode::Json { .. }))
-        .map_err(|message| PublishError(format!("{context}: {message}")))?;
+    let mut checked = check_module(
+        module,
+        zip_bytes,
+        if matches!(mode, PublishMode::Json { .. }) {
+            RecordFiles::Yes
+        } else {
+            RecordFiles::No
+        },
+    )
+    .map_err(|message| PublishError(format!("{context}: {message}")))?;
     let location = resolve_location(client, module)
         .map_err(|message| PublishError(format!("{context}: {message}")))?;
     let context = if location.host.is_empty() {
@@ -227,8 +288,14 @@ fn publish(
         }
         PublishMode::DryRun | PublishMode::Json { out_dir: None } => Destination::DryRun,
     };
-    let manifest =
-        write_layers(&destination, module, zip_bytes, &mut checked, annotations).map_err(&error)?;
+    let manifest = write_layers(WriteLayersArgs {
+        destination: &destination,
+        module,
+        zip_bytes,
+        checked: &mut checked,
+        annotations,
+    })
+    .map_err(&error)?;
     let (descriptor, bytes) = encode_manifest(&manifest).map_err(error)?;
     let tag_error = |message| error(format!("cannot tag {module}: {message}"));
     match destination {
@@ -290,21 +357,35 @@ impl<C: OciPushClient + ?Sized> Destination<'_, C> {
     }
 }
 
-fn write_layers(
-    destination: &Destination<'_, impl OciPushClient + ?Sized>,
-    module: &Version,
-    zip_bytes: &[u8],
-    checked: &mut CheckedZip<'_>,
+struct WriteLayersArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, Impl0: OciPushClient + ?Sized> {
+    destination: &'a0 Destination<'a1, Impl0>,
+    module: &'a2 Version,
+    zip_bytes: &'a3 [u8],
+    checked: &'a4 mut CheckedZip<'a5>,
     annotations: Option<BTreeMap<&'static str, String>>,
+}
+
+fn write_layers(
+    WriteLayersArgs {
+        destination,
+        module,
+        zip_bytes,
+        checked,
+        annotations,
+    }: WriteLayersArgs<'_, '_, '_, '_, '_, '_, impl OciPushClient + ?Sized>,
 ) -> Result<Manifest, String> {
     let config = descriptor(CUE_MODULE_ARTIFACT_TYPE, b"{}");
     let zip = descriptor(ZIP_MEDIA_TYPE, zip_bytes);
     let module_file = descriptor(CUE_MODULE_FILE_MEDIA_TYPE, &checked.module_file);
     destination.write_blob(&config, b"{}")?;
     let tagged = match destination {
-        Destination::Push(client, _) => {
-            same_tagged_zip(*client, module, &mut checked.archive, &zip, &module_file)
-        }
+        Destination::Push(client, _) => same_tagged_zip(SameTaggedZipArgs {
+            client: *client,
+            module,
+            archive: &mut checked.archive,
+            zip: &zip,
+            module_file: &module_file,
+        }),
         _ => None,
     };
     let zip = if let Some(tagged) = tagged {
@@ -350,13 +431,27 @@ struct CheckedZip<'a> {
     files: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordFiles {
+    Yes,
+    No,
+}
+
 fn check_module<'a>(
     module: &Version,
     bytes: &'a [u8],
-    record_files: bool,
+    record_files: RecordFiles,
 ) -> Result<CheckedZip<'a>, String> {
-    let (mut archive, files) = check_zip(bytes, record_files)
-        .map_err(|message| format!("module zip file check failed: {message}"))?;
+    let record_files = matches!(record_files, RecordFiles::Yes);
+    let (mut archive, files) = check_zip(
+        bytes,
+        if record_files {
+            RecordFiles::Yes
+        } else {
+            RecordFiles::No
+        },
+    )
+    .map_err(|message| format!("module zip file check failed: {message}"))?;
     let mut module_file = Vec::new();
     archive
         .by_name(MODULE_FILE)
@@ -397,7 +492,11 @@ fn check_module<'a>(
     })
 }
 
-fn check_zip(bytes: &[u8], record_files: bool) -> Result<(ModuleZip<'_>, Vec<String>), String> {
+fn check_zip(
+    bytes: &[u8],
+    record_files: RecordFiles,
+) -> Result<(ModuleZip<'_>, Vec<String>), String> {
+    let record_files = matches!(record_files, RecordFiles::Yes);
     if bytes.len() as u64 > MAX_ZIP_FILE {
         return Err(format!(
             "module zip file is too large ({} bytes; limit is {MAX_ZIP_FILE} bytes)",
@@ -408,15 +507,24 @@ fn check_zip(bytes: &[u8], record_files: bool) -> Result<(ModuleZip<'_>, Vec<Str
     let directory = bytes
         .get(usize::try_from(archive.central_directory_start()).unwrap_or(usize::MAX)..)
         .ok_or_else(invalid_zip)?;
-    let files = check_zip_entries(&mut archive, directory, record_files)?;
+    let files = check_zip_entries(
+        &mut archive,
+        directory,
+        if record_files {
+            RecordFiles::Yes
+        } else {
+            RecordFiles::No
+        },
+    )?;
     Ok((archive, files))
 }
 
 fn check_zip_entries(
     archive: &mut ModuleZip<'_>,
     mut directory: &[u8],
-    record_files: bool,
+    record_files: RecordFiles,
 ) -> Result<Vec<String>, String> {
+    let record_files = matches!(record_files, RecordFiles::Yes);
     // ZipArchive indexes by name, which collapses repeated entries. Visit the
     // original central directory names in order for Go's validation and file list.
     let mut files = Vec::new();
@@ -438,7 +546,11 @@ fn check_zip_entries(
         }
         let name = raw_name.strip_suffix('/').unwrap_or(raw_name);
         let is_dir = name != raw_name;
-        if let Err(message) = check_zip_path(name, is_dir, &mut collisions) {
+        if let Err(message) = check_zip_path(
+            name,
+            if is_dir { IsDir::Yes } else { IsDir::No },
+            &mut collisions,
+        ) {
             invalid.push(format!("{raw_name}: {message}"));
             continue;
         }
@@ -510,12 +622,22 @@ fn zip_error(error: ZipError) -> String {
     }
 }
 
+struct SameTaggedZipArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, Impl0: OciRegistryClient + ?Sized> {
+    client: &'a0 Impl0,
+    module: &'a1 Version,
+    archive: &'a2 mut ModuleZip<'a3>,
+    zip: &'a4 OciDescriptor,
+    module_file: &'a5 OciDescriptor,
+}
+
 fn same_tagged_zip(
-    client: &(impl OciRegistryClient + ?Sized),
-    module: &Version,
-    archive: &mut ModuleZip<'_>,
-    zip: &OciDescriptor,
-    module_file: &OciDescriptor,
+    SameTaggedZipArgs {
+        client,
+        module,
+        archive,
+        zip,
+        module_file,
+    }: SameTaggedZipArgs<'_, '_, '_, '_, '_, '_, impl OciRegistryClient + ?Sized>,
 ) -> Option<OciDescriptor> {
     let tagged = client
         .fetch_module_manifest(module.base_path(), module.version())

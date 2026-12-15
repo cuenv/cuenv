@@ -1,5 +1,7 @@
 //! `rscue mod publish`: packages the current module and publishes it as an OCI image.
 
+use rscue_loader::modload::CheckTidyArgs;
+use rscue_loader::publish::PutModuleWithOptionsArgs;
 use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
@@ -50,13 +52,13 @@ impl CliCommand for ModPublishCommand {
         let config = CueRegistryConfig::from_env().map_err(registry_config_error)?;
         let root = find_module_root(&fs, &ctx.work_dir)?;
         let registry = registry_with_config(&parser, config.clone()).map_err(plain)?;
-        modload::check_tidy(
-            &fs,
-            &parser,
-            &root,
-            &registry,
-            Some(&TidyOptions::default()),
-        )
+        modload::check_tidy(CheckTidyArgs {
+            fs: &fs,
+            parser: &parser,
+            root: &root,
+            registry: &registry,
+            options: Some(&TidyOptions::default()),
+        })
         .map_err(suggest_mod_command)?;
 
         let path = root.join(MODULE_FILE);
@@ -73,13 +75,13 @@ impl CliCommand for ModPublishCommand {
                 modzip::create_from_dir(&mut zip_file, &fs, &root).map_err(plain)?;
                 None
             }
-            SourceKind::Git => Some(zip_vcs_source(
-                &fs,
-                &root,
-                &ctx.work_dir,
+            SourceKind::Git => Some(zip_vcs_source(ZipVcsSourceArgs {
+                fs: &fs,
+                root: &root,
+                work_dir: &ctx.work_dir,
                 kind,
-                &mut zip_file,
-            )?),
+                zip: &mut zip_file,
+            })?),
         };
         let mut zip = Vec::new();
         zip_file
@@ -100,8 +102,14 @@ impl CliCommand for ModPublishCommand {
             (_, _, true) => PublishMode::DryRun,
             _ => PublishMode::Push,
         };
-        let result = put_module_with_options(&client, &version, &zip, metadata.as_ref(), mode)
-            .map_err(plain)?;
+        let result = put_module_with_options(PutModuleWithOptionsArgs {
+            client: &client,
+            module: &version,
+            zip_bytes: &zip,
+            metadata: metadata.as_ref(),
+            mode,
+        })
+        .map_err(plain)?;
         if fs.exists(&root.join(LOCAL_MODULE_FILE)) {
             ctx.stderr.write_str(
                 "note: cue.mod/local-module.cue is not published; it only affects local development\n",
@@ -110,7 +118,12 @@ impl CliCommand for ModPublishCommand {
         }
         match result {
             PublishOutcome::Json { published, files } => {
-                write_publish_json(ctx.stdout, &version, &published, &files)?;
+                write_publish_json(WritePublishJsonArgs {
+                    out: ctx.stdout,
+                    version: &version,
+                    published: &published,
+                    files: &files,
+                })?;
             }
             PublishOutcome::Published(_) if let Some(dir) = out_dir => {
                 ctx.stdout.write_str(&format!(
@@ -209,12 +222,22 @@ fn source_kind(file: &ModuleFile) -> Result<SourceKind, CliError> {
     ))
 }
 
-fn zip_vcs_source(
-    fs: &impl FileSystem,
-    root: &Path,
-    work_dir: &Path,
+struct ZipVcsSourceArgs<'a0, 'a1, 'a2, 'a3, Impl0: FileSystem, Impl1: Write> {
+    fs: &'a0 Impl0,
+    root: &'a1 Path,
+    work_dir: &'a2 Path,
     kind: SourceKind,
-    zip: &mut impl Write,
+    zip: &'a3 mut Impl1,
+}
+
+fn zip_vcs_source(
+    ZipVcsSourceArgs {
+        fs,
+        root,
+        work_dir,
+        kind,
+        zip,
+    }: ZipVcsSourceArgs<'_, '_, '_, '_, impl FileSystem, impl Write>,
 ) -> Result<Metadata, CliError> {
     let vcs = vcs::new(fs, kind, root).map_err(plain)?;
     let kind = kind.as_str();
@@ -250,11 +273,20 @@ fn zip_vcs_source(
     })
 }
 
+struct WritePublishJsonArgs<'a0, 'a1, 'a2, 'a3> {
+    out: &'a0 mut dyn OutputSink,
+    version: &'a1 Version,
+    published: &'a2 PublishedModule,
+    files: &'a3 [String],
+}
+
 fn write_publish_json(
-    out: &mut dyn OutputSink,
-    version: &Version,
-    published: &PublishedModule,
-    files: &[String],
+    WritePublishJsonArgs {
+        out,
+        version,
+        published,
+        files,
+    }: WritePublishJsonArgs<'_, '_, '_, '_>,
 ) -> Result<(), CliError> {
     out.write_str("{\n\t\"version\": ")?;
     write_json_string(out, &version.to_string())?;

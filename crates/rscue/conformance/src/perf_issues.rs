@@ -280,6 +280,18 @@ impl ScalingRunner for GoCueOracle {
     }
 }
 
+/// Arguments for [`measure_curve_with_cutoff`].
+pub struct MeasureCurveWithCutoffArgs<'a0, 'a1, 'a2, S: PerfScenario, R: ScalingRunner> {
+    /// The `runner` argument.
+    pub runner: &'a0 R,
+    /// The `scenario` argument.
+    pub scenario: &'a1 S,
+    /// The `depths` argument.
+    pub depths: &'a2 [usize],
+    /// The `timeout` argument.
+    pub timeout: Duration,
+}
+
 /// Measures `depths` in ascending order, stopping external runs once a depth hits `timeout`
 /// and recording larger depths as timed out without burning repeated timeout waits.
 ///
@@ -287,10 +299,12 @@ impl ScalingRunner for GoCueOracle {
 ///
 /// Returns an error if measure curve with cutoff fails.
 pub fn measure_curve_with_cutoff<S: PerfScenario, R: ScalingRunner>(
-    runner: &R,
-    scenario: &S,
-    depths: &[usize],
-    timeout: Duration,
+    MeasureCurveWithCutoffArgs {
+        runner,
+        scenario,
+        depths,
+        timeout,
+    }: MeasureCurveWithCutoffArgs<'_, '_, '_, S, R>,
 ) -> Result<Vec<ScalingMeasurement>, ConformanceError> {
     let mut out = Vec::with_capacity(depths.len());
     let mut timed_out_at: Option<usize> = None;
@@ -319,6 +333,22 @@ pub fn measure_curve_with_cutoff<S: PerfScenario, R: ScalingRunner>(
     Ok(out)
 }
 
+/// Arguments for [`measure_depth_median`].
+pub struct MeasureDepthMedianArgs<'a0, 'a1, S: PerfScenario, R: ScalingRunner> {
+    /// The `runner` argument.
+    pub runner: &'a0 R,
+    /// The `scenario` argument.
+    pub scenario: &'a1 S,
+    /// The `depth` argument.
+    pub depth: usize,
+    /// The `timeout` argument.
+    pub timeout: Duration,
+    /// The `warmup` argument.
+    pub warmup: usize,
+    /// The `samples` argument.
+    pub samples: usize,
+}
+
 /// Runs `warmup` unmeasured iterations followed by `samples` measured iterations and returns
 /// the median-elapsed [`ScalingMeasurement`].
 ///
@@ -326,12 +356,14 @@ pub fn measure_curve_with_cutoff<S: PerfScenario, R: ScalingRunner>(
 ///
 /// Returns an error if measure depth median fails.
 pub fn measure_depth_median<S: PerfScenario, R: ScalingRunner>(
-    runner: &R,
-    scenario: &S,
-    depth: usize,
-    timeout: Duration,
-    warmup: usize,
-    samples: usize,
+    MeasureDepthMedianArgs {
+        runner,
+        scenario,
+        depth,
+        timeout,
+        warmup,
+        samples,
+    }: MeasureDepthMedianArgs<'_, '_, S, R>,
 ) -> Result<ScalingMeasurement, ConformanceError> {
     let sample_count = samples.max(1);
     for _ in 0..warmup {
@@ -353,16 +385,37 @@ pub fn measure_depth_median<S: PerfScenario, R: ScalingRunner>(
     Ok(runs.swap_remove(runs.len() / 2))
 }
 
+/// Arguments for [`verify_export_parity_at_depth`].
+pub struct VerifyExportParityAtDepthArgs<
+    'a0,
+    'a1,
+    'a2,
+    S: PerfScenario,
+    R: TestCaseRunner,
+    O: DiffOracle,
+> {
+    /// The `scenario` argument.
+    pub scenario: &'a0 S,
+    /// The `depth` argument.
+    pub depth: usize,
+    /// The `runner` argument.
+    pub runner: &'a1 R,
+    /// The `oracle` argument.
+    pub oracle: &'a2 O,
+}
+
 /// Verifies JSON export structural parity between `runner` and `oracle` at `depth`.
 ///
 /// # Errors
 ///
 /// Returns an error if verify export parity at depth fails.
 pub fn verify_export_parity_at_depth<S: PerfScenario, R: TestCaseRunner, O: DiffOracle>(
-    scenario: &S,
-    depth: usize,
-    runner: &R,
-    oracle: &O,
+    VerifyExportParityAtDepthArgs {
+        scenario,
+        depth,
+        runner,
+        oracle,
+    }: VerifyExportParityAtDepthArgs<'_, '_, '_, S, R, O>,
 ) -> Result<DiffResult, ConformanceError> {
     let case = scenario.build_export_case(depth);
     oracle.diff_case(runner, &case)
@@ -379,14 +432,28 @@ pub fn format_measurement_cell(m: Option<&ScalingMeasurement>) -> String {
     }
 }
 
+/// Arguments for [`format_scaling_table`].
+pub struct FormatScalingTableArgs<'a0, 'a1, 'a2, 'a3> {
+    /// The `scenario_id` argument.
+    pub scenario_id: &'a0 str,
+    /// The `eval_curve` argument.
+    pub eval_curve: &'a1 [ScalingMeasurement],
+    /// The `cli_curve` argument.
+    pub cli_curve: Option<&'a2 [ScalingMeasurement]>,
+    /// The `go_curve` argument.
+    pub go_curve: Option<&'a3 [ScalingMeasurement]>,
+}
+
 /// Renders an aligned ASCII/Markdown table comparing `rscue-evaluator`, `rscue-cli`, and `go-cue`
 /// across a scenario's depths.
 #[must_use]
 pub fn format_scaling_table(
-    scenario_id: &str,
-    eval_curve: &[ScalingMeasurement],
-    cli_curve: Option<&[ScalingMeasurement]>,
-    go_curve: Option<&[ScalingMeasurement]>,
+    FormatScalingTableArgs {
+        scenario_id,
+        eval_curve,
+        cli_curve,
+        go_curve,
+    }: FormatScalingTableArgs<'_, '_, '_, '_>,
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Scenario: {scenario_id}");

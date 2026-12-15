@@ -10,12 +10,13 @@ use rscue_core::value::{
 };
 
 use crate::helpers::{
-    check_not_bottom, cue_values_cmp, cue_values_equal, materialize_view, require_closed_list,
-    require_i64, require_list_raw, require_number, require_number_list, require_string_list,
-    unwrap_default, validate_against_schema,
+    ConcreteRequired, check_not_bottom, cue_values_cmp, cue_values_equal, materialize_view,
+    require_closed_list, require_i64, require_list_raw, require_number, require_number_list,
+    require_string_list, unwrap_default, validate_against_schema,
 };
 use crate::traits::{
-    DefaultStdlibPackage, ParameterizedValidatorBuiltin, StdlibPackage, ZeroArgValidatorBuiltin,
+    DefaultStdlibPackage, ParameterizedValidatorBuiltin, ParameterizedValidatorBuiltinNewArgs,
+    StdlibPackage, ZeroArgValidatorBuiltin, ZeroArgValidatorBuiltinNewArgs,
 };
 
 const MAX_RANGE_STEPS: usize = 1_000_000;
@@ -24,84 +25,96 @@ const MAX_REPEAT_COUNT: i64 = 1_000_000;
 /// Builds the `"list"` standard library package.
 pub fn build_package() -> impl StdlibPackage {
     DefaultStdlibPackage::new("list")
-        .with_fn("Avg", 1, 1, avg)
-        .with_fn("Concat", 1, 1, concat)
+        .with_fn("Avg", 1..=1, avg)
+        .with_fn("Concat", 1..=1, concat)
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "list",
-            "Contains",
-            1,
-            false,
-            |args| {
-                let target = materialize_view(args[0])?;
-                Ok(Arc::new(ContainsValidator { target }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "list",
+                symbol: "Contains",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let target = materialize_view(args[0])?;
+                    Ok(Arc::new(ContainsValidator { target }))
+                },
             },
         ))
-        .with_fn("Drop", 2, 2, drop_elems)
-        .with_fn("FlattenN", 2, 2, flatten_n)
-        .with_fn("IsSorted", 2, 2, is_sorted)
+        .with_fn("Drop", 2..=2, drop_elems)
+        .with_fn("FlattenN", 2..=2, flatten_n)
+        .with_fn("IsSorted", 2..=2, is_sorted)
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "list",
-            "IsSortedStrings",
-            IsSortedStringsValidator,
-            false,
-        ))
-        .with_fn("Max", 1, 1, max_num)
-        .with_builtin(ParameterizedValidatorBuiltin::new(
-            "list",
-            "MaxItems",
-            1,
-            false,
-            |args| {
-                let n = require_i64(args[0], "list.MaxItems n")?;
-                Ok(Arc::new(ItemCountValidator {
-                    is_min: false,
-                    limit: n,
-                }))
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "list",
+                symbol: "IsSortedStrings",
+                constraint: IsSortedStringsValidator,
+                error_on_direct_false: false,
             },
         ))
-        .with_fn("Min", 1, 1, min_num)
+        .with_fn("Max", 1..=1, max_num)
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "list",
-            "MinItems",
-            1,
-            false,
-            |args| {
-                let n = require_i64(args[0], "list.MinItems n")?;
-                Ok(Arc::new(ItemCountValidator {
-                    is_min: true,
-                    limit: n,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "list",
+                symbol: "MaxItems",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let n = require_i64(args[0], "list.MaxItems n")?;
+                    Ok(Arc::new(ItemCountValidator {
+                        is_min: false,
+                        limit: n,
+                    }))
+                },
+            },
+        ))
+        .with_fn("Min", 1..=1, min_num)
+        .with_builtin(ParameterizedValidatorBuiltin::new(
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "list",
+                symbol: "MinItems",
+                constraint_arity: 1,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let n = require_i64(args[0], "list.MinItems n")?;
+                    Ok(Arc::new(ItemCountValidator {
+                        is_min: true,
+                        limit: n,
+                    }))
+                },
             },
         ))
         .with_builtin(ParameterizedValidatorBuiltin::new(
-            "list",
-            "MatchN",
-            2,
-            false,
-            |args| {
-                let n_schema = materialize_view(args[0])?;
-                let match_schema = materialize_view(args[1])?;
-                Ok(Arc::new(MatchNValidator {
-                    n_schema,
-                    match_schema,
-                }))
+            ParameterizedValidatorBuiltinNewArgs {
+                package_path: "list",
+                symbol: "MatchN",
+                constraint_arity: 2,
+                error_on_direct_false: false,
+                factory: |args| {
+                    let n_schema = materialize_view(args[0])?;
+                    let match_schema = materialize_view(args[1])?;
+                    Ok(Arc::new(MatchNValidator {
+                        n_schema,
+                        match_schema,
+                    }))
+                },
             },
         ))
-        .with_fn("Product", 1, 1, product)
-        .with_fn("Range", 3, 3, range)
-        .with_fn("Repeat", 2, 2, repeat)
-        .with_fn("Reverse", 1, 1, reverse)
-        .with_fn("Slice", 3, 3, slice)
-        .with_fn("Sort", 2, 2, sort)
-        .with_fn("SortStable", 2, 2, sort)
-        .with_fn("SortStrings", 1, 1, sort_strings)
-        .with_fn("Sum", 1, 1, sum)
-        .with_fn("Take", 2, 2, take)
+        .with_fn("Product", 1..=1, product)
+        .with_fn("Range", 3..=3, range)
+        .with_fn("Repeat", 2..=2, repeat)
+        .with_fn("Reverse", 1..=1, reverse)
+        .with_fn("Slice", 3..=3, slice)
+        .with_fn("Sort", 2..=2, sort)
+        .with_fn("SortStable", 2..=2, sort)
+        .with_fn("SortStrings", 1..=1, sort_strings)
+        .with_fn("Sum", 1..=1, sum)
+        .with_fn("Take", 2..=2, take)
         .with_builtin(ZeroArgValidatorBuiltin::new(
-            "list",
-            "UniqueItems",
-            UniqueItemsValidator,
-            false,
+            ZeroArgValidatorBuiltinNewArgs {
+                package_path: "list",
+                symbol: "UniqueItems",
+                constraint: UniqueItemsValidator,
+                error_on_direct_false: false,
+            },
         ))
         .with_const("Comparer", comparer_template())
         .with_const("Ascending", ascending_template())
@@ -326,12 +339,12 @@ impl ValidatorConstraint for MatchNValidator {
         let elems = require_closed_list(value, "list.MatchN")?;
         let mut matched: i64 = 0;
         for elem in elems {
-            if validate_against_schema(elem, &self.match_schema, true).is_ok() {
+            if validate_against_schema(elem, &self.match_schema, ConcreteRequired::Yes).is_ok() {
                 matched += 1;
             }
         }
         let count_val = MaterializedValue::int(matched);
-        validate_against_schema(&count_val, &self.n_schema, true).map_err(|e| {
+        validate_against_schema(&count_val, &self.n_schema, ConcreteRequired::Yes).map_err(|e| {
             ValidatorError::conflict(format!(
                 "match count {matched} does not satisfy count constraint: {e}"
             ))
@@ -653,7 +666,7 @@ fn is_sorted(args: &[&dyn ValueView]) -> Result<MaterializedValue, ValidatorErro
             BuiltinComparatorKind::Descending => ord == Ordering::Greater,
         })
     })?;
-    Ok(MaterializedValue::bool(sorted))
+    Ok(MaterializedValue::Bool(Some(sorted)))
 }
 
 /// Evaluates `list.Sort` using an arbitrary `less(x, y)` comparator callback

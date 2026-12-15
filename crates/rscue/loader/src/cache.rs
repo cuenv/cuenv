@@ -30,6 +30,32 @@ pub struct CueCacheLayout {
     pub mod_dir: PathBuf,
 }
 
+/// Arguments for [`write_extracted_to_disk`].
+pub struct CueCacheLayoutWriteExtractedToDiskArgs<'a0, 'a1, 'a2, 'a3> {
+    /// The `base_module` argument.
+    pub base_module: &'a0 str,
+    /// The `version` argument.
+    pub version: &'a1 str,
+    /// The `mod_file_bytes` argument.
+    pub mod_file_bytes: &'a2 [u8],
+    /// The `zip_bytes` argument.
+    pub zip_bytes: &'a3 [u8],
+}
+
+/// Arguments for [`write_extracted_to_memory`].
+pub struct CueCacheLayoutWriteExtractedToMemoryArgs<'a0, 'a1, 'a2, 'a3, 'a4> {
+    /// The `mem_fs` argument.
+    pub mem_fs: &'a0 MemoryFileSystem,
+    /// The `base_module` argument.
+    pub base_module: &'a1 str,
+    /// The `version` argument.
+    pub version: &'a2 str,
+    /// The `mod_file_bytes` argument.
+    pub mod_file_bytes: &'a3 [u8],
+    /// The `zip_bytes` argument.
+    pub zip_bytes: &'a4 [u8],
+}
+
 impl CueCacheLayout {
     /// Creates a cache layout rooted at `<cue_cache_dir>/mod`.
     pub fn from_cue_cache_dir(cue_cache_dir: impl Into<PathBuf>) -> Self {
@@ -301,10 +327,12 @@ impl CueCacheLayout {
     /// Returns an error if write extracted to disk fails.
     pub fn write_extracted_to_disk(
         &self,
-        base_module: &str,
-        version: &str,
-        mod_file_bytes: &[u8],
-        zip_bytes: &[u8],
+        CueCacheLayoutWriteExtractedToDiskArgs {
+            base_module,
+            version,
+            mod_file_bytes,
+            zip_bytes,
+        }: CueCacheLayoutWriteExtractedToDiskArgs<'_, '_, '_, '_>,
     ) -> Result<PathBuf, LoaderError> {
         self.ensure_extracted(base_module, version, || {
             Ok(DownloadedModuleArchive {
@@ -331,11 +359,13 @@ impl CueCacheLayout {
     /// Returns an error if write extracted to memory fails.
     pub fn write_extracted_to_memory(
         &self,
-        mem_fs: &MemoryFileSystem,
-        base_module: &str,
-        version: &str,
-        mod_file_bytes: &[u8],
-        zip_bytes: &[u8],
+        CueCacheLayoutWriteExtractedToMemoryArgs {
+            mem_fs,
+            base_module,
+            version,
+            mod_file_bytes,
+            zip_bytes,
+        }: CueCacheLayoutWriteExtractedToMemoryArgs<'_, '_, '_, '_, '_>,
     ) -> Result<PathBuf, LoaderError> {
         let extract_dir = self.extract_dir(base_module, version)?;
         let mod_path = self.download_file(base_module, version, "mod")?;
@@ -601,23 +631,37 @@ fn owner_writable(mut perms: Permissions) -> Permissions {
 #[derive(Default)]
 pub(crate) struct CollisionChecker(FxHashMap<String, (String, bool)>);
 
+/// The `IsDir` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IsDir {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
+}
+
+/// Longest accepted module zip path, in bytes.
+const MAX_PATH_BYTES: usize = 4096;
+/// Most path components accepted in one module zip path.
+const MAX_COMPONENTS: usize = 256;
+
 impl CollisionChecker {
-    pub(crate) fn check(&mut self, path: &str, is_dir: bool) -> Result<(), String> {
+    pub(crate) fn check(&mut self, path: &str, is_dir: IsDir) -> Result<(), String> {
+        let is_dir = matches!(is_dir, IsDir::Yes);
         // Each ancestor retains its full name and its folded key. Bound that work before
         // allocating any of them, including for directory entries that are never extracted.
-        const MAX_PATH_BYTES: usize = 4096;
-        const MAX_COMPONENTS: usize = 256;
         if path.len() > MAX_PATH_BYTES || path.split('/').count() > MAX_COMPONENTS {
             return Err("module zip path is too long or too deeply nested".to_owned());
         }
-        self.check_entry(path, is_dir)?;
+        self.check_entry(path, if is_dir { IsDir::Yes } else { IsDir::No })?;
         for (end, _) in path.rmatch_indices('/') {
-            self.check_entry(&path[..end], true)?;
+            self.check_entry(&path[..end], IsDir::Yes)?;
         }
         Ok(())
     }
 
-    fn check_entry(&mut self, path: &str, is_dir: bool) -> Result<(), String> {
+    fn check_entry(&mut self, path: &str, is_dir: IsDir) -> Result<(), String> {
+        let is_dir = matches!(is_dir, IsDir::Yes);
         let folded = fold_case(path);
         match self.0.get(&folded) {
             Some((other, _)) if other != path => {
@@ -726,7 +770,7 @@ pub fn read_validated_zip_entries(zip_bytes: &[u8]) -> Result<Vec<ExtractedEntry
             });
         }
         collisions
-            .check(name, is_dir)
+            .check(name, if is_dir { IsDir::Yes } else { IsDir::No })
             .map_err(|message| LoaderError::ZipError { message })?;
         if is_dir {
             continue;
@@ -933,13 +977,13 @@ mod tests {
         let layout = CueCacheLayout::from_cue_cache_dir("/cache");
         let mem = MemoryFileSystem::new();
         let extracted = layout
-            .write_extracted_to_memory(
-                &mem,
-                "example.com/pkg",
-                "v0.1.0",
-                b"module: \"example.com/pkg@v0\"\n",
-                &buf,
-            )
+            .write_extracted_to_memory(CueCacheLayoutWriteExtractedToMemoryArgs {
+                mem_fs: &mem,
+                base_module: "example.com/pkg",
+                version: "v0.1.0",
+                mod_file_bytes: b"module: \"example.com/pkg@v0\"\n",
+                zip_bytes: &buf,
+            })
             .unwrap();
 
         assert_eq!(
