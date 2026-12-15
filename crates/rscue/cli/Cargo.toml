@@ -32,5 +32,5 @@ rscue-loader = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 tempfile.workspace = true
 
-[lints.clippy]
-all = { level = "warn", priority = -1 }
+[lints]
+workspace = true

@@ -31,8 +31,5 @@ thiserror.workspace = true
 uuid = { version = "1", features = ["v3", "v4", "v5"] }
 
 # Keep workspace-prewired dependency allowances if specific helpers bypass intermediate serde structs.
-[lints.cargo]
-unused_dependencies = "allow"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
+[lints]
+workspace = true

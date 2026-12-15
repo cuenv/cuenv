@@ -17,5 +17,5 @@ rustc-hash.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 
-[lints.clippy]
-all = { level = "warn", priority = -1 }
+[lints]
+workspace = true

@@ -19,5 +19,5 @@ num-traits.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true
 
-[lints.clippy]
-all = { level = "warn", priority = -1 }
+[lints]
+workspace = true

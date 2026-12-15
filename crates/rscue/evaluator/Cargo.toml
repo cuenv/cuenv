@@ -28,5 +28,5 @@ thiserror.workspace = true
 rscue-export.workspace = true
 serde_json.workspace = true
 
-[lints.clippy]
-all = { level = "warn", priority = -1 }
+[lints]
+workspace = true

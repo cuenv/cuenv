@@ -57,6 +57,7 @@ fn hidden_field(label: &str, value: MaterializedValue) -> (FieldInfo, Materializ
             is_definition: false,
             is_hidden: true,
             attrs: Vec::new(),
+            span: Span::dummy(),
         },
         value,
     )
@@ -73,6 +74,7 @@ fn hidden_def_field(label: &str, value: MaterializedValue) -> (FieldInfo, Materi
             is_definition: true,
             is_hidden: true,
             attrs: Vec::new(),
+            span: Span::dummy(),
         },
         value,
     )
@@ -89,6 +91,7 @@ fn index_field(label: &str, value: MaterializedValue) -> (FieldInfo, Materialize
             is_definition: false,
             is_hidden: false,
             attrs: Vec::new(),
+            span: Span::dummy(),
         },
         value,
     )

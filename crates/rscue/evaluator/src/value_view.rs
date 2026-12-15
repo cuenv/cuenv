@@ -1089,6 +1089,17 @@ pub fn freeze_vertex_for_export(
     freeze_vertex_impl(id, arena, interner, memo, true)
 }
 
+/// The source span of a vertex: its first conjunct that has a source, else the
+/// vertex's own span. This is what Go's `cue.Value.Pos()` reports.
+fn vertex_origin_span(vertex: &crate::graph::Vertex) -> Span {
+    vertex
+        .conjuncts
+        .iter()
+        .map(|conjunct| conjunct.span)
+        .find(|span| !span.is_dummy())
+        .unwrap_or(vertex.span)
+}
+
 pub fn freeze_value(
     val: &VertexValue,
     arena: &EvalArena,
@@ -1355,6 +1366,7 @@ fn freeze_value_impl(
                     } else {
                         slot.attrs.iter().map(|a| (**a).clone()).collect()
                     },
+                    span: vertex_origin_span(arena.vertex(slot.value)),
                 };
                 let child = if let Some(ref top) = top_node
                     && (info.is_optional
@@ -1657,6 +1669,7 @@ impl<'a> ArenaView<'a> {
                         is_definition: kind.is_definition(),
                         is_hidden: kind.is_hidden(),
                         attrs: slot.attrs.iter().map(|a| (**a).clone()).collect(),
+                        span: vertex_origin_span(arena.vertex(slot.value)),
                     };
                     fields.push((info, Self::from_vertex(slot.value, arena, interner)));
                 }

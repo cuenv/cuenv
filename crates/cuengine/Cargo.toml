@@ -23,6 +23,10 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
+rscue-core = { workspace = true }
+rscue-evaluator = { workspace = true }
+rscue-export = { workspace = true }
+rscue-loader = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

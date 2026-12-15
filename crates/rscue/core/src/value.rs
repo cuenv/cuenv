@@ -198,6 +198,10 @@ pub struct FieldInfo {
     pub is_definition: bool,
     pub is_hidden: bool,
     pub attrs: Vec<Attr>,
+    /// Where the field's value comes from in the source: the span of its first
+    /// conjunct, the equivalent of Go's `cue.Value.Pos()`. [`Span::dummy`] when the
+    /// value has no source (synthetic fields and values built in memory).
+    pub span: Span,
 }
 
 impl FieldInfo {
@@ -212,6 +216,7 @@ impl FieldInfo {
             is_definition: false,
             is_hidden: false,
             attrs: Vec::new(),
+            span: Span::dummy(),
         }
     }
 
@@ -226,6 +231,7 @@ impl FieldInfo {
             is_definition: true,
             is_hidden: false,
             attrs: Vec::new(),
+            span: Span::dummy(),
         }
     }
 

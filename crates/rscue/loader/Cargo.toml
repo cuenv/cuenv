@@ -37,8 +37,5 @@ rscue-loader = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
 
 # rscue-parser stays pre-wired while Wave 1 HeaderScanner decouples syntax parsing.
-[lints.cargo]
-unused_dependencies = "allow"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
+[lints]
+workspace = true

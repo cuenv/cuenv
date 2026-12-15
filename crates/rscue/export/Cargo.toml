@@ -19,8 +19,5 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 # Keep pre-wired workspace dependencies untouched (`serde_json` is used in integration tests).
-[lints.cargo]
-unused_dependencies = "allow"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
+[lints]
+workspace = true

@@ -31,5 +31,5 @@ harness = false
 name = "cue_issues_perf"
 harness = false
 
-[lints.clippy]
-all = { level = "warn", priority = -1 }
+[lints]
+workspace = true
