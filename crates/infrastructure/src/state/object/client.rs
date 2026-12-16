@@ -33,6 +33,19 @@ pub const MAXIMUM_LISTED_KEYS: usize = 100_000;
 /// Longest server-requested wait before retrying a rate-limited request.
 const MAXIMUM_RETRY_AFTER: Duration = Duration::from_secs(30);
 
+/// What an object is, for telemetry: never its key, which names the project.
+fn object_class(key: Option<&str>) -> &'static str {
+    match key {
+        None => "list",
+        Some(key) if key.ends_with("/state.json") => "state",
+        Some(key) if key.starts_with("_locks/") => "lock-marker",
+        Some(key) if key.contains("/history/") => "history",
+        Some(key) if key.contains("/.probe-") => "probe",
+        Some(key) if key.ends_with("/_migration.json") => "migration-manifest",
+        Some(_) => "other",
+    }
+}
+
 /// How the bucket appears in request URLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Addressing {
@@ -245,11 +258,22 @@ impl S3Client {
             },
             &self.access.credentials,
         )?;
+        let span = tracing::info_span!(
+            "s3.request",
+            method = %method,
+            object = object_class(key),
+            status = tracing::field::Empty,
+            bytes = body.len(),
+        );
         let mut request = self.http.request(method, url);
         for (name, value) in headers.iter().chain(signed.iter()) {
             request = request.header(name.as_str(), value.as_str());
         }
-        Ok(request.body(body).send().await)
+        let sent = tracing::Instrument::instrument(request.body(body).send(), span.clone()).await;
+        if let Ok(response) = &sent {
+            span.record("status", response.status().as_u16());
+        }
+        Ok(sent)
     }
 
     /// Classify a failed response.
@@ -405,7 +429,10 @@ impl S3Client {
             next.saturating_duration_since(now)
         };
         if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
+            // R2 takes about one write per second to a key: this is time
+            // spent waiting for the bucket's limit, not for the network.
+            let span = tracing::info_span!("s3.pace", wait_ms = wait.as_millis());
+            tracing::Instrument::instrument(tokio::time::sleep(wait), span).await;
         }
     }
 

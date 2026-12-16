@@ -1192,6 +1192,29 @@ A replacement whose old object was destroyed but whose new object was not create
 - **Lost provider response during interruption.** If the apply RPC ends without a response, cuenv names the resource whose outcome is unknown, and its in-flight marker stays (see above). Inspect the provider before retrying: the operation may have changed infrastructure without returning state to record.
 - **Exit codes.** `1` you declined the confirmation, `2` configuration (including a duplicate project name and the refusals described in [Moving between identities](#moving-between-identities)), `3` evaluation (including any instance in the module that cannot be evaluated, and a secret that cannot be resolved), `4` another run holds the lock, or a schema migration is blocked by held locks or waiting for them (retry later), `5` other infrastructure failures, `130` interrupted. JSON error codes are `infrastructure`, `infrastructure_locked`, `infrastructure_cancelled` and `infrastructure_interrupted`; every error document carries `help`, and lock-related ones carry `lockIdentifier` and `lockReleased`.
 
+## Speed and tracing
+
+Planning starts every provider a plan needs together while the state store is being checked, and then plans independent resources and data sources at the same time (at most ten at once, each only after everything it depends on has been planned). The results, warnings and the plan itself keep the order of the dependency graph, so the output does not change with the timing.
+
+Applying runs one operation at a time, in the order described in [Apply order](#apply-order), and records each in state. On Cloudflare R2 that is the slow part: every change writes the state twice (the in-flight marker before the provider call, and the record after it), and R2 accepts about one write a second to a key, so cuenv paces them (`minWriteInterval`, `"1s"` by default on R2). Expect about two to three seconds per changed resource on R2 whatever the provider's own speed, and a run with nothing to change writes no resource records. The capability check that runs before a state write command probes the two conditional-write guarantees on two objects at once, so it costs one pacing interval rather than two.
+
+To see where a run spends its time, export traces over OpenTelemetry. Tracing is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set, and then costs one span per step, not per log line. cuenv speaks `http/protobuf` only; set `OTEL_EXPORTER_OTLP_HEADERS` for authentication, `OTEL_SERVICE_NAME` to rename the service (`cuenv` by default), `OTEL_EXPORTER_OTLP_TIMEOUT` (milliseconds) to bound the export, and `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none` to switch it off. Spans carry names, counts and resource addresses; they never carry values, secrets or object keys. Because the export bypasses log redaction, keep it pointed at a collector you trust.
+
+| Span | Covers |
+| --- | --- |
+| `infra.command` | The whole command (`action`) |
+| `infra.evaluate`, `infra.resolve`, `infra.guard`, `infra.before_planning` | Evaluating the project, resolving secrets and the pre-flight checks |
+| `state.probe`, `state.ensure_not_public` | The capability and exposure checks of the object store |
+| `state.lock.acquire`, `state.lock.release`, `infra.under_lock` | Taking and releasing the lock, and the work done while holding it |
+| `infra.prepare_providers`, `infra.provider.load`, `infra.provider.configure` | Starting and configuring providers |
+| `infra.plan.resources`, `infra.plan.source`, `infra.plan.resource`, `infra.refresh` | Planning, per source and per resource (`resource`, `resource_type`) |
+| `infra.apply.operation` | One apply step (`address`, `kind`) |
+| `infra.state.record_change`, `state.write` | Writing a record to state |
+| `provider.rpc` | One gRPC call to a provider (`provider`, `rpc`) |
+| `s3.request`, `s3.pace` | One request to the object store (method, kind of object, status) and the time spent waiting for the write interval (`wait_ms`) |
+
+A slow lock shows as a long `state.lock.acquire`, with its `s3.request` and `s3.pace` children telling a slow network from deliberate pacing.
+
 ## Current limitations
 
 - **Copying a whole resource into another field is refused by CUE** under the closed schema. Move the value to a named field or reference one output instead.

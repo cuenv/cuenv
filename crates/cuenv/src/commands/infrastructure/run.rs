@@ -24,6 +24,7 @@ use super::output::Output;
 
 use crate::cli::CliError;
 
+#[tracing::instrument(name = "infra.command", skip_all, fields(action = options.action.trace_name()))]
 pub(super) async fn run(
     options: &InfrastructureOptions,
     output: &Output,
@@ -265,6 +266,7 @@ fn validate_object_location(s3: &S3State) -> cuenv_infrastructure::Result<()> {
 /// Evaluate the target on a thread of its own. CUE evaluation cannot be
 /// cancelled, and nothing is held yet, so an interrupt abandons it at once:
 /// the thread is not waited for, and the process exits without it.
+#[tracing::instrument(name = "infra.evaluate", skip_all)]
 pub(super) async fn evaluate_target(
     options: &InfrastructureOptions,
     interrupts: &Interrupts,

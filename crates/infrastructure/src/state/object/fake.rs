@@ -183,6 +183,7 @@ struct Inner {
     public: bool,
     page_size: usize,
     requests: Vec<RecordedRequest>,
+    latency: Duration,
 }
 
 /// A running fake S3 server.
@@ -222,6 +223,16 @@ impl FakeS3 {
     )]
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().expect("fake S3 state mutex poisoned")
+    }
+
+    /// Delay every answer by `latency`, standing in for the round trip to a
+    /// remote bucket. Applies to requests received after the call.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the server's state mutex is poisoned.
+    pub fn set_latency(&self, latency: Duration) {
+        self.inner().latency = latency;
     }
 
     /// Queue a fault for the next matching request.
@@ -661,6 +672,10 @@ async fn answer(mut stream: TcpStream, inner: Arc<Mutex<Inner>>) {
     let Some(request) = read_request(&mut stream).await else {
         return;
     };
+    let latency = inner.lock().map_or(Duration::ZERO, |inner| inner.latency);
+    if !latency.is_zero() {
+        tokio::time::sleep(latency).await;
+    }
     let handling = match inner.lock() {
         Ok(mut inner) => prepare(&mut inner, &request),
         Err(_) => Handling::Ready(Some(poisoned_reply())),

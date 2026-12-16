@@ -1,10 +1,13 @@
 //! Planning, importing, converging and applying changes.
 
+use std::path::PathBuf;
+
 use cuenv_events::emit_stderr;
 use cuenv_infrastructure::{
     ApplyContext, ApplyEvent, InfrastructureEngine, InfrastructureError, Plan, PlanMode,
     ReviewedPlanDigest, StateLock,
 };
+use cuenv_manifest::manifest::InfrastructureState;
 
 use super::action::{ConfirmationPolicy, Identity};
 
@@ -24,17 +27,20 @@ pub(super) async fn plan(
     context: &CommandContext<'_>,
     inputs: EngineInputs,
 ) -> Result<(), CliError> {
-    super::dispatch::note_last_writer(context).await?;
-    before_change(
+    let checks = ChangeChecks::of(&inputs);
+    let engine = super::dispatch::engine(context, inputs);
+    let mut engine = BeforePlanning {
         context,
-        &inputs,
-        RenamePolicy {
+        checks: &checks,
+        policy: RenamePolicy {
             identity: Identity::Detect,
             response: RenameResponse::Report,
         },
-    )
+        mode: PlanMode::Apply,
+        access: StateAccess::ReadOnly,
+    }
+    .run(engine)
     .await?;
-    let mut engine = super::dispatch::engine(context, inputs);
     // Planning honours the interrupt itself: providers are asked to stop
     // and the next resource is not planned.
     let result = engine.plan(PlanMode::Apply).await;
@@ -65,12 +71,84 @@ struct RenamePolicy {
 
 /// The checks before a run that may create a tenant's state: a migration
 /// under way, a tenant not migrated yet, and a probable rename.
+/// What the checks before a run read from the engine's inputs, copied so the
+/// inputs can move into the engine while the checks run beside it.
+struct ChangeChecks {
+    migrate_state_to: Option<InfrastructureState>,
+    project_directory: PathBuf,
+}
+
+impl ChangeChecks {
+    fn of(inputs: &EngineInputs) -> Self {
+        Self {
+            migrate_state_to: inputs.infrastructure.migrate_state_to.clone(),
+            project_directory: inputs.project_directory.clone(),
+        }
+    }
+}
+
+/// Whether the run writes to the state store, which makes the store verify
+/// what it needs for writing (for an object store, a capability probe).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StateAccess {
+    ReadOnly,
+    Writes,
+}
+
+/// Everything that happens before the lock is taken, or before planning for a
+/// command without one. The providers start while the checks and the state
+/// store's own verification run: each waits on a different thing (processes
+/// and their APIs, the state bucket), so together they take as long as the
+/// slower, not the sum.
+struct BeforePlanning<'run, 'context> {
+    context: &'run CommandContext<'context>,
+    checks: &'run ChangeChecks,
+    policy: RenamePolicy,
+    mode: PlanMode,
+    access: StateAccess,
+}
+
+impl BeforePlanning<'_, '_> {
+    #[tracing::instrument(name = "infra.before_planning", skip_all)]
+    async fn run(self, mut engine: InfrastructureEngine) -> Result<InfrastructureEngine, CliError> {
+        let context = self.context;
+        let (checked, prepared) = tokio::join!(
+            async {
+                super::dispatch::note_last_writer(context).await?;
+                before_change(context, self.checks, self.policy).await?;
+                if self.access == StateAccess::Writes {
+                    // The lock needs the store verified; do it now, beside the
+                    // providers, rather than after them.
+                    context
+                        .store
+                        .migrate()
+                        .await
+                        .map_err(|error| super::failure::failure(&error, context.invocation))?;
+                }
+                Ok::<(), CliError>(())
+            },
+            engine.prepare_providers(self.mode)
+        );
+        let outcome = checked.and_then(|()| {
+            prepared.map_err(|error| super::failure::failure(&error, context.invocation))
+        });
+        match outcome {
+            Ok(()) => Ok(engine),
+            Err(error) => {
+                engine.shutdown().await;
+                Err(error)
+            }
+        }
+    }
+}
+
+#[tracing::instrument(name = "infra.before_change", skip_all)]
 async fn before_change(
     context: &CommandContext<'_>,
-    inputs: &EngineInputs,
+    inputs: &ChangeChecks,
     policy: RenamePolicy,
 ) -> Result<(), CliError> {
-    if let Some(target) = &inputs.infrastructure.migrate_state_to {
+    if let Some(target) = &inputs.migrate_state_to {
         emit_stderr!(format!(
             "warning: `migrateStateTo` names {} state: a migration is under way. Once `{}` has \
              copied every environment, make it the `state` and remove `migrateStateTo`",
@@ -102,16 +180,20 @@ pub(super) async fn import(request: ImportRequest<'_, '_>) -> Result<(), CliErro
         identity,
     } = request;
     let target = super::run::parse_resource_address(address)?;
-    before_change(
+    let checks = ChangeChecks::of(&inputs);
+    let engine = super::dispatch::engine(context, inputs);
+    let mut engine = BeforePlanning {
         context,
-        &inputs,
-        RenamePolicy {
+        checks: &checks,
+        policy: RenamePolicy {
             identity,
             response: RenameResponse::Refuse,
         },
-    )
+        mode: PlanMode::Apply,
+        access: StateAccess::Writes,
+    }
+    .run(engine)
     .await?;
-    let mut engine = super::dispatch::engine(context, inputs);
     let importing = &mut engine;
     let result = super::lock::under_lock(context, "import", |lock| async move {
         let warnings = importing
@@ -159,17 +241,20 @@ pub(super) async fn converge(
         .map(ReviewedPlanDigest::parse)
         .transpose()
         .map_err(|error| CliError::config(error.to_string()))?;
-    super::dispatch::note_last_writer(context).await?;
-    before_change(
+    let checks = ChangeChecks::of(&inputs);
+    let engine = super::dispatch::engine(context, inputs);
+    let mut engine = BeforePlanning {
         context,
-        &inputs,
-        RenamePolicy {
+        checks: &checks,
+        policy: RenamePolicy {
             identity,
             response: RenameResponse::Refuse,
         },
-    )
+        mode,
+        access: StateAccess::Writes,
+    }
+    .run(engine)
     .await?;
-    let mut engine = super::dispatch::engine(context, inputs);
     let planning = &mut engine;
     let expected_plan = &expected_plan;
     let result =

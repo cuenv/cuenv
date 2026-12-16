@@ -43,9 +43,19 @@ use validation::ConfigurationScope;
 
 use super::ephemeral::{EphemeralPlan, EphemeralPlanning, EphemeralRead};
 use data_sources::DataSourcePlan;
+use futures::StreamExt as _;
 
 /// MessagePack encoding of null, used for absent prior/planned states.
 const NULL_MESSAGE_PACK: [u8; 1] = [0xc0];
+
+/// How much a failure to start providers together matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Warming {
+    /// Every provider must start.
+    Required,
+    /// A provider that fails is left for the caller's own path to report.
+    BestEffort,
+}
 
 /// What a plan intends to converge towards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -786,6 +796,9 @@ pub struct InfrastructureEngine {
     secrets: Option<Arc<Secrets>>,
     /// Ephemeral resources the current apply has open.
     pub(super) ephemeral: super::ephemeral::EphemeralSession,
+    /// Warnings from starting providers ahead of planning, reported with the
+    /// plan's own.
+    prepared_warnings: Vec<String>,
 }
 
 impl fmt::Debug for InfrastructureEngine {
@@ -799,6 +812,26 @@ impl fmt::Debug for InfrastructureEngine {
             )
             .finish_non_exhaustive()
     }
+}
+
+/// Most resources planned at once; Terraform's default parallelism.
+const PLAN_PARALLELISM: usize = 10;
+
+/// Everything needed to plan one declared source.
+struct SourcePlanning<'input> {
+    source: &'input SourceAddress,
+    graph: &'input DeclarationGraph,
+    declared: &'input BTreeMap<String, ManagedResourceDeclaration>,
+    stored: &'input BTreeMap<ResourceAddress, ManagedResource>,
+    planned_outputs: &'input BTreeMap<SourceAddress, Value>,
+    pending_sources: &'input BTreeSet<SourceAddress>,
+}
+
+/// What planning a source produced.
+enum PlannedSource {
+    DataSource(DataSourcePlan),
+    Ephemeral(EphemeralPlan),
+    Resource(Box<ResourceChange>),
 }
 
 /// Inputs for planning one declared resource.
@@ -936,6 +969,7 @@ impl InfrastructureEngine {
             options: setup.options,
             providers: BTreeMap::new(),
             output_sensitivity: BTreeMap::new(),
+            prepared_warnings: Vec::new(),
             configuration_evaluation: None,
             secrets: None,
             ephemeral: super::ephemeral::EphemeralSession::default(),
@@ -1042,6 +1076,7 @@ impl InfrastructureEngine {
             .collect()
     }
 
+    #[tracing::instrument(name = "infra.plan.prepare_declarations", skip_all)]
     async fn prepare_declarations(
         &mut self,
         warnings: &mut Vec<String>,
@@ -1368,6 +1403,42 @@ impl InfrastructureEngine {
         }
     }
 
+    /// Start and configure the providers a plan of `mode` will use, all
+    /// together, without reading any resource or touching state.
+    ///
+    /// Planning does this itself, so calling it is never required. A caller
+    /// that has other slow work before it plans (taking the state lock) can
+    /// run this alongside that work instead of after it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error planning would have returned for a provider that
+    /// cannot start, or [`InfrastructureError::Interrupted`] when stopped.
+    #[tracing::instrument(name = "infra.prepare_providers", skip(self), fields(tenant = %self.tenant))]
+    pub async fn prepare_providers(&mut self, mode: PlanMode) -> Result<()> {
+        if mode == PlanMode::Destroy {
+            // Destroying starts only the providers of what is recorded.
+            return Ok(());
+        }
+        self.ensure_not_stopped()?;
+        validation::validate_configuration(&self.infrastructure, self.tenant.environment())?;
+        let needed: BTreeSet<String> = self
+            .declaration_sources()
+            .iter()
+            .filter_map(|source| data_sources::declaration(&self.infrastructure, source))
+            .map(|declaration| declaration.provider_name().to_string())
+            .collect();
+        let mut warnings = Vec::new();
+        let outcome = self
+            .warm_providers(&needed, Warming::Required, &mut warnings)
+            .await;
+        self.prepared_warnings.extend(warnings);
+        if self.cancellation().is_stop_requested() {
+            return Err(InfrastructureError::InterruptedWhilePlanning);
+        }
+        outcome
+    }
+
     /// Import an existing object into this tenant's managed state.
     ///
     /// The address must already be declared in the selected configuration.
@@ -1586,6 +1657,7 @@ impl InfrastructureEngine {
         }
     }
 
+    #[tracing::instrument(name = "infra.plan.resources", skip(self), fields(tenant = %self.tenant))]
     async fn plan_resources(&mut self, mode: PlanMode) -> Result<Plan> {
         self.output_sensitivity.clear();
         let (stored, in_flight) = in_flight::separate(self.store.list(&self.tenant).await?);
@@ -1597,12 +1669,12 @@ impl InfrastructureEngine {
         for row in stored.values() {
             sensitivity::register_stored_strings(row);
         }
-        let mut warnings = Vec::new();
+        let mut warnings = std::mem::take(&mut self.prepared_warnings);
         let mut changes = Vec::new();
         let mut data_sources = Vec::new();
         let mut ephemeral = Vec::new();
-        let mut planned_outputs = BTreeMap::new();
-        let mut pending_sources = BTreeSet::new();
+        let mut planned_outputs: BTreeMap<SourceAddress, Value> = BTreeMap::new();
+        let mut pending_sources: BTreeSet<SourceAddress> = BTreeSet::new();
 
         let declared: BTreeMap<String, ManagedResourceDeclaration> = match mode {
             PlanMode::Apply => self.infrastructure.resources.clone(),
@@ -1621,96 +1693,170 @@ impl InfrastructureEngine {
             .map(|(name, declaration)| ResourceAddress::new(&declaration.resource_type, name))
             .collect();
 
-        // Orphans (and everything, when destroying) are deleted; the schedule
-        // below puts every change in its place.
-        for row in stored
+        // Start every provider the plan needs together, before any resource
+        // is planned: each one is a process to launch and a schema to read.
+        let needed: BTreeSet<String> = match mode {
+            PlanMode::Apply => graph
+                .order
+                .iter()
+                .filter_map(|source| data_sources::declaration(&self.infrastructure, source))
+                .map(|declaration| declaration.provider_name().to_string())
+                .collect(),
+            PlanMode::Destroy => BTreeSet::new(),
+        };
+        self.warm_providers(&needed, Warming::Required, &mut warnings)
+            .await?;
+        let orphans: Vec<&ManagedResource> = stored
             .values()
             .filter(|resource| !declared_addresses.contains(&resource.address))
-        {
+            .collect();
+        let doomed: BTreeSet<String> = orphans.iter().map(|row| row.provider.clone()).collect();
+        self.warm_providers(&doomed, Warming::BestEffort, &mut warnings)
+            .await?;
+
+        // Orphans (and everything, when destroying) are deleted; the schedule
+        // below puts every change in its place. Their records are refreshed
+        // together; a record whose provider could not start is planned on
+        // its own afterwards, so that its failure carries its context.
+        let (startable, blocked): (Vec<&ManagedResource>, Vec<&ManagedResource>) =
+            orphans.into_iter().partition(|row| {
+                self.providers
+                    .get(&row.provider)
+                    .is_some_and(|provider| provider.configured)
+            });
+        let deletions = {
+            let engine = &*self;
+            futures::stream::iter(startable.into_iter().map(|row| async move {
+                let mut local = Vec::new();
+                let planned = engine.plan_delete_loaded(row, &mut local).await;
+                (planned, local)
+            }))
+            .buffered(PLAN_PARALLELISM)
+            .collect::<Vec<_>>()
+            .await
+        };
+        for (planned, local) in deletions {
+            warnings.extend(local);
+            let change = planned?;
+            register_sensitive_values(&change);
+            changes.push(change);
+        }
+        for row in blocked {
             self.ensure_not_stopped()?;
             let change = self.plan_delete(row, &mut warnings).await?;
             register_sensitive_values(&change);
             changes.push(change);
         }
 
-        for source in graph.order.iter().filter(|_| mode == PlanMode::Apply) {
+        // Plan in waves: every source whose prerequisites are planned goes
+        // together, as many as PLAN_PARALLELISM at a time. A source sees the
+        // planned outputs of its prerequisites exactly as it did when they
+        // were planned one after another; results are taken in graph order.
+        let order: &[SourceAddress] = if mode == PlanMode::Apply {
+            &graph.order
+        } else {
+            &[]
+        };
+        let mut planned_waves: BTreeSet<&SourceAddress> = BTreeSet::new();
+        let mut data_source_positions = BTreeMap::new();
+        let mut ephemeral_positions = BTreeMap::new();
+        while planned_waves.len() < order.len() {
+            let wave: Vec<(usize, &SourceAddress)> = order
+                .iter()
+                .enumerate()
+                .filter(|(_, source)| !planned_waves.contains(source))
+                .filter(|(_, source)| {
+                    graph
+                        .dependencies
+                        .get(*source)
+                        .into_iter()
+                        .flatten()
+                        .all(|dependency| planned_waves.contains(dependency))
+                })
+                .collect();
+            if wave.is_empty() {
+                return Err(InfrastructureError::configuration(
+                    "the declarations depend on each other in a cycle",
+                ));
+            }
             self.ensure_not_stopped()?;
-            if matches!(source, SourceAddress::DataSource(_)) {
-                let read = self
-                    .plan_data_source(
-                        DataSourcePlanning {
-                            source,
-                            graph: &graph,
-                            outputs: &planned_outputs,
-                            pending: &pending_sources,
-                        },
-                        &mut warnings,
-                    )
-                    .await?;
-                if read.deferred {
-                    pending_sources.insert(source.clone());
-                }
-                self.output_sensitivity
-                    .insert(source.clone(), read.sensitive.clone());
-                planned_outputs.insert(source.clone(), read.after.clone());
-                data_sources.push(read);
-                continue;
-            }
-            if matches!(source, SourceAddress::Ephemeral(_)) {
-                let plan = self
-                    .plan_ephemeral(
-                        EphemeralPlanning {
-                            source,
-                            graph: &graph,
-                            outputs: &planned_outputs,
-                        },
-                        &mut warnings,
-                    )
-                    .await?;
-                // Planning never opens one: every output is unknown until apply.
-                let block = self.declaration_block(source)?;
-                planned_outputs.insert(
-                    source.clone(),
-                    data_sources::unknown_outputs(&block.implied_type()),
-                );
-                ephemeral.push(plan);
-                continue;
-            }
-            let address = source.address();
-            let name = &address.name;
-            let declaration = declared.get(name).ok_or_else(|| {
-                InfrastructureError::configuration(format!("{source} is not declared"))
-            })?;
-            let resource_references = graph.references.get(source).cloned().unwrap_or_default();
-            let input = ResourcePlanInput {
-                name,
-                declaration,
-                dependencies: graph.managed_dependencies(source),
-                references: resource_references,
-                planned_outputs: &planned_outputs,
-                stored: stored.get(address),
+            let results = {
+                let engine = &*self;
+                let (graph, planned_outputs, pending_sources) =
+                    (&graph, &planned_outputs, &pending_sources);
+                let (declared, stored) = (&declared, &stored);
+                futures::stream::iter(wave.iter().map(|(_, source)| async move {
+                    let mut local = Vec::new();
+                    let planned = engine
+                        .plan_source(
+                            SourcePlanning {
+                                source,
+                                graph,
+                                declared,
+                                stored,
+                                planned_outputs,
+                                pending_sources,
+                            },
+                            &mut local,
+                        )
+                        .await;
+                    (planned, local)
+                }))
+                .buffered(PLAN_PARALLELISM)
+                .collect::<Vec<_>>()
+                .await
             };
-            let change = self.plan_resource(&input, &mut warnings).await?;
-            // Before any consumer can copy them into its configuration.
-            register_typed_sensitive_values(
-                &change,
-                &self.declaration_block(source)?.implied_type(),
-            );
-            self.output_sensitivity
-                .insert(source.clone(), change.sensitive.clone());
-            if change.action.changes_infrastructure()
-                || graph
-                    .dependencies
-                    .get(source)
-                    .into_iter()
-                    .flatten()
-                    .any(|dependency| pending_sources.contains(dependency))
-            {
-                pending_sources.insert(source.clone());
+            for ((position, source), (planned, local)) in wave.iter().zip(results) {
+                warnings.extend(local);
+                planned_waves.insert(*source);
+                match planned? {
+                    PlannedSource::DataSource(read) => {
+                        if read.deferred {
+                            pending_sources.insert((*source).clone());
+                        }
+                        self.output_sensitivity
+                            .insert((*source).clone(), read.sensitive.clone());
+                        planned_outputs.insert((*source).clone(), read.after.clone());
+                        data_source_positions.insert(read.address.clone(), *position);
+                        data_sources.push(read);
+                    }
+                    PlannedSource::Ephemeral(plan) => {
+                        // Planning never opens one: every output is unknown until apply.
+                        let block = self.declaration_block(source)?;
+                        planned_outputs.insert(
+                            (*source).clone(),
+                            data_sources::unknown_outputs(&block.implied_type()),
+                        );
+                        ephemeral_positions.insert(plan.address.clone(), *position);
+                        ephemeral.push(plan);
+                    }
+                    PlannedSource::Resource(change) => {
+                        // Before any consumer can copy them into its configuration.
+                        register_typed_sensitive_values(
+                            &change,
+                            &self.declaration_block(source)?.implied_type(),
+                        );
+                        self.output_sensitivity
+                            .insert((*source).clone(), change.sensitive.clone());
+                        if change.action.changes_infrastructure()
+                            || graph
+                                .dependencies
+                                .get(*source)
+                                .into_iter()
+                                .flatten()
+                                .any(|dependency| pending_sources.contains(dependency))
+                        {
+                            pending_sources.insert((*source).clone());
+                        }
+                        planned_outputs.insert((*source).clone(), change.after.clone());
+                        changes.push(*change);
+                    }
+                }
             }
-            planned_outputs.insert(source.clone(), change.after.clone());
-            changes.push(change);
         }
+        // Reads and ephemeral plans keep the order they have in the graph.
+        data_sources.sort_by_key(|read| data_source_positions.get(&read.address).copied());
+        ephemeral.sort_by_key(|plan| ephemeral_positions.get(&plan.address).copied());
 
         // Order, and refuse an impossible order, now: before anyone is asked
         // to confirm the plan.
@@ -2168,6 +2314,7 @@ impl InfrastructureEngine {
     /// Check every output known so far against the whole CUE instance. Reference
     /// analysis cannot prove an unmodelled expression independent of every value,
     /// but this needs no such proof: it evaluates the values that actually exist.
+    #[tracing::instrument(name = "infra.plan.verify_outputs", skip_all)]
     async fn verify_outputs(&self, input: &OutputVerification<'_>) -> Result<()> {
         let Some(binding) = self
             .configuration_evaluation
@@ -2292,6 +2439,7 @@ impl InfrastructureEngine {
 
     /// Write the refreshed records gathered since the last write, in one
     /// call, then report each one as refreshed.
+    #[tracing::instrument(name = "infra.apply.record_refreshed", skip_all, fields(records = refreshed.len()))]
     async fn record_refreshed(
         &self,
         execution: &mut Execution<'_, '_, '_>,
@@ -2399,6 +2547,11 @@ impl InfrastructureEngine {
         }
     }
 
+    #[tracing::instrument(
+        name = "infra.apply.operation",
+        skip_all,
+        fields(address = %operation.change.address, kind = operation.kind.label())
+    )]
     async fn apply_operation(
         &self,
         operation: &ApplyOperation<'_>,
@@ -3042,6 +3195,7 @@ impl InfrastructureEngine {
     /// Write a record the provider's change produced. If the write fails,
     /// save it locally, with the stored version it replaces, so a resource
     /// the provider already changed is never silently lost.
+    #[tracing::instrument(name = "infra.state.record_change", skip_all)]
     pub(super) async fn record_change(
         &self,
         lock: &StateLock,
@@ -3088,8 +3242,79 @@ impl InfrastructureEngine {
         }
     }
 
+    #[tracing::instrument(name = "infra.plan.source", skip_all, fields(source = %input.source))]
+    /// Plan one declared source of any kind. Its provider must already be
+    /// loaded and configured ([`InfrastructureEngine::warm_providers`]).
+    async fn plan_source(
+        &self,
+        input: SourcePlanning<'_>,
+        warnings: &mut Vec<String>,
+    ) -> Result<PlannedSource> {
+        let SourcePlanning {
+            source,
+            graph,
+            declared,
+            stored,
+            planned_outputs,
+            pending_sources,
+        } = input;
+        self.ensure_not_stopped()?;
+        match source {
+            SourceAddress::DataSource(_) => self
+                .plan_data_source(
+                    DataSourcePlanning {
+                        source,
+                        graph,
+                        outputs: planned_outputs,
+                        pending: pending_sources,
+                    },
+                    warnings,
+                )
+                .await
+                .map(PlannedSource::DataSource),
+            SourceAddress::Ephemeral(_) => self
+                .plan_ephemeral(
+                    EphemeralPlanning {
+                        source,
+                        graph,
+                        outputs: planned_outputs,
+                    },
+                    warnings,
+                )
+                .await
+                .map(PlannedSource::Ephemeral),
+            SourceAddress::Resource(address) => {
+                let name = &address.name;
+                let declaration = declared.get(name).ok_or_else(|| {
+                    InfrastructureError::configuration(format!("{source} is not declared"))
+                })?;
+                let references = graph.references.get(source).cloned().unwrap_or_default();
+                self.plan_resource(
+                    &ResourcePlanInput {
+                        name,
+                        declaration,
+                        dependencies: graph.managed_dependencies(source),
+                        references,
+                        planned_outputs,
+                        stored: stored.get(address),
+                    },
+                    warnings,
+                )
+                .await
+                .map(|change| PlannedSource::Resource(Box::new(change)))
+            }
+        }
+    }
+
+    /// Plan one resource. Its provider must already be loaded and configured
+    /// ([`InfrastructureEngine::warm_providers`]).
+    #[tracing::instrument(
+        name = "infra.plan.resource",
+        skip_all,
+        fields(resource = %input.name, resource_type = %input.declaration.resource_type, stored = input.stored.is_some())
+    )]
     async fn plan_resource(
-        &mut self,
+        &self,
         input: &ResourcePlanInput<'_>,
         warnings: &mut Vec<String>,
     ) -> Result<ResourceChange> {
@@ -3097,7 +3322,6 @@ impl InfrastructureEngine {
         let provider_name = declaration.provider_name().to_string();
         let address = ResourceAddress::new(&declaration.resource_type, input.name);
         let declared_at = format!("{}.{}", self.scope().resources(), input.name);
-        self.ensure_provider(&provider_name, warnings).await?;
         let provider = self.loaded(&provider_name)?;
         if let Some(row) = input.stored {
             require_same_source(row, provider)?;
@@ -3321,6 +3545,9 @@ impl InfrastructureEngine {
         Ok(change)
     }
 
+    /// Plan the deletion of a record, starting its provider if that has not
+    /// happened. A provider that cannot start is reported with what it
+    /// blocks.
     async fn plan_delete(
         &mut self,
         row: &ManagedResource,
@@ -3336,6 +3563,16 @@ impl InfrastructureEngine {
                     self.scope().providers()
                 ))
             })?;
+        self.plan_delete_loaded(row, warnings).await
+    }
+
+    /// Plan the deletion of a record whose provider is loaded and configured.
+    async fn plan_delete_loaded(
+        &self,
+        row: &ManagedResource,
+        warnings: &mut Vec<String>,
+    ) -> Result<ResourceChange> {
+        self.ensure_not_stopped()?;
         let provider = self.loaded(&row.provider)?;
         require_same_source(row, provider)?;
         let schema = resource_schema(provider, &row.provider, &row.address.resource_type)?;
@@ -3480,6 +3717,19 @@ impl InfrastructureEngine {
         if self.providers.contains_key(name) {
             return Ok(());
         }
+        let provider = self.load_provider_schema(name, warnings).await?;
+        self.providers.insert(name.to_string(), provider);
+        Ok(())
+    }
+
+    /// Start a provider and read its schema, without recording it as loaded.
+    #[tracing::instrument(name = "infra.provider.load", skip(self, warnings), fields(provider = name))]
+    async fn load_provider_schema(
+        &self,
+        name: &str,
+        warnings: &mut Vec<String>,
+    ) -> Result<LoadedProvider> {
+        self.ensure_not_stopped()?;
         let declaration = self
             .infrastructure
             .providers
@@ -3536,19 +3786,16 @@ impl InfrastructureEngine {
         };
 
         tracing::debug!(provider = name, protocol = ?client.protocol(), binary = %binary.display(), "provider ready");
-        self.providers.insert(
-            name.to_string(),
-            LoadedProvider {
-                client,
-                schema,
-                identity_schemas,
-                source: source.to_string(),
-                configured: false,
-            },
-        );
-        Ok(())
+        Ok(LoadedProvider {
+            client,
+            schema,
+            identity_schemas,
+            source: source.to_string(),
+            configured: false,
+        })
     }
 
+    #[tracing::instrument(name = "infra.provider.ensure", skip(self, warnings), fields(provider = name))]
     pub(super) async fn ensure_provider(
         &mut self,
         name: &str,
@@ -3558,58 +3805,14 @@ impl InfrastructureEngine {
         if self.loaded(name)?.configured {
             return Ok(());
         }
-        let initialized = async {
-            let provider = self.loaded(name)?;
-            let declaration = self.infrastructure.providers.get(name).ok_or_else(|| {
-                InfrastructureError::configuration("provider declaration disappeared")
-            })?;
-            let block = &provider.schema.provider.block;
-            ConfigurationReferences::extract_with_schema(&declaration.configuration, block, &[])?
-                .reject_write_only()?;
-            let value_type = block.implied_type();
-            let raw_configuration = Value::from_configuration_json(
-                &serde_json::Value::Object(declaration.configuration.clone()),
-                &Type::Dynamic,
-            )?;
-            data_sources::register_attributes(&raw_configuration, &block.sensitive_attributes());
-            let configuration = block.normalize_configuration(
-                Value::from_configuration_json(
-                    &serde_json::Value::Object(declaration.configuration.clone()),
-                    &value_type,
-                )
-                .map_err(|error| {
-                    InfrastructureError::configuration(format!("provider '{name}': {error}"))
-                })?,
-            );
-            let bytes = type_system::to_message_pack(&configuration, &value_type)?;
-            // Low-level callers can supply provider credentials directly.
-            // Register them before validation/configuration RPCs can echo them.
-            sensitivity::register_typed_attributes(
-                &configuration,
-                &block.sensitive_attributes(),
-                &value_type,
-            );
-            self.ensure_not_stopped()?;
-            let diagnostics = provider
-                .client
-                .validate_provider_configuration(bytes.clone())
-                .await?;
-            self.ensure_not_stopped()?;
-            check_diagnostics(
-                &format!("validate provider '{name}'"),
-                &diagnostics,
-                warnings,
-            )?;
-            let diagnostics = provider.client.configure(bytes).await?;
-            self.ensure_not_stopped()?;
-            check_diagnostics(
-                &format!("configure provider '{name}'"),
-                &diagnostics,
-                warnings,
-            )
-        }
-        .await;
-        if let Err(error) = initialized {
+        let initialized = self.configure_provider(name, warnings).await;
+        self.settle_configuration(name, initialized).await
+    }
+
+    /// Record the outcome of configuring a loaded provider: mark it
+    /// configured, or stop it and forget it.
+    async fn settle_configuration(&mut self, name: &str, outcome: Result<()>) -> Result<()> {
+        if let Err(error) = outcome {
             if let Some(provider) = self.providers.remove(name) {
                 provider.client.shutdown().await;
             }
@@ -3619,6 +3822,129 @@ impl InfrastructureEngine {
             provider.configured = true;
         }
         Ok(())
+    }
+
+    /// Validate and send a loaded provider its configuration.
+    #[tracing::instrument(name = "infra.provider.configure", skip(self, warnings), fields(provider = name))]
+    async fn configure_provider(&self, name: &str, warnings: &mut Vec<String>) -> Result<()> {
+        let provider = self.loaded(name)?;
+        let declaration = self.infrastructure.providers.get(name).ok_or_else(|| {
+            InfrastructureError::configuration("provider declaration disappeared")
+        })?;
+        let block = &provider.schema.provider.block;
+        ConfigurationReferences::extract_with_schema(&declaration.configuration, block, &[])?
+            .reject_write_only()?;
+        let value_type = block.implied_type();
+        let raw_configuration = Value::from_configuration_json(
+            &serde_json::Value::Object(declaration.configuration.clone()),
+            &Type::Dynamic,
+        )?;
+        data_sources::register_attributes(&raw_configuration, &block.sensitive_attributes());
+        let configuration = block.normalize_configuration(
+            Value::from_configuration_json(
+                &serde_json::Value::Object(declaration.configuration.clone()),
+                &value_type,
+            )
+            .map_err(|error| {
+                InfrastructureError::configuration(format!("provider '{name}': {error}"))
+            })?,
+        );
+        let bytes = type_system::to_message_pack(&configuration, &value_type)?;
+        // Low-level callers can supply provider credentials directly.
+        // Register them before validation/configuration RPCs can echo them.
+        sensitivity::register_typed_attributes(
+            &configuration,
+            &block.sensitive_attributes(),
+            &value_type,
+        );
+        self.ensure_not_stopped()?;
+        let diagnostics = provider
+            .client
+            .validate_provider_configuration(bytes.clone())
+            .await?;
+        self.ensure_not_stopped()?;
+        check_diagnostics(
+            &format!("validate provider '{name}'"),
+            &diagnostics,
+            warnings,
+        )?;
+        let diagnostics = provider.client.configure(bytes).await?;
+        self.ensure_not_stopped()?;
+        check_diagnostics(
+            &format!("configure provider '{name}'"),
+            &diagnostics,
+            warnings,
+        )
+    }
+
+    /// Load and configure `names` together, so plans pay for the slowest
+    /// provider to start rather than for all of them.
+    ///
+    /// With [`Warming::Required`] the first provider that fails to start (in
+    /// name order) is the error. With [`Warming::BestEffort`] a failure
+    /// leaves that provider unloaded for the sequential path to report with
+    /// its own context.
+    pub(super) async fn warm_providers(
+        &mut self,
+        names: &BTreeSet<String>,
+        warming: Warming,
+        warnings: &mut Vec<String>,
+    ) -> Result<()> {
+        self.ensure_not_stopped()?;
+        let missing: Vec<&String> = names
+            .iter()
+            .filter(|name| !self.providers.contains_key(name.as_str()))
+            .collect();
+        let loads = {
+            let engine = &*self;
+            futures::future::join_all(missing.iter().map(|name| async move {
+                let mut local = Vec::new();
+                let loaded = engine.load_provider_schema(name, &mut local).await;
+                ((*name).clone(), loaded, local)
+            }))
+            .await
+        };
+        let mut failure = None;
+        for (name, loaded, local) in loads {
+            warnings.extend(local);
+            match loaded {
+                Ok(provider) => {
+                    self.providers.insert(name, provider);
+                }
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        self.ensure_not_stopped()?;
+        let unconfigured: Vec<&String> = names
+            .iter()
+            .filter(|name| {
+                self.providers
+                    .get(name.as_str())
+                    .is_some_and(|provider| !provider.configured)
+            })
+            .collect();
+        let configurations = {
+            let engine = &*self;
+            futures::future::join_all(unconfigured.iter().map(|name| async move {
+                let mut local = Vec::new();
+                let outcome = engine.configure_provider(name, &mut local).await;
+                ((*name).clone(), outcome, local)
+            }))
+            .await
+        };
+        for (name, outcome, local) in configurations {
+            warnings.extend(local);
+            if let Err(error) = self.settle_configuration(&name, outcome).await {
+                failure.get_or_insert(error);
+            }
+        }
+        self.ensure_not_stopped()?;
+        match (failure, warming) {
+            (Some(error), Warming::Required) => Err(error),
+            _ => Ok(()),
+        }
     }
 
     async fn resolve_binary(
@@ -4191,6 +4517,7 @@ struct RefreshInput<'input> {
     sensitive: &'input [String],
 }
 
+#[tracing::instrument(name = "infra.refresh", skip_all, fields(address = %input.row.address))]
 async fn refresh(
     provider: &LoadedProvider,
     input: RefreshInput<'_>,

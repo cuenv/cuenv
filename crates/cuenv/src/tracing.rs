@@ -4,11 +4,12 @@
 //! correlation IDs, performance instrumentation, and structured event capture.
 
 use cuenv_events::{CuenvEventLayer, EventBus, EventReceiver, LogFormat, RedactingStderr};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 pub use tracing::Level;
 use tracing_subscriber::filter::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{Layer, Registry};
 use uuid::Uuid;
 
 /// Global `EventBus` for the application.
@@ -236,6 +237,68 @@ pub fn init_tracing(config: TracingConfig) -> miette::Result<()> {
     Ok(())
 }
 
+type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
+
+/// The exporter, kept until the command ends so its queue can be flushed.
+static TELEMETRY: Mutex<Option<crate::otel::Telemetry>> = Mutex::new(None);
+
+/// Send the spans still queued for the collector and stop exporting. A no-op
+/// when export is off. Call it once the command is over.
+pub fn shutdown_telemetry() {
+    let active = TELEMETRY.lock().ok().and_then(|mut active| active.take());
+    if let Some(telemetry) = active {
+        telemetry.shutdown();
+    }
+}
+
+/// The log layer of the event-based setup, if its format shows logs at this
+/// verbosity: JSON always, the others when debugging.
+fn event_log_layer(
+    format: &TracingFormat,
+    is_verbose: bool,
+    file_location: bool,
+) -> Option<BoxedLayer> {
+    match format {
+        TracingFormat::Json => Some(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(RedactingStderr::new(LogFormat::JsonLines))
+                .with_current_span(true)
+                .with_span_list(true)
+                .boxed(),
+        ),
+        TracingFormat::Pretty if is_verbose => Some(
+            tracing_subscriber::fmt::layer()
+                .pretty()
+                .with_writer(RedactingStderr::new(LogFormat::Text))
+                .with_target(true)
+                .with_thread_ids(true)
+                .with_thread_names(true)
+                .boxed(),
+        ),
+        TracingFormat::Compact if is_verbose => Some(
+            tracing_subscriber::fmt::layer()
+                .compact()
+                .with_writer(RedactingStderr::new(LogFormat::Text))
+                .with_target(false)
+                .with_thread_ids(false)
+                .boxed(),
+        ),
+        TracingFormat::Dev if is_verbose => Some(
+            tracing_subscriber::fmt::layer()
+                .with_writer(RedactingStderr::new(LogFormat::Text))
+                .with_file(file_location)
+                .with_line_number(file_location)
+                .with_target(true)
+                .with_thread_ids(true)
+                .with_thread_names(true)
+                .with_level(true)
+                .boxed(),
+        ),
+        _ => None,
+    }
+}
+
 /// Initialize tracing with event capture support.
 ///
 /// Returns an `EventReceiver` for the main renderer (CLI, JSON, etc.).
@@ -280,68 +343,43 @@ pub fn init_tracing_with_events(config: TracingConfig) -> miette::Result<EventRe
         return Err(miette::miette!("Global event bus already initialized"));
     }
 
-    // Create base filter - always capture cuenv events at info level
-    let env_filter = if let Some(filter) = filter {
-        EnvFilter::try_new(filter)
-    } else {
-        EnvFilter::try_from_default_env().or_else(|_| {
-            // Always capture cuenv events at info level for the event system
-            EnvFilter::try_new(default_filter(Level::INFO, level))
-        })
-    }
-    .map_err(|e| miette::miette!("Failed to create tracing filter: {e}"))?;
+    // Always capture cuenv events at info level for the event system.
+    let user_filter = || {
+        if let Some(custom) = &filter {
+            EnvFilter::try_new(custom)
+        } else {
+            EnvFilter::try_from_default_env()
+                .or_else(|_| EnvFilter::try_new(default_filter(Level::INFO, level)))
+        }
+        .map_err(|e| miette::miette!("Failed to create tracing filter: {e}"))
+    };
 
-    // Build registry with event layer
-    let registry = tracing_subscriber::registry()
-        .with(env_filter)
-        .with(event_layer);
-
-    // Add format layer based on config
-    // Only add verbose output in JSON mode or when explicitly debugging
+    // The text/JSON log layer, only where logs are wanted on stderr: JSON
+    // always, the others when debugging.
     let is_verbose = level == Level::DEBUG || level == Level::TRACE;
+    let log_layer = event_log_layer(&format, is_verbose, enable_file_location);
 
-    match format {
-        TracingFormat::Json => {
-            // JSON mode: format layer always on for structured logs
-            let layer = tracing_subscriber::fmt::layer()
-                .json()
-                .with_writer(RedactingStderr::new(LogFormat::JsonLines))
-                .with_current_span(true)
-                .with_span_list(true);
-            registry.with(layer).init();
+    if let Some(telemetry) = crate::otel::Telemetry::from_environment() {
+        // Each layer filters for itself: logs follow the chosen level while
+        // the exporter sees every cuenv span, so an exported trace is the
+        // same whatever the log level is.
+        let mut layers: Vec<BoxedLayer> = vec![event_layer.with_filter(user_filter()?).boxed()];
+        if let Some(log_layer) = log_layer {
+            layers.push(log_layer.with_filter(user_filter()?).boxed());
         }
-        TracingFormat::Pretty if is_verbose => {
-            let layer = tracing_subscriber::fmt::layer()
-                .pretty()
-                .with_writer(RedactingStderr::new(LogFormat::Text))
-                .with_target(true)
-                .with_thread_ids(true)
-                .with_thread_names(true);
-            registry.with(layer).init();
+        layers.push(telemetry.layer().boxed());
+        tracing_subscriber::registry().with(layers).init();
+        if let Ok(mut active) = TELEMETRY.lock() {
+            *active = Some(telemetry);
         }
-        TracingFormat::Compact if is_verbose => {
-            let layer = tracing_subscriber::fmt::layer()
-                .compact()
-                .with_writer(RedactingStderr::new(LogFormat::Text))
-                .with_target(false)
-                .with_thread_ids(false);
-            registry.with(layer).init();
-        }
-        TracingFormat::Dev if is_verbose => {
-            let layer = tracing_subscriber::fmt::layer()
-                .with_writer(RedactingStderr::new(LogFormat::Text))
-                .with_file(enable_file_location)
-                .with_line_number(enable_file_location)
-                .with_target(true)
-                .with_thread_ids(true)
-                .with_thread_names(true)
-                .with_level(true);
-            registry.with(layer).init();
-        }
-        _ => {
-            // Normal mode: no format layer, events go to renderers only
-            registry.init();
-        }
+    } else {
+        // One global filter, as before: a filter layer's verdict applies to
+        // every layer whatever its place in the stack.
+        tracing_subscriber::registry()
+            .with(log_layer)
+            .with(user_filter()?)
+            .with(event_layer)
+            .init();
     }
 
     tracing::debug!(

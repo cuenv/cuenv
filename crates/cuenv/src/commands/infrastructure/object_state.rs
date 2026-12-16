@@ -261,6 +261,7 @@ pub(super) struct RenameCheck<'check> {
 /// environment). A new identity would start empty and create every resource
 /// again. Only object stores can list a module's tenants; other backends
 /// are not checked.
+#[tracing::instrument(name = "infra.check_rename", skip_all)]
 pub(super) async fn check_rename(
     context: &CommandContext<'_>,
     check: &RenameCheck<'_>,
@@ -547,6 +548,7 @@ pub(super) async fn refuse_full_state(
 
 /// Refuse a run whose state a migration has not copied yet: its tenant is
 /// still in the source backend, listed in the project's migration manifest.
+#[tracing::instrument(name = "infra.refuse_unmigrated", skip_all)]
 pub(super) async fn refuse_unmigrated(context: &CommandContext<'_>) -> Result<(), CliError> {
     let Some(features) = context.store.object_features() else {
         return Ok(());

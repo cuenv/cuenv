@@ -96,6 +96,7 @@ pub(super) struct GuardRequest<'request> {
 /// anything.
 ///
 /// `plan` only reads, so it warns where `apply` and `destroy` refuse.
+#[tracing::instrument(name = "infra.guard", skip_all)]
 pub(super) async fn guard_selection(
     context: &CommandContext<'_>,
     request: &GuardRequest<'_>,

@@ -19,6 +19,8 @@
 //	              an invalid arn; later refreshes recover the remote values
 //	protect       fake_protect refuses destroy plans
 //	slow-delete   fake_repl deletes take four seconds
+//	latency-ms    (contents: a number) every read, plan and apply waits that
+//	              many milliseconds, like a provider's remote API round trip
 //	create-requires-replace  fake_repl create plans report name in requires_replace,
 //	              as SDKv2 providers do for every ForceNew attribute
 //
@@ -129,6 +131,24 @@ func flag(name string) bool {
 	}
 	_, err := os.Stat(filepath.Join(base, name))
 	return err == nil
+}
+
+// pause sleeps for the milliseconds written in the latency-ms flag file, if
+// there is one: the round trip a real provider makes to its remote API. It
+// lets a test or benchmark see what a provider's own latency does to a run.
+func pause() {
+	base := currentDirectory()
+	if base == "" {
+		return
+	}
+	text, err := os.ReadFile(filepath.Join(base, "latency-ms"))
+	if err != nil {
+		return
+	}
+	var milliseconds int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(text)), "%d", &milliseconds); err == nil && milliseconds > 0 {
+		time.Sleep(time.Duration(milliseconds) * time.Millisecond)
+	}
 }
 
 type fakeProvider struct{}
@@ -598,6 +618,7 @@ func toJSON(value *tfprotov6.DynamicValue) (*tfprotov6.DynamicValue, bool) {
 }
 
 func (w *wrap) PlanResourceChange(ctx context.Context, request *tfprotov6.PlanResourceChangeRequest) (*tfprotov6.PlanResourceChangeResponse, error) {
+	pause()
 	response, err := w.ProviderServer.PlanResourceChange(ctx, request)
 	if err == nil && request.TypeName == "fake_write_only" && flag("write-only-echo-plan") {
 		response.PlannedState, err = echoWriteOnly(response.PlannedState, request.Config)
@@ -617,6 +638,7 @@ func (w *wrap) PlanResourceChange(ctx context.Context, request *tfprotov6.PlanRe
 }
 
 func (w *wrap) ApplyResourceChange(ctx context.Context, request *tfprotov6.ApplyResourceChangeRequest) (*tfprotov6.ApplyResourceChangeResponse, error) {
+	pause()
 	if request.TypeName == "fake_plain" {
 		journal("plain: ApplyResourceChange")
 	}
@@ -699,6 +721,7 @@ func (w *wrap) UpgradeResourceState(ctx context.Context, request *tfprotov6.Upgr
 }
 
 func (w *wrap) ReadResource(ctx context.Context, request *tfprotov6.ReadResourceRequest) (*tfprotov6.ReadResourceResponse, error) {
+	pause()
 	if request.TypeName == "fake_plain" {
 		if remote, err := os.ReadFile(filepath.Join(currentDirectory(), "plain-remote-state.json")); err == nil {
 			request.CurrentState = &tfprotov6.DynamicValue{JSON: remote}

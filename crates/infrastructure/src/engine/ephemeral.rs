@@ -159,8 +159,10 @@ impl InfrastructureEngine {
     /// Validate one ephemeral resource's configuration while planning. It is
     /// never opened here: its secrets stay placeholders and its outputs stay
     /// unknown.
+    /// Plan an ephemeral resource. Its provider must already be loaded and
+    /// configured ([`InfrastructureEngine::warm_providers`]).
     pub(super) async fn plan_ephemeral(
-        &mut self,
+        &self,
         input: EphemeralPlanning<'_>,
         warnings: &mut Vec<String>,
     ) -> Result<EphemeralPlan> {
@@ -170,7 +172,6 @@ impl InfrastructureEngine {
                 InfrastructureError::configuration(format!("{} is not declared", input.source))
             })?;
         let provider_name = declared.provider_name().to_string();
-        self.ensure_provider(&provider_name, warnings).await?;
         let provider = self.loaded(&provider_name)?;
         let schema =
             data_sources::ephemeral_schema(provider, &input.source.address().resource_type)?;

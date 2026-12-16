@@ -34,6 +34,7 @@ pub(super) struct Resolved {
 
 /// Resolve the project's environment variables the action may use, connect
 /// to the state store, and decide what providers inherit.
+#[tracing::instrument(name = "infra.resolve", skip_all)]
 pub(super) async fn resolve(
     action: &InfrastructureAction,
     target: &Target,

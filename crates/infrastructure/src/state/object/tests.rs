@@ -1491,6 +1491,36 @@ async fn the_probe_refuses_stores_that_ignore_conditions_or_serve_the_public() {
 }
 
 #[tokio::test]
+async fn the_probe_checks_each_condition_on_its_own_object_and_cleans_up_after_a_refusal() {
+    let server = FakeS3::start().await.unwrap();
+    store(&server).migrate().await.unwrap();
+    let mut written: Vec<String> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "PUT" && request.key.contains(".probe-"))
+        .map(|request| request.key)
+        .collect();
+    written.sort();
+    // Two creates and two refused conditional writes, on two objects: one
+    // object for both checks would have to wait out the store's write pacing.
+    assert_eq!(written.len(), 4, "{written:?}");
+    written.dedup();
+    assert_eq!(written.len(), 2, "{written:?}");
+
+    // A refusal still removes what the probe wrote.
+    let careless = FakeS3::start().await.unwrap();
+    careless.ignore_conditions();
+    store(&careless).migrate().await.unwrap_err();
+    assert!(
+        careless
+            .keys(BUCKET)
+            .iter()
+            .all(|key| !key.contains(".probe-")),
+        "probe objects are deleted after a refusal"
+    );
+}
+
+#[tokio::test]
 async fn an_inconclusive_public_check_refuses_writes_until_it_settles() {
     // One failed unsigned read is retried and settles.
     let flaky = FakeS3::start().await.unwrap();

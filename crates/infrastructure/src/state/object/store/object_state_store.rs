@@ -152,6 +152,18 @@ struct DocumentAcquisition<'acquisition> {
     tenant: &'acquisition TenantKey,
     request: &'acquisition LockRequest<'acquisition>,
     missing: MissingDocument,
+    /// What the caller has just read, used for the first attempt instead of
+    /// reading again. The conditional write still names the version read, so
+    /// a document that changed meanwhile is refused and read afresh.
+    read: PriorRead,
+}
+
+/// A read of the state document made before acquiring, if any.
+enum PriorRead {
+    /// Nothing was read: the acquisition reads the document itself.
+    Unread,
+    /// The caller read the document: `None` when it found none.
+    Read(Box<Option<(StateDocument, String)>>),
 }
 
 /// The IP address a URL host names, when it is a literal.
@@ -461,6 +473,7 @@ impl ObjectStateStore {
 
     /// Apply `change` to the tenant's document under `lock`, as described in
     /// the module documentation.
+    #[tracing::instrument(name = "state.write", skip_all, fields(tenant = %context.tenant))]
     async fn mutate<Change>(&self, context: MutationContext<'_>, mut change: Change) -> Result<()>
     where
         Change: FnMut(&mut StateDocument) -> Result<Mutation> + Send,
@@ -765,6 +778,7 @@ impl ObjectStateStore {
         Ok(())
     }
 
+    #[tracing::instrument(name = "state.probe", skip_all)]
     async fn probe_at(&self, tenant: &TenantKey) -> Result<()> {
         let path = self.path(tenant)?;
         let refuse = |problem: &str| {
@@ -773,41 +787,25 @@ impl ObjectStateStore {
                  conditional writes (If-None-Match and If-Match) and strong ETags"
             ))
         };
+        // Two objects, probed together: a store takes about one write a
+        // second to a key (R2 enforces it, and the client paces to it), and
+        // each check needs the object its first write created. One object
+        // for both checks would take twice as long.
         let created = path.probe_key(&Self::nonce());
+        let replaced = path.probe_key(&Self::nonce());
         let body = br#"{"probe":true}"#.to_vec();
-        let first = self
-            .retry_rate_limited(|| self.client.put(&created, body.clone(), &Condition::Absent))
-            .await?;
-        if let Err(failure) = first {
-            return Err(failure.into_error("probing conditional writes"));
-        }
-        let second = self
-            .retry_rate_limited(|| self.client.put(&created, body.clone(), &Condition::Absent))
-            .await?;
-        let outcome = match second {
-            Err(S3Failure::PreconditionFailed) => Ok(()),
-            Ok(_) => Err(refuse("a second create with If-None-Match: * succeeded")),
-            Err(failure) => Err(failure.into_error("probing conditional writes")),
-        };
-        let outcome = match outcome {
-            Ok(()) => {
-                let mismatch = Condition::Matches("\"cuenv-probe-mismatch\"".to_string());
-                let matched = self
-                    .retry_rate_limited(|| self.client.put(&created, body.clone(), &mismatch))
-                    .await?;
-                match matched {
-                    Err(S3Failure::PreconditionFailed) => Ok(()),
-                    Ok(_) => Err(refuse("a write with a wrong If-Match succeeded")),
-                    Err(failure) => Err(failure.into_error("probing conditional writes")),
-                }
-            }
-            failed => failed,
-        };
+        let (exclusive, matching) = tokio::join!(
+            self.probe_if_none_match(&created, &body, &refuse),
+            self.probe_if_match(&replaced, &body, &refuse),
+        );
+        let outcome = exclusive.and(matching);
         let exposure = match &outcome {
             Ok(()) => Some(self.exposure(&created).await?),
             Err(_) => None,
         };
-        if self.client.delete(&created).await?.is_err() {
+        let (deleted_created, deleted_replaced) =
+            tokio::join!(self.client.delete(&created), self.client.delete(&replaced),);
+        if deleted_created?.is_err() || deleted_replaced?.is_err() {
             tracing::warn!("could not delete a probe object");
         }
         outcome?;
@@ -817,6 +815,53 @@ impl ObjectStateStore {
             // could not settle whether it is private refuses them.
             Some(Exposure::Unknown(reason)) => Err(unknown_exposure(&reason)),
             Some(Exposure::Private) | None => Ok(()),
+        }
+    }
+
+    /// A create succeeds, and a second create of the same key is refused.
+    async fn probe_if_none_match(
+        &self,
+        key: &str,
+        body: &[u8],
+        refuse: &(impl Fn(&str) -> InfrastructureError + Sync),
+    ) -> Result<()> {
+        let first = self
+            .retry_rate_limited(|| self.client.put(key, body.to_vec(), &Condition::Absent))
+            .await?;
+        if let Err(failure) = first {
+            return Err(failure.into_error("probing conditional writes"));
+        }
+        let second = self
+            .retry_rate_limited(|| self.client.put(key, body.to_vec(), &Condition::Absent))
+            .await?;
+        match second {
+            Err(S3Failure::PreconditionFailed) => Ok(()),
+            Ok(_) => Err(refuse("a second create with If-None-Match: * succeeded")),
+            Err(failure) => Err(failure.into_error("probing conditional writes")),
+        }
+    }
+
+    /// A create succeeds, and a replace naming another version is refused.
+    async fn probe_if_match(
+        &self,
+        key: &str,
+        body: &[u8],
+        refuse: &(impl Fn(&str) -> InfrastructureError + Sync),
+    ) -> Result<()> {
+        let first = self
+            .retry_rate_limited(|| self.client.put(key, body.to_vec(), &Condition::Absent))
+            .await?;
+        if let Err(failure) = first {
+            return Err(failure.into_error("probing conditional writes"));
+        }
+        let mismatch = Condition::Matches("\"cuenv-probe-mismatch\"".to_string());
+        let matched = self
+            .retry_rate_limited(|| self.client.put(key, body.to_vec(), &mismatch))
+            .await?;
+        match matched {
+            Err(S3Failure::PreconditionFailed) => Ok(()),
+            Ok(_) => Err(refuse("a write with a wrong If-Match succeeded")),
+            Err(failure) => Err(failure.into_error("probing conditional writes")),
         }
     }
 
@@ -859,6 +904,7 @@ impl ObjectStateStore {
 
     /// For read-only commands: refuse a bucket that serves the tenant's
     /// state to unsigned requests. Once per process.
+    #[tracing::instrument(name = "state.ensure_not_public", skip_all)]
     pub(super) async fn ensure_not_public(&self) -> Result<()> {
         let Some(tenant) = &self.probe_tenant else {
             return Ok(());
@@ -1357,6 +1403,7 @@ impl StateStore for ObjectStateStore {
         .await
     }
 
+    #[tracing::instrument(name = "state.lock.acquire", skip_all, fields(tenant = %tenant))]
     async fn acquire_lock(
         &self,
         tenant: &TenantKey,
@@ -1364,11 +1411,12 @@ impl StateStore for ObjectStateStore {
     ) -> Result<StateLock> {
         request.lock.validate()?;
         let path = self.path(tenant)?;
-        if let Some((document, _)) = self.read(&path).await? {
+        let read = self.read(&path).await?;
+        if let Some((document, _)) = &read {
             if let Some(held) = &document.lock {
                 require_ordinary_lock(held, document.format.write)?;
             } else {
-                require_serial_headroom(&document, 2)?;
+                require_serial_headroom(document, 2)?;
             }
         } else {
             self.require_not_vanished(&path).await?;
@@ -1381,6 +1429,7 @@ impl StateStore for ObjectStateStore {
                 tenant,
                 request,
                 missing: MissingDocument::Create,
+                read: PriorRead::Read(Box::new(read)),
             })
             .await;
         if let Ok(serial) = &acquired
@@ -1391,6 +1440,7 @@ impl StateStore for ObjectStateStore {
         acquired.map(|_| request.lock.clone())
     }
 
+    #[tracing::instrument(name = "state.lock.release", skip_all, fields(tenant = %tenant))]
     async fn unlock(&self, tenant: &TenantKey, lock: &StateLock) -> Result<bool> {
         let path = self.path(tenant)?;
         let acquired_serial = self
@@ -1399,15 +1449,19 @@ impl StateStore for ObjectStateStore {
             .ok()
             .and_then(|serials| serials.get(&lock.lock_identifier).copied());
         let released = self.release(&path, tenant, &lock.lock_identifier).await?;
-        if let Some(document) = &released
-            && acquired_serial.is_none_or(|serial| document.serial > serial.saturating_add(1))
-        {
-            self.snapshot(&path, document).await;
-        }
         if let Ok(mut serials) = self.acquired_at_serial.lock() {
             serials.remove(&lock.lock_identifier);
         }
-        self.delete_marker(&path, &lock.lock_identifier).await;
+        // The history copy and the marker are separate objects that nothing
+        // orders: one round trip for both.
+        let snapshot = async {
+            if let Some(document) = &released
+                && acquired_serial.is_none_or(|serial| document.serial > serial.saturating_add(1))
+            {
+                self.snapshot(&path, document).await;
+            }
+        };
+        tokio::join!(snapshot, self.delete_marker(&path, &lock.lock_identifier));
         Ok(released.is_some())
     }
 
@@ -1464,6 +1518,7 @@ impl ObjectStateStore {
             tenant,
             request,
             missing,
+            read: mut prefetched,
         } = acquisition;
         let identifier = &request.lock.lock_identifier;
         let new_lock = || DocumentLock {
@@ -1484,7 +1539,11 @@ impl ObjectStateStore {
         let _gate = self.write_gate.lock().await;
         let mut last_failure = String::new();
         for _ in 0..MUTATION_ATTEMPTS {
-            let Some((document, etag)) = self.read(path).await? else {
+            let current = match std::mem::replace(&mut prefetched, PriorRead::Unread) {
+                PriorRead::Read(read) => *read,
+                PriorRead::Unread => self.read(path).await?,
+            };
+            let Some((document, etag)) = current else {
                 if matches!(missing, MissingDocument::Refuse) {
                     return Err(self.vanished(path));
                 }
@@ -2081,6 +2140,7 @@ impl ObjectStateFeatures for ObjectStateStore {
                         instance: None,
                     },
                     missing: MissingDocument::Refuse,
+                    read: PriorRead::Unread,
                 })
                 .await
             {
@@ -2156,6 +2216,7 @@ impl ObjectStateFeatures for ObjectStateStore {
                     instance: None,
                 },
                 missing: MissingDocument::Refuse,
+                read: PriorRead::Unread,
             })
             .await
         {

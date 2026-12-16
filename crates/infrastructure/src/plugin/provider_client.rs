@@ -857,26 +857,30 @@ impl ProviderClient {
         ResponseMessage: ProviderResponse + Default + Send + Sync + 'static,
     {
         let path = rpc.path(self.protocol);
-        let mut response = unary::<RequestMessage, ResponseMessage>(&self.channel, path, request)
-            .await
-            .map_err(|status| {
-                let transport_failure = matches!(
-                    status.code(),
-                    tonic::Code::Unavailable | tonic::Code::Unknown | tonic::Code::Internal
-                );
-                // The message comes from the provider and is displayed.
-                let message =
-                    displayable_provider_message(&self.log.redaction.redact(status.message()));
-                let status = if transport_failure {
-                    tonic::Status::new(status.code(), format!("{message}{}", self.log.render()))
-                } else {
-                    tonic::Status::new(status.code(), message)
-                };
-                InfrastructureError::RemoteProcedure {
-                    method: path.to_string(),
-                    status: Box::new(status),
-                }
-            })?;
+        let span = tracing::info_span!("provider.rpc", provider = %self.name, rpc = path);
+        let mut response = tracing::Instrument::instrument(
+            unary::<RequestMessage, ResponseMessage>(&self.channel, path, request),
+            span,
+        )
+        .await
+        .map_err(|status| {
+            let transport_failure = matches!(
+                status.code(),
+                tonic::Code::Unavailable | tonic::Code::Unknown | tonic::Code::Internal
+            );
+            // The message comes from the provider and is displayed.
+            let message =
+                displayable_provider_message(&self.log.redaction.redact(status.message()));
+            let status = if transport_failure {
+                tonic::Status::new(status.code(), format!("{message}{}", self.log.render()))
+            } else {
+                tonic::Status::new(status.code(), message)
+            };
+            InfrastructureError::RemoteProcedure {
+                method: path.to_string(),
+                status: Box::new(status),
+            }
+        })?;
         response.protect(&self.log.redaction);
         Ok(response)
     }
