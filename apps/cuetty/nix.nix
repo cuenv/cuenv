@@ -156,11 +156,13 @@ let
   # every target stubbed. Neither the sources nor the release number reach
   # these derivations, so a change
   # to cuetty's or cuengine's code recompiles only those crates. Only
-  # cuengine's version moves with releases: cuetty's own and the compat
+  # cuengine's version moves with releases, and rscue's crates, which
+  # cuengine builds on and the root manifest's `[workspace.dependencies]`
+  # always pins, are pinned with it: cuetty's own and the compat
   # adapters' stay, because each must keep satisfying GPUI's requirement
   # (`^0.1` for stacksafe, `^0.2` for xattr).
   pinned = {
-    shouldPin = name: name == "cuengine";
+    shouldPin = name: name == "cuengine" || lib.hasPrefix "rscue-" name;
   };
   depsLib = pinDepsVersions pinned craneLib;
   # The adapters under compat/ stand in for GPUI's dependencies: stacksafe 0.1
