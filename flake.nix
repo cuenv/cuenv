@@ -861,6 +861,14 @@
         releaseCraneLib = (crane.mkLib pkgs).overrideToolchain releaseToolchain;
         releaseDepsCraneLib = pinDepsVersions { } releaseCraneLib;
         releaseCargoZigbuild = pkgsUnstable.cargo-zigbuild.override { zig = pkgs.zig; };
+        # Inspect the installed executable without running it, including cross builds.
+        checkReleaseMetadata = ''
+          ${pkgsUnstable.rust-audit-info}/bin/rust-audit-info "$out/bin/cuenv" |
+            ${pkgs.jq}/bin/jq -e '
+              any(.packages[]; .root and .name == "cuenv") and
+              any(.packages[]; .name == "rscue-evaluator")
+            ' > /dev/null
+        '';
         releaseTargets = {
           linux-x64 = {
             rust = "x86_64-unknown-linux-gnu";
@@ -875,7 +883,7 @@
         };
         releaseBinary = arch: target:
           let
-            releaseCargoCommand = "cargo zigbuild --release --locked --package cuenv --target ${target.rust}.2.17";
+            releaseCargoCommand = "cargo auditable zigbuild --release --locked --package cuenv --target ${target.rust}.2.17";
             # Fixed paths: zig and cargo-zigbuild hand these to cargo (linker
             # and C compiler wrappers, build script environment), and a path
             # that changes per build makes every cached dependency stale.
@@ -894,7 +902,7 @@
             releaseCargoArtifacts = releaseDepsCraneLib.buildDepsOnly (cargoArtifactsArgs // {
               pname = "cuenv-release-deps-${arch}";
               strictDeps = true;
-              nativeBuildInputs = [ pkgs.pkg-config pkgs.zig releaseCargoZigbuild ];
+              nativeBuildInputs = [ pkgs.pkg-config pkgs.zig releaseCargoZigbuild pkgsUnstable.cargo-auditable ];
               doCheck = false;
               buildPhaseCargoCommand = ''
                 ${releaseZigEnv}
@@ -906,7 +914,7 @@
             inherit src version;
             pname = "cuenv-release-${arch}";
             strictDeps = true;
-            nativeBuildInputs = [ pkgs.zig releaseCargoZigbuild ];
+            nativeBuildInputs = [ pkgs.zig releaseCargoZigbuild pkgsUnstable.cargo-auditable ];
             cargoArtifacts = releaseCargoArtifacts;
             doInstallCargoArtifacts = false;
             doCheck = false;
@@ -926,6 +934,7 @@
             doInstallCheck = true;
             installCheckPhase = ''
               ${cuenv}/bin/cuenv release verify "$out/bin/cuenv"
+              ${checkReleaseMetadata}
             '';
           };
         # The macOS binary targets macOS 11, which nixpkgs' default (14) would
@@ -941,7 +950,8 @@
           pname = "cuenv-release-deps-darwin-arm64";
           cargoExtraArgs = cuenvPackageCargoExtraArgs;
           doCheck = false;
-          buildPhaseCargoCommand = "cargoWithProfile build ${cuenvPackageCargoExtraArgs}";
+          nativeBuildInputs = cargoArtifactsArgs.nativeBuildInputs ++ [ pkgsUnstable.cargo-auditable ];
+          buildPhaseCargoCommand = "cargo auditable build --release ${cuenvPackageCargoExtraArgs}";
         });
         releaseDarwinBinary = craneLib.buildPackage (commonArgs // {
           preBuild = releaseDarwinTarget;
@@ -950,7 +960,8 @@
           pname = "cuenv-release-darwin-arm64";
           inherit version;
           doCheck = false;
-          nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.darwin.cctools ];
+          nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.darwin.cctools pkgsUnstable.cargo-auditable ];
+          cargoBuildCommand = "cargo auditable build --release";
           postInstall = ''
             libiconv="$(otool -L "$out/bin/cuenv" | awk '/libiconv\.2\.dylib/ {print $1; exit}')"
             if [[ "$libiconv" == /nix/store/* ]]; then
@@ -976,6 +987,7 @@
               exit 1
             fi
             ${cuenv}/bin/cuenv release verify "$out/bin/cuenv"
+            ${checkReleaseMetadata}
             "$out/bin/cuenv" --version
           '';
         });
