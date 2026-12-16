@@ -1,6 +1,6 @@
-//! Tests that evaluate this repository's own CUE files through the bridge.
+//! Tests that evaluate this repository's own CUE files through cuengine.
 //!
-//! The repository is the largest real CUE module the bridge sees in tests:
+//! The repository is the largest real CUE module cuengine sees in tests:
 //! every example and schema file must keep evaluating, and the
 //! infrastructure schema must keep rejecting mistakes (misspelled fields,
 //! undeclared references, an invalid state URL) when a project embeds

@@ -1,0 +1,32 @@
+[package]
+name = "rscue-evaluator"
+description = "High-performance demand-driven CUE lattice evaluator and unification engine for rscue"
+version = "0.18.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+rust-version.workspace = true
+repository = "https://github.com/cuenv/cuenv"
+readme = "../README.md"
+keywords = ["cue", "config", "configuration", "evaluator", "parser"]
+categories.workspace = true
+
+[dependencies]
+bigdecimal.workspace = true
+num-bigint.workspace = true
+rayon.workspace = true
+regex.workspace = true
+rscue-core.workspace = true
+rscue-hir.workspace = true
+rscue-loader.workspace = true
+rscue-stdlib.workspace = true
+rscue-parser.workspace = true
+rustc-hash.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rscue-export.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

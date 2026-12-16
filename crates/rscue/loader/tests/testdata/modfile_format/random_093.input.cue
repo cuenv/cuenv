@@ -1,0 +1,2 @@
+module: "x.example/deep/path@v2"
+language: version: "v0.18.0"

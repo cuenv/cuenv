@@ -232,7 +232,7 @@ package schema
 
 // Hidden helper fields used to derive fully-qualified task names from label aliases.
 // Named tasks and group children get these from schema templates; sequence items
-// still rely on the Go bridge because CUE does not yet support aliases on list
+// are named by cuengine after evaluation because CUE does not yet support aliases on list
 // elements.
 #Task: {
 	// GitHub token requirements for the job executing this task.
@@ -248,7 +248,7 @@ package schema
 
 	// Fully-qualified task name used by runtime output references.
 	// For named tasks and group children this is derived in schema via label aliases.
-	// The Go bridge fills sequence item names (pipeline[0], etc.) before JSON serialization.
+	// cuengine fills sequence item names (pipeline[0], etc.) before JSON serialization.
 	// The default empty string preserves evaluation when no name has been injected yet.
 	_name: string | *(_cuenvPrefix + _cuenvSelf)
 

@@ -11,18 +11,21 @@ documentation.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Go-Rust FFI bridge for CUE evaluation with production-ready features"
+description = "CUE evaluation on rscue"
 
 [lints]
 workspace = true
 
 [dependencies]
-libc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-uuid = { workspace = true }
+rscue-core = { workspace = true }
+rscue-evaluator = { workspace = true }
+rscue-export = { workspace = true }
+rscue-loader = { workspace = true }
+rscue-parser = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

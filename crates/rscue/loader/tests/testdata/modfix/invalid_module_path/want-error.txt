@@ -1,0 +1,1 @@
+cannot format fixed file: module path "Foo.com" is not valid: invalid char 'F'

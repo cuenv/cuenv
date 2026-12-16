@@ -6,32 +6,6 @@
 use std::path::Path;
 use thiserror::Error;
 
-/// Value-free reasons a frozen CUE operation could not complete its worker wait.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-pub enum FrozenWorkerFailure {
-    /// The caller's deadline elapsed; the underlying operation may still run.
-    #[error("timed out")]
-    TimedOut,
-    /// All process-wide frozen evaluation slots are still occupied.
-    #[error("cannot start because the worker limit is reached")]
-    Capacity,
-    /// The operating system could not start a worker.
-    #[error("could not start its worker")]
-    SpawnFailed,
-    /// The worker exited without returning its result.
-    #[error("worker stopped unexpectedly")]
-    Stopped,
-    /// The configured duration cannot be represented as a monotonic deadline.
-    #[error("has an unsupported timeout")]
-    InvalidDeadline,
-    /// Provenance analysis could not finish, which says nothing about the values.
-    #[error("could not analyse what the configuration depends on")]
-    Analysis,
-    /// The bridge itself failed, which says nothing about the configuration.
-    #[error("failed inside the CUE bridge")]
-    Bridge,
-}
-
 /// What kind of error a [`Diagnostic`] reports. Only kinds whose message holds
 /// no configuration value have one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -76,13 +50,6 @@ pub struct FailedInstance {
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum CueEngineError {
-    /// Worker availability or waiting failed, independently of CUE validity.
-    #[error("Frozen CUE evaluation {reason}")]
-    FrozenWorker {
-        /// A fixed reason containing no source, fill or bridge diagnostic data.
-        reason: FrozenWorkerFailure,
-    },
-
     /// Configuration error (invalid paths, settings, etc.)
     #[error("Configuration error: {message}")]
     Configuration {
@@ -90,12 +57,11 @@ pub enum CueEngineError {
         message: String,
     },
 
-    /// FFI operation failed
-    #[error("FFI operation failed in {function}: {message}")]
-    Ffi {
-        /// Name of the FFI function that failed
-        function: &'static str,
-        /// Error message from the FFI layer
+    /// The evaluation did not finish: it ran out of time or its worker
+    /// stopped.
+    #[error("{message}")]
+    Timeout {
+        /// What happened and how to allow more time.
         message: String,
     },
 
@@ -108,7 +74,7 @@ pub enum CueEngineError {
         message: String,
         /// The instances that failed, with the diagnostics of their errors
         /// that are safe to show without `message`. Empty for an error the
-        /// bridge did not break down.
+        /// evaluation did not break down.
         failures: Vec<FailedInstance>,
     },
 }
@@ -122,11 +88,10 @@ impl CueEngineError {
         }
     }
 
-    /// Create an FFI error
+    /// Create an error for an evaluation that did not finish.
     #[must_use]
-    pub fn ffi(function: &'static str, message: impl Into<String>) -> Self {
-        Self::Ffi {
-            function,
+    pub fn timeout(message: impl Into<String>) -> Self {
+        Self::Timeout {
             message: message.into(),
         }
     }
@@ -167,11 +132,9 @@ mod tests {
     }
 
     #[test]
-    fn test_ffi_error() {
-        let err = CueEngineError::ffi("cue_eval_package", "null pointer");
-        assert!(err.to_string().contains("FFI operation failed"));
-        assert!(err.to_string().contains("cue_eval_package"));
-        assert!(err.to_string().contains("null pointer"));
+    fn test_timeout_error() {
+        let err = CueEngineError::timeout("CUE evaluation timed out after 60s");
+        assert_eq!(err.to_string(), "CUE evaluation timed out after 60s");
     }
 
     #[test]

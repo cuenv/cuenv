@@ -1,0 +1,3 @@
+module: "x.example/deep/path@v2"
+language: version: "v0.9.0"
+custom: {"x.example": {ü: null}, "legacy": {long_field_name: [{"long_field_name": "\\(not interp)", ü: "\u0001", "with space": ['é'], "name": [-7, 0b101, true], $dollar: ["", true, false]}, {a: [100.0, "multi\nline"]}, 42, null, [["hello world", null, -7], ['bytes', "#{hash}", true, 'b\x00y', null, true, "x", "'single'", "\\(not interp)", 'é', 1.0e2, "", 'b\x00y', 'é', 100.0, 'bytes', null, "tab\there", "q\"uote", null, "é", "\u2028", -1, "q\"uote", true, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 'b\x00y', 1, 42, true, "q\"uote", "q\"uote", "", 0, "é", 1.0e2, "q\"uote", false, "tab\there", null]], -1, false, [], 0o17, "\u2028", 'bytes', {"ü": {v: null}, if: "é"}]}}

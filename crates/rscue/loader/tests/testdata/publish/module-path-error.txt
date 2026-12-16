@@ -1,0 +1,1 @@
+cannot put module "example.com/other@v0.1.0": module path "example.com/publish@v0" found in cue.mod/module.cue does not match module path being published "example.com/other@v0"

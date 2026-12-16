@@ -805,7 +805,7 @@ fn test_error_display() {
 
     let eval_err = CliError::eval("test eval message");
     let display = format!("{eval_err}");
-    assert!(display.contains("Evaluation/FFI error"));
+    assert!(display.contains("Evaluation error"));
     assert!(display.contains("test eval message"));
 }
 

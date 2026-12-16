@@ -1,0 +1,24 @@
+show help text for a command or topic
+
+Usage:
+  cue help [command] [flags]
+
+Flags:
+  -h, --help[=true|false]   help for help
+
+Global Flags:
+  -E, --all-errors[=true|false]   print all available errors
+  -C, --chdir string              change working directory before running command (must be the first flag)
+  -i, --ignore[=true|false]       proceed in the presence of errors
+
+Additional help topics:
+  cue help commands       user-defined commands
+  cue help embed          file embedding
+  cue help environment    environment variables
+  cue help experiments    experimental language features
+  cue help filetypes      supported file types and qualifiers
+  cue help flags          common flags for composing packages
+  cue help injection      inject files or values into specific fields for a build
+  cue help inputs         package list, patterns, and files
+  cue help modules        module support
+  cue help registryconfig module registry configuration

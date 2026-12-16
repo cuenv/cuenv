@@ -459,7 +459,7 @@ Things to know:
   read each other's files cannot both import the other: one side uses
   `schema.#ModuleFiles` with the module-relative path. References name files of
   the same CUE module only, and nothing above the module root.
-- The CUE bridge evaluates an imported project once per importer, and binding
+- cuengine evaluates an imported project once per importer, and binding
   a reference builds each imported package once more to read its `name`, so
   importing a large project only to read its files costs evaluation time.
 

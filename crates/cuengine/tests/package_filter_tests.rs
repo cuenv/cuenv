@@ -193,3 +193,33 @@ fn filtered_evaluation_accepts_relative_module_roots() -> TestResult {
     assert_eq!(result.instances["."]["banner"], Value::String("ok".into()));
     Ok(())
 }
+
+#[test]
+fn selecting_a_definition_an_imported_package_does_not_declare_is_an_error() -> TestResult {
+    let temp_dir = TempDir::new()?;
+    let root = temp_dir.path();
+    fs::create_dir_all(root.join("cue.mod"))?;
+    fs::create_dir_all(root.join("shared"))?;
+    fs::write(
+        root.join("cue.mod/module.cue"),
+        "module: \"example.com/selectors@v0\"\nlanguage: version: \"v0.18.0\"\n",
+    )?;
+    fs::write(
+        root.join("shared/values.cue"),
+        "package shared\n#Value: 42\nname: \"shared\"\n",
+    )?;
+    // The selected definition is misspelled, and no exported field reads it:
+    // CUE counts it as incomplete, so only a check of the import catches it.
+    fs::write(
+        root.join("env.cue"),
+        "package app\nimport \"example.com/selectors/shared\"\nanswer: shared.#Valeu\nok: shared.#Value\n",
+    )?;
+
+    let error = cuengine::evaluate_cue_package(root, "app")
+        .err()
+        .map(|error| error.to_string())
+        .ok_or("the misspelled definition was accepted")?;
+
+    assert!(error.contains("undefined field '#Valeu'"), "{error}");
+    Ok(())
+}

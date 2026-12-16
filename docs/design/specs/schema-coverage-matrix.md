@@ -33,7 +33,7 @@ annotation. Doc paths in this matrix use `.mdx` for pages that
 render components or `:::` admonitions, which plain `.md` does not.
 
 CLI-only note: module evaluation waits `CUENV_EVAL_TIMEOUT` seconds (default
-60) for the Go bridge before failing with a timeout error that names the
+60) for the evaluation before failing with a timeout error that names the
 variable. Invalid values are configuration errors; the variable has no schema
 definition.
 
@@ -44,7 +44,10 @@ signalling, and `cuenv up` preserves the directory for inspection. A running
 (`specs/quint/service_session.qnt`): a second one is refused, and a session
 whose lock is free is stale whatever process now has the recorded PID.
 
-Evaluation note: cuenv 0.57.3 pins the CUE fork at
+Evaluation note: from this change cuenv evaluates CUE with rscue (`crates/rscue`)
+in process; the Go bridge, its CUE fork pin and the Go toolchain are gone from
+the build. Go `cue` stays a test oracle: plain `cue export` and `cue eval` must
+accept every example and fixture (`ci.schema-compat`). History: cuenv 0.57.3 pins the CUE fork at
 `5a1f958250d657f19d94121d0070ddd1faca6805`, based on CUE 0.16.1,
 and builds the bridge with Go 1.26. The fork shares typed references whose
 target was declared with a definition of the type when the type's other
@@ -207,9 +210,7 @@ cuetty checks in one job (their third-party crates compile once per profile and
 their source is limited to the app, `crates/cuengine` and the CUE files the
 catalog test reads), and `checks.infrastructure-e2e` also names
 `cuenv-fake-terraform-provider` and `cuenv-numeric-interop`, which its suite is
-built from. `cuenv-cue-bridge-test`, the Go bridge's `go vet` and test
-suite, runs in `checks.clippy` (x86_64-linux), `darwin.clippy` (aarch64-darwin)
-and `arm.cuenv` (aarch64-linux). Dependabot pull requests do not rebase
+built from. Dependabot pull requests do not rebase
 automatically, so release
 commits do not start their CI while release binaries wait for x86 runners.
 
@@ -251,8 +252,7 @@ both daemon profiles and the upstream single-user profile. Infrastructure
 dependency preparation explicitly stubs its auto-discovered integration test
 targets before compiling them with Crane's dummy source. The four dependency
 derivations are version independent: their dummy source pins every workspace
-member's version, so a release does not rebuild any dependency. The Go bridge is
-built from its Go sources alone with no tests, and its tests are a flake check.
+member's version, so a release does not rebuild any dependency. cuenv evaluates CUE on rscue, in process: no Go bridge is built.
 
 CLI note: project discovery (`cuenv ci`, `cuenv sync`) accepts file attributes
 such as `@extern(embed)` or `@if(tag)` before an `env.cue` package clause. Every

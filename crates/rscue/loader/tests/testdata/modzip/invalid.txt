@@ -1,0 +1,36 @@
+valid cue.mod/module.cue
+valid foo/K.cue
+valid İ.cue
+valid i.cue
+valid repeat
+valid node/child
+valid .git/config
+omitted sub/CuE.mOd/module.cue: file is in another module
+omitted sub/file: file is in another module
+omitted cue.mod/vendor/v: file is in vendor directory
+omitted .hg_archival.txt: file is inserted by 'hg archive' and is always omitted
+omitted cue.mod/local-module.cue: cue.mod/local-module.cue holds development-time configuration and is never part of a published module
+omitted link: file is a symbolic link
+omitted pipe: not a regular file
+invalid bad//path: file path is not clean
+invalid /abs: file path is not relative
+invalid NUL.txt: malformed file path "NUL.txt": "NUL" disallowed as path element component on Windows
+invalid bad?.txt: malformed file path "bad?.txt": invalid char '?'
+invalid Cue.Mod/x: cue.mod directories must have lowercase names
+invalid cue.mod/Module.cue: cue.mod/module.cue files must have lowercase names
+invalid foo/K.cue: case-insensitive file name collision: "foo/K.cue" and "foo/K.cue"
+invalid repeat: multiple entries for file "repeat"
+invalid FOO/x: case-insensitive file name collision: "foo" and "FOO"
+invalid node: entry "node" is both a file and a directory
+invalid LICENSE: LICENSE file too large (max size is 16777216 bytes)
+error bad//path: file path is not clean
+/abs: file path is not relative
+NUL.txt: malformed file path "NUL.txt": "NUL" disallowed as path element component on Windows
+bad?.txt: malformed file path "bad?.txt": invalid char '?'
+Cue.Mod/x: cue.mod directories must have lowercase names
+cue.mod/Module.cue: cue.mod/module.cue files must have lowercase names
+foo/K.cue: case-insensitive file name collision: "foo/K.cue" and "foo/K.cue"
+repeat: multiple entries for file "repeat"
+FOO/x: case-insensitive file name collision: "foo" and "FOO"
+node: entry "node" is both a file and a directory
+LICENSE: LICENSE file too large (max size is 16777216 bytes)

@@ -1,23 +1,24 @@
-//! Go-Rust FFI bridge for CUE evaluation
+//! CUE evaluation on rscue
 //!
-//! This crate provides a safe Rust interface to the Go-based CUE evaluator.
-//! It handles all FFI operations, memory management, and error handling for
-//! calling Go functions from Rust.
+//! This crate evaluates CUE modules and packages in process, with the Rust
+//! evaluator of this workspace: no Go toolchain, no foreign calls. It loads
+//! the instances of a module, evaluates each in turn, and returns their JSON
+//! together with the source positions and references callers ask for.
 
-mod bridge;
 pub mod error;
-pub mod frozen;
-mod frozen_worker;
-mod json_span;
+mod module;
+mod native;
 
-pub use bridge::{
-    AncestorInstance, CStringPtr, DEFAULT_MODULE_EVAL_TIMEOUT, EVAL_TIMEOUT_ENV_VAR, FieldMeta,
+/// Module evaluation on rscue, without the evaluation timeout.
+#[doc(hidden)]
+pub use native::evaluate_module as evaluate_module_native;
+
+pub use error::{CueEngineError, Diagnostic, DiagnosticKind, FailedInstance, Result};
+pub use module::{
+    AncestorInstance, DEFAULT_MODULE_EVAL_TIMEOUT, EVAL_TIMEOUT_ENV_VAR, FieldMeta,
     ImportedInstance, InstanceFailures, InstanceSources, InstanceText, ModuleDependencyVersion,
     ModuleEvalOptions, ModuleResult, PackageScope, SkippedDirectories, SkippedDirectory,
     SkippedReason, SourcesRequest, UnifySource, evaluate_cue_file, evaluate_cue_package,
-    evaluate_cue_package_typed, evaluate_module, evaluation_timeout, get_bridge_version,
-    instance_sources, instance_sources_with, module_dependency_version,
-};
-pub use error::{
-    CueEngineError, Diagnostic, DiagnosticKind, FailedInstance, FrozenWorkerFailure, Result,
+    evaluate_cue_package_typed, evaluate_module, evaluation_timeout, instance_sources,
+    instance_sources_with, module_dependency_version,
 };

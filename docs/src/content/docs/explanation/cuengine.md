@@ -1,87 +1,60 @@
 ---
 title: CUE Engine
-description: Standalone Go-Rust FFI bridge for CUE evaluation
+description: In-process CUE module evaluation on rscue
 ---
 
-The CUE Engine (`cuengine`) is a standalone Rust crate providing fast and reliable CUE evaluation through an FFI interface to the Go CUE library. It can be used independently of the cuenv ecosystem.
+The CUE Engine (`cuengine`) is a Rust crate that evaluates CUE modules in
+process, on rscue (`crates/rscue`), the Rust CUE evaluator in this repository.
+There is no Go toolchain, no foreign call and no build script. It can be used
+independently of the cuenv ecosystem.
 
 ## Overview
 
-The CUE engine connects Rust to CUE's constraint-based configuration language. It provides a high-level API for evaluating CUE expressions, validating configurations, and extracting structured data for the rest of cuenv.
+The engine loads the instances of a CUE module, evaluates each in turn, and
+returns their JSON together with the source positions and references callers
+ask for. It never adds anything cuenv-specific to the CUE it evaluates; the one
+cuenv-shaped feature, naming the items of task sequences, is driven by a field
+name the caller passes in.
 
 ## Architecture
 
 ```text
-┌─────────────────┐    ┌──────────────┐    ┌─────────────┐
-│   Rust Client   │◄──►│   cuengine   │◄──►│  Go CUE     │
-│   (your app)    │    │   (FFI Layer) │    │  Evaluator  │
-└─────────────────┘    └──────────────┘    └─────────────┘
+┌─────────────────┐    ┌──────────────┐    ┌──────────────────────┐
+│   Rust Client   │◄──►│   cuengine   │◄──►│  rscue (loader,      │
+│   (your app)    │    │              │    │  evaluator, export)  │
+└─────────────────┘    └──────────────┘    └──────────────────────┘
 ```
 
 ### Key Components
 
-**FFI Wrapper**
-Provides a safe Rust interface to the Go CUE evaluation engine using CGO.
+**Module evaluation** (`src/module.rs`, `src/native/`)
+`evaluate_module` plans the evaluation from `ModuleEvalOptions`, loads the
+target directories in batches, evaluates them with `rscue-evaluator`, and
+exports each instance. Each batch is dropped before the next is loaded, so
+memory does not grow with the module. The call runs on a worker thread and
+waits at most `CUENV_EVAL_TIMEOUT` seconds.
 
-**Memory Management**
-Implements RAII patterns for automatic cleanup of Go-allocated memory.
+**Source metadata** (`src/native/meta.rs`, `refs.rs`)
+With `with_meta` or `with_references`, the evaluator records where each value
+was written and which field a value refers to. Field positions come from the
+syntax of the instance's files. Definition positions follow CUE's own rule
+for where a value comes from: the source of a lone conjunct, the literal that
+gives a concrete scalar its value, otherwise the last conjunct. Metadata is
+returned as a separate map rather than injected into the JSON values.
+
+**Unification and names** (`src/native/unify.rs`, `names.rs`)
+`unify` sources join CUE files of other directories into an instance, and
+sequence items are named by evaluating once more with each item's name filled
+in. Both work on rscue values; neither rewrites source text.
+
+**Failures** (`src/native/failures.rs`)
+A failed instance reports its rendered CUE errors and a list of diagnostics
+that are safe to show without the message: an unresolved import (taken from
+the loader's typed error, with the import path read from the user's file) and a
+file that does not parse (found by parsing it again).
 
 **Error Handling**
-Provides structured error types via `CueEngineError` with proper error codes.
-
-**JSON Bridge**
-Handles serialization/deserialization between Rust and Go data structures.
-
-**Go Bridge Package**
-Keeps `bridge.go` focused on exported cgo functions and evaluation
-orchestration. Source metadata/reference extraction lives in `metadata.go`, and
-clean CUE-to-JSON value rendering lives in `values.go`. Metadata is returned as
-a separate map rather than injected inline into JSON values. When a schema
-constraint unifies with a reference, the bridge retains the reference if the
-conjunction identifies one value; it leaves ambiguous conjunctions unresolved.
-The build script
-compiles every non-test Go file in `crates/cuengine`. Build-script failures are
-reported through ordinary `Result` errors so missing Cargo environment, stale
-prebuilt artifact copies, unsupported cross-compilation targets, and Go build
-failures stay explicit without broad panic/expect lint allowances.
-
-Module evaluation is split into four Rust-side phases: C string preparation,
-a blocking FFI worker thread, timeout-aware result receipt, and bridge-envelope
-parsing. Bridge-envelope parsing validates the Go bridge protocol version
-before accepting payloads, so incompatible bridge responses fail at the FFI
-boundary instead of flowing into module deserialization. Keeping those phases
-separate makes the Go boundary, timeout behavior, and response decoding
-auditable without changing the public API.
-The envelope and its `ok` payload are read in one typed pass, with no copy of
-the response text. A response that does not read as the expected payload is
-then told apart from a broken envelope or an incompatible protocol version, so
-each reports its own cause. cuengine never uses `serde_json::value::RawValue`
-and the workspace does not enable serde_json's `raw_value` feature: exported
-data is user data, and a CUE field may be named like one of serde_json's
-private keys (`$serde_json::private::RawValue`). When a caller needs a value's
-exact spelling, for example a decimal that does not fit an `f64` (kept
-instance text, frozen results, exact scalar fills), a small scanner finds
-member boundaries in text that has already been read as valid JSON, so no key
-or value is ever special.
-Unsafe Rust in the production crate is scoped to the FFI boundary itself:
-extern declarations, raw Go bridge calls, bridge-owned C string wrapping, and
-checked string extraction each carry local lint expectations with concrete
-reasons. The crate no longer relies on broad `unsafe_code`,
-`missing_safety_doc`, or `missing_panics_doc` allowances.
-
-Unit tests assert returned bridge data directly instead of printing successful
-FFI diagnostics. Integration tests keep FFI-unavailable paths quiet and return
-`Result` from filesystem, thread-join, and performance-sample setup instead of
-depending on stdout diagnostics.
-Environment parsing tests keep FFI-unavailable paths quiet through tracing and
-return `Result` from filesystem/JSON setup rather than dumping JSON to stdout.
-FFI edge-case tests exercise malformed inputs and report unexpected setup or
-evaluation failures.
-Module-evaluation fixture tests return `Result` from setup/evaluation helpers
-instead of carrying file-level expect allowances.
-CUE evaluation benchmarks keep fixture setup explicit as `Result` values and
-pass those results through Criterion helpers instead of using benchmark-wide
-unwrap/expect allowances.
+Structured error types via `CueEngineError`.
 
 ## API Reference
 
@@ -132,7 +105,6 @@ For simpler single-directory evaluation:
 
 - `evaluate_cue_package(path, package)` → `Result<String>` - Returns raw JSON
 - `evaluate_cue_package_typed::<T>(path, package)` → `Result<T>` - Deserializes to type
-- `get_bridge_version()` → `Result<String>` - Bridge diagnostics
 
 The package helpers evaluate exactly the requested directory. They discover
 the nearest ancestor CUE module for imports; a directory without an ancestor
@@ -149,7 +121,7 @@ use cuengine::CueEngineError;
 // Error variants
 match err {
     CueEngineError::Configuration { message } => { /* invalid settings */ }
-    CueEngineError::Ffi { function, message } => { /* FFI operation failed */ }
+    CueEngineError::Timeout { message } => { /* evaluation did not finish */ }
     CueEngineError::CueParse { path, message } => { /* CUE syntax/eval error */ }
 }
 ```
@@ -159,7 +131,7 @@ match err {
 | Method                                 | Description                             |
 | -------------------------------------- | --------------------------------------- |
 | `CueEngineError::configuration(msg)`   | Invalid paths, settings, capacity, etc. |
-| `CueEngineError::ffi(fn_name, msg)`    | FFI operation failed                    |
+| `CueEngineError::timeout(msg)`         | Evaluation ran out of time              |
 | `CueEngineError::cue_parse(path, msg)` | CUE parsing or evaluation failed        |
 
 ## Performance Characteristics
@@ -168,21 +140,19 @@ The CUE Engine is optimized for:
 
 **Fast Evaluation**
 
-- Minimal FFI overhead through efficient serialization
-- Reusable evaluation contexts for batch operations
+- In-process evaluation: no serialization across a foreign boundary
+- Instances evaluated in batches, one batch in memory at a time
 - Lazy evaluation where possible
 
 **Memory Efficiency**
 
-- Automatic cleanup of Go-allocated memory
-- Streaming support for large configurations
-- Configurable memory limits
+- Each batch of instances is released before the next is loaded
+- Source positions are only tracked when asked for
 
 **Concurrent Safety**
 
-- Thread-safe evaluation contexts
-- Parallel validation support
-- Lock-free read operations where possible
+- Evaluations are independent and can run on any thread
+- Roots of one batch evaluate in parallel
 
 ## Integration Patterns
 
@@ -280,28 +250,14 @@ RUST_LOG=debug cargo test -p cuengine -- --nocapture
 
 ### Common Issues
 
-**FFI Initialization Errors**
-Ensure the Go bridge library is properly built and accessible.
-
-**Memory Leaks**
-The FFI bridge uses RAII wrappers (`CStringPtr`) to automatically free Go-allocated memory when results go out of scope. Ensure evaluation results are not held longer than necessary.
-Tests that construct mock `CStringPtr` values must allocate strings through the
-C allocator, such as `libc::strdup`, so `cue_free_string` releases memory with
-the matching allocator. Do not wrap Rust-owned `CString::into_raw()` pointers in
-`CStringPtr` unless the wrapper is explicitly forgotten and the pointer is
-returned to `CString::from_raw()`.
-
 **Evaluation Timeouts**
-Module evaluation fails with `CUE evaluation timed out after …` when the Go
-bridge does not answer within the timeout. The default is 60 seconds; set
+Module evaluation fails with `CUE evaluation timed out after …` when the
+evaluation does not finish within the timeout. The default is 60 seconds; set
 `CUENV_EVAL_TIMEOUT` to a positive whole number of seconds to change it, for
 example `CUENV_EVAL_TIMEOUT=120` on slow CI runners with a cold module cache.
 Other non-empty values fail with a configuration error that names the variable.
 The timeout exists to stop a hung evaluation, not to bound normal evaluation
 time.
-
-**Version Mismatches**
-Use `get_bridge_version()` to verify Rust/Go component compatibility.
 
 ### Debug Mode
 

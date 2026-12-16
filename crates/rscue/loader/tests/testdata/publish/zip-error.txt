@@ -1,0 +1,1 @@
+cannot put module "example.com/publish@v0.1.0": module zip file check failed: zip: not a valid zip file

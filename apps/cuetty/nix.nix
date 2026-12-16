@@ -1,7 +1,6 @@
 {
   pkgs,
   crane,
-  cue-bridge,
   pinDepsVersions,
   pinLockVersions,
   rustfmtOptions,
@@ -32,32 +31,18 @@ let
   appFiles = map toRepoPath (
     lib.subtractLists [ "apps/cuetty/nix.nix" ] sourceFiles.cuettyFiles ++ sourceFiles.cuettyTrees
   );
-  # - cuengine, its only path dependency: manifest, build script, Rust sources
-  #   and the Go files the build script fingerprints (the bridge archive itself
-  #   comes from the cue-bridge derivation). The root manifest supplies the
-  #   workspace keys it inherits, and clippy.toml is found by walking up from
-  #   the app's directory.
-  cuengineDirectory = toRepoPath "crates/cuengine";
-  cuengineFiles =
-    let
-      isBuildInput =
-        name:
-        name == "Cargo.toml"
-        || name == "build.rs"
-        || name == "go.mod"
-        || name == "go.sum"
-        || (lib.hasSuffix ".go" name && !lib.hasSuffix "_test.go" name);
-    in
-    [
-      (toRepoPath "crates/cuengine/src")
-      # Cargo refuses to load the manifest unless the declared benchmark exists.
-      (toRepoPath "crates/cuengine/benches/evaluation_benchmarks.rs")
-    ]
-    ++ lib.mapAttrsToList (name: _: cuengineDirectory + "/${name}") (
-      lib.filterAttrs (name: type: type == "regular" && isBuildInput name) (
-        builtins.readDir cuengineDirectory
-      )
-    );
+  # - cuengine and the rscue crates it evaluates with, its only path
+  #   dependencies: manifests and sources (the rscue tree whole, because a
+  #   manifest that names a test or bench must find it). The root manifest
+  #   supplies the workspace keys they inherit, and clippy.toml is found by
+  #   walking up from the app's directory.
+  cuengineFiles = [
+    (toRepoPath "crates/cuengine/Cargo.toml")
+    (toRepoPath "crates/cuengine/src")
+    # Cargo refuses to load the manifest unless the declared benchmark exists.
+    (toRepoPath "crates/cuengine/benches/evaluation_benchmarks.rs")
+    (toRepoPath "crates/rscue")
+  ];
   workspaceFiles = map toRepoPath [
     "Cargo.toml"
     "clippy.toml"
@@ -164,19 +149,20 @@ let
     cargoVendorDir = vendorDirectory;
     CARGO_TARGET_DIR = "target";
     doCheck = false;
-    CUE_BRIDGE_PATH = cue-bridge;
   };
 
   # Third-party crates are compiled once per cargo profile, from a stand-in
   # workspace: the manifests and lockfile with the workspace version pinned and
-  # every target stubbed. Neither the sources, the release number nor the Go
-  # bridge (their build scripts are stubs) reach these derivations, so a change
+  # every target stubbed. Neither the sources nor the release number reach
+  # these derivations, so a change
   # to cuetty's or cuengine's code recompiles only those crates. Only
-  # cuengine's version moves with releases: cuetty's own and the compat
+  # cuengine's version moves with releases, and rscue's crates, which
+  # cuengine builds on and the root manifest's `[workspace.dependencies]`
+  # always pins, are pinned with it: cuetty's own and the compat
   # adapters' stay, because each must keep satisfying GPUI's requirement
   # (`^0.1` for stacksafe, `^0.2` for xattr).
   pinned = {
-    shouldPin = name: name == "cuengine";
+    shouldPin = name: name == "cuengine" || lib.hasPrefix "rscue-" name;
   };
   depsLib = pinDepsVersions pinned craneLib;
   # The adapters under compat/ stand in for GPUI's dependencies: stacksafe 0.1
@@ -198,7 +184,7 @@ let
     pinLockVersions pinned (builtins.readFile ./Cargo.lock)
   );
   depsArgs =
-    builtins.removeAttrs commonArgs [ "CUE_BRIDGE_PATH" ]
+    commonArgs
     // {
       cargoLock = depsCargoLock;
       # The lockfile belongs next to the manifest it describes. The compat
@@ -408,6 +394,5 @@ in
     ;
   devShell = pkgs.mkShell {
     packages = [ rustToolchain ] ++ nativeBuildInputs ++ buildInputs;
-    CUE_BRIDGE_PATH = cue-bridge;
   };
 }

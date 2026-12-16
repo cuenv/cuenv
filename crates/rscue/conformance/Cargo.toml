@@ -1,0 +1,35 @@
+[package]
+name = "rscue-conformance"
+description = "Internal conformance, differential oracle, and benchmark suite for rscue"
+publish = false
+version = "0.18.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+rust-version.workspace = true
+
+[dependencies]
+rayon.workspace = true
+rscue-core.workspace = true
+rscue-evaluator.workspace = true
+rscue-export.workspace = true
+rscue-hir.workspace = true
+rscue-loader.workspace = true
+rscue-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "cue_baseline"
+harness = false
+
+[[bench]]
+name = "cue_issues_perf"
+harness = false
+
+[lints]
+workspace = true

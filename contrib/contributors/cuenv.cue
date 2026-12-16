@@ -106,8 +106,7 @@ import "github.com/cuenv/cuenv/schema"
 	}]
 }
 
-// #CuenvNative builds cuenv using native Rust/Go toolchains (no Nix)
-// build.rs automatically compiles the Go CUE bridge via `go build`
+// #CuenvNative builds cuenv using the native Rust toolchain (no Nix)
 #CuenvNative: schema.#Contributor & {
 	id: "cuenv"
 	when: cuenvSource: ["native"]

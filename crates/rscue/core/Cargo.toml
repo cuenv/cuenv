@@ -1,0 +1,23 @@
+[package]
+name = "rscue-core"
+description = "Core traits, arenas, interning, diagnostics, numerics, VFS, and ValueView for rscue"
+version = "0.18.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+rust-version.workspace = true
+repository = "https://github.com/cuenv/cuenv"
+readme = "../README.md"
+keywords = ["cue", "config", "configuration", "evaluator", "parser"]
+categories.workspace = true
+
+[dependencies]
+bigdecimal.workspace = true
+indexmap.workspace = true
+memchr.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+rustc-hash.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

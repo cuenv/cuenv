@@ -1,0 +1,5 @@
+valid large
+invalid cue.mod/module.cue: cue.mod/module.cue file too large (max size is 16777216 bytes)
+size module source tree too large (max size is 524288000 bytes)
+module no cue.mod/module.cue file found
+error module source tree too large (max size is 524288000 bytes)

@@ -1,0 +1,1 @@
+cannot put module "example.com/publish@v0.1.0" to registry "registry.example": invalid metadata: no commit time in metadata

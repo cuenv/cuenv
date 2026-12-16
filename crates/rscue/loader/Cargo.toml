@@ -1,0 +1,41 @@
+[package]
+name = "rscue-loader"
+description = "CUE module discovery, ancestor inheritance, build filtering, and OCI registry loader for rscue"
+version = "0.18.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+rust-version.workspace = true
+repository = "https://github.com/cuenv/cuenv"
+readme = "../README.md"
+keywords = ["cue", "config", "configuration", "evaluator", "parser"]
+categories.workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+hex.workspace = true
+rayon.workspace = true
+rscue-core.workspace = true
+rscue-parser.workspace = true
+rustc-hash.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[features]
+# Exposes `rscue_loader::testing` (in-process mock OCI registry) for integration tests.
+mock-registry = []
+
+[dev-dependencies]
+rscue-loader = { path = ".", features = ["mock-registry"] }
+tempfile.workspace = true
+
+# rscue-parser stays pre-wired while Wave 1 HeaderScanner decouples syntax parsing.
+[lints]
+workspace = true
