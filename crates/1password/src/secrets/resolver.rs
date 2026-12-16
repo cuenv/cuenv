@@ -1,8 +1,6 @@
-//! 1Password secret resolver with auto-negotiating dual-mode (HTTP via WASM SDK + CLI)
+//! 1Password secret resolver backed by the `op` CLI
 
 use super::cli::CliResolver;
-use super::core::{InvokeRequest, SharedCore};
-use super::wasm;
 use async_trait::async_trait;
 use cuenv_secrets::{ResolveSecret, SecretError, SecretResolver, SecretSpec, SecureSecret};
 use serde::{Deserialize, Serialize};
@@ -27,173 +25,35 @@ impl OnePasswordConfig {
     }
 }
 
-/// Resolves secrets from 1Password
+/// Resolves secrets from 1Password through the `op` CLI.
 ///
-/// Mode is auto-negotiated based on environment:
-/// - If `OP_SERVICE_ACCOUNT_TOKEN` is set AND WASM SDK is installed → HTTP mode
-/// - Otherwise → CLI mode (uses `op` CLI)
-///
-/// To enable HTTP mode, run: `cuenv secrets setup onepassword`
+/// The CLI must be installed and authenticated: sign in interactively, or set
+/// `OP_SERVICE_ACCOUNT_TOKEN` (the CLI reads it itself) in CI. The first
+/// resolution runs one `op whoami` preflight per credential scope; every
+/// secret is then read with `op read`.
 ///
 /// The `source` field in [`SecretSpec`] can be:
 /// - A JSON-encoded [`OnePasswordConfig`]
 /// - A simple reference string (e.g., `op://vault/item/field`)
+#[derive(Debug, Default)]
 pub struct OnePasswordResolver {
-    /// Client ID for WASM SDK (when using HTTP mode)
-    client_id: Option<u64>,
-    /// One-time CLI auth preflight state for `op whoami` in CLI mode.
+    /// One-time CLI auth preflight state for `op whoami`.
     cli: CliResolver,
 }
 
-impl std::fmt::Debug for OnePasswordResolver {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OnePasswordResolver")
-            .field("mode", &if self.can_use_http() { "http" } else { "cli" })
-            .finish()
-    }
-}
-
 impl OnePasswordResolver {
-    /// Create a new 1Password resolver with auto-detected mode
-    ///
-    /// If 1Password service account token is available AND the WASM SDK is installed,
-    /// uses HTTP mode. Otherwise, CLI mode will be used.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if HTTP mode is detected (WASM + token) but WASM initialization fails.
-    /// This prevents silent fallback to CLI mode which masks configuration errors.
-    pub fn try_new() -> Result<Self, SecretError> {
-        let client_id = if Self::http_mode_available() {
-            // HTTP mode is available (WASM + token), WASM MUST initialize successfully
-            // Do NOT silently fall back to CLI - that masks the real error
-            let id = Self::init_wasm_client().map_err(|e| SecretError::ResolutionFailed {
-                name: "onepassword".to_string(),
-                message: format!(
-                    "1Password HTTP mode detected (WASM + token) but initialization failed: {e}\n\
-                    \n\
-                    This indicates a platform/runtime compatibility issue.\n\
-                    To use CLI mode instead, unset OP_SERVICE_ACCOUNT_TOKEN or remove the WASM file."
-                ),
-            })?;
-            tracing::debug!("1Password WASM client initialized successfully");
-            Some(id)
-        } else {
-            tracing::debug!("1Password HTTP mode not available, using CLI");
-            None
-        };
-
-        Ok(Self {
-            client_id,
-            cli: CliResolver::default(),
-        })
+    /// Create a new 1Password resolver.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    /// Check if HTTP mode is available (token set + WASM installed)
-    fn http_mode_available() -> bool {
-        let token_set = std::env::var("OP_SERVICE_ACCOUNT_TOKEN").is_ok();
-        let wasm_available = wasm::onepassword_wasm_available();
-        tracing::trace!(
-            token_set,
-            wasm_available,
-            "1Password HTTP mode availability check"
-        );
-        token_set && wasm_available
-    }
-
-    /// Initialize the WASM client and return the client ID
-    fn init_wasm_client() -> Result<u64, SecretError> {
-        let token = std::env::var("OP_SERVICE_ACCOUNT_TOKEN").map_err(|_| {
-            SecretError::ResolutionFailed {
-                name: "onepassword".to_string(),
-                message: "OP_SERVICE_ACCOUNT_TOKEN not set".to_string(),
-            }
-        })?;
-
-        let core_mutex = SharedCore::get_or_init()?;
-        let mut guard = core_mutex
-            .lock()
-            .map_err(|_| SecretError::ResolutionFailed {
-                name: "onepassword".to_string(),
-                message: "Failed to acquire shared core lock".to_string(),
-            })?;
-
-        let core = guard
-            .as_mut()
-            .ok_or_else(|| SecretError::ResolutionFailed {
-                name: "onepassword".to_string(),
-                message: "SharedCore not initialized".to_string(),
-            })?;
-
-        core.init_client(&token)
-    }
-
-    /// Check if this resolver can use HTTP mode
-    const fn can_use_http(&self) -> bool {
-        self.client_id.is_some()
-    }
-
-    /// Resolve using the 1Password WASM SDK (HTTP mode)
-    fn resolve_http(&self, name: &str, config: &OnePasswordConfig) -> Result<String, SecretError> {
-        let client_id = self
-            .client_id
-            .ok_or_else(|| SecretError::ResolutionFailed {
-                name: name.to_string(),
-                message: "HTTP client not initialized".to_string(),
-            })?;
-
-        let core_mutex = SharedCore::get_or_init()?;
-        let mut guard = core_mutex
-            .lock()
-            .map_err(|_| SecretError::ResolutionFailed {
-                name: name.to_string(),
-                message: "Failed to acquire shared core lock".to_string(),
-            })?;
-
-        let core = guard
-            .as_mut()
-            .ok_or_else(|| SecretError::ResolutionFailed {
-                name: name.to_string(),
-                message: "SharedCore not initialized".to_string(),
-            })?;
-
-        // Invoke the SecretsResolve method (Go SDK uses this name, not "Secrets.Resolve")
-        let mut params = serde_json::Map::new();
-        params.insert(
-            "secret_reference".to_string(),
-            serde_json::Value::String(config.reference.clone()),
-        );
-
-        let result = core.invoke(InvokeRequest {
-            client_id,
-            method: "SecretsResolve",
-            params: &params,
-            context: &config.reference,
-        })?;
-
-        // Parse the response - the Go SDK returns a JSON-encoded string
-        // The invoke response is the raw string from WASM, which is a JSON-quoted secret value
-        let secret: String =
-            serde_json::from_str(&result).map_err(|e| SecretError::ResolutionFailed {
-                name: name.to_string(),
-                message: format!("Failed to parse resolve response: {e}"),
-            })?;
-
-        Ok(secret)
-    }
-
-    /// Resolve a secret - tries HTTP first if available, falls back to CLI
+    /// Resolve a secret through the `op` CLI.
     async fn resolve_with_config(
         &self,
         request: ResolveSecret<'_>,
         config: &OnePasswordConfig,
     ) -> Result<String, SecretError> {
-        // Try HTTP mode if available
-        if self.client_id.is_some() {
-            return self.resolve_http(request.name, config);
-        }
-
-        // Fallback to CLI
         if let Some(secret) = self
             .cli
             .ensure_authenticated(request, &config.reference)
@@ -202,164 +62,6 @@ impl OnePasswordResolver {
             return Ok(secret);
         }
         self.cli.resolve(request, &config.reference).await
-    }
-
-    /// Resolve multiple secrets using Secrets.ResolveAll (HTTP mode)
-    fn resolve_batch_http(
-        &self,
-        secrets: &HashMap<String, SecretSpec>,
-    ) -> Result<HashMap<String, SecureSecret>, SecretError> {
-        let client_id = self
-            .client_id
-            .ok_or_else(|| SecretError::ResolutionFailed {
-                name: "batch".to_string(),
-                message: "HTTP client not initialized".to_string(),
-            })?;
-
-        let core_mutex = SharedCore::get_or_init()?;
-        let mut guard = core_mutex
-            .lock()
-            .map_err(|_| SecretError::ResolutionFailed {
-                name: "batch".to_string(),
-                message: "Failed to acquire shared core lock".to_string(),
-            })?;
-
-        let core = guard
-            .as_mut()
-            .ok_or_else(|| SecretError::ResolutionFailed {
-                name: "batch".to_string(),
-                message: "SharedCore not initialized".to_string(),
-            })?;
-
-        // Build list of references and track mapping back to names
-        let mut ref_to_names: HashMap<String, Vec<String>> = HashMap::new();
-        let mut references: Vec<String> = Vec::new();
-
-        for (name, spec) in secrets {
-            let config = serde_json::from_str::<OnePasswordConfig>(&spec.source)
-                .unwrap_or_else(|_| OnePasswordConfig::new(spec.source.clone()));
-
-            ref_to_names
-                .entry(config.reference.clone())
-                .or_default()
-                .push(name.clone());
-
-            if !references.contains(&config.reference) {
-                references.push(config.reference);
-            }
-        }
-
-        // Invoke SecretsResolveAll with array of references
-        let mut params = serde_json::Map::new();
-        params.insert(
-            "secret_references".to_string(),
-            serde_json::Value::Array(
-                references
-                    .iter()
-                    .map(|r| serde_json::Value::String(r.clone()))
-                    .collect(),
-            ),
-        );
-
-        // Use first reference as context for top-level errors
-        let context = references.first().map_or("batch", String::as_str);
-        let result = core.invoke(InvokeRequest {
-            client_id,
-            method: "SecretsResolveAll",
-            params: &params,
-            context,
-        })?;
-
-        // Parse the response
-        let response: serde_json::Value =
-            serde_json::from_str(&result).map_err(|e| SecretError::ResolutionFailed {
-                name: "batch".to_string(),
-                message: format!("Failed to parse ResolveAll response: {e}"),
-            })?;
-
-        // Extract individual responses
-        let individual_responses = response["individualResponses"].as_array().ok_or_else(|| {
-            SecretError::ResolutionFailed {
-                name: "batch".to_string(),
-                message: "No individualResponses in response".to_string(),
-            }
-        })?;
-
-        // Map responses back to original names
-        let mut resolved: HashMap<String, SecureSecret> = HashMap::new();
-
-        for (i, resp) in individual_responses.iter().enumerate() {
-            let reference = references
-                .get(i)
-                .ok_or_else(|| SecretError::ResolutionFailed {
-                    name: "batch".to_string(),
-                    message: "Response index out of bounds".to_string(),
-                })?;
-
-            // Check for errors - fail immediately with the specific secret reference
-            if let Some(error) = resp.get("error")
-                && !error.is_null()
-            {
-                let error_type = error["type"].as_str().unwrap_or("Unknown");
-                let error_msg = error["message"].as_str().unwrap_or("Unknown error");
-                return Err(SecretError::ResolutionFailed {
-                    name: reference.clone(),
-                    message: format!("1Password error ({error_type}): {error_msg}"),
-                });
-            }
-
-            // Extract secret value
-            let secret = resp["content"]["secret"]
-                .as_str()
-                .or_else(|| resp["result"].as_str())
-                .ok_or_else(|| SecretError::ResolutionFailed {
-                    name: reference.clone(),
-                    message: "No secret value in response".to_string(),
-                })?;
-
-            // Map to all names that use this reference
-            if let Some(names) = ref_to_names.get(reference) {
-                for name in names {
-                    resolved.insert(name.clone(), SecureSecret::new(secret.to_string()));
-                }
-            }
-        }
-
-        Ok(resolved)
-    }
-
-    /// Resolve multiple secrets using CLI (fallback, concurrent)
-    async fn resolve_batch_cli(
-        &self,
-        secrets: &HashMap<String, SecretSpec>,
-    ) -> Result<HashMap<String, SecureSecret>, SecretError> {
-        let futures: Vec<_> = secrets
-            .iter()
-            .map(|(name, spec)| {
-                let name = name.clone();
-                let spec = spec.clone();
-                async move {
-                    let value = self.resolve(&name, &spec).await?;
-                    Ok::<_, SecretError>((name, SecureSecret::new(value)))
-                }
-            })
-            .collect();
-
-        futures::future::try_join_all(futures)
-            .await
-            .map(|v| v.into_iter().collect())
-    }
-}
-
-impl Drop for OnePasswordResolver {
-    fn drop(&mut self) {
-        if let Some(client_id) = self.client_id
-            && let Ok(core_mutex) = SharedCore::get_or_init()
-            && let Ok(mut guard) = core_mutex.lock()
-            && let Some(core) = guard.as_mut()
-        {
-            core.release_client(client_id);
-        }
     }
 }
 
@@ -370,7 +72,6 @@ impl SecretResolver for OnePasswordResolver {
     }
 
     fn supports_native_batch(&self) -> bool {
-        // 1Password SDK supports Secrets.ResolveAll
         true
     }
 
@@ -392,21 +93,22 @@ impl SecretResolver for OnePasswordResolver {
         self.resolve_with_config(request, &config).await
     }
 
+    /// Resolve every secret concurrently; the auth preflight runs once.
     async fn resolve_batch(
         &self,
         secrets: &HashMap<String, SecretSpec>,
     ) -> Result<HashMap<String, SecureSecret>, SecretError> {
-        if secrets.is_empty() {
-            return Ok(HashMap::new());
-        }
+        let futures: Vec<_> = secrets
+            .iter()
+            .map(|(name, spec)| async move {
+                let value = self.resolve(name, spec).await?;
+                Ok::<_, SecretError>((name.clone(), SecureSecret::new(value)))
+            })
+            .collect();
 
-        // Use Secrets.ResolveAll if HTTP mode is available
-        if self.client_id.is_some() {
-            return self.resolve_batch_http(secrets);
-        }
-
-        // Fallback to concurrent CLI calls
-        self.resolve_batch_cli(secrets).await
+        futures::future::try_join_all(futures)
+            .await
+            .map(|v| v.into_iter().collect())
     }
 }
 
@@ -574,71 +276,26 @@ esac
     }
 
     #[test]
-    fn test_http_mode_available_without_env() {
-        // Without OP_SERVICE_ACCOUNT_TOKEN, HTTP mode should not be available
-        // (unless already set in environment)
-        let result = OnePasswordResolver::http_mode_available();
-        // Just verify it returns a boolean without panicking
-        let _ = result;
-    }
-
-    #[test]
     fn test_resolver_provider_name() {
-        // Create a resolver in CLI mode (without WASM)
-        // If WASM is not available and token is not set, this should work
-        if (!wasm::onepassword_wasm_available()
-            || std::env::var("OP_SERVICE_ACCOUNT_TOKEN").is_err())
-            && let Ok(resolver) = OnePasswordResolver::try_new()
-        {
-            assert_eq!(resolver.provider_name(), "onepassword");
-        }
+        assert_eq!(OnePasswordResolver::new().provider_name(), "onepassword");
     }
 
     #[test]
     fn test_resolver_supports_native_batch() {
-        if (!wasm::onepassword_wasm_available()
-            || std::env::var("OP_SERVICE_ACCOUNT_TOKEN").is_err())
-            && let Ok(resolver) = OnePasswordResolver::try_new()
-        {
-            assert!(resolver.supports_native_batch());
-        }
-    }
-
-    #[test]
-    fn test_resolver_can_use_http_false_without_client() {
-        // A resolver without client_id should return false for can_use_http
-        if (!wasm::onepassword_wasm_available()
-            || std::env::var("OP_SERVICE_ACCOUNT_TOKEN").is_err())
-            && let Ok(resolver) = OnePasswordResolver::try_new()
-        {
-            assert!(!resolver.can_use_http());
-        }
+        assert!(OnePasswordResolver::new().supports_native_batch());
     }
 
     #[test]
     fn test_resolver_debug_output() {
-        if (!wasm::onepassword_wasm_available()
-            || std::env::var("OP_SERVICE_ACCOUNT_TOKEN").is_err())
-            && let Ok(resolver) = OnePasswordResolver::try_new()
-        {
-            let debug = format!("{resolver:?}");
-            assert!(debug.contains("OnePasswordResolver"));
-            // Should show mode as cli when no WASM client
-            assert!(debug.contains("cli") || debug.contains("http"));
-        }
+        let debug = format!("{:?}", OnePasswordResolver::new());
+        assert!(debug.contains("OnePasswordResolver"));
     }
 
     #[tokio::test]
     async fn test_resolve_batch_empty() {
-        if (!wasm::onepassword_wasm_available()
-            || std::env::var("OP_SERVICE_ACCOUNT_TOKEN").is_err())
-            && let Ok(resolver) = OnePasswordResolver::try_new()
-        {
-            let empty: HashMap<String, SecretSpec> = HashMap::new();
-            let result = resolver.resolve_batch(&empty).await;
-            assert!(result.is_ok());
-            assert!(result.unwrap().is_empty());
-        }
+        let empty: HashMap<String, SecretSpec> = HashMap::new();
+        let result = OnePasswordResolver::new().resolve_batch(&empty).await;
+        assert!(result.is_ok_and(|secrets| secrets.is_empty()));
     }
 
     #[test]
@@ -678,7 +335,7 @@ esac
                 ("OP_SERVICE_ACCOUNT_TOKEN", None),
             ],
             async {
-                let resolver = OnePasswordResolver::try_new().unwrap();
+                let resolver = OnePasswordResolver::new();
                 let secrets = HashMap::from([
                     (
                         "API_KEY".to_string(),
@@ -734,7 +391,7 @@ esac
                 (CREDENTIAL, Some("private-cache-sentinel")),
             ],
             async {
-                let resolver = OnePasswordResolver::try_new()?;
+                let resolver = OnePasswordResolver::new();
                 let spec = SecretSpec::new("op://vault/service/api_key");
                 assert!(resolver.resolve("API_KEY", &spec).await.is_err());
                 let secret = resolver
@@ -773,7 +430,7 @@ esac
                 ("OP_SERVICE_ACCOUNT_TOKEN", None),
             ],
             async {
-                let resolver = OnePasswordResolver::try_new().unwrap();
+                let resolver = OnePasswordResolver::new();
                 let secrets = HashMap::from([
                     ("A".to_string(), SecretSpec::new("op://vault/item/a")),
                     ("B".to_string(), SecretSpec::new("op://vault/item/b")),
@@ -820,7 +477,7 @@ esac
                 ("OP_SERVICE_ACCOUNT_TOKEN", None),
             ],
             async {
-                let resolver = OnePasswordResolver::try_new().unwrap();
+                let resolver = OnePasswordResolver::new();
                 let secrets = HashMap::from([
                     ("A".to_string(), SecretSpec::new("op://vault/item/a")),
                     ("B".to_string(), SecretSpec::new("op://vault/item/b")),
@@ -875,7 +532,7 @@ esac
                 ("OP_SERVICE_ACCOUNT_TOKEN", None),
             ],
             async {
-                let resolver = OnePasswordResolver::try_new().unwrap();
+                let resolver = OnePasswordResolver::new();
                 let secrets =
                     HashMap::from([("A".to_string(), SecretSpec::new("op://vault/item/a"))]);
                 resolver
@@ -899,7 +556,7 @@ esac
                 ("OP_SERVICE_ACCOUNT_TOKEN", None),
             ],
             async {
-                let resolver = OnePasswordResolver::try_new().unwrap();
+                let resolver = OnePasswordResolver::new();
                 let spec = SecretSpec::new("op://vault/item/a");
                 resolver.resolve("A", &spec).await.unwrap_err().to_string()
             },
@@ -922,7 +579,7 @@ esac
                 ("OP_SERVICE_ACCOUNT_TOKEN", None),
             ],
             async {
-                let resolver = OnePasswordResolver::try_new().unwrap();
+                let resolver = OnePasswordResolver::new();
                 let spec = SecretSpec::new("op://vault/item/password");
 
                 let result = resolver.resolve("missing-op", &spec).await;

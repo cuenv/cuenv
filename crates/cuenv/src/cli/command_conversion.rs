@@ -179,7 +179,7 @@ impl Commands {
                     all,
                 },
             }),
-            Self::Secrets { subcommand } => secrets_command(subcommand),
+            Self::Secrets { subcommand } => secrets_command(&subcommand),
             Self::Infrastructure { subcommand } => infrastructure_command(subcommand, environment),
             Self::Runtime { subcommand } => runtime_command(subcommand),
             Self::Tools { subcommand } => tools_command(&subcommand),
@@ -1040,16 +1040,10 @@ fn infrastructure_command(
     }
 }
 
-fn secrets_command(subcommand: SecretsCommands) -> Command {
+fn secrets_command(subcommand: &SecretsCommands) -> Command {
     match subcommand {
-        SecretsCommands::Setup {
-            provider,
-            wasm_url,
-            wasm_sha256,
-        } => Command::SecretsSetup {
-            provider,
-            wasm_url,
-            wasm_sha256,
+        SecretsCommands::Setup { provider } => Command::SecretsSetup {
+            provider: *provider,
         },
     }
 }

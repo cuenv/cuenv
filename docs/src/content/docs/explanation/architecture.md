@@ -455,21 +455,18 @@ The exec resolver's JSON command shape stays private inside
 `crates/secrets/src/resolvers/exec.rs`; callers configure it through
 `schema.#ExecSecret` rather than a public Rust constructor.
 `cuenv secrets setup` orchestration lives in
-`crates/cuenv/src/commands/secrets.rs`; setup output stays on the redacted
-print path and formats download sizes with deterministic integer math.
+`crates/cuenv/src/commands/secrets.rs`; it checks provider tooling and
+credentials without downloading anything, and its output stays on the redacted
+print path.
 
 ### cuenv-1password
 
-1Password secret resolution auto-selects between HTTP mode via the WASM SDK and
-CLI mode via the `op` command. Resolver mode selection, WASM client lifecycle,
-and HTTP batch resolution live in `crates/1password/src/secrets/resolver.rs`;
-WASM host-function imports, memory-offset conversion, and Unix-time conversion
-live in `crates/1password/src/secrets/core.rs` with checked/saturating integer
-boundaries. WASM initialization integration tests scope cache and SDK path
-environment fixtures through `temp_env` and return `Result` from fallible setup
-steps instead of using broad panic/expect lint allowances.
-CLI authentication preflight, signed-out bootstrap reads, and `op read`
-execution live in `crates/1password/src/secrets/cli.rs`.
+1Password secret resolution runs the `op` CLI. `OnePasswordResolver` in
+`crates/1password/src/secrets/resolver.rs` resolves a batch concurrently; CLI
+authentication preflight (one `op whoami` per credential scope), signed-out
+bootstrap reads, and `op read` execution live in
+`crates/1password/src/secrets/cli.rs`. There is no in-process SDK: the crate
+has no WASM runtime, so the `wasmtime` dependency tree is not part of cuenv.
 
 ### cuenv-events
 

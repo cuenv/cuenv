@@ -2,7 +2,7 @@
 //!
 //! The provider-backed resolvers (1Password, AWS, GCP, Infisical) are wired
 //! here — not in `cuenv-core` — so library consumers of core don't pull in
-//! the provider dependencies (including the 1Password extism WASM runtime).
+//! the provider dependencies.
 //! `install` registers a factory with `cuenv_secrets`; the registry (and any
 //! expensive provider initialization) is realized lazily on the first secret
 //! resolution (RFC-0006 phase 3b).
@@ -23,11 +23,9 @@ fn build_registry() -> SecretRegistry {
     let mut registry = SecretRegistry::with_builtins();
 
     #[cfg(feature = "1password")]
-    register_or_stub(&mut registry, "onepassword", || {
-        cuenv_1password::secrets::OnePasswordResolver::try_new()
-            .map(|r| Arc::new(r) as Arc<dyn SecretResolver>)
-            .map_err(|e| format!("Failed to initialize 1Password resolver: {e}"))
-    });
+    registry.register(Arc::new(
+        cuenv_1password::secrets::OnePasswordResolver::new(),
+    ));
 
     #[cfg(feature = "infisical")]
     register_or_stub(&mut registry, "infisical", || {
@@ -57,10 +55,7 @@ fn build_registry() -> SecretRegistry {
 /// A broken provider must not take down resolution for every other provider
 /// (the previous eager wiring failed the whole registry); users of the broken
 /// provider still get the real initialization error when they try to use it.
-#[cfg_attr(
-    not(any(feature = "1password", feature = "infisical", feature = "gcp")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "infisical", feature = "gcp")), allow(dead_code))]
 fn register_or_stub(
     registry: &mut SecretRegistry,
     provider: &'static str,

@@ -24,14 +24,6 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 futures = { workspace = true }
 
-# 1Password WASM SDK
-extism = "1.41.0"
-dirs = { workspace = true }
-getrandom = "0.3"
-chrono = { workspace = true, features = ["std", "clock"] }
-
 [dev-dependencies]
-reqwest = { workspace = true, features = ["blocking", "rustls-no-provider"] }
 temp-env = { workspace = true }
 tempfile = { workspace = true }
-rustls = { workspace = true }

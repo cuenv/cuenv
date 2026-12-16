@@ -9,6 +9,7 @@ use cuenv_ci::ir::{BuildStage, IntermediateRepresentation};
 use indexmap::IndexMap;
 
 const CUENV_SETUP_TASK: &str = "cuenv:contributor:cuenv.setup";
+const ONEPASSWORD_INSTALL_TASK: &str = "cuenv:contributor:1password.install";
 const ONEPASSWORD_SETUP_TASK: &str = "cuenv:contributor:1password.setup";
 
 /// Target platform configuration for release builds.
@@ -269,6 +270,15 @@ impl ReleaseWorkflowBuilder {
             .into_iter()
             .find(|task| task.id == ONEPASSWORD_SETUP_TASK);
         if let Some(task) = onepassword_task {
+            // The setup task checks the `op` CLI, so the install step (when the
+            // contributor has one) runs first.
+            if let Some(install) = ir
+                .sorted_phase_tasks(BuildStage::Setup)
+                .into_iter()
+                .find(|task| task.id == ONEPASSWORD_INSTALL_TASK)
+            {
+                steps.push(self.emitter.stage_renderer().render_task(install));
+            }
             steps.push(self.emitter.stage_renderer().render_task(task));
         }
 
@@ -297,6 +307,7 @@ impl ReleaseWorkflowBuilder {
                     GitHubActionsEmitter::required_permissions(ir.tasks.iter().filter(|task| {
                         task.phase == Some(BuildStage::Bootstrap)
                             || task.id == CUENV_SETUP_TASK
+                            || task.id == ONEPASSWORD_INSTALL_TASK
                             || task.id == ONEPASSWORD_SETUP_TASK
                     }));
                 // Uploading GitHub release assets uses GITHUB_TOKEN.
@@ -379,12 +390,17 @@ mod tests {
                 {
                     "id": "1password",
                     "tasks": [{
+                        "id": "1password.install",
+                        "label": "Install 1Password CLI",
+                        "priority": 19,
+                        "provider": {"github": {"uses": "1password/install-cli-action@v4.1.0"}}
+                    }, {
                         "id": "1password.setup",
                         "label": "Setup 1Password",
                         "priority": 20,
                         "command": "cuenv",
                         "args": ["secrets", "setup", "onepassword"],
-                        "dependsOn": ["cuenv.setup"],
+                        "dependsOn": ["cuenv.setup", "1password.install"],
                         "env": {"OP_SERVICE_ACCOUNT_TOKEN": "${OP_SERVICE_ACCOUNT_TOKEN}"},
                         "ci": {"github": {"permissions": {"id-token": "write"}}}
                     }]
@@ -408,6 +424,11 @@ mod tests {
                 .iter()
                 .any(|task| task.id == ONEPASSWORD_SETUP_TASK)
         );
+        assert!(
+            ir.tasks
+                .iter()
+                .any(|task| task.id == ONEPASSWORD_INSTALL_TASK)
+        );
 
         let workflow = ReleaseWorkflowBuilder::new(GitHubActionsEmitter::new()).build(&ir);
         let build = &workflow.jobs["build"];
@@ -430,6 +451,21 @@ mod tests {
                 Some(PermissionLevel::Write)
             );
         }
+        let position = |name: &str| {
+            publish
+                .steps
+                .iter()
+                .position(|step| step.name.as_deref() == Some(name))
+        };
+        let install = position("Install 1Password CLI").ok_or("1Password install is missing")?;
+        assert_eq!(
+            publish.steps[install].uses.as_deref(),
+            Some("1password/install-cli-action@v4.1.0")
+        );
+        assert!(
+            install < position("Setup 1Password").ok_or("1Password setup is missing")?,
+            "op must be installed before the setup check"
+        );
         let setup = publish
             .steps
             .iter()

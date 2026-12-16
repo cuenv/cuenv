@@ -123,12 +123,6 @@
         platformBuildInputs = with pkgs;
           [ libiconv ];
 
-        # 1Password WASM SDK (fetched for tests)
-        onepassword-wasm = pkgs.fetchurl {
-          url = "https://github.com/1Password/onepassword-sdk-go/raw/refs/tags/v0.3.1/internal/wasm/core.wasm";
-          hash = "sha256-hY3SBC679vUNDkpREjfUWAaQxC5mrPQhdYSuUKx+j2o=";
-        };
-
         rustsec-advisory-db = pkgs.runCommand "rustsec-advisory-db-sanitized"
           {
             src = advisory-db;
@@ -319,7 +313,6 @@
           strictDeps = true;
           nativeBuildInputs = (with pkgs; [ go pkg-config git ]) ++ [ cue-cli ];
           buildInputs = platformBuildInputs;
-          ONEPASSWORD_WASM_PATH = onepassword-wasm;
         };
 
         lockedCargoExtraArgs = "--locked";
@@ -342,9 +335,8 @@
         #
         # They also depend on nothing that changes with a release. Crane
         # replaces every build script with an empty one in the dummy source
-        # (`package.build` points at it), so the 1Password SDK and the tools
-        # only the CLI's own build script uses are not needed to compile
-        # dependencies.
+        # (`package.build` points at it), so the tools only the CLI's own build
+        # script uses are not needed to compile dependencies.
         # The source leaves out Cargo.lock: Crane copies the file it finds in the
         # source into the dummy one, so the release number would leak back in.
         depsOnlySource = toCraneSource (fs.difference sourceFileset ./Cargo.lock);
@@ -356,12 +348,9 @@
           buildInputs = platformBuildInputs;
           nativeBuildInputs = [ pkgs.pkg-config ];
         };
-        depsOnlyCommonArgs = builtins.removeAttrs commonArgs [
-          "ONEPASSWORD_WASM_PATH"
-        ];
         buildDepsOnly = depsCraneLib.buildDepsOnly;
 
-        workspaceCargoArtifacts = buildDepsOnly (depsOnlyCommonArgs // cargoArtifactsArgs // {
+        workspaceCargoArtifacts = buildDepsOnly (commonArgs // cargoArtifactsArgs // {
           cargoExtraArgs = workspaceAllFeaturesCargoExtraArgs;
           # Clippy consumes metadata, so building and linking release binaries
           # and test executables here only wastes compilation and cache space.
@@ -373,7 +362,7 @@
         # default codegen-units) so the workspace-wide nextest compile stays
         # within CI runner memory. The release binary keeps `[profile.release]`
         # (thin LTO).
-        workspaceCiCargoArtifacts = buildDepsOnly (depsOnlyCommonArgs // cargoArtifactsArgs // ciBuildArgs // {
+        workspaceCiCargoArtifacts = buildDepsOnly (commonArgs // cargoArtifactsArgs // ciBuildArgs // {
           cargoExtraArgs = workspaceAllFeaturesCargoExtraArgs;
           # One pass prepares regular and dev dependencies together. Crane's
           # default check/build/test sequence compiles them three times.
@@ -381,7 +370,7 @@
           buildPhaseCargoCommand = "cargoWithProfile test ${workspaceAllFeaturesCargoExtraArgs} --no-run";
         });
 
-        cuenvCargoArtifacts = buildDepsOnly (depsOnlyCommonArgs // cargoArtifactsArgs // {
+        cuenvCargoArtifacts = buildDepsOnly (commonArgs // cargoArtifactsArgs // {
           cargoExtraArgs = cuenvPackageCargoExtraArgs;
           # The package is smoke-tested after installation; its Rust tests have
           # dedicated checks and do not belong in a bootstrap dependency build.
@@ -578,7 +567,7 @@
           '';
         };
 
-        infrastructureE2eCargoArtifacts = buildDepsOnly (depsOnlyCommonArgs // cargoArtifactsArgs // ciBuildArgs // {
+        infrastructureE2eCargoArtifacts = buildDepsOnly (commonArgs // cargoArtifactsArgs // ciBuildArgs // {
           pname = "cuenv-infrastructure-e2e";
           cargoExtraArgs = infrastructureE2eCargoExtraArgs;
           doCheck = false;
@@ -889,8 +878,8 @@
             '';
             # Dependencies only, built from the version-pinned stand-in
             # workspace the host build uses, so the derivation (and its Cachix
-            # entry) is the same for every release. The 1Password SDK and the build
-            # scripts are not needed to compile them.
+            # entry) is the same for every release. The build scripts are not
+            # needed to compile them.
             releaseCargoArtifacts = releaseDepsCraneLib.buildDepsOnly (cargoArtifactsArgs // {
               pname = "cuenv-release-deps-${arch}";
               strictDeps = true;
@@ -911,7 +900,6 @@
             doInstallCargoArtifacts = false;
             doCheck = false;
             doNotPostBuildInstallCargoBinaries = true;
-            ONEPASSWORD_WASM_PATH = onepassword-wasm;
             buildPhaseCargoCommand = ''
               ${releaseZigEnv}
               ${releaseCargoCommand}
@@ -936,7 +924,7 @@
         # The SDK's setup hook exports the nixpkgs default into every build, so
         # the variable is set again in `preBuild`, which runs after the hooks.
         releaseDarwinTarget = "export MACOSX_DEPLOYMENT_TARGET=11.0";
-        releaseDarwinCargoArtifacts = depsCraneLib.buildDepsOnly (depsOnlyCommonArgs // cargoArtifactsArgs // {
+        releaseDarwinCargoArtifacts = depsCraneLib.buildDepsOnly (commonArgs // cargoArtifactsArgs // {
           preBuild = releaseDarwinTarget;
           pname = "cuenv-release-deps-darwin-arm64";
           cargoExtraArgs = cuenvPackageCargoExtraArgs;
