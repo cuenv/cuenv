@@ -16,7 +16,8 @@ pub mod progress;
 pub mod terminal;
 
 pub use model::{
-    CheckHandle, ContextReport, PipelineReport, PipelineStatus, TaskReport, TaskStatus,
+    CheckHandle, ContextReport, PipelineReport, PipelineStatus, REPORT_SCHEMA_VERSION,
+    ReportSelection, TaskReport, TaskStatus,
 };
 
 // Re-export commonly used types

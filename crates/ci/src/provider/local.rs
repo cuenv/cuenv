@@ -53,7 +53,9 @@ fn local_context(base_ref: Option<String>) -> CIContext {
         event: "manual".to_string(),
         ref_name: "current".to_string(),
         base_ref,
+        base_sha: None,
         sha: "current".to_string(),
+        metadata: std::collections::BTreeMap::new(),
     }
 }
 
@@ -161,17 +163,22 @@ mod tests {
 
     fn make_test_report() -> PipelineReport {
         PipelineReport {
+            schema_version: crate::report::REPORT_SCHEMA_VERSION.to_string(),
             version: "1.0".to_string(),
             project: "test".to_string(),
+            project_name: Some("test".to_string()),
             pipeline: "ci".to_string(),
+            selection: None,
             context: ContextReport {
                 provider: "local".to_string(),
                 event: "manual".to_string(),
                 ref_name: "current".to_string(),
                 base_ref: None,
+                base_sha: None,
                 sha: "abc123".to_string(),
                 changed_files: vec![],
                 no_base: None,
+                metadata: std::collections::BTreeMap::new(),
             },
             started_at: chrono::Utc::now(),
             completed_at: Some(chrono::Utc::now()),

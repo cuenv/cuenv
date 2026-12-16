@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Context information about the current CI environment.
@@ -14,8 +15,12 @@ pub struct CIContext {
     pub ref_name: String,
     /// The base ref for pull requests (e.g., "refs/heads/main").
     pub base_ref: Option<String>,
+    /// The base commit SHA for comparison, when explicitly known.
+    pub base_sha: Option<String>,
     /// The git commit SHA.
     pub sha: String,
+    /// Opaque correlation metadata supplied by the CI context.
+    pub metadata: BTreeMap<String, String>,
 }
 
 impl Default for CIContext {
@@ -25,7 +30,9 @@ impl Default for CIContext {
             event: String::from("manual"),
             ref_name: String::new(),
             base_ref: None,
+            base_sha: None,
             sha: String::new(),
+            metadata: BTreeMap::new(),
         }
     }
 }
@@ -65,6 +72,7 @@ mod tests {
             ref_name: "refs/heads/main".to_string(),
             base_ref: None,
             sha: "abc1234567890def".to_string(),
+            ..CIContext::default()
         };
         let display = format!("{ctx}");
         assert!(display.contains("github/push"));
@@ -81,6 +89,7 @@ mod tests {
             ref_name: "refs/heads/feature".to_string(),
             base_ref: Some("refs/heads/main".to_string()),
             sha: "abc".to_string(),
+            ..CIContext::default()
         };
         let display = format!("{ctx}");
         assert!(display.contains("gitlab/merge_request"));
@@ -95,6 +104,7 @@ mod tests {
             ref_name: "refs/heads/main".to_string(),
             base_ref: None,
             sha: "abc123".to_string(),
+            ..CIContext::default()
         };
         let ctx2 = ctx1.clone();
         assert_eq!(ctx1, ctx2);
@@ -126,6 +136,7 @@ mod tests {
             ref_name: "refs/pull/123/head".to_string(),
             base_ref: Some("refs/heads/main".to_string()),
             sha: "abc1234".to_string(),
+            ..CIContext::default()
         };
         assert_eq!(ctx.base_ref, Some("refs/heads/main".to_string()));
     }

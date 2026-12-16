@@ -148,6 +148,16 @@ impl Checkout {
             .is_ok_and(|head| head.to_string().eq_ignore_ascii_case(sha))
     }
 
+    /// The commit hash `HEAD` points to; `None` for an unborn branch or
+    /// unreadable `HEAD`.
+    #[must_use]
+    pub fn head_sha(&self) -> Option<String> {
+        self.repository()
+            .head_id()
+            .ok()
+            .map(|head| head.to_string())
+    }
+
     /// The files that differ between a starting point and `HEAD`; `None` when
     /// either side is missing, as it is past the edge of a shallow clone.
     ///

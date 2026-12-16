@@ -47,6 +47,9 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 uuid = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
+
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -6,8 +6,8 @@
 //! - Clear rejection for unsupported local runner flags
 
 use super::args::CiArgs;
-use crate::providers;
-use cuenv_ci::executor::{RunCiRequest, TaskSelection};
+use crate::providers::{self, ProviderOptions};
+use cuenv_ci::executor::{ReportSink, RunCiRequest, TaskSelection};
 use cuenv_ci::{discovery, executor};
 use cuenv_core::Result;
 
@@ -20,8 +20,12 @@ use cuenv_core::Result;
 ///
 /// Returns error if pipeline execution fails.
 pub async fn execute_runner(args: &CiArgs) -> Result<()> {
-    let provider = providers::detect_ci_provider(args.from.clone());
+    let provider = providers::resolve_ci_provider(ProviderOptions {
+        context_file: args.context_file.clone(),
+        from_ref: args.from.clone(),
+    })?;
     let effective_path = resolve_path_filter(&args.path)?;
+    let report_sink = resolve_report_sink(args);
 
     executor::run_ci(RunCiRequest {
         provider,
@@ -44,8 +48,20 @@ pub async fn execute_runner(args: &CiArgs) -> Result<()> {
             format: format.into(),
             destination: args.output.clone(),
         }),
+        report_sink,
     })
     .await
+}
+
+fn resolve_report_sink(args: &CiArgs) -> ReportSink {
+    if let Some(path) = &args.report_output {
+        return ReportSink::StrictFile(path.clone());
+    }
+    #[cfg(unix)]
+    if let Some(fd) = args.report_fd {
+        return ReportSink::StrictFd(fd);
+    }
+    ReportSink::Default
 }
 
 /// Resolve the path filter to be relative to the module root.
