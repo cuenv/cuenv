@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use crate::bridge::{SkippedDirectory, SkippedReason};
+use crate::module::{SkippedDirectory, SkippedReason};
 
 /// What a recursive walk decided.
 #[derive(Debug, Default)]

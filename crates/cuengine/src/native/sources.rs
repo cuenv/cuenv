@@ -15,7 +15,7 @@ use rscue_parser::ast::{
 
 use super::export::export_lenient;
 use super::paths::{CuePath, Lookup, lookup, parse_path};
-use crate::bridge::{
+use crate::module::{
     AncestorInstance, ImportedInstance, InstanceSources, SourcesRequest,
 };
 use crate::error::{CueEngineError, Result};

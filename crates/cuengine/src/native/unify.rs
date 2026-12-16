@@ -11,7 +11,7 @@ use rscue_loader::{
     DefaultCueLoader, LoadOptions, LoadResult, PackageLoader, PackageLoaderLoadArgsArgs,
 };
 
-use crate::bridge::UnifySource;
+use crate::module::UnifySource;
 use crate::error::{CueEngineError, Result};
 
 use super::declared_packages;

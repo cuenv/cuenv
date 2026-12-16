@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::bridge::{
+use crate::module::{
     InstanceFailures, InstanceText, ModuleEvalOptions, PackageScope, SkippedDirectories,
     UnifySource,
 };

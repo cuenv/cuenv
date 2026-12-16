@@ -31,17 +31,6 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup update
 ```
 
-**Missing Go (required for CUE engine):**
-
-The cuengine crate requires Go for the CUE evaluation bridge. Ensure Go 1.26+ is installed:
-
-```bash
-# Check Go version
-go version
-
-# Install via your package manager or https://go.dev/dl/
-```
-
 **OpenSSL/TLS errors:**
 
 ```bash

@@ -12,7 +12,6 @@ We welcome contributions to cuenv! This guide will help you get started with con
 - Rust 1.100.0+ (install via [rustup](https://rustup.rs/))
 - Git for version control
 - Nix (optional, for reproducible development environment)
-- Go 1.26+ (for CUE engine development)
 
 ### Development Setup
 
@@ -215,7 +214,7 @@ use std::path::Path;
 ///
 /// # Errors
 ///
-/// Returns any evaluation or deserialization error emitted by the Go bridge.
+/// Returns any evaluation or deserialization error emitted by the CUE evaluator.
 ///
 /// # Examples
 ///
@@ -286,7 +285,7 @@ cuenv exec -- cargo test -p cuenv --test nix_flake_hook --test nix_flake_path --
 
 The full flake gate runs the workspace nextest suite, BDD scenarios (including
 failure on undefined or skipped steps), all-feature
-Rustdoc tests, Cuetty's ignored PTY tests, the Go bridge scaling test, and the
+Rustdoc tests, Cuetty's ignored PTY tests, and the
 ignored infrastructure suites against local test services. To run every test,
 also execute these host-only partitions in the Nix development shell:
 
@@ -348,14 +347,13 @@ When adding new features:
 4. **Document**: Update relevant documentation
 5. **Performance**: Consider performance implications
 
-### Working with FFI
+### Working with the CUE evaluator
 
-For changes to the CUE engine FFI:
+For changes to CUE evaluation:
 
-1. **Go Side**: Update `crates/cuengine/bridge.go`
-2. **Rust Side**: Update `crates/cuengine/src/lib.rs`
-3. **Test Both**: Ensure both Go and Rust tests pass
-4. **Memory Safety**: Verify proper memory management
+1. **Evaluator**: Update `crates/rscue/*` and add a test beside the change
+2. **Engine**: Update `crates/cuengine/src/native/` if cuenv needs new information
+3. **Test**: Run `cargo test -p cuengine` and compare against plain `cue export`
 
 ## Documentation Contributions
 

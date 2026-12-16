@@ -18,7 +18,7 @@
 
 ## Project Overview
 
-cuenv is a CUE-powered environment management and task orchestration system built in Rust with a Go FFI bridge for CUE evaluation. It provides type-safe environments with runtime secret resolution and parallel task execution with content-aware caching.
+cuenv is a CUE-powered environment management and task orchestration system built in Rust with rscue, a Rust CUE evaluator that lives in this repository (`crates/rscue`), for CUE evaluation. It provides type-safe environments with runtime secret resolution and parallel task execution with content-aware caching.
 
 ## Coding Standards
 
@@ -101,7 +101,8 @@ If a change does not match one of the required full-flake triggers, keep the che
 
 | Crate                                       | Path                         | Purpose                                                        |
 | ------------------------------------------- | ---------------------------- | -------------------------------------------------------------- |
-| **cuengine**                                | `crates/cuengine`            | Go-Rust FFI bridge for CUE evaluation                          |
+| **cuengine**                                | `crates/cuengine`            | CUE module evaluation on rscue: sources, positions, references |
+| **rscue-\***                                | `crates/rscue/*`             | Rust CUE evaluator (parser, loader, evaluator, export); own version line |
 | **cuenv-manifest**                          | `crates/manifest`            | DTO crate (depends only on cuenv-task-graph): config, env, secret, task, CI, lockfile types  |
 | **cuenv-core**                              | `crates/core`                | Environment resolution, errors, contributors, shared logic     |
 | **cuenv-secrets**                           | `crates/secrets`             | Secret resolver trait, registry, and redaction                 |
@@ -133,7 +134,7 @@ If a change does not match one of the required full-flake triggers, keep the che
 ### Key Data Flow
 
 1. CLI parses args -> loads `env.cue`.
-2. CUE evaluated via Go FFI bridge (cuengine).
+2. CUE evaluated in process on rscue (cuengine).
 3. Deserialized to Rust types (`Project`, `Env`, `Tasks`).
 4. Task graph built with cuenv-task-graph (petgraph-based dependency resolution).
 5. Tasks executed with hermetic isolation and caching (cuenv-task-exec).
@@ -207,8 +208,8 @@ cuenv exec -- cargo test -p cuengine
 # Integration tests
 cuenv exec -- cargo test --test integration_tests
 
-# FFI edge cases
-cuenv exec -- cargo test --test ffi_edge_cases
+# Edge cases
+cuenv exec -- cargo test --test edge_case_tests
 
 # Benchmarks (60+ seconds)
 cuenv task bench
@@ -242,14 +243,15 @@ nix flake check -L --accept-flake-config
 ## Requirements
 
 - **Rust**: MSRV 1.100.0 (Edition 2024)
-- **Go**: 1.26+ with CGO enabled (for cuengine FFI; see `crates/cuengine/go.mod`)
+- **Go**: only for the test oracle (`cue` CLI) and the infrastructure test providers; cuenv itself needs no Go toolchain
 - **Nix**: Optional but recommended for reproducible builds
 
 ## Key Files
 
 - `Cargo.toml` - Workspace configuration
-- `crates/cuengine/bridge.go` - Go FFI implementation
-- `crates/cuengine/src/lib.rs` - Rust FFI wrapper
+- `crates/cuengine/src/native/` - module evaluation, meta and references on rscue
+- `crates/cuengine/src/module.rs` - options, results and entry points
+- `crates/rscue/` - the CUE evaluator
 - `crates/manifest/src/` - Configuration types (re-exported from `cuenv_core::manifest`)
 - `crates/task-exec/src/` - Task graph and execution engine
 - `examples/env-basic/env.cue` - Test configuration
@@ -277,6 +279,5 @@ Rules the commands enforce or leave to you:
 ## Troubleshooting
 
 - **Build appears frozen**: Expected, builds take 90+ seconds initially.
-- **Go FFI tests fail**: Expected without CGO environment.
 - **cargo-audit/cargo-deny not found**: both ship in the Nix devShell (`nix develop`).
 - **Rust edition errors**: Requires Rust 1.100.0+ (Edition 2024).

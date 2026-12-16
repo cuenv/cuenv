@@ -28,8 +28,8 @@ pub fn convert_engine_error(err: cuengine::CueEngineError) -> cuenv_core::Error 
         cuengine::CueEngineError::Configuration { message } => {
             cuenv_core::Error::configuration(with_input_hints(message))
         }
-        cuengine::CueEngineError::Ffi { function, message } => {
-            cuenv_core::Error::ffi(function, message)
+        cuengine::CueEngineError::Timeout { message } => {
+            cuenv_core::Error::configuration(message)
         }
         cuengine::CueEngineError::CueParse {
             path,

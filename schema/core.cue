@@ -41,7 +41,7 @@ package schema
 	cache?: {#Cache}
 	release?: {#Release}
 	// Named tasks and groups derive fully-qualified runtime names from their
-	// field labels. Sequences are handled by the Go bridge because list element
+	// field labels. Sequences are named by cuengine because list element
 	// aliases are not implemented in CUE yet.
 	// Every task, group, service and image is stamped with the project it
 	// belongs to, so a reference to one from another project carries where it

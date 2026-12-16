@@ -1,11 +1,7 @@
-//! Integration tests for Go-Rust FFI bridge
-//!
-//! These tests focus on memory management, concurrency safety,
-//! and proper resource cleanup across the FFI boundary.
+//! Integration tests for module evaluation: concurrency, repeated calls and
+//! cleanup after errors.
 
-use cuengine::CStringPtr;
 use std::error::Error;
-use std::ffi::CString;
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
@@ -18,48 +14,14 @@ fn create_module(root: &Path) -> TestResult {
     fs::create_dir_all(root.join("cue.mod"))?;
     fs::write(
         root.join("cue.mod/module.cue"),
-        "module: \"test.example/ffi@v0\"\nlanguage: version: \"v0.14.1\"\n",
+        "module: \"test.example/example@v0\"\nlanguage: version: \"v0.14.1\"\n",
     )?;
     Ok(())
 }
 
-/// Test that `CStringPtr` properly handles memory across FFI boundary
-#[test]
-#[allow(unsafe_code)]
-fn test_cstring_ptr_raii_memory_management() -> TestResult {
-    // Create multiple CStringPtr instances to test RAII
-    let test_strings = vec!["test1", "test2", "test3", "longer test string", ""];
-
-    for test_str in test_strings {
-        let wrapper = c_allocated_cstring_ptr(test_str)?;
-
-        // Use the string
-        // SAFETY: the helper returns an owned, non-null C string copied from test_str.
-        let converted = unsafe { wrapper.to_str()? };
-        assert_eq!(converted, test_str);
-
-        // wrapper automatically frees memory when dropped here
-    }
-
-    // If we get here without crashes, RAII is working correctly
-    Ok(())
-}
-
-#[allow(unsafe_code)]
-fn c_allocated_cstring_ptr(value: &str) -> TestResult<CStringPtr> {
-    let c_string = CString::new(value)?;
-    // SAFETY: c_string.as_ptr() is a valid, null-terminated C string for the
-    // duration of this call, and strdup returns a C-allocated copy.
-    let ptr = unsafe { libc::strdup(c_string.as_ptr()) };
-    assert!(!ptr.is_null(), "libc::strdup returned null");
-    // SAFETY: ptr was allocated by strdup, is non-null, and is transferred to
-    // CStringPtr so Drop frees it through the FFI string-free boundary.
-    Ok(unsafe { CStringPtr::new(ptr) })
-}
-
 /// Test concurrent access to FFI functions to ensure thread safety
 #[test]
-fn test_concurrent_ffi_access() -> TestResult {
+fn test_concurrent_evaluation() -> TestResult {
     const NUM_THREADS: usize = 8;
     const CALLS_PER_THREAD: usize = 10;
 
@@ -119,7 +81,7 @@ env: {
 
 /// Repeated evaluations must return the current input after each change.
 #[test]
-fn test_repeated_ffi_calls_return_current_data() -> TestResult {
+fn test_repeated_calls_return_current_data() -> TestResult {
     let temp_dir = TempDir::new()?;
     create_module(temp_dir.path())?;
 
@@ -151,7 +113,7 @@ env: {{
 
 /// Test FFI error handling with various invalid inputs
 #[test]
-fn test_ffi_error_handling_edge_cases() -> TestResult {
+fn test_error_handling_edge_cases() -> TestResult {
     let temp_dir = TempDir::new()?;
     create_module(temp_dir.path())?;
     fs::write(
@@ -178,7 +140,7 @@ fn test_ffi_error_handling_edge_cases() -> TestResult {
 
 /// Test FFI with unusual directory structures
 #[test]
-fn test_ffi_with_complex_directory_structure() -> TestResult {
+fn test_with_complex_directory_structure() -> TestResult {
     let temp_dir = TempDir::new()?;
 
     // Create nested directory structure
@@ -226,7 +188,7 @@ env: {
 
 /// Test that FFI cleanup works correctly even when errors occur
 #[test]
-fn test_ffi_cleanup_on_errors() -> TestResult {
+fn test_cleanup_on_errors() -> TestResult {
     let temp_dir = TempDir::new()?;
     create_module(temp_dir.path())?;
 
@@ -276,7 +238,7 @@ fn test_ffi_cleanup_on_errors() -> TestResult {
 
 /// Test FFI performance characteristics
 #[test]
-fn test_ffi_performance_characteristics() -> TestResult {
+fn test_performance_characteristics() -> TestResult {
     let temp_dir = TempDir::new()?;
     create_module(temp_dir.path())?;
 

@@ -7,7 +7,7 @@ This page documents the public APIs of cuenv's Rust crates. For schema definitio
 
 ## cuengine
 
-The CUE evaluation engine crate provides the interface to evaluate CUE configurations through the Go FFI bridge.
+The CUE evaluation engine crate provides the interface to evaluate CUE configurations in process, on rscue.
 
 ### `evaluate_module` (Recommended)
 
@@ -96,7 +96,7 @@ field skips the injection. `None` keeps the behaviour every existing caller
 relies on (the field is `tasks`); `Some("")` turns the injection off, so a
 caller that evaluates something other than a cuenv project does not depend on
 cuenv's task shape. The injection itself (and the project detection) is still
-cuenv-specific code in the bridge; see the design specification's next steps.
+cuenv-specific code in cuengine; see the design specification's next steps.
 
 **Unification.** `unify` takes `UnifySource { dir, module_root }` entries.
 Each directory's instance of the evaluated package is unified into the
@@ -196,15 +196,6 @@ use std::path::Path;
 
 let json = cuengine::evaluate_cue_package(Path::new("./project"), "cuenv")?;
 let manifest: Project = cuengine::evaluate_cue_package_typed(Path::new("./project"), "cuenv")?;
-```
-
-### `get_bridge_version`
-
-Fetches the Go bridge version string for diagnostics:
-
-```rust
-let version = cuengine::get_bridge_version()?;
-println!("bridge reports {version}");
 ```
 
 ## cuenv-core
@@ -492,7 +483,7 @@ use cuenv_core::Error;
 | Variant         | Description                            |
 | --------------- | -------------------------------------- |
 | `Configuration` | Configuration parsing/validation error |
-| `Eval`          | CUE evaluation or FFI error             |
+| `Eval`          | CUE evaluation error                    |
 | `Io`            | I/O operation failure                  |
 | `Task`          | Task execution error                   |
 | `Secret`        | Secret resolution error                |

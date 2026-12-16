@@ -17,7 +17,7 @@ use rscue_parser::ast::{
 
 use super::refs;
 use super::render::relative_file;
-use crate::bridge::FieldMeta;
+use crate::module::FieldMeta;
 
 /// Everything meta extraction needs to know about one evaluated instance.
 pub(super) struct InstanceMeta<'a> {

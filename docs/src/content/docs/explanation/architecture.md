@@ -18,10 +18,10 @@ cuenv is built as a layered system with clear separation of concerns:
 │       (Shared types, environment, hooks, task execution)    │
 ├─────────────────────────────────────────────────────────────┤
 │                       cuengine                              │
-│              (CUE evaluation via Go FFI)                    │
+│            (CUE evaluation, in process)                     │
 ├─────────────────────────────────────────────────────────────┤
-│                    Go CUE Runtime                           │
-│              (cuelang.org/go/cue)                           │
+│                  rscue (crates/rscue)                       │
+│       (parser, loader, evaluator, export in Rust)           │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -29,32 +29,21 @@ cuenv is built as a layered system with clear separation of concerns:
 
 ### cuengine
 
-The CUE evaluation engine providing a safe Rust interface to the Go-based CUE evaluator.
+The CUE evaluation engine: module evaluation on rscue, the Rust CUE evaluator in this repository.
 
 **Key responsibilities:**
 
-- FFI bridge between Rust and Go
-- Safe memory management with RAII wrappers
-- CUE expression evaluation
+- Loading and evaluating the instances of a CUE module in process
+- Source positions and references of evaluated values
+- Structured errors, with diagnostics that are safe to show
 
 **Notable features:**
 
 - `evaluate_module()` - Module-wide CUE evaluation for efficient cross-project operations
 - `evaluate_cue_package()` - Single-directory evaluation
-- `CStringPtr` - RAII wrapper for C strings returned from FFI
-- Response envelope parsing with structured error handling
+- Safe diagnostics for failed instances (unresolved imports, files that do not parse)
 
-Cuengine FFI tests keep allocator-backed `CStringPtr` fixtures behind local
-unsafe allowances and explicit safety comments instead of file-level
-`unsafe_code` suppressions, so each raw-pointer boundary stays visible at the
-call site. The production cuengine crate follows the same rule: raw Go bridge
-calls, bridge-owned string wrapping, and string extraction carry local lint
-expectations with reasons instead of crate-wide `unsafe_code`,
-`missing_safety_doc`, or `missing_panics_doc` allowances.
-The Nix `cue-bridge` build must compile every non-test Go source file, not just
-`bridge.go`, because bridge metadata and value conversion helpers live in
-additional Go files beside the exported C archive entrypoints, while
-`bridge_test.go` cannot be part of the c-archive build.
+Cuengine has no unsafe code and no build script: it needs no Go toolchain.
 
 ```rust
 use std::path::Path;
@@ -217,7 +206,7 @@ ordered-output checks, and PATH-line lookup on fallible helpers instead of
 parent/module-level unwrap allowances or raw stderr skip messages. Nix runtime
 integration tests keep fixture setup, state/cache/runtime directory creation,
 `CARGO_BIN_EXE_cuenv` command construction, and Nix-hook retries behind
-fallible helpers so they can skip missing-Nix or sandboxed-FFI cases quietly
+fallible helpers so they can skip missing-Nix cases quietly
 without deprecated test harness APIs, file-level unwrap/expect, or raw stderr
 allowances.
 
@@ -539,74 +528,15 @@ Cargo lockfile parsing keeps workspace member discovery in
 Workspace error tests keep the crate `Result` alias coverage on a genuinely
 fallible conversion, so they do not need module-level lint suppression.
 
-## FFI Bridge
+## CUE evaluation
 
-The Go-Rust FFI bridge is a critical component enabling CUE evaluation from Rust.
-
-### Go Side (bridge.go)
-
-```go
-// Exported functions callable from Rust
-//export cue_eval_package
-func cue_eval_package(pathPtr *C.char, packagePtr *C.char) *C.char
-
-//export cue_free_string
-func cue_free_string(ptr *C.char)
-
-//export cue_bridge_version
-func cue_bridge_version() *C.char
-```
-
-### Rust Side (cuengine)
-
-```rust
-// FFI declarations
-extern "C" {
-    fn cue_eval_package(path: *const c_char, package: *const c_char) -> *mut c_char;
-    fn cue_free_string(ptr: *mut c_char);
-    fn cue_bridge_version() -> *mut c_char;
-}
-```
-
-### Response Envelope
-
-All FFI responses use a structured JSON envelope:
-
-```json
-{
-  "version": "1.0.0",
-  "ok": {
-    /* evaluation result */
-  },
-  "error": null
-}
-```
-
-Or on error:
-
-```json
-{
-  "version": "1.0.0",
-  "ok": null,
-  "error": {
-    "code": "LOAD_INSTANCE",
-    "message": "failed to load CUE instance",
-    "hint": "Check that the package exists"
-  }
-}
-```
-
-### Error Codes
-
-| Code                 | Description                    |
-| -------------------- | ------------------------------ |
-| `INVALID_INPUT`      | Invalid input parameters       |
-| `LOAD_INSTANCE`      | Failed to load CUE instance    |
-| `BUILD_VALUE`        | Failed to build CUE value      |
-| `ORDERED_JSON`       | JSON serialization failed      |
-| `PANIC_RECOVER`      | Recovered from Go panic        |
-| `JSON_MARSHAL_ERROR` | JSON marshaling failed         |
-| `REGISTRY_INIT`      | Registry initialization failed |
+cuenv evaluates CUE in process with rscue (`crates/rscue`): a parser, a package
+loader that understands CUE modules and registries, an evaluator and a JSON
+exporter, all in Rust. `cuengine` drives them: it loads the target directories
+in batches, evaluates each batch, exports every instance, and collects the
+source positions and references the rest of cuenv reads. Go `cue` remains a
+test oracle only: `cue export` and `cue eval` must accept every cuenv example
+and fixture, which `ci.schema-compat` checks.
 
 ## Caching Architecture
 

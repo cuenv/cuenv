@@ -8,7 +8,6 @@ This guide covers the development workflow for contributing to cuenv itself.
 ## Prerequisites
 
 - **Rust** 1.100.0+ via [rustup](https://rustup.rs/)
-- **Go** 1.26+ for the CUE evaluation bridge
 - **Nix** (recommended) for reproducible development environment
 - **Git** for version control
 
@@ -33,7 +32,6 @@ direnv allow
 The Nix shell provides:
 
 - Rust toolchain with clippy, rustfmt, and rust-analyzer
-- Go for the CUE bridge
 - All required system dependencies
 - Development tools (treefmt, cargo-nextest, etc.)
 
@@ -60,10 +58,10 @@ cuenv task build
 ```
 cuenv/
 ├── crates/
-│   ├── cuengine/           # CUE evaluation engine (Rust + Go FFI)
+│   ├── cuengine/           # CUE evaluation for cuenv, on rscue
 │   │   ├── src/            # Rust source
-│   │   ├── bridge*.go      # Go FFI bridge package
 │   │   └── tests/
+│   ├── rscue/              # Rust CUE evaluator (parser, loader, evaluator, export)
 │   ├── cuenv-core/         # Core types and utilities
 │   ├── cuenv/              # CLI application
 │   ├── cuenv-workspaces/   # Workspace management
@@ -201,41 +199,30 @@ does not run it or an invariant the README promises, or when a source file the
 README names no longer exists. Set `QUINT_DRIFT_BASE=origin/main` to also list
 modelled files a branch changed without touching their spec.
 
-## Working with FFI
+## Working with CUE evaluation
 
-The cuengine crate uses FFI to call Go from Rust.
+cuenv evaluates CUE in process on rscue, the Rust CUE evaluator in `crates/rscue`.
+There is no Go toolchain and no foreign function interface. `crates/cuengine` is the
+layer cuenv talks to: it loads a module, evaluates each instance, and returns the JSON
+together with field source positions and reference provenance.
 
-### Building the Go Bridge
+### Where things live
 
-The Go bridge is built automatically during `cargo build` via a build script.
+- `crates/rscue/*`: the evaluator. It has its own version line and follows the same lints as the rest of the workspace.
+- `crates/cuengine/src/native/`: module evaluation, `meta` (field source positions), `refs` (reference provenance), `unify` (value-level unify and `_name` injection) and `failures` (diagnostics for instances that do not load).
+- `crates/cuengine/src/module.rs`: options, results and the public entry points.
 
-**Manual build:**
+### Development tips
 
-```bash
-cd crates/cuengine
-go build -buildmode=c-archive -o libcue_bridge.a $(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' | sort)
-```
+1. **Plain CUE stays the contract**: every cuenv project must evaluate with plain `cue export` and `cue eval`. The `cue` CLI is only a test oracle.
+2. **Positions and references**: consumers read definition positions through `FieldMeta`; `rscue-evaluator` computes them in `graph.rs` (`annotate_origins`).
+3. **Differential checks**: compare `cuenv task --path <dir> --package examples` output against `cue export` when touching evaluation.
 
-### FFI Development Tips
+### Changing the evaluator
 
-1. **Memory Safety**: All C strings from Go must be freed with `cue_free_string`
-2. **Error Handling**: The bridge uses a JSON envelope for structured errors
-3. **Thread Safety**: `CStringPtr` is intentionally `!Send + !Sync`
-4. **CUE Value Traversal**: Build and post-process values from one `cue.Context`
-   sequentially. `cue.Value` APIs such as `Fields`, `Decode`, and
-   `ReferencePath` can update shared evaluator caches even when the caller only
-   reads data.
-5. **Testing**: Test both Go and Rust sides when modifying the bridge
-
-### Modifying the Bridge
-
-When changing the FFI interface:
-
-1. Update `crates/cuengine/bridge.go`
-2. Keep helper code in sibling `crates/cuengine/*.go` files so the build script includes every non-test Go source
-3. Update `crates/cuengine/src/lib.rs`
-4. Ensure error codes match on both sides
-5. Add tests for new functionality
+1. Make the change in `crates/rscue/*` and add a test next to it.
+2. Expose what cuengine needs from `rscue-evaluator` (`FieldInfo`, `EvalOptions`) rather than parsing text.
+3. Run `cargo test -p cuengine` and the CLI smoke tests under `examples/`.
 
 ## Documentation
 
@@ -271,7 +258,7 @@ bun run build
 # Enable debug logging
 RUST_LOG=debug cargo run -- task build
 
-# Trace level for FFI debugging
+# Trace level for evaluation debugging
 RUST_LOG=cuengine=trace cargo run -- env print
 ```
 
@@ -287,22 +274,11 @@ lldb target/debug/cuenv
 
 ### Common Issues
 
-**Go bridge build fails:**
+**Evaluation differs from `cue export`:**
 
-```bash
-# Ensure Go is in PATH
-go version
-
-# Clean and rebuild
-cargo clean
-cargo build
-```
-
-**FFI panics:**
-
-- Check that Go code doesn't panic without recovery
-- Verify memory isn't double-freed
-- Enable trace logging to see FFI calls
+- Run `cue export` in the same directory and diff the JSON.
+- Set `CUENV_EVAL_TIMEOUT` if a large module needs more than the default 60 seconds.
+- Enable trace logging with `RUST_LOG=cuengine=trace`.
 
 ## Release Process
 

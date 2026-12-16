@@ -11,7 +11,7 @@ use rscue_loader::{
 
 use super::export::export_lenient;
 use super::render::{concreteness_errors, hard_errors, render_errors};
-use crate::bridge::ModuleDependencyVersion;
+use crate::module::ModuleDependencyVersion;
 use crate::error::{CueEngineError, Result};
 
 /// Evaluates one explicitly named file in its original module. Unlike a

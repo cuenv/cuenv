@@ -1,30 +1,14 @@
-//! Safe interface to the CUE evaluation bridge.
+//! Module evaluation: the options a caller gives, the result it gets back,
+//! and the entry points that run the evaluation on rscue.
 
-// Local type alias for internal use
 use crate::Result;
 use crate::error::CueEngineError as Error;
 
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::ffi::{CStr, CString, OsStr};
-use std::marker::PhantomData;
-use std::os::raw::c_char;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::ffi::OsStr;
+use std::path::Path;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
-
-// Bridge error codes - keep in sync with Go side constants
-// These match the constants defined in bridge.go
-pub const ERROR_CODE_INVALID_INPUT: &str = "INVALID_INPUT";
-pub const ERROR_CODE_LOAD_INSTANCE: &str = "LOAD_INSTANCE";
-pub const ERROR_CODE_BUILD_VALUE: &str = "BUILD_VALUE";
-pub const ERROR_CODE_ANALYSIS: &str = "ANALYSIS_FAILED";
-const ERROR_CODE_ORDERED_JSON: &str = "ORDERED_JSON";
-pub const ERROR_CODE_PANIC_RECOVER: &str = "PANIC_RECOVER";
-const ERROR_CODE_JSON_MARSHAL: &str = "JSON_MARSHAL_ERROR";
-const ERROR_CODE_REGISTRY_INIT: &str = "REGISTRY_INIT";
-const ERROR_CODE_DEPENDENCY_RES: &str = "DEPENDENCY_RESOLUTION";
-pub const BRIDGE_PROTOCOL_VERSION: &str = "bridge/1";
 
 /// Environment variable that sets the module evaluation timeout, in whole seconds.
 ///
@@ -35,203 +19,6 @@ pub const EVAL_TIMEOUT_ENV_VAR: &str = "CUENV_EVAL_TIMEOUT";
 
 /// Module evaluation timeout used when [`EVAL_TIMEOUT_ENV_VAR`] is unset or empty.
 pub const DEFAULT_MODULE_EVAL_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Error response from the Go bridge
-#[derive(Debug, Deserialize, Serialize)]
-pub struct BridgeError {
-    pub code: String,
-    pub message: String,
-    pub hint: Option<String>,
-    /// The instances that could not be evaluated, with the diagnostics of
-    /// their errors that are safe to show without the CUE message.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub failures: Vec<crate::error::FailedInstance>,
-}
-
-/// Structured response envelope from the Go bridge. `Payload` is what the
-/// `ok` member holds; [`serde::de::IgnoredAny`] reads only the envelope.
-///
-/// The payload is read in the same pass as the envelope, so a response is
-/// scanned once and its text is never copied.
-#[derive(Debug, Deserialize)]
-pub struct BridgeEnvelope<Payload = serde::de::IgnoredAny> {
-    pub version: String,
-    pub ok: Option<Payload>,
-    pub error: Option<BridgeError>,
-}
-
-/// RAII wrapper for C strings returned from FFI
-/// Ensures proper cleanup when the wrapper goes out of scope
-///
-/// This type is intentionally !Send and !Sync, keeping each owned bridge
-/// allocation on the thread that received it.
-pub struct CStringPtr {
-    ptr: *mut c_char,
-    // Marker to make this type !Send + !Sync
-    _marker: PhantomData<*const ()>,
-}
-
-impl CStringPtr {
-    /// Creates a new wrapper from a raw pointer
-    ///
-    /// # Safety
-    ///
-    /// `ptr` must be null or the original pointer to a live C allocation
-    /// accepted by `cue_free_string` (`free`). The entire NUL-terminated
-    /// string, including its terminator, must lie within that allocation and
-    /// occupy fewer than `isize::MAX` bytes. The caller transfers exclusive
-    /// ownership of the allocation to the wrapper, must not access or free
-    /// it while the wrapper owns it, and must not use the pointer after the
-    /// wrapper drops it.
-    ///
-    /// # FFI Contract
-    ///
-    /// This function expects that the Go side:
-    /// - Returns either null or a valid C string pointer
-    /// - Allocates C memory that must be freed with `cue_free_string`
-    /// - Does not modify the memory after returning the pointer
-    #[expect(
-        unsafe_code,
-        reason = "Required to take ownership of C strings returned by the Go bridge"
-    )]
-    pub const unsafe fn new(ptr: *mut c_char) -> Self {
-        Self {
-            ptr,
-            _marker: PhantomData,
-        }
-    }
-
-    /// Checks if the wrapped pointer is null
-    #[must_use]
-    pub const fn is_null(&self) -> bool {
-        self.ptr.is_null()
-    }
-
-    /// Converts the C string to a Rust &str
-    ///
-    /// # Safety
-    ///
-    /// The wrapped pointer must be non-null and point to a readable,
-    /// NUL-terminated C string contained in one allocation, including its
-    /// terminator, and occupying fewer than `isize::MAX` bytes. Its memory must
-    /// not be modified during the lifetime of the returned `&str`. The string
-    /// need not be valid UTF-8; this method checks that before returning a `&str`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the C string contains invalid UTF-8
-    ///
-    /// # Panics
-    ///
-    /// In debug builds, a null pointer triggers a diagnostic assertion. Calling
-    /// this method with a null pointer violates its safety requirements in all builds.
-    #[expect(
-        unsafe_code,
-        reason = "Required to expose a borrowed str from the wrapped C string"
-    )]
-    pub unsafe fn to_str(&self) -> Result<&str> {
-        debug_assert!(
-            !self.is_null(),
-            "Attempted to convert null pointer to string"
-        );
-
-        let cstr = {
-            #[expect(
-                unsafe_code,
-                reason = "Required to borrow the validated C string pointer"
-            )]
-            // SAFETY: The caller guarantees a non-null, readable C string whose
-            // contents remain unchanged for the lifetime of the returned borrow.
-            unsafe {
-                CStr::from_ptr(self.ptr)
-            }
-        };
-        cstr.to_str().map_err(|e| {
-            Error::ffi(
-                "cue_eval_module",
-                format!("failed to convert C string to UTF-8: {e}"),
-            )
-        })
-    }
-}
-
-impl Drop for CStringPtr {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            #[expect(
-                unsafe_code,
-                reason = "Required to free strings allocated by the Go bridge"
-            )]
-            // SAFETY: `new` requires an exclusively owned C allocation that
-            // can be freed by the bridge. Drop transfers that allocation once.
-            unsafe {
-                cue_free_string(self.ptr);
-            }
-        }
-    }
-}
-
-// The marker keeps ownership of a bridge allocation confined to one thread.
-
-// Real FFI for normal builds
-#[cfg(not(docsrs))]
-#[link(name = "cue_bridge")]
-#[expect(unsafe_code, reason = "Required for Go bridge FFI declarations")]
-unsafe extern "C" {
-    fn cue_eval_file(file_path: *const c_char) -> *mut c_char;
-    fn cue_eval_module(
-        module_root: *const c_char,
-        package_name: *const c_char,
-        options_json: *const c_char,
-    ) -> *mut c_char;
-    fn cue_module_dependency_version(
-        module_root: *const c_char,
-        dependency_path: *const c_char,
-    ) -> *mut c_char;
-    fn cue_instance_sources(
-        module_root: *const c_char,
-        directory: *const c_char,
-        package_name: *const c_char,
-        options_json: *const c_char,
-    ) -> *mut c_char;
-    fn cue_free_string(s: *mut c_char);
-    fn cue_bridge_version() -> *mut c_char;
-}
-
-// Stub FFI for documentation builds - these satisfy the compiler but panic if called
-#[cfg(docsrs)]
-unsafe fn cue_eval_file(_: *const c_char) -> *mut c_char {
-    panic!("FFI not available in documentation builds")
-}
-
-#[cfg(docsrs)]
-unsafe fn cue_eval_module(_: *const c_char, _: *const c_char, _: *const c_char) -> *mut c_char {
-    panic!("FFI not available in documentation builds")
-}
-
-#[cfg(docsrs)]
-unsafe fn cue_module_dependency_version(_: *const c_char, _: *const c_char) -> *mut c_char {
-    panic!("FFI not available in documentation builds")
-}
-
-// The C ABI of the bridge function it stands in for.
-#[cfg(docsrs)]
-unsafe extern "C" fn cue_instance_sources(
-    _: *const c_char,
-    _: *const c_char,
-    _: *const c_char,
-    _: *const c_char,
-) -> *mut c_char {
-    panic!("FFI not available in documentation builds")
-}
-
-#[cfg(docsrs)]
-unsafe fn cue_free_string(_: *mut c_char) {}
-
-#[cfg(docsrs)]
-unsafe fn cue_bridge_version() -> *mut c_char {
-    panic!("FFI not available in documentation builds")
-}
 
 /// Options for module evaluation
 #[derive(Debug, Clone, Default, Serialize)]
@@ -584,15 +371,6 @@ pub struct AncestorInstance {
     pub fields: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
-struct ModuleEvalWorker {
-    c_module_root: CString,
-    c_package: CString,
-    c_options: CString,
-    module_root: PathBuf,
-    instance_text: InstanceText,
-    span: tracing::Span,
-}
-
 /// Evaluates CUE instances in a module and returns results with optional source metadata
 ///
 /// This function evaluates CUE files in a module using native CUE loading patterns:
@@ -648,7 +426,6 @@ struct ModuleEvalWorker {
     fields(
         module_root = %module_root.display(),
         package_name = package_name,
-        operation_id = %uuid::Uuid::new_v4(),
     ),
     level = "info",
     skip(options)
@@ -659,37 +436,53 @@ pub fn evaluate_module(
     options: Option<&ModuleEvalOptions>,
 ) -> Result<ModuleResult> {
     tracing::info!("Starting module-wide CUE evaluation");
-    if std::env::var_os("CUENGINE_NATIVE").is_some() {
-        return crate::native::evaluate_module(module_root, package_name, options);
-    }
     let start_time = Instant::now();
     let timeout = evaluation_timeout()?;
 
-    let c_module_root = path_to_cstring(module_root, "cue_eval_module", "module root")?;
-    let c_package = str_to_cstring(package_name, "cue_eval_module", "package name")?;
-    let c_options = options_to_cstring(options)?;
-    let worker = ModuleEvalWorker {
-        c_module_root,
-        c_package,
-        c_options,
-        module_root: module_root.to_path_buf(),
-        instance_text: options.map_or_default(|options| options.instance_text),
-        span: tracing::Span::current(),
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<ModuleResult>>(1);
+    let worker_root = module_root.to_path_buf();
+    let worker_package = package_name.to_owned();
+    let worker_options = options.cloned();
+    let span = tracing::Span::current();
+    std::thread::spawn(move || {
+        let _entered = span.enter();
+        let result = crate::native::evaluate_module(
+            &worker_root,
+            &worker_package,
+            worker_options.as_ref(),
+        );
+        let _ = sender.send(result);
+    });
+
+    let module_result = match receiver.recv_timeout(timeout) {
+        Ok(inner) => inner?,
+        Err(RecvTimeoutError::Timeout) => {
+            tracing::error!(
+                timeout_secs = timeout.as_secs(),
+                module_root = %module_root.display(),
+                package_name,
+                "CUE evaluation timed out"
+            );
+            return Err(Error::timeout(format!(
+                "CUE evaluation timed out after {}s for module {}; set {EVAL_TIMEOUT_ENV_VAR} to a larger number of seconds to allow more time",
+                timeout.as_secs(),
+                module_root.display()
+            )));
+        }
+        Err(RecvTimeoutError::Disconnected) => {
+            return Err(Error::timeout(
+                "CUE evaluation worker thread disconnected unexpectedly".to_owned(),
+            ));
+        }
     };
-
-    let rx = spawn_module_eval_worker(worker);
-    let module_result = receive_module_eval_result(
-        &rx,
-        &ModuleEvalWait {
-            module_root,
-            package_name,
-            timeout,
-        },
-    )?;
-    log_module_eval_success(&module_result, start_time);
-
+    tracing::info!(
+        total_duration_ms = start_time.elapsed().as_millis(),
+        instance_count = module_result.instances.len(),
+        "Module evaluation completed successfully"
+    );
     Ok(module_result)
 }
+
 
 /// Read the validated evaluation budget from [`EVAL_TIMEOUT_ENV_VAR`].
 ///
@@ -729,378 +522,16 @@ fn parse_module_eval_timeout(value: Option<&OsStr>) -> Result<Duration> {
     }
 }
 
-fn spawn_module_eval_worker(worker: ModuleEvalWorker) -> Receiver<Result<ModuleResult>> {
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<ModuleResult>>(1);
-
-    std::thread::spawn(move || {
-        let result = worker.run();
-        let _ = tx.send(result);
-    });
-
-    rx
-}
-
-impl ModuleEvalWorker {
-    fn run(self) -> Result<ModuleResult> {
-        let _entered = self.span.enter();
-        let json_str = call_ffi_eval_module(&self.c_module_root, &self.c_package, &self.c_options)?;
-        let envelope =
-            parse_bridge_envelope::<ModuleResult>(&json_str, "Failed to parse module result")?;
-        let response = ModuleResponse {
-            envelope,
-            text: &json_str,
-        };
-        process_bridge_response(response, &self.module_root, self.instance_text)
+/// Rejects a path an evaluation cannot name: one with an interior NUL or
+/// that is not UTF-8.
+fn require_text_path(path: &Path, what: &str) -> Result<()> {
+    match path.to_str() {
+        Some(text) if !text.contains('\0') => Ok(()),
+        _ => Err(Error::configuration(format!(
+            "Invalid {what} path {}: it contains a NUL byte or is not UTF-8",
+            path.display()
+        ))),
     }
-}
-
-struct ModuleEvalWait<'module_eval_wait> {
-    module_root: &'module_eval_wait Path,
-    package_name: &'module_eval_wait str,
-    timeout: Duration,
-}
-
-fn receive_module_eval_result(
-    rx: &Receiver<Result<ModuleResult>>,
-    wait: &ModuleEvalWait<'_>,
-) -> Result<ModuleResult> {
-    match rx.recv_timeout(wait.timeout) {
-        Ok(inner) => inner,
-        Err(RecvTimeoutError::Timeout) => {
-            tracing::error!(
-                timeout_secs = wait.timeout.as_secs(),
-                module_root = %wait.module_root.display(),
-                package_name = wait.package_name,
-                "CUE evaluation timed out"
-            );
-            Err(Error::ffi(
-                "cue_eval_module",
-                format!(
-                    "CUE evaluation timed out after {}s for module {}; set {EVAL_TIMEOUT_ENV_VAR} to a larger number of seconds to allow more time",
-                    wait.timeout.as_secs(),
-                    wait.module_root.display()
-                ),
-            ))
-        }
-        Err(RecvTimeoutError::Disconnected) => Err(Error::ffi(
-            "cue_eval_module",
-            "CUE evaluation worker thread disconnected unexpectedly".to_string(),
-        )),
-    }
-}
-
-fn log_module_eval_success(module_result: &ModuleResult, start_time: Instant) {
-    tracing::info!(
-        total_duration_ms = start_time.elapsed().as_millis(),
-        instance_count = module_result.instances.len(),
-        "Module evaluation completed successfully"
-    );
-}
-
-/// Convert a path to a `CString` for FFI.
-fn path_to_cstring(path: &Path, fn_name: &'static str, param_name: &str) -> Result<CString> {
-    let Some(path_str) = path.to_str() else {
-        tracing::error!("{} path is not valid UTF-8: {:?}", param_name, path);
-        return Err(Error::configuration(format!(
-            "Invalid {param_name} path: not UTF-8"
-        )));
-    };
-    str_to_cstring(path_str, fn_name, param_name)
-}
-
-/// Convert a string to a `CString` for FFI.
-fn str_to_cstring(s: &str, fn_name: &'static str, param_name: &str) -> Result<CString> {
-    CString::new(s).map_err(|e| {
-        tracing::error!("Failed to convert {} to C string: {}", param_name, e);
-        Error::ffi(fn_name, format!("Invalid {param_name}: {e}"))
-    })
-}
-
-/// Serialize options to JSON `CString` for FFI.
-fn options_to_cstring(options: Option<&ModuleEvalOptions>) -> Result<CString> {
-    let options_json = options.map_or_else(
-        || "{}".to_string(),
-        |o| serde_json::to_string(o).unwrap_or_else(|_| "{}".to_string()),
-    );
-    str_to_cstring(&options_json, "cue_eval_module", "options")
-}
-
-/// Call the FFI function and return the JSON string result.
-fn call_ffi_eval_module(
-    c_module_root: &CString,
-    c_package: &CString,
-    c_options: &CString,
-) -> Result<String> {
-    tracing::debug!("Calling FFI function cue_eval_module");
-    let ffi_start = Instant::now();
-
-    let result_ptr = {
-        #[expect(
-            unsafe_code,
-            reason = "Required to call the Go CUE module evaluation bridge"
-        )]
-        // SAFETY: cue_eval_module is an FFI function that:
-        // - Takes three valid C string pointers (guaranteed by CString::as_ptr())
-        // - Returns either null or a valid pointer to a C string
-        // - The returned pointer must be freed with cue_free_string
-        unsafe {
-            cue_eval_module(
-                c_module_root.as_ptr(),
-                c_package.as_ptr(),
-                c_options.as_ptr(),
-            )
-        }
-    };
-
-    tracing::debug!(
-        ffi_duration_ms = ffi_start.elapsed().as_millis(),
-        "FFI call completed"
-    );
-
-    let result = bridge_owned_c_string(result_ptr);
-    extract_ffi_string_with_null_message(
-        &result,
-        "cue_eval_module",
-        "Module evaluation returned null",
-    )
-}
-
-/// Parse the JSON envelope from the Go bridge, reading the payload of its
-/// `ok` member as `Payload` in the same pass.
-///
-/// A response that does not read as `Payload` is told apart from one with a
-/// broken envelope or an incompatible protocol version, so each reports its
-/// own cause. `payload_failure` names the payload in the former.
-fn parse_bridge_envelope<Payload: DeserializeOwned>(
-    json_str: &str,
-    payload_failure: &str,
-) -> Result<BridgeEnvelope<Payload>> {
-    match serde_json::from_str::<BridgeEnvelope<Payload>>(json_str) {
-        Ok(envelope) => {
-            validate_bridge_protocol(&envelope.version)?;
-            Ok(envelope)
-        }
-        Err(payload_error) => {
-            let shape = serde_json::from_str::<BridgeEnvelope>(json_str).map_err(|e| {
-                tracing::error!(
-                    response_bytes = json_str.len(),
-                    "Failed to parse JSON envelope from Go bridge"
-                );
-                Error::ffi(
-                    "cue_eval_module",
-                    format!("Invalid JSON envelope from Go bridge: {e}"),
-                )
-            })?;
-            validate_bridge_protocol(&shape.version)?;
-            tracing::error!(
-                response_bytes = json_str.len(),
-                "Failed to parse bridge payload"
-            );
-            Err(Error::ffi(
-                "cue_eval_module",
-                format!("{payload_failure}: {payload_error}"),
-            ))
-        }
-    }
-}
-
-fn validate_bridge_protocol(version: &str) -> Result<()> {
-    if version == BRIDGE_PROTOCOL_VERSION {
-        return Ok(());
-    }
-
-    Err(Error::ffi(
-        "cue_eval_module",
-        format!(
-            "Unsupported CUE bridge protocol version {version}; expected {BRIDGE_PROTOCOL_VERSION}"
-        ),
-    ))
-}
-
-/// An accepted module evaluation response and the text it was read from.
-struct ModuleResponse<'response> {
-    envelope: BridgeEnvelope<ModuleResult>,
-    text: &'response str,
-}
-
-/// Process the bridge response and return the module result.
-fn process_bridge_response(
-    response: ModuleResponse<'_>,
-    module_root: &Path,
-    instance_text: InstanceText,
-) -> Result<ModuleResult> {
-    let ModuleResponse {
-        envelope,
-        text: json_str,
-    } = response;
-    if let Some(bridge_error) = envelope.error {
-        return Err(handle_bridge_error(bridge_error, module_root));
-    }
-
-    let mut result = envelope.ok.ok_or_else(|| {
-        tracing::error!("Bridge envelope has neither 'ok' nor 'error' field");
-        Error::ffi(
-            "cue_eval_module",
-            "Invalid bridge response: missing both 'ok' and 'error' fields".to_string(),
-        )
-    })?;
-
-    if instance_text == InstanceText::Kept {
-        result.instance_text = instance_texts(json_str).ok_or_else(|| {
-            Error::ffi(
-                "cue_eval_module",
-                "Failed to read the exported text of the instances".to_string(),
-            )
-        })?;
-    }
-    Ok(result)
-}
-
-/// The exported text of each instance of an accepted response, exactly as CUE
-/// wrote it.
-fn instance_texts(json_str: &str) -> Option<std::collections::HashMap<String, String>> {
-    let ok = crate::json_span::member(json_str, "ok")?;
-    let instances = crate::json_span::member(ok, "instances")?;
-    Some(
-        crate::json_span::members(instances)?
-            .into_iter()
-            .map(|(path, text)| (path, text.to_string()))
-            .collect(),
-    )
-}
-
-/// Handle a bridge error and convert it to our error type.
-fn handle_bridge_error(bridge_error: BridgeError, module_root: &Path) -> Error {
-    tracing::error!(error_code = bridge_error.code, "Module evaluation failed");
-
-    // A hint explains how to call the bridge correctly (option names and
-    // values), so it belongs with configuration errors only. Evaluation
-    // errors carry every CUE error with its position in the message; their
-    // hints are not shown to the end user. Value-bearing diagnostics must never
-    // enter raw tracing sinks, which do not apply application redaction.
-    let with_hint = |bridge_error: BridgeError| {
-        bridge_error
-            .hint
-            .map(|hint| format!("{}. {hint}", bridge_error.message))
-            .unwrap_or(bridge_error.message)
-    };
-
-    match bridge_error.code.as_str() {
-        ERROR_CODE_INVALID_INPUT | ERROR_CODE_REGISTRY_INIT => {
-            Error::configuration(with_hint(bridge_error))
-        }
-        ERROR_CODE_LOAD_INSTANCE | ERROR_CODE_BUILD_VALUE | ERROR_CODE_DEPENDENCY_RES => {
-            Error::cue_parse_failed(module_root, bridge_error.message, bridge_error.failures)
-        }
-        ERROR_CODE_ORDERED_JSON | ERROR_CODE_PANIC_RECOVER | ERROR_CODE_JSON_MARSHAL => {
-            Error::ffi("cue_eval_module", with_hint(bridge_error))
-        }
-        _ => Error::ffi("cue_eval_module", with_hint(bridge_error)),
-    }
-}
-
-/// Extract a string from an FFI result wrapper.
-pub fn extract_ffi_string(wrapper: &CStringPtr, fn_name: &'static str) -> Result<String> {
-    extract_ffi_string_with_null_message(wrapper, fn_name, &format!("{fn_name} returned null"))
-}
-
-fn extract_ffi_string_with_null_message(
-    wrapper: &CStringPtr,
-    fn_name: &'static str,
-    null_message: &str,
-) -> Result<String> {
-    if wrapper.is_null() {
-        tracing::error!("{} returned null pointer", fn_name);
-        return Err(Error::ffi(fn_name, null_message.to_string()));
-    }
-
-    {
-        #[expect(
-            unsafe_code,
-            reason = "Required to read a non-null bridge-owned C string"
-        )]
-        // SAFETY: `new` requires a live, immutable C string and the null case was
-        // rejected above. The returned borrow cannot outlive `wrapper`.
-        unsafe {
-            wrapper.to_str()
-        }
-    }
-    .map(String::from)
-}
-
-pub fn bridge_owned_c_string(ptr: *mut c_char) -> CStringPtr {
-    #[expect(
-        unsafe_code,
-        reason = "Required to wrap bridge-owned C string pointers for RAII cleanup"
-    )]
-    // SAFETY: All callers pass a null pointer or a C allocation returned by
-    // the bridge, which transfers ownership without retaining a mutable alias.
-    unsafe {
-        CStringPtr::new(ptr)
-    }
-}
-
-/// Gets the bridge version information from the Go side
-///
-/// This function returns version information about the Go FFI bridge,
-/// including the protocol version and Go runtime version.
-///
-/// # Errors
-///
-/// Returns an error if:
-/// - The FFI call fails
-/// - The returned string is not valid UTF-8
-///
-/// # Returns
-/// String containing bridge version information (e.g., "bridge/1 (Go go1.21.1)")
-pub fn get_bridge_version() -> Result<String> {
-    tracing::debug!("Getting bridge version information");
-
-    let version_ptr = {
-        #[expect(
-            unsafe_code,
-            reason = "Required to call the Go bridge version function"
-        )]
-        // SAFETY: cue_bridge_version is an FFI function that:
-        // - Takes no parameters
-        // - Returns either null or a valid pointer to a C string
-        // - The returned pointer must be freed with cue_free_string
-        unsafe {
-            cue_bridge_version()
-        }
-    };
-
-    let version_wrapper = bridge_owned_c_string(version_ptr);
-
-    let bridge_version = extract_ffi_string(&version_wrapper, "cue_bridge_version")?;
-
-    tracing::info!(bridge_version = bridge_version, "Retrieved bridge version");
-    Ok(bridge_version)
-}
-
-fn process_bridge_json<T: DeserializeOwned>(
-    json_str: &str,
-    module_root: &Path,
-    function_name: &'static str,
-) -> Result<T> {
-    let envelope = parse_bridge_envelope::<T>(json_str, "Failed to parse bridge response payload")
-        .map_err(|err| match err {
-            Error::Ffi { message, .. } => Error::ffi(function_name, message),
-            err => err,
-        })?;
-    if let Some(bridge_error) = envelope.error {
-        return match handle_bridge_error(bridge_error, module_root) {
-            Error::Ffi { message, .. } => Err(Error::ffi(function_name, message)),
-            err => Err(err),
-        };
-    }
-
-    envelope.ok.ok_or_else(|| {
-        Error::ffi(
-            function_name,
-            "Invalid bridge response: missing both 'ok' and 'error' fields".to_string(),
-        )
-    })
 }
 
 /// Evaluate one CUE file using its original module and imports, without
@@ -1110,43 +541,8 @@ fn process_bridge_json<T: DeserializeOwned>(
 ///
 /// Returns an error if the file cannot be loaded, evaluated, or exported.
 pub fn evaluate_cue_file(file_path: &Path) -> Result<serde_json::Value> {
-    if std::env::var_os("CUENGINE_NATIVE").is_some() {
-        return crate::native::evaluate_cue_file(file_path);
-    }
-    const FUNCTION_NAME: &str = "cue_eval_file";
-    let path = path_to_cstring(file_path, FUNCTION_NAME, "file path")?;
-    let timeout = evaluation_timeout()?;
-    let owned_path = file_path.to_path_buf();
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let result_ptr = {
-            #[expect(unsafe_code, reason = "Required to call the Go file-evaluation bridge")]
-            // SAFETY: the path is a valid C string and the returned string is
-            // owned by the caller and released by `bridge_owned_c_string`.
-            unsafe {
-                cue_eval_file(path.as_ptr())
-            }
-        };
-        let result = bridge_owned_c_string(result_ptr);
-        let evaluated = extract_ffi_string(&result, FUNCTION_NAME)
-            .and_then(|json| process_bridge_json(&json, &owned_path, FUNCTION_NAME));
-        let _ = sender.send(evaluated);
-    });
-    match receiver.recv_timeout(timeout) {
-        Ok(result) => result,
-        Err(RecvTimeoutError::Timeout) => Err(Error::ffi(
-            FUNCTION_NAME,
-            format!(
-                "CUE file evaluation timed out after {}s for {}; set {EVAL_TIMEOUT_ENV_VAR} to a larger number of seconds to allow more time",
-                timeout.as_secs(),
-                file_path.display()
-            ),
-        )),
-        Err(RecvTimeoutError::Disconnected) => Err(Error::ffi(
-            FUNCTION_NAME,
-            "CUE file evaluation worker thread disconnected unexpectedly".to_string(),
-        )),
-    }
+    require_text_path(file_path, "file")?;
+    crate::native::evaluate_cue_file(file_path)
 }
 
 /// Read dependency version metadata from `cue.mod/module.cue`.
@@ -1158,36 +554,15 @@ pub fn module_dependency_version(
     module_root: &Path,
     dependency_path: &str,
 ) -> Result<ModuleDependencyVersion> {
-    if std::env::var_os("CUENGINE_NATIVE").is_some() {
-        return crate::native::module_dependency_version(module_root, dependency_path);
-    }
-    const FUNCTION_NAME: &str = "cue_module_dependency_version";
-    let c_module_root = path_to_cstring(module_root, FUNCTION_NAME, "module root")?;
-    let c_dependency_path = str_to_cstring(dependency_path, FUNCTION_NAME, "dependency path")?;
-
-    let result_ptr = {
-        #[expect(
-            unsafe_code,
-            reason = "Required to call the Go module-dependency bridge"
-        )]
-        // SAFETY: cue_module_dependency_version takes valid C strings and returns a
-        // heap-allocated C string owned by the caller.
-        unsafe {
-            cue_module_dependency_version(c_module_root.as_ptr(), c_dependency_path.as_ptr())
-        }
-    };
-    let result = bridge_owned_c_string(result_ptr);
-    let json_str = extract_ffi_string(&result, FUNCTION_NAME)?;
-    process_bridge_json(&json_str, module_root, FUNCTION_NAME)
+    crate::native::module_dependency_version(module_root, dependency_path)
 }
 
-/// List the files the CUE instance of `package_name` in `directory` is built
-/// from. The instance is loaded but neither built nor evaluated.
+/// List the files the CUE instance in `directory` is built from. The
+/// instance is loaded but neither built nor evaluated.
 ///
 /// # Errors
 ///
-/// Returns an error if an argument is not a valid C string or the instance
-/// cannot be loaded.
+/// Returns an error if the instance cannot be loaded.
 pub fn instance_sources(
     module_root: &Path,
     directory: &Path,
@@ -1215,46 +590,14 @@ pub fn instance_sources(
 ///
 /// # Errors
 ///
-/// Returns an error if an argument is not a valid C string, a field path is
-/// not a CUE path, or the instance cannot be loaded.
+/// Returns an error if a field path is not a CUE path or the instance cannot
+/// be loaded.
 pub fn instance_sources_with(
     module_root: &Path,
     directory: &Path,
     request: SourcesRequest<'_>,
 ) -> Result<InstanceSources> {
-    if std::env::var_os("CUENGINE_NATIVE").is_some() {
-        return crate::native::instance_sources_with(module_root, directory, request);
-    }
-    const FUNCTION_NAME: &str = "cue_instance_sources";
-    let c_module_root = path_to_cstring(module_root, FUNCTION_NAME, "module root")?;
-    let c_directory = path_to_cstring(directory, FUNCTION_NAME, "directory")?;
-    let c_package_name = str_to_cstring(request.package_name, FUNCTION_NAME, "package name")?;
-    let options = if request.fields.is_empty() {
-        String::new()
-    } else {
-        serde_json::json!({ "fields": request.fields }).to_string()
-    };
-    let c_options = str_to_cstring(&options, FUNCTION_NAME, "options")?;
-
-    let result_ptr = {
-        #[expect(
-            unsafe_code,
-            reason = "Required to call the Go instance-sources bridge"
-        )]
-        // SAFETY: cue_instance_sources takes valid C strings and returns a
-        // heap-allocated C string owned by the caller.
-        unsafe {
-            cue_instance_sources(
-                c_module_root.as_ptr(),
-                c_directory.as_ptr(),
-                c_package_name.as_ptr(),
-                c_options.as_ptr(),
-            )
-        }
-    };
-    let result = bridge_owned_c_string(result_ptr);
-    let json_str = extract_ffi_string(&result, FUNCTION_NAME)?;
-    process_bridge_json(&json_str, module_root, FUNCTION_NAME)
+    crate::native::instance_sources_with(module_root, directory, request)
 }
 
 /// Convenience wrapper around `evaluate_module` for single-directory evaluation.
@@ -1285,9 +628,8 @@ pub fn instance_sources_with(
     level = "info"
 )]
 pub fn evaluate_cue_package(dir_path: &Path, package_name: &str) -> Result<String> {
-    // Validate before canonicalizing so interior NULs and non-UTF-8 paths are
-    // rejected consistently with the bridge's other path arguments.
-    path_to_cstring(dir_path, "cue_eval_module", "directory")?;
+    // Reject interior NULs and non-UTF-8 paths before touching the file system.
+    require_text_path(dir_path, "directory")?;
     let directory = std::fs::canonicalize(dir_path).map_err(|error| {
         Error::configuration(format!(
             "Cannot resolve CUE package directory {}: {error}",
@@ -1441,10 +783,45 @@ where
     })
 }
 
-#[cfg(test)]
-#[path = "tests.rs"]
-mod tests;
 
 #[cfg(test)]
-#[path = "bridge_trace_tests.rs"]
-mod bridge_trace_tests;
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn an_unset_timeout_is_the_default() {
+        assert_eq!(
+            parse_module_eval_timeout(None).ok(),
+            Some(DEFAULT_MODULE_EVAL_TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn a_blank_timeout_is_the_default() {
+        let blank = OsString::from("  ");
+        assert_eq!(
+            parse_module_eval_timeout(Some(&blank)).ok(),
+            Some(DEFAULT_MODULE_EVAL_TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn a_timeout_is_a_positive_number_of_seconds() {
+        let seconds = OsString::from(" 120 ");
+        assert_eq!(
+            parse_module_eval_timeout(Some(&seconds)).ok(),
+            Some(Duration::from_secs(120))
+        );
+        for invalid in ["0", "-1", "1.5", "soon"] {
+            let value = OsString::from(invalid);
+            assert!(parse_module_eval_timeout(Some(&value)).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_path_with_a_nul_byte_is_refused() {
+        assert!(require_text_path(Path::new("a\0b"), "file").is_err());
+        assert!(require_text_path(Path::new("a/b"), "file").is_ok());
+    }
+}

@@ -1596,7 +1596,6 @@ dependencies = [
  "criterion",
  "cuenv-core",
  "cuenv-vcs",
- "libc",
  "proptest",
  "rscue-core",
  "rscue-evaluator",
@@ -1608,7 +1607,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tracing",
- "uuid",
 ]
 
 [[package]]

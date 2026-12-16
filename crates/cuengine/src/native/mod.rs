@@ -27,7 +27,7 @@ use rscue_loader::{
     PackageLoaderLoadArgsArgs,
 };
 
-use crate::bridge::{InstanceFailures, InstanceText, ModuleResult, SkippedDirectory};
+use crate::module::{InstanceFailures, InstanceText, ModuleResult, SkippedDirectory};
 use crate::error::{CueEngineError, FailedInstance, Result};
 
 use directories::{
@@ -51,7 +51,7 @@ const BATCH_SIZE: usize = 48;
 pub fn evaluate_module(
     module_root: &Path,
     package_name: &str,
-    options: Option<&crate::bridge::ModuleEvalOptions>,
+    options: Option<&crate::module::ModuleEvalOptions>,
 ) -> Result<ModuleResult> {
     let plan = Plan::new(module_root, package_name, options)?;
     Evaluation::new(&plan).run()
@@ -88,7 +88,7 @@ struct Outcome {
     present: HashMap<String, Vec<String>>,
     failures: Vec<Failure>,
     mismatches: Vec<String>,
-    meta: HashMap<String, crate::bridge::FieldMeta>,
+    meta: HashMap<String, crate::module::FieldMeta>,
 }
 
 struct Evaluation<'plan> {
@@ -571,7 +571,7 @@ fn empty_result(skipped: Vec<SkippedDirectory>) -> ModuleResult {
 }
 
 fn reason_name(directory: &SkippedDirectory) -> &'static str {
-    use crate::bridge::SkippedReason;
+    use crate::module::SkippedReason;
     match directory.reason {
         SkippedReason::Dot => "dot",
         SkippedReason::Underscore => "underscore",
