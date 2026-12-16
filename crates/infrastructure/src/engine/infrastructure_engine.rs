@@ -49,6 +49,10 @@ use futures::StreamExt as _;
 /// MessagePack encoding of null, used for absent prior/planned states.
 const NULL_MESSAGE_PACK: [u8; 1] = [0xc0];
 
+/// How many independent operations an apply runs at once, as Terraform's
+/// default `-parallelism`.
+const APPLY_PARALLELISM: usize = 10;
+
 /// How much a failure to start providers together matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Warming {
@@ -2048,6 +2052,16 @@ impl InfrastructureEngine {
             data_sources: DataSourceExecution::new(plan),
             data_source_plans: &plan.data_sources,
             on_event,
+            // Reads that wait for an apply, and ephemeral resources that
+            // must stay open and be renewed between operations, are
+            // ordered against every operation: those runs keep to one.
+            parallelism: if plan.ephemeral.is_empty()
+                && plan.data_sources.iter().all(|read| !read.deferred)
+            {
+                APPLY_PARALLELISM
+            } else {
+                1
+            },
         };
         if let Err(error) = self.execute(runner, &mut execution).await {
             execution.run.abandon(execution.on_event);
@@ -2097,7 +2111,11 @@ impl InfrastructureEngine {
                 .or_default() += 1;
         }
         let mut verified_reads = execution.data_sources.values.len();
-        for (index, scheduled) in schedule.operations.iter().enumerate() {
+        let mut next = 0;
+        while next < schedule.operations.len() {
+            let index = next;
+            let scheduled = &schedule.operations[index];
+            next += 1;
             if execution.run.is_skipped(index) {
                 execution
                     .data_sources
@@ -2161,6 +2179,17 @@ impl InfrastructureEngine {
                 continue;
             }
             self.record_refreshed(execution, &mut refreshed).await?;
+            let batch = self.concurrent_batch(execution, index);
+            if batch.len() > 1 {
+                next = index + batch.len();
+                if let Some(error) = self
+                    .run_batch(runner, execution, &mut remaining, &batch)
+                    .await?
+                {
+                    return Err(error);
+                }
+                continue;
+            }
             // A replacement starts with its delete and finishes with its
             // create, which may be some operations later.
             if operation.starts_change() {
@@ -2180,47 +2209,12 @@ impl InfrastructureEngine {
                     },
                 )
                 .await;
-            let Err(failure) = outcome else {
-                execution.run.finished(index);
-                settle(&mut remaining, &change.address);
-                if operation.completes_change() {
-                    execution.data_sources.finished(&change.address);
-                    execution.progress.completed += 1;
-                    (execution.on_event)(ApplyEvent::Finished {
-                        address: change.address.clone(),
-                        action: change.action,
-                    });
-                    // New outputs exist: check them before anything else changes.
-                    if self.declares_outputs(&change.address) {
-                        self.verify_or_halt(execution, &remaining, &change.address)
-                            .await?;
-                    }
-                }
-                continue;
-            };
-            let continues = failure.continues();
-            execution.data_sources.failed(&change.address);
-            execution
-                .run
-                .aborted(index, failure.aftermath(operation.kind));
-            let error = self.interrupted_or(
-                failure.into_error(),
-                InterruptedOperation {
-                    address: &change.address,
-                    progress: execution.progress,
-                    on_event: execution.on_event,
-                },
-            );
-            if !continues || self.cancellation().is_stop_requested() {
-                if operation.starts_change() || operation.completes_change() {
-                    (execution.on_event)(ApplyEvent::Failed {
-                        address: change.address.clone(),
-                        action: change.action,
-                    });
-                }
+            if let OperationEnding::Abort(error) = self
+                .finish_operation(execution, &mut remaining, Finished { index, outcome })
+                .await?
+            {
                 return Err(error);
             }
-            execution.run.failed(index, error, execution.on_event);
         }
         self.record_refreshed(execution, &mut refreshed).await?;
         if execution.run.is_halted() {
@@ -2264,6 +2258,214 @@ impl InfrastructureEngine {
             }
         }
         Ok(())
+    }
+
+    /// What a finished operation means for the run: record it, and decide
+    /// whether the run goes on.
+    async fn finish_operation(
+        &self,
+        execution: &mut Execution<'_, '_, '_>,
+        remaining: &mut BTreeMap<ResourceAddress, usize>,
+        finished: Finished,
+    ) -> Result<OperationEnding> {
+        let Finished { index, outcome } = finished;
+        let schedule = execution.run.schedule();
+        let operation = &schedule.operations[index].operation;
+        let change = operation.change;
+        let Err(failure) = outcome else {
+            execution.run.finished(index);
+            settle(remaining, &change.address);
+            if operation.completes_change() {
+                execution.data_sources.finished(&change.address);
+                execution.progress.completed += 1;
+                (execution.on_event)(ApplyEvent::Finished {
+                    address: change.address.clone(),
+                    action: change.action,
+                });
+                // New outputs exist: check them before anything else changes.
+                if self.declares_outputs(&change.address) {
+                    self.verify_or_halt(execution, remaining, &change.address)
+                        .await?;
+                }
+            }
+            return Ok(OperationEnding::Continue);
+        };
+        let continues = failure.continues();
+        execution.data_sources.failed(&change.address);
+        execution
+            .run
+            .aborted(index, failure.aftermath(operation.kind));
+        let error = self.interrupted_or(
+            failure.into_error(),
+            InterruptedOperation {
+                address: &change.address,
+                progress: execution.progress,
+                on_event: execution.on_event,
+            },
+        );
+        if !continues || self.cancellation().is_stop_requested() {
+            if operation.starts_change() || operation.completes_change() {
+                (execution.on_event)(ApplyEvent::Failed {
+                    address: change.address.clone(),
+                    action: change.action,
+                });
+            }
+            return Ok(OperationEnding::Abort(error));
+        }
+        execution.run.failed(index, error, execution.on_event);
+        Ok(OperationEnding::Continue)
+    }
+
+    /// The operations to run together, starting at `first`: the ones that
+    /// follow it in the schedule as long as none waits for another, they
+    /// are all deletes of removed resources or all creates and updates, no
+    /// replacement is among them, and nothing about them needs to be looked
+    /// at between operations. Always contains `first`.
+    ///
+    /// The schedule lists operations in an order that respects every
+    /// dependency, so an operation that waits for another in the batch is
+    /// found by its edges; the deletes of removed resources stay ahead of
+    /// creates and updates, as the schedule puts them.
+    fn concurrent_batch(&self, execution: &Execution<'_, '_, '_>, first: usize) -> Vec<usize> {
+        let mut batch = vec![first];
+        let schedule = execution.run.schedule();
+        let operations = &schedule.operations;
+        let leader = &operations[first].operation;
+        if execution.parallelism <= 1
+            || !leader.kind.runs_alongside_others()
+            || self.declares_outputs(&leader.change.address)
+        {
+            return batch;
+        }
+        let deleting = leader.kind == OperationKind::Delete;
+        for candidate in first + 1..operations.len() {
+            if batch.len() >= execution.parallelism {
+                break;
+            }
+            let operation = &operations[candidate].operation;
+            let change = operation.change;
+            let independent = batch.iter().all(|member| {
+                let member = &operations[*member];
+                !member.successors.contains(&candidate)
+                    && member.counterpart != Some(candidate)
+                    && member.operation.change.address != change.address
+                    && !change
+                        .dependencies
+                        .contains(&member.operation.change.address.to_string())
+            });
+            let joins = operation.kind == leader.kind
+                && !execution.run.is_skipped(candidate)
+                && !self.declares_outputs(&change.address)
+                && (deleting || !execution.data_sources.consumer_blocked(&change.references))
+                && independent;
+            if !joins {
+                break;
+            }
+            batch.push(candidate);
+        }
+        batch
+    }
+
+    /// Run `batch` (see [`Self::concurrent_batch`]) at once, then record
+    /// each operation as if it had run alone, in schedule order. Returns the
+    /// error that ends the run, if one of them ended it.
+    ///
+    /// Each operation works on its own copy of the records it reads, so
+    /// that none sees another half done; what it changed is copied back.
+    #[tracing::instrument(name = "infra.apply.batch", skip_all, fields(operations = batch.len()))]
+    async fn run_batch(
+        &self,
+        runner: &(impl OperationRunner + Sync),
+        execution: &mut Execution<'_, '_, '_>,
+        remaining: &mut BTreeMap<ResourceAddress, usize>,
+        batch: &[usize],
+    ) -> Result<Option<InfrastructureError>> {
+        let schedule = execution.run.schedule();
+        if self.cancellation().is_stop_requested() {
+            return Err(execution.progress.interrupted());
+        }
+        for index in batch {
+            let operation = &schedule.operations[*index].operation;
+            if operation.starts_change() {
+                (execution.on_event)(ApplyEvent::Started {
+                    address: operation.change.address.clone(),
+                    action: operation.change.action,
+                });
+            }
+        }
+        let mut members: Vec<BatchMember> = batch
+            .iter()
+            .map(|index| {
+                let change = schedule.operations[*index].operation.change;
+                // An operation reads its own record, and the outputs of the
+                // resources its configuration refers to.
+                let rows = if change.needs_final_plan() {
+                    execution.rows.clone()
+                } else {
+                    execution
+                        .rows
+                        .get(&change.address)
+                        .map(|row| (change.address.clone(), row.clone()))
+                        .into_iter()
+                        .collect()
+                };
+                BatchMember {
+                    index: *index,
+                    rows,
+                    events: Vec::new(),
+                }
+            })
+            .collect();
+        let lock = execution.lock;
+        let data_sources = &execution.data_sources.values;
+        let outcomes = futures::future::join_all(members.iter_mut().map(|member| {
+            let operation = &schedule.operations[member.index].operation;
+            let BatchMember { rows, events, .. } = member;
+            async move {
+                let mut sink = |event: ApplyEvent| events.push(event);
+                runner
+                    .run_operation(
+                        operation,
+                        OperationRunContext {
+                            lock,
+                            rows,
+                            data_sources,
+                            on_event: &mut sink,
+                        },
+                    )
+                    .await
+            }
+        }))
+        .await;
+        let mut ended = None;
+        for (member, outcome) in members.into_iter().zip(outcomes) {
+            let BatchMember {
+                index,
+                mut rows,
+                events,
+            } = member;
+            let address = &schedule.operations[index].operation.change.address;
+            match rows.remove(address) {
+                Some(row) => {
+                    execution.rows.insert(address.clone(), row);
+                }
+                None => {
+                    execution.rows.remove(address);
+                }
+            }
+            for event in events {
+                (execution.on_event)(event);
+            }
+            let ending = self
+                .finish_operation(execution, remaining, Finished { index, outcome })
+                .await?;
+            if let OperationEnding::Abort(error) = ending
+                && ended.is_none()
+            {
+                ended = Some(error);
+            }
+        }
+        Ok(ended)
     }
 
     fn declares_outputs(&self, address: &ResourceAddress) -> bool {
@@ -4221,6 +4423,28 @@ struct Execution<'run, 'schedule, 'plan> {
     data_sources: DataSourceExecution,
     data_source_plans: &'plan [DataSourcePlan],
     on_event: &'run mut (dyn FnMut(ApplyEvent) + Send),
+    /// How many independent operations may run at once; one runs them in
+    /// schedule order, one at a time.
+    parallelism: usize,
+}
+
+/// An operation that has ended, and how.
+struct Finished {
+    index: usize,
+    outcome: std::result::Result<(), OperationFailure>,
+}
+
+/// Whether the run goes on after an operation.
+enum OperationEnding {
+    Continue,
+    Abort(InfrastructureError),
+}
+
+/// One operation of a concurrent batch, with what it works on.
+struct BatchMember {
+    index: usize,
+    rows: BTreeMap<ResourceAddress, ManagedResource>,
+    events: Vec<ApplyEvent>,
 }
 
 fn pending_addresses(remaining: &BTreeMap<ResourceAddress, usize>) -> BTreeSet<ResourceAddress> {

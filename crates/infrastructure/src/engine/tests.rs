@@ -2043,7 +2043,9 @@ async fn a_fatal_failure_ends_the_run_and_keeps_earlier_failures_visible() {
         super::in_schedule_order(vec![
             pet("a", Action::Create, wired(&[], &[])),
             pet("b", Action::Create, wired(&[], &[])),
-            pet("c", Action::Create, wired(&[], &[])),
+            // Waits for `b`, so it never starts once `b` ends the run (what
+            // is independent of `b` may already have run beside it).
+            pet("c", Action::Create, wired(&[], &["b"])),
         ])
         .unwrap()
         .changes,
