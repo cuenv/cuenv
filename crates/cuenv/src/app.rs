@@ -547,6 +547,7 @@ async fn real_main() -> Result<(), CliError> {
     // This closes the mpsc channel that the forwarding task waits on,
     // allowing the task to exit and preventing a runtime shutdown deadlock.
     tracing::shutdown_global_events();
+    tracing::shutdown_telemetry();
 
     result
 }

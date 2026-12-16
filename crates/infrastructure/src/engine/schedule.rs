@@ -75,6 +75,14 @@ pub(super) enum OperationKind {
 }
 
 impl OperationKind {
+    /// Whether the operation may run at the same time as others it does not
+    /// depend on. The two halves of a replacement never do: the delete is
+    /// only safe to start once everything the create waits for is known
+    /// to have worked, which is what running them in order shows.
+    pub(super) const fn runs_alongside_others(self) -> bool {
+        matches!(self, Self::Delete | Self::Apply)
+    }
+
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Refresh => "refresh",

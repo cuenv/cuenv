@@ -477,6 +477,7 @@ pub(super) fn parse_write_interval(text: &str) -> cuenv_infrastructure::Result<D
 /// another directory: the project moved, or another checkout with the same
 /// module path wrote it. Reads only; nothing is refused, since project names
 /// are unique and the state belongs to the project, not to a directory.
+#[tracing::instrument(name = "infra.note_last_writer", skip_all)]
 pub(super) async fn note_last_writer(context: &CommandContext<'_>) -> Result<(), CliError> {
     let writer = context
         .interrupts

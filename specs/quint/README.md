@@ -9,6 +9,7 @@ every reachable state of each model's finite instance.
 | `object_state_cas.qnt` | object-store state backend: lock, conditional PUTs, retries (`crates/infrastructure/src/state/object/store/object_state_store.rs`), and the CLI's release retry (`crates/cuenv/src/commands/infrastructure/lock.rs`) | `safety`, `unlockReportsTruth` |
 | `hook_runs.qnt` | hook runs in one directory across processes: reservation, worker, hook child, cancellation, publish and operator recovery, with processes dying between any two file writes (`crates/hooks/src/state/coordinator.rs`, `crates/cuenv/src/hook_supervisor.rs`) | `safety` |
 | `infrastructure_changes.qnt` | provider changes the state may not learn: in-flight markers, unrecorded-change files and `state recover` (`crates/infrastructure/src/engine/infrastructure_engine.rs`, `crates/infrastructure/src/unrecorded.rs`, `crates/infrastructure/src/in_flight.rs`) | `safety` |
+| `apply_batches.qnt` | an apply that runs independent operations at once and writes their state together: batch rules, marker before call, record and marker removal in one write, group commit with a lost answer (`crates/infrastructure/src/engine/infrastructure_engine.rs`, `crates/infrastructure/src/state/object/store/object_state_store.rs`) | `safety` |
 | `state_migration.qnt` | `state migrate` forward, rollback and copy-back: source fence, target commit receipt, rollback lock and tombstone, manifest (`crates/cuenv/src/commands/infrastructure/migrate.rs`, `crates/infrastructure/src/state/object/store/legacy_migration.rs`) | `safety` |
 | `sql_state_store.qnt` | SQL state backends (Turso, D1): lock row, writes fenced by the lock and serial, retried statements (`crates/infrastructure/src/state/sql/implementation.rs`), and the CLI's release retry | `safety`, `unlockReportsTruth` |
 | `cache_maintenance.qnt` | local cache `gc`, `prune` and `verify --repair` against concurrent tasks: the shared and exclusive `.maintenance.lock`, grace window, evictions (`crates/cas/src/maintenance.rs`, `crates/task-exec/src/executor.rs`) | `safety` |
@@ -46,6 +47,9 @@ accepted each fail `safety`.
 In `infrastructure_changes.qnt`, writing the marker after the provider call,
 not writing it, plans that ignore it, recovery that clears the marker first,
 and recovery that clears another run's marker each fail `safety`.
+In `apply_batches.qnt`, starting an operation before what it depends on is
+recorded, calling the provider without a marker, and writing the record and
+the marker removal separately each fail `safety`.
 In `state_migration.qnt`, a rollback that ignores writes made since the
 commit, one that does not tombstone the target, and a forward that reads the
 source before fencing it each fail `safety`.

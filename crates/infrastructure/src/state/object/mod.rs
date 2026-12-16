@@ -24,6 +24,8 @@ pub mod store;
 pub mod xml;
 
 #[cfg(test)]
+mod bench;
+#[cfg(test)]
 mod tests;
 
 pub use sigv4::Credentials;

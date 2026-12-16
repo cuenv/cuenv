@@ -283,8 +283,10 @@ impl DataSourceExecution {
 }
 
 impl InfrastructureEngine {
+    /// Plan a read of a data source. Its provider must already be loaded and
+    /// configured ([`InfrastructureEngine::warm_providers`]).
     pub(super) async fn plan_data_source(
-        &mut self,
+        &self,
         input: DataSourcePlanning<'_>,
         warnings: &mut Vec<String>,
     ) -> Result<DataSourcePlan> {
@@ -294,7 +296,6 @@ impl InfrastructureEngine {
                 InfrastructureError::configuration(format!("{} is not declared", input.source))
             })?;
         let provider_name = declared.provider_name().to_string();
-        self.ensure_provider(&provider_name, warnings).await?;
         let provider = self.loaded(&provider_name)?;
         let schema = data_source_schema(provider, &input.source.address().resource_type)?;
         let references = input

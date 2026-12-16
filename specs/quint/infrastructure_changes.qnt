@@ -4,8 +4,11 @@
 // markers, unrecorded-change files and their recovery, as the code
 // implements them:
 // - crates/infrastructure/src/engine/infrastructure_engine.rs: apply step
-//   (marker put -> ApplyResourceChange -> record_change or forget -> marker
-//   delete), plan and require_current refusing while a marker exists.
+//   (marker put -> ApplyResourceChange -> record_change or forget, together
+//   with the marker delete in one transaction), plan and require_current
+//   refusing while a marker exists. Operations of one run may run at the
+//   same time and share state writes; they are for different addresses, and
+//   apply_batches.qnt checks what they do to each other.
 // - crates/infrastructure/src/unrecorded.rs: save on a failed record write,
 //   planning refused while this machine holds a file, `state recover`
 //   (put_if_unchanged, is_recorded, then marker delete, then file removal).
@@ -35,8 +38,8 @@
 // Check (TLC explores every reachable state of this instance):
 //   quint verify infrastructure_changes.qnt --backend=tlc --tlc-config=tlc.json --invariants safety
 //
-// Results, 2 machines, 2 runs each, 3 faults, 1 crash: safety holds; ~455K
-// distinct states, under a minute. Recovery, the operator's resolution and
+// Results, 2 machines, 2 runs each, 3 faults, 1 crash: safety holds; ~397K
+// distinct states (~455K with SETTLE = "twoWrites"), under a minute. Recovery, the operator's resolution and
 // an unsaved change (UnrecordedChangeLost) are all reachable.
 //
 // Found by this model: `state recover` deleted whatever marker the address
@@ -56,6 +59,9 @@
 // - RECOVER = "markerFirst": recovery deletes the marker before writing the
 //   record; a failed record write then strands the object in a file.
 // - OWN_MARKER_ONLY = false: the bug above.
+// - SETTLE = "twoWrites": the record (or its removal) and the marker delete
+//   are separate writes, as they were before they became one transaction.
+//   Still safe: it allows every state the single write does, and more.
 // Characterisation, expected to FAIL and not checked in CI:
 // - FORCE_LIVE = true: force-unlocking the lock of a run that is still
 //   alive. Fencing stops its later store writes, but not its provider call:
@@ -82,6 +88,9 @@ module infrastructure_changes {
   // Recovery leaves a marker another run wrote alone, and refuses a file
   // while one exists. false: it deletes whatever marker the address has.
   pure val OWN_MARKER_ONLY = true
+  // "oneWrite": the record (or its removal) and the marker delete are one
+  // atomic write, as the code does. "twoWrites": two writes.
+  pure val SETTLE = "oneWrite"
   pure val FORCE_LIVE = false
 
   // ---- types --------------------------------------------------------------
@@ -252,20 +261,22 @@ module infrastructure_changes {
             record' = if (writes and ok) { obj: r.obj, gen: r.newGen, serial: record.serial + 1 }
                       else record,
             files' = if (saved) files.set(m, files.get(m).union(Set(f))) else files,
-            world' = world, late' = late, holder' = holder, marker' = marker,
+            world' = world, late' = late, holder' = holder,
+            marker' = if (SETTLE == "oneWrite" and writes and ok) 0 else marker,
             runs' = runs.set(m,
               if (fenced and ok and outcome == "ok")
-                { ...r, pc: "markerDel" }
+                { ...r, pc: if (SETTLE == "oneWrite") "release" else "markerDel" }
               else finish(r)),
             budget' = { ...budget, faults: budget.faults - cost(outcome) - (if (kind == "unsaved") 1 else 0) },
           } },
 
         // forget: the provider deleted the object; delete the record.
         all { r.pc == "forget", kind == "",
-          world' = world, late' = late, holder' = holder, marker' = marker, files' = files,
+          world' = world, late' = late, holder' = holder, files' = files,
+          marker' = if (SETTLE == "oneWrite" and writes) 0 else marker,
           record' = if (writes) NO_RECORD else record,
           move(m, if (fenced and outcome == "ok")
-                    { ...r, pc: "markerDel" }
+                    { ...r, pc: if (SETTLE == "oneWrite") "release" else "markerDel" }
                   else finish(r), outcome) },
 
         // The outcome is recorded: delete the marker.

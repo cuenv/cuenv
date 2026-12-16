@@ -23,6 +23,7 @@ use crate::cli::{CliError, InfrastructureFailureKind, LockStatus};
 /// acquisition can name it. Acquisition is never abandoned half way: an
 /// interrupt while it runs is honoured once it returns, by releasing the
 /// lock again. The outcome says whether the lock was released.
+#[tracing::instrument(name = "infra.under_lock", skip_all, fields(operation = operation))]
 pub(super) async fn under_lock<Outcome, Work>(
     context: &CommandContext<'_>,
     operation: &str,

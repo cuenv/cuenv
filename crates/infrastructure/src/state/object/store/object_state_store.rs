@@ -34,8 +34,8 @@ use crate::state::{
     ConditionalPut, LastWriter, LegacyMigrationAccess, LegacyMigrationCopy,
     LegacyMigrationDeleteRequest, LegacyMigrationRecordRequest, LegacyMigrationSnapshotRead,
     LegacyMigrationSource, LegacyMigrationWriterRequest, LockInformation, LockRequest,
-    ManagedResource, MigrationMutation, RecordVersion, ResourceAddress, StateLock, StateStore,
-    TenantLock,
+    ManagedResource, MigrationMutation, RecordVersion, ResourceAddress, StateChange, StateLock,
+    StateStore, StateTransaction, TenantLock,
 };
 use crate::tenant::{ProjectInstance, TenantKey};
 
@@ -127,9 +127,23 @@ pub struct ObjectStateStore {
     checked_public: tokio::sync::OnceCell<()>,
     /// Serialises this process's mutations of one store.
     pub(super) write_gate: tokio::sync::Mutex<()>,
+    /// Commits waiting for a write, and the turn that decides who writes.
+    commits: Mutex<Vec<QueuedCommit>>,
+    commit_turn: tokio::sync::Mutex<()>,
     /// The serial each held lock was acquired at, to tell whether a run
     /// changed anything (and so needs a history snapshot).
     acquired_at_serial: Mutex<HashMap<String, u64>>,
+}
+
+/// Transactions of one caller of [`StateStore::commit`], waiting to be
+/// written together with those of the callers that arrive before the write.
+#[derive(Debug)]
+struct QueuedCommit {
+    path: String,
+    lock: String,
+    transactions: Vec<StateTransaction>,
+    insertions: Vec<Vec<uuid::Uuid>>,
+    reply: tokio::sync::oneshot::Sender<Result<Vec<Result<()>>>>,
 }
 
 /// The target and lock for a state mutation.
@@ -152,6 +166,18 @@ struct DocumentAcquisition<'acquisition> {
     tenant: &'acquisition TenantKey,
     request: &'acquisition LockRequest<'acquisition>,
     missing: MissingDocument,
+    /// What the caller has just read, used for the first attempt instead of
+    /// reading again. The conditional write still names the version read, so
+    /// a document that changed meanwhile is refused and read afresh.
+    read: PriorRead,
+}
+
+/// A read of the state document made before acquiring, if any.
+enum PriorRead {
+    /// Nothing was read: the acquisition reads the document itself.
+    Unread,
+    /// The caller read the document: `None` when it found none.
+    Read(Box<Option<(StateDocument, String)>>),
 }
 
 /// The IP address a URL host names, when it is a literal.
@@ -342,6 +368,8 @@ impl ObjectStateStore {
             migration_probed: tokio::sync::OnceCell::new(),
             checked_public: tokio::sync::OnceCell::new(),
             write_gate: tokio::sync::Mutex::new(()),
+            commits: Mutex::new(Vec::new()),
+            commit_turn: tokio::sync::Mutex::new(()),
             acquired_at_serial: Mutex::new(HashMap::new()),
         })
     }
@@ -461,6 +489,7 @@ impl ObjectStateStore {
 
     /// Apply `change` to the tenant's document under `lock`, as described in
     /// the module documentation.
+    #[tracing::instrument(name = "state.write", skip_all, fields(tenant = %context.tenant))]
     async fn mutate<Change>(&self, context: MutationContext<'_>, mut change: Change) -> Result<()>
     where
         Change: FnMut(&mut StateDocument) -> Result<Mutation> + Send,
@@ -471,6 +500,10 @@ impl ObjectStateStore {
         let _gate = self.write_gate.lock().await;
         let mut last_failure = String::new();
         for _ in 0..MUTATION_ATTEMPTS {
+            // Wait for the write slot before reading, so that the document
+            // is read (and a batch is gathered) as close to the write as
+            // the store allows.
+            self.client.reserve_write(&key).await;
             let (document, etag) = self
                 .read(&path)
                 .await?
@@ -498,7 +531,7 @@ impl ObjectStateStore {
             let body = encode_bounded(&next, &key)?;
             match self
                 .client
-                .put(&key, body, &Condition::Matches(etag))
+                .put_reserved(&key, body, &Condition::Matches(etag))
                 .await?
             {
                 Ok(_) => return Ok(()),
@@ -765,6 +798,7 @@ impl ObjectStateStore {
         Ok(())
     }
 
+    #[tracing::instrument(name = "state.probe", skip_all)]
     async fn probe_at(&self, tenant: &TenantKey) -> Result<()> {
         let path = self.path(tenant)?;
         let refuse = |problem: &str| {
@@ -773,41 +807,25 @@ impl ObjectStateStore {
                  conditional writes (If-None-Match and If-Match) and strong ETags"
             ))
         };
+        // Two objects, probed together: a store takes about one write a
+        // second to a key (R2 enforces it, and the client paces to it), and
+        // each check needs the object its first write created. One object
+        // for both checks would take twice as long.
         let created = path.probe_key(&Self::nonce());
+        let replaced = path.probe_key(&Self::nonce());
         let body = br#"{"probe":true}"#.to_vec();
-        let first = self
-            .retry_rate_limited(|| self.client.put(&created, body.clone(), &Condition::Absent))
-            .await?;
-        if let Err(failure) = first {
-            return Err(failure.into_error("probing conditional writes"));
-        }
-        let second = self
-            .retry_rate_limited(|| self.client.put(&created, body.clone(), &Condition::Absent))
-            .await?;
-        let outcome = match second {
-            Err(S3Failure::PreconditionFailed) => Ok(()),
-            Ok(_) => Err(refuse("a second create with If-None-Match: * succeeded")),
-            Err(failure) => Err(failure.into_error("probing conditional writes")),
-        };
-        let outcome = match outcome {
-            Ok(()) => {
-                let mismatch = Condition::Matches("\"cuenv-probe-mismatch\"".to_string());
-                let matched = self
-                    .retry_rate_limited(|| self.client.put(&created, body.clone(), &mismatch))
-                    .await?;
-                match matched {
-                    Err(S3Failure::PreconditionFailed) => Ok(()),
-                    Ok(_) => Err(refuse("a write with a wrong If-Match succeeded")),
-                    Err(failure) => Err(failure.into_error("probing conditional writes")),
-                }
-            }
-            failed => failed,
-        };
+        let (exclusive, matching) = tokio::join!(
+            self.probe_if_none_match(&created, &body, &refuse),
+            self.probe_if_match(&replaced, &body, &refuse),
+        );
+        let outcome = exclusive.and(matching);
         let exposure = match &outcome {
             Ok(()) => Some(self.exposure(&created).await?),
             Err(_) => None,
         };
-        if self.client.delete(&created).await?.is_err() {
+        let (deleted_created, deleted_replaced) =
+            tokio::join!(self.client.delete(&created), self.client.delete(&replaced),);
+        if deleted_created?.is_err() || deleted_replaced?.is_err() {
             tracing::warn!("could not delete a probe object");
         }
         outcome?;
@@ -817,6 +835,53 @@ impl ObjectStateStore {
             // could not settle whether it is private refuses them.
             Some(Exposure::Unknown(reason)) => Err(unknown_exposure(&reason)),
             Some(Exposure::Private) | None => Ok(()),
+        }
+    }
+
+    /// A create succeeds, and a second create of the same key is refused.
+    async fn probe_if_none_match(
+        &self,
+        key: &str,
+        body: &[u8],
+        refuse: &(impl Fn(&str) -> InfrastructureError + Sync),
+    ) -> Result<()> {
+        let first = self
+            .retry_rate_limited(|| self.client.put(key, body.to_vec(), &Condition::Absent))
+            .await?;
+        if let Err(failure) = first {
+            return Err(failure.into_error("probing conditional writes"));
+        }
+        let second = self
+            .retry_rate_limited(|| self.client.put(key, body.to_vec(), &Condition::Absent))
+            .await?;
+        match second {
+            Err(S3Failure::PreconditionFailed) => Ok(()),
+            Ok(_) => Err(refuse("a second create with If-None-Match: * succeeded")),
+            Err(failure) => Err(failure.into_error("probing conditional writes")),
+        }
+    }
+
+    /// A create succeeds, and a replace naming another version is refused.
+    async fn probe_if_match(
+        &self,
+        key: &str,
+        body: &[u8],
+        refuse: &(impl Fn(&str) -> InfrastructureError + Sync),
+    ) -> Result<()> {
+        let first = self
+            .retry_rate_limited(|| self.client.put(key, body.to_vec(), &Condition::Absent))
+            .await?;
+        if let Err(failure) = first {
+            return Err(failure.into_error("probing conditional writes"));
+        }
+        let mismatch = Condition::Matches("\"cuenv-probe-mismatch\"".to_string());
+        let matched = self
+            .retry_rate_limited(|| self.client.put(key, body.to_vec(), &mismatch))
+            .await?;
+        match matched {
+            Err(S3Failure::PreconditionFailed) => Ok(()),
+            Ok(_) => Err(refuse("a write with a wrong If-Match succeeded")),
+            Err(failure) => Err(failure.into_error("probing conditional writes")),
         }
     }
 
@@ -859,6 +924,7 @@ impl ObjectStateStore {
 
     /// For read-only commands: refuse a bucket that serves the tenant's
     /// state to unsigned requests. Once per process.
+    #[tracing::instrument(name = "state.ensure_not_public", skip_all)]
     pub(super) async fn ensure_not_public(&self) -> Result<()> {
         let Some(tenant) = &self.probe_tenant else {
             return Ok(());
@@ -913,6 +979,93 @@ enum Mutation {
     Write,
     /// Nothing to write.
     Unchanged,
+}
+
+/// The generation a write inserts a record under: the one a retry must keep,
+/// or a fresh one.
+fn insertion_of(change: &StateChange) -> uuid::Uuid {
+    match change {
+        StateChange::PutIfUnchanged { resource, .. } if !resource.generation.is_nil() => {
+            resource.generation
+        }
+        StateChange::Put(_) | StateChange::PutIfUnchanged { .. } | StateChange::Delete(_) => {
+            uuid::Uuid::new_v4()
+        }
+    }
+}
+
+/// Apply one change to the document. The same code serves a single write and
+/// a batch, so they cannot disagree.
+fn apply_change(
+    document: &mut StateDocument,
+    change: &StateChange,
+    insertion: uuid::Uuid,
+) -> Result<Mutation> {
+    match change {
+        StateChange::Put(resource) => {
+            record(document, resource, insertion)?;
+            note_change(document, &resource.address, "put");
+        }
+        StateChange::PutIfUnchanged { resource, expected } => {
+            let put = ConditionalPut {
+                resource,
+                expected: *expected,
+            };
+            let stored = document.resource(&resource.address)?;
+            let found = RecordVersion::of(stored.as_ref());
+            if found != put.expected {
+                if stored
+                    .as_ref()
+                    .is_some_and(|stored| put.is_recorded(stored))
+                {
+                    return Ok(Mutation::Unchanged);
+                }
+                return Err(InfrastructureError::StateChanged {
+                    address: resource.address.to_string(),
+                    expected: put.expected.to_string(),
+                    found: found.to_string(),
+                    file: None,
+                });
+            }
+            record(document, resource, insertion)?;
+            note_change(document, &resource.address, "put");
+        }
+        StateChange::Delete(address) => {
+            if document.records.remove(&address.to_string()).is_none() {
+                return Ok(Mutation::Unchanged);
+            }
+            note_change(document, address, "delete");
+        }
+    }
+    Ok(Mutation::Write)
+}
+
+/// Apply the changes of a transaction in order; the document is written if
+/// any of them changed it. The first failure fails the transaction.
+fn apply_transaction(
+    document: &mut StateDocument,
+    transaction: &[StateChange],
+    insertions: &[uuid::Uuid],
+) -> Result<Mutation> {
+    let mut mutation = Mutation::Unchanged;
+    for (change, insertion) in transaction.iter().zip(insertions) {
+        if apply_change(document, change, *insertion)? == Mutation::Write {
+            mutation = Mutation::Write;
+        }
+    }
+    Ok(mutation)
+}
+
+/// The same failure for every caller of one write. The two failures a whole
+/// write ends in keep their kind; any other is reported by its message.
+fn shared_failure(failure: &InfrastructureError) -> InfrastructureError {
+    match failure {
+        InfrastructureError::LockLost { tenant } => InfrastructureError::LockLost {
+            tenant: tenant.clone(),
+        },
+        InfrastructureError::State(message) => InfrastructureError::State(message.clone()),
+        other => InfrastructureError::state(other.to_string()),
+    }
 }
 
 /// One tenant in a migration manifest.
@@ -1247,20 +1400,8 @@ impl StateStore for ObjectStateStore {
         lock: &StateLock,
         resource: &ManagedResource,
     ) -> Result<()> {
-        let insertion = uuid::Uuid::new_v4();
-        self.mutate(
-            MutationContext {
-                path: &self.path(tenant)?,
-                tenant,
-                lock,
-            },
-            |document| {
-                record(document, resource, insertion)?;
-                note_change(document, &resource.address, "put");
-                Ok(Mutation::Write)
-            },
-        )
-        .await
+        self.write_one(tenant, lock, StateChange::Put(resource.clone()))
+            .await
     }
 
     async fn put_many(
@@ -1298,37 +1439,12 @@ impl StateStore for ObjectStateStore {
         lock: &StateLock,
         put: &ConditionalPut<'_>,
     ) -> Result<()> {
-        let insertion = if put.resource.generation.is_nil() {
-            uuid::Uuid::new_v4()
-        } else {
-            put.resource.generation
-        };
-        self.mutate(
-            MutationContext {
-                path: &self.path(tenant)?,
-                tenant,
-                lock,
-            },
-            |document| {
-                let stored = document.resource(&put.resource.address)?;
-                let found = RecordVersion::of(stored.as_ref());
-                if found != put.expected {
-                    if stored
-                        .as_ref()
-                        .is_some_and(|stored| put.is_recorded(stored))
-                    {
-                        return Ok(Mutation::Unchanged);
-                    }
-                    return Err(InfrastructureError::StateChanged {
-                        address: put.resource.address.to_string(),
-                        expected: put.expected.to_string(),
-                        found: found.to_string(),
-                        file: None,
-                    });
-                }
-                record(document, put.resource, insertion)?;
-                note_change(document, &put.resource.address, "put");
-                Ok(Mutation::Write)
+        self.write_one(
+            tenant,
+            lock,
+            StateChange::PutIfUnchanged {
+                resource: put.resource.clone(),
+                expected: put.expected,
             },
         )
         .await
@@ -1340,23 +1456,121 @@ impl StateStore for ObjectStateStore {
         lock: &StateLock,
         address: &ResourceAddress,
     ) -> Result<()> {
-        self.mutate(
-            MutationContext {
-                path: &self.path(tenant)?,
-                tenant,
-                lock,
-            },
-            |document| {
-                if document.records.remove(&address.to_string()).is_none() {
-                    return Ok(Mutation::Unchanged);
-                }
-                note_change(document, address, "delete");
-                Ok(Mutation::Write)
-            },
-        )
-        .await
+        self.write_one(tenant, lock, StateChange::Delete(address.clone()))
+            .await
     }
 
+    #[tracing::instrument(name = "state.commit", skip_all, fields(transactions = transactions.len()))]
+    async fn commit(
+        &self,
+        tenant: &TenantKey,
+        lock: &StateLock,
+        transactions: &[StateTransaction],
+    ) -> Result<Vec<Result<()>>> {
+        if transactions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let path = self.path(tenant)?;
+        let (reply, mut outcome) = tokio::sync::oneshot::channel();
+        self.commits
+            .lock()
+            .map_err(|_| InfrastructureError::state("the state write queue is unusable"))?
+            .push(QueuedCommit {
+                path: path.state_key(),
+                lock: lock.lock_identifier.clone(),
+                transactions: transactions.to_vec(),
+                insertions: transactions
+                    .iter()
+                    .map(|transaction| transaction.iter().map(insertion_of).collect())
+                    .collect(),
+                reply,
+            });
+        // Callers wait here while a write is made; the one that gets the
+        // turn writes everything that has queued by then, its own included.
+        let _turn = self.commit_turn.lock().await;
+        match outcome.try_recv() {
+            Ok(result) => return result,
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                return Err(InfrastructureError::state(
+                    "a state write was abandoned before it finished",
+                ));
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+        }
+        let key = path.state_key();
+        let mut gathered: Option<Vec<QueuedCommit>> = None;
+        let mut outcomes: Vec<Vec<Result<()>>> = Vec::new();
+        let written = self
+            .mutate(
+                MutationContext {
+                    path: &path,
+                    tenant,
+                    lock,
+                },
+                |document| {
+                    // The queue is read once the write slot has been taken,
+                    // not before: whatever arrived while waiting goes in.
+                    if gathered.is_none() {
+                        gathered = Some(self.take_commits(&key, &lock.lock_identifier)?);
+                    }
+                    outcomes.clear();
+                    let mut wrote = false;
+                    for queued in gathered.iter().flatten() {
+                        let mut mine = Vec::with_capacity(queued.transactions.len());
+                        for (transaction, insertions) in
+                            queued.transactions.iter().zip(&queued.insertions)
+                        {
+                            // A transaction is applied to a copy, so one that
+                            // fails half way leaves nothing behind.
+                            let mut attempt = document.clone();
+                            match apply_transaction(&mut attempt, transaction, insertions) {
+                                Ok(Mutation::Write) => {
+                                    *document = attempt;
+                                    wrote = true;
+                                    mine.push(Ok(()));
+                                }
+                                Ok(Mutation::Unchanged) => mine.push(Ok(())),
+                                Err(error) => mine.push(Err(error)),
+                            }
+                        }
+                        outcomes.push(mine);
+                    }
+                    Ok(if wrote {
+                        Mutation::Write
+                    } else {
+                        Mutation::Unchanged
+                    })
+                },
+            )
+            .await;
+        // A write that failed before it looked at the queue (the lock was
+        // lost, the object is unreadable) still owes every waiting caller
+        // its answer.
+        let gathered = match gathered {
+            Some(gathered) => gathered,
+            None => self.take_commits(&key, &lock.lock_identifier)?,
+        };
+        match written {
+            Ok(()) => {
+                for (queued, outcome) in gathered.into_iter().zip(outcomes) {
+                    // A caller that gave up has nobody to tell.
+                    let _ = queued.reply.send(Ok(outcome));
+                }
+            }
+            Err(failure) => {
+                for queued in gathered {
+                    let _ = queued.reply.send(Err(shared_failure(&failure)));
+                }
+            }
+        }
+        outcome.try_recv().unwrap_or_else(|_| {
+            Err(InfrastructureError::state(
+                "the state write finished without an outcome for this change",
+            ))
+        })
+    }
+
+    #[tracing::instrument(name = "state.lock.acquire", skip_all, fields(tenant = %tenant))]
     async fn acquire_lock(
         &self,
         tenant: &TenantKey,
@@ -1364,11 +1578,12 @@ impl StateStore for ObjectStateStore {
     ) -> Result<StateLock> {
         request.lock.validate()?;
         let path = self.path(tenant)?;
-        if let Some((document, _)) = self.read(&path).await? {
+        let read = self.read(&path).await?;
+        if let Some((document, _)) = &read {
             if let Some(held) = &document.lock {
                 require_ordinary_lock(held, document.format.write)?;
             } else {
-                require_serial_headroom(&document, 2)?;
+                require_serial_headroom(document, 2)?;
             }
         } else {
             self.require_not_vanished(&path).await?;
@@ -1381,6 +1596,7 @@ impl StateStore for ObjectStateStore {
                 tenant,
                 request,
                 missing: MissingDocument::Create,
+                read: PriorRead::Read(Box::new(read)),
             })
             .await;
         if let Ok(serial) = &acquired
@@ -1391,6 +1607,7 @@ impl StateStore for ObjectStateStore {
         acquired.map(|_| request.lock.clone())
     }
 
+    #[tracing::instrument(name = "state.lock.release", skip_all, fields(tenant = %tenant))]
     async fn unlock(&self, tenant: &TenantKey, lock: &StateLock) -> Result<bool> {
         let path = self.path(tenant)?;
         let acquired_serial = self
@@ -1399,15 +1616,19 @@ impl StateStore for ObjectStateStore {
             .ok()
             .and_then(|serials| serials.get(&lock.lock_identifier).copied());
         let released = self.release(&path, tenant, &lock.lock_identifier).await?;
-        if let Some(document) = &released
-            && acquired_serial.is_none_or(|serial| document.serial > serial.saturating_add(1))
-        {
-            self.snapshot(&path, document).await;
-        }
         if let Ok(mut serials) = self.acquired_at_serial.lock() {
             serials.remove(&lock.lock_identifier);
         }
-        self.delete_marker(&path, &lock.lock_identifier).await;
+        // The history copy and the marker are separate objects that nothing
+        // orders: one round trip for both.
+        let snapshot = async {
+            if let Some(document) = &released
+                && acquired_serial.is_none_or(|serial| document.serial > serial.saturating_add(1))
+            {
+                self.snapshot(&path, document).await;
+            }
+        };
+        tokio::join!(snapshot, self.delete_marker(&path, &lock.lock_identifier));
         Ok(released.is_some())
     }
 
@@ -1456,6 +1677,39 @@ impl StateStore for ObjectStateStore {
 }
 
 impl ObjectStateStore {
+    /// Take the queued commits for one document and lock; those for other
+    /// documents wait for their own turn.
+    fn take_commits(&self, path: &str, lock: &str) -> Result<Vec<QueuedCommit>> {
+        let mut queue = self
+            .commits
+            .lock()
+            .map_err(|_| InfrastructureError::state("the state write queue is unusable"))?;
+        let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *queue)
+            .into_iter()
+            .partition(|queued| queued.path == path && queued.lock == lock);
+        *queue = kept;
+        Ok(taken)
+    }
+
+    /// Write one change in a document write of its own.
+    async fn write_one(
+        &self,
+        tenant: &TenantKey,
+        lock: &StateLock,
+        change: StateChange,
+    ) -> Result<()> {
+        let insertion = insertion_of(&change);
+        self.mutate(
+            MutationContext {
+                path: &self.path(tenant)?,
+                tenant,
+                lock,
+            },
+            |document| apply_change(document, &change, insertion),
+        )
+        .await
+    }
+
     /// Take the lock in `state.json`, creating it only when permitted.
     /// Returns the serial of the document holding the lock.
     async fn acquire_in_document(&self, acquisition: DocumentAcquisition<'_>) -> Result<u64> {
@@ -1464,6 +1718,7 @@ impl ObjectStateStore {
             tenant,
             request,
             missing,
+            read: mut prefetched,
         } = acquisition;
         let identifier = &request.lock.lock_identifier;
         let new_lock = || DocumentLock {
@@ -1484,7 +1739,11 @@ impl ObjectStateStore {
         let _gate = self.write_gate.lock().await;
         let mut last_failure = String::new();
         for _ in 0..MUTATION_ATTEMPTS {
-            let Some((document, etag)) = self.read(path).await? else {
+            let current = match std::mem::replace(&mut prefetched, PriorRead::Unread) {
+                PriorRead::Read(read) => *read,
+                PriorRead::Unread => self.read(path).await?,
+            };
+            let Some((document, etag)) = current else {
                 if matches!(missing, MissingDocument::Refuse) {
                     return Err(self.vanished(path));
                 }
@@ -2081,6 +2340,7 @@ impl ObjectStateFeatures for ObjectStateStore {
                         instance: None,
                     },
                     missing: MissingDocument::Refuse,
+                    read: PriorRead::Unread,
                 })
                 .await
             {
@@ -2156,6 +2416,7 @@ impl ObjectStateFeatures for ObjectStateStore {
                     instance: None,
                 },
                 missing: MissingDocument::Refuse,
+                read: PriorRead::Unread,
             })
             .await
         {

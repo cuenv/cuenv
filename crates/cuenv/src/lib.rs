@@ -15,6 +15,8 @@ mod file_mode;
 /// CI/CODEOWNERS detection and `.rules.cue` evaluation helpers.
 pub mod providers;
 
+/// OpenTelemetry trace export, on only when the OTEL environment asks for it.
+pub mod otel;
 pub mod secret_registry;
 #[cfg(test)]
 pub(crate) mod test_git;

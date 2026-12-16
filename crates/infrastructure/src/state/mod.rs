@@ -47,7 +47,9 @@ pub use object::{
     ObjectLocation, ObjectStateFeatures, ObjectStateStore, ObjectStoreConfiguration, ObjectTenant,
     RestoreRequest, StateSize, StoredTenant, TenantImport,
 };
-pub use resource::{ConditionalPut, ManagedResource, RecordVersion, ResourceAddress};
+pub use resource::{
+    ConditionalPut, ManagedResource, RecordVersion, ResourceAddress, StateChange, StateTransaction,
+};
 pub use store::StateStore;
 pub use turso::{TursoConfiguration, TursoStateStore};
 pub use writer::LastWriter;

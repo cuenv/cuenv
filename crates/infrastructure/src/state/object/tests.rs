@@ -12,7 +12,10 @@ use super::{
     ObjectTenant, RestoreRequest,
 };
 use crate::error::InfrastructureError;
-use crate::state::{LockRequest, ManagedResource, ResourceAddress, StateLock, StateStore};
+use crate::state::{
+    LockRequest, ManagedResource, RecordVersion, ResourceAddress, StateChange, StateLock,
+    StateStore, StateTransaction,
+};
 use crate::tenant::{ProjectInstance, TenantKey};
 
 const BUCKET: &str = "state";
@@ -1491,6 +1494,36 @@ async fn the_probe_refuses_stores_that_ignore_conditions_or_serve_the_public() {
 }
 
 #[tokio::test]
+async fn the_probe_checks_each_condition_on_its_own_object_and_cleans_up_after_a_refusal() {
+    let server = FakeS3::start().await.unwrap();
+    store(&server).migrate().await.unwrap();
+    let mut written: Vec<String> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "PUT" && request.key.contains(".probe-"))
+        .map(|request| request.key)
+        .collect();
+    written.sort();
+    // Two creates and two refused conditional writes, on two objects: one
+    // object for both checks would have to wait out the store's write pacing.
+    assert_eq!(written.len(), 4, "{written:?}");
+    written.dedup();
+    assert_eq!(written.len(), 2, "{written:?}");
+
+    // A refusal still removes what the probe wrote.
+    let careless = FakeS3::start().await.unwrap();
+    careless.ignore_conditions();
+    store(&careless).migrate().await.unwrap_err();
+    assert!(
+        careless
+            .keys(BUCKET)
+            .iter()
+            .all(|key| !key.contains(".probe-")),
+        "probe objects are deleted after a refusal"
+    );
+}
+
+#[tokio::test]
 async fn an_inconclusive_public_check_refuses_writes_until_it_settles() {
     // One failed unsigned read is retried and settles.
     let flaky = FakeS3::start().await.unwrap();
@@ -2640,4 +2673,147 @@ async fn tenant_enumeration_refuses_state_that_vanishes_after_the_listing()
     let error = worker.await?.unwrap_err();
     assert!(error.to_string().contains("vanished"));
     Ok(())
+}
+
+/// How many writes the state object has had since `from` requests.
+fn state_writes(server: &FakeS3, key: &str, from: usize) -> usize {
+    server
+        .requests()
+        .iter()
+        .skip(from)
+        .filter(|request| request.method == "PUT" && request.key == key)
+        .count()
+}
+
+#[tokio::test]
+async fn commits_that_arrive_together_are_written_together() {
+    let server = FakeS3::start().await.unwrap();
+    let store = store(&server);
+    store.migrate().await.unwrap();
+    let lock = take(&store, None).await;
+    let key = path("cuenv", &tenant()).state_key();
+    let before = server.requests().len();
+    let first: [StateTransaction; 1] = [vec![StateChange::Put(record("a", "1"))]];
+    let second: [StateTransaction; 1] = [vec![StateChange::Put(record("b", "2"))]];
+    let third: [StateTransaction; 1] = [vec![StateChange::Put(record("c", "3"))]];
+    let identity = tenant();
+    let (one, two, three) = tokio::join!(
+        store.commit(&identity, &lock, &first),
+        store.commit(&identity, &lock, &second),
+        store.commit(&identity, &lock, &third),
+    );
+    let committed = |outcomes: crate::error::Result<Vec<crate::error::Result<()>>>| {
+        let outcomes = outcomes.unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert!(outcomes[0].is_ok());
+    };
+    committed(one);
+    committed(two);
+    committed(three);
+    assert_eq!(state_writes(&server, &key, before), 1);
+    assert_eq!(store.list(&tenant()).await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_transaction_that_fails_leaves_the_others_and_itself_unwritten() {
+    let server = FakeS3::start().await.unwrap();
+    let store = store(&server);
+    store.migrate().await.unwrap();
+    let lock = take(&store, None).await;
+    store
+        .put(&tenant(), &lock, &record("marker", "in-flight"))
+        .await
+        .unwrap();
+    // The record is expected at a version it is not at, so the whole
+    // transaction fails, and the marker it would have cleared stays.
+    let stale = vec![
+        StateChange::PutIfUnchanged {
+            resource: record("a", "1"),
+            expected: RecordVersion::Generation {
+                generation: uuid::Uuid::new_v4(),
+                serial: 7,
+            },
+        },
+        StateChange::Delete(ResourceAddress::new("random_pet", "marker")),
+    ];
+    let fine = vec![StateChange::Put(record("b", "2"))];
+    let outcomes = store
+        .commit(&tenant(), &lock, &[stale, fine])
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcomes[0],
+        Err(InfrastructureError::StateChanged { .. })
+    ));
+    assert!(outcomes[1].is_ok());
+    let names: Vec<String> = store
+        .list(&tenant())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|resource| resource.address.name)
+        .collect();
+    assert_eq!(names, ["b", "marker"]);
+}
+
+#[tokio::test]
+async fn a_record_and_the_removal_of_its_marker_are_one_write() {
+    let server = FakeS3::start().await.unwrap();
+    let store = store(&server);
+    store.migrate().await.unwrap();
+    let lock = take(&store, None).await;
+    let key = path("cuenv", &tenant()).state_key();
+    store
+        .put(&tenant(), &lock, &record("marker", "in-flight"))
+        .await
+        .unwrap();
+    let before = server.requests().len();
+    let outcomes = store
+        .commit(
+            &tenant(),
+            &lock,
+            &[vec![
+                StateChange::PutIfUnchanged {
+                    resource: record("a", "1"),
+                    expected: RecordVersion::Absent,
+                },
+                StateChange::Delete(ResourceAddress::new("random_pet", "marker")),
+            ]],
+        )
+        .await
+        .unwrap();
+    assert!(outcomes[0].is_ok());
+    assert_eq!(state_writes(&server, &key, before), 1);
+    let names: Vec<String> = store
+        .list(&tenant())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|resource| resource.address.name)
+        .collect();
+    assert_eq!(names, ["a"]);
+}
+
+#[tokio::test]
+async fn a_commit_without_the_lock_is_refused_for_every_caller() {
+    let server = FakeS3::start().await.unwrap();
+    let store = store(&server);
+    store.migrate().await.unwrap();
+    let _held = take(&store, None).await;
+    let stranger = StateLock::generate();
+    let transactions: [StateTransaction; 1] = [vec![StateChange::Put(record("a", "1"))]];
+    let identity = tenant();
+    let (one, two) = tokio::join!(
+        store.commit(&identity, &stranger, &transactions),
+        store.commit(&identity, &stranger, &transactions),
+    );
+    let refused = |outcome: crate::error::Result<Vec<crate::error::Result<()>>>| {
+        assert!(
+            matches!(outcome, Err(InfrastructureError::LockLost { .. })),
+            "{outcome:?}"
+        );
+    };
+    refused(one);
+    refused(two);
+    assert_eq!(store.list(&tenant()).await.unwrap().len(), 0);
 }

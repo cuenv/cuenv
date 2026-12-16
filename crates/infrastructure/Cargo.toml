@@ -24,6 +24,7 @@ aws-sigv4 = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
+futures = { workspace = true }
 hex = { workspace = true }
 hyper-util = { workspace = true }
 percent-encoding = { workspace = true }

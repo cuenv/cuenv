@@ -182,6 +182,29 @@ impl ConditionalPut<'_> {
     }
 }
 
+/// One change to a tenant's records, owned so a store can hold it until it
+/// writes. See [`StateStore::commit`].
+#[derive(Debug, Clone)]
+pub enum StateChange {
+    /// Insert or replace a record, as [`StateStore::put`].
+    Put(ManagedResource),
+    /// Replace a record only while it is at `expected`, as
+    /// [`StateStore::put_if_unchanged`].
+    PutIfUnchanged {
+        /// The record to write.
+        resource: ManagedResource,
+        /// The stored version it must replace.
+        expected: RecordVersion,
+    },
+    /// Remove a record, as [`StateStore::delete`].
+    Delete(ResourceAddress),
+}
+
+/// Changes that take effect together or not at all, where the store can
+/// manage it: the record of a finished change and the removal of its
+/// in-flight marker, for example.
+pub type StateTransaction = Vec<StateChange>;
+
 #[cfg(test)]
 mod tests {
     use super::*;
