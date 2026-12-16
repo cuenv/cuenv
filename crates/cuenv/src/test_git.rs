@@ -32,9 +32,10 @@ pub fn commit_all(path: &Path, message: &str) -> Fixture<String> {
     let parents = repository.head_id().ok().map(gix::Id::detach);
     let commit = repository.commit("HEAD", message, tree, parents)?;
     // The index matches the commit, as it does after `git commit`.
-    repository
-        .index_from_tree(&tree)?
-        .write(gix::index::write::Options::default())?;
+    repository.index_from_tree(&tree)?.write(
+        gix::index::write::Options::default(),
+        gix_fs::SharedPermissions::default(),
+    )?;
     Ok(commit.to_string())
 }
 

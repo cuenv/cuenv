@@ -111,7 +111,9 @@ impl Checkout {
     /// Whether history was cut off when the repository was cloned.
     #[must_use]
     pub fn is_shallow(&self) -> bool {
-        self.repository().is_shallow()
+        // A shallow file whose path cannot be represented is not a shallow
+        // clone this checkout can read, so it counts as a full one.
+        self.repository().is_shallow().is_ok_and(|shallow| shallow)
     }
 
     /// The root of the worktree, which changed files are relative to; `None`
@@ -168,8 +170,10 @@ impl Checkout {
     /// a shallow checkout, or when the repository cannot be read.
     pub fn compare(&self, since: Since<'_>) -> Result<Vec<PathBuf>, CompareError> {
         let repository = self.repository();
-        let shallow = repository.is_shallow();
         let unreadable = |reason: String| CompareError::Unreadable { reason };
+        let shallow = repository
+            .is_shallow()
+            .map_err(|error| unreadable(format!("the shallow boundary: {error}")))?;
         let missing = |revision: &str| {
             if shallow {
                 CompareError::PastShallowBoundary {
@@ -191,15 +195,19 @@ impl Checkout {
             }
             Since::MergeBaseWith(revision) => {
                 let other = commit(&repository, revision).ok_or_else(|| missing(revision))?;
-                let base = repository.merge_base(other.id, head.id).map_err(|_| {
-                    if shallow {
-                        missing(revision)
-                    } else {
-                        CompareError::NoMergeBase {
-                            revision: revision.to_string(),
+                let base = repository
+                    .merge_base(other.id, head.id)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| {
+                        if shallow {
+                            missing(revision)
+                        } else {
+                            CompareError::NoMergeBase {
+                                revision: revision.to_string(),
+                            }
                         }
-                    }
-                })?;
+                    })?;
                 base.object()
                     .ok()
                     .and_then(|object| object.try_into_commit().ok())
@@ -417,7 +425,7 @@ impl RunCheckout {
 fn token_identity(action: Action, token: &str) -> Option<gix::credentials::protocol::Outcome> {
     match action {
         Action::Get(context) => Some(gix::credentials::protocol::Outcome {
-            identity: gix::sec::identity::Account {
+            credentials: gix::sec::identity::Credentials::UsernamePassword {
                 username: "x-access-token".to_string(),
                 password: token.to_string(),
                 oauth_refresh_token: None,
@@ -430,7 +438,10 @@ fn token_identity(action: Action, token: &str) -> Option<gix::credentials::proto
 
 /// A path of the repository as a path of the filesystem.
 fn path(location: &BStr) -> PathBuf {
-    gix::path::from_bstr(location).into_owned()
+    gix::path::from_bstr(location).map_or_else(
+        |_| PathBuf::from(String::from_utf8_lossy(location.as_ref()).into_owned()),
+        std::borrow::Cow::into_owned,
+    )
 }
 
 #[cfg(test)]

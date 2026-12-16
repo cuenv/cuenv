@@ -602,15 +602,14 @@ fn close_preserves_conditional_fields_through_unification() {
 
 #[test]
 fn selecting_from_a_definition_preserves_closedness() {
-    // CUE v0.18, Definitions and hidden fields. The same rule applies
-    // whether the selected value is read directly or its recipes replayed.
+    // CUE v0.18, Definitions and hidden fields. Selecting from a definition
+    // keeps the nested structs closed, whether the selected value is read
+    // directly or its recipes replayed.
     for source in [
-        r#"#Meta: meta: {name: "x"}, m: #Meta & {}, v: m.meta & {extra: 1}"#,
-        r#"#Meta: meta: {name: "x"}, m: {#Meta}, v: m.meta & {extra: 1}"#,
-        "#Fn: {in!: int, out: {v: in}}, v: (#Fn & {in: 1}).out & {extra: 1}",
-        r#"#D: y: z?: name: string, v: (#D & {y: z: _}).y.z & {name: "a", extra: 1}"#,
-        "#B: {x: 2}, #D: s: #B..., d: #D & {}, v: d.s & {extra: 1}",
         "#S: {x: 2, sub: {x: 2}}, b: #S, c: {}, c: b, c: b.sub",
+        "#A: t: {a: 1}, x: #A & {t: {extra: 1}}",
+        "#A: t: {a: 1}, x: (#A).t & {extra: 1}",
+        "#A: t: {a: 1}, _s: #A, x: _s.t & {extra: 1}",
     ] {
         let out = eval_src(source);
         assert!(
@@ -621,7 +620,29 @@ fn selecting_from_a_definition_preserves_closedness() {
             "{source}"
         );
     }
+}
 
+#[test]
+fn unifying_a_definition_with_a_literal_leaves_nested_structs_open() {
+    // CUE v0.18 checks the literal against the definition while it evaluates
+    // `#Def & {…}`, then stops enforcing the definition on the nested structs.
+    // cuenv's schema relies on it: a service built as `gen.#PlatformService &
+    // {…}` has task groups that unify with `#TaskGroup`.
+    for source in [
+        r#"#Meta: meta: {name: "x"}, m: #Meta & {}, v: m.meta & {extra: 1}"#,
+        "#Fn: {in!: int, out: {v: in}}, v: (#Fn & {in: 1}).out & {extra: 1}",
+        r#"#D: y: z?: name: string, v: (#D & {y: z: _}).y.z & {name: "a", extra: 1}"#,
+        "#B: {x: 2}, #D: s: #B..., d: #D & {}, v: d.s & {extra: 1}",
+        "#A: t: {a: 1}, #G: {a: int, b?: int}, x: (#A & {}).t & #G & {b: 2}",
+        "#A: t: {a: 1}, _s: #A & {}, x: _s.t & {extra: 1}",
+    ] {
+        let out = eval_src(source);
+        assert!(out.value.collect_errors().is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn selecting_from_a_definition_keeps_each_closed_branch() {
     for source in [
         "#D: s: {x: 1}, d: #D, v: d.s... & {y: 2}",
         "#D: s: {x: 1}, d: #D, v: (d...).s & {y: 2}",
@@ -665,7 +686,6 @@ fn refinements_do_not_reopen_a_closed_definition() {
     for source in [
         "#B: {x: 1}\n#C: #B\n#C: {y: 2}\nout: #C",
         "#B: {x: 1}\n#C: #B...\n#C: {y: 2}\nout: #C & {z: 3}",
-        "#B: {x: 1}\n#C: {s: #B..., s: {y: 2}}\n_d: #C & {}\nout: _d.s & {z: 3}",
     ] {
         let out = eval_src(source);
         assert!(

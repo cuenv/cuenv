@@ -12,7 +12,6 @@ use gix::protocol::fetch::negotiate::{Action, Round, one_round};
 use gix::protocol::fetch::{Arguments, Context, Negotiate, Options, Response, Shallow, Tags};
 use gix::protocol::transport::Service;
 use gix::remote::Direction;
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::sync::atomic::AtomicBool;
@@ -48,9 +47,7 @@ struct Wants<'a> {
 }
 
 impl Negotiate for Wants<'_> {
-    fn mark_complete_and_common_ref(
-        &mut self,
-    ) -> std::result::Result<Action, gix::protocol::fetch::negotiate::Error> {
+    fn mark_complete_and_common_ref(&mut self) -> gix::Result<Action> {
         Ok(Action::MustNegotiate {
             remote_ref_target_known: Vec::new(),
         })
@@ -75,7 +72,7 @@ impl Negotiate for Wants<'_> {
         _state: &mut one_round::State,
         _arguments: &mut Arguments,
         _previous_response: Option<&Response>,
-    ) -> std::result::Result<(Round, bool), gix::protocol::fetch::negotiate::Error> {
+    ) -> gix::Result<(Round, bool)> {
         let nothing_in_common = Round {
             haves_sent: 0,
             in_vain: 0,
@@ -179,12 +176,8 @@ fn fetch_objects(repository: &gix::Repository, request: Request<'_>) -> Result<F
         cannot_filter: false,
     };
     let pack_directory = repository.objects.store_ref().path().join("pack");
-    let pack_options = gix::odb::pack::bundle::write::Options {
-        thread_limit: None,
-        index_version: gix::odb::pack::index::Version::default(),
-        iteration_mode: gix::odb::pack::data::input::Mode::Verify,
-        object_hash: repository.object_hash(),
-    };
+    let pack_options = gix::odb::pack::bundle::write::Options::default();
+    let object_hash = repository.object_hash();
     let protocol = handshake.server_protocol_version;
     let outcome = gix::protocol::fetch(
         &mut wants,
@@ -195,27 +188,26 @@ fn fetch_objects(repository: &gix::Repository, request: Request<'_>) -> Result<F
                 progress,
                 should_interrupt,
                 Some(repository.objects.clone()),
+                object_hash,
                 pack_options,
             )?;
             // The pack is not kept from a repack: the repository is scratch.
             if let Some(keep) = bundle.keep_path {
                 std::fs::remove_file(keep).ok();
             }
-            Ok::<_, gix::odb::pack::bundle::write::Error>(true)
+            Ok::<_, gix::Error>(true)
         },
         gix::progress::Discard,
         &AtomicBool::new(false),
         Context {
             handshake: &mut handshake,
             transport: connection.transport_mut(),
-            user_agent: (
-                "agent",
-                Some(Cow::Owned(gix::protocol::agent(gix::env::agent()))),
-            ),
+            user_agent: ("agent", Some(gix::protocol::agent(gix::env::agent()))),
             trace_packetlines: false,
         },
         Options {
-            shallow_file: repository.shallow_file(),
+            shallow_file: repository.shallow_file().map_err(failed)?,
+            shared_repository_permissions: gix_fs::SharedPermissions::default(),
             shallow: &shallow,
             tags: Tags::None,
             reject_shallow_remote: false,

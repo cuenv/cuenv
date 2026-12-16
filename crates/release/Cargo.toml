@@ -31,6 +31,7 @@ toml_edit = { workspace = true }
 petgraph = { workspace = true }
 git-conventional = { workspace = true }
 gix = { workspace = true }
+gix-fs = { workspace = true }
 semver = { workspace = true }
 goblin = { workspace = true }
 tempfile = { workspace = true }

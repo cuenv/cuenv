@@ -446,7 +446,12 @@ pub(super) fn create_branch_and_commit(
 
     for entry in index.entries() {
         let rel_path = entry.path(&index);
-        let rel_path_os = gix::path::from_bstr(rel_path);
+        let rel_path_os = gix::path::from_bstr(rel_path).map_err(|e| {
+            cuenv_core::Error::execution_with_help(
+                format!("Cannot use a path of the index: {e}"),
+                "Repository index may be missing or corrupted",
+            )
+        })?;
         let abs_path = workdir.join(&rel_path_os);
         tracked_paths.insert(rel_path_os.to_path_buf());
 
@@ -682,7 +687,10 @@ pub(super) fn create_branch_and_commit(
     };
     repo.index_from_tree(&new_tree_id)
         .map_err(|error| stale_index(&error))?
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::default(),
+        )
         .map_err(|error| stale_index(&error))?;
 
     Ok(())
