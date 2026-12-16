@@ -3025,6 +3025,15 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
     state.eval_depth -= 1;
     state.active_parent_groups.truncate(apg_mark);
     cycle_detector.exit_vertex(id);
+    if state.arena.vertex(id).open_after_eval
+        && state.arena.vertex(id).state == EvalState::Evaluated
+        && let VertexValue::Struct(ref mut st_arc) = state.arena.vertex_mut(id).value
+        && (st_arc.is_closed || !st_arc.closed_sets.is_empty())
+    {
+        let st = Arc::make_mut(st_arc);
+        st.is_closed = false;
+        st.closed_sets.clear();
+    }
     if state.eval_depth > 0
         && matches!(
             &state.arena.vertex(id).value,
@@ -4852,6 +4861,7 @@ where
     state.active_expand.push(vid);
     let vertex = state.arena.vertex(vid);
     let named_definition = vertex.is_definition;
+    let opened_after_eval = vertex.open_after_eval;
     let conjuncts = vertex.conjuncts.clone();
     // Repeated declarations have the same semantics as a single
     // conjunction. A local literal can refine a referenced definition,
@@ -4884,15 +4894,16 @@ where
     let before_r = recipes.len();
     let before_e = extra_vals.len();
     for c in &conjuncts {
-        let mut eff_cm = if matches!(
+        let mut eff_cm = if opened_after_eval {
+            CloseMode::Open
+        } else if matches!(
             close_mode,
             CloseMode::PostfixOpened { .. }
                 | CloseMode::InheritedChildren { .. }
                 | CloseMode::RecursiveClosed { .. }
                 | CloseMode::InheritedClosed { .. }
                 | CloseMode::DefinitionPart { .. }
-        ) || (matches!(close_mode, CloseMode::ShallowClosed)
-            && !c.close_mode.is_closed())
+        ) || (matches!(close_mode, CloseMode::ShallowClosed) && !c.close_mode.is_closed())
         {
             close_mode
         } else {
@@ -5356,6 +5367,11 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
 
     let target_ref_span = state.arena.vertex(target_vid).ref_span;
     let target_is_explicit = state.arena.vertex(target_vid).is_explicit_unify;
+    let open_children = if target_is_explicit && unifies_definition_with_literal(recipes) {
+        AfterEval::Open
+    } else {
+        AfterEval::Keep
+    };
     for (idx, &(sid, parent_env, cm, r_span, is_emb, force_ref)) in recipes.iter().enumerate() {
         let prev_cs = match &state.arena.vertex(target_vid).value {
             VertexValue::Struct(s) => s.closed_sets.len(),
@@ -5392,6 +5408,11 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             is_explicit: target_is_explicit && !is_emb,
             is_comp: false,
             child_ref_span: eff_ref_span,
+            open_after_eval: if is_emb {
+                AfterEval::Keep
+            } else {
+                open_children
+            },
             embs_out: &mut pending_embs,
             comps_out: &mut pending_comps,
             state,
@@ -5587,6 +5608,7 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         is_explicit: emb_is_and,
                         is_comp: false,
                         child_ref_span: eff_ref_span,
+                        open_after_eval: AfterEval::Keep,
                         embs_out: &mut pending_embs,
                         comps_out: &mut pending_comps,
                         state,
@@ -6514,6 +6536,9 @@ where
     is_explicit: bool,
     is_comp: bool,
     child_ref_span: Option<Span>,
+    /// The fields of this struct drop their closedness once evaluated; set when
+    /// `#Def & {…}` unifies a definition with a struct literal. See [`unifies_definition_with_literal`].
+    open_after_eval: AfterEval,
     embs_out: &'a0 mut Vec<PendingEmb>,
     comps_out: &'a1 mut Vec<PendingComp>,
     state: &'a2 mut EngineState<'a3, R>,
@@ -6522,6 +6547,31 @@ where
     closedness: &'a6 C,
     cycle_detector: &'a7 mut CD,
     default_resolver: &'a8 DR,
+}
+
+/// Whether a struct drops the closedness of its fields once evaluated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterEval {
+    /// The fields keep the closedness their conjuncts give them.
+    Keep,
+    /// The fields drop it; see [`unifies_definition_with_literal`].
+    Open,
+}
+
+/// Whether `recipes` unify a closed definition with a struct literal, as `#Def & {…}` does.
+///
+/// CUE checks the literal against the definition while it evaluates the result, then
+/// stops enforcing the definition on the nested structs: `(#A & {}).t & #G` and
+/// `(#A & {}).t & {extra: 1}` both evaluate, while `#A.t & #G` does not. cuenv's schema
+/// relies on it: a service built as `gen.#PlatformService & {…}` has task groups that
+/// unify with `#TaskGroup`.
+fn unifies_definition_with_literal(recipes: &[Recipe]) -> bool {
+    recipes
+        .iter()
+        .any(|&(_, _, cm, _, is_emb, _)| matches!(cm, CloseMode::RecursiveClosed { .. }) && !is_emb)
+        && recipes
+            .iter()
+            .any(|&(_, _, cm, _, is_emb, _)| matches!(cm, CloseMode::Open) && !is_emb)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6539,6 +6589,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
         is_explicit,
         is_comp,
         child_ref_span,
+        open_after_eval,
         embs_out,
         comps_out,
         state,
@@ -6654,6 +6705,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
         new_env
     };
 
+    let target_open_after_eval = state.arena.vertex(target_vid).open_after_eval;
     let mut st_data = match std::mem::replace(
         &mut state.arena.vertex_mut(target_vid).value,
         VertexValue::Top,
@@ -6724,6 +6776,7 @@ fn install_hir_struct<R, B, C, CD, DR>(
         {
             let cv = state.arena.vertex_mut(child_vid);
             cv.is_definition = hf_label.is_definition();
+            cv.open_after_eval |= open_after_eval == AfterEval::Open || target_open_after_eval;
             cv.is_optional_field = st_data.fields[slot_idx].constraint == FieldConstraint::Optional;
             cv.is_required_field = st_data.fields[slot_idx].constraint == FieldConstraint::Required;
             if conj_count > 0 && cv.state == EvalState::Evaluated {
@@ -7132,6 +7185,7 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                     is_explicit: false,
                     is_comp: true,
                     child_ref_span: None,
+                    open_after_eval: AfterEval::Keep,
                     embs_out: pending_embs,
                     comps_out: pending_comps,
                     state,
