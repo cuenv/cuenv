@@ -994,6 +994,16 @@ fn struct_has_evaluated_field_hard_bottom(target_vid: VertexId, arena: &EvalAren
     })
 }
 
+/// Arguments for [`add_root_overlay`].
+pub struct CueEvalEngineAddRootOverlayArgs {
+    /// The index of the package whose root receives the overlay.
+    pub pkg_idx: usize,
+    /// The compiled overlay.
+    pub overlay: HirPackageId,
+    /// The package whose hidden fields the overlay's hidden labels name.
+    pub overlay_pkg_id: PkgId,
+}
+
 /// Arguments for [`register_package`].
 pub struct CueEvalEngineRegisterPackageArgs {
     /// The `canonical_key` argument.
@@ -1064,6 +1074,44 @@ where
             import_targets,
         });
         pkg_idx
+    }
+
+    /// Unifies the struct of `overlay` into the root of package `pkg_idx`
+    /// before it is evaluated. `overlay_pkg_id` scopes the hidden labels the
+    /// overlay names: they are the hidden fields of that package.
+    pub fn add_root_overlay(
+        &mut self,
+        CueEvalEngineAddRootOverlayArgs {
+            pkg_idx,
+            overlay,
+            overlay_pkg_id,
+        }: CueEvalEngineAddRootOverlayArgs,
+    ) {
+        let overlay_pkg = self.state.hir.package(overlay).clone();
+        let root_vertex = self.state.packages[pkg_idx].root_vertex;
+        let env = self.state.arena.alloc_env(EnvFrame {
+            kind: ScopeKind::PackageRoot,
+            parent: None,
+            vertex: Some(root_vertex),
+            pkg_id: overlay_pkg_id,
+            eval_pkg: Some(pkg_idx),
+            hir_struct: Some(overlay_pkg.root_struct),
+            lets: SmallVec::new(),
+            aliases: SmallVec::new(),
+            close_mode: CloseMode::Open,
+            closed_group: None,
+        });
+        self.state
+            .arena
+            .vertex_mut(root_vertex)
+            .conjuncts
+            .push(Conjunct {
+                env,
+                source: ConjunctSource::Struct(overlay_pkg.root_struct),
+                close_mode: CloseMode::Open,
+                span: overlay_pkg.span,
+                caller_env: None,
+            });
     }
 
     /// Evaluates vertex inner.

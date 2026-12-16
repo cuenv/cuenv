@@ -22,7 +22,8 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::embed::InjectEmbedsInPackageArgs;
 use crate::engine::{
-    CueEvalEngine, CueEvalEngineFromSnapshotArgs, CueEvalEngineNewArgs,
+    CueEvalEngine, CueEvalEngineAddRootOverlayArgs, CueEvalEngineFromSnapshotArgs,
+    CueEvalEngineNewArgs,
     CueEvalEngineRegisterPackageArgs, EngineSnapshot, TagBinding,
 };
 use crate::error::EvalError;
@@ -49,6 +50,10 @@ const EVAL_STACK_SIZE: usize = 32 * 1024 * 1024;
 
 /// Compiled package tuple: `(loaded index, pkg id, hir package, allow embedding siblings)`.
 type CompiledPkg = (usize, PkgId, rscue_hir::HirPackageId, bool);
+
+/// A compiled [`RootOverlay`]: the package index of its root, the compiled
+/// overlay and the package that scopes its hidden labels.
+type CompiledOverlay = (usize, rscue_hir::HirPackageId, PkgId);
 
 /// Configuration controlling package loading, tags, `-e` expression selection, and semantics.
 #[derive(Clone, Debug, Default)]
@@ -85,6 +90,27 @@ pub struct EvalOptions {
     /// Freeze root values only as far as data exporters (JSON/YAML/text) need: optional
     /// field values and pattern constraints are omitted from the result.
     pub export_data_only: bool,
+    /// CUE unified into root packages before they are evaluated.
+    pub overlays: Vec<RootOverlay>,
+}
+
+/// CUE text unified into one root package before evaluation: a fill of values
+/// the sources do not state, such as names derived from where a value sits.
+///
+/// The text is the body of a CUE file without a package clause. Its hidden
+/// fields (`_name`) name the hidden fields of the package `hidden_scope`
+/// rather than of the root, so an overlay can set what a schema package
+/// declared hidden. Its structure is unified with the root package: lists
+/// must have the length the package gives them, and `_` leaves an element
+/// untouched.
+#[derive(Clone, Debug)]
+pub struct RootOverlay {
+    /// The index into the loaded roots of the package that receives the overlay.
+    pub root: usize,
+    /// The canonical key of the package whose hidden fields the overlay names.
+    pub hidden_scope: String,
+    /// The CUE text.
+    pub source: String,
 }
 
 /// The `All` switch.
@@ -681,6 +707,26 @@ impl CueEvaluator {
                 });
             compiled_pkgs.push((idx, pkg_id, hir_pkg, allow_siblings));
         }
+        let mut overlays: Vec<CompiledOverlay> = Vec::with_capacity(options.overlays.len());
+        for overlay in &options.overlays {
+            let (Some(&target), Some(&scope)) = (
+                loaded.roots.get(overlay.root),
+                loaded.by_key.get(&overlay.hidden_scope),
+            ) else {
+                // A package that is not loaded has no hidden fields to set.
+                continue;
+            };
+            let overlay_fid = source_map.add_file("<overlay>", overlay.source.clone());
+            let (ast_file, ast_arena) = parse_file(overlay_fid, &overlay.source, &mut diags);
+            let scope_pkg_id = PkgId::new(u32::try_from(scope).unwrap_or(u32::MAX));
+            let overlay_pkg = compiler.compile_package(CompilerCompilePackageArgs {
+                files: &[ParsedFile::new(&ast_file, &ast_arena)],
+                pkg_id: scope_pkg_id,
+                hir: &mut hir,
+                diags: &mut diags,
+            });
+            overlays.push((target, overlay_pkg, scope_pkg_id));
+        }
         if options.skip_teardown {
             std::mem::forget(parsed_files_by_id);
         }
@@ -707,6 +753,7 @@ impl CueEvaluator {
                 all_diags: &all_diags,
                 sources: &source_map,
                 workers,
+                overlays: &overlays,
             })?;
             if options.skip_teardown {
                 std::mem::forget(hir);
@@ -736,6 +783,13 @@ impl CueEvaluator {
                 loaded,
                 compiled_pkgs: &compiled_pkgs,
             });
+            for &(pkg_idx, overlay, overlay_pkg_id) in &overlays {
+                engine.add_root_overlay(CueEvalEngineAddRootOverlayArgs {
+                    pkg_idx,
+                    overlay,
+                    overlay_pkg_id,
+                });
+            }
 
             let all_diags: Vec<Diagnostic> = diags.into_diagnostics();
 
@@ -839,7 +893,7 @@ impl CueEvaluator {
     }
 }
 
-struct CueEvaluatorEvalRootsParallelArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5> {
+struct CueEvaluatorEvalRootsParallelArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, 'a6> {
     loaded: &'a0 LoadResult,
     hir: &'a1 mut HirArena,
     compiled_pkgs: &'a2 [CompiledPkg],
@@ -847,6 +901,7 @@ struct CueEvaluatorEvalRootsParallelArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5> {
     all_diags: &'a4 [Diagnostic],
     sources: &'a5 InMemorySourceMap,
     workers: usize,
+    overlays: &'a6 [CompiledOverlay],
 }
 
 impl CueEvaluator {
@@ -868,7 +923,8 @@ impl CueEvaluator {
             all_diags,
             sources,
             workers,
-        }: CueEvaluatorEvalRootsParallelArgs<'_, '_, '_, '_, '_, '_>,
+            overlays,
+        }: CueEvaluatorEvalRootsParallelArgs<'_, '_, '_, '_, '_, '_, '_>,
     ) -> Result<Vec<(String, EvaluatedValue)>, EvalError> {
         let n = loaded.roots.len();
         let next = AtomicUsize::new(0);
@@ -918,6 +974,13 @@ impl CueEvaluator {
                 e
             };
             engine.state.sources = Some(sources);
+            for &(pkg_idx, overlay, overlay_pkg_id) in overlays {
+                engine.add_root_overlay(CueEvalEngineAddRootOverlayArgs {
+                    pkg_idx,
+                    overlay,
+                    overlay_pkg_id,
+                });
+            }
             let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);

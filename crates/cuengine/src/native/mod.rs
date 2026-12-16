@@ -6,15 +6,17 @@
 
 mod directories;
 mod export;
+mod names;
 mod paths;
 mod plan;
 mod render;
+mod unify;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rscue_core::{FileId, InMemorySourceMap, Severity, ValueKind, ValueView, VecDiagnosticSink};
-use rscue_evaluator::{CueEvaluator, EvalOptions, EvaluatedValue};
+use rscue_evaluator::{CueEvaluator, EvalOptions, EvalOutput, EvaluatedValue, RootOverlay};
 use rscue_loader::{
     DefaultCueLoader, FastHeaderScanner, HeaderScanner, LoadOptions, LoadResult, PackageLoader,
     PackageLoaderLoadArgsArgs,
@@ -118,7 +120,7 @@ impl<'plan> Evaluation<'plan> {
         }
 
         for batch in targets.chunks(BATCH_SIZE) {
-            self.evaluate_batch(batch);
+            self.evaluate_batch(batch)?;
         }
 
         self.finish(skipped)
@@ -171,7 +173,7 @@ impl<'plan> Evaluation<'plan> {
         targets
     }
 
-    fn evaluate_batch(&mut self, batch: &[Target]) {
+    fn evaluate_batch(&mut self, batch: &[Target]) -> Result<()> {
         let plan = self.plan;
         let args: Vec<String> = batch
             .iter()
@@ -181,7 +183,12 @@ impl<'plan> Evaluation<'plan> {
         let mut diagnostics = VecDiagnosticSink::new();
         let loaded = load(plan, &args, &mut sources, &mut diagnostics);
         match loaded {
-            Ok(loaded) => self.evaluate_loaded(&loaded, sources),
+            Ok(mut loaded) => {
+                if let Some(package) = plan.package.as_deref() {
+                    unify::join_sources(&plan.unify, package, &mut loaded, &mut sources)?;
+                }
+                self.evaluate_loaded(&loaded, sources);
+            }
             Err(_) => {
                 // One failing load fails the whole batch: load each target
                 // alone so the failure lands on its instance only.
@@ -207,19 +214,22 @@ impl<'plan> Evaluation<'plan> {
                     }
                 }
                 if loadable.is_empty() {
-                    return;
+                    return Ok(());
                 }
                 let mut sources = InMemorySourceMap::new();
                 let mut diagnostics = VecDiagnosticSink::new();
-                if let Ok(loaded) = load(plan, &loadable, &mut sources, &mut diagnostics) {
+                if let Ok(mut loaded) = load(plan, &loadable, &mut sources, &mut diagnostics) {
+                    if let Some(package) = plan.package.as_deref() {
+                        unify::join_sources(&plan.unify, package, &mut loaded, &mut sources)?;
+                    }
                     self.evaluate_loaded(&loaded, sources);
                 }
             }
         }
+        Ok(())
     }
 
     fn evaluate_loaded(&mut self, loaded: &LoadResult, sources: InMemorySourceMap) {
-        let plan = self.plan;
         let options = EvalOptions {
             export_data_only: true,
             ..EvalOptions::default()
@@ -239,36 +249,124 @@ impl<'plan> Evaluation<'plan> {
                 return;
             }
         };
-        for (&root, (_, value)) in loaded.roots.iter().zip(&output.roots) {
+
+        // Roots that evaluated without errors, with the names their sequence
+        // items still need.
+        let mut healthy: Vec<(usize, String)> = Vec::new();
+        for (position, (&root, (_, value))) in loaded.roots.iter().zip(&output.roots).enumerate() {
             let package = &loaded.packages[root];
             let key = self.key_of(&package.dir, package.package_name.as_deref());
-            let files = reachable_files(loaded, root);
-            let mut errors: Vec<ValueError> = output
-                .diagnostics
-                .iter()
-                .filter(|diagnostic| {
-                    diagnostic.severity == Severity::Error && files.contains(&diagnostic.span.file)
-                })
-                .map(|diagnostic| ValueError {
-                    path: String::new(),
-                    message: diagnostic.message.clone(),
-                    span: diagnostic.span,
-                })
-                .collect();
+            let errors = self.errors_of(loaded, root, &output, value);
             if errors.is_empty() {
-                errors = hard_errors(value);
-            }
-            if !errors.is_empty() {
+                healthy.push((position, key));
+            } else {
                 self.outcome.failures.push(Failure {
                     key,
-                    details: render_errors(&errors, &output.source_map, &plan.module_root),
+                    details: render_errors(&errors, &output.source_map, &self.plan.module_root),
                     diagnostics: Vec::new(),
                 });
-                continue;
             }
-            self.export_instance(&key, value, &output.source_map);
         }
-        let _ = plan;
+
+        let mut named = self.fill_names(loaded, &output, &healthy);
+        for (position, key) in healthy {
+            let value = named
+                .remove(&position)
+                .unwrap_or_else(|| output.roots[position].1.clone());
+            self.export_instance(&key, &value, &output.source_map);
+        }
+    }
+
+    /// The errors of an evaluated root: those of the files it reads, else
+    /// those inside its value.
+    fn errors_of(
+        &self,
+        loaded: &LoadResult,
+        root: usize,
+        output: &EvalOutput,
+        value: &EvaluatedValue,
+    ) -> Vec<ValueError> {
+        let files = reachable_files(loaded, root);
+        let from_files: Vec<ValueError> = output
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.severity == Severity::Error && files.contains(&diagnostic.span.file)
+            })
+            .map(|diagnostic| ValueError {
+                path: String::new(),
+                message: diagnostic.message.clone(),
+                span: diagnostic.span,
+            })
+            .collect();
+        if from_files.is_empty() {
+            hard_errors(value)
+        } else {
+            from_files
+        }
+    }
+
+    /// Evaluates the healthy roots again with the names of their sequence
+    /// items filled in. A root whose names conflict keeps its first
+    /// evaluation, like a task that appears under more than one name.
+    fn fill_names(
+        &self,
+        loaded: &LoadResult,
+        output: &EvalOutput,
+        healthy: &[(usize, String)],
+    ) -> HashMap<usize, EvaluatedValue> {
+        let plan = self.plan;
+        let mut filled = HashMap::new();
+        if !plan.exports_field(&plan.task_field) {
+            return filled;
+        }
+        let Some(scope) = loaded
+            .by_key
+            .keys()
+            .find(|key| key.starts_with(names::SCHEMA_PACKAGE))
+            .cloned()
+        else {
+            return filled;
+        };
+        let mut again = LoadResult {
+            roots: Vec::new(),
+            packages: loaded.packages.clone(),
+            by_key: loaded.by_key.clone(),
+        };
+        let mut overlays = Vec::new();
+        let mut positions = Vec::new();
+        for &(position, _) in healthy {
+            let (_, value) = &output.roots[position];
+            let Some(source) = names::name_overlay(value, &plan.task_field) else {
+                continue;
+            };
+            overlays.push(RootOverlay {
+                root: again.roots.len(),
+                hidden_scope: scope.clone(),
+                source,
+            });
+            again.roots.push(loaded.roots[position]);
+            positions.push(position);
+        }
+        if overlays.is_empty() {
+            return filled;
+        }
+        let options = EvalOptions {
+            export_data_only: true,
+            overlays,
+            ..EvalOptions::default()
+        };
+        let Ok(second) =
+            CueEvaluator::new().eval_loaded(&again, output.source_map.clone(), &options)
+        else {
+            return filled;
+        };
+        for (position, (_, value)) in positions.into_iter().zip(second.roots) {
+            if hard_errors(&value).is_empty() {
+                filled.insert(position, value);
+            }
+        }
+        filled
     }
 
     fn export_instance(&mut self, key: &str, value: &EvaluatedValue, sources: &InMemorySourceMap) {
@@ -483,7 +581,7 @@ fn load(
 
 /// The package names the loadable `.cue` files of `directory` declare, or
 /// `None` when a file cannot be read or scanned: the loader then reports it.
-fn declared_packages(directory: &Path) -> Option<BTreeSet<String>> {
+pub(super) fn declared_packages(directory: &Path) -> Option<BTreeSet<String>> {
     let entries = std::fs::read_dir(directory).ok()?;
     let mut declared = BTreeSet::new();
     for entry in entries.flatten() {

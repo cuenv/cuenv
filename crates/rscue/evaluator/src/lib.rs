@@ -26,7 +26,7 @@ pub use lattice::{
     CueBoundChecker, CueClosednessPolicy, CueCycleDetector, CueDefaultResolver, CueSubsumer,
     CueUnifier,
 };
-pub use session::{CueEvaluator, EvalOptions, EvalOutput, EvalSession};
+pub use session::{CueEvaluator, EvalOptions, EvalOutput, EvalSession, RootOverlay};
 pub use traits::{
     BoundChecker, ClosednessPolicy, ComprehensionEngine, CycleDetector, DefaultResolver,
     EvalContext, Evaluator, PackageTable, Subsumer, Unifier, UnifyHelper,
