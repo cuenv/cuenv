@@ -192,7 +192,7 @@ const fn requires_async_runtime(cli: &cli::Cli) -> bool {
                 | cli::ReleaseCommands::Homebrew { .. } => true,
             },
             cli::Commands::Env { subcommand } => match subcommand {
-                // env status without --wait, print, and list are sync (CUE evaluation is sync FFI)
+                // env status without --wait, print, and list are sync (CUE evaluation is synchronous)
                 cli::EnvCommands::Status { wait: false, .. }
                 | cli::EnvCommands::Print { .. }
                 | cli::EnvCommands::List { .. } => false,

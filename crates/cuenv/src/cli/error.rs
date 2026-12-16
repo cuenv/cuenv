@@ -13,7 +13,7 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_CANCELLED: i32 = 1;
 /// CLI or configuration error exit code
 pub const EXIT_CLI: i32 = 2;
-/// CUE evaluation or FFI error exit code
+/// CUE evaluation error exit code
 pub const EXIT_EVAL: i32 = 3;
 /// Infrastructure run collided with concurrent activity (the state is locked
 /// by another run, or `unlock` named a lock that is not the current one);
@@ -82,8 +82,8 @@ pub enum CliError {
         #[help]
         help: Option<String>,
     },
-    /// CUE evaluation or FFI error (exit code 3)
-    #[error("Evaluation/FFI error: {message}")]
+    /// CUE evaluation error (exit code 3)
+    #[error("Evaluation error: {message}")]
     #[diagnostic(code(cuenv::cli::eval))]
     Eval {
         /// The error message

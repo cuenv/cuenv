@@ -116,14 +116,13 @@ const GROUP_AS_INPUT_HINT: &str = "hint: groups cannot be inputs yet; list the `
 
 /// Append what to do to a CUE error that says what is wrong with an input.
 ///
-/// The hints are keyed on the field path in the raw error, as the CUE
-/// evaluator cuenv runs prints it, never on the wording of a message that
-/// differs between CUE releases:
+/// The hints are keyed on the field path of the error, never on the wording
+/// of a message that differs between CUE releases:
 ///
 /// - a path of a file reference fails at `…inputs.<n>.paths.<m>: invalid
 ///   value`, and the raw text of that check is a regular expression;
-/// - a task or group used as an input fails at `…inputs.<n>: conflicting
-///   values …` with the task's or group's value as one operand;
+/// - a task or group used as an input is a struct that no input branch
+///   accepts, so the one that asks for `task` reports `…inputs.<n>.task`;
 /// - a string input that leaves the project fails at
 ///   `…._cuenvInputCheck."<input>": …`, after which its path from the module
 ///   root is given, where the error says which file the project is in.
@@ -132,10 +131,10 @@ fn with_input_hints(message: String) -> String {
     if message.lines().any(rejects_a_reference_path) {
         hints.push(REFERENCE_PATH_HINT.to_string());
     }
-    match input_node_kind(&message) {
-        Some(InputNode::Task) => hints.push(TASK_AS_INPUT_HINT.to_string()),
-        Some(InputNode::Group) => hints.push(GROUP_AS_INPUT_HINT.to_string()),
-        None => {}
+    if message.lines().any(rejects_a_struct_as_input) {
+        // A task and a group fail the same way: say what to write for both.
+        hints.push(TASK_AS_INPUT_HINT.to_string());
+        hints.push(GROUP_AS_INPUT_HINT.to_string());
     }
     hints.extend(leaving_inputs(&message));
     if hints.is_empty() {
@@ -145,43 +144,27 @@ fn with_input_hints(message: String) -> String {
     }
 }
 
-/// What kind of node a CUE error says was used as an input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InputNode {
-    Task,
-    Group,
-}
-
-/// The kind of node used as an input, when a line of the error is the
-/// schema rejecting one: `<…>.inputs.<n>: conflicting values …`, where one
-/// operand is a task (it has a `command` or `script`) or a group
-/// (`type: "group"`).
-fn input_node_kind(message: &str) -> Option<InputNode> {
-    message.lines().find_map(|line| {
-        let (field, operands) = line.split_once(": conflicting values ")?;
-        let value = operands
-            .strip_prefix('{')
-            .or_else(|| operands.strip_prefix("string and {"))?;
-        let field = field.split_whitespace().last()?;
-        let segments: Vec<&str> = field.split('.').collect();
-        let [.., "inputs", index] = segments.as_slice() else {
-            return None;
-        };
-        if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        if value.starts_with("type:\"group\"") || value.contains(",type:\"group\"") {
-            Some(InputNode::Group)
-        } else if value.starts_with("command:")
-            || value.starts_with("script:")
-            || value.contains(",command:")
-            || value.contains(",script:")
-        {
-            Some(InputNode::Task)
-        } else {
-            None
-        }
-    })
+/// Whether a line of a CUE error is a struct that is no input: the schema's
+/// `#TaskOutput` asks it for `task`, which a task or a group never has:
+/// `<…>.inputs.<n>.task: field not allowed` or `<…>.inputs.<n>.task:
+/// conflicting values struct and string …`.
+fn rejects_a_struct_as_input(line: &str) -> bool {
+    let Some((field, message)) = line.split_once(".task: ") else {
+        return false;
+    };
+    if !(message.starts_with("field not allowed")
+        || message.starts_with("conflicting values struct and string"))
+    {
+        return false;
+    }
+    let Some(field) = field.split_whitespace().last() else {
+        return false;
+    };
+    let segments: Vec<&str> = field.split('.').collect();
+    let [.., "inputs", index] = segments.as_slice() else {
+        return false;
+    };
+    !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// A hint for each string input the schema rejected for leaving its
@@ -212,7 +195,8 @@ fn leaving_inputs(message: &str) -> Vec<String> {
             .find_map(|position| {
                 let file = position.split(':').next()?;
                 Some(Path::new(file).parent().map_or_default(Path::to_path_buf))
-            });
+            })
+            .or_else(|| instance_directory(&lines[..=index]));
         let Some(directory) = directory else {
             continue;
         };
@@ -246,6 +230,22 @@ fn leaving_inputs(message: &str) -> Vec<String> {
         }
     }
     hints
+}
+
+/// The directory of the instance that reported the error ending at the last
+/// of `lines`: failures print as `<directory>[:<package>]: <errors>`, with
+/// the continuation lines of an error indented.
+fn instance_directory(lines: &[&str]) -> Option<PathBuf> {
+    let first = lines
+        .iter()
+        .rev()
+        .find(|line| !line.starts_with(char::is_whitespace))?;
+    let key = first.split(": ").next()?;
+    let directory = key.split(':').next()?;
+    if directory == "." {
+        return Some(PathBuf::new());
+    }
+    Some(PathBuf::from(directory))
 }
 
 /// Whether a line of a CUE error is the schema rejecting one path of a file
@@ -396,22 +396,19 @@ mod tests {
 
     #[test]
     fn a_task_or_a_group_used_as_an_input_gets_its_hint() {
-        // The raw lines of the evaluator cuenv runs, as it reports a task
-        // and a group used as an input.
-        let task = "tasks.build: 8 errors in empty disjunction:\n  \
-                    tasks.build.inputs.1: conflicting values {command:\"sh\",args:[\"-c\",\"x\"],\
-                    inputs:[\"articles/**\"],outputs:[\"dist/built.txt\"]} and string \
-                    (mismatched types struct and string):\n      ./app/env.cue:8:1";
-        let group = "tasks.build.inputs.1: conflicting values {type:\"group\",lint:\
-                     {command:\"true\",inputs:[\"articles/**\"]}} and string (mismatched types \
-                     struct and string):";
-
-        assert!(with_input_hints(task.to_string()).ends_with(TASK_AS_INPUT_HINT));
-        assert!(with_input_hints(group.to_string()).ends_with(GROUP_AS_INPUT_HINT));
-        let reversed = r#"tasks.build.inputs.1: conflicting values string and {command:"sh"}"#;
-        assert!(with_input_hints(reversed.to_string()).ends_with(TASK_AS_INPUT_HINT));
-        // A struct that is no task is left alone.
-        let other = "tasks.build.inputs.1: conflicting values {paths:[\"a\"]} and string";
+        // How the evaluator cuenv runs reports a task or a group used as an
+        // input: no input branch accepts the struct.
+        for raw in [
+            "app: tasks.build.inputs.1.task: field not allowed:\n    ./app/env.cue:8:1",
+            "app: tasks.build.inputs.1.task: conflicting values struct and string (mismatched \
+             types)",
+        ] {
+            let hinted = with_input_hints(raw.to_string());
+            assert!(hinted.contains(TASK_AS_INPUT_HINT), "{hinted}");
+            assert!(hinted.ends_with(GROUP_AS_INPUT_HINT), "{hinted}");
+        }
+        // Another field of an input is left alone.
+        let other = "app: tasks.build.inputs.1.paths: field not allowed";
         assert_eq!(with_input_hints(other.to_string()), other);
     }
 
@@ -431,6 +428,14 @@ mod tests {
                  that project's directory"
             ),
             "{hinted}"
+        );
+        // Without a position in the project's own file, the directory is the
+        // one the failing instance is named by.
+        let native = "No instances could be evaluated:\napp: ci.pipelines.default.tasks.0.\
+                      _cuenvInputCheck.\"../content/articles/**\": an input cannot leave the \
+                      project directory:\n    ./schema/tasks.cue:324:22";
+        assert!(
+            with_input_hints(native.to_string()).contains("is `content/articles/**` from the"),
         );
         let outside = raw.replace("../content", "../../outside");
         assert!(

@@ -656,7 +656,7 @@ fn repeated_definition_declarations_share_closedness() {
 
     let out = eval_src("#A: {a: 1}, #A: {b: 2}, #B: {a: 1, b: 2, c: 3}, out: #A & #B");
     assert!(out.value.collect_errors().iter().any(|error| {
-        error.kind == BottomKind::NotAllowedField && error.message.contains("'c'")
+        error.kind == BottomKind::NotAllowedField && error.message == "field not allowed"
     }));
 }
 
@@ -701,7 +701,7 @@ fn embedded_configuration_fields_remain_available_to_refinements() {
         "{schema} out: #Derived & {{configuration: {{nested: {{extra: 1}}}}}}"
     ));
     assert!(bad.value.collect_errors().iter().any(|error| {
-        error.kind == BottomKind::NotAllowedField && error.message.contains("'extra'")
+        error.kind == BottomKind::NotAllowedField && error.message == "field not allowed"
     }));
 }
 

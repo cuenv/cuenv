@@ -237,7 +237,7 @@ impl Reader<'_> {
                     directory: module_relative(self.module_root, &package.dir)
                         .unwrap_or_else(|| package.dir.to_string_lossy().into_owned()),
                     package: package.package_name.clone().unwrap_or_default(),
-                    module: package.module_path.clone().unwrap_or_default(),
+                    module: self.module_of(package),
                     fields: self.read(value.as_ref()),
                     ancestors: ancestors.of(package),
                 }
@@ -245,6 +245,21 @@ impl Reader<'_> {
             .collect();
         records.sort_by(|left, right| left.import_path.cmp(&right.import_path));
         records
+    }
+
+    /// The module a package belongs to. A package vendored under the module's
+    /// `cue.mod/{pkg,gen,usr}` is not part of the module, whichever module
+    /// the loader read it with, so it names none.
+    fn module_of(&self, package: &LoadedPackage) -> String {
+        let vendored = module_relative(self.module_root, &package.dir).is_some_and(|relative| {
+            let mut parts = relative.split('/');
+            parts.next() == Some("cue.mod")
+                && matches!(parts.next(), Some("pkg" | "gen" | "usr"))
+        });
+        if vendored {
+            return String::new();
+        }
+        package.module_path.clone().unwrap_or_default()
     }
 
     /// The import path of a package as its importer wrote it: the smallest

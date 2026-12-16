@@ -1,5 +1,5 @@
 //! Tests for the `concrete_paths`, `instance_failures` and `package_scope`
-//! evaluation options across the FFI boundary.
+//! evaluation options through the public API.
 
 use cuengine::{
     CueEngineError, InstanceFailures, InstanceText, ModuleEvalOptions, ModuleResult, PackageScope,

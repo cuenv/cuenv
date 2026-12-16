@@ -19,7 +19,7 @@ fn create_module(root: &Path) -> TestResult {
     Ok(())
 }
 
-/// Test concurrent access to FFI functions to ensure thread safety
+/// Test concurrent evaluation to ensure thread safety
 #[test]
 fn test_concurrent_evaluation() -> TestResult {
     const NUM_THREADS: usize = 8;
@@ -72,7 +72,7 @@ env: {
     for handle in handles {
         total_successes += handle
             .join()
-            .map_err(|_| io::Error::other("concurrent FFI worker thread panicked"))?;
+            .map_err(|_| io::Error::other("concurrent evaluation worker thread panicked"))?;
     }
     assert_eq!(total_successes, NUM_THREADS * CALLS_PER_THREAD);
 
@@ -111,7 +111,7 @@ env: {{
     Ok(())
 }
 
-/// Test FFI error handling with various invalid inputs
+/// Test error handling with various invalid inputs
 #[test]
 fn test_error_handling_edge_cases() -> TestResult {
     let temp_dir = TempDir::new()?;
@@ -138,7 +138,7 @@ fn test_error_handling_edge_cases() -> TestResult {
     Ok(())
 }
 
-/// Test FFI with unusual directory structures
+/// Test evaluation with unusual directory structures
 #[test]
 fn test_with_complex_directory_structure() -> TestResult {
     let temp_dir = TempDir::new()?;
@@ -186,7 +186,7 @@ env: {
     Ok(())
 }
 
-/// Test that FFI cleanup works correctly even when errors occur
+/// Test that cleanup works correctly even when errors occur
 #[test]
 fn test_cleanup_on_errors() -> TestResult {
     let temp_dir = TempDir::new()?;
@@ -236,7 +236,7 @@ fn test_cleanup_on_errors() -> TestResult {
     Ok(())
 }
 
-/// Test FFI performance characteristics
+/// Test evaluation performance characteristics
 #[test]
 fn test_performance_characteristics() -> TestResult {
     let temp_dir = TempDir::new()?;

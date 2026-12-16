@@ -1,4 +1,4 @@
-//! Tests for the `unify` evaluation option across the FFI boundary.
+//! Tests for the `unify` evaluation option through the public API.
 
 use cuengine::{ModuleEvalOptions, UnifySource};
 use std::error::Error;
