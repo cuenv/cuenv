@@ -151,10 +151,14 @@ fn plan(
     };
     ensure_newer(&current, &next)?;
 
+    let own_versions = manifest
+        .independently_versioned_package_names()
+        .map_err(|e| cuenv_core::Error::configuration(format!("Failed to read packages: {e}")))?;
     let packages: HashSet<String> = manifest
         .package_names()
         .map_err(|e| cuenv_core::Error::configuration(format!("Failed to read packages: {e}")))?
         .into_iter()
+        .filter(|name| !own_versions.contains(name))
         .collect();
     let notes_directory = root.join("docs/releases");
     let notes = notes_directory

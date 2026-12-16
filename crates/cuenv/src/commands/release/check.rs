@@ -159,10 +159,14 @@ fn check_versions(root: &Path, version: &str) -> cuenv_core::Result<Vec<Finding>
         .get("workspace")
         .and_then(|w| w.get("dependencies"))
         .and_then(toml::Value::as_table);
+    let own_versions = manifest
+        .independently_versioned_package_names()
+        .map_err(|e| cuenv_core::Error::configuration(format!("Failed to read packages: {e}")))?;
     let mut workspace_packages: HashSet<String> = manifest
         .package_names()
         .map_err(|e| cuenv_core::Error::configuration(format!("Failed to read packages: {e}")))?
         .into_iter()
+        .filter(|name| !own_versions.contains(name))
         .collect();
     let mut internal_dependencies = 0_usize;
     let mut stale_dependencies = 0_usize;
@@ -172,6 +176,9 @@ fn check_versions(root: &Path, version: &str) -> cuenv_core::Result<Vec<Finding>
         else {
             continue;
         };
+        if own_versions.contains(name) {
+            continue;
+        }
         workspace_packages.insert(name.clone());
         if let Some(declared) = dependency.get("version").and_then(toml::Value::as_str) {
             internal_dependencies += 1;
