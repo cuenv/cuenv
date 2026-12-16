@@ -1252,8 +1252,14 @@ where
                     value: slot.value,
                 }
             } else {
+                // A package has all its members once it is evaluated, so a
+                // definition it does not declare is as wrong as a field.
+                let is_package = state
+                    .packages
+                    .iter()
+                    .any(|package| package.root_vertex == struct_vertex);
                 let is_eval_err = as_selector
-                    && (!label.is_definition() || st.is_closed)
+                    && (!label.is_definition() || st.is_closed || is_package)
                     && !st.has_ellipsis
                     && st.patterns.is_empty()
                     && state.arena.vertex(struct_vertex).state == EvalState::Evaluated;

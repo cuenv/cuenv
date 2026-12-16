@@ -763,3 +763,18 @@ fn recursive_match_n_checks_each_subject_once() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("2 matched"));
 }
+
+#[test]
+fn e2e_export_points_at_the_required_field_that_is_not_present() {
+    let dir = FixtureDir::new("required");
+    let file = dir.write("a.cue", "package a\n\n#S: {name!: string}\nx: #S & {}\n");
+    let out = run_rscue(dir.path(), &["export", file.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("x.name: field is required but not present"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("a.cue:3:6"), "{stderr}");
+}

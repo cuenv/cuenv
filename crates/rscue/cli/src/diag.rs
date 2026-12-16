@@ -400,7 +400,7 @@ fn collect_rec(
                         if in_exported_data {
                             let p = format_segments(path);
                             out.incomplete_errors.push(Diagnostic::error(
-                                Span::dummy(),
+                                info.span,
                                 format!("{p}: field is required but not present"),
                             ));
                         }
