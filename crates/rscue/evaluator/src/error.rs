@@ -48,6 +48,10 @@ pub enum EvalError {
     #[error("embed error: {0}")]
     /// The embed variant.
     Embed(String),
+
+    #[error("evaluation cancelled")]
+    /// The evaluation was cancelled through [`rscue_core::CancelToken`].
+    Cancelled,
 }
 
 impl EvalError {

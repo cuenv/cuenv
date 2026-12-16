@@ -8,8 +8,8 @@ use std::sync::Arc;
 mod comprehension_order;
 
 use rscue_core::{
-    BottomKind, CueNumericOps, Diagnostic, FxInterner, Interner, LabelId, LabelKind, PkgId, Span,
-    Spanned,
+    BottomKind, CancelToken, CueNumericOps, Diagnostic, FxInterner, Interner, LabelId, LabelKind,
+    PkgId, Span, Spanned,
 };
 use rscue_hir::{
     HirArena, HirBinaryOp, HirComprehensionId, HirExpr, HirExprId, HirPackageId, HirStructId,
@@ -133,6 +133,8 @@ pub struct EngineState<'hir, R> {
     pub tags: Vec<TagBinding>,
     /// The inject vars.
     pub inject_vars: bool,
+    /// Polled at every vertex and expression; once set, evaluation stops doing work.
+    pub cancel: CancelToken,
     /// The diagnostics.
     pub diagnostics: Vec<Diagnostic>,
     /// The active expand.
@@ -326,6 +328,7 @@ impl<'hir, R: StdlibRegistry>
                 packages: Vec::new(),
                 tags,
                 inject_vars,
+                cancel: CancelToken::default(),
                 diagnostics: Vec::new(),
                 active_expand: SmallVec::new(),
                 eval_depth: 0,
@@ -396,6 +399,7 @@ impl<'hir, R: StdlibRegistry>
                 packages: snapshot.packages.clone(),
                 tags,
                 inject_vars,
+                cancel: CancelToken::default(),
                 diagnostics: snapshot.diagnostics.clone(),
                 active_expand: SmallVec::new(),
                 eval_depth: 0,
@@ -2985,6 +2989,12 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
         return;
     }
     let span = state.arena.vertex(id).span;
+    if state.cancel.is_cancelled() {
+        state.arena.vertex_mut(id).value =
+            VertexValue::bottom(BottomKind::EvalError, "evaluation cancelled", span);
+        state.arena.vertex_mut(id).state = EvalState::Evaluated;
+        return;
+    }
     if state.eval_depth > 1024 {
         state.arena.vertex_mut(id).value = VertexValue::bottom(
             BottomKind::StructuralCycle,

@@ -107,6 +107,13 @@ where
     CD: CycleDetector,
     DR: DefaultResolver,
 {
+    if state.cancel.is_cancelled() {
+        let span = state.hir.expr(expr_id).span();
+        return state.arena.alloc_val(
+            VertexValue::bottom(BottomKind::EvalError, "evaluation cancelled", span),
+            span,
+        );
+    }
     if state.expr_depth > 1536 {
         let span = state.hir.expr(expr_id).span();
         return state.arena.alloc_val(
@@ -4740,7 +4747,7 @@ pub fn materialize_vertex_with_policies<R, B, C, CD, DR>(
         Disj(Option<VertexId>),
     }
 
-    if depth > 1024 {
+    if depth > 1024 || state.cancel.is_cancelled() {
         return;
     }
     let spec_before = state.speculative_hits;
@@ -5129,7 +5136,7 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
         List(Arc<ListData>),
     }
 
-    if depth > 1024 {
+    if depth > 1024 || state.cancel.is_cancelled() {
         return;
     }
     let spec_before = state.speculative_hits;

@@ -32,7 +32,8 @@ name the caller passes in.
 target directories in batches, evaluates them with `rscue-evaluator`, and
 exports each instance. Each batch is dropped before the next is loaded, so
 memory does not grow with the module. The call runs on a worker thread and
-waits at most `CUENV_EVAL_TIMEOUT` seconds.
+waits at most `CUENV_EVAL_TIMEOUT` seconds. On a timeout it cancels the
+evaluation (see Evaluation Timeouts), so the worker does not keep running.
 
 **Source metadata** (`src/native/meta.rs`, `refs.rs`)
 With `with_meta` or `with_references`, the evaluator records where each value
@@ -258,6 +259,14 @@ example `CUENV_EVAL_TIMEOUT=120` on slow CI runners with a cold module cache.
 Other non-empty values fail with a configuration error that names the variable.
 The timeout exists to stop a hung evaluation, not to bound normal evaluation
 time.
+
+A timeout also cancels the evaluation. rscue polls a `CancelToken` (a relaxed
+atomic load) at each vertex and expression it evaluates, so a runaway
+evaluation unwinds within moments and its memory is released, instead of
+continuing on a leaked worker thread. A cancelled evaluation reports
+`CueEngineError::Timeout`, never a partial result. Work that is not an
+evaluation step is not interrupted: loading files, fetching registry modules,
+and a single stdlib call run to completion before the cancellation is seen.
 
 ### Debug Mode
 

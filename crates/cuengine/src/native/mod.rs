@@ -21,8 +21,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use rscue_core::{FileId, InMemorySourceMap, Severity, ValueKind, ValueView, VecDiagnosticSink};
-use rscue_evaluator::{CueEvaluator, EvalOptions, EvalOutput, EvaluatedValue, RootOverlay};
+use rscue_core::{
+    CancelToken, FileId, InMemorySourceMap, Severity, ValueKind, ValueView, VecDiagnosticSink,
+};
+use rscue_evaluator::{
+    CueEvaluator, EvalError, EvalOptions, EvalOutput, EvaluatedValue, RootOverlay,
+};
 use rscue_loader::{
     DefaultCueLoader, FastHeaderScanner, HeaderScanner, LoadOptions, LoadResult, PackageLoader,
     PackageLoaderLoadArgsArgs,
@@ -43,6 +47,15 @@ pub use standalone::{evaluate_cue_file, module_dependency_version};
 /// Instances evaluated together: bounds the memory a large module needs.
 const BATCH_SIZE: usize = 48;
 
+/// A module evaluation request and the token that can stop it.
+pub struct ModuleRequest<'a> {
+    pub module_root: &'a Path,
+    pub package_name: &'a str,
+    pub options: Option<&'a crate::module::ModuleEvalOptions>,
+    /// Cancelling it makes the evaluation return an error soon after.
+    pub cancel: CancelToken,
+}
+
 /// Evaluates the instances `module_root` and the options name.
 ///
 /// # Errors
@@ -54,8 +67,27 @@ pub fn evaluate_module(
     package_name: &str,
     options: Option<&crate::module::ModuleEvalOptions>,
 ) -> Result<ModuleResult> {
-    let plan = Plan::new(module_root, package_name, options)?;
-    Evaluation::new(&plan).run()
+    evaluate_requested(ModuleRequest {
+        module_root,
+        package_name,
+        options,
+        cancel: CancelToken::default(),
+    })
+}
+
+/// Evaluates a request, stopping early when its token is cancelled.
+///
+/// # Errors
+///
+/// As [`evaluate_module`], and a timeout error once the token is cancelled.
+pub fn evaluate_requested(request: ModuleRequest<'_>) -> Result<ModuleResult> {
+    let plan = Plan::new(request.module_root, request.package_name, request.options)?;
+    Evaluation::new(&plan, request.cancel).run()
+}
+
+/// The error of an evaluation that was cancelled before it finished.
+fn cancelled() -> CueEngineError {
+    CueEngineError::timeout("CUE evaluation was cancelled")
 }
 
 /// An instance to load: a directory and, when named, its package.
@@ -94,13 +126,15 @@ struct Outcome {
 
 struct Evaluation<'plan> {
     plan: &'plan Plan,
+    cancel: CancelToken,
     outcome: Outcome,
 }
 
 impl<'plan> Evaluation<'plan> {
-    fn new(plan: &'plan Plan) -> Self {
+    fn new(plan: &'plan Plan, cancel: CancelToken) -> Self {
         Self {
             plan,
+            cancel,
             outcome: Outcome::default(),
         }
     }
@@ -130,7 +164,13 @@ impl<'plan> Evaluation<'plan> {
         }
 
         for batch in targets.chunks(BATCH_SIZE) {
+            if self.cancel.is_cancelled() {
+                return Err(cancelled());
+            }
             self.evaluate_batch(batch)?;
+        }
+        if self.cancel.is_cancelled() {
+            return Err(cancelled());
         }
 
         self.finish(skipped)
@@ -193,7 +233,7 @@ impl<'plan> Evaluation<'plan> {
         let loaded = load(plan, &args, &mut sources);
         if let Ok(mut loaded) = loaded {
             unify::join_sources(plan, &mut loaded, &mut sources)?;
-            self.evaluate_loaded(&loaded, sources);
+            self.evaluate_loaded(&loaded, sources)?;
         } else {
             // One failing load fails the whole batch: load each target
             // alone so the failure lands on its instance only.
@@ -225,20 +265,22 @@ impl<'plan> Evaluation<'plan> {
             let mut sources = InMemorySourceMap::new();
             if let Ok(mut loaded) = load(plan, &loadable, &mut sources) {
                 unify::join_sources(plan, &mut loaded, &mut sources)?;
-                self.evaluate_loaded(&loaded, sources);
+                self.evaluate_loaded(&loaded, sources)?;
             }
         }
         Ok(())
     }
 
-    fn evaluate_loaded(&mut self, loaded: &LoadResult, sources: InMemorySourceMap) {
+    fn evaluate_loaded(&mut self, loaded: &LoadResult, sources: InMemorySourceMap) -> Result<()> {
         let options = EvalOptions {
             export_data_only: true,
             track_origins: self.plan.extraction.any(),
+            cancel: self.cancel.clone(),
             ..EvalOptions::default()
         };
         let output = match CueEvaluator::new().eval_loaded(loaded, sources, &options) {
             Ok(output) => output,
+            Err(EvalError::Cancelled) => return Err(cancelled()),
             Err(error) => {
                 for &root in &loaded.roots {
                     let package = &loaded.packages[root];
@@ -249,7 +291,7 @@ impl<'plan> Evaluation<'plan> {
                         diagnostics: failures::of_files(&package.dir, &self.plan.module_root),
                     });
                 }
-                return;
+                return Ok(());
             }
         };
 
@@ -274,6 +316,9 @@ impl<'plan> Evaluation<'plan> {
 
         let mut named = self.fill_names(loaded, &output, &healthy);
         for (position, key) in healthy {
+            if self.cancel.is_cancelled() {
+                return Err(cancelled());
+            }
             let value = named
                 .remove(&position)
                 .unwrap_or_else(|| output.roots[position].1.clone());
@@ -293,6 +338,7 @@ impl<'plan> Evaluation<'plan> {
                 self.outcome.meta.extend(collected);
             }
         }
+        Ok(())
     }
 
     /// The errors of an evaluated root: those of the files it reads, else
@@ -370,6 +416,7 @@ impl<'plan> Evaluation<'plan> {
             export_data_only: true,
             track_origins: plan.extraction.any(),
             overlays,
+            cancel: self.cancel.clone(),
             ..EvalOptions::default()
         };
         let Ok(second) =

@@ -52,7 +52,9 @@ The short flag for `--level` is `-L` (uppercase). The lowercase `-l` short flag 
 
 The evaluation timeout only stops a hung evaluation. A cold evaluation that
 also fetches registry modules can take several seconds on small CI runners, so
-raise `CUENV_EVAL_TIMEOUT` if you see `CUE evaluation timed out after …`.
+raise `CUENV_EVAL_TIMEOUT` if you see `CUE evaluation timed out after …`. A
+timed-out evaluation is cancelled and stops using CPU and memory shortly after
+the error is reported.
 
 ## Commands
 
