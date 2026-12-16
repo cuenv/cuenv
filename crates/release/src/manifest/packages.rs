@@ -58,6 +58,34 @@ impl CargoManifest {
         Ok(names)
     }
 
+    /// Get the packages that keep a version of their own.
+    ///
+    /// A member that sets `version = "x.y.z"` instead of `version.workspace = true`
+    /// is not part of the lockstep release: a lockstep release must neither bump
+    /// it nor require it to match the workspace version.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if workspace members cannot be discovered or parsed.
+    pub fn independently_versioned_package_names(&self) -> Result<HashSet<String>> {
+        let mut names = HashSet::new();
+        for member_path in self.discover_members()? {
+            let Some(member) = read_member_manifest(&member_path)? else {
+                continue;
+            };
+            let Some(package) = member.doc.get("package") else {
+                continue;
+            };
+            let Some(name) = package_name(&member.doc) else {
+                continue;
+            };
+            if package.get("version").is_some_and(toml::Value::is_str) {
+                names.insert(name.to_string());
+            }
+        }
+        Ok(names)
+    }
+
     /// Read all package versions, resolving workspace inheritance.
     ///
     /// For packages with `version.workspace = true`, the workspace version is used.

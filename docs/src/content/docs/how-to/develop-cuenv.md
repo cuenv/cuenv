@@ -332,7 +332,10 @@ verifier with arbitrary bytes in the nightly `cuenv-fuzz` workflow.
    commits `release: X.Y.Z` on `release/X.Y.Z`: the workspace and internal
    dependency versions, every `Cargo.lock` including `apps/cuetty`, and a draft
    of `docs/releases/X.Y.Z.md`. Edit the notes, push the branch, and
-   squash-merge the pull request with the title `release: X.Y.Z`.
+   squash-merge the pull request with the title `release: X.Y.Z`. Workspace
+   crates that set their own `version` instead of `version.workspace = true`,
+   such as the `rscue-*` crates, keep it: `prepare` does not bump them and
+   `check` does not require them to match.
 2. Run `cuenv release check` on the merge commit. It requires `cuenv-ci`,
    `cuenv-darwin` and `cuenv-arm` to have passed on `main`, because pull
    requests run neither macOS nor ARM jobs, and checks that the versions agree

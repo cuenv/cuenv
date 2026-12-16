@@ -178,6 +178,27 @@ members = ["crates/foo"]
     }
 
     #[test]
+    fn test_independently_versioned_package_names() {
+        let temp = TempDir::new().unwrap();
+        let root = create_test_workspace(&temp);
+        fs::write(
+            root.join("crates/foo/Cargo.toml"),
+            "[package]\nname = \"foo\"\nversion = \"0.5.0\"\n",
+        )
+        .unwrap();
+
+        let manifest = CargoManifest::new(&root);
+        let own: Vec<String> = manifest
+            .independently_versioned_package_names()
+            .unwrap()
+            .into_iter()
+            .collect();
+
+        // `bar` inherits the workspace version, so only `foo` keeps its own.
+        assert_eq!(own, vec!["foo".to_string()]);
+    }
+
+    #[test]
     fn test_get_package_names_no_members() {
         let temp = TempDir::new().unwrap();
         let root = temp.path().to_path_buf();
