@@ -6,6 +6,7 @@
 
 mod directories;
 mod export;
+mod failures;
 mod meta;
 mod names;
 mod paths;
@@ -211,11 +212,18 @@ impl<'plan> Evaluation<'plan> {
                     ) {
                         Ok(_) => loadable.push(argument.clone()),
                         Err(error) => {
-                            let key = self.key_of(&target.directory, None);
+                            let declared = declared_packages(&target.directory)
+                                .filter(|packages| packages.len() == 1)
+                                .and_then(|packages| packages.into_iter().next());
+                            let key = self.key_of(&target.directory, declared.as_deref());
                             self.outcome.failures.push(Failure {
                                 key,
                                 details: error.to_string(),
-                                diagnostics: Vec::new(),
+                                diagnostics: failures::of_load_failure(
+                                    &error,
+                                    &target.directory,
+                                    &plan.module_root,
+                                ),
                             });
                         }
                     }
@@ -251,7 +259,7 @@ impl<'plan> Evaluation<'plan> {
                     self.outcome.failures.push(Failure {
                         key,
                         details: error.to_string(),
-                        diagnostics: Vec::new(),
+                        diagnostics: failures::of_files(&package.dir, &self.plan.module_root),
                     });
                 }
                 return;
@@ -271,7 +279,7 @@ impl<'plan> Evaluation<'plan> {
                 self.outcome.failures.push(Failure {
                     key,
                     details: render_errors(&errors, &output.source_map, &self.plan.module_root),
-                    diagnostics: Vec::new(),
+                    diagnostics: failures::of_files(&package.dir, &self.plan.module_root),
                 });
             }
         }
@@ -315,10 +323,13 @@ impl<'plan> Evaluation<'plan> {
             .filter(|diagnostic| {
                 diagnostic.severity == Severity::Error && files.contains(&diagnostic.span.file)
             })
-            .map(|diagnostic| ValueError {
-                path: String::new(),
-                message: diagnostic.message.clone(),
-                span: diagnostic.span,
+            .map(|diagnostic| {
+                let (path, message) = render::split_path_prefix(&diagnostic.message);
+                ValueError {
+                    path,
+                    message: message.to_owned(),
+                    span: diagnostic.span,
+                }
             })
             .collect();
         if from_files.is_empty() {

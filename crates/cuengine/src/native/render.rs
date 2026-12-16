@@ -66,9 +66,17 @@ enum Segment {
 
 impl Collector<'_> {
     fn error(&mut self, path: &[Segment], message: String, span: Span) {
+        let mut at = format_path(self.base, path);
+        let (inner, text) = split_path_prefix(&message);
+        if !inner.is_empty() {
+            if !at.is_empty() {
+                at.push('.');
+            }
+            at.push_str(&inner);
+        }
         self.found.push(ValueError {
-            path: format_path(self.base, path),
-            message,
+            path: at,
+            message: text.to_owned(),
             span,
         });
     }
@@ -201,7 +209,10 @@ fn format_path(base: &str, path: &[Segment]) -> String {
                 let _ = write!(text, "{label:?}");
             }
             Segment::Index(index) => {
-                let _ = write!(text, "[{index}]");
+                if !text.is_empty() {
+                    text.push('.');
+                }
+                let _ = write!(text, "{index}");
             }
         }
     }
@@ -280,4 +291,38 @@ pub(crate) fn render_errors(
         }
     }
     text
+}
+
+/// Splits the field path an evaluator message starts with off the message,
+/// writing it as CUE does: `tasks.deploy: dependsOn[0]: conflicting values`
+/// becomes the path `tasks.deploy.dependsOn.0` and the message
+/// `conflicting values`.
+pub(crate) fn split_path_prefix(message: &str) -> (String, &str) {
+    let mut path = String::new();
+    let mut rest = message;
+    while let Some((chunk, after)) = rest.split_once(": ") {
+        if !is_path_chunk(chunk) {
+            break;
+        }
+        if !path.is_empty() {
+            path.push('.');
+        }
+        path.push_str(&chunk.replace('[', ".").replace(']', ""));
+        rest = after;
+    }
+    (path, rest)
+}
+
+/// Whether `chunk` is a dotted field path with list indices and nothing else.
+fn is_path_chunk(chunk: &str) -> bool {
+    let mut characters = chunk.chars().peekable();
+    if !characters
+        .peek()
+        .is_some_and(|first| first.is_alphabetic() || matches!(first, '_' | '#' | '$'))
+    {
+        return false;
+    }
+    chunk
+        .chars()
+        .all(|character| character.is_alphanumeric() || matches!(character, '_' | '#' | '$' | '.' | '[' | ']'))
 }
