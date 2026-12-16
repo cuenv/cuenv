@@ -87,12 +87,20 @@ fn infrastructure(provider: &str, directory: &std::path::Path, resources: usize)
     .unwrap()
 }
 
-fn engine(
-    store: &Arc<dyn StateStore>,
-    provider: &str,
-    directory: &std::path::Path,
+/// What a run manages and where its provider and files live.
+#[derive(Clone, Copy)]
+struct Workload<'a> {
+    provider: &'a str,
+    directory: &'a std::path::Path,
     resources: usize,
-) -> InfrastructureEngine {
+}
+
+fn engine(store: &Arc<dyn StateStore>, workload: Workload<'_>) -> InfrastructureEngine {
+    let Workload {
+        provider,
+        directory,
+        resources,
+    } = workload;
     InfrastructureEngine::new(EngineSetup {
         tenant: tenant(),
         store: Arc::clone(store),
@@ -111,12 +119,7 @@ fn engine(
 
 /// One run as the command makes it: open the state, take the lock, plan,
 /// apply, release. Returns what each part took.
-async fn run(
-    server: &FakeS3,
-    provider: &str,
-    directory: &std::path::Path,
-    resources: usize,
-) -> TestResult<Vec<(&'static str, Duration)>> {
+async fn run(server: &FakeS3, workload: Workload<'_>) -> TestResult<Vec<(&'static str, Duration)>> {
     let store: Arc<dyn StateStore> = Arc::new(store(server));
     let instance = ProjectInstance::try_new("services/web", "cuenv")?;
     let mut parts = Vec::new();
@@ -138,7 +141,7 @@ async fn run(
         .await?;
     parts.push(("acquire lock", started.elapsed()));
 
-    let mut engine = engine(&store, provider, directory, resources);
+    let mut engine = engine(&store, workload);
     let started = Instant::now();
     let plan = engine.plan(PlanMode::Apply).await?;
     parts.push(("plan", started.elapsed()));
@@ -181,7 +184,12 @@ async fn speed_of_plan_and_apply() -> TestResult {
     )?;
     // Open the project's state once, as every run but the first finds it.
     server.set_latency(Duration::ZERO);
-    run(&server, &provider, directory.path(), 0).await?;
+    let workload = |resources| Workload {
+        provider: &provider,
+        directory: directory.path(),
+        resources,
+    };
+    run(&server, workload(0)).await?;
     server.set_latency(Duration::from_millis(number("SPEED_S3_LATENCY_MS", 60)));
     let heading = format!(
         "{resources} resources, provider {} ms per call, state {} ms round trip, writes paced 1 s",
@@ -190,11 +198,11 @@ async fn speed_of_plan_and_apply() -> TestResult {
     );
     print(
         &format!("create: {heading}"),
-        &run(&server, &provider, directory.path(), resources).await?,
+        &run(&server, workload(resources)).await?,
     );
     print(
         &format!("nothing to change: {heading}"),
-        &run(&server, &provider, directory.path(), resources).await?,
+        &run(&server, workload(resources)).await?,
     );
     Ok(())
 }

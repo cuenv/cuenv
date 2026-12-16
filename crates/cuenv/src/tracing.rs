@@ -251,13 +251,21 @@ pub fn shutdown_telemetry() {
     }
 }
 
-/// The log layer of the event-based setup, if its format shows logs at this
-/// verbosity: JSON always, the others when debugging.
-fn event_log_layer(
-    format: &TracingFormat,
+/// How the log layer of the event-based setup is shown.
+struct EventLogOptions<'format> {
+    format: &'format TracingFormat,
     is_verbose: bool,
     file_location: bool,
-) -> Option<BoxedLayer> {
+}
+
+/// The log layer of the event-based setup, if its format shows logs at this
+/// verbosity: JSON always, the others when debugging.
+fn event_log_layer(options: &EventLogOptions<'_>) -> Option<BoxedLayer> {
+    let EventLogOptions {
+        format,
+        is_verbose,
+        file_location,
+    } = *options;
     match format {
         TracingFormat::Json => Some(
             tracing_subscriber::fmt::layer()
@@ -357,7 +365,11 @@ pub fn init_tracing_with_events(config: TracingConfig) -> miette::Result<EventRe
     // The text/JSON log layer, only where logs are wanted on stderr: JSON
     // always, the others when debugging.
     let is_verbose = level == Level::DEBUG || level == Level::TRACE;
-    let log_layer = event_log_layer(&format, is_verbose, enable_file_location);
+    let log_layer = event_log_layer(&EventLogOptions {
+        format: &format,
+        is_verbose,
+        file_location: enable_file_location,
+    });
 
     if let Some(telemetry) = crate::otel::Telemetry::from_environment() {
         // Each layer filters for itself: logs follow the chosen level while
