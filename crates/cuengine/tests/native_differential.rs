@@ -31,7 +31,13 @@ fn native_matches_go_on_examples() {
     let mut differences = Vec::new();
     let only = std::env::var("DIFF_ONLY").ok();
     eprintln!("{} examples under {}", directories(&repository.join("examples")).len(), repository.display());
-    for dir in directories(&repository.join("examples")) {
+    let whole_module = std::env::var_os("DIFF_ROOT").is_some();
+    let targets = if whole_module {
+        vec![repository.clone()]
+    } else {
+        directories(&repository.join("examples"))
+    };
+    for dir in targets {
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
         if only.as_deref().is_some_and(|only| only != name) {
             continue;
@@ -46,7 +52,7 @@ fn native_matches_go_on_examples() {
         let options = ModuleEvalOptions {
             with_meta: true,
             with_references: true,
-            target_dir: Some(dir.display().to_string()),
+            target_dir: (!whole_module).then(|| dir.display().to_string()),
             package_name: Some(package.clone()),
             ..Default::default()
         };
@@ -91,7 +97,7 @@ fn native_matches_go_on_examples() {
                     };
                     let reference = |m: Option<&cuengine::FieldMeta>| m.and_then(|m| m.reference.clone());
                     let wanted = std::env::var("DIFF_KIND").ok();
-                    let mut report = |kind: &str, counter: &mut usize, differs: bool, detail: String| {
+                    let report = |kind: &str, counter: &mut usize, differs: bool, detail: String| {
                         if differs {
                             *counter += 1;
                             if std::env::var_os("DIFF_VERBOSE").is_some()

@@ -1626,6 +1626,83 @@ impl EvalArena {
         }
     }
 
+    /// The vertex a conjunct that is a reference to a field, a `let` or an
+    /// alias names.
+    fn referenced_field(&self, hir: &HirArena, conjunct: &Conjunct) -> Option<VertexId> {
+        let ConjunctSource::Expr(expr) = conjunct.source else {
+            return None;
+        };
+        let HirExpr::Ref { reference, .. } = hir.expr(expr) else {
+            return None;
+        };
+        match *reference {
+            ResolvedRef::Field { depth, label } => {
+                if label.kind().is_definition() {
+                    return None;
+                }
+                let env = crate::eval_ops::walk_env_depth(conjunct.env, depth, self)?;
+                let scope = self.env(env).vertex?;
+                let VertexValue::Struct(fields) = &self.vertex(scope).value else {
+                    return None;
+                };
+                Some(fields.get_field(label)?.value)
+            }
+            ResolvedRef::Let { depth, slot } => {
+                let env = crate::eval_ops::walk_env_depth(conjunct.env, depth, self)?;
+                let (_, source) = self.env(env).lets.iter().find(|(wanted, _)| *wanted == slot)?;
+                match source {
+                    SlotSource::LetExpr { cached, .. } => *cached,
+                    SlotSource::Vertex(vertex) => Some(*vertex),
+                    _ => None,
+                }
+            }
+            ResolvedRef::Alias { depth, slot } => {
+                let env = crate::eval_ops::walk_env_depth(conjunct.env, depth, self)?;
+                let (_, source) = self.env(env).aliases.iter().find(|(wanted, _)| *wanted == slot)?;
+                match source {
+                    SlotSource::Vertex(vertex) => Some(*vertex),
+                    SlotSource::FieldValue { struct_vertex, label } => {
+                        let VertexValue::Struct(fields) = &self.vertex(*struct_vertex).value else {
+                            return None;
+                        };
+                        Some(fields.get_field(*label)?.value)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The origin of a vertex that is nothing but one reference to a field,
+    /// possibly written twice in one scope: the origin of the field it names,
+    /// as Go's `Value.ReferencePath` leads there.
+    fn referenced_origin(
+        &self,
+        hir: &HirArena,
+        vertex: &Vertex,
+        memo: &mut OriginMemo<'_>,
+    ) -> Option<Origin> {
+        let first = vertex.conjuncts.first()?;
+        let ConjunctSource::Expr(expr) = first.source else {
+            return None;
+        };
+        let same = vertex.conjuncts.iter().all(|conjunct| {
+            matches!(conjunct.source, ConjunctSource::Expr(other) if other == expr)
+                && conjunct.env == first.env
+        });
+        if !same {
+            return None;
+        }
+        let target = self.referenced_field(hir, first)?;
+        let mut origin = self.origin_of(hir, target, memo)?;
+        if origin.span.is_dummy() {
+            return None;
+        }
+        origin.reference = hir.expr(expr).span();
+        Some(origin)
+    }
+
     /// The origin of a vertex.
     fn origin_of(&self, hir: &HirArena, id: VertexId, memo: &mut OriginMemo<'_>) -> Option<Origin> {
         let index = id.raw() as usize;
@@ -1637,12 +1714,18 @@ impl EvalArena {
         }
         memo.visiting[index] = true;
         let vertex = self.vertex(id);
+        if let Some(origin) = self.referenced_origin(hir, vertex, memo) {
+            memo.visiting[index] = false;
+            memo.resolved[index] = Some(origin);
+            return Some(origin);
+        }
+        let scalar = vertex.value.is_concrete_scalar();
         let mut positions: SmallVec<[(Span, bool); 4]> = SmallVec::new();
         let mut references: SmallVec<[Span; 2]> = SmallVec::new();
         for conjunct in &vertex.conjuncts {
-            let position = match conjunct.source {
+            let position = match &conjunct.source {
                 ConjunctSource::Expr(expr) => {
-                    let node = hir.expr(expr);
+                    let node = hir.expr(*expr);
                     let literal = matches!(
                         node,
                         HirExpr::Null(_)
@@ -1652,6 +1735,9 @@ impl EvalArena {
                             | HirExpr::String { .. }
                             | HirExpr::Bytes { .. }
                             | HirExpr::Interpolate { .. }
+                            | HirExpr::Binary { .. }
+                            | HirExpr::Unary { .. }
+                            | HirExpr::Call { .. }
                     );
                     let names_value = match node {
                         HirExpr::Ref {
@@ -1668,11 +1754,23 @@ impl EvalArena {
                     if names_value && !node.span().is_dummy() {
                         references.push(node.span());
                     }
-                    Some((node.span(), literal))
+                    // A concrete scalar is the literal it was written as, however
+                    // many references lead there.
+                    let through = if scalar {
+                        self.referenced_field(hir, conjunct)
+                            .and_then(|target| self.origin_of(hir, target, memo))
+                            .filter(|inner| !inner.span.is_dummy())
+                    } else {
+                        None
+                    };
+                    match through {
+                        Some(inner) => Some((inner.span, inner.literal)),
+                        None => Some((node.span(), literal)),
+                    }
                 }
-                ConjunctSource::Struct(sid) => Some((hir.hir_struct(sid).span, false)),
+                ConjunctSource::Struct(sid) => Some((hir.hir_struct(*sid).span, false)),
                 ConjunctSource::Vertex(target) => {
-                    let inner = self.origin_of(hir, target, memo);
+                    let inner = self.origin_of(hir, *target, memo);
                     if let Some(inner) = inner
                         && !inner.reference.is_dummy()
                     {
@@ -1680,7 +1778,9 @@ impl EvalArena {
                     }
                     inner.map(|inner| (inner.span, inner.literal))
                 }
-                ConjunctSource::Value(_) => Some((conjunct.span, false)),
+                ConjunctSource::Value(value) => {
+                    Some((conjunct.span, value.is_concrete_scalar()))
+                }
             };
             if let Some((span, literal)) = position
                 && !span.is_dummy()
@@ -1688,7 +1788,6 @@ impl EvalArena {
                 positions.push((span, literal));
             }
         }
-        let scalar = vertex.value.is_concrete_scalar();
         let span = if positions.len() == 1 {
             positions.first().copied()
         } else if scalar {
