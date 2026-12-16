@@ -484,6 +484,8 @@
             --invariants safety fixes
           quint verify infrastructure_changes.qnt --backend=tlc --tlc-config=tlc.json \
             --invariants safety
+          quint verify apply_batches.qnt --backend=tlc --tlc-config=tlc.json \
+            --invariants safety
           quint verify state_migration.qnt --backend=tlc --tlc-config=tlc.json \
             --invariants safety
           quint verify sql_state_store.qnt --backend=tlc --tlc-config=tlc.json \

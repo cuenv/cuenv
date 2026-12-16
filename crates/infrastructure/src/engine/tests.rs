@@ -1563,6 +1563,57 @@ impl OperationRunner for ScriptedRunner {
     }
 }
 
+/// A scripted runner that lets other operations run while one is in
+/// progress, and notes how many were in progress at once.
+struct OverlapRunner {
+    script: ScriptedRunner,
+    running: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+
+impl OverlapRunner {
+    fn new(script: ScriptedRunner) -> Self {
+        Self {
+            script,
+            running: std::sync::atomic::AtomicUsize::new(0),
+            most: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// The most operations that were in progress at the same time.
+    fn most_at_once(&self) -> usize {
+        self.most.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl OperationRunner for OverlapRunner {
+    async fn run_data_source(
+        &self,
+        read: &DataSourcePlan,
+        context: DataSourceReadContext<'_>,
+    ) -> Result<(Value, Vec<String>)> {
+        self.script.run_data_source(read, context).await
+    }
+
+    async fn run_operation(
+        &self,
+        operation: &ApplyOperation<'_>,
+        context: OperationRunContext<'_>,
+    ) -> std::result::Result<(), OperationFailure> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.running.fetch_add(1, SeqCst) + 1;
+        self.most.fetch_max(now, SeqCst);
+        // Let the others start before this one ends.
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+        let outcome = self.script.run_operation(operation, context).await;
+        self.running.fetch_sub(1, SeqCst);
+        outcome
+    }
+}
+
 /// What a scripted apply produced.
 struct Scripted {
     result: Result<PlanSummary>,
@@ -5689,4 +5740,135 @@ fn the_reviewed_digest_covers_what_a_reviewer_sees_and_nothing_else() {
     ] {
         assert!(ReviewedPlanDigest::parse(invalid).is_err(), "{invalid}");
     }
+}
+
+#[tokio::test]
+async fn independent_creates_run_side_by_side_and_what_waits_for_one_waits() {
+    let runner = OverlapRunner::new(ScriptedRunner::new());
+    let scripted = run_scripted(
+        vec![
+            pet("a", Action::Create, wired(&[], &[])),
+            pet("b", Action::Create, wired(&[], &[])),
+            pet("c", Action::Create, wired(&[], &[])),
+            pet("d", Action::Create, wired(&[], &["a"])),
+        ],
+        &runner,
+    )
+    .await;
+    assert!(scripted.result.is_ok(), "{:?}", scripted.result);
+    assert_eq!(runner.most_at_once(), 3);
+    let ran = runner.script.ran();
+    let position = |label: &str| ran.iter().position(|ran| ran == label).unwrap();
+    assert!(position("apply a") < position("apply d"), "{ran:?}");
+    // Every change is announced when it starts and when it ends, and the
+    // endings come in schedule order.
+    let finished: Vec<_> = scripted
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ApplyEvent::Finished { address, .. } => Some(address.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished.len(), 4, "{:?}", scripted.events);
+    assert_eq!(finished.last().copied(), Some("d"));
+}
+
+#[tokio::test]
+async fn a_replacement_never_runs_beside_another_operation() {
+    let runner = OverlapRunner::new(ScriptedRunner::new());
+    let scripted = run_scripted(
+        vec![
+            pet("r", Action::Replace, wired(&[], &[])),
+            pet("x", Action::Create, wired(&[], &[])),
+            pet("y", Action::Create, wired(&[], &[])),
+        ],
+        &runner,
+    )
+    .await;
+    assert!(scripted.result.is_ok(), "{:?}", scripted.result);
+    // The creates may share a batch; the replacement's two halves do not.
+    assert_eq!(runner.most_at_once(), 2);
+    let ran = runner.script.ran();
+    let delete = ran.iter().position(|ran| ran == "delete r").unwrap();
+    let create = ran.iter().position(|ran| ran == "create r").unwrap();
+    assert!(delete < create, "{ran:?}");
+}
+
+#[tokio::test]
+async fn deletes_of_removed_resources_finish_before_creates_start() {
+    let runner = OverlapRunner::new(ScriptedRunner::new());
+    let scripted = run_scripted(
+        vec![
+            pet("gone1", Action::Delete, wired(&[], &[])),
+            pet("gone2", Action::Delete, wired(&[], &[])),
+            pet("new1", Action::Create, wired(&[], &[])),
+            pet("new2", Action::Create, wired(&[], &[])),
+        ],
+        &runner,
+    )
+    .await;
+    assert!(scripted.result.is_ok(), "{:?}", scripted.result);
+    let ran = runner.script.ran();
+    let last_delete = ran
+        .iter()
+        .rposition(|ran| ran.starts_with("delete"))
+        .unwrap();
+    let first_create = ran.iter().position(|ran| ran.starts_with("apply")).unwrap();
+    assert!(last_delete < first_create, "{ran:?}");
+}
+
+#[tokio::test]
+async fn a_failure_beside_other_operations_skips_only_what_waits_for_it() {
+    let runner = OverlapRunner::new(ScriptedRunner::new().failing(&["apply random_pet.a"]));
+    let scripted = run_scripted(
+        vec![
+            pet("a", Action::Create, wired(&[], &[])),
+            pet("b", Action::Create, wired(&[], &[])),
+            pet("c", Action::Create, wired(&[], &["a"])),
+            pet("d", Action::Create, wired(&[], &[])),
+        ],
+        &runner,
+    )
+    .await;
+    let incomplete = scripted.incomplete();
+    assert_eq!(Scripted::names(&incomplete.skipped), ["c"]);
+    assert_eq!(incomplete.failures.len(), 1);
+    assert_eq!(incomplete.completed, 2);
+    assert!(runner.script.ran().iter().any(|ran| ran == "apply b"));
+    assert!(runner.script.ran().iter().any(|ran| ran == "apply d"));
+    assert!(!runner.script.ran().iter().any(|ran| ran == "apply c"));
+}
+
+#[tokio::test]
+async fn an_operation_that_ends_the_run_beside_others_leaves_them_recorded() {
+    let mut script = ScriptedRunner::new();
+    script.aborting = ["apply random_pet.a".to_string()].into_iter().collect();
+    let runner = OverlapRunner::new(script);
+    let scripted = run_scripted(
+        vec![
+            pet("a", Action::Create, wired(&[], &[])),
+            pet("b", Action::Create, wired(&[], &[])),
+            pet("c", Action::Create, wired(&[], &["b"])),
+        ],
+        &runner,
+    )
+    .await;
+    assert!(
+        matches!(scripted.result, Err(InfrastructureError::State(_))),
+        "{:?}",
+        scripted.result
+    );
+    // `b` ran beside `a` and finished; `c` waits for `b` and never started.
+    let ran = runner.script.ran();
+    assert!(ran.iter().any(|ran| ran == "apply b"), "{ran:?}");
+    assert!(!ran.iter().any(|ran| ran == "apply c"), "{ran:?}");
+    assert!(scripted.events.iter().any(|event| matches!(
+        event,
+        ApplyEvent::Finished { address, .. } if address.name == "b"
+    )));
+    assert!(scripted.events.iter().any(|event| matches!(
+        event,
+        ApplyEvent::Failed { address, .. } if address.name == "a"
+    )));
 }

@@ -206,3 +206,58 @@ async fn speed_of_plan_and_apply() -> TestResult {
     );
     Ok(())
 }
+
+/// A failure among independent resources, applied to an object store: the
+/// others are recorded, nothing is left in flight, and the state is written
+/// a few times, not twice for every resource.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the fake provider binary"]
+async fn a_failed_create_beside_others_leaves_consistent_state() -> TestResult {
+    let provider = std::env::var("CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER")?;
+    let resources = 12;
+    let server = FakeS3::start().await?;
+    let directory = tempfile::tempdir()?;
+    std::fs::write(directory.path().join("fail-create-key-3"), "")?;
+    let workload = Workload {
+        provider: &provider,
+        directory: directory.path(),
+        resources,
+    };
+    let store: Arc<dyn StateStore> = Arc::new(store(&server));
+    store.migrate().await?;
+    let lock = cuenv_infrastructure::StateLock::generate();
+    store
+        .acquire_lock(
+            &tenant(),
+            &cuenv_infrastructure::LockRequest {
+                lock: &lock,
+                holder: "speed",
+                instance: None,
+            },
+        )
+        .await?;
+    let mut engine = engine(&store, workload);
+    let plan = engine.plan(PlanMode::Apply).await?;
+    let before = server.requests().len();
+    let applied = engine
+        .apply(&plan, ApplyContext { lock: &lock }, &mut |_| {})
+        .await;
+    assert!(applied.is_err(), "one create was meant to fail");
+    let writes = server
+        .requests()
+        .iter()
+        .skip(before)
+        .filter(|request| request.method == "PUT" && request.key.ends_with("state.json"))
+        .count();
+    store.unlock(&tenant(), &lock).await?;
+    engine.shutdown().await;
+    let rows = store.list(&tenant()).await?;
+    let recorded: Vec<_> = rows
+        .iter()
+        .filter(|row| row.address.resource_type != "cuenv_inflight")
+        .collect();
+    assert_eq!(recorded.len(), resources - 1);
+    assert_eq!(rows.len(), recorded.len(), "a change was left in flight");
+    assert!(writes <= 8, "{writes} writes of the state document");
+    Ok(())
+}

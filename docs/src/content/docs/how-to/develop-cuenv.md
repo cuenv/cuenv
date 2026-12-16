@@ -164,6 +164,11 @@ failures:
   not learn: in-flight markers, unrecorded-change files and `state recover`
   (`crates/infrastructure/src/engine/infrastructure_engine.rs`,
   `crates/infrastructure/src/unrecorded.rs`).
+- `apply_batches.qnt`: an apply that runs independent operations at once and
+  writes their state together: batch rules, marker before call, record and
+  marker removal in one write, group commit with a lost answer
+  (`crates/infrastructure/src/engine/infrastructure_engine.rs`,
+  `crates/infrastructure/src/state/object/store/object_state_store.rs`).
 - `state_migration.qnt`: `state migrate` forward, rollback and copy-back
   (`crates/cuenv/src/commands/infrastructure/migrate.rs`,
   `crates/infrastructure/src/state/object/store/legacy_migration.rs`).

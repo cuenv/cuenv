@@ -34,8 +34,8 @@ use crate::state::{
     ConditionalPut, LastWriter, LegacyMigrationAccess, LegacyMigrationCopy,
     LegacyMigrationDeleteRequest, LegacyMigrationRecordRequest, LegacyMigrationSnapshotRead,
     LegacyMigrationSource, LegacyMigrationWriterRequest, LockInformation, LockRequest,
-    ManagedResource, MigrationMutation, RecordVersion, ResourceAddress, StateChange, StateLock, StateStore, StateTransaction,
-    TenantLock,
+    ManagedResource, MigrationMutation, RecordVersion, ResourceAddress, StateChange, StateLock,
+    StateStore, StateTransaction, TenantLock,
 };
 use crate::tenant::{ProjectInstance, TenantKey};
 
@@ -1005,7 +1005,6 @@ fn apply_change(
         StateChange::Put(resource) => {
             record(document, resource, insertion)?;
             note_change(document, &resource.address, "put");
-            Ok(Mutation::Write)
         }
         StateChange::PutIfUnchanged { resource, expected } => {
             let put = ConditionalPut {
@@ -1030,16 +1029,15 @@ fn apply_change(
             }
             record(document, resource, insertion)?;
             note_change(document, &resource.address, "put");
-            Ok(Mutation::Write)
         }
         StateChange::Delete(address) => {
             if document.records.remove(&address.to_string()).is_none() {
                 return Ok(Mutation::Unchanged);
             }
             note_change(document, address, "delete");
-            Ok(Mutation::Write)
         }
     }
+    Ok(Mutation::Write)
 }
 
 /// Apply the changes of a transaction in order; the document is written if
@@ -1545,7 +1543,13 @@ impl StateStore for ObjectStateStore {
                 },
             )
             .await;
-        let gathered = gathered.unwrap_or_default();
+        // A write that failed before it looked at the queue (the lock was
+        // lost, the object is unreadable) still owes every waiting caller
+        // its answer.
+        let gathered = match gathered {
+            Some(gathered) => gathered,
+            None => self.take_commits(&key, &lock.lock_identifier)?,
+        };
         match written {
             Ok(()) => {
                 for (queued, outcome) in gathered.into_iter().zip(outcomes) {

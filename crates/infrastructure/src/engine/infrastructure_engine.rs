@@ -2182,10 +2182,11 @@ impl InfrastructureEngine {
             let batch = self.concurrent_batch(execution, index);
             if batch.len() > 1 {
                 next = index + batch.len();
-                if let Some(error) = self
-                    .run_batch(runner, execution, &mut remaining, &batch)
-                    .await?
-                {
+                let concurrent = Concurrent {
+                    remaining: &mut remaining,
+                    batch: &batch,
+                };
+                if let Some(error) = self.run_batch(runner, execution, concurrent).await? {
                     return Err(error);
                 }
                 continue;
@@ -2372,14 +2373,14 @@ impl InfrastructureEngine {
     ///
     /// Each operation works on its own copy of the records it reads, so
     /// that none sees another half done; what it changed is copied back.
-    #[tracing::instrument(name = "infra.apply.batch", skip_all, fields(operations = batch.len()))]
+    #[tracing::instrument(name = "infra.apply.batch", skip_all, fields(operations = concurrent.batch.len()))]
     async fn run_batch(
         &self,
         runner: &(impl OperationRunner + Sync),
         execution: &mut Execution<'_, '_, '_>,
-        remaining: &mut BTreeMap<ResourceAddress, usize>,
-        batch: &[usize],
+        concurrent: Concurrent<'_>,
     ) -> Result<Option<InfrastructureError>> {
+        let Concurrent { remaining, batch } = concurrent;
         let schedule = execution.run.schedule();
         if self.cancellation().is_stop_requested() {
             return Err(execution.progress.interrupted());
@@ -4438,6 +4439,13 @@ struct Finished {
 enum OperationEnding {
     Continue,
     Abort(InfrastructureError),
+}
+
+/// A batch of operations to run together, and what is still to be done
+/// for each resource.
+struct Concurrent<'run> {
+    remaining: &'run mut BTreeMap<ResourceAddress, usize>,
+    batch: &'run [usize],
 }
 
 /// One operation of a concurrent batch, with what it works on.

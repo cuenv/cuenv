@@ -3262,6 +3262,60 @@ async fn fake_taint_survives_a_failed_delete_of_its_replacement() -> TestResult 
     Ok(())
 }
 
+/// Independent resources are applied side by side and their state is written
+/// together; one that fails skips only what depends on it, and no marker of an
+/// in-flight change is left behind.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_independent_creates_run_together_and_a_failure_skips_only_its_dependents()
+-> TestResult {
+    let fake = Fake::new().await?;
+    let mut declared = serde_json::Map::new();
+    for index in 0..8 {
+        declared.insert(
+            format!("obj{index}"),
+            json!({"type": "fake_obj", "configuration": {"key": format!("key-{index}")}}),
+        );
+    }
+    declared.insert(
+        "bad".into(),
+        json!({"type": "fake_taintdel", "configuration": {"name": "bad"}}),
+    );
+    declared.insert(
+        "after".into(),
+        json!({"type": "fake_obj", "dependsOn": ["bad"], "configuration": {"key": "after"}}),
+    );
+    let resources = serde_json::Value::Object(declared);
+
+    let failed = fake.converge(&resources, PlanMode::Apply).await?;
+    assert!(failed.applied.is_err());
+    let rows = fake.store.list(&fake.tenant).await?;
+    let names: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.address.resource_type != "cuenv_inflight")
+        .map(|row| row.address.name.as_str())
+        .collect();
+    for index in 0..8 {
+        assert!(names.contains(&format!("obj{index}").as_str()), "{names:?}");
+    }
+    assert!(names.contains(&"bad"), "{names:?}");
+    assert!(!names.contains(&"after"), "{names:?}");
+    assert!(fake.record("bad").await?.tainted);
+    assert!(
+        rows.iter()
+            .all(|row| row.address.resource_type != "cuenv_inflight"),
+        "a change was left in flight: {rows:?}"
+    );
+
+    // What failed is replaced, and what waited for it follows.
+    fake.set_flag("create-ok")?;
+    fake.converge(&resources, PlanMode::Apply).await?.applied?;
+    let rows = fake.store.list(&fake.tenant).await?;
+    assert_eq!(rows.len(), 10);
+    assert!(rows.iter().all(|row| !row.tainted));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
 async fn fake_json_upgraded_states_are_read_not_dropped() -> TestResult {
