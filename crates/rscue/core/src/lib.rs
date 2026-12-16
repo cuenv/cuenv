@@ -6,6 +6,7 @@
 //! boundaries at cold diagnostic, VFS, and stdlib plugin interfaces.
 
 pub mod arena;
+pub mod cancel;
 pub mod diag;
 #[doc(hidden)]
 pub mod encoding;
@@ -18,6 +19,7 @@ pub mod value;
 pub mod vfs;
 
 pub use arena::{Arena, Idx, IdxRange, SliceArena, VecArena};
+pub use cancel::CancelToken;
 pub use diag::{Diagnostic, DiagnosticSink, SecondarySpan, Severity, VecDiagnosticSink};
 pub use intern::{FxInterner, Interner, LabelId, LabelKind, PkgId, StrId};
 pub use num::{

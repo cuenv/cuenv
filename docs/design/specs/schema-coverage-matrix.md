@@ -34,8 +34,9 @@ render components or `:::` admonitions, which plain `.md` does not.
 
 CLI-only note: module evaluation waits `CUENV_EVAL_TIMEOUT` seconds (default
 60) for the evaluation before failing with a timeout error that names the
-variable. Invalid values are configuration errors; the variable has no schema
-definition.
+variable and cancels the evaluation, which stops at its next evaluation step
+(`rscue_core::CancelToken`, `EvalOptions::cancel`). Invalid values are
+configuration errors; the variable has no schema definition.
 
 CLI-only note: on Unix, service session metadata with a zero controller PID or
 one not representable as a positive platform PID is corrupt. Whole-session `cuenv down` rejects it without

@@ -3,6 +3,7 @@
 
 use crate::Result;
 use crate::error::CueEngineError as Error;
+use rscue_core::CancelToken;
 
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
@@ -440,20 +441,29 @@ pub fn evaluate_module(
     let timeout = evaluation_timeout()?;
 
     let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<ModuleResult>>(1);
+    let cancel = CancelToken::new();
+    let worker_cancel = cancel.clone();
     let worker_root = module_root.to_path_buf();
     let worker_package = package_name.to_owned();
     let worker_options = options.cloned();
     let span = tracing::Span::current();
     std::thread::spawn(move || {
         let _entered = span.enter();
-        let result =
-            crate::native::evaluate_module(&worker_root, &worker_package, worker_options.as_ref());
+        let result = crate::native::evaluate_requested(crate::native::ModuleRequest {
+            module_root: &worker_root,
+            package_name: &worker_package,
+            options: worker_options.as_ref(),
+            cancel: worker_cancel,
+        });
         let _ = sender.send(result);
     });
 
     let module_result = match receiver.recv_timeout(timeout) {
         Ok(inner) => inner?,
         Err(RecvTimeoutError::Timeout) => {
+            // Stop the worker: it polls the token and unwinds, so the timed-out
+            // evaluation does not keep burning CPU and memory behind the error.
+            cancel.cancel();
             tracing::error!(
                 timeout_secs = timeout.as_secs(),
                 module_root = %module_root.display(),
@@ -483,8 +493,10 @@ pub fn evaluate_module(
 /// Read the validated evaluation budget from [`EVAL_TIMEOUT_ENV_VAR`].
 ///
 /// Unset, empty or whitespace-only values select [`DEFAULT_MODULE_EVAL_TIMEOUT`].
-/// This only returns the configured budget; it does not interrupt a running CUE
-/// evaluation or make synchronous frozen-instance operations cancellable.
+/// This only returns the configured budget. [`evaluate_module`] enforces it by
+/// cancelling the evaluation, which stops at its next vertex or expression;
+/// loading files and fetching registry modules are not interrupted, and neither
+/// is a single stdlib call.
 ///
 /// # Errors
 /// Returns a configuration error unless a nonempty value is a positive whole
@@ -783,6 +795,67 @@ where
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    /// A module whose evaluation would take far longer than any test waits and
+    /// far more memory than the test machine has, unless it is stopped.
+    fn heavy_module() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        std::fs::create_dir_all(dir.path().join("cue.mod")).expect("cue.mod");
+        std::fs::write(
+            dir.path().join("cue.mod/module.cue"),
+            "module: \"test.example/heavy@v0\"\nlanguage: version: \"v0.18.0\"\n",
+        )
+        .expect("module.cue");
+        std::fs::write(
+            dir.path().join("heavy.cue"),
+            "package heavy\n\nimport \"list\"\n\nxs: list.Range(0, 3000, 1)\npairs: [for x in xs for y in xs {x + y}]\n",
+        )
+        .expect("heavy.cue");
+        dir
+    }
+
+    #[test]
+    fn a_cancelled_evaluation_stops_with_an_error() {
+        let dir = heavy_module();
+        let cancel = CancelToken::new();
+        let canceller = {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                cancel.cancel();
+                Instant::now()
+            })
+        };
+        let result = crate::native::evaluate_requested(crate::native::ModuleRequest {
+            module_root: dir.path(),
+            package_name: "heavy",
+            options: None,
+            cancel,
+        });
+        let returned = Instant::now();
+        let cancelled_at = canceller.join().expect("canceller thread");
+
+        let error = result.expect_err("a cancelled evaluation has no result");
+        assert!(matches!(error, Error::Timeout { .. }), "{error}");
+        assert!(
+            returned.saturating_duration_since(cancelled_at) < Duration::from_secs(5),
+            "the evaluation kept running after it was cancelled"
+        );
+    }
+
+    #[test]
+    fn an_uncancelled_token_does_not_change_the_result() {
+        let dir = heavy_module();
+        std::fs::write(dir.path().join("heavy.cue"), "package heavy\n\na: 1\n").expect("heavy.cue");
+        let result = crate::native::evaluate_requested(crate::native::ModuleRequest {
+            module_root: dir.path(),
+            package_name: "heavy",
+            options: None,
+            cancel: CancelToken::new(),
+        })
+        .expect("evaluates");
+        assert_eq!(result.instances.len(), 1);
+    }
 
     #[test]
     fn an_unset_timeout_is_the_default() {

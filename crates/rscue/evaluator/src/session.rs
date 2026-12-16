@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rayon::prelude::*;
 use rscue_core::{
-    Diagnostic, DiagnosticSink, FileId, FileSystem, InMemorySourceMap, Interner, LabelId,
-    LabelKind, MemoryFileSystem, OsFileSystem, PkgId, SourceFile, SourceMap, VecDiagnosticSink,
+    CancelToken, Diagnostic, DiagnosticSink, FileId, FileSystem, InMemorySourceMap, Interner,
+    LabelId, LabelKind, MemoryFileSystem, OsFileSystem, PkgId, SourceFile, SourceMap,
+    VecDiagnosticSink,
 };
 use rscue_hir::{Compiler, CueCompiler, HirArena, HirExpr, HirExprId, ParsedFile, ResolvedRef};
 use rscue_loader::{
@@ -95,6 +96,10 @@ pub struct EvalOptions {
     /// [`FieldInfo::span`](rscue_core::FieldInfo::span). Costs a pass over the
     /// evaluated values, so it is off unless source positions are wanted.
     pub track_origins: bool,
+    /// Stops the evaluation when cancelled: evaluation then returns
+    /// [`EvalError::Cancelled`] soon after, and the partial result is dropped.
+    /// The default token never cancels.
+    pub cancel: CancelToken,
 }
 
 /// CUE text unified into one root package before evaluation: a fill of values
@@ -579,6 +584,23 @@ impl CueEvaluator {
 
     fn eval_loaded_with_fs<F: FileSystem>(
         &self,
+        args: CueEvaluatorEvalLoadedWithFsArgs<'_, '_, '_, F>,
+    ) -> Result<EvalOutput, EvalError> {
+        let cancel = args.options.cancel.clone();
+        if cancel.is_cancelled() {
+            return Err(EvalError::Cancelled);
+        }
+        let out = self.eval_loaded_uncancelled(args)?;
+        // A cancelled evaluation produced bottoms for the work it skipped, so its
+        // output must never be mistaken for the real result.
+        if cancel.is_cancelled() {
+            return Err(EvalError::Cancelled);
+        }
+        Ok(out)
+    }
+
+    fn eval_loaded_uncancelled<F: FileSystem>(
+        &self,
         CueEvaluatorEvalLoadedWithFsArgs {
             loaded,
             mut source_map,
@@ -780,6 +802,7 @@ impl CueEvaluator {
             });
 
             engine.state.sources = Some(&source_map);
+            engine.state.cancel = options.cancel.clone();
             register_packages(RegisterPackagesArgs {
                 engine: &mut engine,
                 stdlib: self.stdlib,
@@ -980,6 +1003,7 @@ impl CueEvaluator {
                 e
             };
             engine.state.sources = Some(sources);
+            engine.state.cancel = options.cancel.clone();
             for &(pkg_idx, overlay, overlay_pkg_id) in overlays {
                 engine.add_root_overlay(CueEvalEngineAddRootOverlayArgs {
                     pkg_idx,
@@ -1152,6 +1176,7 @@ fn preevaluate_shared_deps(
                     promote_float_bounds: options.promote_float_bounds,
                 });
                 base_engine.state.sources = Some(sources);
+                base_engine.state.cancel = options.cancel.clone();
                 register_packages_with_targets(RegisterPackagesWithTargetsArgs {
                     engine: &mut base_engine,
                     loaded,
