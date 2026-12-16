@@ -164,10 +164,16 @@
           pname = "libcue-bridge";
           version = "0.0.0";
           src = cueBridgeSource;
-          vendorHash = "sha256-5+p21QLVBuir1j5jxHOtE94kzyOBka5kVuXUFhDhOgk=";
+          vendorHash = "sha256-MbVwlPBhylR8ByEs3yFeIupd2nGFAoGMnhGvwUSYKIo=";
           nativeBuildInputs = pkgs.lib.optionals (!pkgs.stdenv.hostPlatform.isDarwin) [ pkgs.binutils ];
         };
-        buildGoModule126 = pkgs.buildGoModule.override { go = pkgs.go_1_26; };
+        # Go comes from nixpkgs-unstable: the Go toolchain is linked into the
+        # release binary (CUE evaluation bridge), so its standard library CVEs
+        # ship with every release. The stable channel lags the 1.26 patch
+        # releases; the `advisories` pipeline runs govulncheck and fails when
+        # this one falls behind.
+        go126 = pkgsUnstable.go_1_26;
+        buildGoModule126 = pkgs.buildGoModule.override { go = go126; };
 
         # The archives alone. Every Rust derivation depends on this one, so it
         # runs no tests: they are `cue-bridge-test`, a flake check of its own.
@@ -599,7 +605,7 @@
           pname = "terraform-provider-fake";
           version = "0.0.0";
           src = filteredSource ./crates/infrastructure/tests/fake_provider;
-          vendorHash = "sha256-Un437MZIb/OuAqx7zgbWoi6hb8biWv9xpf1jzVtVjcI=";
+          vendorHash = "sha256-BzZzeJA9N4mpkxYWvE1d+e1kmUfbdbbHZaySIxIewCw=";
           doCheck = true;
           checkPhase = ''
             runHook preCheck
@@ -649,11 +655,11 @@
 
         # Real Terraform protocol codecs used by the exact-number round-trip
         # test; dependencies are vendored so the E2E check stays offline.
-        numeric-interop = (pkgs.buildGoModule.override { go = pkgs.go_1_26; }) {
+        numeric-interop = buildGoModule126 {
           pname = "cuenv-numeric-interop";
           version = "0.0.0";
           src = filteredSource ./crates/infrastructure/tests/numeric_interop;
-          vendorHash = "sha256-0tNx+rVKuNpAOzCtHd9Gpf/g+gtvzpmq4UShMsOKAS8=";
+          vendorHash = "sha256-wsN5rWkhtQDkWh+3mlMpGmI86Mo98D0xYTaVgzfSPc4=";
           doCheck = true;
           checkPhase = ''
             runHook preCheck
@@ -960,12 +966,13 @@
 
         # Development tools configuration
         devTools = with pkgs; [
-          go_1_26
+          go126
           cue-cli
           antora
           cargo-nextest
           cargo-deny
           cargo-audit
+          govulncheck
           cargo-cyclonedx
           zig
           git

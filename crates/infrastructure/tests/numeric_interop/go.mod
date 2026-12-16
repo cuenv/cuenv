@@ -1,6 +1,6 @@
 module example.com/cuenv/numeric-interop
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/hashicorp/terraform-plugin-go v0.31.0
@@ -11,5 +11,5 @@ require (
 require (
 	github.com/apparentlymart/go-textseg/v15 v15.0.0 // indirect
 	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect
-	golang.org/x/text v0.32.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 )

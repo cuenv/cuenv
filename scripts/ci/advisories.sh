@@ -17,3 +17,11 @@ cargo fetch --locked
 # Ignores live in .cargo/audit.toml, shared with the pinned
 # `checks.audit` flake check.
 cargo audit --db "$audit_db" --no-fetch --deny warnings
+
+# The CUE evaluation bridge links the Go toolchain and its standard library
+# into the release binary, so a Go advisory ships with every release even
+# though cargo-audit cannot see it. Scan every Go module against the live Go
+# vulnerability database; the toolchain version is part of the result.
+for module in crates/cuengine crates/infrastructure/tests/fake_provider crates/infrastructure/tests/numeric_interop; do
+	(cd "$module" && govulncheck ./...)
+done

@@ -130,6 +130,18 @@ blocks the fix.
   Then move the pin forward with
   `nix flake update advisory-db` so `checks.audit` covers it too.
 
+The same pipeline runs `govulncheck ./...` in each Go module
+(`crates/cuengine` and the two test modules under
+`crates/infrastructure/tests`) against the live Go vulnerability database. The
+CUE evaluation bridge links the Go toolchain and its standard library into the
+release binary, so a Go advisory ships with every release even though
+`cargo audit` cannot see it, and scanners such as Trivy report it against the
+binary. The toolchain comes from `nixpkgs-unstable` (`go126` in `flake.nix`)
+because the stable channel lags the Go patch releases. When the job goes red,
+run `nix flake update nixpkgs-unstable` or bump the module with
+`go get <module>@<fixed version>`, then update the `vendorHash` that
+`flake.nix` pins for that module.
+
 `cargo deny --locked check advisories` reads the advisory exceptions in
 `deny.toml`. Run it in the Nix dev shell when editing that list. The CI
 `checks.deny` job checks bans and licenses.
