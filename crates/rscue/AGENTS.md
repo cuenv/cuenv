@@ -88,6 +88,7 @@ All conformance baselines compare against `/go/bin/cue` (`v0.18.0`) using fixtur
 - **With `v0.9.0` `language.version` compat on 26 legacy txtars**: **299 / 303 (98.7%)** (`+26, compat_diffs=0` across 24 `X=expr` prefix-alias + 2 `cue.mod` archives).
 - **Per-category raw Go `v0.18.0` export parity**: `scalars` **3/3**, `lists` **4/4**, `eval` **31/34**, `export` **32/34**, `fulleval` **35/47**, `disjunctions` **8/8**, `comprehensions` **18/18**, `definitions` **32/34**, `references` **7/10**, `resolve` **32/36**, `builtins` **9/10**, `cycle` **24/25**, `choosedefault` **3/3**, `interpolation` **5/5**, `packages` **2/3**, `basicrewrite` **21/22**, `compile` **7/7**.
 - **Remaining 4 non-legacy export diffs**: `closedness_or_optional_set` (3 pre-`v0.18` embedding-sibling cases in standalone files: `export/023`, `definitions/files`, `definitions/issue370`) and `incomplete_or_disjunction` (1 cyclic mutual disjunction fixed point: `cycle/050_resolved_self-reference_cycles_with_disjunctions`).
+- **Known closedness gap (embedded definitions)**: Go `v0.18.0` leaves the nested structs of `#Def & {…}` open after the unification (`(#A & {}).t & #G`); rscue does the same (`Vertex::open_after_eval`). Go also accepts `m: {#Meta}, v: m.meta & {extra: 1}`, `#D: {#Meta}, d: #D & {}, v: d.meta & {extra: 1}` and `{#Meta}.meta & {extra: 1}`, which rscue still rejects; nothing in cuenv's schema or in Rawkode Academy or Waddle needs them.
 
 ### Detailed Benchmark Reference (`--release` vs `/go/bin/cue v0.18.0`)
 

@@ -1409,6 +1409,11 @@ pub struct Vertex {
     pub ref_span: Option<Span>,
     /// `true` when this vertex directly evaluates an explicit `&` conjunction (`A & B`).
     pub is_explicit_unify: bool,
+    /// `true` when a struct literal unified with a definition (`#Def & {…}`) produced this
+    /// vertex. The vertex keeps its definition closedness while it is evaluated, which checks
+    /// the literal against the definition. It drops it afterwards, so a later unification
+    /// accepts fields the definition does not declare, as CUE does.
+    pub open_after_eval: bool,
     /// `true` when this vertex represents a lazily deferred list-element unification `(ea, eb)`.
     pub lazy_list_pair: bool,
     /// Materialization bitmask (`MAT_REGULAR`, `MAT_FULL`) cleared on reset/mutation.
@@ -1453,6 +1458,7 @@ impl Vertex {
             postfix_opened: false,
             ref_span: None,
             is_explicit_unify: false,
+            open_after_eval: false,
             lazy_list_pair: false,
             mat_flags: 0,
             epoch: 0,
@@ -1476,6 +1482,7 @@ impl Vertex {
             postfix_opened: false,
             ref_span: None,
             is_explicit_unify: false,
+            open_after_eval: false,
             lazy_list_pair: false,
             mat_flags: 0,
             epoch: 0,
