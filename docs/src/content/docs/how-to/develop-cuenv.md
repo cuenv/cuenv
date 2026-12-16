@@ -297,6 +297,13 @@ without publishing, use the `cuenv-release-dry-run` workflow.
 No workflow opens a release PR or runs `cuenv release version` or `publish`;
 a person runs `cuenv release prepare` and `cuenv release check`.
 
+Portable release builds use [cargo-auditable](https://github.com/rust-secure-code/cargo-auditable)
+to embed the Rust dependency graph in each executable. Inspect a downloaded
+binary with `rust-audit-info ./cuenv-linux-x64 | jq .packages`. The install
+checks read the final binary on each platform and fail if they cannot find
+the cuenv root package and its rscue evaluator. This works for cross builds
+without executing the target binary.
+
 The flake exposes the Linux release binaries as `packages.<system>.release-linux-x64`
 and `release-linux-arm64`, and as the checks `cuenv-release-linux-x64` and
 `cuenv-release-linux-arm64`. They are built with zig against glibc 2.17 and
