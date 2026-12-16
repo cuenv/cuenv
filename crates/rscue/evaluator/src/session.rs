@@ -92,6 +92,10 @@ pub struct EvalOptions {
     pub export_data_only: bool,
     /// CUE unified into root packages before they are evaluated.
     pub overlays: Vec<RootOverlay>,
+    /// Work out where each concrete scalar was written, for
+    /// [`FieldInfo::span`](rscue_core::FieldInfo::span). Costs a pass over the
+    /// evaluated values, so it is off unless source positions are wanted.
+    pub track_origins: bool,
 }
 
 /// CUE text unified into one root package before evaluation: a fill of values
@@ -842,6 +846,9 @@ impl CueEvaluator {
             let mut memo: FxHashMap<_, Arc<EvalNode>> = FxHashMap::default();
             for &ridx in &loaded.roots {
                 let root_vid = engine.eval_package(ridx);
+                if options.track_origins {
+                    engine.state.arena.annotate_origins(&engine.state.hir);
+                }
                 let freeze = if options.export_data_only {
                     freeze_vertex_for_export
                 } else {
@@ -989,6 +996,9 @@ impl CueEvaluator {
                 }
                 let ridx = loaded.roots[i];
                 let root_vid = engine.eval_package(ridx);
+                if options.track_origins {
+                    engine.state.arena.annotate_origins(&engine.state.hir);
+                }
                 let node = freeze(FreezeVertexArgs {
                     id: root_vid,
                     arena: &engine.state.arena,

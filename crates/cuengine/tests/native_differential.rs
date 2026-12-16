@@ -73,39 +73,42 @@ fn native_matches_go_on_examples() {
                     differences.push(format!("{name}: projects differ"));
                 }
                 let keys: BTreeSet<&String> = go.meta.keys().chain(native.meta.keys()).collect();
-                let mut meta_diffs = 0;
+                let (mut field_diffs, mut definition_diffs, mut reference_diffs) = (0, 0, 0);
                 for key in keys {
-                    let a = go.meta.get(key).map(|m| {
-                        (
-                            m.directory.clone(),
-                            m.filename.clone(),
-                            m.line,
-                            m.definition_directory.clone(),
-                            m.definition_filename.clone(),
-                            m.definition_line,
-                            m.reference.clone(),
-                        )
-                    });
-                    let b = native.meta.get(key).map(|m| {
-                        (
-                            m.directory.clone(),
-                            m.filename.clone(),
-                            m.line,
-                            m.definition_directory.clone(),
-                            m.definition_filename.clone(),
-                            m.definition_line,
-                            m.reference.clone(),
-                        )
-                    });
-                    if a != b {
-                        meta_diffs += 1;
-                        if std::env::var_os("DIFF_VERBOSE").is_some() {
-                            eprintln!("meta {name} {key}\n  go:     {a:?}\n  native: {b:?}");
+                    let a = go.meta.get(key);
+                    let b = native.meta.get(key);
+                    let field = |m: Option<&cuengine::FieldMeta>| {
+                        m.map(|m| (m.directory.clone(), m.filename.clone(), m.line))
+                    };
+                    let definition = |m: Option<&cuengine::FieldMeta>| {
+                        m.map(|m| {
+                            (
+                                m.definition_directory.clone(),
+                                m.definition_filename.clone(),
+                                m.definition_line,
+                            )
+                        })
+                    };
+                    let reference = |m: Option<&cuengine::FieldMeta>| m.and_then(|m| m.reference.clone());
+                    let wanted = std::env::var("DIFF_KIND").ok();
+                    let mut report = |kind: &str, counter: &mut usize, differs: bool, detail: String| {
+                        if differs {
+                            *counter += 1;
+                            if std::env::var_os("DIFF_VERBOSE").is_some()
+                                && wanted.as_deref().is_none_or(|wanted| wanted == kind)
+                            {
+                                eprintln!("{kind} {name} {key}\n{detail}");
+                            }
                         }
-                    }
+                    };
+                    report("field", &mut field_diffs, field(a) != field(b), format!("  go:     {:?}\n  native: {:?}", field(a), field(b)));
+                    report("definition", &mut definition_diffs, definition(a) != definition(b), format!("  go:     {:?}\n  native: {:?}", definition(a), definition(b)));
+                    report("reference", &mut reference_diffs, reference(a) != reference(b), format!("  go:     {:?}\n  native: {:?}", reference(a), reference(b)));
                 }
-                if meta_diffs > 0 {
-                    differences.push(format!("{name}: {meta_diffs} meta entries differ"));
+                if field_diffs + definition_diffs + reference_diffs > 0 {
+                    differences.push(format!(
+                        "{name}: meta differs in {field_diffs} fields, {definition_diffs} definitions, {reference_diffs} references"
+                    ));
                 }
             }
             (Err(go), Err(native)) => {

@@ -27,6 +27,7 @@ rscue-core = { workspace = true }
 rscue-evaluator = { workspace = true }
 rscue-export = { workspace = true }
 rscue-loader = { workspace = true }
+rscue-parser = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -442,6 +442,10 @@ pub enum EvalNode {
     List {
         /// The elems.
         elems: Vec<Arc<Self>>,
+        /// Where each element comes from in the source.
+        elem_spans: Vec<Span>,
+        /// The reference expression each element comes from.
+        elem_references: Vec<Span>,
         /// The is open.
         is_open: bool,
         /// The open elem.
@@ -745,6 +749,23 @@ impl ValueView for EvalNode {
     }
 
     #[inline]
+    fn list_elem_span(&self, index: usize) -> Span {
+        match self {
+            Self::List { elem_spans, .. } => {
+                elem_spans.get(index).copied().unwrap_or_else(Span::dummy)
+            }
+            _ => Span::dummy(),
+        }
+    }
+    fn list_elem_reference(&self, index: usize) -> Span {
+        match self {
+            Self::List { elem_references, .. } => elem_references
+                .get(index)
+                .copied()
+                .unwrap_or_else(Span::dummy),
+            _ => Span::dummy(),
+        }
+    }
     fn list_elem(&self, index: usize) -> Option<&dyn ValueView> {
         match self {
             Self::List { elems, .. } => elems.get(index).map(|v| v.as_ref() as &dyn ValueView),
@@ -919,6 +940,14 @@ impl ValueView for EvalValueView<'_> {
     #[inline]
     fn list_elem(&self, index: usize) -> Option<&dyn ValueView> {
         self.node.list_elem(index)
+    }
+    #[inline]
+    fn list_elem_span(&self, index: usize) -> Span {
+        self.node.list_elem_span(index)
+    }
+    #[inline]
+    fn list_elem_reference(&self, index: usize) -> Span {
+        self.node.list_elem_reference(index)
     }
     #[inline]
     fn list_is_open(&self) -> bool {
@@ -1125,6 +1154,14 @@ impl ValueView for EvaluatedValue {
         self.root.list_elem(index)
     }
     #[inline]
+    fn list_elem_span(&self, index: usize) -> Span {
+        self.root.list_elem_span(index)
+    }
+    #[inline]
+    fn list_elem_reference(&self, index: usize) -> Span {
+        self.root.list_elem_reference(index)
+    }
+    #[inline]
     fn list_is_open(&self) -> bool {
         self.root.list_is_open()
     }
@@ -1214,14 +1251,17 @@ pub fn freeze_vertex_for_export(
     })
 }
 
-/// The source span of a vertex: its first conjunct that has a source, else the
-/// vertex's own span. This is what Go's `cue.Value.Pos()` reports.
+/// The source span of a vertex, what Go's `cue.Value.Pos()` reports: the only
+/// conjunct's source, else the last conjunct that has one.
 fn vertex_origin_span(vertex: &crate::graph::Vertex) -> Span {
+    if !vertex.origin.is_dummy() {
+        return vertex.origin;
+    }
     vertex
         .conjuncts
         .iter()
         .map(|conjunct| conjunct.span)
-        .find(|span| !span.is_dummy())
+        .rfind(|span| !span.is_dummy())
         .unwrap_or(vertex.span)
 }
 
@@ -1586,6 +1626,7 @@ fn freeze_value_impl(
                         slot.attrs.iter().map(|a| (**a).clone()).collect()
                     },
                     span: vertex_origin_span(arena.vertex(slot.value)),
+                    reference: arena.vertex(slot.value).reference,
                 };
                 let child = if let Some(ref top) = top_node
                     && (info.is_optional
@@ -1632,6 +1673,16 @@ fn freeze_value_impl(
             }
         }
         VertexValue::List(list) => {
+            let elem_spans = list
+                .elems
+                .iter()
+                .map(|&eid| vertex_origin_span(arena.vertex(eid)))
+                .collect();
+            let elem_references = list
+                .elems
+                .iter()
+                .map(|&eid| arena.vertex(eid).reference)
+                .collect();
             let elems = list
                 .elems
                 .iter()
@@ -1656,6 +1707,8 @@ fn freeze_value_impl(
             });
             EvalNode::List {
                 elems,
+                elem_spans,
+                elem_references,
                 is_open: list.is_open,
                 open_elem,
             }
@@ -1991,6 +2044,7 @@ impl<'a> ArenaView<'a> {
                         is_hidden: kind.is_hidden(),
                         attrs: slot.attrs.iter().map(|a| (**a).clone()).collect(),
                         span: vertex_origin_span(arena.vertex(slot.value)),
+                        reference: arena.vertex(slot.value).reference,
                     };
                     fields.push((info, Self::from_vertex(slot.value, arena, interner)));
                 }
@@ -2275,6 +2329,20 @@ impl ValueView for ArenaView<'_> {
             Self::List { elems, .. } => elems.len(),
             Self::OwnedNode(n) => n.list_len(),
             _ => 0,
+        }
+    }
+
+    fn list_elem_span(&self, index: usize) -> Span {
+        match self {
+            Self::OwnedNode(n) => n.list_elem_span(index),
+            _ => Span::dummy(),
+        }
+    }
+
+    fn list_elem_reference(&self, index: usize) -> Span {
+        match self {
+            Self::OwnedNode(n) => n.list_elem_reference(index),
+            _ => Span::dummy(),
         }
     }
 

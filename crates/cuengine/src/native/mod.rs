@@ -6,9 +6,11 @@
 
 mod directories;
 mod export;
+mod meta;
 mod names;
 mod paths;
 mod plan;
+mod refs;
 mod render;
 mod unify;
 
@@ -81,6 +83,7 @@ struct Outcome {
     present: HashMap<String, Vec<String>>,
     failures: Vec<Failure>,
     mismatches: Vec<String>,
+    meta: HashMap<String, crate::bridge::FieldMeta>,
 }
 
 struct Evaluation<'plan> {
@@ -232,6 +235,7 @@ impl<'plan> Evaluation<'plan> {
     fn evaluate_loaded(&mut self, loaded: &LoadResult, sources: InMemorySourceMap) {
         let options = EvalOptions {
             export_data_only: true,
+            track_origins: self.plan.with_meta || self.plan.with_references,
             ..EvalOptions::default()
         };
         let output = match CueEvaluator::new().eval_loaded(loaded, sources, &options) {
@@ -274,6 +278,20 @@ impl<'plan> Evaluation<'plan> {
                 .remove(&position)
                 .unwrap_or_else(|| output.roots[position].1.clone());
             self.export_instance(&key, &value, &output.source_map);
+            if (self.plan.with_meta || self.plan.with_references) && self.outcome.instances.contains_key(&key) {
+                let package = &loaded.packages[loaded.roots[position]];
+                let collected = meta::collect(&meta::InstanceMeta {
+                    key: &key,
+                    directory: &package.dir,
+                    module_root: &self.plan.module_root,
+                    files: package.files.iter().map(|file| file.file_id).collect(),
+                    sources: &output.source_map,
+                    value: &value,
+                    positions: self.plan.with_meta,
+                    references: self.plan.with_references,
+                });
+                self.outcome.meta.extend(collected);
+            }
         }
     }
 
@@ -353,6 +371,7 @@ impl<'plan> Evaluation<'plan> {
         }
         let options = EvalOptions {
             export_data_only: true,
+            track_origins: plan.with_meta || plan.with_references,
             overlays,
             ..EvalOptions::default()
         };
@@ -461,6 +480,7 @@ impl<'plan> Evaluation<'plan> {
             present,
             failures,
             mismatches,
+            meta,
         } = self.outcome;
         let failed = |failures: &[Failure]| -> Vec<FailedInstance> {
             let mut failed: Vec<FailedInstance> = failures
@@ -520,7 +540,7 @@ impl<'plan> Evaluation<'plan> {
         Ok(ModuleResult {
             instances,
             projects,
-            meta: HashMap::new(),
+            meta,
             present,
             skipped_directories: skipped,
             instance_text: texts,

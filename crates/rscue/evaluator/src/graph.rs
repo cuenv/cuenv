@@ -6,9 +6,11 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use regex::Regex;
 use rscue_core::{
     Arena, Attr, BottomKind, BoundOp, CueFloat, CueInt, LabelId, PkgId, Span, ValidatorConstraint,
-    VecArena, define_idx,
+    Spanned, VecArena, define_idx,
 };
-use rscue_hir::{HirExprId, HirPackageId, HirStructId, ScopeKind, UniverseSymbol};
+use rscue_hir::{
+    HirArena, HirExpr, HirExprId, HirPackageId, HirStructId, ResolvedRef, ScopeKind, UniverseSymbol,
+};
 use rscue_parser::FieldConstraint;
 use rscue_stdlib::BuiltinFn;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -1413,6 +1415,26 @@ pub struct Vertex {
     pub mat_flags: u8,
     /// Monotonic mutation epoch incremented on reset or conjunct append to prevent stale memoization.
     pub epoch: u32,
+    /// Where the value of a concrete scalar comes from when several conjuncts
+    /// state it; [`Span::dummy`] until [`EvalArena::annotate_origins`] runs.
+    pub origin: Span,
+    /// The reference expression the value comes from, when exactly one does;
+    /// [`Span::dummy`] until [`EvalArena::annotate_origins`] runs.
+    pub reference: Span,
+}
+
+/// Positions worked out so far by [`EvalArena::annotate_origins`].
+/// Where a value was written.
+#[derive(Copy, Clone)]
+struct Origin {
+    span: Span,
+    literal: bool,
+    reference: Span,
+}
+
+struct OriginMemo<'a> {
+    resolved: &'a mut Vec<Option<Origin>>,
+    visiting: &'a mut Vec<bool>,
 }
 
 impl Vertex {
@@ -1434,6 +1456,8 @@ impl Vertex {
             lazy_list_pair: false,
             mat_flags: 0,
             epoch: 0,
+            origin: Span::dummy(),
+            reference: Span::dummy(),
         }
     }
 
@@ -1455,6 +1479,8 @@ impl Vertex {
             lazy_list_pair: false,
             mat_flags: 0,
             epoch: 0,
+            origin: Span::dummy(),
+            reference: Span::dummy(),
         }
     }
 
@@ -1569,6 +1595,125 @@ impl EvalArena {
             regex_cache: RegexCache::new(),
             active_matches: SmallVec::new(),
         }
+    }
+
+    /// Records where each value was written, as Go's `cue.Value.Pos()` reports
+    /// it: the source of the only conjunct; of a concrete scalar, the literal
+    /// that gives its value; else the last conjunct that has a source. A
+    /// conjunct that is another vertex has the position of that vertex. Also
+    /// records the one reference expression a value comes from.
+    pub fn annotate_origins(&mut self, hir: &HirArena) {
+        let count = self.vertices.as_slice().len();
+        let mut resolved: Vec<Option<Origin>> = vec![None; count];
+        let mut visiting = vec![false; count];
+        for index in 0..count {
+            self.origin_of(
+                hir,
+                VertexId::from_raw(u32::try_from(index).unwrap_or(u32::MAX)),
+                &mut OriginMemo {
+                    resolved: &mut resolved,
+                    visiting: &mut visiting,
+                },
+            );
+        }
+        for (id, vertex) in self.vertices.iter_mut() {
+            if let Some(Some(origin)) = resolved.get(id.raw() as usize) {
+                if !origin.span.is_dummy() {
+                    vertex.origin = origin.span;
+                }
+                vertex.reference = origin.reference;
+            }
+        }
+    }
+
+    /// The origin of a vertex.
+    fn origin_of(&self, hir: &HirArena, id: VertexId, memo: &mut OriginMemo<'_>) -> Option<Origin> {
+        let index = id.raw() as usize;
+        if let Some(done) = memo.resolved[index] {
+            return Some(done);
+        }
+        if memo.visiting[index] {
+            return None;
+        }
+        memo.visiting[index] = true;
+        let vertex = self.vertex(id);
+        let mut positions: SmallVec<[(Span, bool); 4]> = SmallVec::new();
+        let mut references: SmallVec<[Span; 2]> = SmallVec::new();
+        for conjunct in &vertex.conjuncts {
+            let position = match conjunct.source {
+                ConjunctSource::Expr(expr) => {
+                    let node = hir.expr(expr);
+                    let literal = matches!(
+                        node,
+                        HirExpr::Null(_)
+                            | HirExpr::Bool { .. }
+                            | HirExpr::Int { .. }
+                            | HirExpr::Float { .. }
+                            | HirExpr::String { .. }
+                            | HirExpr::Bytes { .. }
+                            | HirExpr::Interpolate { .. }
+                    );
+                    let names_value = match node {
+                        HirExpr::Ref {
+                            reference: ResolvedRef::Field { label, .. },
+                            ..
+                        }
+                        | HirExpr::Selector { label, .. } => !label.kind().is_definition(),
+                        HirExpr::Ref {
+                            reference: ResolvedRef::Let { .. } | ResolvedRef::Alias { .. },
+                            ..
+                        } => true,
+                        _ => false,
+                    };
+                    if names_value && !node.span().is_dummy() {
+                        references.push(node.span());
+                    }
+                    Some((node.span(), literal))
+                }
+                ConjunctSource::Struct(sid) => Some((hir.hir_struct(sid).span, false)),
+                ConjunctSource::Vertex(target) => {
+                    let inner = self.origin_of(hir, target, memo);
+                    if let Some(inner) = inner
+                        && !inner.reference.is_dummy()
+                    {
+                        references.push(inner.reference);
+                    }
+                    inner.map(|inner| (inner.span, inner.literal))
+                }
+                ConjunctSource::Value(_) => Some((conjunct.span, false)),
+            };
+            if let Some((span, literal)) = position
+                && !span.is_dummy()
+            {
+                positions.push((span, literal));
+            }
+        }
+        let scalar = vertex.value.is_concrete_scalar();
+        let span = if positions.len() == 1 {
+            positions.first().copied()
+        } else if scalar {
+            positions
+                .iter()
+                .rfind(|(_, literal)| *literal)
+                .or(positions.last())
+                .copied()
+        } else {
+            positions.last().copied()
+        };
+        references.sort_unstable_by_key(|span| (span.file, span.start, span.end));
+        references.dedup();
+        let reference = match references.as_slice() {
+            [only] => *only,
+            _ => Span::dummy(),
+        };
+        let origin = Origin {
+            span: span.map_or_else(Span::dummy, |(span, _)| span),
+            literal: span.is_some_and(|(_, literal)| literal) || scalar,
+            reference,
+        };
+        memo.visiting[index] = false;
+        memo.resolved[index] = Some(origin);
+        Some(origin)
     }
 
     #[inline]

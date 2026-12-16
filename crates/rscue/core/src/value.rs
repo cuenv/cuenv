@@ -266,6 +266,9 @@ pub struct FieldInfo {
     /// conjunct, the equivalent of Go's `cue.Value.Pos()`. [`Span::dummy`] when the
     /// value has no source (synthetic fields and values built in memory).
     pub span: Span,
+    /// The reference expression the field's value comes from, when exactly one
+    /// does. [`Span::dummy`] otherwise.
+    pub reference: Span,
 }
 
 /// The `Optional` switch.
@@ -299,6 +302,7 @@ impl FieldInfo {
             is_hidden: false,
             attrs: Vec::new(),
             span: Span::dummy(),
+            reference: Span::dummy(),
         }
     }
 
@@ -314,6 +318,7 @@ impl FieldInfo {
             is_hidden: false,
             attrs: Vec::new(),
             span: Span::dummy(),
+            reference: Span::dummy(),
         }
     }
 
@@ -576,6 +581,20 @@ pub trait ValueView {
     #[inline]
     fn list_elem(&self, _index: usize) -> Option<&dyn ValueView> {
         None
+    }
+
+    /// Returns where the `index`-th list element comes from in the source, like
+    /// [`FieldInfo::span`] does for a field. [`Span::dummy`] when it has no source.
+    #[inline]
+    fn list_elem_span(&self, _index: usize) -> Span {
+        Span::dummy()
+    }
+
+    /// Returns the reference expression the `index`-th list element comes from,
+    /// like [`FieldInfo::reference`]. [`Span::dummy`] when there is none.
+    #[inline]
+    fn list_elem_reference(&self, _index: usize) -> Span {
+        Span::dummy()
     }
 
     /// Returns `true` if a list is open (`[a, b, ...]`).

@@ -449,7 +449,7 @@ pub enum InstanceFailures {
 }
 
 /// Source location metadata for a single field
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FieldMeta {
     /// Directory containing the file (relative to module root)
     #[serde(default)]
