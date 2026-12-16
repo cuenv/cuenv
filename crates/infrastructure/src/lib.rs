@@ -52,7 +52,7 @@ pub use state::{
     LastWriter, LockDetails, LockIdentity, LockInformation, LockRequest, MIGRATION_FENCE_PREFIX,
     ManagedResource, ManifestEntry, MemoryStateStore, MigrationManifest, ObjectLocation,
     ObjectStateFeatures, ObjectStateStore, ObjectStoreConfiguration, ObjectTenant, RecordVersion,
-    ResourceAddress, RestoreRequest, StateLock, StateSize, StateStore, StoredTenant, TenantImport,
+    ResourceAddress, RestoreRequest, StateChange, StateLock, StateSize, StateStore, StateTransaction, StoredTenant, TenantImport,
     TenantLock, TursoConfiguration, TursoStateStore,
 };
 pub use tenant::{ProjectInstance, TenantKey, read_module_path};

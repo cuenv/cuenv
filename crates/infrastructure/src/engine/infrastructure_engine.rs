@@ -30,7 +30,8 @@ use crate::registry::{Installation, ProviderInstaller, ProviderSource};
 use crate::schema::{Block, ProviderSchema, Schema};
 use crate::secrets::Secrets;
 use crate::state::{
-    ConditionalPut, ManagedResource, RecordVersion, ResourceAddress, StateLock, StateStore,
+    ConditionalPut, ManagedResource, RecordVersion, ResourceAddress, StateChange, StateLock,
+    StateStore, StateTransaction,
 };
 use crate::tenant::TenantKey;
 use crate::type_system::{self, PathStep, Type, Value};
@@ -2651,7 +2652,8 @@ impl InfrastructureEngine {
             // act on it: until its outcome is recorded, no other run plans.
             let marker =
                 in_flight::marker_record(&change.address, step.kind.name(), &lock.lock_identifier)?;
-            self.store.put(&self.tenant, lock, &marker).await?;
+            self.commit_changes(lock, vec![StateChange::Put(marker.clone())])
+                .await?;
             let response = provider
                 .client
                 .apply_resource_change(ApplyRequest {
@@ -2725,15 +2727,25 @@ impl InfrastructureEngine {
                         expected: version,
                     })
                     .await?;
+                    // Nothing changed, so nothing is in flight any more.
+                    self.commit_changes(lock, vec![StateChange::Delete(marker.address.clone())])
+                        .await?;
                 } else {
                     // The provider has deleted the object; recording that
-                    // can still fail.
-                    self.forget(lock, &change.address)
-                        .await
-                        .map_err(|error| match step.kind {
-                            StepKind::Delete => OperationFailure::AbortAfterDelete(error),
-                            StepKind::Create | StepKind::Update => OperationFailure::Abort(error),
-                        })?;
+                    // can still fail. The record goes and the marker with it,
+                    // in one write.
+                    self.commit_changes(
+                        lock,
+                        vec![
+                            StateChange::Delete(change.address.clone()),
+                            StateChange::Delete(marker.address.clone()),
+                        ],
+                    )
+                    .await
+                    .map_err(|error| match step.kind {
+                        StepKind::Delete => OperationFailure::AbortAfterDelete(error),
+                        StepKind::Create | StepKind::Update => OperationFailure::Abort(error),
+                    })?;
                     rows.remove(&change.address);
                 }
             } else {
@@ -2791,20 +2803,19 @@ impl InfrastructureEngine {
                     serial: 0,
                     generation: write_generation(version),
                 };
-                self.record_change(
+                // The outcome is recorded and the change is no longer in
+                // flight: one write does both.
+                self.record_change_clearing(
                     lock,
                     &ConditionalPut {
                         resource: &record,
                         expected: version,
                     },
+                    &marker.address,
                 )
                 .await?;
                 rows.insert(change.address.clone(), record);
             }
-            // The outcome is recorded: the change is no longer in flight.
-            self.store
-                .delete(&self.tenant, lock, &marker.address)
-                .await?;
 
             // The change is recorded, so a failure the provider reported
             // concerns this change alone and the run can go on without it.
@@ -3205,6 +3216,46 @@ impl InfrastructureEngine {
             Ok(()) => Ok(()),
             Err(error) => Err(self.save_unrecorded(put, lock, &error)),
         }
+    }
+
+    /// Write `put` and remove the in-flight marker at `marker` in one write.
+    /// If the write fails, save the record locally, as
+    /// [`Self::record_change`] does.
+    pub(super) async fn record_change_clearing(
+        &self,
+        lock: &StateLock,
+        put: &ConditionalPut<'_>,
+        marker: &ResourceAddress,
+    ) -> Result<()> {
+        let transaction = vec![
+            StateChange::PutIfUnchanged {
+                resource: put.resource.clone(),
+                expected: put.expected,
+            },
+            StateChange::Delete(marker.clone()),
+        ];
+        match self.commit_changes(lock, transaction).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.save_unrecorded(put, lock, &error)),
+        }
+    }
+
+    /// Commit a transaction. An object store writes it together with those
+    /// of other operations that commit while it waits for its turn.
+    pub(super) async fn commit_changes(
+        &self,
+        lock: &StateLock,
+        transaction: StateTransaction,
+    ) -> Result<()> {
+        let mut outcomes = self
+            .store
+            .commit(&self.tenant, lock, &[transaction])
+            .await?;
+        outcomes.pop().unwrap_or_else(|| {
+            Err(InfrastructureError::state(
+                "the state store returned no outcome for a write",
+            ))
+        })
     }
 
     async fn forget(&self, lock: &StateLock, address: &ResourceAddress) -> Result<()> {

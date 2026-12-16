@@ -9,7 +9,9 @@ use super::migration::{
     LegacyMigrationWriterRequest, MigrationMutation,
 };
 use super::object::ObjectStateFeatures;
-use super::resource::{ConditionalPut, ManagedResource, ResourceAddress};
+use super::resource::{
+    ConditionalPut, ManagedResource, ResourceAddress, StateChange, StateTransaction,
+};
 use super::writer::LastWriter;
 use crate::error::Result;
 use crate::tenant::TenantKey;
@@ -267,6 +269,52 @@ pub trait StateStore: Send + Sync {
             self.put(tenant, lock, resource).await?;
         }
         Ok(())
+    }
+
+    /// Apply several transactions under `lock`. A store that keeps a tenant's
+    /// records in one object writes them all in a single request, so a run
+    /// that finishes several changes at once pays for one write. Each
+    /// transaction has its own outcome, in order: one that fails (a stored
+    /// version that moved, say) does not stop the others. The outer error is
+    /// a failure of the whole write (a lost lock, an unreachable store), and
+    /// then nothing was written.
+    ///
+    /// A transaction takes effect all at once on a store that writes in one
+    /// request. This default applies the changes of each transaction one at a
+    /// time, as the calls they stand for would, so it is not atomic.
+    async fn commit(
+        &self,
+        tenant: &TenantKey,
+        lock: &StateLock,
+        transactions: &[StateTransaction],
+    ) -> Result<Vec<Result<()>>> {
+        let mut outcomes = Vec::with_capacity(transactions.len());
+        for transaction in transactions {
+            let mut outcome = Ok(());
+            for change in transaction {
+                let applied = match change {
+                    StateChange::Put(resource) => self.put(tenant, lock, resource).await,
+                    StateChange::PutIfUnchanged { resource, expected } => {
+                        self.put_if_unchanged(
+                            tenant,
+                            lock,
+                            &ConditionalPut {
+                                resource,
+                                expected: *expected,
+                            },
+                        )
+                        .await
+                    }
+                    StateChange::Delete(address) => self.delete(tenant, lock, address).await,
+                };
+                if applied.is_err() {
+                    outcome = applied;
+                    break;
+                }
+            }
+            outcomes.push(outcome);
+        }
+        Ok(outcomes)
     }
 
     /// The environments of the project `module_path`/`project` that hold

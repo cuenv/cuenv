@@ -449,6 +449,30 @@ impl S3Client {
         condition: &Condition,
     ) -> Result<Attempt<String>> {
         self.pace(key).await;
+        self.put_reserved(key, body, condition).await
+    }
+
+    /// Wait for the next write slot of `key` and take it. The write that
+    /// follows is [`Self::put_reserved`], which does not wait again. Taking
+    /// the slot first lets a writer decide what to write after the wait, so
+    /// that what queued meanwhile goes in the same write.
+    pub async fn reserve_write(&self, key: &str) {
+        self.pace(key).await;
+    }
+
+    /// [`Self::put`] for a writer that has taken its slot with
+    /// [`Self::reserve_write`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error for a key that does not survive URL
+    /// building.
+    pub async fn put_reserved(
+        &self,
+        key: &str,
+        body: Vec<u8>,
+        condition: &Condition,
+    ) -> Result<Attempt<String>> {
         let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
         match condition {
             Condition::None => {}
