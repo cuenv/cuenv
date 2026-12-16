@@ -32,7 +32,7 @@ fn go_cue_differential_smoke() {
     let oracle =
         std::env::var_os("GO_CUE_BIN").expect("set GO_CUE_BIN to the pinned Go CUE binary");
     let rscue = Path::new(env!("CARGO_BIN_EXE_rscue"));
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/differential");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/differential");
 
     for name in [
         "required_dynamic.cue",

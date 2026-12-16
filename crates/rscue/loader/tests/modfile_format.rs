@@ -1,6 +1,6 @@
 //! `ModuleFile::format` against files Go `cue` v0.18.0 formatted.
 //!
-//! Each `fixtures/modfile_format/<name>.input.cue` was written by hand or by a random generator;
+//! Each `testdata/modfile_format/<name>.input.cue` was written by hand or by a random generator;
 //! its `<name>.golden.cue` is what `cue mod edit` (which parses and reformats) turned it into.
 
 use std::path::Path;
@@ -9,7 +9,7 @@ use rscue_loader::{CueModFileParser, ModFileParser};
 
 #[test]
 fn format_matches_go_cue() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/modfile_format");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/modfile_format");
     let mut inputs: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())

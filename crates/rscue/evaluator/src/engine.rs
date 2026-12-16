@@ -7723,11 +7723,10 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
             !u.is_bottom()
         });
         if !allowed {
-            let name = state.hir.label(label);
             field.value = state.arena.alloc_val(
                 VertexValue::bottom(
                     BottomKind::NotAllowedField,
-                    format!("field '{name}' not allowed"),
+                    "field not allowed".to_owned(),
                     span,
                 ),
                 span,

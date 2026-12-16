@@ -32,7 +32,9 @@ pub use cue::CueExporter;
 pub use error::ExportError;
 pub use format::{AnyExporter, DynExporter, Exporter};
 pub use json::JsonExporter;
-pub use options::{CueOptions, ExportFormat, ExportOptions, JsonOptions, TextOptions, YamlOptions};
+pub use options::{
+    CueOptions, ExportFormat, ExportOptions, JsonOptions, Lenient, TextOptions, YamlOptions,
+};
 pub use text::TextExporter;
 pub use writer::{FmtFormatWriter, FormatWriter, IoFormatWriter};
 pub use yaml::YamlExporter;

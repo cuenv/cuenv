@@ -16,9 +16,9 @@ use rscue_loader::publish::{
 use rscue_loader::testing::MockRegistry;
 use rscue_loader::{CueModFileParser, CueRegistryConfig, OciRegistryClient, UreqOciRegistryClient};
 
-const ZIP: &[u8] = include_bytes!("fixtures/publish/module.zip");
-const MODULE_FILE: &[u8] = include_bytes!("fixtures/publish/module.cue");
-const MAIN_FILE: &[u8] = include_bytes!("fixtures/publish/main.cue");
+const ZIP: &[u8] = include_bytes!("testdata/publish/module.zip");
+const MODULE_FILE: &[u8] = include_bytes!("testdata/publish/module.cue");
+const MAIN_FILE: &[u8] = include_bytes!("testdata/publish/main.cue");
 const DIGEST: &str = "sha256:c36e12b06561218d652086e9ff48bf5770da2289d955d5fcc0c4169f44bda251";
 
 fn version() -> Version {
@@ -87,18 +87,18 @@ fn writes_the_go_image_layout_and_records_the_archive_files_without_network() {
         panic!("expected publish information for JSON output");
     };
     let expected: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/publish/publish.json")).unwrap();
+        serde_json::from_str(include_str!("testdata/publish/publish.json")).unwrap();
     assert_eq!(published.reference(), expected["ref"].as_str().unwrap());
     assert_eq!(serde_json::json!(files), expected["files"]);
     assert_eq!(
         fs::read(output.join("oci-layout")).unwrap(),
-        include_bytes!("fixtures/publish/oci-layout")
+        include_bytes!("testdata/publish/oci-layout")
     );
     assert_eq!(
         fs::read(output.join("index.json")).unwrap(),
-        include_bytes!("fixtures/publish/index.json")
+        include_bytes!("testdata/publish/index.json")
     );
-    let manifest_bytes = include_bytes!("fixtures/publish/manifest.json");
+    let manifest_bytes = include_bytes!("testdata/publish/manifest.json");
     let manifest: serde_json::Value = serde_json::from_slice(manifest_bytes).unwrap();
     for (digest, bytes) in [
         (DIGEST, manifest_bytes.as_slice()),
@@ -125,7 +125,7 @@ fn writes_the_go_image_layout_and_records_the_archive_files_without_network() {
 fn writes_the_go_manifest_with_git_annotations_byte_for_byte() {
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("image");
-    let expected = include_bytes!("fixtures/publish/manifest-git.json");
+    let expected = include_bytes!("testdata/publish/manifest-git.json");
     let metadata = Metadata {
         vcs_type: "git".to_owned(),
         vcs_commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
@@ -161,7 +161,7 @@ fn preserves_the_existing_manifest_for_a_repacked_zip_with_the_same_files() {
     })
     .unwrap();
 
-    let repacked = include_bytes!("fixtures/publish/repacked.zip");
+    let repacked = include_bytes!("testdata/publish/repacked.zip");
     assert_ne!(ZIP, repacked);
     assert_eq!(
         put_module(PutModuleArgs {
@@ -194,7 +194,7 @@ fn rejects_non_zip_input_with_go_diagnostic() {
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        include_str!("fixtures/publish/zip-error.txt").trim_end()
+        include_str!("testdata/publish/zip-error.txt").trim_end()
     );
 }
 
@@ -240,7 +240,7 @@ fn refuses_to_overwrite_the_tag_with_different_module_contents() {
     })
     .unwrap();
 
-    let changed = include_bytes!("fixtures/publish/changed.zip");
+    let changed = include_bytes!("testdata/publish/changed.zip");
     let error = put_module(PutModuleArgs {
         client: &client,
         module: &version,
@@ -250,7 +250,7 @@ fn refuses_to_overwrite_the_tag_with_different_module_contents() {
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        include_str!("fixtures/publish/republish-error.txt")
+        include_str!("testdata/publish/republish-error.txt")
             .trim_end()
             .replace("registry.example", &registry.host())
     );
@@ -294,7 +294,7 @@ fn rejects_a_zip_whose_module_path_differs_from_the_requested_version() {
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        include_str!("fixtures/publish/module-path-error.txt").trim_end()
+        include_str!("testdata/publish/module-path-error.txt").trim_end()
     );
 }
 
@@ -312,14 +312,14 @@ fn rejects_missing_commit_time_before_creating_an_image_layout() {
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        include_str!("fixtures/publish/metadata-error.txt").trim_end()
+        include_str!("testdata/publish/metadata-error.txt").trim_end()
     );
     assert!(!output.exists());
 }
 
 #[test]
 fn rejects_duplicate_file_names_in_the_archive() {
-    let zip = include_bytes!("fixtures/publish/duplicate.zip");
+    let zip = include_bytes!("testdata/publish/duplicate.zip");
     let error = put_module(PutModuleArgs {
         client: &client("registry.example"),
         module: &version(),
@@ -329,7 +329,7 @@ fn rejects_duplicate_file_names_in_the_archive() {
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        include_str!("fixtures/publish/duplicate-error.txt").trim_end()
+        include_str!("testdata/publish/duplicate-error.txt").trim_end()
     );
 }
 
@@ -355,7 +355,7 @@ fn records_repeated_directory_entries_in_archive_order() {
     let PublishOutcome::Json { files, .. } = put_module_with_options(PutModuleWithOptionsArgs {
         client: &client("registry.example"),
         module: &version(),
-        zip_bytes: include_bytes!("fixtures/publish/directory-entries.zip"),
+        zip_bytes: include_bytes!("testdata/publish/directory-entries.zip"),
         metadata: None,
         mode: PublishMode::Json { out_dir: None },
     })
@@ -363,6 +363,6 @@ fn records_repeated_directory_entries_in_archive_order() {
         panic!("expected publish information for JSON output");
     };
     let names: Vec<String> =
-        serde_json::from_str(include_str!("fixtures/publish/directory-files.json")).unwrap();
+        serde_json::from_str(include_str!("testdata/publish/directory-files.json")).unwrap();
     assert_eq!(files, names);
 }

@@ -701,7 +701,7 @@ fn match_n_preserves_values_and_counts_every_schema() {
     let dir = FixtureDir::new("match-n");
     dir.write(
         "main.cue",
-        include_str!("fixtures/differential/match_n.cue"),
+        include_str!("testdata/differential/match_n.cue"),
     );
     let out = run_rscue(dir.path(), &["export", "main.cue"]);
     assert!(

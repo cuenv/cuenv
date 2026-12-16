@@ -27,7 +27,7 @@ const TINY: [(&str, &str); 6] = [
 fn raw_level_five_matches_go_for_empty_input() {
     assert_eq!(
         modzip::flate::deflate(b""),
-        include_bytes!("fixtures/modzip/empty.deflate")
+        include_bytes!("testdata/modzip/empty.deflate")
     );
 }
 
@@ -35,10 +35,10 @@ fn raw_level_five_matches_go_for_empty_input() {
 fn raw_level_five_matches_go_across_block_and_window_boundaries() {
     for (name, data) in corpora() {
         let expected = match name {
-            "repeat" => include_str!("fixtures/modzip/repeat.deflate.sha256"),
-            "random64k" => include_str!("fixtures/modzip/random64k.deflate.sha256"),
-            "random1m" => include_str!("fixtures/modzip/random1m.deflate.sha256"),
-            "mixed" => include_str!("fixtures/modzip/mixed.deflate.sha256"),
+            "repeat" => include_str!("testdata/modzip/repeat.deflate.sha256"),
+            "random64k" => include_str!("testdata/modzip/random64k.deflate.sha256"),
+            "random1m" => include_str!("testdata/modzip/random1m.deflate.sha256"),
+            "mixed" => include_str!("testdata/modzip/mixed.deflate.sha256"),
             _ => unreachable!(),
         };
         assert_eq!(
@@ -147,14 +147,14 @@ fn create_matches_go_for_tiny_files() {
     });
     let mut output = Vec::new();
     modzip::create(&mut output, &fs, &files).unwrap();
-    assert_eq!(output, include_bytes!("fixtures/modzip/tiny.zip"));
+    assert_eq!(output, include_bytes!("testdata/modzip/tiny.zip"));
 }
 
 #[test]
 fn raw_level_five_matches_go_for_tiny_input() {
     assert_eq!(
         modzip::flate::deflate(b"abc\n"),
-        include_bytes!("fixtures/modzip/tiny.deflate")
+        include_bytes!("testdata/modzip/tiny.deflate")
     );
 }
 
@@ -167,10 +167,10 @@ fn create_matches_go_for_large_corpora() {
         let mut output = Vec::new();
         modzip::create(&mut output, &fs, &files).unwrap();
         let expected = match name {
-            "repeat" => include_str!("fixtures/modzip/repeat.zip.sha256"),
-            "random64k" => include_str!("fixtures/modzip/random64k.zip.sha256"),
-            "random1m" => include_str!("fixtures/modzip/random1m.zip.sha256"),
-            "mixed" => include_str!("fixtures/modzip/mixed.zip.sha256"),
+            "repeat" => include_str!("testdata/modzip/repeat.zip.sha256"),
+            "random64k" => include_str!("testdata/modzip/random64k.zip.sha256"),
+            "random1m" => include_str!("testdata/modzip/random1m.zip.sha256"),
+            "mixed" => include_str!("testdata/modzip/mixed.zip.sha256"),
             _ => unreachable!(),
         };
         assert_eq!(
@@ -195,7 +195,7 @@ fn create_matches_go_when_entry_count_requires_zip64() {
     modzip::create(&mut output, &fs, &list(&paths)).unwrap();
     assert_eq!(
         hex::encode(Sha256::digest(output)),
-        include_str!("fixtures/modzip/many.zip.sha256").trim()
+        include_str!("testdata/modzip/many.zip.sha256").trim()
     );
 }
 
@@ -205,7 +205,7 @@ fn create_rejects_empty_input_with_go_error() {
     let err = modzip::create(&mut output, &MemoryFileSystem::new(), &[]).unwrap_err();
     assert_eq!(
         err.to_string(),
-        include_str!("fixtures/modzip/empty-module.txt").trim_end()
+        include_str!("testdata/modzip/empty-module.txt").trim_end()
     );
     assert_eq!(output, [] as [u8; 0]);
 }
@@ -234,7 +234,7 @@ fn create_from_dir_matches_go_using_memory_filesystem() {
     fs.add_dir("tree/empty");
     let mut output = Vec::new();
     modzip::create_from_dir(&mut output, &fs, Path::new("tree")).unwrap();
-    assert_eq!(output, include_bytes!("fixtures/modzip/directory.zip"));
+    assert_eq!(output, include_bytes!("testdata/modzip/directory.zip"));
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn directory_walk_matches_go_report_and_skips_symlinks() {
 
     let mut output = Vec::new();
     modzip::create_from_dir(&mut output, &OsFileSystem, root).unwrap();
-    assert_eq!(output, include_bytes!("fixtures/modzip/directory.zip"));
+    assert_eq!(output, include_bytes!("testdata/modzip/directory.zip"));
     let mut checked = modzip::check_dir(&OsFileSystem, root).unwrap();
     let relative = |path: &str| {
         Path::new(path)
@@ -274,7 +274,7 @@ fn directory_walk_matches_go_report_and_skips_symlinks() {
     }
     assert_eq!(
         report(&checked),
-        include_str!("fixtures/modzip/directory-check.txt")
+        include_str!("testdata/modzip/directory-check.txt")
     );
 }
 
@@ -316,7 +316,7 @@ fn check_files_matches_go_validation_and_omission_errors() {
     let fs = MetadataFs::stat_only(&entries);
     assert_eq!(
         report(&modzip::check_files(&fs, &list(&paths))),
-        include_str!("fixtures/modzip/invalid.txt")
+        include_str!("testdata/modzip/invalid.txt")
     );
 }
 
@@ -331,7 +331,7 @@ fn check_files_matches_go_at_size_limits() {
     let exact_limit = MetadataFs::stat_only(&entries);
     assert_eq!(
         report(&modzip::check_files(&exact_limit, &list(&paths))),
-        include_str!("fixtures/modzip/limit.txt")
+        include_str!("testdata/modzip/limit.txt")
     );
     let entries = [
         ("cue.mod/module.cue", file_size(16_777_217)),
@@ -343,7 +343,7 @@ fn check_files_matches_go_at_size_limits() {
             &oversized,
             &list(&["cue.mod/module.cue", "large"])
         )),
-        include_str!("fixtures/modzip/size.txt")
+        include_str!("testdata/modzip/size.txt")
     );
 }
 
@@ -446,7 +446,7 @@ fn create_from_dir_matches_the_zip_layer_published_by_cue() {
         .with_file("main.cue", "package gold\n\nmessage: \"same bytes\"\n");
     let mut output = Vec::new();
     modzip::create_from_dir(&mut output, &fs, Path::new(".")).unwrap();
-    assert_eq!(output, include_bytes!("fixtures/modzip/published.zip"));
+    assert_eq!(output, include_bytes!("testdata/modzip/published.zip"));
 }
 
 #[test]
@@ -465,6 +465,6 @@ fn create_matches_go_when_a_file_exceeds_its_declared_size() {
         modzip::create(&mut output, &fs, &list(&["a", "z", "cue.mod/module.cue"])).unwrap_err();
     assert_eq!(
         format!("{err}\nbytes written: {}\n", output.len()),
-        include_str!("fixtures/modzip/changed.txt"),
+        include_str!("testdata/modzip/changed.txt"),
     );
 }

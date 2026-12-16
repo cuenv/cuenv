@@ -48,7 +48,7 @@ fn copies_the_go_manifest_and_blobs_unchanged_to_a_different_location() {
     let source_client = client(&source.host());
     let destination_client = client(&format!("{}/copy", destination.host()));
     let version = parse_version("example.com/publish@v0.1.0").unwrap();
-    let zip = include_bytes!("fixtures/publish/module.zip");
+    let zip = include_bytes!("testdata/publish/module.zip");
     put_module(PutModuleArgs {
         client: &source_client,
         module: &version,
@@ -78,7 +78,7 @@ fn copies_the_go_manifest_and_blobs_unchanged_to_a_different_location() {
         destination
             .manifest_bytes("copy/example.com/publish", "v0.1.0")
             .unwrap(),
-        include_bytes!("fixtures/publish/manifest.json"),
+        include_bytes!("testdata/publish/manifest.json"),
     );
     let archive = destination_client
         .fetch_module_archive("example.com/publish", "v0.1.0")
@@ -86,7 +86,7 @@ fn copies_the_go_manifest_and_blobs_unchanged_to_a_different_location() {
     assert_eq!(archive.zip_bytes, zip);
     assert_eq!(
         archive.module_file_bytes,
-        include_bytes!("fixtures/publish/module.cue")
+        include_bytes!("testdata/publish/module.cue")
     );
 }
 
@@ -144,7 +144,7 @@ fn copies_referrers_by_digest_even_when_the_module_is_already_present() {
     let source_client = client(&source.host());
     let destination_client = client(&destination.host());
     let version = parse_version("example.com/publish@v0.1.0").unwrap();
-    let zip = include_bytes!("fixtures/publish/module.zip");
+    let zip = include_bytes!("testdata/publish/module.zip");
     let published = put_module(PutModuleArgs {
         client: &source_client,
         module: &version,
@@ -160,7 +160,7 @@ fn copies_referrers_by_digest_even_when_the_module_is_already_present() {
     })
     .unwrap();
 
-    let module = include_bytes!("fixtures/publish/manifest.json");
+    let module = include_bytes!("testdata/publish/manifest.json");
     let mut referrer: serde_json::Value = serde_json::from_slice(module).unwrap();
     referrer["subject"] = serde_json::json!({
         "mediaType": "application/vnd.oci.image.manifest.v1+json",
@@ -228,7 +228,7 @@ fn reports_a_mismatched_destination_blob_size() {
     let source_client = client(&source.host());
     let destination_client = client(&destination.host());
     let version = parse_version("example.com/publish@v0.1.0").unwrap();
-    let zip = include_bytes!("fixtures/publish/module.zip");
+    let zip = include_bytes!("testdata/publish/module.zip");
     let mut location = put_module(PutModuleArgs {
         client: &source_client,
         module: &version,
@@ -245,7 +245,7 @@ fn reports_a_mismatched_destination_blob_size() {
     })
     .unwrap();
     let mut manifest: serde_json::Value =
-        serde_json::from_slice(include_bytes!("fixtures/publish/manifest.json")).unwrap();
+        serde_json::from_slice(include_bytes!("testdata/publish/manifest.json")).unwrap();
     manifest["config"]["size"] = 3.into();
     location.tag = "v0.1.1".to_owned();
     source_client
@@ -284,7 +284,7 @@ fn reports_a_tag_conflict_at_the_destination() {
             &[
                 (
                     "cue.mod/module.cue",
-                    include_str!("fixtures/publish/module.cue"),
+                    include_str!("testdata/publish/module.cue"),
                 ),
                 ("publish.cue", &format!("package publish\nvalue: {value}\n")),
             ],
@@ -307,7 +307,7 @@ fn reports_that_a_module_cannot_be_resolved_at_the_destination() {
     put_module(PutModuleArgs {
         client: &client(&source.host()),
         module: &version,
-        zip_bytes: include_bytes!("fixtures/publish/module.zip"),
+        zip_bytes: include_bytes!("testdata/publish/module.zip"),
         metadata: None,
     })
     .unwrap();
@@ -352,7 +352,7 @@ impl ReferrerFixture {
         let source = MockRegistry::start();
         let destination = MockRegistry::start();
         let version = parse_version("example.com/publish@v0.1.0").unwrap();
-        let zip = include_bytes!("fixtures/publish/module.zip");
+        let zip = include_bytes!("testdata/publish/module.zip");
         let published = put_module(PutModuleArgs {
             client: &client(&source.host()),
             module: &version,
@@ -400,7 +400,7 @@ impl ReferrerFixture {
 }
 
 fn referrer_manifest() -> String {
-    include_str!("fixtures/publish/manifest.json").replacen(
+    include_str!("testdata/publish/manifest.json").replacen(
         "\"schemaVersion\":2",
         "\"schemaVersion\":2,\"artifactType\":\"fixture\"",
         1,
@@ -709,7 +709,7 @@ fn dry_run_reports_a_corrupt_source_blob_after_the_other_blobs() {
     let source = MockRegistry::start();
     let destination = MockRegistry::start();
     let version = parse_version("example.com/publish@v0.1.0").unwrap();
-    let zip = include_bytes!("fixtures/publish/module.zip");
+    let zip = include_bytes!("testdata/publish/module.zip");
     put_module(PutModuleArgs {
         client: &client(&source.host()),
         module: &version,
@@ -965,7 +965,7 @@ fn mirrors_each_version_tag_even_if_manifests_are_identical() {
     let published = put_module(PutModuleArgs {
         client: &source,
         module: &version,
-        zip_bytes: include_bytes!("fixtures/publish/module.zip"),
+        zip_bytes: include_bytes!("testdata/publish/module.zip"),
         metadata: None,
     })
     .unwrap();

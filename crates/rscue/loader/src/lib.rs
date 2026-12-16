@@ -48,7 +48,9 @@ pub use import_path::{
 };
 pub use loader::{
     CueModuleRegistry, CuePackageLoader, DefaultCueLoader, IgnoredFile, LoadOptions, LoadResult,
-    LoadedFile, LoadedPackage, ModuleContext, ModuleRegistry, PackageLoader, ResolvedImportTarget,
+    LoadedFile, LoadedPackage, ModuleContext, ModuleRegistry, PackageLoader,
+    PackageLoaderLoadArgsArgs, PackageLoaderLoadFilesArgs, PackageLoaderLoadPackageArgs,
+    ResolvedImportTarget,
 };
 pub use modfile::{
     CueModFileParser, LOCAL_MODULE_FILE, LanguageConfig, MODULE_FILE, ModFileError, ModFileParser,
