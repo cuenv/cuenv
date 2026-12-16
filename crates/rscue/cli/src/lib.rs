@@ -133,10 +133,10 @@ where
         Command::Export(args) => Some(&mut args.outfile),
         _ => None,
     };
-    for path in std::iter::once(&mut cli.chdir)
+    let paths = std::iter::once(&mut cli.chdir)
         .chain(outfile)
-        .filter_map(Option::as_mut)
-    {
+        .filter_map(Option::as_mut);
+    for path in paths {
         if let Some(text) = path.to_str().filter(|text| rawarg::has_escaped_bytes(text)) {
             *path = rawarg::to_os_string(text).into();
         }

@@ -1,6 +1,7 @@
 //! Demand-driven CUE evaluation engine implementing [`EvalContext`],
 //! [`ComprehensionEngine`], [`Evaluator`], and [`UnifyHelper`].
 
+use crate::traits::ComprehensionEngineExpandStructComprehensionArgs;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -42,8 +43,10 @@ use crate::lattice::{
     quick_branches_disjoint, unwrap_default_val,
 };
 use crate::traits::{
-    BoundChecker, ClosednessPolicy, ComprehensionEngine, CycleDetector, DefaultResolver,
-    EvalContext, Evaluator, Subsumer, Unifier, UnifyHelper,
+    BoundChecker, BoundCheckerCheckBoundArgs, BoundCheckerSimplifyBoundsArgs, ClosednessPolicy,
+    ComprehensionEngine, CycleDetector, DefaultResolver,
+    DefaultResolverNormalizeDisjunctionWithInternerArgs, EvalContext, Evaluator, Subsumer, Unifier,
+    UnifierUnifyValuesArgs, UnifyHelper,
 };
 
 /// A struct literal recipe: source struct, environment, closedness, span and two flags.
@@ -617,8 +620,12 @@ where
         val: &VertexValue,
         span: Span,
     ) -> Result<(), BottomPayload> {
-        self.bound_checker
-            .check_bound(bound, val, &mut self.state.arena, span)
+        self.bound_checker.check_bound(BoundCheckerCheckBoundArgs {
+            bound,
+            val,
+            arena: &mut self.state.arena,
+            span,
+        })
     }
 
     fn simplify_bounds(
@@ -627,7 +634,12 @@ where
         span: Span,
     ) -> Result<Vec<BoundConstraint>, BottomPayload> {
         self.bound_checker
-            .simplify_bounds(bounds, false, &mut self.state.arena, span)
+            .simplify_bounds(BoundCheckerSimplifyBoundsArgs {
+                bounds,
+                is_int_only: false,
+                arena: &mut self.state.arena,
+                span,
+            })
     }
 
     fn check_closedness_on_struct(&mut self, st: &mut StructData, span: Span) {
@@ -1106,10 +1118,12 @@ where
 {
     fn expand_struct_comprehension(
         &mut self,
-        comp: HirComprehensionId,
-        env: EnvId,
-        target_struct: VertexId,
-        close_mode: CloseMode,
+        ComprehensionEngineExpandStructComprehensionArgs {
+            comp,
+            env,
+            target_struct,
+            close_mode,
+        }: ComprehensionEngineExpandStructComprehensionArgs,
     ) -> Result<Vec<VertexId>, BottomPayload> {
         let _ = target_struct;
         expand_comprehension_with_policies(ExpandComprehensionWithPoliciesArgs {
@@ -1214,7 +1228,14 @@ where
         default_resolver,
         unifier,
     };
-    unifier.unify_values(lhs, rhs, lhs_vid, rhs_vid, span, &mut bridge)
+    unifier.unify_values(UnifierUnifyValuesArgs {
+        lhs,
+        rhs,
+        lhs_vid,
+        rhs_vid,
+        span,
+        ctx: &mut bridge,
+    })
 }
 
 #[inline]
@@ -6216,11 +6237,13 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             })
             .collect();
         let norm = default_resolver.normalize_disjunction_with_interner(
-            branch_vertices,
-            any_marked_default,
-            &mut state.arena,
-            state.hir.interner(),
-            span,
+            DefaultResolverNormalizeDisjunctionWithInternerArgs {
+                branches: branch_vertices,
+                is_marked_disjunction: any_marked_default,
+                arena: &mut state.arena,
+                interner: state.hir.interner(),
+                span,
+            },
         );
         let synced = match &norm {
             VertexValue::Struct(st) => Some(st.origin_structs.clone()),

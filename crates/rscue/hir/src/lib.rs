@@ -41,6 +41,9 @@ pub use visit::{
     walk_field, walk_field_conjunct, walk_module, walk_package, walk_pattern, walk_struct,
 };
 
+use crate::compile::{
+    CompilerCompileExprArgs, CompilerCompileFileArgs, CompilerCompilePackageArgs,
+};
 use rscue_core::{DiagnosticSink, PkgId};
 use rscue_parser::ast::{AstArena, ExprId, File};
 
@@ -71,7 +74,13 @@ pub fn compile_file<D: DiagnosticSink>(
 ) -> (HirPackageId, HirArena) {
     let mut hir = HirArena::with_capacity_hint(ast.expr_count() * 16);
     let mut compiler = CueCompiler::new();
-    let pkg = compiler.compile_file(file, ast, pkg_id, &mut hir, diags);
+    let pkg = compiler.compile_file(CompilerCompileFileArgs {
+        file,
+        ast,
+        pkg_id,
+        hir: &mut hir,
+        diags,
+    });
     (pkg, hir)
 }
 
@@ -84,7 +93,12 @@ pub fn compile_package<D: DiagnosticSink>(
     let est_exprs: usize = files.iter().map(|pf| pf.ast.expr_count()).sum();
     let mut hir = HirArena::with_capacity_hint(est_exprs * 16);
     let mut compiler = CueCompiler::new();
-    let pkg = compiler.compile_package(files, pkg_id, &mut hir, diags);
+    let pkg = compiler.compile_package(CompilerCompilePackageArgs {
+        files,
+        pkg_id,
+        hir: &mut hir,
+        diags,
+    });
     (pkg, hir)
 }
 
@@ -115,6 +129,12 @@ pub fn compile_expr<D: DiagnosticSink>(
 ) -> (HirExprId, HirArena) {
     let mut hir = HirArena::with_capacity_hint(ast.expr_count() * 16);
     let mut compiler = CueCompiler::new();
-    let id = compiler.compile_expr(expr, ast, pkg_id, &mut hir, diags);
+    let id = compiler.compile_expr(CompilerCompileExprArgs {
+        expr,
+        ast,
+        pkg_id,
+        hir: &mut hir,
+        diags,
+    });
     (id, hir)
 }

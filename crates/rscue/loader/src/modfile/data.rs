@@ -673,7 +673,8 @@ impl<'a> Decoder<'a> {
 
     fn field_text(&self, labels: &[FieldLabel], id: ExprId) -> Option<String> {
         let mut value = self.expr_text(id);
-        for (index, label) in labels.iter().enumerate().rev() {
+        let indexed = labels.iter().enumerate().rev();
+        for (index, label) in indexed {
             let name = match label.kind {
                 FieldLabelKind::Ident(ident) => self.arena.str(ident.name).to_owned(),
                 FieldLabelKind::String(text) => literal::label(self.arena.str(text.value)),

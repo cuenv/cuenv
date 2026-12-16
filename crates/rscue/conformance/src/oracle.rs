@@ -50,6 +50,18 @@ pub struct DiffResult {
     pub speedup_ratio: Option<f64>,
 }
 
+/// Arguments for [`compare_outcomes`].
+pub struct DiffOracleCompareOutcomesArgs<'a0, 'a1, 'a2> {
+    /// The `case_id` argument.
+    pub case_id: &'a0 str,
+    /// The `command` argument.
+    pub command: CueCommand,
+    /// The `candidate` argument.
+    pub candidate: &'a1 CaseOutcome,
+    /// The `reference` argument.
+    pub reference: &'a2 CaseOutcome,
+}
+
 /// Differential reference oracle trait comparing candidate evaluator output against ground truth.
 ///
 /// Supports static dispatch (`<O: DiffOracle, R: TestCaseRunner>`) on hot evaluation loops.
@@ -65,13 +77,7 @@ pub trait DiffOracle {
     fn run_reference(&self, case: &TestCaseInput) -> Result<CaseOutcome, ConformanceError>;
 
     /// Compares `candidate` output against `reference` output for `command`.
-    fn compare_outcomes(
-        &self,
-        case_id: &str,
-        command: CueCommand,
-        candidate: &CaseOutcome,
-        reference: &CaseOutcome,
-    ) -> DiffResult;
+    fn compare_outcomes(&self, args: DiffOracleCompareOutcomesArgs<'_, '_, '_>) -> DiffResult;
 
     /// Evaluates `case` with both `runner` and `self` and computes their [`DiffResult`].
     ///
@@ -85,7 +91,12 @@ pub trait DiffOracle {
     ) -> Result<DiffResult, ConformanceError> {
         let reference = self.run_reference(case)?;
         let candidate = runner.run_case(case)?;
-        Ok(self.compare_outcomes(&case.id, case.command, &candidate, &reference))
+        Ok(self.compare_outcomes(DiffOracleCompareOutcomesArgs {
+            case_id: &case.id,
+            command: case.command,
+            candidate: &candidate,
+            reference: &reference,
+        }))
     }
 }
 
@@ -187,10 +198,12 @@ impl DiffOracle for GoCueOracle {
 
     fn compare_outcomes(
         &self,
-        case_id: &str,
-        command: CueCommand,
-        candidate: &CaseOutcome,
-        reference: &CaseOutcome,
+        DiffOracleCompareOutcomesArgs {
+            case_id,
+            command,
+            candidate,
+            reference,
+        }: DiffOracleCompareOutcomesArgs<'_, '_, '_>,
     ) -> DiffResult {
         let speedup_ratio =
             (candidate.elapsed_ms > 0.0).then_some(reference.elapsed_ms / candidate.elapsed_ms);
@@ -332,7 +345,8 @@ pub fn json_diff(path: &str, expected: &Value, actual: &Value) -> Option<String>
                     aa.len()
                 ));
             }
-            for (idx, (ev, av)) in ea.iter().zip(aa.iter()).enumerate() {
+            let pairs = ea.iter().zip(aa.iter()).enumerate();
+            for (idx, (ev, av)) in pairs {
                 let child = format!("{path}[{idx}]");
                 if let Some(diff) = json_diff(&child, ev, av) {
                     return Some(diff);
@@ -406,8 +420,12 @@ mod tests {
         assert!(outcome.passed, "stderr: {}", outcome.stderr);
 
         let expected = CaseOutcome::ok("{\"b\":\"hi\",\"a\":3}\n", 1.0);
-        let diff =
-            oracle.compare_outcomes("inline_sum", CueCommand::ExportJson, &expected, &outcome);
+        let diff = oracle.compare_outcomes(DiffOracleCompareOutcomesArgs {
+            case_id: "inline_sum",
+            command: CueCommand::ExportJson,
+            candidate: &expected,
+            reference: &outcome,
+        });
         assert!(diff.matches, "diff: {:?}", diff.diff_summary);
         assert_eq!(diff.kind, DiffKind::JsonStructuralMatch);
 

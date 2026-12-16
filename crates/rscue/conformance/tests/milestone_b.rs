@@ -3,6 +3,7 @@
     clippy::print_stderr,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use rscue_conformance::oracle::DiffOracleCompareOutcomesArgs;
 use rscue_conformance::runner::TestCaseInputTxtarArgs;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -188,12 +189,12 @@ fn milestone_b_upstream_cue_testdata_differential_sweep() {
                 "legacy_v0_17_prefix_alias" | "missing_module_language_version"
             ) {
                 run_go_with_v090_compat(&oracle, archive).map(|go_compat| {
-                    let cmp = oracle.compare_outcomes(
-                        rel,
-                        CueCommand::ExportJson,
-                        &exp_diff.candidate,
-                        &go_compat,
-                    );
+                    let cmp = oracle.compare_outcomes(DiffOracleCompareOutcomesArgs {
+                        case_id: rel,
+                        command: CueCommand::ExportJson,
+                        candidate: &exp_diff.candidate,
+                        reference: &go_compat,
+                    });
                     (cmp.matches, cmp.diff_summary, go_compat.failure_reason)
                 })
             } else {

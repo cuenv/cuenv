@@ -192,7 +192,8 @@ fn codebook<const N: usize>(freq: &[u16; N], max_bits: usize) -> [Code; N] {
 
     let mut code = 0u16;
     let mut remaining = count;
-    for (len, depth) in (1..=max_bits).rev().enumerate() {
+    let depths = (1..=max_bits).rev().enumerate();
+    for (len, depth) in depths {
         code <<= 1;
         let n = leaves[max_bits][depth] - leaves[max_bits][depth - 1];
         let start = remaining - n;

@@ -7,6 +7,10 @@ use rscue_core::{
     Arena, AttrTarget, BoundOp, CueInt, DiagnosticSink, FileId, FxInterner, Interner, LabelKind,
     PkgId, Span, VecDiagnosticSink, parse_cue_float,
 };
+use rscue_hir::compile::CompilerCompileFileArgs;
+use rscue_hir::scope::{
+    ScopeResolverDeclareAliasArgs, ScopeResolverDeclareLetArgs, ScopeResolverMarkFileFieldArgs,
+};
 use rscue_hir::visit::{HirVisitor, walk_expr, walk_field, walk_struct};
 use rscue_hir::{
     CompileExprArgs, CompileFileArgs, Compiler, CompilerConfig, CueCompiler, CueScopeResolver,
@@ -907,22 +911,47 @@ fn alias_and_let_collisions_keep_scope_specific_diagnostics() {
     resolver.begin_file(file);
 
     assert_eq!(
-        resolver.declare_alias(name, first, &interner, &mut diags),
+        resolver.declare_alias(ScopeResolverDeclareAliasArgs {
+            name,
+            span: first,
+            interner: &interner,
+            diags: &mut diags
+        }),
         Some(0)
     );
-    resolver.mark_file_field(name, field, &interner, &mut diags);
+    resolver.mark_file_field(ScopeResolverMarkFileFieldArgs {
+        name,
+        span: field,
+        interner: &interner,
+        diags: &mut diags,
+    });
     assert_eq!(
-        resolver.declare_let(name, last, &interner, &mut diags),
+        resolver.declare_let(ScopeResolverDeclareLetArgs {
+            name,
+            span: last,
+            interner: &interner,
+            diags: &mut diags
+        }),
         None
     );
 
     resolver.push_scope(ScopeKind::Struct);
     assert_eq!(
-        resolver.declare_let(name, first, &interner, &mut diags),
+        resolver.declare_let(ScopeResolverDeclareLetArgs {
+            name,
+            span: first,
+            interner: &interner,
+            diags: &mut diags
+        }),
         Some(0)
     );
     assert_eq!(
-        resolver.declare_alias(name, last, &interner, &mut diags),
+        resolver.declare_alias(ScopeResolverDeclareAliasArgs {
+            name,
+            span: last,
+            interner: &interner,
+            diags: &mut diags
+        }),
         None
     );
 
@@ -1232,7 +1261,13 @@ fn diagnostics_on_unbound_duplicate_conflicts_and_permissive_mode() {
         permissive_unresolved: true,
         check_pattern_self_refs: true,
     });
-    let pkg_id = compiler.compile_file(&pf, &pa, PkgId::ROOT, &mut hir, &mut pdiags);
+    let pkg_id = compiler.compile_file(CompilerCompileFileArgs {
+        file: &pf,
+        ast: &pa,
+        pkg_id: PkgId::ROOT,
+        hir: &mut hir,
+        diags: &mut pdiags,
+    });
     assert!(
         !pdiags.has_errors(),
         "unexpected errors: {:?}",
@@ -1307,7 +1342,13 @@ fn static_dispatch_traits_arena_and_hir_visitor() {
             diags,
         }: CompileViaTraitsArgs<'_, '_, '_, '_, '_, C>,
     ) -> HirPackageId {
-        compiler.compile_file(file, ast, PkgId::new(42), hir, diags)
+        compiler.compile_file(CompilerCompileFileArgs {
+            file,
+            ast,
+            pkg_id: PkgId::new(42),
+            hir,
+            diags,
+        })
     }
 
     let src = r"

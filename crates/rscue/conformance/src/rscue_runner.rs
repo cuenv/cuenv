@@ -3,6 +3,8 @@
 
 use rscue_evaluator::session::CueEvaluatorEvalFsArgs;
 use rscue_export::options::{All, EscapeHtml};
+use rscue_hir::compile::CompilerCompilePackageArgs;
+use rscue_loader::loader::PackageLoaderLoadArgsArgs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -166,13 +168,13 @@ impl RscueEvalRunner {
         } else {
             vec![target]
         };
-        let res = loader.load_args(
-            work_dir,
-            &targets,
-            &opts.load_options,
-            &mut source_map,
-            &mut diags,
-        );
+        let res = loader.load_args(PackageLoaderLoadArgsArgs {
+            working_dir: work_dir,
+            args: &targets,
+            options: &opts.load_options,
+            source_map: &mut source_map,
+            diagnostics: &mut diags,
+        });
         finish_parse_only(FinishParseOnlyArgs {
             load_res: res,
             source_map: &source_map,
@@ -203,13 +205,13 @@ impl RscueEvalRunner {
         } else {
             vec![target]
         };
-        let res = loader.load_args(
-            work_dir,
-            &targets,
-            &opts.load_options,
-            &mut source_map,
-            &mut diags,
-        );
+        let res = loader.load_args(PackageLoaderLoadArgsArgs {
+            working_dir: work_dir,
+            args: &targets,
+            options: &opts.load_options,
+            source_map: &mut source_map,
+            diagnostics: &mut diags,
+        });
         finish_parse_only(FinishParseOnlyArgs {
             load_res: res,
             source_map: &source_map,
@@ -269,12 +271,12 @@ fn finish_parse_only(
         let slice = &parsed_files[idx_cursor..idx_cursor + count];
         idx_cursor += count;
         let pfs: Vec<ParsedFile<'_>> = slice.iter().map(|(f, a)| ParsedFile::new(f, a)).collect();
-        let _ = compiler.compile_package(
-            &pfs,
-            PkgId::new(u32::try_from(pidx).unwrap_or(u32::MAX)),
-            &mut hir,
-            &mut diags,
-        );
+        let _ = compiler.compile_package(CompilerCompilePackageArgs {
+            files: &pfs,
+            pkg_id: PkgId::new(u32::try_from(pidx).unwrap_or(u32::MAX)),
+            hir: &mut hir,
+            diags: &mut diags,
+        });
     }
 
     let diagnostics = diags.into_diagnostics();

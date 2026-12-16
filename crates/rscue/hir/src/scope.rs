@@ -37,6 +37,84 @@ pub enum DeclareOutcome {
     Conflict,
 }
 
+/// Arguments for [`declare_import`].
+pub struct ScopeResolverDeclareImportArgs<'a0, 'a1, D: DiagnosticSink> {
+    /// The `name` argument.
+    pub name: StrId,
+    /// The `import_id` argument.
+    pub import_id: u32,
+    /// The `span` argument.
+    pub span: Span,
+    /// The `interner` argument.
+    pub interner: &'a0 FxInterner,
+    /// The `diags` argument.
+    pub diags: &'a1 mut D,
+}
+
+/// Arguments for [`mark_file_field`].
+pub struct ScopeResolverMarkFileFieldArgs<'a0, 'a1, D: DiagnosticSink> {
+    /// The `name` argument.
+    pub name: StrId,
+    /// The `span` argument.
+    pub span: Span,
+    /// The `interner` argument.
+    pub interner: &'a0 FxInterner,
+    /// The `diags` argument.
+    pub diags: &'a1 mut D,
+}
+
+/// Arguments for [`declare_field`].
+pub struct ScopeResolverDeclareFieldArgs<'a0, 'a1, D: DiagnosticSink> {
+    /// The `name` argument.
+    pub name: StrId,
+    /// The `label` argument.
+    pub label: LabelId,
+    /// The `span` argument.
+    pub span: Span,
+    /// The `interner` argument.
+    pub interner: &'a0 FxInterner,
+    /// The `diags` argument.
+    pub diags: &'a1 mut D,
+}
+
+/// Arguments for [`declare_let`].
+pub struct ScopeResolverDeclareLetArgs<'a0, 'a1, D: DiagnosticSink> {
+    /// The `name` argument.
+    pub name: StrId,
+    /// The `span` argument.
+    pub span: Span,
+    /// The `interner` argument.
+    pub interner: &'a0 FxInterner,
+    /// The `diags` argument.
+    pub diags: &'a1 mut D,
+}
+
+/// Arguments for [`declare_binder_allow_blank`].
+pub struct ScopeResolverDeclareBinderAllowBlankArgs<'a0, 'a1, D: DiagnosticSink> {
+    /// The `name` argument.
+    pub name: StrId,
+    /// The `is_alias` argument.
+    pub is_alias: bool,
+    /// The `span` argument.
+    pub span: Span,
+    /// The `interner` argument.
+    pub interner: &'a0 FxInterner,
+    /// The `diags` argument.
+    pub diags: &'a1 mut D,
+}
+
+/// Arguments for [`declare_alias`].
+pub struct ScopeResolverDeclareAliasArgs<'a0, 'a1, D: DiagnosticSink> {
+    /// The `name` argument.
+    pub name: StrId,
+    /// The `span` argument.
+    pub span: Span,
+    /// The `interner` argument.
+    pub interner: &'a0 FxInterner,
+    /// The `diags` argument.
+    pub diags: &'a1 mut D,
+}
+
 /// Trait managing lexical, file, package, and universe scopes during HIR compilation.
 ///
 /// Designed for static dispatch (`<R: ScopeResolver>`) on hot compiler paths.
@@ -57,21 +135,14 @@ pub trait ScopeResolver {
     /// Declares a file-scoped import in the active file block.
     fn declare_import<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        import_id: u32,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        args: ScopeResolverDeclareImportArgs<'_, '_, D>,
     ) -> DeclareOutcome;
 
     /// Marks that the active file contains a top-level identifier field with `name`
     /// (detecting same-file conflicts with file-scoped imports, `let`s, or aliases).
     fn mark_file_field<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        args: ScopeResolverMarkFileFieldArgs<'_, '_, D>,
     );
 
     /// Pushes a new lexical block frame onto the scope stack.
@@ -83,39 +154,25 @@ pub trait ScopeResolver {
     /// Declares an identifier-bound field in the innermost scope.
     fn declare_field<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        label: LabelId,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        args: ScopeResolverDeclareFieldArgs<'_, '_, D>,
     ) -> DeclareOutcome;
 
     /// Declares a `let` or comprehension binder in the innermost scope, returning its slot.
     fn declare_let<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        args: ScopeResolverDeclareLetArgs<'_, '_, D>,
     ) -> Option<u32>;
 
     /// Declares a blank-permitting comprehension/pattern binder (`_` allowed as no-op).
     fn declare_binder_allow_blank<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        is_alias: bool,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        args: ScopeResolverDeclareBinderAllowBlankArgs<'_, '_, D>,
     ) -> Option<u32>;
 
     /// Declares an `alias` binding in the innermost scope, returning its allocated slot.
     fn declare_alias<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        args: ScopeResolverDeclareAliasArgs<'_, '_, D>,
     ) -> Option<u32>;
 
     /// Temporarily hides `name` (and optional second name `name2`) in the innermost scope
@@ -324,11 +381,13 @@ impl ScopeResolver for CueScopeResolver {
     )]
     fn declare_import<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        import_id: u32,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        ScopeResolverDeclareImportArgs {
+            name,
+            import_id,
+            span,
+            interner,
+            diags,
+        }: ScopeResolverDeclareImportArgs<'_, '_, D>,
     ) -> DeclareOutcome {
         let name_str = interner.resolve_str(name);
         if name_str == "_" {
@@ -398,10 +457,12 @@ impl ScopeResolver for CueScopeResolver {
     )]
     fn mark_file_field<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        ScopeResolverMarkFileFieldArgs {
+            name,
+            span,
+            interner,
+            diags,
+        }: ScopeResolverMarkFileFieldArgs<'_, '_, D>,
     ) {
         let name_str = interner.resolve_str(name);
         if name_str == "_" {
@@ -440,11 +501,13 @@ impl ScopeResolver for CueScopeResolver {
 
     fn declare_field<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        label: LabelId,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        ScopeResolverDeclareFieldArgs {
+            name,
+            label,
+            span,
+            interner,
+            diags,
+        }: ScopeResolverDeclareFieldArgs<'_, '_, D>,
     ) -> DeclareOutcome {
         let name_str = interner.resolve_str(name);
         if name_str == "_" {
@@ -538,10 +601,12 @@ impl ScopeResolver for CueScopeResolver {
 
     fn declare_let<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        ScopeResolverDeclareLetArgs {
+            name,
+            span,
+            interner,
+            diags,
+        }: ScopeResolverDeclareLetArgs<'_, '_, D>,
     ) -> Option<u32> {
         let name_str = interner.resolve_str(name);
         if name_str == "_" {
@@ -563,11 +628,13 @@ impl ScopeResolver for CueScopeResolver {
 
     fn declare_binder_allow_blank<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        is_alias: bool,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        ScopeResolverDeclareBinderAllowBlankArgs {
+            name,
+            is_alias,
+            span,
+            interner,
+            diags,
+        }: ScopeResolverDeclareBinderAllowBlankArgs<'_, '_, D>,
     ) -> Option<u32> {
         let name_str = interner.resolve_str(name);
         if name_str == "_" {
@@ -592,10 +659,12 @@ impl ScopeResolver for CueScopeResolver {
 
     fn declare_alias<D: DiagnosticSink>(
         &mut self,
-        name: StrId,
-        span: Span,
-        interner: &FxInterner,
-        diags: &mut D,
+        ScopeResolverDeclareAliasArgs {
+            name,
+            span,
+            interner,
+            diags,
+        }: ScopeResolverDeclareAliasArgs<'_, '_, D>,
     ) -> Option<u32> {
         let name_str = interner.resolve_str(name);
         if name_str == "_" {
@@ -646,7 +715,8 @@ impl ScopeResolver for CueScopeResolver {
         }
 
         let len = self.frames.len();
-        for (rev_idx, frame) in self.frames.iter().rev().enumerate() {
+        let frames = self.frames.iter().rev().enumerate();
+        for (rev_idx, frame) in frames {
             let depth = u16::try_from(rev_idx).unwrap_or(u16::MAX);
             let is_hidden = frame.hidden_in_current.0 == Some(name_id)
                 || frame.hidden_in_current.1 == Some(name_id);

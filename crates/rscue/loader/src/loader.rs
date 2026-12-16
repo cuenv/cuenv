@@ -141,6 +141,18 @@ pub enum ResolvedImportTarget {
     },
 }
 
+/// Arguments for [`resolve_import`].
+pub struct ModuleRegistryResolveImportArgs<'a0, 'a1, 'a2, 'a3> {
+    /// The `main_module` argument.
+    pub main_module: Option<&'a0 ModuleContext>,
+    /// The `from_module` argument.
+    pub from_module: Option<&'a1 ModuleContext>,
+    /// The `import_path` argument.
+    pub import_path: &'a2 ImportPath,
+    /// The `options` argument.
+    pub options: &'a3 LoadOptions,
+}
+
 /// Trait resolving module boundaries (`cue.mod`) and external/local import paths.
 pub trait ModuleRegistry {
     /// Walks upward from `start_dir` to find the nearest enclosing `cue.mod`.
@@ -157,10 +169,7 @@ pub trait ModuleRegistry {
     /// Returns an error if resolve import fails.
     fn resolve_import(
         &mut self,
-        main_module: Option<&ModuleContext>,
-        from_module: Option<&ModuleContext>,
-        import_path: &ImportPath,
-        options: &LoadOptions,
+        args: ModuleRegistryResolveImportArgs<'_, '_, '_, '_>,
     ) -> Result<ResolvedImportTarget, LoaderError>;
 }
 
@@ -238,6 +247,58 @@ impl LoadResult {
     }
 }
 
+/// Arguments for [`load_args`].
+pub struct PackageLoaderLoadArgsArgs<'a0, 'a1, 'a2, 'a3, 'a4, 'a5, SM: SourceMap, D: DiagnosticSink>
+{
+    /// The `working_dir` argument.
+    pub working_dir: &'a0 Path,
+    /// The `args` argument.
+    pub args: &'a1 [&'a2 str],
+    /// The `options` argument.
+    pub options: &'a3 LoadOptions,
+    /// The `source_map` argument.
+    pub source_map: &'a4 mut SM,
+    /// The `diagnostics` argument.
+    pub diagnostics: &'a5 mut D,
+}
+
+/// Arguments for [`load_package`].
+pub struct PackageLoaderLoadPackageArgs<'a0, 'a1, 'a2, 'a3, 'a4, SM: SourceMap, D: DiagnosticSink> {
+    /// The `working_dir` argument.
+    pub working_dir: &'a0 Path,
+    /// The `target` argument.
+    pub target: &'a1 str,
+    /// The `options` argument.
+    pub options: &'a2 LoadOptions,
+    /// The `source_map` argument.
+    pub source_map: &'a3 mut SM,
+    /// The `diagnostics` argument.
+    pub diagnostics: &'a4 mut D,
+}
+
+/// Arguments for [`load_files`].
+pub struct PackageLoaderLoadFilesArgs<
+    'a0,
+    'a1,
+    'a2,
+    'a3,
+    'a4,
+    'a5,
+    SM: SourceMap,
+    D: DiagnosticSink,
+> {
+    /// The `working_dir` argument.
+    pub working_dir: &'a0 Path,
+    /// The `files` argument.
+    pub files: &'a1 [&'a2 Path],
+    /// The `options` argument.
+    pub options: &'a3 LoadOptions,
+    /// The `source_map` argument.
+    pub source_map: &'a4 mut SM,
+    /// The `diagnostics` argument.
+    pub diagnostics: &'a5 mut D,
+}
+
 /// Trait for loading CUE packages, directories, patterns, and standalone files.
 ///
 /// Each failed load emits one diagnostic and returns its error to the caller.
@@ -249,11 +310,7 @@ pub trait PackageLoader {
     /// Returns an error if load args fails.
     fn load_args<SM: SourceMap, D: DiagnosticSink>(
         &mut self,
-        working_dir: &Path,
-        args: &[&str],
-        options: &LoadOptions,
-        source_map: &mut SM,
-        diagnostics: &mut D,
+        args: PackageLoaderLoadArgsArgs<'_, '_, '_, '_, '_, '_, SM, D>,
     ) -> Result<LoadResult, LoaderError>;
 
     /// Loads a single package target string (directory path, `:pkg` selector, or import path).
@@ -263,11 +320,7 @@ pub trait PackageLoader {
     /// Returns an error if load package fails.
     fn load_package<SM: SourceMap, D: DiagnosticSink>(
         &mut self,
-        working_dir: &Path,
-        target: &str,
-        options: &LoadOptions,
-        source_map: &mut SM,
-        diagnostics: &mut D,
+        args: PackageLoaderLoadPackageArgs<'_, '_, '_, '_, '_, SM, D>,
     ) -> Result<LoadResult, LoaderError>;
 
     /// Loads an explicit list of `.cue` files (allowing dotfiles and standalone packageless files).
@@ -277,11 +330,7 @@ pub trait PackageLoader {
     /// Returns an error if load files fails.
     fn load_files<SM: SourceMap, D: DiagnosticSink>(
         &mut self,
-        working_dir: &Path,
-        files: &[&Path],
-        options: &LoadOptions,
-        source_map: &mut SM,
-        diagnostics: &mut D,
+        args: PackageLoaderLoadFilesArgs<'_, '_, '_, '_, '_, '_, SM, D>,
     ) -> Result<LoadResult, LoaderError>;
 }
 
@@ -1185,10 +1234,12 @@ impl<F: FileSystem, M: ModFileParser, R: OciRegistryClient> ModuleRegistry
 
     fn resolve_import(
         &mut self,
-        main_module: Option<&ModuleContext>,
-        from_module: Option<&ModuleContext>,
-        import_path: &ImportPath,
-        options: &LoadOptions,
+        ModuleRegistryResolveImportArgs {
+            main_module,
+            from_module,
+            import_path,
+            options,
+        }: ModuleRegistryResolveImportArgs<'_, '_, '_, '_>,
     ) -> Result<ResolvedImportTarget, LoaderError> {
         let import_path = canonicalize_replaced_import(from_module, import_path);
         self.resolve_canonical_import(CueModuleRegistryResolveCanonicalImportArgs {
@@ -2477,11 +2528,13 @@ where
 {
     fn load_args<SM: SourceMap, D: DiagnosticSink>(
         &mut self,
-        working_dir: &Path,
-        args: &[&str],
-        options: &LoadOptions,
-        source_map: &mut SM,
-        diagnostics: &mut D,
+        PackageLoaderLoadArgsArgs {
+            working_dir,
+            args,
+            options,
+            source_map,
+            diagnostics,
+        }: PackageLoaderLoadArgsArgs<'_, '_, '_, '_, '_, '_, SM, D>,
     ) -> Result<LoadResult, LoaderError> {
         self.validate_working_module(working_dir)
             .inspect_err(|error| diagnostics.emit(error.to_diagnostic()))?;
@@ -2532,13 +2585,25 @@ where
 
         let mut result = LoadResult::default();
         for target in pkg_targets {
-            let sub = self.load_package(working_dir, target, options, source_map, diagnostics)?;
+            let sub = self.load_package(PackageLoaderLoadPackageArgs {
+                working_dir,
+                target,
+                options,
+                source_map,
+                diagnostics,
+            })?;
             merge_load_results(&mut result, sub);
         }
 
         if !file_targets.is_empty() {
             let refs: Vec<&Path> = file_targets.iter().map(PathBuf::as_path).collect();
-            let sub = self.load_files(working_dir, &refs, options, source_map, diagnostics)?;
+            let sub = self.load_files(PackageLoaderLoadFilesArgs {
+                working_dir,
+                files: &refs,
+                options,
+                source_map,
+                diagnostics,
+            })?;
             merge_load_results(&mut result, sub);
         }
 
@@ -2547,11 +2612,13 @@ where
 
     fn load_package<SM: SourceMap, D: DiagnosticSink>(
         &mut self,
-        working_dir: &Path,
-        target: &str,
-        options: &LoadOptions,
-        source_map: &mut SM,
-        diagnostics: &mut D,
+        PackageLoaderLoadPackageArgs {
+            working_dir,
+            target,
+            options,
+            source_map,
+            diagnostics,
+        }: PackageLoaderLoadPackageArgs<'_, '_, '_, '_, '_, SM, D>,
     ) -> Result<LoadResult, LoaderError> {
         self.load_package_target(CuePackageLoaderLoadPackageTargetArgs {
             working_dir,
@@ -2564,11 +2631,13 @@ where
 
     fn load_files<SM: SourceMap, D: DiagnosticSink>(
         &mut self,
-        working_dir: &Path,
-        files: &[&Path],
-        options: &LoadOptions,
-        source_map: &mut SM,
-        diagnostics: &mut D,
+        PackageLoaderLoadFilesArgs {
+            working_dir,
+            files,
+            options,
+            source_map,
+            diagnostics,
+        }: PackageLoaderLoadFilesArgs<'_, '_, '_, '_, '_, '_, SM, D>,
     ) -> Result<LoadResult, LoaderError> {
         self.load_explicit_files(CuePackageLoaderLoadExplicitFilesArgs {
             working_dir,
@@ -2728,7 +2797,12 @@ where
         }
         let resolved = self
             .registry
-            .resolve_import(main_mod.as_ref(), main_mod.as_ref(), &parsed, options)
+            .resolve_import(ModuleRegistryResolveImportArgs {
+                main_module: main_mod.as_ref(),
+                from_module: main_mod.as_ref(),
+                import_path: &parsed,
+                options,
+            })
             .map_err(|error| {
                 if let LoaderError::ImportFailed(message) = error {
                     return package_target_error(qualifier_error.as_deref(), message);
@@ -3240,13 +3314,13 @@ mod tests {
             let arg = rawarg::decode(OsStr::from_bytes(arg));
             let mut source_map = InMemorySourceMap::new();
             let loaded = loader
-                .load_args(
-                    Path::new("/repo"),
-                    &[&arg],
-                    &LoadOptions::default(),
-                    &mut source_map,
-                    &mut VecDiagnosticSink::new(),
-                )
+                .load_args(PackageLoaderLoadArgsArgs {
+                    working_dir: Path::new("/repo"),
+                    args: &[&arg],
+                    options: &LoadOptions::default(),
+                    source_map: &mut source_map,
+                    diagnostics: &mut VecDiagnosticSink::new(),
+                })
                 .unwrap();
             let loaded_file = &loaded.primary().unwrap().files[0];
             assert_eq!(loaded_file.path, file);
@@ -3299,13 +3373,13 @@ language: version: "v0.18.0"
         // Loading /repo/projects/app inherits /repo/env.cue & /repo/projects/env.cue (same package cuenv)
         // and excludes env_test.cue and .rules.cue and /repo/other.cue!
         let res = loader
-            .load_package(
-                Path::new("/repo"),
-                "./projects/app",
-                &opts,
-                &mut sm,
-                &mut diags,
-            )
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/repo"),
+                target: "./projects/app",
+                options: &opts,
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         assert!(!diags.has_errors());
         let pkg = res.primary().unwrap();
@@ -3323,13 +3397,13 @@ language: version: "v0.18.0"
 
         // Loading inside nested submodule stops at submod's cue.mod and does NOT inherit /repo/env.cue!
         let sub_res = loader
-            .load_package(
-                Path::new("/repo"),
-                "./projects/submod",
-                &opts,
-                &mut sm,
-                &mut diags,
-            )
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/repo"),
+                target: "./projects/submod",
+                options: &opts,
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         let sub_pkg = sub_res.primary().unwrap();
         let sub_paths: Vec<&Path> = sub_pkg.files.iter().map(|f| f.path.as_path()).collect();
@@ -3380,13 +3454,13 @@ a: lib.val + x.v
 
         // Without `:pkg` selector, /app has two packages (app and alt) -> MultiplePackages error
         let err = loader
-            .load_package(
-                Path::new("/app"),
-                ".",
-                &LoadOptions::default(),
-                &mut sm,
-                &mut diags,
-            )
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/app"),
+                target: ".",
+                options: &LoadOptions::default(),
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap_err();
         assert!(matches!(err, LoaderError::MultiplePackages { .. }));
 
@@ -3395,7 +3469,13 @@ a: lib.val + x.v
         opts.build.tags = vec!["prod".to_owned()];
         diags.clear();
         let res = loader
-            .load_package(Path::new("/app"), ".:app", &opts, &mut sm, &mut diags)
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/app"),
+                target: ".:app",
+                options: &opts,
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         assert!(!diags.has_errors());
         let root_pkg = res.primary().unwrap();
@@ -3422,25 +3502,25 @@ a: lib.val + x.v
             .with_file("/tmp/.rules.cue", "package rules\nx: true\n");
         let mut s_loader = CuePackageLoader::with_offline_fs(&fs_standalone);
         let standalone = s_loader
-            .load_files(
-                Path::new("/tmp"),
-                &[Path::new("standalone.cue")],
-                &LoadOptions::default(),
-                &mut sm,
-                &mut diags,
-            )
+            .load_files(PackageLoaderLoadFilesArgs {
+                working_dir: Path::new("/tmp"),
+                files: &[Path::new("standalone.cue")],
+                options: &LoadOptions::default(),
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         assert_eq!(standalone.primary().unwrap().package_name, None);
         assert_eq!(standalone.primary().unwrap().files.len(), 1);
 
         let dot = s_loader
-            .load_args(
-                Path::new("/tmp"),
-                &[".rules.cue"],
-                &LoadOptions::default(),
-                &mut sm,
-                &mut diags,
-            )
+            .load_args(PackageLoaderLoadArgsArgs {
+                working_dir: Path::new("/tmp"),
+                args: &[".rules.cue"],
+                options: &LoadOptions::default(),
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         assert_eq!(
             dot.primary().unwrap().package_name.as_deref(),
@@ -3501,7 +3581,13 @@ deps: {
             ..Default::default()
         };
         let res = loader
-            .load_package(Path::new("/work"), ".", &opts, &mut sm, &mut diags)
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/work"),
+                target: ".",
+                options: &opts,
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         assert!(!diags.has_errors());
         let root = res.primary().unwrap();
@@ -3538,28 +3624,28 @@ deps: {
         let mut l2 = CuePackageLoader::with_offline_fs(&fs);
 
         let r_par = l1
-            .load_package(
-                Path::new("/pkg"),
-                "./sub",
-                &LoadOptions {
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/pkg"),
+                target: "./sub",
+                options: &LoadOptions {
                     parallel: true,
                     ..Default::default()
                 },
-                &mut sm_par,
-                &mut d1,
-            )
+                source_map: &mut sm_par,
+                diagnostics: &mut d1,
+            })
             .unwrap();
         let r_seq = l2
-            .load_package(
-                Path::new("/pkg"),
-                "./sub",
-                &LoadOptions {
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/pkg"),
+                target: "./sub",
+                options: &LoadOptions {
                     parallel: false,
                     ..Default::default()
                 },
-                &mut sm_seq,
-                &mut d2,
-            )
+                source_map: &mut sm_seq,
+                diagnostics: &mut d2,
+            })
             .unwrap();
 
         assert_eq!(r_par, r_seq);
@@ -3602,25 +3688,25 @@ deps: {
         let mut sm = InMemorySourceMap::new();
         let mut diags = VecDiagnosticSink::new();
         let err = loader
-            .load_package(
-                Path::new("/cyc"),
-                "./a",
-                &LoadOptions::default(),
-                &mut sm,
-                &mut diags,
-            )
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/cyc"),
+                target: "./a",
+                options: &LoadOptions::default(),
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap_err();
         assert!(matches!(err, LoaderError::ImportCycle { .. }));
         assert_eq!(diags.diagnostics().len(), 1);
 
         let cue_mod_err = loader
-            .load_package(
-                Path::new("/cyc/cue.mod"),
-                ".",
-                &LoadOptions::default(),
-                &mut sm,
-                &mut diags,
-            )
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/cyc/cue.mod"),
+                target: ".",
+                options: &LoadOptions::default(),
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap_err();
         assert!(matches!(cue_mod_err, LoaderError::InvalidPath { .. }));
         assert_eq!(diags.diagnostics().len(), 2);
@@ -3657,13 +3743,13 @@ deps: {
 
         // Wildcard `./...` skips `submod`, skips `cue.mod`, loads `/ws/svc` with local replacement `/repl/api`
         let wild = loader
-            .load_args(
-                Path::new("/ws"),
-                &["./...:svc"],
-                &LoadOptions::default(),
-                &mut sm,
-                &mut diags,
-            )
+            .load_args(PackageLoaderLoadArgsArgs {
+                working_dir: Path::new("/ws"),
+                args: &["./...:svc"],
+                options: &LoadOptions::default(),
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         assert_eq!(wild.roots.len(), 1);
         assert!(wild.get("example.com/repl/api@v0").is_some());
@@ -3674,7 +3760,13 @@ deps: {
         opts.build.include_tests = true;
         opts.build.all_cue_files = true;
         let full = loader
-            .load_package(Path::new("/ws"), "./svc", &opts, &mut sm, &mut diags)
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/ws"),
+                target: "./svc",
+                options: &opts,
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         assert_eq!(full.primary().unwrap().files.len(), 3);
     }
@@ -3793,7 +3885,13 @@ deps: {
         let mut sm = InMemorySourceMap::new();
         let mut diags = VecDiagnosticSink::new();
         let res = loader
-            .load_package(&work_dir, ".", &opts, &mut sm, &mut diags)
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: &work_dir,
+                target: ".",
+                options: &opts,
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         assert!(!diags.has_errors());
         let metadata = cache_layout
@@ -3814,7 +3912,13 @@ deps: {
         // Reload using offline loader -> zero network access, hits extracted disk cache!
         let mut offline_loader = CuePackageLoader::with_offline_fs(OsFileSystem);
         let res2 = offline_loader
-            .load_package(&work_dir, ".", &opts, &mut sm, &mut diags)
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: &work_dir,
+                target: ".",
+                options: &opts,
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         assert_eq!(
             res2.get("example.com/oci/pkg/sub@v0").unwrap().files.len(),
@@ -3852,13 +3956,13 @@ deps: {
         let mut sm = InMemorySourceMap::new();
         let mut diags = VecDiagnosticSink::new();
         let res = loader
-            .load_package(
-                Path::new("/ws"),
-                "./...",
-                &LoadOptions::default(),
-                &mut sm,
-                &mut diags,
-            )
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/ws"),
+                target: "./...",
+                options: &LoadOptions::default(),
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         let keys: Vec<&str> = res
             .packages
@@ -3878,24 +3982,24 @@ deps: {
         let mut sm_exp = InMemorySourceMap::new();
         let mut d_exp = VecDiagnosticSink::new();
         let r_nm = loader
-            .load_package(
-                Path::new("/ws"),
-                "./node_modules/pkg",
-                &LoadOptions::default(),
-                &mut sm_exp,
-                &mut d_exp,
-            )
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/ws"),
+                target: "./node_modules/pkg",
+                options: &LoadOptions::default(),
+                source_map: &mut sm_exp,
+                diagnostics: &mut d_exp,
+            })
             .unwrap();
         assert_eq!(r_nm.primary().unwrap().package_name.as_deref(), Some("pkg"));
 
         let r_target = loader
-            .load_package(
-                Path::new("/ws"),
-                "./rust_app/target/gen",
-                &LoadOptions::default(),
-                &mut sm_exp,
-                &mut d_exp,
-            )
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/ws"),
+                target: "./rust_app/target/gen",
+                options: &LoadOptions::default(),
+                source_map: &mut sm_exp,
+                diagnostics: &mut d_exp,
+            })
             .unwrap();
         assert_eq!(
             r_target.primary().unwrap().package_name.as_deref(),
@@ -3906,16 +4010,16 @@ deps: {
         let mut sm_all = InMemorySourceMap::new();
         let mut d_all = VecDiagnosticSink::new();
         let r_all = loader
-            .load_package(
-                Path::new("/ws"),
-                "./...",
-                &LoadOptions {
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: Path::new("/ws"),
+                target: "./...",
+                options: &LoadOptions {
                     prune_build_dirs: false,
                     ..Default::default()
                 },
-                &mut sm_all,
-                &mut d_all,
-            )
+                source_map: &mut sm_all,
+                diagnostics: &mut d_all,
+            })
             .unwrap();
         assert_eq!(r_all.packages.len(), 8);
     }

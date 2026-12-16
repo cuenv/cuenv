@@ -561,7 +561,9 @@ fn update_permissions(path: &Path, f: impl FnOnce(Permissions) -> Permissions) {
 
 /// Best-effort removal of write permission from `dir` and its subdirectories, like Go `cue`.
 fn make_dirs_read_only(dir: &Path) {
-    for (path, _) in walk_tree(dir).iter().rev().filter(|(_, is_dir)| *is_dir) {
+    let tree = walk_tree(dir);
+    let directories = tree.iter().rev().filter(|(_, is_dir)| *is_dir);
+    for (path, _) in directories {
         update_permissions(path, |mut perms| {
             perms.set_readonly(true);
             perms

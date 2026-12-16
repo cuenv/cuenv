@@ -56,25 +56,38 @@ impl Default for ParserConfig {
     }
 }
 
+/// Arguments for [`parse_file`].
+pub struct ParserParseFileArgs<'a0, 'a1, 'a2, D: DiagnosticSink> {
+    /// The `file_id` argument.
+    pub file_id: FileId,
+    /// The `source` argument.
+    pub source: &'a0 str,
+    /// The `arena` argument.
+    pub arena: &'a1 mut AstArena,
+    /// The `diags` argument.
+    pub diags: &'a2 mut D,
+}
+
+/// Arguments for [`parse_expr`].
+pub struct ParserParseExprArgs<'a0, 'a1, 'a2, D: DiagnosticSink> {
+    /// The `file_id` argument.
+    pub file_id: FileId,
+    /// The `source` argument.
+    pub source: &'a0 str,
+    /// The `arena` argument.
+    pub arena: &'a1 mut AstArena,
+    /// The `diags` argument.
+    pub diags: &'a2 mut D,
+}
+
 /// Trait abstracting a CUE parser producing arena-allocated [`File`] and [`ExprId`] nodes.
 pub trait Parser {
     /// Parses a full CUE source file into `arena`, reporting syntax diagnostics to `diags`.
-    fn parse_file<D: DiagnosticSink>(
-        &mut self,
-        file_id: FileId,
-        source: &str,
-        arena: &mut AstArena,
-        diags: &mut D,
-    ) -> File;
+    fn parse_file<D: DiagnosticSink>(&mut self, args: ParserParseFileArgs<'_, '_, '_, D>) -> File;
 
     /// Parses a standalone CUE expression into `arena`, reporting syntax diagnostics to `diags`.
-    fn parse_expr<D: DiagnosticSink>(
-        &mut self,
-        file_id: FileId,
-        source: &str,
-        arena: &mut AstArena,
-        diags: &mut D,
-    ) -> ExprId;
+    fn parse_expr<D: DiagnosticSink>(&mut self, args: ParserParseExprArgs<'_, '_, '_, D>)
+    -> ExprId;
 }
 
 /// Default CUE parser implementation with full spec + CUE v0.18 support and error recovery.
@@ -111,10 +124,12 @@ impl CueParser {
 impl Parser for CueParser {
     fn parse_file<D: DiagnosticSink>(
         &mut self,
-        file_id: FileId,
-        source: &str,
-        arena: &mut AstArena,
-        diags: &mut D,
+        ParserParseFileArgs {
+            file_id,
+            source,
+            arena,
+            diags,
+        }: ParserParseFileArgs<'_, '_, '_, D>,
     ) -> File {
         let lexer = CueLexer::with_config(
             file_id,
@@ -135,10 +150,12 @@ impl Parser for CueParser {
 
     fn parse_expr<D: DiagnosticSink>(
         &mut self,
-        file_id: FileId,
-        source: &str,
-        arena: &mut AstArena,
-        diags: &mut D,
+        ParserParseExprArgs {
+            file_id,
+            source,
+            arena,
+            diags,
+        }: ParserParseExprArgs<'_, '_, '_, D>,
     ) -> ExprId {
         let lexer = CueLexer::with_config(
             file_id,

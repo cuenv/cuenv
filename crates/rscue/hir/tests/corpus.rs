@@ -5,6 +5,8 @@
     clippy::unwrap_used,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use rscue_hir::compile::{CompilerCompileFileArgs, CompilerCompilePackageArgs};
+use rscue_parser::parser::ParserParseFileArgs;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -103,7 +105,12 @@ fn compile_corpus(root: &str, expected_count: usize) {
         let sref = source_map.get_file(fid).unwrap();
         let mut ast = AstArena::with_source_hint(sref.source().len());
         let mut pdiags = VecDiagnosticSink::new();
-        let file = parser.parse_file(fid, sref.source(), &mut ast, &mut pdiags);
+        let file = parser.parse_file(ParserParseFileArgs {
+            file_id: fid,
+            source: sref.source(),
+            arena: &mut ast,
+            diags: &mut pdiags,
+        });
         assert!(
             !pdiags.has_errors(),
             "parse failure in {}: {:?}",
@@ -134,13 +141,13 @@ fn compile_corpus(root: &str, expected_count: usize) {
     for (idx, entry) in parsed_entries.iter().enumerate() {
         let mut hir = HirArena::with_capacity_hint(entry.ast.expr_count() * 16);
         let mut diags = VecDiagnosticSink::new();
-        let pkg_id: HirPackageId = permissive_compiler.compile_file(
-            &entry.file,
-            &entry.ast,
-            PkgId::new(u32::try_from(idx).unwrap_or(u32::MAX) + 1),
-            &mut hir,
-            &mut diags,
-        );
+        let pkg_id: HirPackageId = permissive_compiler.compile_file(CompilerCompileFileArgs {
+            file: &entry.file,
+            ast: &entry.ast,
+            pkg_id: PkgId::new(u32::try_from(idx).unwrap_or(u32::MAX) + 1),
+            hir: &mut hir,
+            diags: &mut diags,
+        });
         if diags.has_errors() {
             for d in diags.diagnostics() {
                 let lc = source_map
@@ -238,12 +245,12 @@ fn compile_corpus(root: &str, expected_count: usize) {
         let mut hir = HirArena::with_capacity_hint(est_exprs * 16);
         let mut diags = VecDiagnosticSink::new();
         strict_pkg_count += 1;
-        let pkg_hir_id = strict_compiler.compile_package(
-            &inputs,
-            PkgId::new(u32::try_from(strict_pkg_count).unwrap_or(u32::MAX)),
-            &mut hir,
-            &mut diags,
-        );
+        let pkg_hir_id = strict_compiler.compile_package(CompilerCompilePackageArgs {
+            files: &inputs,
+            pkg_id: PkgId::new(u32::try_from(strict_pkg_count).unwrap_or(u32::MAX)),
+            hir: &mut hir,
+            diags: &mut diags,
+        });
         if diags.has_errors() {
             for d in diags.diagnostics() {
                 let lc = source_map
@@ -286,13 +293,13 @@ fn compile_corpus(root: &str, expected_count: usize) {
         {
             let mut hir = HirArena::with_capacity_hint(entry.ast.expr_count() * 16);
             let mut diags = VecDiagnosticSink::new();
-            let _ = strict_compiler.compile_file(
-                &entry.file,
-                &entry.ast,
-                PkgId::ROOT,
-                &mut hir,
-                &mut diags,
-            );
+            let _ = strict_compiler.compile_file(CompilerCompileFileArgs {
+                file: &entry.file,
+                ast: &entry.ast,
+                pkg_id: PkgId::ROOT,
+                hir: &mut hir,
+                diags: &mut diags,
+            });
             assert!(
                 !diags.has_errors(),
                 "strict module.cue compilation failed in {}: {:?}",

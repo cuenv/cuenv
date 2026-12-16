@@ -1,6 +1,10 @@
 //! CUE lattice implementations: BoundChecker, Subsumer, ClosednessPolicy,
 //! CycleDetector, DefaultResolver, and Unifier.
 
+use crate::traits::{
+    BoundCheckerCheckBoundArgs, CycleDetectorEnterStructPathArgs,
+    CycleDetectorEnterStructPathWithKeyArgs, DefaultResolverNormalizeDisjunctionArgs,
+};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -21,7 +25,9 @@ use crate::graph::{
     EvalArena, FieldSlot, ListData, StructData, VertexId, VertexValue, merge_field_constraint,
 };
 use crate::traits::{
-    BoundChecker, ClosednessPolicy, CycleDetector, DefaultResolver, Subsumer, Unifier, UnifyHelper,
+    BoundChecker, BoundCheckerSimplifyBoundsArgs, ClosednessPolicy, CycleDetector, DefaultResolver,
+    DefaultResolverNormalizeDisjunctionWithInternerArgs, Subsumer, Unifier, UnifierUnifyValuesArgs,
+    UnifyHelper,
 };
 use crate::value_view::ArenaView;
 
@@ -131,10 +137,12 @@ impl BoundChecker for CueBoundChecker {
 
     fn check_bound(
         &self,
-        bound: &BoundConstraint,
-        val: &VertexValue,
-        arena: &mut EvalArena,
-        span: Span,
+        BoundCheckerCheckBoundArgs {
+            bound,
+            val,
+            arena,
+            span,
+        }: BoundCheckerCheckBoundArgs<'_, '_, '_>,
     ) -> Result<(), BottomPayload> {
         if let VertexValue::Bottom(b) = val {
             return Err(b.clone());
@@ -212,10 +220,12 @@ impl BoundChecker for CueBoundChecker {
 
     fn simplify_bounds(
         &self,
-        bounds: &[BoundConstraint],
-        is_int_only: bool,
-        arena: &mut EvalArena,
-        span: Span,
+        BoundCheckerSimplifyBoundsArgs {
+            bounds,
+            is_int_only,
+            arena,
+            span,
+        }: BoundCheckerSimplifyBoundsArgs<'_, '_>,
     ) -> Result<Vec<BoundConstraint>, BottomPayload> {
         if bounds.is_empty() {
             return Ok(Vec::new());
@@ -1412,10 +1422,12 @@ impl CycleDetector for CueCycleDetector {
 
     fn enter_struct_path(
         &mut self,
-        struct_vertex: VertexId,
-        origin_structs: &[HirStructId],
-        conjunct_count: usize,
-        span: Span,
+        CycleDetectorEnterStructPathArgs {
+            struct_vertex,
+            origin_structs,
+            conjunct_count,
+            span,
+        }: CycleDetectorEnterStructPathArgs<'_>,
     ) -> Result<(), BottomPayload> {
         self.enter_struct_path_inner(CueCycleDetectorEnterStructPathInnerArgs {
             struct_vertex,
@@ -1428,11 +1440,13 @@ impl CycleDetector for CueCycleDetector {
 
     fn enter_struct_path_with_key(
         &mut self,
-        struct_vertex: VertexId,
-        origin_structs: &[HirStructId],
-        conjunct_count: usize,
-        conjunct_key: u64,
-        span: Span,
+        CycleDetectorEnterStructPathWithKeyArgs {
+            struct_vertex,
+            origin_structs,
+            conjunct_count,
+            conjunct_key,
+            span,
+        }: CycleDetectorEnterStructPathWithKeyArgs<'_>,
     ) -> Result<(), BottomPayload> {
         self.enter_struct_path_inner(CueCycleDetectorEnterStructPathInnerArgs {
             struct_vertex,
@@ -1672,10 +1686,12 @@ impl DefaultResolver for CueDefaultResolver {
 
     fn normalize_disjunction(
         &self,
-        branches: Vec<(bool, VertexId)>,
-        is_marked_disjunction: bool,
-        arena: &mut EvalArena,
-        span: Span,
+        DefaultResolverNormalizeDisjunctionArgs {
+            branches,
+            is_marked_disjunction,
+            arena,
+            span,
+        }: DefaultResolverNormalizeDisjunctionArgs<'_>,
     ) -> VertexValue {
         self.normalize_disjunction_inner(CueDefaultResolverNormalizeDisjunctionInnerArgs {
             branches,
@@ -1688,11 +1704,13 @@ impl DefaultResolver for CueDefaultResolver {
 
     fn normalize_disjunction_with_interner(
         &self,
-        branches: Vec<(bool, VertexId)>,
-        is_marked_disjunction: bool,
-        arena: &mut EvalArena,
-        interner: &FxInterner,
-        span: Span,
+        DefaultResolverNormalizeDisjunctionWithInternerArgs {
+            branches,
+            is_marked_disjunction,
+            arena,
+            interner,
+            span,
+        }: DefaultResolverNormalizeDisjunctionWithInternerArgs<'_, '_>,
     ) -> VertexValue {
         self.normalize_disjunction_inner(CueDefaultResolverNormalizeDisjunctionInnerArgs {
             branches,
@@ -2078,12 +2096,14 @@ impl ValidatorConstraint for BoolConstraint {
 impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUnifier<B, C, D> {
     fn unify_values(
         &self,
-        lhs: &VertexValue,
-        rhs: &VertexValue,
-        lhs_vid: Option<VertexId>,
-        rhs_vid: Option<VertexId>,
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
+        UnifierUnifyValuesArgs {
+            lhs,
+            rhs,
+            lhs_vid,
+            rhs_vid,
+            span,
+            ctx,
+        }: UnifierUnifyValuesArgs<'_, '_, '_>,
     ) -> VertexValue {
         if let VertexValue::Bottom(b) = lhs {
             return VertexValue::Bottom(b.clone());
@@ -2177,7 +2197,14 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
         if let VertexValue::Struct(sa) = lhs
             && let Some(scalar_a) = &sa.embedded_scalar
         {
-            let unified_scalar = self.unify_values(scalar_a, rhs, None, rhs_vid, span, ctx);
+            let unified_scalar = self.unify_values(UnifierUnifyValuesArgs {
+                lhs: scalar_a,
+                rhs,
+                lhs_vid: None,
+                rhs_vid,
+                span,
+                ctx,
+            });
             if unified_scalar.is_bottom() {
                 return unified_scalar;
             }
@@ -2190,7 +2217,14 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
         if let VertexValue::Struct(sb) = rhs
             && let Some(scalar_b) = &sb.embedded_scalar
         {
-            let unified_scalar = self.unify_values(lhs, scalar_b, lhs_vid, None, span, ctx);
+            let unified_scalar = self.unify_values(UnifierUnifyValuesArgs {
+                lhs,
+                rhs: scalar_b,
+                lhs_vid,
+                rhs_vid: None,
+                span,
+                ctx,
+            });
             if unified_scalar.is_bottom() {
                 return unified_scalar;
             }
@@ -2369,14 +2403,15 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> Unifier for CueUn
             ) => {
                 let mut all_bounds = ba.clone();
                 all_bounds.extend(bb.iter().cloned());
-                let simplified =
-                    match self
-                        .bounds
-                        .simplify_bounds(&all_bounds, false, ctx.arena_mut(), span)
-                    {
-                        Ok(b) => b,
-                        Err(e) => return VertexValue::Bottom(e),
-                    };
+                let simplified = match self.bounds.simplify_bounds(BoundCheckerSimplifyBoundsArgs {
+                    bounds: &all_bounds,
+                    is_int_only: false,
+                    arena: ctx.arena_mut(),
+                    span,
+                }) {
+                    Ok(b) => b,
+                    Err(e) => return VertexValue::Bottom(e),
+                };
                 let mut all_vals = va.clone();
                 all_vals.extend(vb.iter().cloned());
                 VertexValue::Number {
@@ -2671,11 +2706,13 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut norm = {
             let (arena, interner) = ctx.arena_and_interner_mut();
             self.defaults.normalize_disjunction_with_interner(
-                unified_branches,
-                false,
-                arena,
-                interner,
-                span,
+                DefaultResolverNormalizeDisjunctionWithInternerArgs {
+                    branches: unified_branches,
+                    is_marked_disjunction: false,
+                    arena,
+                    interner,
+                    span,
+                },
             )
         };
 
@@ -2730,10 +2767,12 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut all_bounds: Vec<BoundConstraint> = Vec::with_capacity(ba.len() + bb.len());
         all_bounds.extend(ba.iter().cloned());
         all_bounds.extend(bb.iter().cloned());
-        let simplified = match self
-            .bounds
-            .simplify_bounds(&all_bounds, true, ctx.arena_mut(), span)
-        {
+        let simplified = match self.bounds.simplify_bounds(BoundCheckerSimplifyBoundsArgs {
+            bounds: &all_bounds,
+            is_int_only: true,
+            arena: ctx.arena_mut(),
+            span,
+        }) {
             Ok(b) => b,
             Err(e) => return VertexValue::Bottom(e),
         };
@@ -2812,14 +2851,15 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut all_bounds: Vec<BoundConstraint> = Vec::with_capacity(ba.len() + bb.len());
         all_bounds.extend(ba.iter().cloned());
         all_bounds.extend(bb.iter().cloned());
-        let simplified =
-            match self
-                .bounds
-                .simplify_bounds(&all_bounds, false, ctx.arena_mut(), span)
-            {
-                Ok(b) => b,
-                Err(e) => return VertexValue::Bottom(e),
-            };
+        let simplified = match self.bounds.simplify_bounds(BoundCheckerSimplifyBoundsArgs {
+            bounds: &all_bounds,
+            is_int_only: false,
+            arena: ctx.arena_mut(),
+            span,
+        }) {
+            Ok(b) => b,
+            Err(e) => return VertexValue::Bottom(e),
+        };
         let mut all_vals: Vec<Arc<dyn ValidatorConstraint>> =
             Vec::with_capacity(va.len() + vb.len());
         all_vals.extend(va.iter().cloned());
@@ -2888,14 +2928,15 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut all_bounds: Vec<BoundConstraint> = Vec::with_capacity(ba.len() + bb.len());
         all_bounds.extend(ba.iter().cloned());
         all_bounds.extend(bb.iter().cloned());
-        let simplified =
-            match self
-                .bounds
-                .simplify_bounds(&all_bounds, false, ctx.arena_mut(), span)
-            {
-                Ok(b) => b,
-                Err(e) => return VertexValue::Bottom(e),
-            };
+        let simplified = match self.bounds.simplify_bounds(BoundCheckerSimplifyBoundsArgs {
+            bounds: &all_bounds,
+            is_int_only: false,
+            arena: ctx.arena_mut(),
+            span,
+        }) {
+            Ok(b) => b,
+            Err(e) => return VertexValue::Bottom(e),
+        };
         let mut all_vals: Vec<Arc<dyn ValidatorConstraint>> =
             Vec::with_capacity(va.len() + vb.len());
         all_vals.extend(va.iter().cloned());
@@ -2961,14 +3002,15 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
         let mut all_bounds: Vec<BoundConstraint> = Vec::with_capacity(ba.len() + bb.len());
         all_bounds.extend(ba.iter().cloned());
         all_bounds.extend(bb.iter().cloned());
-        let simplified =
-            match self
-                .bounds
-                .simplify_bounds(&all_bounds, false, ctx.arena_mut(), span)
-            {
-                Ok(b) => b,
-                Err(e) => return VertexValue::Bottom(e),
-            };
+        let simplified = match self.bounds.simplify_bounds(BoundCheckerSimplifyBoundsArgs {
+            bounds: &all_bounds,
+            is_int_only: false,
+            arena: ctx.arena_mut(),
+            span,
+        }) {
+            Ok(b) => b,
+            Err(e) => return VertexValue::Bottom(e),
+        };
         let mut all_vals: Vec<Arc<dyn ValidatorConstraint>> =
             Vec::with_capacity(va.len() + vb.len());
         all_vals.extend(va.iter().cloned());
@@ -3030,14 +3072,15 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             VertexValue::Bound(other_bd) => {
                 let mut all_c = bd.constraints.clone();
                 all_c.extend(other_bd.constraints.iter().cloned());
-                let simplified =
-                    match self
-                        .bounds
-                        .simplify_bounds(&all_c, false, ctx.arena_mut(), span)
-                    {
-                        Ok(b) => b,
-                        Err(e) => return VertexValue::Bottom(e),
-                    };
+                let simplified = match self.bounds.simplify_bounds(BoundCheckerSimplifyBoundsArgs {
+                    bounds: &all_c,
+                    is_int_only: false,
+                    arena: ctx.arena_mut(),
+                    span,
+                }) {
+                    Ok(b) => b,
+                    Err(e) => return VertexValue::Bottom(e),
+                };
                 let mut all_v = bd.validators.clone();
                 all_v.extend(other_bd.validators.iter().cloned());
                 VertexValue::bound_val(BoundData {
@@ -3076,14 +3119,15 @@ impl<B: BoundChecker, C: ClosednessPolicy, D: DefaultResolver> CueUnifier<B, C, 
             VertexValue::Number { bounds, validators } => {
                 let mut all_bounds = bd.constraints.to_vec();
                 all_bounds.extend(bounds.iter().cloned());
-                let simplified =
-                    match self
-                        .bounds
-                        .simplify_bounds(&all_bounds, false, ctx.arena_mut(), span)
-                    {
-                        Ok(b) => b,
-                        Err(e) => return VertexValue::Bottom(e),
-                    };
+                let simplified = match self.bounds.simplify_bounds(BoundCheckerSimplifyBoundsArgs {
+                    bounds: &all_bounds,
+                    is_int_only: false,
+                    arena: ctx.arena_mut(),
+                    span,
+                }) {
+                    Ok(b) => b,
+                    Err(e) => return VertexValue::Bottom(e),
+                };
                 let mut all_vals = bd.validators.to_vec();
                 all_vals.extend(validators.iter().cloned());
                 VertexValue::Number {

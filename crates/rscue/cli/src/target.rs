@@ -1,6 +1,7 @@
 //! Input target resolution, JSON/YAML data ingestion, schema evaluation, and multi-root batching.
 
 use rscue_export::options::{Braces, Show, TrailingNewline};
+use rscue_loader::loader::PackageLoaderLoadArgsArgs;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -772,10 +773,22 @@ fn load_cue_targets_with_fs<F: FileSystem + 'static>(
     // or offline VFS loader when testing against `MemoryFileSystem`.
     if os_fs {
         let mut loader = DefaultCueLoader::default();
-        loader.load_args(work_dir, &refs, &load_opts, source_map, diags)
+        loader.load_args(PackageLoaderLoadArgsArgs {
+            working_dir: work_dir,
+            args: &refs,
+            options: &load_opts,
+            source_map,
+            diagnostics: diags,
+        })
     } else {
         let mut loader = CuePackageLoader::with_offline_fs(fs);
-        loader.load_args(work_dir, &refs, &load_opts, source_map, diags)
+        loader.load_args(PackageLoaderLoadArgsArgs {
+            working_dir: work_dir,
+            args: &refs,
+            options: &load_opts,
+            source_map,
+            diagnostics: diags,
+        })
     }
 }
 

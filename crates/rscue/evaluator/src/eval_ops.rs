@@ -38,7 +38,10 @@ use crate::lattice::{
     ord_matches, unwrap_default_val, vertex_values_structurally_equal,
 };
 use crate::match_n::ConstraintArgs;
-use crate::traits::{BoundChecker, ClosednessPolicy, CycleDetector, DefaultResolver, Unifier};
+use crate::traits::{
+    BoundChecker, ClosednessPolicy, CycleDetector, CycleDetectorEnterStructPathWithKeyArgs,
+    DefaultResolver, DefaultResolverNormalizeDisjunctionWithInternerArgs, Unifier,
+};
 use crate::value_view::{ArenaView, MaterializedToVertexValueArgs, materialized_to_vertex_value};
 
 pub enum CompYield {
@@ -893,11 +896,13 @@ where
                     let conj_count = recipes.len() + extra.len();
                     let closed_v = state.arena.alloc_vertex(Vertex::new(span));
                     if let Err(cyc) = cycle_detector.enter_struct_path_with_key(
-                        closed_v,
-                        &res_origins,
-                        conj_count,
-                        key,
-                        span,
+                        CycleDetectorEnterStructPathWithKeyArgs {
+                            struct_vertex: closed_v,
+                            origin_structs: &res_origins,
+                            conjunct_count: conj_count,
+                            conjunct_key: key,
+                            span,
+                        },
                     ) {
                         return state.arena.alloc_val(VertexValue::Bottom(cyc), span);
                     }
@@ -1088,11 +1093,13 @@ where
                 }
                 if changed {
                     let norm = default_resolver.normalize_disjunction_with_interner(
-                        closed_branches,
-                        d.has_marked_default,
-                        &mut state.arena,
-                        state.hir.interner(),
-                        span,
+                        DefaultResolverNormalizeDisjunctionWithInternerArgs {
+                            branches: closed_branches,
+                            is_marked_disjunction: d.has_marked_default,
+                            arena: &mut state.arena,
+                            interner: state.hir.interner(),
+                            span,
+                        },
                     );
                     let out_vid = state.arena.alloc_val(norm, span);
                     if can_cache_def
@@ -2723,11 +2730,13 @@ where
             let branches: Vec<(bool, VertexId)> =
                 list.elems.iter().copied().map(|v| (false, v)).collect();
             let norm = default_resolver.normalize_disjunction_with_interner(
-                branches,
-                false,
-                &mut state.arena,
-                state.hir.interner(),
-                span,
+                DefaultResolverNormalizeDisjunctionWithInternerArgs {
+                    branches,
+                    is_marked_disjunction: false,
+                    arena: &mut state.arena,
+                    interner: state.hir.interner(),
+                    span,
+                },
             );
             state.arena.alloc_val(norm, span)
         }
@@ -4785,7 +4794,13 @@ pub fn materialize_vertex_with_policies<R, B, C, CD, DR>(
     };
 
     if let Err(cyc) =
-        cycle_detector.enter_struct_path_with_key(id, &origin_structs, conj_count, conj_key, span)
+        cycle_detector.enter_struct_path_with_key(CycleDetectorEnterStructPathWithKeyArgs {
+            struct_vertex: id,
+            origin_structs: &origin_structs,
+            conjunct_count: conj_count,
+            conjunct_key: conj_key,
+            span,
+        })
     {
         let vm = state.arena.vertex_mut(id);
         vm.value = VertexValue::Bottom(cyc);
@@ -4996,11 +5011,13 @@ where
         }
     }
     default_resolver.normalize_disjunction_with_interner(
-        branches,
-        has_defaults,
-        &mut state.arena,
-        state.hir.interner(),
-        span,
+        DefaultResolverNormalizeDisjunctionWithInternerArgs {
+            branches,
+            is_marked_disjunction: has_defaults,
+            arena: &mut state.arena,
+            interner: state.hir.interner(),
+            span,
+        },
     )
 }
 
@@ -5168,7 +5185,13 @@ fn materialize_regular_for_disjunction_inner<R, B, C, CD, DR>(
         return;
     }
     if let Err(cyc) =
-        cycle_detector.enter_struct_path_with_key(id, &origin_structs, conj_count, conj_key, span)
+        cycle_detector.enter_struct_path_with_key(CycleDetectorEnterStructPathWithKeyArgs {
+            struct_vertex: id,
+            origin_structs: &origin_structs,
+            conjunct_count: conj_count,
+            conjunct_key: conj_key,
+            span,
+        })
     {
         let vm = state.arena.vertex_mut(id);
         vm.value = VertexValue::Bottom(cyc);

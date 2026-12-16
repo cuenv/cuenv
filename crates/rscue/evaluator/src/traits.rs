@@ -57,18 +57,26 @@ pub trait Evaluator {
     fn materialize_recursive(&mut self, vertex: VertexId);
 }
 
+/// Arguments for [`unify_values`].
+pub struct UnifierUnifyValuesArgs<'a0, 'a1, 'a2> {
+    /// The `lhs` argument.
+    pub lhs: &'a0 VertexValue,
+    /// The `rhs` argument.
+    pub rhs: &'a1 VertexValue,
+    /// The `lhs_vid` argument.
+    pub lhs_vid: Option<VertexId>,
+    /// The `rhs_vid` argument.
+    pub rhs_vid: Option<VertexId>,
+    /// The `span` argument.
+    pub span: Span,
+    /// The `ctx` argument.
+    pub ctx: &'a2 mut dyn UnifyHelper,
+}
+
 /// Lattice unification (`&`) across vertices and lattice values.
 pub trait Unifier {
     /// Unifies two evaluated [`VertexValue`]s into a new [`VertexValue`].
-    fn unify_values(
-        &self,
-        lhs: &VertexValue,
-        rhs: &VertexValue,
-        lhs_vid: Option<VertexId>,
-        rhs_vid: Option<VertexId>,
-        span: Span,
-        ctx: &mut dyn UnifyHelper,
-    ) -> VertexValue;
+    fn unify_values(&self, args: UnifierUnifyValuesArgs<'_, '_, '_>) -> VertexValue;
 }
 
 /// Minimal callback surface used by [`Unifier`] when distributing disjunctions or unifying child vertices.
@@ -134,6 +142,30 @@ pub trait Subsumer {
     fn subsumes(&self, sub: &VertexValue, sup: &VertexValue, arena: &EvalArena) -> bool;
 }
 
+/// Arguments for [`check_bound`].
+pub struct BoundCheckerCheckBoundArgs<'a0, 'a1, 'a2> {
+    /// The `bound` argument.
+    pub bound: &'a0 BoundConstraint,
+    /// The `val` argument.
+    pub val: &'a1 VertexValue,
+    /// The `arena` argument.
+    pub arena: &'a2 mut EvalArena,
+    /// The `span` argument.
+    pub span: Span,
+}
+
+/// Arguments for [`simplify_bounds`].
+pub struct BoundCheckerSimplifyBoundsArgs<'a0, 'a1> {
+    /// The `bounds` argument.
+    pub bounds: &'a0 [BoundConstraint],
+    /// The `is_int_only` argument.
+    pub is_int_only: bool,
+    /// The `arena` argument.
+    pub arena: &'a1 mut EvalArena,
+    /// The `span` argument.
+    pub span: Span,
+}
+
 /// Unary bound checker, simplifier, type compatibility checker, and regex compiler/cache.
 pub trait BoundChecker {
     /// Whether float bounds like `>1.0` promote untyped/int literals (`2 & >1.0 & <3.0 -> 2.0`).
@@ -148,10 +180,7 @@ pub trait BoundChecker {
     /// Returns an error if check bound fails.
     fn check_bound(
         &self,
-        bound: &BoundConstraint,
-        val: &VertexValue,
-        arena: &mut EvalArena,
-        span: Span,
+        args: BoundCheckerCheckBoundArgs<'_, '_, '_>,
     ) -> Result<(), BottomPayload>;
 
     /// Simplifies and checks consistency of a slice of bounds (e.g. `>=0 & <=7 & >=3 & <=10` -> `>=3 & <=7`).
@@ -161,10 +190,7 @@ pub trait BoundChecker {
     /// Returns an error if simplify bounds fails.
     fn simplify_bounds(
         &self,
-        bounds: &[BoundConstraint],
-        is_int_only: bool,
-        arena: &mut EvalArena,
-        span: Span,
+        args: BoundCheckerSimplifyBoundsArgs<'_, '_>,
     ) -> Result<Vec<BoundConstraint>, BottomPayload>;
 
     /// Compiles and caches a regex pattern (translating Go RE2 escapes like `\v` cleanly).
@@ -173,6 +199,15 @@ pub trait BoundChecker {
     ///
     /// Returns an error if compile regex fails.
     fn compile_regex(&self, pattern: &str, arena: &mut EvalArena) -> Result<Regex, String>;
+}
+
+/// The `DefaultAllow` switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultAllow {
+    /// Enabled.
+    Yes,
+    /// Disabled.
+    No,
 }
 
 /// Closedness policy enforcing `#Def`, `close(...)`, `...`, embeddings, and `expr...` (`PostfixOpen`).
@@ -187,7 +222,8 @@ pub trait ClosednessPolicy {
 
     /// Returns `true` if direct sibling fields in a literal containing a closed embedding
     /// should bypass that embedding's closedness (CUE < v0.18 semantics vs v0.18+).
-    fn allow_embedding_siblings(&self, default_allow: bool) -> bool {
+    fn allow_embedding_siblings(&self, default_allow: DefaultAllow) -> bool {
+        let default_allow = matches!(default_allow, DefaultAllow::Yes);
         default_allow
     }
 
@@ -197,6 +233,32 @@ pub trait ClosednessPolicy {
     /// Shallowly opens the outermost struct of `val` (for `expr...` / `PostfixOpen`),
     /// stripping closedness inherited solely from the opened struct's own `#Definition`.
     fn apply_postfix_open(&self, val: &mut VertexValue, arena: &mut EvalArena);
+}
+
+/// Arguments for [`enter_struct_path`].
+pub struct CycleDetectorEnterStructPathArgs<'a0> {
+    /// The `struct_vertex` argument.
+    pub struct_vertex: VertexId,
+    /// The `origin_structs` argument.
+    pub origin_structs: &'a0 [HirStructId],
+    /// The `conjunct_count` argument.
+    pub conjunct_count: usize,
+    /// The `span` argument.
+    pub span: Span,
+}
+
+/// Arguments for [`enter_struct_path_with_key`].
+pub struct CycleDetectorEnterStructPathWithKeyArgs<'a0> {
+    /// The `struct_vertex` argument.
+    pub struct_vertex: VertexId,
+    /// The `origin_structs` argument.
+    pub origin_structs: &'a0 [HirStructId],
+    /// The `conjunct_count` argument.
+    pub conjunct_count: usize,
+    /// The `conjunct_key` argument.
+    pub conjunct_key: u64,
+    /// The `span` argument.
+    pub span: Span,
 }
 
 /// Reference and structural cycle detector (`BottomKind::Cycle` vs `BottomKind::StructuralCycle`).
@@ -218,10 +280,7 @@ pub trait CycleDetector {
     /// Returns an error if enter struct path fails.
     fn enter_struct_path(
         &mut self,
-        struct_vertex: VertexId,
-        origin_structs: &[HirStructId],
-        conjunct_count: usize,
-        span: Span,
+        args: CycleDetectorEnterStructPathArgs<'_>,
     ) -> Result<(), BottomPayload>;
 
     /// Records entering a descendant field path with a structural conjunct fingerprint so
@@ -232,14 +291,21 @@ pub trait CycleDetector {
     /// Returns an error if enter struct path with key fails.
     fn enter_struct_path_with_key(
         &mut self,
-        struct_vertex: VertexId,
-        origin_structs: &[HirStructId],
-        conjunct_count: usize,
-        conjunct_key: u64,
-        span: Span,
+        CycleDetectorEnterStructPathWithKeyArgs {
+            struct_vertex,
+            origin_structs,
+            conjunct_count,
+            conjunct_key,
+            span,
+        }: CycleDetectorEnterStructPathWithKeyArgs<'_>,
     ) -> Result<(), BottomPayload> {
         let _ = conjunct_key;
-        self.enter_struct_path(struct_vertex, origin_structs, conjunct_count, span)
+        self.enter_struct_path(CycleDetectorEnterStructPathArgs {
+            struct_vertex,
+            origin_structs,
+            conjunct_count,
+            span,
+        })
     }
 
     /// Exits the descendant field path.
@@ -256,6 +322,32 @@ pub trait CycleDetector {
     }
 }
 
+/// Arguments for [`normalize_disjunction`].
+pub struct DefaultResolverNormalizeDisjunctionArgs<'a0> {
+    /// The `branches` argument.
+    pub branches: Vec<(bool, VertexId)>,
+    /// The `is_marked_disjunction` argument.
+    pub is_marked_disjunction: bool,
+    /// The `arena` argument.
+    pub arena: &'a0 mut EvalArena,
+    /// The `span` argument.
+    pub span: Span,
+}
+
+/// Arguments for [`normalize_disjunction_with_interner`].
+pub struct DefaultResolverNormalizeDisjunctionWithInternerArgs<'a0, 'a1> {
+    /// The `branches` argument.
+    pub branches: Vec<(bool, VertexId)>,
+    /// The `is_marked_disjunction` argument.
+    pub is_marked_disjunction: bool,
+    /// The `arena` argument.
+    pub arena: &'a0 mut EvalArena,
+    /// The `interner` argument.
+    pub interner: &'a1 FxInterner,
+    /// The `span` argument.
+    pub span: Span,
+}
+
 /// Disjunction and default (`*`) resolver implementing CUE spec rules `U0`–`U2`, `D0`–`D2`, `M0`–`M3`.
 pub trait DefaultResolver {
     /// Resolves the unique default branch/vertex of a [`DisjunctionData`], if one exists.
@@ -264,25 +356,41 @@ pub trait DefaultResolver {
     /// Normalizes a disjunction (pruning hard bottoms, flattening, deduplicating, resolving single branch).
     fn normalize_disjunction(
         &self,
-        branches: Vec<(bool, VertexId)>,
-        is_marked_disjunction: bool,
-        arena: &mut EvalArena,
-        span: Span,
+        args: DefaultResolverNormalizeDisjunctionArgs<'_>,
     ) -> VertexValue;
 
     /// Normalizes a disjunction with access to the label interner so deepest nested field paths
     /// can be preserved when every branch fails.
     fn normalize_disjunction_with_interner(
         &self,
-        branches: Vec<(bool, VertexId)>,
-        is_marked_disjunction: bool,
-        arena: &mut EvalArena,
-        interner: &FxInterner,
-        span: Span,
+        DefaultResolverNormalizeDisjunctionWithInternerArgs {
+            branches,
+            is_marked_disjunction,
+            arena,
+            interner,
+            span,
+        }: DefaultResolverNormalizeDisjunctionWithInternerArgs<'_, '_>,
     ) -> VertexValue {
         let _ = interner;
-        self.normalize_disjunction(branches, is_marked_disjunction, arena, span)
+        self.normalize_disjunction(DefaultResolverNormalizeDisjunctionArgs {
+            branches,
+            is_marked_disjunction,
+            arena,
+            span,
+        })
     }
+}
+
+/// Arguments for [`expand_struct_comprehension`].
+pub struct ComprehensionEngineExpandStructComprehensionArgs {
+    /// The `comp` argument.
+    pub comp: HirComprehensionId,
+    /// The `env` argument.
+    pub env: EnvId,
+    /// The `target_struct` argument.
+    pub target_struct: VertexId,
+    /// The `close_mode` argument.
+    pub close_mode: CloseMode,
 }
 
 /// Engine expanding chained `for`/`if`/`let`/`try` comprehensions in structs and lists.
@@ -295,10 +403,7 @@ pub trait ComprehensionEngine {
     /// Returns an error if expand struct comprehension fails.
     fn expand_struct_comprehension(
         &mut self,
-        comp: HirComprehensionId,
-        env: EnvId,
-        target_struct: VertexId,
-        close_mode: CloseMode,
+        args: ComprehensionEngineExpandStructComprehensionArgs,
     ) -> Result<Vec<VertexId>, BottomPayload>;
 
     /// Expands a comprehension inside a list literal, returning element vertices to splice.

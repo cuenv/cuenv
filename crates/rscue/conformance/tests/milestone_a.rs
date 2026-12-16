@@ -3,6 +3,7 @@
     clippy::print_stderr,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use rscue_conformance::oracle::DiffOracleCompareOutcomesArgs;
 use rscue_conformance::runner::TestCaseInputDiskArgs;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -76,7 +77,12 @@ fn milestone_a_baseline_differential_sweep() {
                 let repo_name = case.id.split(':').next().unwrap_or("unknown").to_string();
                 let cand = runner.run_case(case).expect("rscue runner failed");
                 let go_out = oracle.run_reference(case).expect("go oracle failed");
-                let diff = oracle.compare_outcomes(&case.id, case.command, &cand, &go_out);
+                let diff = oracle.compare_outcomes(DiffOracleCompareOutcomesArgs {
+                    case_id: &case.id,
+                    command: case.command,
+                    candidate: &cand,
+                    reference: &go_out,
+                });
                 (repo_name, *go_expected_ok, cat.clone(), cand, go_out, diff)
             })
             .collect()
@@ -227,7 +233,12 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
                     });
                     let cand = runner.run_case(&case).unwrap();
                     let ref_out = oracle.run_reference(&case).unwrap();
-                    let diff = oracle.compare_outcomes(&case.id, case.command, &cand, &ref_out);
+                    let diff = oracle.compare_outcomes(DiffOracleCompareOutcomesArgs {
+                        case_id: &case.id,
+                        command: case.command,
+                        candidate: &cand,
+                        reference: &ref_out,
+                    });
                     assert!(
                         diff.matches,
                         "tartan valid mismatch {rel}: {:?}",
@@ -305,7 +316,12 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
                     });
                     let cand = runner.run_case(&case).unwrap();
                     let ref_out = oracle.run_reference(&case).unwrap();
-                    let diff = oracle.compare_outcomes(&case.id, case.command, &cand, &ref_out);
+                    let diff = oracle.compare_outcomes(DiffOracleCompareOutcomesArgs {
+                        case_id: &case.id,
+                        command: case.command,
+                        candidate: &cand,
+                        reference: &ref_out,
+                    });
                     assert!(
                         diff.matches,
                         "cuenv accept mismatch {rel}: {:?}",
@@ -446,7 +462,12 @@ fn milestone_a_tartan_and_cuenv_schema_compat_and_eval_vet() {
             });
             let cand = bin_runner.run_case(&case).unwrap();
             let go = oracle.run_reference(&case).unwrap();
-            let diff = oracle.compare_outcomes(&case.id, CueCommand::ExportJson, &cand, &go);
+            let diff = oracle.compare_outcomes(DiffOracleCompareOutcomesArgs {
+                case_id: &case.id,
+                command: CueCommand::ExportJson,
+                candidate: &cand,
+                reference: &go,
+            });
             assert!(
                 diff.matches && diff.kind == DiffKind::JsonStructuralMatch,
                 "CLI binary mismatch for {repo}:{target}: {:?}",

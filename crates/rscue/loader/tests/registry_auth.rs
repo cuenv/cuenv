@@ -6,7 +6,9 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
-use rscue_loader::loader::{CueModuleRegistryNewArgs, CuePackageLoaderNewArgs};
+use rscue_loader::loader::{
+    CueModuleRegistryNewArgs, CuePackageLoaderNewArgs, PackageLoaderLoadPackageArgs,
+};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -123,13 +125,13 @@ impl Setup {
             ..Default::default()
         };
         loader
-            .load_package(
-                work,
-                ".",
-                &options,
-                &mut InMemorySourceMap::new(),
-                &mut VecDiagnosticSink::new(),
-            )
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: work,
+                target: ".",
+                options: &options,
+                source_map: &mut InMemorySourceMap::new(),
+                diagnostics: &mut VecDiagnosticSink::new(),
+            })
             .unwrap_err()
             .to_string()
     }

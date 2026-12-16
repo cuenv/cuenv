@@ -4,6 +4,7 @@
     clippy::unwrap_used,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use rscue_conformance::oracle::DiffOracleCompareOutcomesArgs;
 use rscue_conformance::runner::TestCaseInputTxtarArgs;
 use rscue_conformance::{
     CueCommand, DiffOracle, GoCueOracle, RscueEvalRunner, TestCaseInput, TestCaseRunner,
@@ -44,7 +45,12 @@ fn check_orders(parts: [&str; 3], separator: &str, expected: Value) {
         );
         if compare_go {
             let reference = oracle.run_reference(&case).unwrap();
-            let diff = oracle.compare_outcomes(&source, case.command, &result, &reference);
+            let diff = oracle.compare_outcomes(DiffOracleCompareOutcomesArgs {
+                case_id: &source,
+                command: case.command,
+                candidate: &result,
+                reference: &reference,
+            });
             assert!(diff.matches, "{source}\n{diff:?}");
         }
     }

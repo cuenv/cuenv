@@ -1,4 +1,5 @@
 //! Tests.
+use rscue_loader::loader::{PackageLoaderLoadArgsArgs, PackageLoaderLoadPackageArgs};
 use std::path::{Path, PathBuf};
 
 use rscue_core::{DiagnosticSink, InMemorySourceMap, OsFileSystem, SourceMap, VecDiagnosticSink};
@@ -41,7 +42,13 @@ fn rawkode_academy_root_and_cuenv_v0_86_0_resolution() {
     let opts = cache_options();
 
     let res = loader
-        .load_package(root, ".", &opts, &mut sm, &mut diags)
+        .load_package(PackageLoaderLoadPackageArgs {
+            working_dir: root,
+            target: ".",
+            options: &opts,
+            source_map: &mut sm,
+            diagnostics: &mut diags,
+        })
         .unwrap();
     assert!(
         !diags.has_errors(),
@@ -105,7 +112,13 @@ fn rawkode_academy_projects_rawkode_academy_ancestor_inheritance() {
     // Load both without trailing slash and with trailing slash (`.academy` in dirname!)
     for target in ["./projects/rawkode.academy", "./projects/rawkode.academy/"] {
         let res = loader
-            .load_package(root, target, &opts, &mut sm, &mut diags)
+            .load_package(PackageLoaderLoadPackageArgs {
+                working_dir: root,
+                target,
+                options: &opts,
+                source_map: &mut sm,
+                diagnostics: &mut diags,
+            })
             .unwrap();
         assert!(
             !diags.has_errors(),
@@ -152,13 +165,13 @@ fn rawkode_academy_tartan_submodule_isolation_and_self_import() {
     let opts = cache_options();
 
     let res = loader
-        .load_package(
-            root,
-            "./projects/tartan/cue/types",
-            &opts,
-            &mut sm,
-            &mut diags,
-        )
+        .load_package(PackageLoaderLoadPackageArgs {
+            working_dir: root,
+            target: "./projects/tartan/cue/types",
+            options: &opts,
+            source_map: &mut sm,
+            diagnostics: &mut diags,
+        })
         .unwrap();
     assert!(!diags.has_errors());
 
@@ -183,13 +196,13 @@ fn rawkode_academy_tartan_submodule_isolation_and_self_import() {
 
     // Loading a testdata file inside the tartan submodule resolves `import "tartan.rawkode.academy/types"`
     let test_res = loader
-        .load_args(
-            &tartan_root,
-            &["./testdata/valid/boolean.cue"],
-            &opts,
-            &mut sm,
-            &mut diags,
-        )
+        .load_args(PackageLoaderLoadArgsArgs {
+            working_dir: &tartan_root,
+            args: &["./testdata/valid/boolean.cue"],
+            options: &opts,
+            source_map: &mut sm,
+            diagnostics: &mut diags,
+        })
         .unwrap();
     let test_pkg = test_res.primary().unwrap();
     assert_eq!(test_pkg.package_name.as_deref(), Some("test"));
@@ -210,13 +223,13 @@ fn rawkode_academy_direct_external_package_target() {
     let opts = cache_options();
 
     let res = loader
-        .load_package(
-            root,
-            "github.com/cuenv/cuenv/schema",
-            &opts,
-            &mut sm,
-            &mut diags,
-        )
+        .load_package(PackageLoaderLoadPackageArgs {
+            working_dir: root,
+            target: "github.com/cuenv/cuenv/schema",
+            options: &opts,
+            source_map: &mut sm,
+            diagnostics: &mut diags,
+        })
         .unwrap();
     assert!(!diags.has_errors());
     let pkg = res.primary().unwrap();
@@ -239,14 +252,26 @@ fn cuenv_packages_pkg_selectors_dotfiles_and_self_imports() {
 
     // `.` without qualifier fails because both `package cuenv` and `package cuetty` exist in root
     let err = loader
-        .load_package(root, ".", &opts, &mut sm, &mut diags)
+        .load_package(PackageLoaderLoadPackageArgs {
+            working_dir: root,
+            target: ".",
+            options: &opts,
+            source_map: &mut sm,
+            diagnostics: &mut diags,
+        })
         .unwrap_err();
     assert!(matches!(err, LoaderError::MultiplePackages { .. }));
 
     // `.:cuenv` excludes `.rules.cue` and loads `env.cue` + all self-imports
     diags.clear();
     let cuenv_res = loader
-        .load_package(root, ".:cuenv", &opts, &mut sm, &mut diags)
+        .load_package(PackageLoaderLoadPackageArgs {
+            working_dir: root,
+            target: ".:cuenv",
+            options: &opts,
+            source_map: &mut sm,
+            diagnostics: &mut diags,
+        })
         .unwrap();
     assert!(
         !diags.has_errors(),
@@ -283,7 +308,13 @@ fn cuenv_packages_pkg_selectors_dotfiles_and_self_imports() {
 
     // `.:cuetty` loads `cuetty.cue`
     let cuetty_res = loader
-        .load_package(root, ".:cuetty", &opts, &mut sm, &mut diags)
+        .load_package(PackageLoaderLoadPackageArgs {
+            working_dir: root,
+            target: ".:cuetty",
+            options: &opts,
+            source_map: &mut sm,
+            diagnostics: &mut diags,
+        })
         .unwrap();
     assert_eq!(
         cuetty_res
@@ -298,7 +329,13 @@ fn cuenv_packages_pkg_selectors_dotfiles_and_self_imports() {
 
     // Explicit `.rules.cue` loads dotfile and resolves `schema/rules`
     let rules_res = loader
-        .load_args(root, &[".rules.cue"], &opts, &mut sm, &mut diags)
+        .load_args(PackageLoaderLoadArgsArgs {
+            working_dir: root,
+            args: &[".rules.cue"],
+            options: &opts,
+            source_map: &mut sm,
+            diagnostics: &mut diags,
+        })
         .unwrap();
     let rules_pkg = rules_res.primary().unwrap();
     assert_eq!(rules_pkg.package_name.as_deref(), Some("cuenv"));
@@ -317,7 +354,13 @@ fn cuenv_packages_pkg_selectors_dotfiles_and_self_imports() {
 
     // `./examples/env-basic` loads `env.cue` and excludes `.rules.cue`
     let ex_res = loader
-        .load_package(root, "./examples/env-basic", &opts, &mut sm, &mut diags)
+        .load_package(PackageLoaderLoadPackageArgs {
+            working_dir: root,
+            target: "./examples/env-basic",
+            options: &opts,
+            source_map: &mut sm,
+            diagnostics: &mut diags,
+        })
         .unwrap();
     let ex_pkg = ex_res.primary().unwrap();
     assert_eq!(ex_pkg.package_name.as_deref(), Some("examples"));

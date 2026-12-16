@@ -25,7 +25,11 @@ use crate::hir::{
     HirListEllipsis, HirModule, HirModuleId, HirPackage, HirPackageId, HirPattern, HirPatternId,
     HirStruct, HirStructId, HirUnaryOp, ImportRef, ResolvedRef, UniverseSymbol,
 };
-use crate::scope::{CueScopeResolver, ScopeKind, ScopeResolver};
+use crate::scope::{
+    CueScopeResolver, ScopeKind, ScopeResolver, ScopeResolverDeclareAliasArgs,
+    ScopeResolverDeclareBinderAllowBlankArgs, ScopeResolverDeclareFieldArgs,
+    ScopeResolverDeclareImportArgs, ScopeResolverDeclareLetArgs, ScopeResolverMarkFileFieldArgs,
+};
 
 /// A parsed CUE syntax tree paired with its owning [`AstArena`].
 #[derive(Copy, Clone, Debug)]
@@ -68,38 +72,78 @@ impl Default for CompilerConfig {
     }
 }
 
+/// Arguments for [`compile_file`].
+pub struct CompilerCompileFileArgs<'a0, 'a1, 'a2, 'a3, D: DiagnosticSink> {
+    /// The `file` argument.
+    pub file: &'a0 ast::File,
+    /// The `ast` argument.
+    pub ast: &'a1 AstArena,
+    /// The `pkg_id` argument.
+    pub pkg_id: PkgId,
+    /// The `hir` argument.
+    pub hir: &'a2 mut HirArena,
+    /// The `diags` argument.
+    pub diags: &'a3 mut D,
+}
+
+/// Arguments for [`compile_package`].
+pub struct CompilerCompilePackageArgs<'a0, 'a1, 'a2, 'a3, D: DiagnosticSink> {
+    /// The `files` argument.
+    pub files: &'a0 [ParsedFile<'a1>],
+    /// The `pkg_id` argument.
+    pub pkg_id: PkgId,
+    /// The `hir` argument.
+    pub hir: &'a2 mut HirArena,
+    /// The `diags` argument.
+    pub diags: &'a3 mut D,
+}
+
+/// Arguments for [`compile_expr`].
+pub struct CompilerCompileExprArgs<'a0, 'a1, 'a2, D: DiagnosticSink> {
+    /// The `expr` argument.
+    pub expr: ast::ExprId,
+    /// The `ast` argument.
+    pub ast: &'a0 AstArena,
+    /// The `pkg_id` argument.
+    pub pkg_id: PkgId,
+    /// The `hir` argument.
+    pub hir: &'a1 mut HirArena,
+    /// The `diags` argument.
+    pub diags: &'a2 mut D,
+}
+
 /// Trait lowering CUE AST nodes into arena-allocated, scope-resolved HIR.
 pub trait Compiler {
     /// Compiles a single parsed file into a [`HirPackageId`] under `pkg_id`.
     fn compile_file<D: DiagnosticSink>(
         &mut self,
-        file: &ast::File,
-        ast: &AstArena,
-        pkg_id: PkgId,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CompilerCompileFileArgs {
+            file,
+            ast,
+            pkg_id,
+            hir,
+            diags,
+        }: CompilerCompileFileArgs<'_, '_, '_, '_, D>,
     ) -> HirPackageId {
         let input = [ParsedFile::new(file, ast)];
-        self.compile_package(&input, pkg_id, hir, diags)
+        self.compile_package(CompilerCompilePackageArgs {
+            files: &input,
+            pkg_id,
+            hir,
+            diags,
+        })
     }
 
     /// Compiles one or more parsed files sharing `pkg_id` into a [`HirPackageId`].
     fn compile_package<D: DiagnosticSink>(
         &mut self,
-        files: &[ParsedFile<'_>],
-        pkg_id: PkgId,
-        hir: &mut HirArena,
-        diags: &mut D,
+        args: CompilerCompilePackageArgs<'_, '_, '_, '_, D>,
     ) -> HirPackageId;
 
     /// Compiles a standalone AST expression into a [`HirExprId`] under universe scope.
     fn compile_expr<D: DiagnosticSink>(
         &mut self,
-        expr: ast::ExprId,
-        ast: &AstArena,
-        pkg_id: PkgId,
-        hir: &mut HirArena,
-        diags: &mut D,
+        args: CompilerCompileExprArgs<'_, '_, '_, D>,
     ) -> HirExprId;
 }
 
@@ -448,10 +492,12 @@ impl PredeclaredScopeSlots {
 impl<R: ScopeResolver> Compiler for CueCompiler<R> {
     fn compile_package<D: DiagnosticSink>(
         &mut self,
-        files: &[ParsedFile<'_>],
-        pkg_id: PkgId,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CompilerCompilePackageArgs {
+            files,
+            pkg_id,
+            hir,
+            diags,
+        }: CompilerCompilePackageArgs<'_, '_, '_, '_, D>,
     ) -> HirPackageId {
         self.resolver.begin_package(pkg_id);
 
@@ -630,7 +676,13 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                     let imp_raw_id =
                         u32::try_from(imports_range.start.index() + idx).unwrap_or(u32::MAX);
                     self.resolver
-                        .declare_import(ident_id, imp_raw_id, span, hir.interner(), diags);
+                        .declare_import(ScopeResolverDeclareImportArgs {
+                            name: ident_id,
+                            import_id: imp_raw_id,
+                            span,
+                            interner: hir.interner(),
+                            diags,
+                        });
                 }
             }
 
@@ -645,12 +697,13 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
                         let name_str = pf.ast.str(ident.name);
                         if name_str != "_" && !matches!(name_str, "null" | "true" | "false") {
                             let name_hir = hir.intern_str(name_str);
-                            self.resolver.mark_file_field(
-                                name_hir,
-                                ident.span,
-                                hir.interner(),
-                                diags,
-                            );
+                            self.resolver
+                                .mark_file_field(ScopeResolverMarkFileFieldArgs {
+                                    name: name_hir,
+                                    span: ident.span,
+                                    interner: hir.interner(),
+                                    diags,
+                                });
                         }
                     }
                 }
@@ -711,11 +764,13 @@ impl<R: ScopeResolver> Compiler for CueCompiler<R> {
 
     fn compile_expr<D: DiagnosticSink>(
         &mut self,
-        expr: ast::ExprId,
-        ast: &AstArena,
-        pkg_id: PkgId,
-        hir: &mut HirArena,
-        diags: &mut D,
+        CompilerCompileExprArgs {
+            expr,
+            ast,
+            pkg_id,
+            hir,
+            diags,
+        }: CompilerCompileExprArgs<'_, '_, '_, D>,
     ) -> HirExprId {
         self.resolver.begin_package(pkg_id);
         let ctx = LowerCtx {
@@ -855,12 +910,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 ast::Decl::Let(let_decl) => {
                     let name_str = ast.str(let_decl.name.name);
                     let name_hir = hir.intern_str(name_str);
-                    if let Some(slot) = self.resolver.declare_let(
-                        name_hir,
-                        let_decl.name.span,
-                        hir.interner(),
+                    if let Some(slot) = self.resolver.declare_let(ScopeResolverDeclareLetArgs {
+                        name: name_hir,
+                        span: let_decl.name.span,
+                        interner: hir.interner(),
                         diags,
-                    ) {
+                    }) {
                         let label = hir
                             .interner_mut()
                             .intern_label(name_str, LabelKind::Let, None);
@@ -916,13 +971,16 @@ impl<R: ScopeResolver> CueCompiler<R> {
         if let Some(prefix) = label.prefix_alias {
             let name_str = ast.str(prefix.name);
             let name_hir = hir.intern_str(name_str);
-            if let Some(slot) = self.resolver.declare_binder_allow_blank(
-                name_hir,
-                true,
-                prefix.span,
-                hir.interner(),
-                diags,
-            ) {
+            if let Some(slot) =
+                self.resolver
+                    .declare_binder_allow_blank(ScopeResolverDeclareBinderAllowBlankArgs {
+                        name: name_hir,
+                        is_alias: true,
+                        span: prefix.span,
+                        interner: hir.interner(),
+                        diags,
+                    })
+            {
                 let lbl_id = hir
                     .interner_mut()
                     .intern_label(name_str, LabelKind::Alias, None);
@@ -940,13 +998,16 @@ impl<R: ScopeResolver> CueCompiler<R> {
         {
             let name_str = ast.str(name.name);
             let name_hir = hir.intern_str(name_str);
-            if let Some(slot) = self.resolver.declare_binder_allow_blank(
-                name_hir,
-                true,
-                name.span,
-                hir.interner(),
-                diags,
-            ) {
+            if let Some(slot) =
+                self.resolver
+                    .declare_binder_allow_blank(ScopeResolverDeclareBinderAllowBlankArgs {
+                        name: name_hir,
+                        is_alias: true,
+                        span: name.span,
+                        interner: hir.interner(),
+                        diags,
+                    })
+            {
                 let lbl_id = hir
                     .interner_mut()
                     .intern_label(name_str, LabelKind::Alias, None);
@@ -973,11 +1034,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 let k_str = ast.str(k_ident.name);
                 let k_hir = hir.intern_str(k_str);
                 if let Some(slot) = self.resolver.declare_binder_allow_blank(
-                    k_hir,
-                    true,
-                    k_ident.span,
-                    hir.interner(),
-                    diags,
+                    ScopeResolverDeclareBinderAllowBlankArgs {
+                        name: k_hir,
+                        is_alias: true,
+                        span: k_ident.span,
+                        interner: hir.interner(),
+                        diags,
+                    },
                 ) {
                     let lbl_id = hir
                         .interner_mut()
@@ -991,13 +1054,16 @@ impl<R: ScopeResolver> CueCompiler<R> {
             }
             let v_str = ast.str(pa.value_alias.name);
             let v_hir = hir.intern_str(v_str);
-            if let Some(slot) = self.resolver.declare_binder_allow_blank(
-                v_hir,
-                true,
-                pa.value_alias.span,
-                hir.interner(),
-                diags,
-            ) {
+            if let Some(slot) =
+                self.resolver
+                    .declare_binder_allow_blank(ScopeResolverDeclareBinderAllowBlankArgs {
+                        name: v_hir,
+                        is_alias: true,
+                        span: pa.value_alias.span,
+                        interner: hir.interner(),
+                        diags,
+                    })
+            {
                 let lbl_id = hir
                     .interner_mut()
                     .intern_label(v_str, LabelKind::Alias, None);
@@ -1060,13 +1126,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
                                 let binds = !matches!(name_str, "null" | "true" | "false");
                                 if binds {
                                     let name_hir = hir.intern_str(name_str);
-                                    self.resolver.declare_field(
-                                        name_hir,
+                                    self.resolver.declare_field(ScopeResolverDeclareFieldArgs {
+                                        name: name_hir,
                                         label,
-                                        ident.span,
-                                        hir.interner(),
+                                        span: ident.span,
+                                        interner: hir.interner(),
                                         diags,
-                                    );
+                                    });
                                 }
                                 acc.ensure_field(
                                     label,
@@ -1371,11 +1437,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         let s = ctx.ast.str(ident.name);
                         let sid = hir.intern_str(s);
                         if let Some(slot) = self.resolver.declare_binder_allow_blank(
-                            sid,
-                            true,
-                            ident.span,
-                            hir.interner(),
-                            diags,
+                            ScopeResolverDeclareBinderAllowBlankArgs {
+                                name: sid,
+                                is_alias: true,
+                                span: ident.span,
+                                interner: hir.interner(),
+                                diags,
+                            },
                         ) {
                             let lbl = hir.interner_mut().intern_label(s, LabelKind::Alias, None);
                             key_alias = Some(HirBinding {
@@ -1390,11 +1458,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         let s = ctx.ast.str(ident.name);
                         let sid = hir.intern_str(s);
                         if let Some(slot) = self.resolver.declare_binder_allow_blank(
-                            sid,
-                            true,
-                            ident.span,
-                            hir.interner(),
-                            diags,
+                            ScopeResolverDeclareBinderAllowBlankArgs {
+                                name: sid,
+                                is_alias: true,
+                                span: ident.span,
+                                interner: hir.interner(),
+                                diags,
+                            },
                         ) {
                             let lbl = hir.interner_mut().intern_label(s, LabelKind::Alias, None);
                             if key_alias.is_some() {
@@ -1419,11 +1489,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
                             let s = ctx.ast.str(k_ident.name);
                             let sid = hir.intern_str(s);
                             if let Some(slot) = self.resolver.declare_binder_allow_blank(
-                                sid,
-                                true,
-                                k_ident.span,
-                                hir.interner(),
-                                diags,
+                                ScopeResolverDeclareBinderAllowBlankArgs {
+                                    name: sid,
+                                    is_alias: true,
+                                    span: k_ident.span,
+                                    interner: hir.interner(),
+                                    diags,
+                                },
                             ) {
                                 let lbl =
                                     hir.interner_mut().intern_label(s, LabelKind::Alias, None);
@@ -1448,11 +1520,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         let v_str = ctx.ast.str(pa.value_alias.name);
                         let v_sid = hir.intern_str(v_str);
                         if let Some(slot) = self.resolver.declare_binder_allow_blank(
-                            v_sid,
-                            true,
-                            pa.value_alias.span,
-                            hir.interner(),
-                            diags,
+                            ScopeResolverDeclareBinderAllowBlankArgs {
+                                name: v_sid,
+                                is_alias: true,
+                                span: pa.value_alias.span,
+                                interner: hir.interner(),
+                                diags,
+                            },
                         ) {
                             let lbl =
                                 hir.interner_mut()
@@ -1700,8 +1774,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
                 let binds = !matches!(name_str, "null" | "true" | "false");
                 if binds {
                     let name_hir = hir.intern_str(name_str);
-                    self.resolver
-                        .declare_field(name_hir, label, ident.span, hir.interner(), diags);
+                    self.resolver.declare_field(ScopeResolverDeclareFieldArgs {
+                        name: name_hir,
+                        label,
+                        span: ident.span,
+                        interner: hir.interner(),
+                        diags,
+                    });
                 }
                 acc.ensure_field(
                     label,
@@ -1788,7 +1867,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
             self.resolver.push_scope(ScopeKind::ValueAlias);
             let slot = self
                 .resolver
-                .declare_alias(name_hir, name.span, hir.interner(), diags)
+                .declare_alias(ScopeResolverDeclareAliasArgs {
+                    name: name_hir,
+                    span: name.span,
+                    interner: hir.interner(),
+                    diags,
+                })
                 .unwrap_or(0);
             let inner = self.lower_expr(CueCompilerLowerExprArgs {
                 expr_id: *value,
@@ -1848,13 +1932,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         let k_hir = hir.intern_str(k_str);
                         let slot = self
                             .resolver
-                            .declare_binder_allow_blank(
-                                k_hir,
-                                false,
-                                k_ident.span,
-                                hir.interner(),
+                            .declare_binder_allow_blank(ScopeResolverDeclareBinderAllowBlankArgs {
+                                name: k_hir,
+                                is_alias: false,
+                                span: k_ident.span,
+                                interner: hir.interner(),
                                 diags,
-                            )
+                            })
                             .unwrap_or(u32::MAX);
                         let lbl = hir.interner_mut().intern_label(k_str, LabelKind::Let, None);
                         HirBinding {
@@ -1868,13 +1952,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     let v_hir = hir.intern_str(v_str);
                     let v_slot = self
                         .resolver
-                        .declare_binder_allow_blank(
-                            v_hir,
-                            false,
-                            c.value.span,
-                            hir.interner(),
+                        .declare_binder_allow_blank(ScopeResolverDeclareBinderAllowBlankArgs {
+                            name: v_hir,
+                            is_alias: false,
+                            span: c.value.span,
+                            interner: hir.interner(),
                             diags,
-                        )
+                        })
                         .unwrap_or(u32::MAX);
                     let v_lbl = hir.interner_mut().intern_label(v_str, LabelKind::Let, None);
                     let value = HirBinding {
@@ -1915,7 +1999,12 @@ impl<R: ScopeResolver> CueCompiler<R> {
                     let n_hir = hir.intern_str(n_str);
                     let slot = self
                         .resolver
-                        .declare_let(n_hir, c.name.span, hir.interner(), diags)
+                        .declare_let(ScopeResolverDeclareLetArgs {
+                            name: n_hir,
+                            span: c.name.span,
+                            interner: hir.interner(),
+                            diags,
+                        })
                         .unwrap_or(u32::MAX);
                     let lbl = hir.interner_mut().intern_label(n_str, LabelKind::Let, None);
                     let cid = hir.alloc_clause(HirClause::Let {
@@ -1944,13 +2033,13 @@ impl<R: ScopeResolver> CueCompiler<R> {
                         let n_hir = hir.intern_str(n_str);
                         let slot = self
                             .resolver
-                            .declare_binder_allow_blank(
-                                n_hir,
-                                false,
-                                ident.span,
-                                hir.interner(),
+                            .declare_binder_allow_blank(ScopeResolverDeclareBinderAllowBlankArgs {
+                                name: n_hir,
+                                is_alias: false,
+                                span: ident.span,
+                                interner: hir.interner(),
                                 diags,
-                            )
+                            })
                             .unwrap_or(u32::MAX);
                         let lbl = hir.interner_mut().intern_label(n_str, LabelKind::Let, None);
                         let cid = hir.alloc_clause(HirClause::Try {

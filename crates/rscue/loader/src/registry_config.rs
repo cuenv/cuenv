@@ -271,12 +271,12 @@ impl CueRegistryConfig {
             None => parse_registry(DEFAULT_CUE_REGISTRY)?,
         };
         let mut hosts: FxHashMap<&str, bool> = FxHashMap::default();
-        for reg in module_registries
+        let registries = module_registries
             .iter()
             .map(|(_, r)| r)
             .chain([&default_registry])
-            .filter(|r| !r.none)
-        {
+            .filter(|r| !r.none);
+        for reg in registries {
             if *hosts.entry(&reg.host).or_insert(reg.insecure) != reg.insecure {
                 return Err(config_error(format!(
                     "registry host {} is specified both as secure and insecure",

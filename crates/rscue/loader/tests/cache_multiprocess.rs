@@ -8,7 +8,9 @@
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
 
-use rscue_loader::loader::{CueModuleRegistryNewArgs, CuePackageLoaderNewArgs};
+use rscue_loader::loader::{
+    CueModuleRegistryNewArgs, CuePackageLoaderNewArgs, PackageLoaderLoadPackageArgs,
+};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -69,13 +71,13 @@ fn child_loads_shared_module() {
         ..Default::default()
     };
     let loaded = loader
-        .load_package(
-            Path::new(work_dir),
-            ".",
-            &options,
-            &mut InMemorySourceMap::new(),
-            &mut VecDiagnosticSink::new(),
-        )
+        .load_package(PackageLoaderLoadPackageArgs {
+            working_dir: Path::new(work_dir),
+            target: ".",
+            options: &options,
+            source_map: &mut InMemorySourceMap::new(),
+            diagnostics: &mut VecDiagnosticSink::new(),
+        })
         .unwrap();
     assert!(loaded.get("example.com/shared@v0").is_some());
 }

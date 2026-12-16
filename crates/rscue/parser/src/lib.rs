@@ -9,6 +9,7 @@ pub mod parser;
 pub mod token;
 pub mod visit;
 
+use crate::parser::{ParserParseExprArgs, ParserParseFileArgs};
 pub use ast::{
     AstArena, Attr, AttrId, AttrItemId, BinaryOp, ByteSpan, BytesLit, Clause, ClauseId, Comment,
     CommentId, Comprehension, Decl, DeclId, DeclItemId, EllipsisDecl, EmbeddingDecl, EmbeddingKind,
@@ -36,7 +37,12 @@ pub fn parse_file<D: rscue_core::DiagnosticSink>(
 ) -> (File, AstArena) {
     let mut arena = AstArena::with_source_hint(source.len());
     let mut parser = CueParser::new();
-    let file = parser.parse_file(file_id, source, &mut arena, diags);
+    let file = parser.parse_file(ParserParseFileArgs {
+        file_id,
+        source,
+        arena: &mut arena,
+        diags,
+    });
     (file, arena)
 }
 
@@ -48,6 +54,11 @@ pub fn parse_expr<D: rscue_core::DiagnosticSink>(
 ) -> (ExprId, AstArena) {
     let mut arena = AstArena::with_source_hint(source.len());
     let mut parser = CueParser::new();
-    let expr = parser.parse_expr(file_id, source, &mut arena, diags);
+    let expr = parser.parse_expr(ParserParseExprArgs {
+        file_id,
+        source,
+        arena: &mut arena,
+        diags,
+    });
     (expr, arena)
 }

@@ -4,7 +4,7 @@ use rscue_core::{
     parse_cue_number,
 };
 use rscue_parser::lexer::TokenizeAllArgs;
-use rscue_parser::parser::{ParseExprFromStreamArgs, ParseFileFromStreamArgs};
+use rscue_parser::parser::{ParseExprFromStreamArgs, ParseFileFromStreamArgs, ParserParseFileArgs};
 use rscue_parser::visit::AstVisitor;
 use rscue_parser::{
     AstArena, BinaryOp, CueLexer, CueParser, CueTokenStream, Decl, DeclId, EmbeddingKind, Expr,
@@ -915,12 +915,12 @@ fn error_recovery_and_invalid_syntax_diagnostics() {
     for (idx, src) in invalid_cases.iter().enumerate() {
         let mut arena = AstArena::new();
         let mut diags = VecDiagnosticSink::new();
-        let file = parser.parse_file(
-            FileId::new(u32::try_from(idx).unwrap_or(u32::MAX)),
-            src,
-            &mut arena,
-            &mut diags,
-        );
+        let file = parser.parse_file(ParserParseFileArgs {
+            file_id: FileId::new(u32::try_from(idx).unwrap_or(u32::MAX)),
+            source: src,
+            arena: &mut arena,
+            diags: &mut diags,
+        });
         assert!(
             diags.has_errors(),
             "expected diagnostic for invalid case #{idx}: {src:?}"

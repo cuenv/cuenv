@@ -130,7 +130,8 @@ pub(super) fn render_batch(
         output.extend_from_slice(&rawarg::to_bytes(package));
         output.extend_from_slice(b"\n\n");
     }
-    for (index, ((label, _), item)) in batch.items.iter().zip(&rendered).enumerate() {
+    let labelled = batch.items.iter().zip(&rendered).enumerate();
+    for (index, ((label, _), item)) in labelled {
         if plan.expression_headers {
             output.extend_from_slice(b"// ");
             output.extend_from_slice(label.as_bytes());

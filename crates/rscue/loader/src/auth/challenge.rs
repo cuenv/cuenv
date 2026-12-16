@@ -12,7 +12,8 @@ pub struct Challenge {
 /// Picks the challenge to answer: Basic or Bearer only, preferring Basic.
 pub fn from_headers<'a>(headers: impl IntoIterator<Item = &'a str>) -> Option<Challenge> {
     let mut chosen: Option<Challenge> = None;
-    for challenge in headers.into_iter().flat_map(challenges).filter_map(parse) {
+    let parsed = headers.into_iter().flat_map(challenges).filter_map(parse);
+    for challenge in parsed {
         if challenge.scheme != "basic" && challenge.scheme != "bearer" {
             continue;
         }

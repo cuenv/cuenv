@@ -1,5 +1,7 @@
 //! High-level evaluation session and public API for `rscue-cli`, `rscue-conformance`, and callers.
 
+use rscue_hir::compile::CompilerCompilePackageArgs;
+use rscue_loader::loader::{PackageLoaderLoadArgsArgs, PackageLoaderLoadFilesArgs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -330,7 +332,13 @@ impl CueEvaluator {
         } else {
             targets.to_vec()
         };
-        let loaded = loader.load_args(work_dir, &args, &load_opts, &mut source_map, &mut diags)?;
+        let loaded = loader.load_args(PackageLoaderLoadArgsArgs {
+            working_dir: work_dir,
+            args: &args,
+            options: &load_opts,
+            source_map: &mut source_map,
+            diagnostics: &mut diags,
+        })?;
         self.eval_loaded_with_fs(CueEvaluatorEvalLoadedWithFsArgs {
             loaded: &loaded,
             source_map,
@@ -367,7 +375,13 @@ impl CueEvaluator {
         } else {
             targets.to_vec()
         };
-        let loaded = loader.load_args(work_dir, &args, &load_opts, &mut source_map, &mut diags)?;
+        let loaded = loader.load_args(PackageLoaderLoadArgsArgs {
+            working_dir: work_dir,
+            args: &args,
+            options: &load_opts,
+            source_map: &mut source_map,
+            diagnostics: &mut diags,
+        })?;
         let fs_ref = loader.fs();
         self.eval_loaded_with_fs(CueEvaluatorEvalLoadedWithFsArgs {
             loaded: &loaded,
@@ -397,7 +411,13 @@ impl CueEvaluator {
         let mut source_map = InMemorySourceMap::new();
         let mut diags = VecDiagnosticSink::new();
         let load_opts = options.effective_load_options();
-        let loaded = loader.load_files(work_dir, files, &load_opts, &mut source_map, &mut diags)?;
+        let loaded = loader.load_files(PackageLoaderLoadFilesArgs {
+            working_dir: work_dir,
+            files,
+            options: &load_opts,
+            source_map: &mut source_map,
+            diagnostics: &mut diags,
+        })?;
         self.eval_loaded_with_fs(CueEvaluatorEvalLoadedWithFsArgs {
             loaded: &loaded,
             source_map,
@@ -447,7 +467,13 @@ impl CueEvaluator {
         let mut loader = CuePackageLoader::with_offline_fs(fs);
         let mut diags = VecDiagnosticSink::new();
         let load_opts = options.effective_load_options();
-        let loaded = loader.load_files(work_dir, files, &load_opts, &mut source_map, &mut diags)?;
+        let loaded = loader.load_files(PackageLoaderLoadFilesArgs {
+            working_dir: work_dir,
+            files,
+            options: &load_opts,
+            source_map: &mut source_map,
+            diagnostics: &mut diags,
+        })?;
         let fs_ref = loader.fs();
         self.eval_loaded_with_fs(CueEvaluatorEvalLoadedWithFsArgs {
             loaded: &loaded,
@@ -629,7 +655,12 @@ impl CueEvaluator {
             {
                 pfs.push(ParsedFile::new(ast_file, ast_arena));
             }
-            let hir_pkg = compiler.compile_package(&pfs, pkg_id, &mut hir, &mut diags);
+            let hir_pkg = compiler.compile_package(CompilerCompilePackageArgs {
+                files: &pfs,
+                pkg_id,
+                hir: &mut hir,
+                diags: &mut diags,
+            });
 
             let pkg_module_root = lpkg.module_root.as_deref().unwrap_or(lpkg.dir.as_path());
             crate::embed::inject_embeds_in_package(InjectEmbedsInPackageArgs {

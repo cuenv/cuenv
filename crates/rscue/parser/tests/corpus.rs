@@ -4,6 +4,7 @@
     clippy::unwrap_used,
     reason = "test harness code; clippy's allow-*-in-tests does not reach helper functions"
 )]
+use rscue_parser::parser::ParserParseFileArgs;
 use std::path::{Path, PathBuf};
 
 use rscue_core::{
@@ -82,7 +83,12 @@ fn parse_corpus(root: &str, expected_count: usize) {
 
         let mut arena = AstArena::with_source_hint(src_ref.source().len());
         let mut diags = VecDiagnosticSink::new();
-        let ast: File = parser.parse_file(file_id, src_ref.source(), &mut arena, &mut diags);
+        let ast: File = parser.parse_file(ParserParseFileArgs {
+            file_id,
+            source: src_ref.source(),
+            arena: &mut arena,
+            diags: &mut diags,
+        });
 
         if diags.has_errors() {
             for d in diags.diagnostics() {

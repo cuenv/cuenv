@@ -189,7 +189,8 @@ fn print_json_diff(path: &str, lhs: &serde_json::Value, rhs: &serde_json::Value)
             }
         }
         (serde_json::Value::Array(a), serde_json::Value::Array(b)) if a.len() == b.len() => {
-            for (i, (va, vb)) in a.iter().zip(b.iter()).enumerate() {
+            let pairs = a.iter().zip(b.iter()).enumerate();
+            for (i, (va, vb)) in pairs {
                 print_json_diff(&format!("{path}[{i}]"), va, vb);
             }
         }
