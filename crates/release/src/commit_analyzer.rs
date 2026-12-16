@@ -205,11 +205,15 @@ fn changed_files(repository: &gix::Repository, commit_hash: &str) -> Result<Vec<
         .diff_tree_to_tree(&parent_tree, &tree, options)
         .map_err(|error| failed(&error))?;
 
-    Ok(changes
+    changes
         .iter()
         .filter(|change| !change.entry_mode().is_tree())
-        .map(|change| gix::path::from_bstr(change.location()).into_owned())
-        .collect())
+        .map(|change| {
+            gix::path::from_bstr(change.location())
+                .map(std::borrow::Cow::into_owned)
+                .map_err(|error| failed(&error))
+        })
+        .collect()
 }
 
 #[cfg(test)]

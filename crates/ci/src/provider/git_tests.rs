@@ -219,7 +219,10 @@ fn uncommitted_changes_are_tracked_files_that_differ_from_head() {
         .expect("its tree");
     let mut index = repository.index_from_tree(&tree).expect("an index");
     index
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::default(),
+        )
         .expect("the index on disk");
     std::fs::write(directory.path().join("kept.txt"), "1").expect("a clean file");
     std::fs::write(directory.path().join("edited.txt"), "edited").expect("an edited file");
@@ -258,7 +261,10 @@ fn a_staged_rename_is_uncommitted_under_both_names() {
         .expect("its tree");
     let mut index = repository.index_from_tree(&staged).expect("an index");
     index
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::default(),
+        )
         .expect("the index on disk");
     let branch = repository.head_name().expect("HEAD").expect("a branch");
     repository

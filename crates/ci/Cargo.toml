@@ -49,6 +49,7 @@ uuid = { workspace = true }
 
 
 [dev-dependencies]
+gix-fs = { workspace = true }
 tempfile = { workspace = true }
 temp-env = { workspace = true }
 proptest = { workspace = true }

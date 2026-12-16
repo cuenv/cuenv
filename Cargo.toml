@@ -183,7 +183,10 @@ toml_edit = "0.25"
 # Git and conventional commits.
 # gix keeps default features off. sha1 is required so gix-hash has a hash algorithm.
 git-conventional = "1.1"
-gix = { version = "0.85", default-features = false, features = ["revision", "blob-diff", "tree-editor", "sha1"] }
+gix = { version = "0.91", default-features = false, features = ["revision", "blob-diff", "sha1"] }
+# Names `SharedPermissions`, which gix 0.91 takes when it writes an index or
+# a shallow file and does not re-export.
+gix-fs = { version = "1.0", default-features = false }
 semver = "1"
 # Reads ELF and Mach-O headers to check release binaries are portable.
 goblin = { version = "0.10", default-features = false, features = ["std", "elf32", "elf64", "mach32", "mach64", "endian_fd"] }

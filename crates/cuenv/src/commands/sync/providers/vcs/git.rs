@@ -8,6 +8,7 @@ use super::partial::Fetched;
 use cuenv_core::{Error, Result};
 use gix::bstr::ByteSlice;
 use gix::filter::plumbing::driver::apply::Delay;
+use gix::filter::plumbing::pipeline::convert::to_worktree::Options as ToWorktreeOptions;
 use gix::object::tree::EntryKind;
 use gix::objs::WriteTo;
 use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit};
@@ -261,7 +262,10 @@ pub(super) fn checkout_detached(repository: &gix::Repository, commit: &str) -> R
         )));
     }
     index
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::default(),
+        )
         .map_err(failed)?;
     repository
         .edit_reference(RefEdit {
@@ -304,7 +308,7 @@ pub(super) fn export_tree(
             continue;
         }
         let location = entry.path(&index);
-        let path = destination.join(gix::path::from_bstr(location));
+        let path = destination.join(gix::path::from_bstr(location).map_err(failed)?);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(failed)?;
         }
@@ -313,7 +317,14 @@ pub(super) fn export_tree(
             write_link(&blob.data, &path)?;
         } else {
             let mut content = filters
-                .convert_to_worktree(&blob.data, location, Delay::Forbid)
+                .convert_to_worktree(
+                    &blob.data,
+                    location,
+                    ToWorktreeOptions {
+                        can_delay: Delay::Forbid,
+                        ..ToWorktreeOptions::default()
+                    },
+                )
                 .map_err(failed)?;
             let mut file = fs::File::create(&path).map_err(failed)?;
             io::copy(&mut content, &mut file).map_err(failed)?;
@@ -416,7 +427,7 @@ impl TreeHasher<'_> {
             let metadata = entry.metadata().map_err(failed)?;
             let (mode, oid) = if metadata.is_symlink() {
                 let target = fs::read_link(entry.path()).map_err(failed)?;
-                let target = gix::path::into_bstr(target);
+                let target = gix::path::into_bstr(target).map_err(failed)?;
                 (
                     EntryKind::Link,
                     hash_object(gix::objs::Kind::Blob, &target)?,
@@ -493,7 +504,8 @@ const fn object_type(kind: EntryKind) -> &'static str {
 
 #[cfg(unix)]
 fn write_link(target: &[u8], path: &Path) -> Result<()> {
-    std::os::unix::fs::symlink(gix::path::from_byte_slice(target), path).map_err(failed)
+    std::os::unix::fs::symlink(gix::path::from_byte_slice(target).map_err(failed)?, path)
+        .map_err(failed)
 }
 
 /// Without symbolic links, a link is a file holding its target, as git

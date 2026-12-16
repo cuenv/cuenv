@@ -216,11 +216,9 @@ pub(crate) fn recreate_head(root: &Path, dest: &Path) -> Result<usize> {
         .map_err(|e| git_error("Cannot start a tree", &e))?;
 
     for (path, kind, data) in &files {
-        write_entry(
-            &dest.join(gix::path::from_bstr(path.as_bstr())),
-            *kind,
-            data,
-        )?;
+        let relative = gix::path::from_bstr(path.as_bstr())
+            .map_err(|e| git_error("Cannot use a path of HEAD", &e))?;
+        write_entry(&dest.join(relative), *kind, data)?;
         let blob = target
             .write_blob(data)
             .map_err(|e| git_error("Cannot store a file", &e))?;
@@ -263,7 +261,7 @@ fn head_files(source: &gix::Repository, tree: &gix::Tree<'_>) -> Result<Vec<Head
         files.push((entry.filepath, kind, data));
     }
 
-    let excluded: BTreeSet<PathBuf> = files
+    let excluded: BTreeSet<Vec<u8>> = files
         .iter()
         .filter(|(path, kind, data)| {
             *kind != EntryKind::Link
@@ -272,16 +270,19 @@ fn head_files(source: &gix::Repository, tree: &gix::Tree<'_>) -> Result<Vec<Head
                     .windows(GENERATED_IMPORT.len())
                     .any(|window| window == GENERATED_IMPORT)
         })
-        .map(|(path, ..)| directory_of(path))
+        .map(|(path, ..)| directory_of(path).to_vec())
         .collect();
-    files.retain(|(path, ..)| !excluded.contains(&directory_of(path)));
+    files.retain(|(path, ..)| !excluded.contains(directory_of(path)));
     Ok(files)
 }
 
-fn directory_of(path: &gix::bstr::BString) -> PathBuf {
-    gix::path::from_bstr(path.as_bstr())
-        .parent()
-        .map_or_else(PathBuf::new, Path::to_path_buf)
+/// The directory of a path of a Git tree: everything before its last `/`,
+/// empty for a file at the root. Tree paths always use `/`, so this reads the
+/// bytes and needs no filesystem path.
+fn directory_of(path: &gix::bstr::BString) -> &[u8] {
+    path.iter()
+        .rposition(|byte| *byte == b'/')
+        .map_or(&[][..], |slash| &path[..slash])
 }
 
 /// Commits the tree of `editor` as the only commit of `target`, and writes an
@@ -299,7 +300,10 @@ fn commit_tree(target: &gix::Repository, mut editor: gix::object::tree::Editor<'
         .index_from_tree(&tree_id)
         .map_err(|e| git_error("Cannot build the index", &e))?;
     index
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::default(),
+        )
         .map_err(|e| git_error("Cannot write the index", &e))?;
     Ok(())
 }
@@ -312,7 +316,10 @@ fn write_entry(path: &Path, kind: EntryKind, data: &[u8]) -> Result<()> {
     match kind {
         #[cfg(unix)]
         EntryKind::Link => {
-            std::os::unix::fs::symlink(gix::path::from_byte_slice(data), path).map_err(io_error)
+            let target = gix::path::from_byte_slice(data)
+                .map_err(std::io::Error::other)
+                .map_err(io_error)?;
+            std::os::unix::fs::symlink(target, path).map_err(io_error)
         }
         _ => {
             fs::write(path, data).map_err(io_error)?;
