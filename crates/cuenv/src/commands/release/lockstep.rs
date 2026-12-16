@@ -214,11 +214,19 @@ fn untracked_files(repo: &gix::Repository) -> cuenv_core::Result<Vec<std::path::
     let index = repo.open_index().map_err(|e| {
         cuenv_core::Error::configuration(format!("Failed to open the git index: {e}"))
     })?;
-    let tracked: std::collections::HashSet<std::path::PathBuf> = index
+    let tracked = index
         .entries()
         .iter()
-        .map(|entry| gix::path::from_bstr(entry.path(&index)).into_owned())
-        .collect();
+        .map(|entry| {
+            gix::path::from_bstr(entry.path(&index))
+                .map(std::borrow::Cow::into_owned)
+                .map_err(|e| {
+                    cuenv_core::Error::configuration(format!(
+                        "Cannot use a path of the git index: {e}"
+                    ))
+                })
+        })
+        .collect::<cuenv_core::Result<std::collections::HashSet<std::path::PathBuf>>>()?;
     let mut found: Vec<std::path::PathBuf> = ignore::WalkBuilder::new(workdir)
         .hidden(false)
         .build()
@@ -460,7 +468,12 @@ mod tests {
             .unwrap();
             let index = repo.index_from_tree(&tree).unwrap();
             let mut index = gix::index::File::from_state(index.into(), repo.index_path());
-            index.write(gix::index::write::Options::default()).unwrap();
+            index
+                .write(
+                    gix::index::write::Options::default(),
+                    gix_fs::SharedPermissions::default(),
+                )
+                .unwrap();
         }
 
         proptest! {
