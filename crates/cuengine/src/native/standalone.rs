@@ -11,12 +11,12 @@ use rscue_loader::{
 
 use super::export::export_lenient;
 use super::render::{concreteness_errors, hard_errors, render_errors};
-use crate::module::ModuleDependencyVersion;
 use crate::error::{CueEngineError, Result};
+use crate::module::ModuleDependencyVersion;
 
 /// Evaluates one explicitly named file in its original module. Unlike a
 /// directory query this does not unify neighbouring package files.
-pub(crate) fn evaluate_cue_file(file_path: &Path) -> Result<serde_json::Value> {
+pub fn evaluate_cue_file(file_path: &Path) -> Result<serde_json::Value> {
     if file_path.as_os_str().is_empty() {
         return Err(CueEngineError::configuration(
             "CUE file path cannot be empty",
@@ -74,12 +74,15 @@ pub(crate) fn evaluate_cue_file(file_path: &Path) -> Result<serde_json::Value> {
     let text = export_lenient(value)
         .map_err(|error| CueEngineError::cue_parse(&file, error.to_string()))?;
     serde_json::from_str(&text).map_err(|error| {
-        CueEngineError::cue_parse(&file, format!("the exported file is not valid JSON: {error}"))
+        CueEngineError::cue_parse(
+            &file,
+            format!("the exported file is not valid JSON: {error}"),
+        )
     })
 }
 
 /// Reads the version of a dependency from `cue.mod/module.cue`.
-pub(crate) fn module_dependency_version(
+pub fn module_dependency_version(
     module_root: &Path,
     dependency_path: &str,
 ) -> Result<ModuleDependencyVersion> {

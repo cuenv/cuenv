@@ -12,7 +12,7 @@ use crate::module::{SkippedDirectory, SkippedReason};
 
 /// What a recursive walk decided.
 #[derive(Debug, Default)]
-pub(crate) struct Walk {
+pub struct Walk {
     /// Directories that hold a `.cue` file the loader reads, root first.
     pub(crate) directories: Vec<PathBuf>,
     /// Directories left out although they hold CUE files, sorted by path.
@@ -21,7 +21,7 @@ pub(crate) struct Walk {
 
 /// How a walk reports what it leaves out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reporting {
+pub enum Reporting {
     /// Leave directories out silently.
     Silent,
     /// List the left-out directories that hold CUE files.
@@ -29,7 +29,7 @@ pub(crate) enum Reporting {
 }
 
 /// One recursive directory walk.
-pub(crate) struct DirectoryWalk<'walk> {
+pub struct DirectoryWalk<'walk> {
     /// The directory the walk starts at.
     pub(crate) root: &'walk Path,
     /// The module root that reported paths are relative to.
@@ -41,7 +41,7 @@ pub(crate) struct DirectoryWalk<'walk> {
 }
 
 /// Normalises the excluded directories into a lookup set.
-pub(crate) fn excluded_directories(directories: &[String]) -> BTreeSet<String> {
+pub fn excluded_directories(directories: &[String]) -> BTreeSet<String> {
     directories
         .iter()
         .filter_map(|directory| {
@@ -77,7 +77,7 @@ fn clean_slash_path(path: &str) -> String {
 }
 
 /// Walks `walk.root`, listing the directories to load and the ones left out.
-pub(crate) fn recursive_directories(walk: &DirectoryWalk<'_>) -> Walk {
+pub fn recursive_directories(walk: &DirectoryWalk<'_>) -> Walk {
     let mut result = Walk::default();
     visit(walk, walk.root, &mut result);
     result.skipped.sort_by(|a, b| a.path.cmp(&b.path));
@@ -156,7 +156,7 @@ fn skipped_reason(directory: &Path, name: &OsStr) -> Option<SkippedReason> {
 
 /// Whether a file name is a `.cue` file the loader reads: CUE ignores names
 /// starting with `.` or `_`.
-pub(crate) fn is_loadable_cue_file(name: &OsStr) -> bool {
+pub fn is_loadable_cue_file(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
     name.ends_with(".cue") && !name.starts_with('.') && !name.starts_with('_')
 }
@@ -176,7 +176,7 @@ fn contains_cue_file(directory: &Path) -> bool {
 
 /// Names `directory` relative to `module_root` with forward slashes, falling
 /// back to the absolute path outside the root and `.` for the root itself.
-pub(crate) fn relative_slash_path(module_root: &Path, directory: &Path) -> String {
+pub fn relative_slash_path(module_root: &Path, directory: &Path) -> String {
     match directory.strip_prefix(module_root) {
         Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
         Ok(relative) => relative

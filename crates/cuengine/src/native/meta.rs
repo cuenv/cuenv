@@ -62,7 +62,7 @@ fn join(parent: &str, child: &str) -> String {
 pub(super) fn collect(request: &InstanceMeta<'_>) -> HashMap<String, FieldMeta> {
     let mut meta = HashMap::new();
     let directory = relative_directory(request.module_root, request.directory);
-    let mut references = refs::References::default();
+    let mut references = refs::References::new(request.key);
     for &file in &request.files {
         let Some(source) = request.sources.get_file(file) else {
             continue;
@@ -71,7 +71,7 @@ pub(super) fn collect(request: &InstanceMeta<'_>) -> HashMap<String, FieldMeta> 
         let mut sink = VecDiagnosticSink::new();
         let (parsed, arena) = rscue_parser::parse_file(file, source.source(), &mut sink);
         if request.references {
-            refs::FileReferences::collect(&arena, &parsed, request.key, &mut references);
+            refs::FileReferences::collect(&arena, &parsed, &mut references);
         }
         if !request.positions {
             continue;
@@ -139,7 +139,12 @@ impl FieldWalk<'_> {
 
     /// Records a field and every field its value declares. A field with
     /// several labels (`a: b: c`) declares one field per label.
-    fn field(&self, id: rscue_parser::ast::FieldId, parent: &str, meta: &mut HashMap<String, FieldMeta>) {
+    fn field(
+        &self,
+        id: rscue_parser::ast::FieldId,
+        parent: &str,
+        meta: &mut HashMap<String, FieldMeta>,
+    ) {
         let field = self.arena.field(id);
         let mut path = parent.to_owned();
         for label in self.arena.field_labels(field.labels) {

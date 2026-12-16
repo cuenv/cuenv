@@ -14,7 +14,7 @@ use rscue_core::{ValueKind, ValueView, ValueViewExt};
 use super::paths::{Lookup, lookup, parse_path};
 
 /// The package that declares the hidden `_name` field of a task.
-pub(crate) const SCHEMA_PACKAGE: &str = "github.com/cuenv/cuenv/schema";
+pub const SCHEMA_PACKAGE: &str = "github.com/cuenv/cuenv/schema";
 
 /// Fields of a task group that hold no tasks.
 const GROUP_FIELDS: [&str; 4] = ["type", "dependsOn", "maxConcurrency", "description"];
@@ -24,14 +24,14 @@ enum Fill {
     /// A task item: gets this name.
     Name(String),
     /// Fields with something to fill below them.
-    Struct(Vec<(String, Fill)>),
+    Struct(Vec<(String, Self)>),
     /// A list of as many elements as the evaluated one.
-    List(Vec<Option<Fill>>),
+    List(Vec<Option<Self>>),
 }
 
 /// The CUE that names the sequence items of the task graph below `field` of
 /// `value`, or `None` when no sequence holds a task.
-pub(crate) fn name_overlay(value: &dyn ValueView, field: &str) -> Option<String> {
+pub fn name_overlay(value: &dyn ValueView, field: &str) -> Option<String> {
     let path = parse_path(&quote(field)).ok()?;
     let Lookup::Found(tasks) = lookup(value, &path) else {
         return None;

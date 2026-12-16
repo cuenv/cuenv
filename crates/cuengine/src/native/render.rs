@@ -11,7 +11,7 @@ use rscue_core::{
 
 /// One error of an instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ValueError {
+pub struct ValueError {
     /// The field path, as `a.b[0]`; empty for the instance itself.
     pub(crate) path: String,
     /// What is wrong.
@@ -23,14 +23,14 @@ pub(crate) struct ValueError {
 /// Collects the errors of the regular fields of `value`: conflicts, failed
 /// constraints and the like. Incomplete values are not errors here; they
 /// appear as `null` in the lenient export or fail a concrete path.
-pub(crate) fn hard_errors(value: &dyn ValueView) -> Vec<ValueError> {
+pub fn hard_errors(value: &dyn ValueView) -> Vec<ValueError> {
     collect_errors(value, "", Strictness::Lenient)
 }
 
 /// Collects what keeps `value` from being fully concrete, naming each path
 /// below `base`: errors, incomplete values and required fields that are not
 /// present.
-pub(crate) fn concreteness_errors(value: &dyn ValueView, base: &str) -> Vec<ValueError> {
+pub fn concreteness_errors(value: &dyn ValueView, base: &str) -> Vec<ValueError> {
     collect_errors(value, base, Strictness::Concrete)
 }
 
@@ -65,9 +65,9 @@ enum Segment {
 }
 
 impl Collector<'_> {
-    fn error(&mut self, path: &[Segment], message: String, span: Span) {
+    fn error(&mut self, path: &[Segment], message: impl AsRef<str>, span: Span) {
         let mut at = format_path(self.base, path);
-        let (inner, text) = split_path_prefix(&message);
+        let (inner, text) = split_path_prefix(message.as_ref());
         if !inner.is_empty() {
             if !at.is_empty() {
                 at.push('.');
@@ -99,7 +99,7 @@ impl Collector<'_> {
                 Some(default) => self.visit(default, path, strictness),
                 None if strictness == Strictness::Concrete => self.error(
                     path,
-                    "incomplete value: unresolved disjunction".to_owned(),
+                    "incomplete value: unresolved disjunction",
                     Span::dummy(),
                 ),
                 None => {}
@@ -123,7 +123,7 @@ impl Collector<'_> {
         };
         let tolerated = info.kind.is_incomplete() || info.kind == BottomKind::Cycle;
         if !tolerated || strictness == Strictness::Concrete {
-            self.error(path, info.message.to_string(), info.span);
+            self.error(path, &info.message, info.span);
         }
     }
 
@@ -139,7 +139,7 @@ impl Collector<'_> {
         if strictness == Strictness::Concrete && value.struct_has_pending_fields() {
             self.error(
                 path,
-                "incomplete value: unresolved comprehension or dynamic field".to_owned(),
+                "incomplete value: unresolved comprehension or dynamic field",
                 Span::dummy(),
             );
         }
@@ -150,11 +150,7 @@ impl Collector<'_> {
             if info.is_required {
                 if strictness == Strictness::Concrete {
                     path.push(Segment::Field(info.label));
-                    self.error(
-                        path,
-                        "field is required but not present".to_owned(),
-                        Span::dummy(),
-                    );
+                    self.error(path, "field is required but not present", Span::dummy());
                     path.pop();
                 }
                 continue;
@@ -229,7 +225,7 @@ fn is_identifier(label: &str) -> bool {
 
 /// A resolved source position.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Position {
+pub struct Position {
     /// The file: relative to the module root when it lies inside it.
     pub(crate) file: String,
     /// The line, from 1.
@@ -239,7 +235,7 @@ pub(crate) struct Position {
 }
 
 /// Resolves `span` in `sources`, naming its file relative to `module_root`.
-pub(crate) fn position_of(
+pub fn position_of(
     sources: &InMemorySourceMap,
     span: Span,
     module_root: &Path,
@@ -258,7 +254,7 @@ pub(crate) fn position_of(
 
 /// A file name relative to `module_root` with `/` separators; a file outside
 /// the root keeps its path.
-pub(crate) fn relative_file(file: &str, module_root: &Path) -> String {
+pub fn relative_file(file: &str, module_root: &Path) -> String {
     Path::new(file).strip_prefix(module_root).map_or_else(
         |_| file.to_owned(),
         |relative| relative.to_string_lossy().replace('\\', "/"),
@@ -267,7 +263,7 @@ pub(crate) fn relative_file(file: &str, module_root: &Path) -> String {
 
 /// Renders errors like the `cue` command prints them: the field path and
 /// message, then the positions that produced it.
-pub(crate) fn render_errors(
+pub fn render_errors(
     errors: &[ValueError],
     sources: &InMemorySourceMap,
     module_root: &Path,
@@ -297,7 +293,7 @@ pub(crate) fn render_errors(
 /// writing it as CUE does: `tasks.deploy: dependsOn[0]: conflicting values`
 /// becomes the path `tasks.deploy.dependsOn.0` and the message
 /// `conflicting values`.
-pub(crate) fn split_path_prefix(message: &str) -> (String, &str) {
+pub fn split_path_prefix(message: &str) -> (String, &str) {
     let mut path = String::new();
     let mut rest = message;
     while let Some((chunk, after)) = rest.split_once(": ") {
@@ -322,7 +318,7 @@ fn is_path_chunk(chunk: &str) -> bool {
     {
         return false;
     }
-    chunk
-        .chars()
-        .all(|character| character.is_alphanumeric() || matches!(character, '_' | '#' | '$' | '.' | '[' | ']'))
+    chunk.chars().all(|character| {
+        character.is_alphanumeric() || matches!(character, '_' | '#' | '$' | '.' | '[' | ']')
+    })
 }

@@ -11,25 +11,26 @@ use rscue_loader::{
     DefaultCueLoader, LoadOptions, LoadResult, PackageLoader, PackageLoaderLoadArgsArgs,
 };
 
-use crate::module::UnifySource;
-use crate::error::{CueEngineError, Result};
-
 use super::declared_packages;
+use super::plan::Plan;
+use crate::error::{CueEngineError, Result};
 
 /// Loads each source's instance of `package` and joins its files to the
 /// package `loaded` evaluates. A directory that is absent or holds other
 /// packages contributes nothing; any other failure to load is an error, so
 /// it is never lost silently.
-pub(crate) fn join_sources(
-    sources: &[UnifySource],
-    package: &str,
+pub(super) fn join_sources(
+    plan: &Plan,
     loaded: &mut LoadResult,
     source_map: &mut InMemorySourceMap,
 ) -> Result<()> {
+    let Some(package) = plan.package.as_deref() else {
+        return Ok(());
+    };
     let Some(&target) = loaded.roots.first() else {
         return Ok(());
     };
-    for source in sources {
+    for source in &plan.unify {
         let directory = std::path::absolute(Path::new(&source.dir)).map_err(|error| {
             CueEngineError::configuration(format!(
                 "cannot resolve unify directory {}: {error}",
@@ -72,10 +73,7 @@ fn join(loaded: &mut LoadResult, target: usize, source: LoadResult) {
         return;
     };
     for (key, index) in &source.by_key {
-        loaded
-            .by_key
-            .entry(key.clone())
-            .or_insert(index + offset);
+        loaded.by_key.entry(key.clone()).or_insert(index + offset);
     }
     let root = source.packages[source_root].clone();
     loaded.packages.extend(source.packages);

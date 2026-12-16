@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 
 use rscue_parser::ast::{
-    AstArena, BinaryOp, Decl, EmbeddingKind, Expr, ExprId, FieldId, FieldLabelKind, File, InterpPart,
-    Stmt,
+    AstArena, BinaryOp, Decl, EmbeddingKind, Expr, ExprId, FieldId, FieldLabelKind, File,
+    InterpPart, Stmt,
 };
 
 use super::meta::{label_name, selector_name};
@@ -60,15 +60,16 @@ impl<'a> Resolver<'a> {
                 let spec = arena.import_spec(spec);
                 let name = match spec.alias {
                     Some(alias) => arena.str(alias.name).to_owned(),
-                    None => import_name(arena.str(spec.path), spec.pkg_qualifier.map(|q| arena.str(q))),
+                    None => import_name(
+                        arena.str(spec.path),
+                        spec.pkg_qualifier.map(|q| arena.str(q)),
+                    ),
                 };
                 names.insert(name, Binding::Import);
             }
         }
-        resolver.scopes.push(Scope {
-            names,
-        });
-        resolver.declare(&arena.decl_list(file.decls).to_vec());
+        resolver.scopes.push(Scope { names });
+        resolver.declare(arena.decl_list(file.decls));
         for &decl in arena.decl_list(file.decls) {
             resolver.decl(decl);
         }
@@ -93,7 +94,10 @@ impl<'a> Resolver<'a> {
         for &decl in decls {
             match self.arena.decl(decl).clone() {
                 Decl::Let(binding) => {
-                    self.insert(self.arena.str(binding.name.name).to_owned(), Binding::Let(binding.value));
+                    self.insert(
+                        self.arena.str(binding.name.name).to_owned(),
+                        Binding::Let(binding.value),
+                    );
                 }
                 Decl::Field(field) => self.declare_field(field),
                 _ => {}
@@ -109,8 +113,10 @@ impl<'a> Resolver<'a> {
             return;
         };
         let name = label_name(self.arena, first);
-        if matches!(first.kind, FieldLabelKind::Ident(_) | FieldLabelKind::String(_))
-            && !name.is_empty()
+        if matches!(
+            first.kind,
+            FieldLabelKind::Ident(_) | FieldLabelKind::String(_)
+        ) && !name.is_empty()
         {
             let single = labels.len() == 1;
             self.insert(
@@ -121,7 +127,10 @@ impl<'a> Resolver<'a> {
             );
         }
         if let Some(alias) = first.prefix_alias {
-            self.insert(self.arena.str(alias.name).to_owned(), Binding::Alias(name.clone()));
+            self.insert(
+                self.arena.str(alias.name).to_owned(),
+                Binding::Alias(name.clone()),
+            );
         }
         if let Some(alias) = first.postfix_alias {
             self.insert(
@@ -180,9 +189,7 @@ impl<'a> Resolver<'a> {
                         );
                     }
                 }
-                self.scopes.push(Scope {
-                    names,
-                });
+                self.scopes.push(Scope { names });
                 pushed += 1;
             }
         }
@@ -192,11 +199,14 @@ impl<'a> Resolver<'a> {
             names: HashMap::new(),
         });
         pushed += 1;
-        if let Some(label) = labels.first() {
-            if let Some(alias) = label.postfix_alias {
-                let name = label_name(self.arena, label);
-                self.insert(self.arena.str(alias.value_alias.name).to_owned(), Binding::Alias(name));
-            }
+        if let Some(label) = labels.first()
+            && let Some(alias) = label.postfix_alias
+        {
+            let name = label_name(self.arena, label);
+            self.insert(
+                self.arena.str(alias.value_alias.name).to_owned(),
+                Binding::Alias(name),
+            );
         }
         self.expr(field.value);
         for _ in 0..pushed {
@@ -281,7 +291,7 @@ impl<'a> Resolver<'a> {
                 self.scopes.pop();
             }
             Expr::List(list) => {
-                for &element in self.arena.expr_list(list.elems).to_vec().iter() {
+                for &element in &self.arena.expr_list(list.elems).to_vec() {
                     self.expr(element);
                 }
                 if let Some(ellipsis) = list.ellipsis
@@ -305,7 +315,9 @@ impl<'a> Resolver<'a> {
                 self.expr(base);
                 self.expr(index);
             }
-            Expr::Slice { base, low, high, .. } => {
+            Expr::Slice {
+                base, low, high, ..
+            } => {
                 self.expr(base);
                 for part in [low, high].into_iter().flatten() {
                     self.expr(part);
@@ -313,7 +325,7 @@ impl<'a> Resolver<'a> {
             }
             Expr::Call { func, args, .. } => {
                 self.expr(func);
-                for &argument in self.arena.expr_list(args).to_vec().iter() {
+                for &argument in &self.arena.expr_list(args).to_vec() {
                     self.expr(argument);
                 }
             }
@@ -338,9 +350,10 @@ impl<'a> Resolver<'a> {
 /// The name an import binds: its alias, else the last element of the path or
 /// the qualifier after a `:`.
 fn import_name(path: &str, qualifier: Option<&str>) -> String {
-    qualifier
-        .map(str::to_owned)
-        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_owned())
+    qualifier.map_or_else(
+        || path.rsplit('/').next().unwrap_or(path).to_owned(),
+        str::to_owned,
+    )
 }
 
 /// The references of one file.
@@ -350,8 +363,9 @@ pub(super) struct FileReferences<'a> {
 }
 
 /// The references an instance declares, keyed like the meta map.
-#[derive(Default)]
 pub(super) struct References {
+    /// The instance the references belong to.
+    instance: String,
     /// What the source declares at each key: a reference path, or empty for a
     /// value that cannot be one.
     pub declarations: HashMap<String, String>,
@@ -364,6 +378,22 @@ pub(super) struct References {
 }
 
 impl References {
+    /// An empty set of references for the instance with key `instance`.
+    pub(super) fn new(instance: &str) -> Self {
+        Self {
+            instance: instance.to_owned(),
+            declarations: HashMap::new(),
+            conflicting: std::collections::HashSet::new(),
+            found: HashMap::new(),
+            sites: HashMap::new(),
+        }
+    }
+
+    /// The key of the field at `path` in this instance.
+    fn key(&self, path: &str) -> String {
+        meta_key(&self.instance, path)
+    }
+
     /// The reference at every key: what the source declares, and what the
     /// syntax shows where the declaration says nothing.
     pub(super) fn merged(&self) -> HashMap<String, String> {
@@ -381,13 +411,22 @@ impl References {
         merged
     }
 
-    fn record(&mut self, key: String, reference: String, known: bool) {
+    /// Records that the source declares `reference` at `key`.
+    fn record(&mut self, key: String, reference: String) {
         if self.conflicting.contains(&key) {
             return;
         }
         let existing = self.declarations.get(&key);
-        if known && existing.is_none_or(|existing| *existing == reference) {
+        if existing.is_none_or(|existing| *existing == reference) {
             self.declarations.insert(key, reference);
+            return;
+        }
+        self.conflict(key);
+    }
+
+    /// Records that what the source declares at `key` cannot be known.
+    fn conflict(&mut self, key: String) {
+        if self.conflicting.contains(&key) {
             return;
         }
         self.declarations.remove(&key);
@@ -397,25 +436,25 @@ impl References {
 
 impl<'a> FileReferences<'a> {
     /// Reads the references of one parsed file into `references`.
-    pub(super) fn collect(
-        arena: &'a AstArena,
-        file: &File,
-        instance: &str,
-        references: &mut References,
-    ) {
+    pub(super) fn collect(arena: &'a AstArena, file: &File, references: &mut References) {
         let (bound, named) = Resolver::resolve(arena, file);
         let reader = Self { arena, bound };
         for id in named {
-            let reference = match arena.expr(id) {
-                Expr::Ident(_) => reader.reference_expr_path(id, MAX_ALIAS_DEPTH),
-                _ => {
-                    let path = reader.selector_path(id, MAX_ALIAS_DEPTH);
-                    if names_definition(&path) { String::new() } else { path }
+            let reference = if let Expr::Ident(_) = arena.expr(id) {
+                reader.reference_expr_path(id, MAX_ALIAS_DEPTH)
+            } else {
+                let path = reader.selector_path(id, MAX_ALIAS_DEPTH);
+                if names_definition(&path) {
+                    String::new()
+                } else {
+                    path
                 }
             };
             if !reference.is_empty() {
                 let span = rscue_core::Spanned::span(arena.expr(id));
-                references.sites.insert((span.file, span.start, span.end), reference);
+                references
+                    .sites
+                    .insert((span.file, span.start, span.end), reference);
             }
         }
         for &decl in arena.decl_list(file.decls) {
@@ -427,16 +466,16 @@ impl<'a> FileReferences<'a> {
                     for (index, label) in labels.iter().enumerate() {
                         path = join(&path, &label_name(arena, label));
                         if index + 1 < labels.len() {
-                            references.record(meta_key(instance, &path), String::new(), true);
+                            references.record(references.key(&path), String::new());
                         }
                     }
-                    reader.walk_declared(value, Some(meta_key(instance, &path)), &path, instance, references);
-                    reader.found(value, &path, instance, references);
+                    reader.declare(value, &path, references);
+                    reader.found(value, &path, references);
                 }
                 Decl::Embedding(embedding) => {
                     if let EmbeddingKind::Expr(expr) = &embedding.kind {
-                        reader.walk_declared(*expr, None, "", instance, references);
-                        reader.found(*expr, "", instance, references);
+                        reader.walk_declared(*expr, "", references);
+                        reader.found(*expr, "", references);
                     }
                 }
                 _ => {}
@@ -456,7 +495,11 @@ impl<'a> FileReferences<'a> {
         match self.bound.get(&id) {
             Some(Binding::Let(expr)) => {
                 let path = self.reference_expr_path(*expr, depth - 1);
-                if path.is_empty() { name.to_owned() } else { path }
+                if path.is_empty() {
+                    name.to_owned()
+                } else {
+                    path
+                }
             }
             Some(Binding::Alias(label)) => label.clone(),
             Some(Binding::Field { value }) => {
@@ -489,7 +532,10 @@ impl<'a> FileReferences<'a> {
                 }
             }
             Expr::Selector { base, .. } => {
-                if matches!(self.arena.expr(*base), Expr::Ident(_) | Expr::Selector { .. }) {
+                if matches!(
+                    self.arena.expr(*base),
+                    Expr::Ident(_) | Expr::Selector { .. }
+                ) {
                     self.selector_path(id, depth)
                 } else {
                     String::new()
@@ -528,7 +574,7 @@ impl<'a> FileReferences<'a> {
     }
 
     /// Reads every reference below an expression, as the syntax shows them.
-    fn found(&self, id: ExprId, path: &str, instance: &str, references: &mut References) {
+    fn found(&self, id: ExprId, path: &str, references: &mut References) {
         match self.arena.expr(id) {
             Expr::List(list) => {
                 for (index, &element) in self.arena.expr_list(list.elems).iter().enumerate() {
@@ -537,9 +583,10 @@ impl<'a> FileReferences<'a> {
                         Expr::Ident(ident) => {
                             let name = self.arena.str(ident.name);
                             if !is_builtin_type(name) && !name.starts_with('#') {
-                                references
-                                    .found
-                                    .insert(meta_key(instance, &index_path), self.ident_path(element, MAX_ALIAS_DEPTH));
+                                references.found.insert(
+                                    references.key(&index_path),
+                                    self.ident_path(element, MAX_ALIAS_DEPTH),
+                                );
                             }
                         }
                         Expr::Selector { .. } => {
@@ -547,12 +594,12 @@ impl<'a> FileReferences<'a> {
                             if !reference.is_empty() && !names_definition(&reference) {
                                 references
                                     .found
-                                    .insert(meta_key(instance, &index_path), reference);
+                                    .insert(references.key(&index_path), reference);
                             }
                         }
                         _ => {}
                     }
-                    self.found(element, &index_path, instance, references);
+                    self.found(element, &index_path, references);
                 }
             }
             Expr::Struct(literal) => {
@@ -563,20 +610,20 @@ impl<'a> FileReferences<'a> {
                         for label in self.arena.field_labels(self.arena.field(*field).labels) {
                             child = join(&child, &label_name(self.arena, label));
                         }
-                        self.found(value, &child, instance, references);
+                        self.found(value, &child, references);
                     }
                 }
             }
             Expr::Binary { lhs, rhs, .. } => {
-                self.found(*lhs, path, instance, references);
-                self.found(*rhs, path, instance, references);
+                self.found(*lhs, path, references);
+                self.found(*rhs, path, references);
             }
             Expr::Unary { expr, .. } | Expr::Paren { inner: expr, .. } => {
-                self.found(*expr, path, instance, references);
+                self.found(*expr, path, references);
             }
             Expr::Call { args, .. } => {
                 for (index, &argument) in self.arena.expr_list(*args).iter().enumerate() {
-                    self.found(argument, &format!("{path}.arg{index}"), instance, references);
+                    self.found(argument, &format!("{path}.arg{index}"), references);
                 }
             }
             Expr::Ident(ident) => {
@@ -584,13 +631,13 @@ impl<'a> FileReferences<'a> {
                 if !is_builtin_type(name) && !name.starts_with('#') {
                     references
                         .found
-                        .insert(meta_key(instance, path), self.ident_path(id, MAX_ALIAS_DEPTH));
+                        .insert(references.key(path), self.ident_path(id, MAX_ALIAS_DEPTH));
                 }
             }
             Expr::Selector { base, .. } => {
                 let reference = self.selector_path(id, MAX_ALIAS_DEPTH);
                 if !reference.is_empty() && !names_definition(&reference) {
-                    references.found.insert(meta_key(instance, path), reference);
+                    references.found.insert(references.key(path), reference);
                 }
                 if matches!(
                     self.arena.expr(*base),
@@ -603,41 +650,44 @@ impl<'a> FileReferences<'a> {
                         | Expr::Index { .. }
                         | Expr::Slice { .. }
                 ) {
-                    self.found(*base, path, instance, references);
+                    self.found(*base, path, references);
                 }
             }
             Expr::Index { base, index, .. } => {
-                self.found(*base, path, instance, references);
-                self.found(*index, path, instance, references);
+                self.found(*base, path, references);
+                self.found(*index, path, references);
             }
-            Expr::Slice { base, low, high, .. } => {
-                self.found(*base, path, instance, references);
+            Expr::Slice {
+                base, low, high, ..
+            } => {
+                self.found(*base, path, references);
                 for part in [low, high].into_iter().flatten() {
-                    self.found(*part, path, instance, references);
+                    self.found(*part, path, references);
                 }
             }
             _ => {}
         }
     }
 
+    /// Records what the source declares at the field `path` holding an
+    /// expression, then at the fields below it unless it is a bare reference.
+    fn declare(&self, id: ExprId, path: &str, references: &mut References) {
+        let key = references.key(path);
+        let (reference, known) = self.declared_reference(id);
+        let named = !reference.is_empty();
+        if known {
+            references.record(key, reference);
+        } else {
+            references.conflict(key);
+        }
+        if !named {
+            self.walk_declared(id, path, references);
+        }
+    }
+
     /// Records what the source declares at the fields below an expression: a
     /// bare reference, or nothing for a value that cannot be one.
-    fn walk_declared(
-        &self,
-        id: ExprId,
-        key: Option<String>,
-        path: &str,
-        instance: &str,
-        references: &mut References,
-    ) {
-        if let Some(key) = key {
-            let (reference, known) = self.declared_reference(id);
-            let named = !reference.is_empty();
-            references.record(key, reference, known);
-            if named {
-                return;
-            }
-        }
+    fn walk_declared(&self, id: ExprId, path: &str, references: &mut References) {
         match self.arena.expr(id) {
             Expr::Struct(literal) => {
                 for &decl in self.arena.decl_list(literal.decls) {
@@ -649,14 +699,14 @@ impl<'a> FileReferences<'a> {
                             for (index, label) in labels.iter().enumerate() {
                                 child = join(&child, &label_name(self.arena, label));
                                 if index + 1 < labels.len() {
-                                    references.record(meta_key(instance, &child), String::new(), true);
+                                    references.record(references.key(&child), String::new());
                                 }
                             }
-                            self.walk_declared(value, Some(meta_key(instance, &child)), &child, instance, references);
+                            self.declare(value, &child, references);
                         }
                         Decl::Embedding(embedding) => {
                             if let EmbeddingKind::Expr(expr) = &embedding.kind {
-                                self.walk_declared(*expr, None, path, instance, references);
+                                self.walk_declared(*expr, path, references);
                             }
                         }
                         _ => {}
@@ -665,21 +715,14 @@ impl<'a> FileReferences<'a> {
             }
             Expr::List(list) => {
                 for (index, &element) in self.arena.expr_list(list.elems).iter().enumerate() {
-                    let index_path = format!("{path}[{index}]");
-                    self.walk_declared(
-                        element,
-                        Some(meta_key(instance, &index_path)),
-                        &index_path,
-                        instance,
-                        references,
-                    );
+                    self.declare(element, &format!("{path}[{index}]"), references);
                 }
             }
             Expr::Binary { lhs, rhs, .. } => {
-                self.walk_declared(*lhs, None, path, instance, references);
-                self.walk_declared(*rhs, None, path, instance, references);
+                self.walk_declared(*lhs, path, references);
+                self.walk_declared(*rhs, path, references);
             }
-            Expr::Paren { inner, .. } => self.walk_declared(*inner, None, path, instance, references),
+            Expr::Paren { inner, .. } => self.walk_declared(*inner, path, references),
             _ => {}
         }
     }
@@ -704,7 +747,11 @@ impl<'a> FileReferences<'a> {
                 if path.is_empty() {
                     return (String::new(), false);
                 }
-                if path.rsplit('.').next().is_some_and(|last| last.starts_with('#')) {
+                if path
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|last| last.starts_with('#'))
+                {
                     return (String::new(), true);
                 }
                 (path, true)
@@ -784,5 +831,7 @@ fn is_builtin_type(name: &str) -> bool {
 /// Whether a dotted path ends in a definition such as `schema.#Task`: a type
 /// values are unified with, not a value another field refers to.
 fn names_definition(path: &str) -> bool {
-    path.rsplit('.').next().is_some_and(|last| last.starts_with('#'))
+    path.rsplit('.')
+        .next()
+        .is_some_and(|last| last.starts_with('#'))
 }

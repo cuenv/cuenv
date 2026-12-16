@@ -446,11 +446,8 @@ pub fn evaluate_module(
     let span = tracing::Span::current();
     std::thread::spawn(move || {
         let _entered = span.enter();
-        let result = crate::native::evaluate_module(
-            &worker_root,
-            &worker_package,
-            worker_options.as_ref(),
-        );
+        let result =
+            crate::native::evaluate_module(&worker_root, &worker_package, worker_options.as_ref());
         let _ = sender.send(result);
     });
 
@@ -482,7 +479,6 @@ pub fn evaluate_module(
     );
     Ok(module_result)
 }
-
 
 /// Read the validated evaluation budget from [`EVAL_TIMEOUT_ENV_VAR`].
 ///
@@ -783,7 +779,6 @@ where
     })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -815,7 +810,10 @@ mod tests {
         );
         for invalid in ["0", "-1", "1.5", "soon"] {
             let value = OsString::from(invalid);
-            assert!(parse_module_eval_timeout(Some(&value)).is_err(), "{invalid}");
+            assert!(
+                parse_module_eval_timeout(Some(&value)).is_err(),
+                "{invalid}"
+            );
         }
     }
 

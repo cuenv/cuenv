@@ -10,20 +10,18 @@ use rscue_loader::{
     PackageLoaderLoadArgsArgs,
 };
 use rscue_parser::ast::{
-    AstArena, Decl, EmbeddingKind, Expr, ExprId, File as AstFile, FieldId, FieldLabelKind,
+    AstArena, Decl, EmbeddingKind, Expr, ExprId, FieldId, FieldLabelKind, File as AstFile,
 };
 
 use super::export::export_lenient;
 use super::paths::{CuePath, Lookup, lookup, parse_path};
-use crate::module::{
-    AncestorInstance, ImportedInstance, InstanceSources, SourcesRequest,
-};
 use crate::error::{CueEngineError, Result};
+use crate::module::{AncestorInstance, ImportedInstance, InstanceSources, SourcesRequest};
 
 /// Lists the files the instance of `request.package_name` in `directory` is
 /// built from and, when fields are requested, describes the packages it
 /// imports.
-pub(crate) fn instance_sources_with(
+pub fn instance_sources_with(
     module_root: &Path,
     directory: &Path,
     request: SourcesRequest<'_>,
@@ -47,8 +45,12 @@ pub(crate) fn instance_sources_with(
     let directory = absolute(directory)?;
 
     let mut sources = InMemorySourceMap::new();
-    let loaded = load(&directory, &[format!(".:{}", request.package_name)], &mut sources)
-        .map_err(|message| CueEngineError::cue_parse(&module_root, message))?;
+    let loaded = load(
+        &directory,
+        &[format!(".:{}", request.package_name)],
+        &mut sources,
+    )
+    .map_err(|message| CueEngineError::cue_parse(&module_root, message))?;
     let Some(&root) = loaded.roots.first() else {
         return Err(CueEngineError::cue_parse(
             &module_root,
@@ -68,7 +70,10 @@ pub(crate) fn instance_sources_with(
     let mut result = InstanceSources {
         files: collected.files.into_iter().collect(),
         embeds: collected.embeds.into_iter().collect(),
-        module: loaded.packages[root].module_path.clone().unwrap_or_default(),
+        module: loaded.packages[root]
+            .module_path
+            .clone()
+            .unwrap_or_default(),
         imports: Vec::new(),
     };
     if !paths.is_empty() {
@@ -124,7 +129,11 @@ fn module_relative(module_root: &Path, path: &Path) -> Option<String> {
         return None;
     }
     let text = relative.to_string_lossy().replace('\\', "/");
-    Some(if text.is_empty() { ".".to_owned() } else { text })
+    Some(if text.is_empty() {
+        ".".to_owned()
+    } else {
+        text
+    })
 }
 
 /// What an instance and its imports are built from.
@@ -147,7 +156,8 @@ impl Collected {
                 continue;
             };
             let mut sink = VecDiagnosticSink::new();
-            let (parsed, arena) = rscue_parser::parse_file(file.file_id, source.source(), &mut sink);
+            let (parsed, arena) =
+                rscue_parser::parse_file(file.file_id, source.source(), &mut sink);
             let base = file.path.parent().unwrap_or(module_root);
             for pattern in embed_patterns(&arena, &parsed) {
                 // An @embed path is relative to the directory of its file.
@@ -223,8 +233,7 @@ impl Reader<'_> {
                         .importer
                         .get(&index)
                         .filter(|&&parent| parent != self.graph.reachable[0])
-                        .map(|&parent| self.written_path(parent))
-                        .unwrap_or_default(),
+                        .map_or_default(|&parent| self.written_path(parent)),
                     directory: module_relative(self.module_root, &package.dir)
                         .unwrap_or_else(|| package.dir.to_string_lossy().into_owned()),
                     package: package.package_name.clone().unwrap_or_default(),
@@ -256,14 +265,22 @@ impl Reader<'_> {
 
     /// Evaluates the packages, each as a root of its own; `None` for one that
     /// cannot be evaluated at all.
-    fn evaluate(&self, indices: &[usize], sources: InMemorySourceMap) -> Vec<Option<EvaluatedValue>> {
+    fn evaluate(
+        &self,
+        indices: &[usize],
+        sources: InMemorySourceMap,
+    ) -> Vec<Option<EvaluatedValue>> {
         let again = LoadResult {
             roots: indices.to_vec(),
             packages: self.loaded.packages.clone(),
             by_key: self.loaded.by_key.clone(),
         };
         match CueEvaluator::new().eval_loaded(&again, sources, &EvalOptions::default()) {
-            Ok(output) => output.roots.into_iter().map(|(_, value)| Some(value)).collect(),
+            Ok(output) => output
+                .roots
+                .into_iter()
+                .map(|(_, value)| Some(value))
+                .collect(),
             Err(_) => indices.iter().map(|_| None).collect(),
         }
     }
@@ -356,8 +373,7 @@ impl<'a, 'reader> AncestorReader<'a, 'reader> {
         let Ok(loaded) = load(directory, &[format!(".:{package}")], &mut sources) else {
             return BTreeMap::new();
         };
-        let Ok(output) =
-            CueEvaluator::new().eval_loaded(&loaded, sources, &EvalOptions::default())
+        let Ok(output) = CueEvaluator::new().eval_loaded(&loaded, sources, &EvalOptions::default())
         else {
             return BTreeMap::new();
         };
@@ -375,7 +391,10 @@ fn embed_patterns(arena: &AstArena, file: &AstFile) -> Vec<String> {
     let mut attributes: Vec<(String, String)> = Vec::new();
     let mut attribute = |id| {
         let attr = arena.attr(id);
-        attributes.push((arena.str(attr.name).to_owned(), arena.str(attr.body).to_owned()));
+        attributes.push((
+            arena.str(attr.name).to_owned(),
+            arena.str(attr.body).to_owned(),
+        ));
     };
     for &id in arena.attr_list(file.attrs) {
         attribute(id);
@@ -499,7 +518,10 @@ fn split_attribute_arguments(body: &str) -> Vec<&str> {
 /// be preceded by the `#`s of a raw string; `index` itself when no string
 /// starts there.
 fn end_of_string(body: &[u8], index: usize) -> usize {
-    let hashes = body[index..].iter().take_while(|&&byte| byte == b'#').count();
+    let hashes = body[index..]
+        .iter()
+        .take_while(|&&byte| byte == b'#')
+        .count();
     let open = index + hashes;
     if open >= body.len() || (body[open] != b'"' && body[open] != b'\'') {
         return index;

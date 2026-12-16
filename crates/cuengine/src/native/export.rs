@@ -14,7 +14,7 @@ fn lenient_exporter() -> JsonExporter {
 }
 
 /// Exports `value` as compact JSON, writing `null` for what is not concrete.
-pub(crate) fn export_lenient(value: &dyn ValueView) -> Result<String, ExportError> {
+pub fn export_lenient(value: &dyn ValueView) -> Result<String, ExportError> {
     let bytes = lenient_exporter().export_to_vec(value)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -26,16 +26,13 @@ enum Node {
     #[default]
     Empty,
     Leaf(String),
-    Branch(BTreeMap<String, Node>),
+    Branch(BTreeMap<String, Self>),
 }
 
 /// Exports only the listed paths of `value`, nested as they are in `value`:
 /// exporting `a.b` and `c` yields `{"a":{"b":…},"c":…}`. A path that does not
 /// exist is left out. Nothing outside the listed paths is exported.
-pub(crate) fn export_projected(
-    value: &dyn ValueView,
-    paths: &[CuePath],
-) -> Result<String, ExportError> {
+pub fn export_projected(value: &dyn ValueView, paths: &[CuePath]) -> Result<String, ExportError> {
     // Shorter paths first, so a path exported whole is not replaced by the
     // partial object of a longer path below it.
     let mut ordered: Vec<&CuePath> = paths.iter().collect();

@@ -5,8 +5,8 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use regex::Regex;
 use rscue_core::{
-    Arena, Attr, BottomKind, BoundOp, CueFloat, CueInt, LabelId, PkgId, Span, ValidatorConstraint,
-    Spanned, VecArena, define_idx,
+    Arena, Attr, BottomKind, BoundOp, CueFloat, CueInt, LabelId, PkgId, Span, Spanned,
+    ValidatorConstraint, VecArena, define_idx,
 };
 use rscue_hir::{
     HirArena, HirExpr, HirExprId, HirPackageId, HirStructId, ResolvedRef, ScopeKind, UniverseSymbol,
@@ -1649,7 +1649,11 @@ impl EvalArena {
             }
             ResolvedRef::Let { depth, slot } => {
                 let env = crate::eval_ops::walk_env_depth(conjunct.env, depth, self)?;
-                let (_, source) = self.env(env).lets.iter().find(|(wanted, _)| *wanted == slot)?;
+                let (_, source) = self
+                    .env(env)
+                    .lets
+                    .iter()
+                    .find(|(wanted, _)| *wanted == slot)?;
                 match source {
                     SlotSource::LetExpr { cached, .. } => *cached,
                     SlotSource::Vertex(vertex) => Some(*vertex),
@@ -1658,10 +1662,17 @@ impl EvalArena {
             }
             ResolvedRef::Alias { depth, slot } => {
                 let env = crate::eval_ops::walk_env_depth(conjunct.env, depth, self)?;
-                let (_, source) = self.env(env).aliases.iter().find(|(wanted, _)| *wanted == slot)?;
+                let (_, source) = self
+                    .env(env)
+                    .aliases
+                    .iter()
+                    .find(|(wanted, _)| *wanted == slot)?;
                 match source {
                     SlotSource::Vertex(vertex) => Some(*vertex),
-                    SlotSource::FieldValue { struct_vertex, label } => {
+                    SlotSource::FieldValue {
+                        struct_vertex,
+                        label,
+                    } => {
                         let VertexValue::Struct(fields) = &self.vertex(*struct_vertex).value else {
                             return None;
                         };
@@ -1778,9 +1789,7 @@ impl EvalArena {
                     }
                     inner.map(|inner| (inner.span, inner.literal))
                 }
-                ConjunctSource::Value(value) => {
-                    Some((conjunct.span, value.is_concrete_scalar()))
-                }
+                ConjunctSource::Value(value) => Some((conjunct.span, value.is_concrete_scalar())),
             };
             if let Some((span, literal)) = position
                 && !span.is_dummy()

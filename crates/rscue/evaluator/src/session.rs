@@ -23,8 +23,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use crate::embed::InjectEmbedsInPackageArgs;
 use crate::engine::{
     CueEvalEngine, CueEvalEngineAddRootOverlayArgs, CueEvalEngineFromSnapshotArgs,
-    CueEvalEngineNewArgs,
-    CueEvalEngineRegisterPackageArgs, EngineSnapshot, TagBinding,
+    CueEvalEngineNewArgs, CueEvalEngineRegisterPackageArgs, EngineSnapshot, TagBinding,
 };
 use crate::error::EvalError;
 use crate::graph::{ResolvedImportEntry, VertexValue};
@@ -847,7 +846,7 @@ impl CueEvaluator {
             for &ridx in &loaded.roots {
                 let root_vid = engine.eval_package(ridx);
                 if options.track_origins {
-                    engine.state.arena.annotate_origins(&engine.state.hir);
+                    engine.state.arena.annotate_origins(engine.state.hir);
                 }
                 let freeze = if options.export_data_only {
                     freeze_vertex_for_export
@@ -997,7 +996,7 @@ impl CueEvaluator {
                 let ridx = loaded.roots[i];
                 let root_vid = engine.eval_package(ridx);
                 if options.track_origins {
-                    engine.state.arena.annotate_origins(&engine.state.hir);
+                    engine.state.arena.annotate_origins(engine.state.hir);
                 }
                 let node = freeze(FreezeVertexArgs {
                     id: root_vid,

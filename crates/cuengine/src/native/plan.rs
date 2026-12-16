@@ -3,21 +3,37 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::error::{CueEngineError, Result};
 use crate::module::{
     InstanceFailures, InstanceText, ModuleEvalOptions, PackageScope, SkippedDirectories,
     UnifySource,
 };
-use crate::error::{CueEngineError, Result};
 
 use super::directories::{Reporting, excluded_directories};
 use super::paths::{CuePath, PathError, parse_field_path, parse_path};
 
 /// The top-level field that holds the task graph when the caller names none.
-pub(crate) const DEFAULT_TASK_FIELD: &str = "tasks";
+pub const DEFAULT_TASK_FIELD: &str = "tasks";
+
+/// The extra information extracted from each instance.
+#[derive(Debug, Clone, Copy)]
+pub struct Extraction {
+    /// Whether source positions are extracted.
+    pub(crate) positions: bool,
+    /// Whether reference paths are extracted.
+    pub(crate) references: bool,
+}
+
+impl Extraction {
+    /// Whether anything is extracted, so origins must be tracked.
+    pub(crate) const fn any(self) -> bool {
+        self.positions || self.references
+    }
+}
 
 /// A validated module evaluation request.
 #[derive(Debug)]
-pub(crate) struct Plan {
+pub struct Plan {
     /// The absolute module root: instance keys and positions are relative to it.
     pub(crate) module_root: PathBuf,
     /// The absolute directory the evaluation starts at.
@@ -28,10 +44,8 @@ pub(crate) struct Plan {
     pub(crate) all_packages: bool,
     /// Whether the directories below `eval_dir` are evaluated too.
     pub(crate) recursive: bool,
-    /// Whether source positions are extracted.
-    pub(crate) with_meta: bool,
-    /// Whether reference paths are extracted.
-    pub(crate) with_references: bool,
+    /// What is extracted besides the values.
+    pub(crate) extraction: Extraction,
     /// Paths that must exist and be concrete in every instance.
     pub(crate) concrete: Vec<CuePath>,
     /// Paths to export instead of the whole instance.
@@ -101,8 +115,7 @@ impl Plan {
 
         if !options.unify.is_empty() && (package.is_empty() || options.recursive || all_packages) {
             return Err(with_hint(
-                "unify cannot be combined with a recursive or unnamed-package evaluation"
-                    .to_owned(),
+                "unify cannot be combined with a recursive or unnamed-package evaluation",
                 "unify needs a non-recursive evaluation of one named package",
             ));
         }
@@ -113,8 +126,10 @@ impl Plan {
             package: (!package.is_empty()).then_some(package),
             all_packages,
             recursive: options.recursive,
-            with_meta: options.with_meta,
-            with_references: options.with_references,
+            extraction: Extraction {
+                positions: options.with_meta,
+                references: options.with_references,
+            },
             concrete,
             export,
             presence,
@@ -148,8 +163,8 @@ impl Plan {
     }
 }
 
-fn with_hint(message: String, hint: &str) -> CueEngineError {
-    CueEngineError::configuration(format!("{message}. {hint}"))
+fn with_hint(message: impl AsRef<str>, hint: &str) -> CueEngineError {
+    CueEngineError::configuration(format!("{}. {hint}", message.as_ref()))
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {
@@ -165,10 +180,7 @@ fn parse_concrete(text: &str) -> Result<CuePath> {
     let hint =
         "concretePaths entries use CUE path syntax, for example \"config\" or \"config.database\"";
     if text.trim().is_empty() {
-        return Err(with_hint(
-            "concrete path must not be empty".to_owned(),
-            hint,
-        ));
+        return Err(with_hint("concrete path must not be empty", hint));
     }
     parse_path(text).map_err(|error| {
         with_hint(

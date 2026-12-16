@@ -24,7 +24,7 @@ pub(super) fn of_load_failure(
     if let LoaderError::ImportDiagnostic { positions, .. } = error {
         return positions
             .last()
-            .and_then(|(file, line, column)| import_at(file, *line, *column, module_root))
+            .and_then(|(file, line, column)| import_at(file, (*line, *column), module_root))
             .into_iter()
             .collect();
     }
@@ -71,9 +71,11 @@ pub(super) fn of_files(directory: &Path, module_root: &Path) -> Vec<Diagnostic> 
 /// The import written on `line` of `file`: the loader names the position of
 /// the import, and the path is read from the user's file rather than from the
 /// text of the error.
-fn import_at(file: &Path, line: u32, column: u32, module_root: &Path) -> Option<Diagnostic> {
+fn import_at(file: &Path, (line, column): (u32, u32), module_root: &Path) -> Option<Diagnostic> {
     let text = std::fs::read_to_string(file).ok()?;
-    let written = text.lines().nth(usize::try_from(line).ok()?.checked_sub(1)?)?;
+    let written = text
+        .lines()
+        .nth(usize::try_from(line).ok()?.checked_sub(1)?)?;
     let start = written.find('"')? + 1;
     let length = written.get(start..)?.find('"')?;
     let path = written.get(start..start + length)?;

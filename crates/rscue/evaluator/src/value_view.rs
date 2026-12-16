@@ -759,7 +759,9 @@ impl ValueView for EvalNode {
     }
     fn list_elem_reference(&self, index: usize) -> Span {
         match self {
-            Self::List { elem_references, .. } => elem_references
+            Self::List {
+                elem_references, ..
+            } => elem_references
                 .get(index)
                 .copied()
                 .unwrap_or_else(Span::dummy),

@@ -5,7 +5,7 @@ use rscue_core::{FieldInfo, ValueView, ValueViewExt};
 
 /// One step of a CUE path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Selector {
+pub enum Selector {
     /// A regular field (`name`, `"quoted-label"`).
     Field(String),
     /// A definition (`#Name`).
@@ -18,7 +18,7 @@ pub(crate) enum Selector {
 
 /// A path as the caller wrote it, with its parsed selectors.
 #[derive(Debug, Clone)]
-pub(crate) struct CuePath {
+pub struct CuePath {
     text: String,
     selectors: Vec<Selector>,
 }
@@ -48,7 +48,7 @@ impl CuePath {
 
 /// Why a path could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum PathError {
+pub enum PathError {
     /// The text is not a CUE path.
     #[error("{0}")]
     Invalid(String),
@@ -59,12 +59,15 @@ pub(crate) enum PathError {
 
 /// Parses `text` with CUE path syntax: selectors separated by `.`, quoted
 /// labels, list indices and definition or hidden labels.
-pub(crate) fn parse_path(text: &str) -> Result<CuePath, PathError> {
+pub fn parse_path(text: &str) -> Result<CuePath, PathError> {
     let mut reader = Reader::new(text);
     let mut selectors = Vec::new();
     reader.skip_spaces();
+    if reader.eof() {
+        return Err(PathError::Invalid("the path is empty".to_owned()));
+    }
     loop {
-        selectors.push(reader.selector(selectors.is_empty())?);
+        selectors.push(reader.selector()?);
         reader.skip_spaces();
         if reader.eof() {
             break;
@@ -93,7 +96,7 @@ pub(crate) fn parse_path(text: &str) -> Result<CuePath, PathError> {
 }
 
 /// Parses `text` and requires it to name regular fields only.
-pub(crate) fn parse_field_path(text: &str) -> Result<CuePath, PathError> {
+pub fn parse_field_path(text: &str) -> Result<CuePath, PathError> {
     let path = parse_path(text)?;
     if path
         .selectors
@@ -144,7 +147,7 @@ impl<'text> Reader<'text> {
         }
     }
 
-    fn selector(&mut self, first: bool) -> Result<Selector, PathError> {
+    fn selector(&mut self) -> Result<Selector, PathError> {
         match self.peek() {
             Some('"') => self.quoted().map(Selector::Field),
             Some('[') => self.index(),
@@ -156,7 +159,6 @@ impl<'text> Reader<'text> {
                 "unexpected {character:?} in {:?}",
                 self.text
             ))),
-            None if first => Err(PathError::Invalid("the path is empty".to_owned())),
             None => Err(PathError::Invalid("expected a selector".to_owned())),
         }
     }
@@ -235,7 +237,7 @@ fn classify_identifier(label: String) -> Selector {
 }
 
 /// What looking a path up in a value found.
-pub(crate) enum Lookup<'value> {
+pub enum Lookup<'value> {
     /// The path exists.
     Found(&'value dyn ValueView),
     /// The path does not exist, or only as an optional field.
@@ -244,7 +246,7 @@ pub(crate) enum Lookup<'value> {
 
 /// Looks `path` up in `value`: regular fields that are declared (an optional
 /// field does not exist), definitions, hidden fields and list elements.
-pub(crate) fn lookup<'value>(value: &'value dyn ValueView, path: &CuePath) -> Lookup<'value> {
+pub fn lookup<'value>(value: &'value dyn ValueView, path: &CuePath) -> Lookup<'value> {
     let mut current = value;
     for selector in path.selectors() {
         match step(current, selector) {
