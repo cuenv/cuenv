@@ -861,6 +861,22 @@
         releaseCraneLib = (crane.mkLib pkgs).overrideToolchain releaseToolchain;
         releaseDepsCraneLib = pinDepsVersions { } releaseCraneLib;
         releaseCargoZigbuild = pkgsUnstable.cargo-zigbuild.override { zig = pkgs.zig; };
+        # What a scanner needs from a release binary: `cargo auditable` embeds
+        # the dependency list, and this check reads it back the way a scanner
+        # does, so a build that loses it fails instead of shipping a binary
+        # that scanners report as having no Rust dependencies.
+        releaseAuditTools = [ pkgs.rust-audit-info pkgs.jq ];
+        releaseAuditDataCheck = ''
+          rust-audit-info "$out/bin/cuenv" > "$TMPDIR/audit-data.json" || {
+            echo "The release binary carries no cargo-auditable dependency data" >&2
+            exit 1
+          }
+          jq -e '(.packages | length) > 100 and any(.packages[]; .name == "cuenv" and .root == true)' \
+            "$TMPDIR/audit-data.json" > /dev/null || {
+            echo "The release binary's cargo-auditable dependency data does not describe cuenv" >&2
+            exit 1
+          }
+        '';
         releaseTargets = {
           linux-x64 = {
             rust = "x86_64-unknown-linux-gnu";
@@ -875,7 +891,14 @@
         };
         releaseBinary = arch: target:
           let
-            releaseCargoCommand = "cargo zigbuild --release --locked --package cuenv --target ${target.rust}.2.17";
+            # `cargo auditable` embeds the resolved dependency list in the
+            # binary (the `.dep-v0` section), which is all `trivy`, `grype`,
+            # `cargo audit bin` and friends can read: without it they report
+            # no Rust dependencies at all. It must precede the subcommand
+            # (`cargo zigbuild auditable` is not accepted), and the
+            # dependency derivation runs the identical command so Cargo
+            # reuses its artifacts.
+            releaseCargoCommand = "cargo auditable zigbuild --release --locked --package cuenv --target ${target.rust}.2.17";
             # Fixed paths: zig and cargo-zigbuild hand these to cargo (linker
             # and C compiler wrappers, build script environment), and a path
             # that changes per build makes every cached dependency stale.
@@ -894,7 +917,8 @@
             releaseCargoArtifacts = releaseDepsCraneLib.buildDepsOnly (cargoArtifactsArgs // {
               pname = "cuenv-release-deps-${arch}";
               strictDeps = true;
-              nativeBuildInputs = [ pkgs.pkg-config pkgs.zig releaseCargoZigbuild ];
+              nativeBuildInputs = [ pkgs.pkg-config pkgs.zig releaseCargoZigbuild pkgs.cargo-auditable ];
+              CARGO_AUDITABLE_IGNORE_UNSUPPORTED = "1";
               doCheck = false;
               buildPhaseCargoCommand = ''
                 ${releaseZigEnv}
@@ -906,7 +930,8 @@
             inherit src version;
             pname = "cuenv-release-${arch}";
             strictDeps = true;
-            nativeBuildInputs = [ pkgs.zig releaseCargoZigbuild ];
+            nativeBuildInputs = [ pkgs.zig releaseCargoZigbuild pkgs.cargo-auditable ] ++ releaseAuditTools;
+            CARGO_AUDITABLE_IGNORE_UNSUPPORTED = "1";
             cargoArtifacts = releaseCargoArtifacts;
             doInstallCargoArtifacts = false;
             doCheck = false;
@@ -926,6 +951,7 @@
             doInstallCheck = true;
             installCheckPhase = ''
               ${cuenv}/bin/cuenv release verify "$out/bin/cuenv"
+              ${releaseAuditDataCheck}
             '';
           };
         # The macOS binary targets macOS 11, which nixpkgs' default (14) would
@@ -940,8 +966,12 @@
           preBuild = releaseDarwinTarget;
           pname = "cuenv-release-deps-darwin-arm64";
           cargoExtraArgs = cuenvPackageCargoExtraArgs;
+          nativeBuildInputs = depsOnlyCommonArgs.nativeBuildInputs ++ [ pkgs.cargo-auditable ];
+          CARGO_AUDITABLE_IGNORE_UNSUPPORTED = "1";
           doCheck = false;
-          buildPhaseCargoCommand = "cargoWithProfile build ${cuenvPackageCargoExtraArgs}";
+          # The same `cargo auditable` command as the package, so Cargo reuses
+          # these artifacts (see `releaseBinary`).
+          buildPhaseCargoCommand = "cargo auditable build --release ${cuenvPackageCargoExtraArgs}";
         });
         releaseDarwinBinary = craneLib.buildPackage (commonArgs // {
           preBuild = releaseDarwinTarget;
@@ -950,7 +980,9 @@
           pname = "cuenv-release-darwin-arm64";
           inherit version;
           doCheck = false;
-          nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.darwin.cctools ];
+          nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.darwin.cctools pkgs.cargo-auditable ] ++ releaseAuditTools;
+          CARGO_AUDITABLE_IGNORE_UNSUPPORTED = "1";
+          cargoBuildCommand = "cargo auditable build --release";
           postInstall = ''
             libiconv="$(otool -L "$out/bin/cuenv" | awk '/libiconv\.2\.dylib/ {print $1; exit}')"
             if [[ "$libiconv" == /nix/store/* ]]; then
@@ -976,6 +1008,7 @@
               exit 1
             fi
             ${cuenv}/bin/cuenv release verify "$out/bin/cuenv"
+            ${releaseAuditDataCheck}
             "$out/bin/cuenv" --version
           '';
         });

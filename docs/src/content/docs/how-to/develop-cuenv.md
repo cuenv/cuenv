@@ -313,6 +313,18 @@ and the check `cuenv-release-darwin-arm64`. Its build refuses a binary that load
 from `/nix/store` or targets above macOS 11. The `darwin` pipeline builds that
 check after merge and on demand.
 
+Every release binary is built with `cargo auditable` (`cargo auditable zigbuild`
+on Linux), which embeds the resolved dependency list in the executable's
+`.dep-v0` section. Binary scanners such as Trivy, Grype and `cargo audit bin`
+read that section; a Rust binary without it shows them no Rust dependencies, so
+they cannot tell whether it ships a vulnerable crate. The install check of
+each release output reads the list back with `rust-audit-info` and fails the
+build when the section is missing or does not describe `cuenv`. To look at it
+yourself, run `rust-audit-info path/to/cuenv`, or scan the binary with
+`trivy rootfs path/to/directory-with-cuenv`. The scanner reports advisories for
+every crate the binary links, including the ones `.cargo/audit.toml` accepts
+with a named blocking chain.
+
 The `cuenv-release` workflow builds every binary with these outputs:
 `.github/scripts/release-build.sh` runs `nix build .#release-<arch>` and then
 repeats the loader, glibc, deployment-target and `/nix/store` checks and the

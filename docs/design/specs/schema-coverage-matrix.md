@@ -197,7 +197,10 @@ on demand. `cargo.build` cross-compiles `linux-arm64` on the x86 runner, because
 a `runners.arch` entry names the job's runner, not necessarily its target's
 hardware. `ci.github.execution: "direct"` runs a task without `cuenv task`, which
 `cargo.build` uses so its jobs need no `build.cuenv` or 1Password token. The manual
-`release-dry-run` pipeline runs those builds without publishing. The `checks`
+`release-dry-run` pipeline runs those builds without publishing. Every release binary is
+built with `cargo auditable` so it embeds its dependency list (`.dep-v0`), and each
+release output's install check reads it back with `rust-audit-info`; binary scanners
+(Trivy, Grype, `cargo audit bin`) see no Rust dependencies without it. The `checks`
 group covers every `x86_64-linux` flake check except `cuenv`, which is the same
 derivation as the package and is built, with its install-check smoke test, by the
 `sync-check` pipeline's `nix build .#cuenv` bootstrap on every trigger of the `ci`
