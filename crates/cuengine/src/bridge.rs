@@ -659,6 +659,9 @@ pub fn evaluate_module(
     options: Option<&ModuleEvalOptions>,
 ) -> Result<ModuleResult> {
     tracing::info!("Starting module-wide CUE evaluation");
+    if std::env::var_os("CUENGINE_NATIVE").is_some() {
+        return crate::native::evaluate_module(module_root, package_name, options);
+    }
     let start_time = Instant::now();
     let timeout = evaluation_timeout()?;
 
