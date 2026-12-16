@@ -41,7 +41,7 @@ const BATCH_SIZE: usize = 48;
 ///
 /// Returns a configuration error for an invalid option and a CUE parse error
 /// for instances that cannot be evaluated, depending on the failure policy.
-pub(crate) fn evaluate_module(
+pub fn evaluate_module(
     module_root: &Path,
     package_name: &str,
     options: Option<&crate::bridge::ModuleEvalOptions>,
