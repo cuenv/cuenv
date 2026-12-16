@@ -12,6 +12,8 @@ mod paths;
 mod plan;
 mod refs;
 mod render;
+mod sources;
+mod standalone;
 mod unify;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -31,6 +33,8 @@ use directories::{
     DirectoryWalk, is_loadable_cue_file, recursive_directories, relative_slash_path,
 };
 use paths::{Lookup, lookup, parse_path};
+pub(crate) use sources::instance_sources_with;
+pub(crate) use standalone::{evaluate_cue_file, module_dependency_version};
 use plan::Plan;
 use render::{ValueError, concreteness_errors, hard_errors, render_errors};
 

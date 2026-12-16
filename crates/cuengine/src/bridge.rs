@@ -1110,6 +1110,9 @@ fn process_bridge_json<T: DeserializeOwned>(
 ///
 /// Returns an error if the file cannot be loaded, evaluated, or exported.
 pub fn evaluate_cue_file(file_path: &Path) -> Result<serde_json::Value> {
+    if std::env::var_os("CUENGINE_NATIVE").is_some() {
+        return crate::native::evaluate_cue_file(file_path);
+    }
     const FUNCTION_NAME: &str = "cue_eval_file";
     let path = path_to_cstring(file_path, FUNCTION_NAME, "file path")?;
     let timeout = evaluation_timeout()?;
@@ -1155,6 +1158,9 @@ pub fn module_dependency_version(
     module_root: &Path,
     dependency_path: &str,
 ) -> Result<ModuleDependencyVersion> {
+    if std::env::var_os("CUENGINE_NATIVE").is_some() {
+        return crate::native::module_dependency_version(module_root, dependency_path);
+    }
     const FUNCTION_NAME: &str = "cue_module_dependency_version";
     let c_module_root = path_to_cstring(module_root, FUNCTION_NAME, "module root")?;
     let c_dependency_path = str_to_cstring(dependency_path, FUNCTION_NAME, "dependency path")?;
@@ -1216,6 +1222,9 @@ pub fn instance_sources_with(
     directory: &Path,
     request: SourcesRequest<'_>,
 ) -> Result<InstanceSources> {
+    if std::env::var_os("CUENGINE_NATIVE").is_some() {
+        return crate::native::instance_sources_with(module_root, directory, request);
+    }
     const FUNCTION_NAME: &str = "cue_instance_sources";
     let c_module_root = path_to_cstring(module_root, FUNCTION_NAME, "module root")?;
     let c_directory = path_to_cstring(directory, FUNCTION_NAME, "directory")?;
