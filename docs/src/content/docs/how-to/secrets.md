@@ -65,10 +65,13 @@ cuenv reads every 1Password secret with the `op` CLI, so `op` must be installed
 wherever cuenv runs, on laptops and CI runners alike. cuenv runs `op whoami`
 once before the first read and `op read` for each reference.
 
-For CI, install `op` on the runner, provide the `OP_SERVICE_ACCOUNT_TOKEN`
-environment variable from the CI secret store (the CLI reads it itself), and
-resolve the cuenv environment with the production environment selected.
-`cuenv secrets setup onepassword` checks both before the pipeline starts:
+For CI, `op` must be on the runner and `OP_SERVICE_ACCOUNT_TOKEN` must come
+from the CI secret store (the CLI reads it itself). The generated GitHub
+workflows add a `1password/install-cli-action` step for you when the
+`#OnePassword` contributor is active; on other providers, install `op`
+yourself. `cuenv secrets setup onepassword` checks both before the pipeline
+starts, then resolve the cuenv environment with the production environment
+selected:
 
 ```bash
 cuenv secrets setup onepassword

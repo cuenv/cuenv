@@ -401,11 +401,12 @@ Example: [`examples/ci-namespace-cache`](https://github.com/cuenv/cuenv/tree/mai
 
 ### `#OnePassword` — 1Password secret resolution
 
-- **CUE id:** `1password` (task `1password.setup`) · **Compiled IR id:** `cuenv:contributor:1password.setup`
-- **Stage:** Setup (priority **20**)
+- **CUE id:** `1password` (tasks `1password.install` and `1password.setup`) · **Compiled IR ids:** `cuenv:contributor:1password.install`, `cuenv:contributor:1password.setup`
+- **Stage:** Setup (install priority **19**, setup priority **20**)
 - **Activates when:** the pipeline environment contains 1Password references (`secretsProvider: ["onepassword"]`)
-- **Dependencies:** `cuenv.setup` (the 1Password setup runs `cuenv secrets setup onepassword`, so cuenv must already be installed)
-- **Command:** `cuenv secrets setup onepassword`, with `OP_SERVICE_ACCOUNT_TOKEN` injected. It checks that the `op` CLI is installed and that the token works; it installs nothing, so the runner image or an earlier step must provide `op`.
+- **Dependencies:** both tasks depend on `cuenv.setup` (the setup runs `cuenv secrets setup onepassword`, so cuenv must already be installed), and the setup also depends on `1password.install`. Jobs that skip the cuenv install, such as direct-execution jobs, skip both.
+- **Install (GitHub Actions only):** runs `1password/install-cli-action`, pinned to a commit SHA, because cuenv reads every 1Password secret with the `op` CLI. Other CI providers have no install step, so their runners must provide `op`.
+- **Command:** `cuenv secrets setup onepassword`, with `OP_SERVICE_ACCOUNT_TOKEN` injected. It checks that `op` runs and that the token works; it installs nothing itself.
 
 ```cue
 package examples

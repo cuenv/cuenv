@@ -11,7 +11,7 @@
 // Runtime Contributors:
 //   - #Nix: Installs upstream Nix
 //   - #Cuenv: Installs or builds cuenv (multiple modes: release, git, nix, homebrew)
-//   - #OnePassword: Checks the 1Password `op` CLI and service account token
+//   - #OnePassword: Installs (GitHub) and checks the 1Password `op` CLI and service account token
 //   - #Infisical: Validates Infisical REST API credentials for secret resolution
 //
 // Opt-in Contributors (not in #DefaultContributors):
