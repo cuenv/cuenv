@@ -291,28 +291,12 @@ pub enum SyncCommands {
 /// Secrets subcommands for managing secret providers.
 #[derive(Subcommand, Debug, Clone)]
 pub enum SecretsCommands {
-    /// Set up a secret provider (download required components).
-    #[command(about = "Set up a secret provider (download required components)")]
+    /// Check that a secret provider is ready to use.
+    #[command(about = "Check that a secret provider is ready to use")]
     Setup {
         /// Provider to set up.
         #[arg(help = "Provider to set up", value_enum)]
         provider: SecretsProvider,
-        /// Override the default WASM URL (for providers that use a WASM setup step).
-        #[arg(
-            long,
-            help = "Override the default WASM URL (for providers that use a WASM setup step); requires --wasm-sha256",
-            value_name = "URL",
-            requires = "wasm_sha256"
-        )]
-        wasm_url: Option<String>,
-        /// SHA-256 (hex) the module at `--wasm-url` must have.
-        #[arg(
-            long,
-            help = "SHA-256 (hex) the module at --wasm-url must have; setup fails if it does not match",
-            value_name = "HEX",
-            requires = "wasm_url"
-        )]
-        wasm_sha256: Option<String>,
     },
 }
 
@@ -735,7 +719,7 @@ impl InfrastructureCommands {
 /// Supported secret providers that require setup.
 #[derive(ValueEnum, Clone, Copy, Debug)]
 pub enum SecretsProvider {
-    /// 1Password (downloads WASM SDK for HTTP mode).
+    /// 1Password (checks that the `op` CLI is installed and authenticated).
     Onepassword,
     /// Infisical (checks REST API authentication environment).
     Infisical,

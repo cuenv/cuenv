@@ -61,11 +61,17 @@ op signin
 cuenv env print
 ```
 
-For CI, provide the `OP_SERVICE_ACCOUNT_TOKEN` environment variable from the CI
-secret store and resolve the cuenv environment with the production environment
-selected:
+cuenv reads every 1Password secret with the `op` CLI, so `op` must be installed
+wherever cuenv runs, on laptops and CI runners alike. cuenv runs `op whoami`
+once before the first read and `op read` for each reference.
+
+For CI, install `op` on the runner, provide the `OP_SERVICE_ACCOUNT_TOKEN`
+environment variable from the CI secret store (the CLI reads it itself), and
+resolve the cuenv environment with the production environment selected.
+`cuenv secrets setup onepassword` checks both before the pipeline starts:
 
 ```bash
+cuenv secrets setup onepassword
 cuenv exec -e production -- printenv API_KEY
 ```
 

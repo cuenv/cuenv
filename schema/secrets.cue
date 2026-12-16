@@ -4,7 +4,7 @@ package schema
 // Mode is auto-negotiated based on environment variables:
 // - AWS: AWS CLI standard credential and region chain
 // - GCP: HTTPS API; token from GOOGLE_OAUTH_ACCESS_TOKEN, otherwise gcloud ADC
-// - 1Password: OP_SERVICE_ACCOUNT_TOKEN → HTTP, otherwise CLI
+// - 1Password: `op` CLI (OP_SERVICE_ACCOUNT_TOKEN in CI, a signed-in session locally)
 // - Vault: schema only; no resolver is registered yet
 // - Infisical: Universal Auth, OIDC Auth (identity ID + JWT) or INFISICAL_TOKEN → HTTP
 //

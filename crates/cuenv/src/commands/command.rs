@@ -330,14 +330,10 @@ pub enum Command {
         /// - `Some(vec!["bun"])`: re-resolve only specified tools
         update_tools: Option<Vec<String>>,
     },
-    /// Set up a secrets provider for runtime secret resolution.
+    /// Check that a secrets provider is ready for runtime secret resolution.
     SecretsSetup {
-        /// The secrets provider to configure.
+        /// The secrets provider to check.
         provider: crate::cli::SecretsProvider,
-        /// Custom WASM plugin URL for the provider.
-        wasm_url: Option<String>,
-        /// SHA-256 (hex) the module at `wasm_url` must have.
-        wasm_sha256: Option<String>,
     },
     /// Activate OCI runtime binaries.
     RuntimeOciActivate,
