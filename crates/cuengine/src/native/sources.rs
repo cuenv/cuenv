@@ -253,8 +253,7 @@ impl Reader<'_> {
     fn module_of(&self, package: &LoadedPackage) -> String {
         let vendored = module_relative(self.module_root, &package.dir).is_some_and(|relative| {
             let mut parts = relative.split('/');
-            parts.next() == Some("cue.mod")
-                && matches!(parts.next(), Some("pkg" | "gen" | "usr"))
+            parts.next() == Some("cue.mod") && matches!(parts.next(), Some("pkg" | "gen" | "usr"))
         });
         if vendored {
             return String::new();

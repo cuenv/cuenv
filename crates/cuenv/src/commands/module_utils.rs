@@ -434,9 +434,7 @@ mod tests {
         let native = "No instances could be evaluated:\napp: ci.pipelines.default.tasks.0.\
                       _cuenvInputCheck.\"../content/articles/**\": an input cannot leave the \
                       project directory:\n    ./schema/tasks.cue:324:22";
-        assert!(
-            with_input_hints(native.to_string()).contains("is `content/articles/**` from the"),
-        );
+        assert!(with_input_hints(native.to_string()).contains("is `content/articles/**` from the"),);
         let outside = raw.replace("../content", "../../outside");
         assert!(
             with_input_hints(outside).contains("leaves the CUE module"),
