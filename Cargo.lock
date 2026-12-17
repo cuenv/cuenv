@@ -1615,6 +1615,7 @@ dependencies = [
  "hex",
  "miette",
  "proptest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.1",

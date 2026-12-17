@@ -33,6 +33,13 @@ use cuenv_core::Result;
 ///
 /// Returns error if pipeline execution fails, export fails, or configuration is invalid.
 pub async fn execute_ci(args: CiArgs) -> Result<()> {
+    // Harden any inherited --report-fd immediately before CUE evaluation,
+    // autosync recovery, hooks, or tasks can spawn child processes.
+    #[cfg(unix)]
+    if let Some(fd) = args.report_fd {
+        cuenv_ci::executor::harden_report_fd(fd)?;
+    }
+
     // CI evaluates every project on its own; bring scripts.gen.cue, which is
     // not committed, up to date first.
     if let Ok(cwd) = std::env::current_dir() {

@@ -24,11 +24,16 @@
 
 mod changed_files;
 mod ci_provider;
+/// Generic file-backed CI provider (`--context-file`).
+pub mod context_file;
 /// The git checkout a provider runs in, read in process.
 pub mod git;
 /// Fallback provider for running CI pipelines locally.
 pub mod local;
 
+pub use context_file::{
+    BaseCompareMode, CONTEXT_FILE_VERSION, ContextFileProvider, UnresolvableBasePolicy,
+};
 pub use local::LocalProvider;
 
 pub use changed_files::{ChangedFiles, NoBase};

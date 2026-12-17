@@ -477,10 +477,12 @@ schema.#Project & {
 				inputs:  ["Cargo.toml"]
 			}
 
-			"schema-docs-check": #host & {
-				command: "bash"
-				args:    ["scripts/check-schema-docs.sh"]
-				inputs:  _schemaDocsInputs
+			"schema-docs-check": schema.#Task & {
+				// Checks schema coverage, docs, skills, and Quint specs against checkout files.
+				hermetic: false
+				command:  "bash"
+				args:     ["scripts/check-schema-docs.sh"]
+				inputs:   _schemaDocsInputs
 			}
 
 			// The flake's derivation paths as a task exec root sees them: only

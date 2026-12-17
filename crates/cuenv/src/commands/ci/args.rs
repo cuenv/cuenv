@@ -74,6 +74,35 @@ pub struct CiArgs {
     /// Deterministic task shard in `<INDEX>/<TOTAL>` format (1-indexed, e.g. `1/4`).
     #[arg(long, value_name = "INDEX/TOTAL", conflicts_with = "export")]
     pub shard: Option<cuenv_ci::executor::ShardSpec>,
+
+    /// Path to a JSON CI context file describing commit, ref, and base policy.
+    ///
+    /// Explicitly selects `ContextFileProvider` instead of auto-detecting
+    /// Buildkite, GitHub Actions, or local git state.
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["export", "from"])]
+    pub context_file: Option<PathBuf>,
+
+    /// Write a strict atomic JSON pipeline report to this path.
+    ///
+    /// Requires single-project scope, refuses symlink destinations, and fails
+    /// the command if writing or syncing the report fails.
+    #[cfg_attr(
+        unix,
+        arg(long, value_name = "PATH", conflicts_with_all = ["export", "dry_run", "report_fd"])
+    )]
+    #[cfg_attr(
+        not(unix),
+        arg(long, value_name = "PATH", conflicts_with_all = ["export", "dry_run"])
+    )]
+    pub report_output: Option<PathBuf>,
+
+    /// Write a strict JSON pipeline report once to this inherited file descriptor.
+    ///
+    /// Immediately applies `FD_CLOEXEC` and (on Linux) `PR_SET_DUMPABLE=0`
+    /// before CUE evaluation, hooks, or tasks run.
+    #[cfg(unix)]
+    #[arg(long, value_name = "FD", conflicts_with_all = ["export", "dry_run", "report_output"])]
+    pub report_fd: Option<i32>,
 }
 
 impl CiArgs {
@@ -188,8 +217,72 @@ mod tests {
     }
 
     #[test]
-    fn test_pipeline_name_default() {
-        let args = CiArgs {
+    fn context_file_and_strict_report_flag_conflicts() {
+        use clap::Parser;
+
+        // --context-file works on its own and conflicts with --export and --from
+        let parsed = ParseCiArgs::try_parse_from(["cuenv", "--context-file", "ctx.json"]).unwrap();
+        assert_eq!(parsed.ci.context_file, Some(PathBuf::from("ctx.json")));
+        assert!(
+            ParseCiArgs::try_parse_from([
+                "cuenv",
+                "--context-file",
+                "ctx.json",
+                "--export",
+                "buildkite"
+            ])
+            .is_err()
+        );
+        assert!(
+            ParseCiArgs::try_parse_from(["cuenv", "--context-file", "ctx.json", "--from", "main"])
+                .is_err()
+        );
+
+        // --report-output works and conflicts with --export and --dry-run
+        let parsed =
+            ParseCiArgs::try_parse_from(["cuenv", "--report-output", "report.json"]).unwrap();
+        assert_eq!(parsed.ci.report_output, Some(PathBuf::from("report.json")));
+        assert!(
+            ParseCiArgs::try_parse_from([
+                "cuenv",
+                "--report-output",
+                "report.json",
+                "--export",
+                "buildkite"
+            ])
+            .is_err()
+        );
+        assert!(
+            ParseCiArgs::try_parse_from(["cuenv", "--report-output", "report.json", "--dry-run"])
+                .is_err()
+        );
+
+        #[cfg(unix)]
+        {
+            let parsed = ParseCiArgs::try_parse_from(["cuenv", "--report-fd", "5"]).unwrap();
+            assert_eq!(parsed.ci.report_fd, Some(5));
+            assert!(
+                ParseCiArgs::try_parse_from([
+                    "cuenv",
+                    "--report-fd",
+                    "5",
+                    "--report-output",
+                    "report.json"
+                ])
+                .is_err()
+            );
+            assert!(
+                ParseCiArgs::try_parse_from(["cuenv", "--report-fd", "5", "--export", "buildkite"])
+                    .is_err()
+            );
+            assert!(
+                ParseCiArgs::try_parse_from(["cuenv", "--report-fd", "5", "--dry-run"]).is_err()
+            );
+        }
+    }
+
+    fn base_args() -> CiArgs {
+        CiArgs {
             pipeline: None,
             all: false,
             export: None,
@@ -202,65 +295,37 @@ mod tests {
             path: ".".to_string(),
             package: "cuenv".to_string(),
             shard: None,
-        };
+            context_file: None,
+            report_output: None,
+            #[cfg(unix)]
+            report_fd: None,
+        }
+    }
+
+    #[test]
+    fn test_pipeline_name_default() {
+        let args = base_args();
         assert_eq!(args.pipeline_name(), "default");
     }
 
     #[test]
     fn test_pipeline_name_explicit() {
-        let args = CiArgs {
-            pipeline: Some("release".to_string()),
-            all: false,
-            export: None,
-            output: None,
-            jobs: 0,
-            from: None,
-            dry_run: false,
-            plan_format: None,
-            environment: None,
-            path: ".".to_string(),
-            package: "cuenv".to_string(),
-            shard: None,
-        };
+        let mut args = base_args();
+        args.pipeline = Some("release".to_string());
         assert_eq!(args.pipeline_name(), "release");
     }
 
     #[test]
     fn test_effective_jobs_default() {
-        let args = CiArgs {
-            pipeline: None,
-            all: false,
-            export: None,
-            output: None,
-            jobs: 0,
-            from: None,
-            dry_run: false,
-            plan_format: None,
-            environment: None,
-            path: ".".to_string(),
-            package: "cuenv".to_string(),
-            shard: None,
-        };
+        let args = base_args();
         // Should return num_cpus, which is at least 1
         assert!(args.effective_jobs() >= 1);
     }
 
     #[test]
     fn test_effective_jobs_explicit() {
-        let args = CiArgs {
-            pipeline: None,
-            all: false,
-            export: None,
-            output: None,
-            jobs: 8,
-            from: None,
-            dry_run: false,
-            plan_format: None,
-            environment: None,
-            path: ".".to_string(),
-            package: "cuenv".to_string(),
-            shard: None,
-        };
+        let mut args = base_args();
+        args.jobs = 8;
         assert_eq!(args.effective_jobs(), 8);
     }
 

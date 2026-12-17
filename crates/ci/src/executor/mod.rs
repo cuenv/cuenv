@@ -22,8 +22,12 @@ pub use config::CIExecutorConfig;
 pub use orchestrator::{RunCiRequest, ShardSpec, TaskSelection, run_ci};
 pub use pipeline_result::PipelineResult;
 pub use plan_output::{PlanFormat, PlanOutput, PlannedProject};
+pub use reporting::ReportSink;
 pub use runner::TaskOutput;
 pub use secrets::{EnvSecretResolver, MockSecretResolver, SaltConfig, SecretResolver};
+
+#[cfg(unix)]
+pub use crate::report::json::harden_report_fd;
 
 pub use crate::error::ExecutorError;
 
