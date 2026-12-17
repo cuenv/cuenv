@@ -380,8 +380,11 @@ mod tests {
         let tree = editor.write()?;
         let parents = repo.head_id().ok().map(gix::Id::detach);
         let commit = repo.commit("HEAD", message, tree, parents)?;
-        repo.index_from_tree(&tree)?
-            .write(gix::index::write::Options::default())?;
+        let index = repo.index_from_tree(&tree)?;
+        index.write_to(
+            fs::File::create(index.path())?,
+            gix::index::write::Options::default(),
+        )?;
         Ok(commit.to_string())
     }
 
