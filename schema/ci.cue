@@ -438,8 +438,10 @@ package schema
 #PipelineMode: "thin" | "expanded"
 
 // CI provider names for workflow generation
-// Used to specify which CI providers should emit workflow manifests
-#CIProvider: "github" | "buildkite" | "gitlab"
+// Used to specify which CI providers should emit workflow manifests.
+// "tartan" marks a pipeline that a forge runs natively with
+// `cuenv ci --context-file`; `cuenv sync ci` writes nothing for it.
+#CIProvider: "github" | "buildkite" | "gitlab" | "tartan"
 
 // Per-event cancel-in-progress map for workflow concurrency
 #CancelInProgressByEvent: {

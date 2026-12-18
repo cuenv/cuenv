@@ -104,8 +104,12 @@ struct BuildkiteSyncRequest<'request> {
 /// CI providers with implemented `cuenv sync ci` emitters.
 const SUPPORTED_SYNC_PROVIDERS: &[&str] = &["github", "buildkite"];
 
+/// CI providers that run pipelines natively from the repository, so
+/// `cuenv sync ci` has no file to write for them.
+const NATIVE_CI_PROVIDERS: &[&str] = &["tartan"];
+
 /// CI providers recognized by the schema, including schema-only providers.
-const KNOWN_CI_PROVIDERS: &[&str] = &["github", "buildkite", "gitlab"];
+const KNOWN_CI_PROVIDERS: &[&str] = &["github", "buildkite", "gitlab", "tartan"];
 
 /// Validate provider names against known providers.
 ///
@@ -120,6 +124,8 @@ fn validate_providers(providers: &[String]) -> Result<(Vec<String>, Vec<String>)
     for p in providers {
         if SUPPORTED_SYNC_PROVIDERS.contains(&p.as_str()) {
             valid.push(p.clone());
+        } else if NATIVE_CI_PROVIDERS.contains(&p.as_str()) {
+            // Nothing to generate: the forge reads the pipeline itself.
         } else if KNOWN_CI_PROVIDERS.contains(&p.as_str()) {
             unsupported.push(p.clone());
         } else {
@@ -226,6 +232,14 @@ pub async fn execute_sync_ci(
     let (valid_providers, warnings) = validate_providers(&providers)?;
     for warning in &warnings {
         tracing::warn!("{}", warning);
+    }
+
+    if valid_providers.is_empty()
+        && providers
+            .iter()
+            .all(|p| NATIVE_CI_PROVIDERS.contains(&p.as_str()))
+    {
+        return Ok("No CI workflow files to generate for native providers.".to_string());
     }
 
     if valid_providers.is_empty() {

@@ -548,6 +548,7 @@ provider; do not treat the non-GitHub paths as production-ready.
 | Buildkite | Partial | `buildkite` | **Partial** (export-focused) |
 | GitLab | Rejected (no emitter) | `gitlab` accepted by the flag, but no emitter | **Schema-only** |
 | CircleCI | — | `circleci` flag present | Export flag only |
+| Tartan | Nothing to write | Not needed | **Native** (the forge runs `cuenv ci --context-file`) |
 
 This reconciles with the [CLI reference](/reference/cli/) note on `cuenv ci` and
 the [schema status](/reference/schema/status/) page: GitHub CI sync is the
@@ -589,6 +590,11 @@ ci: {
 	}
 }
 ```
+
+A pipeline whose providers leave out `github` gets no GitHub workflow. Use
+`providers: ["tartan"]` for a pipeline that only a Tartan forge runs: Tartan
+reads it from the repository and runs `cuenv ci --context-file`, so
+`cuenv sync ci` writes nothing for it.
 
 ### Workflow run name, permissions, and concurrency
 
