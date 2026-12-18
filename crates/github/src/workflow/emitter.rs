@@ -1727,17 +1727,13 @@ impl GitHubActionsEmitter {
 
         let workflow_path = format!(".github/workflows/{workflow_filename}");
 
-        // Negated filters stay after every positive one: GitHub applies
-        // path filters in order, so a `!pattern` only drops what came before.
-        let (negated, mut result): (Vec<String>, Vec<String>) = paths
-            .iter()
-            .cloned()
-            .partition(|path| path.starts_with('!'));
-        if !result.contains(&workflow_path) {
-            result.push(workflow_path);
+        if paths.contains(&workflow_path) {
+            return paths.to_vec();
         }
+
+        let mut result = paths.to_vec();
+        result.push(workflow_path);
         result.sort();
-        result.extend(negated);
         result
     }
 

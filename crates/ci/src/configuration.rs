@@ -115,26 +115,23 @@ impl ConfigurationSources {
 /// The path filters under which a workflow must start for a change to a
 /// project's configuration, relative to the module root.
 ///
-/// A directory that contributes `.cue` files is emitted as `<dir>/*.cue`,
-/// so that adding a file to it does not change the generated workflow. An
-/// `@embed` path is emitted as itself, and a glob as the directory it is
+/// Each file of the instance is emitted as itself: only the files the
+/// loader puts in the project's package, so another package's `.cue` file
+/// beside them (a forge's `tartan.cue` at the module root, say) starts
+/// nothing. A file joining the instance, leaving it, or changing package
+/// changes this list, so `cuenv sync ci --check` fails until the workflow is
+/// regenerated, and the regenerated workflow file is itself a trigger path.
+/// An `@embed` path is emitted as itself, and a glob as the directory it is
 /// rooted in. A segment GitHub's filter syntax would read as a pattern cuts
 /// the path at its parent.
 #[must_use]
 pub fn trigger_paths(sources: &InstanceSources) -> BTreeSet<String> {
-    let directories = contributing_directories(sources);
-
     let mut paths = BTreeSet::from(["cue.mod/**".to_string()]);
-    for directory in &directories {
-        let segments = segments(directory);
+    for file in &sources.files {
+        let segments = segments(Path::new(file));
         let literal = literal_segments(&segments);
-        if literal.len() == segments.len() {
-            let files = if literal.is_empty() {
-                "*.cue".to_string()
-            } else {
-                format!("{}/*.cue", literal.join("/"))
-            };
-            paths.insert(files);
+        if literal.len() == segments.len() && !literal.is_empty() {
+            paths.insert(literal.join("/"));
         } else {
             paths.insert(directory_filter(&literal));
         }
@@ -288,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn trigger_paths_name_directories_so_a_new_file_does_not_change_the_workflow() {
+    fn trigger_paths_name_the_instance_files_and_not_other_packages() {
         let paths = trigger_paths(&sources(
             &["env.cue", "base.cue", "app/env.cue", "shared/names.cue"],
             &["nix/source-files.json", "app/config/*.yaml", "**/*.json"],
@@ -298,14 +295,17 @@ mod tests {
             paths.into_iter().collect::<Vec<_>>(),
             [
                 "**",
-                "*.cue",
-                "app/*.cue",
                 "app/config/**",
+                "app/env.cue",
+                "base.cue",
                 "cue.mod/**",
+                "env.cue",
                 "nix/source-files.json",
-                "shared/*.cue",
+                "shared/names.cue",
             ]
         );
+        // No directory glob: a `tartan.cue` of another package beside
+        // `env.cue` does not start the workflow.
     }
 
     #[test]

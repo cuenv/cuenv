@@ -295,19 +295,3 @@ fn pull_request_detailed_config_controls_types_branches_paths_and_paths_ignore()
         serde_yaml::Value::Sequence(vec![serde_yaml::Value::String("main".to_string())])
     );
 }
-
-#[test]
-fn test_build_trigger_paths_keeps_negations_last() {
-    let paths = vec![
-        "*.cue".to_string(),
-        "!tartan.cue".to_string(),
-        "app/**".to_string(),
-    ];
-
-    let result = GitHubActionsEmitter::build_trigger_paths(&paths, "ci.yml");
-
-    assert_eq!(
-        result,
-        ["*.cue", ".github/workflows/ci.yml", "app/**", "!tartan.cue"]
-    );
-}

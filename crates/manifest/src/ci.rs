@@ -1172,10 +1172,6 @@ pub struct CI {
     /// Contributors that inject tasks into build phases
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contributors: Vec<Contributor>,
-    /// Files whose changes never start a workflow, even where derived
-    /// trigger paths match them. Emitted as negated path filters.
-    #[serde(default, rename = "pathsIgnore", skip_serializing_if = "Vec::is_empty")]
-    pub paths_ignore: Vec<String>,
 }
 
 impl CI {

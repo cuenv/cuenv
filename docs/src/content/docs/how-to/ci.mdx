@@ -709,31 +709,6 @@ ci: pipelines: {
 Derived `paths` filters are never applied to `merge_group` or `workflow_run`
 because GitHub Actions does not support path filters on those events.
 
-### Keeping files out of derived trigger paths
-
-Derived paths count every `.cue` file in a directory that contributes to the
-project's configuration, so another tool's CUE file at the module root (such
-as a forge's `tartan.cue`) starts every project's workflow when it changes.
-`ci.pathsIgnore` lists files that never start a workflow. Each entry is a
-GitHub path filter, emitted as a negation after the derived `push` and
-`pull_request` paths:
-
-```cue
-// env.cue at the module root: every project inherits it.
-ci: pathsIgnore: ["tartan.cue"]
-```
-
-```yaml
-paths:
-- '*.cue'
-- projects/api/*.cue
-- '!tartan.cue'
-```
-
-Explicit `paths` and `pathsIgnore` on a `pullRequest` trigger are emitted as
-written. `cuenv ci` still selects the project's tasks when a listed file
-changes alongside others.
-
 ### Per-job GitHub settings and parallelism limits
 
 In expanded and matrix pipelines, individual tasks can configure GitHub job
