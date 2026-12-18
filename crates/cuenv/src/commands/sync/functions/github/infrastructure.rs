@@ -778,10 +778,10 @@ mod tests {
             ".github/workflows/dns-infrastructure-plan.yml",
             "cue.mod/**",
             "infrastructure/dns/**",
-            // The directories the project's CUE is built from, so a file
-            // added to one of them starts the workflow too.
-            "infrastructure/dns/*.cue",
-            "shared/*.cue",
+            // The files the project's CUE instance is built from, each named
+            // as itself: a sibling package's file is not a trigger.
+            "infrastructure/dns/env.cue",
+            "infrastructure/dns/zones/zones.cue",
             "shared/shared.cue",
             // A lock-only change re-plans and applies an inline project too.
             "cuenv.lock",
@@ -792,9 +792,8 @@ mod tests {
             apply["on"]["push"]["paths"].as_sequence().map(Vec::len),
             Some(plan_paths.len())
         );
-        // Files under a derived directory glob are not listed again.
         assert!(
-            !plan_paths.contains(&"infrastructure/dns/zones/zones.cue"),
+            !plan_paths.iter().any(|path| path.ends_with("/*.cue")),
             "{plan_paths:?}"
         );
         assert!(plan["on"].get("push").is_none());

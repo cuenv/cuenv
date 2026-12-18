@@ -559,7 +559,7 @@ fn sync_ci_triggers_a_thin_workflow_on_the_producers_inputs() -> TestResult {
 
     assert_success(&output);
     let workflow = repository.read(".github/workflows/app-default.yml")?;
-    for path in ["app/src/**", "content/articles/**", "content/*.cue"] {
+    for path in ["app/src/**", "content/articles/**", "content/env.cue"] {
         assert!(workflow.contains(path), "{path}: {workflow}");
     }
     Ok(())
