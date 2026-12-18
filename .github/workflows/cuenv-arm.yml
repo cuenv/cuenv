@@ -7,7 +7,6 @@ on:
     branches:
     - main
     paths:
-    - '*.cue'
     - .agents/skills/**
     - .cargo/config.toml
     - .cargo/config.toml/**
@@ -31,10 +30,21 @@ on:
     - clippy.toml
     - clippy.toml/**
     - contrib/**
-    - contrib/*.cue
-    - contrib/codecov/*.cue
-    - contrib/contributors/*.cue
-    - contrib/nix/*.cue
+    - contrib/codecov/codecov.cue
+    - contrib/codecov/tools.cue
+    - contrib/contributors/bun.cue
+    - contrib/contributors/cachix.cue
+    - contrib/contributors/cuenv.cue
+    - contrib/contributors/gh_models.cue
+    - contrib/contributors/hestia.cue
+    - contrib/contributors/infisical.cue
+    - contrib/contributors/mod.cue
+    - contrib/contributors/namespace_cache.cue
+    - contrib/contributors/nix.cue
+    - contrib/contributors/npm.cue
+    - contrib/contributors/onepassword.cue
+    - contrib/contributors/trusted_publishing.cue
+    - contrib/nix/hooks.cue
     - crates/**
     - cue.mod/**
     - deny.toml
@@ -53,8 +63,35 @@ on:
     - nix/source-files.json
     - nix/source-files.json/**
     - schema/**
-    - schema/*.cue
-    - schema/codegen/*.cue
+    - schema/aws.cue
+    - schema/cache.cue
+    - schema/ci.cue
+    - schema/codegen.cue
+    - schema/codegen/codegen.cue
+    - schema/config.cue
+    - schema/context.cue
+    - schema/core.cue
+    - schema/devenv.cue
+    - schema/env.cue
+    - schema/execution.cue
+    - schema/formatters.cue
+    - schema/gcp.cue
+    - schema/hooks.cue
+    - schema/images.cue
+    - schema/infisical.cue
+    - schema/infrastructure.cue
+    - schema/onepassword.cue
+    - schema/policy.cue
+    - schema/release.cue
+    - schema/runtime.cue
+    - schema/secrets.cue
+    - schema/services.cue
+    - schema/shell.cue
+    - schema/tasks.cue
+    - schema/tools.cue
+    - schema/vault.cue
+    - schema/vcs.cue
+    - scripts.gen.cue
     - scripts/ci/advisories.sh
     - scripts/ci/advisories.sh/**
     - scripts/ci/flake-source-check.sh
@@ -93,14 +130,14 @@ jobs:
     - name: Prepare Namespace Nix Cache
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi\nif [ \"$(uname -s)\" = Linux ] && [ ! -e /run/systemd/system ] && [ -d /nix ] && [ ! -w /nix ]; then\n\tsudo chown -R \"$(id -u):$(id -g)\" /nix\nfi"
     - name: Install Nix
-      uses: cachix/install-nix-action@v32
+      uses: cachix/install-nix-action@v31
       with:
         extra_nix_config: accept-flake-config = true
         install_url: https://releases.nixos.org/nix/nix-2.31.2/install
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v18
+      uses: cachix/cachix-action@v17
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
