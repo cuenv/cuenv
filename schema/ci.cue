@@ -547,4 +547,12 @@ package schema
 
 	// Contributors that inject tasks into the DAG
 	contributors?: [...#Contributor]
+
+	// Files whose changes never start a workflow, even where the trigger
+	// paths derived for a pipeline would match them: another tool's
+	// configuration at the module root, say. Each entry is a GitHub path
+	// filter, emitted as a negation (`!<entry>`) after the derived paths.
+	// Explicit `paths` and `pathsIgnore` of a pull request trigger are left
+	// as they are.
+	pathsIgnore?: [...string]
 }

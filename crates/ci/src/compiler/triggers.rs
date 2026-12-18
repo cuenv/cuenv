@@ -203,6 +203,18 @@ impl Compiler {
 
         let mut result: Vec<_> = paths.into_iter().collect();
         result.sort();
+        // Negations come last: GitHub reads path filters in order, and a
+        // later `!pattern` drops what an earlier pattern matched.
+        if let Some(ci) = self.project.ci.as_ref() {
+            let mut ignored: Vec<_> = ci
+                .paths_ignore
+                .iter()
+                .map(|pattern| format!("!{}", pattern.trim_start_matches('!')))
+                .collect();
+            ignored.sort();
+            ignored.dedup();
+            result.extend(ignored);
+        }
         result
     }
 

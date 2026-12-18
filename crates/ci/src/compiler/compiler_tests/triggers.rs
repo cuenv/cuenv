@@ -796,3 +796,54 @@ fn an_invalid_glob_of_a_file_reference_triggers_on_any_change() {
 
     assert!(paths.contains(&"**".to_string()), "{paths:?}");
 }
+
+#[test]
+fn ci_paths_ignore_is_negated_after_the_derived_paths() {
+    use cuenv_core::ci::{CI, Pipeline, PipelineCondition, PipelineTask, StringOrVec, TaskRef};
+    use std::collections::BTreeMap;
+
+    let mut project = Project::new("test-project");
+    project.tasks.insert(
+        "build".to_string(),
+        TaskNode::Task(Box::new(Task {
+            command: "cargo".to_string(),
+            args: vec!["build".to_string()],
+            inputs: vec![cuenv_core::tasks::Input::Path("Cargo.toml".to_string())],
+            ..Default::default()
+        })),
+    );
+
+    let pipeline = Pipeline {
+        tasks: vec![PipelineTask::Simple(TaskRef::from_name("build"))],
+        when: Some(PipelineCondition {
+            branch: Some(StringOrVec::String("main".to_string())),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    project.ci = Some(CI {
+        pipelines: BTreeMap::from([("default".to_string(), pipeline.clone())]),
+        paths_ignore: vec!["tartan.cue".to_string(), "!docs/**".to_string()],
+        ..Default::default()
+    });
+
+    let options = CompilerOptions {
+        pipeline_name: Some("default".to_string()),
+        pipeline: Some(pipeline),
+        project_path: Some("projects/api".to_string()),
+        ..Default::default()
+    };
+
+    let ir = Compiler::with_options(project, options).compile().unwrap();
+    let paths = ir.pipeline.trigger.expect("should have trigger").paths;
+
+    assert!(paths.contains(&"projects/api/Cargo.toml".to_string()));
+    assert_eq!(paths[paths.len() - 2..], ["!docs/**", "!tartan.cue"]);
+    assert!(
+        paths[..paths.len() - 2]
+            .iter()
+            .all(|path| !path.starts_with('!')),
+        "{paths:?}"
+    );
+}
