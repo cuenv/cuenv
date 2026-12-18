@@ -56,6 +56,7 @@ Status guardrails:
 - `crates/release/src/conventional.rs` owns conventional-commit parsing; keep gix commit walk ordering explicit and convert `git-conventional` components through their accessors instead of local interop lint suppressions.
 - `crates/github/src/release.rs` owns GitHub release backend configuration and token environment parsing; keep tests on scoped `temp_env` overrides instead of unsafe process-wide environment mutation.
 - Use `cuenv sync ci` to generate workflows. Generated checkout steps pin `actions/checkout@v7`.
+- Per-pipeline `providers` replaces the global list: the GitHub emitter skips any pipeline whose effective providers leave out `github`. `tartan` is a native provider: the forge runs the pipeline with `cuenv ci --context-file`, and `cuenv sync ci` writes nothing for it.
 - GitLab is schema-recognized but schema-only for sync; `cuenv sync ci --provider gitlab` fails with a configuration error until a GitLab emitter exists.
 - Use `cuenv ci --export buildkite` for export-style CI output; GitLab export is not implemented.
 - `--jobs` is applied to local CI task DAG parallelism. The local runner does not filter matrices; provider-native matrix workflows come from `cuenv sync ci`.

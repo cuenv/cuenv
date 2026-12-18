@@ -2381,10 +2381,12 @@ cuenv can generate CI workflow manifests for multiple providers. CI configuratio
 
 Schema-recognized CI provider names for workflow generation. Provider support
 varies: GitHub and Buildkite have `cuenv sync ci` support today, while GitLab
-is schema-only and sync rejects it until a GitLab emitter exists.
+is schema-only and sync rejects it until a GitLab emitter exists. `tartan`
+marks a pipeline that a forge runs natively with `cuenv ci --context-file`;
+`cuenv sync ci` writes nothing for it.
 
 ```cue
-#CIProvider: "github" | "buildkite" | "gitlab"
+#CIProvider: "github" | "buildkite" | "gitlab" | "tartan"
 ```
 
 ### #CI
