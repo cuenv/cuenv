@@ -2457,6 +2457,57 @@ async fn fake_output_references_infer_dependencies_and_stay_noop() -> TestResult
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
+async fn fake_output_references_fill_a_set_and_equal_members_merge() -> TestResult {
+    let fake = Fake::new().await?;
+    let mut resources = json!({
+        "first": {"type": "fake_plain", "configuration": {"name": "first"}},
+        "thing": {"type": "fake_tags", "configuration": {
+            "tags": ["a", "a", native_resource("fake_plain.first", "id")],
+        }},
+    });
+    fake.converge(&resources, PlanMode::Apply).await?.applied?;
+    assert!(
+        fake.journal().contains("tags: Create with 2 tags"),
+        "{}",
+        fake.journal()
+    );
+    let record = fake.record("thing").await?;
+    assert_eq!(record.state["tags"], json!(["a", "plain-1"]));
+    assert_eq!(record.dependencies, ["fake_plain.first"]);
+    let unchanged = fake.plan(&resources).await?;
+    assert!(!unchanged.has_work(), "{:?}", actions(&unchanged));
+
+    // Every fake_plain has the same id, so the new member is unknown while
+    // planning and equal to the existing one once known.
+    resources["second"] = json!({"type": "fake_plain", "configuration": {"name": "second"}});
+    resources["thing"]["configuration"]["tags"] = json!([
+        native_resource("fake_plain.second", "id"),
+        native_resource("fake_plain.first", "id"),
+        "b",
+    ]);
+    let updated = fake.converge(&resources, PlanMode::Apply).await?;
+    assert!(
+        actions(&updated.plan).contains(&("fake_tags.thing".to_string(), Action::Update)),
+        "{:?}",
+        actions(&updated.plan)
+    );
+    updated.applied?;
+    let record = fake.record("thing").await?;
+    let mut tags: Vec<_> = record.state["tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    tags.sort_unstable();
+    assert_eq!(tags, ["b", "plain-1"]);
+    let unchanged = fake.plan(&resources).await?;
+    assert!(!unchanged.has_work(), "{:?}", actions(&unchanged));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the fake provider (CUENV_INFRASTRUCTURE_TEST_FAKE_PROVIDER)"]
 async fn fake_unknown_reference_keeps_the_provider_replacement_plan() -> TestResult {
     let fake = Fake::new().await?;
     let existing = json!({

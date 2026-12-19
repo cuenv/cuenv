@@ -1565,11 +1565,12 @@ resource or data source may hold a reference such as
 primitive argument accepts. cuenv replaces each reference and function with
 its value when it plans, or plans the argument as known after apply. All of
 these are data, so the configuration exports with plain `cue export`.
-Destinations can be nested in objects, maps and ordered lists or tuples.
+Destinations can be nested in objects, maps, sets and ordered lists or tuples.
+Equal set elements merge once their values are known.
 References must belong to the selected configuration, name a declared
 output, and match the destination's type. A list or object output must be read
 with `#Select`. A path the provider did not return fails the plan by name.
-Map keys, set elements, write-only fields, provider configuration, and
+Map keys, write-only fields inside a set, provider configuration, and
 interpolation, arithmetic or constraints over outputs are unsupported.
 
 Sensitive primitive outputs are masked in plans. Known sensitive strings are
