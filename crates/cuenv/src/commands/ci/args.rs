@@ -103,6 +103,17 @@ pub struct CiArgs {
     #[cfg(unix)]
     #[arg(long, value_name = "FD", conflicts_with_all = ["export", "dry_run", "report_output"])]
     pub report_fd: Option<i32>,
+
+    /// Write the run's events, one JSON object per line, to this inherited
+    /// file descriptor until the run ends.
+    ///
+    /// The stream carries each pipeline's planned task graph, every task's
+    /// lifecycle, cache result and output, and a final `RunFinished` event.
+    /// The descriptor gets `FD_CLOEXEC` (and, on Linux, `PR_SET_DUMPABLE=0`)
+    /// before CUE evaluation, hooks, or tasks run.
+    #[cfg(unix)]
+    #[arg(long, value_name = "FD", conflicts_with_all = ["export", "dry_run"])]
+    pub events_fd: Option<i32>,
 }
 
 impl CiArgs {
@@ -261,6 +272,13 @@ mod tests {
         {
             let parsed = ParseCiArgs::try_parse_from(["cuenv", "--report-fd", "5"]).unwrap();
             assert_eq!(parsed.ci.report_fd, Some(5));
+            let parsed =
+                ParseCiArgs::try_parse_from(["cuenv", "--report-fd", "5", "--events-fd", "6"])
+                    .unwrap();
+            assert_eq!(parsed.ci.events_fd, Some(6));
+            assert!(
+                ParseCiArgs::try_parse_from(["cuenv", "--events-fd", "6", "--dry-run"]).is_err()
+            );
             assert!(
                 ParseCiArgs::try_parse_from([
                     "cuenv",
@@ -299,6 +317,8 @@ mod tests {
             report_output: None,
             #[cfg(unix)]
             report_fd: None,
+            #[cfg(unix)]
+            events_fd: None,
         }
     }
 

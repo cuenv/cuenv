@@ -1013,6 +1013,13 @@ async fn execute_project_pipeline(
         task_names: tasks_to_run,
         projects: request.all_projects,
     }));
+    emit_pipeline_planned(&PlannedGraph {
+        scope: &scope,
+        task_index: &task_index,
+        tasks_to_run,
+        project: &project_display,
+        pipeline: pipeline_name,
+    });
     let withheld_env: BTreeSet<String> = std::iter::once(config)
         .chain(project_configs.values())
         .chain(
@@ -1101,8 +1108,69 @@ async fn execute_project_pipeline(
         project_path,
     })?;
     super::reporting::notify_provider(provider, &report, pipeline_name).await;
+    let _ = cuenv_events::emit(cuenv_events::EventCategory::Ci(
+        cuenv_events::CiEvent::PipelineFinished {
+            project: project_display.clone(),
+            pipeline: pipeline_name.to_string(),
+            success: pipeline_status != PipelineStatus::Failed,
+            duration_ms: report.duration_ms.unwrap_or_default(),
+        },
+    ));
 
     Ok((pipeline_status, task_errors))
+}
+
+/// The graph a project's pipeline is about to run.
+struct PlannedGraph<'a> {
+    scope: &'a cuenv_task_exec::TaskScope,
+    task_index: &'a TaskIndex,
+    tasks_to_run: &'a [String],
+    project: &'a str,
+    pipeline: &'a str,
+}
+
+/// Tell subscribers which tasks the pipeline will run and what each waits
+/// for, before any runs. A graph that cannot be built fails when the tasks
+/// run, so nothing is announced for it here.
+fn emit_pipeline_planned(planned: &PlannedGraph<'_>) {
+    let selected: BTreeSet<&str> = planned
+        .tasks_to_run
+        .iter()
+        .filter_map(|name| planned.task_index.resolve(name).ok())
+        .map(|entry| entry.name.as_str())
+        .collect();
+    let Ok(graph) = planned.scope.graph(selected.iter().copied()) else {
+        return;
+    };
+    let Ok(order) = graph.inner().topological_sort() else {
+        return;
+    };
+    let mut depends_on: HashMap<&str, Vec<String>> = HashMap::new();
+    for (dependency, dependent) in graph.inner().dependency_edges() {
+        depends_on
+            .entry(dependent)
+            .or_default()
+            .push(dependency.to_string());
+    }
+    let tasks = order
+        .iter()
+        .map(|node| {
+            let mut waits_for = depends_on.remove(node.name.as_str()).unwrap_or_default();
+            waits_for.sort();
+            cuenv_events::PlannedTask {
+                name: node.name.clone(),
+                depends_on: waits_for,
+                selected: selected.contains(node.name.as_str()),
+            }
+        })
+        .collect();
+    let _ = cuenv_events::emit(cuenv_events::EventCategory::Ci(
+        cuenv_events::CiEvent::PipelinePlanned {
+            project: planned.project.to_string(),
+            pipeline: planned.pipeline.to_string(),
+            tasks,
+        },
+    ));
 }
 
 struct PipelineReportInputs<'a> {

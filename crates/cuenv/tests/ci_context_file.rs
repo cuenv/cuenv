@@ -1,4 +1,5 @@
-//! End-to-end contracts for `cuenv ci --context-file`, `--report-output`, and `--report-fd`.
+//! End-to-end contracts for `cuenv ci --context-file`, `--report-output`, `--report-fd` and
+//! `--events-fd`.
 
 #[path = "../src/test_git.rs"]
 mod test_git;
@@ -116,6 +117,17 @@ impl Fixture {
         environment: &[(&str, &str)],
         arguments: &[&str],
     ) -> TestResult<(Run, String)> {
+        self.run_ci_with_pipe_fd("--report-fd", environment, arguments)
+    }
+
+    /// Runs `cuenv ci` with `flag` naming the write end of a pipe, and returns what it wrote.
+    #[cfg(unix)]
+    fn run_ci_with_pipe_fd(
+        &self,
+        flag: &str,
+        environment: &[(&str, &str)],
+        arguments: &[&str],
+    ) -> TestResult<(Run, String)> {
         use std::io::Read;
         use std::os::fd::{AsRawFd, BorrowedFd};
         use std::os::unix::process::CommandExt;
@@ -125,7 +137,7 @@ impl Fixture {
         let fd_arg = raw_write_fd.to_string();
 
         let mut args: Vec<&str> = arguments.to_vec();
-        args.push("--report-fd");
+        args.push(flag);
         args.push(&fd_arg);
 
         let mut command = self.base_command(environment, &args);
@@ -134,7 +146,7 @@ impl Fixture {
 
         #[expect(
             unsafe_code,
-            reason = "pre_exec is required to clear FD_CLOEXEC on the inherited report pipe FD in the child before exec"
+            reason = "pre_exec is required to clear FD_CLOEXEC on the inherited pipe FD in the child before exec"
         )]
         // SAFETY: Only calls async-signal-safe fcntl via rustix on the open pipe FD.
         unsafe {
@@ -977,5 +989,82 @@ tasks: {{
     assert_eq!(report["status"], "success");
     assert_eq!(report["selection"], "executed");
     assert_eq!(report["context"]["provider"], "trusted-launcher");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn events_fd_streams_the_planned_graph_each_task_and_the_end_of_the_run() -> TestResult {
+    let fixture = Fixture::new()?;
+    let ctx = fixture.write_context(
+        "ctx.json",
+        &serde_json::json!({
+            "version": "1",
+            "provider": "external-orchestrator",
+            "event": "push",
+            "ref_name": "refs/heads/main",
+            "sha": fixture.head,
+            "base": {"kind": "sha", "sha": fixture.middle, "mode": "revision"}
+        }),
+    )?;
+    let ctx_str = ctx.to_str().ok_or("non-utf8 context path")?;
+    let (run, stream) =
+        fixture.run_ci_with_pipe_fd("--events-fd", &[], &["--context-file", ctx_str])?;
+    assert!(run.succeeded, "{}", run.printed);
+    assert_eq!(run.ran, vec!["second"], "{}", run.printed);
+
+    let events: Vec<serde_json::Value> = stream
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let named = |kind: &str, event: &str| {
+        events
+            .iter()
+            .filter(|e| e["category"]["type"] == kind && e["category"]["data"]["event"] == event)
+            .map(|e| e["category"]["data"]["data"].clone())
+            .collect::<Vec<_>>()
+    };
+
+    let planned = named("Ci", "PipelinePlanned");
+    assert_eq!(planned.len(), 1, "{stream}");
+    assert_eq!(planned[0]["pipeline"], "default");
+    assert_eq!(
+        planned[0]["tasks"],
+        serde_json::json!([{"name": "second", "selected": true}])
+    );
+
+    assert!(
+        named("Task", "Started")
+            .iter()
+            .any(|e| e["name"] == "second"),
+        "{stream}"
+    );
+    assert!(
+        named("Task", "Completed")
+            .iter()
+            .any(|e| e["name"] == "second" && e["success"] == true),
+        "{stream}"
+    );
+    assert_eq!(named("Ci", "PipelineFinished").len(), 1, "{stream}");
+    let last = events.last().ok_or("no events")?;
+    assert_eq!(last["category"]["data"]["event"], "RunFinished", "{stream}");
+    assert_eq!(last["category"]["data"]["data"]["success"], true);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn events_fd_refuses_a_standard_or_closed_descriptor() -> TestResult {
+    let fixture = Fixture::new()?;
+    for fd in ["1", "99"] {
+        let run = fixture.run_ci(&[], &["--events-fd", fd])?;
+        assert!(
+            !run.succeeded,
+            "--events-fd {fd} must fail: {}",
+            run.printed
+        );
+        assert!(run.printed.contains("--events-fd"), "{}", run.printed);
+        assert!(run.ran.is_empty(), "{}", run.printed);
+    }
     Ok(())
 }
