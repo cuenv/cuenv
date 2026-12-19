@@ -62,7 +62,7 @@ pub async fn execute_ci(args: CiArgs) -> Result<()> {
     let result = runner::execute_runner(&args).await;
     #[cfg(unix)]
     if let Some(events) = events {
-        events.finish(result.is_ok()).await;
+        events.finish(events::RunOutcome::of(&result)).await;
     }
     result
 }

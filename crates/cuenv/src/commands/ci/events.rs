@@ -47,9 +47,10 @@ impl EventStream {
         Some(Self { forwarder, writer })
     }
 
-    /// End the stream once the run is over: announce it, write what is left
-    /// and close the descriptor.
-    pub async fn finish(self, success: bool) {
+    /// End the stream once the run is over: announce how it ended, write
+    /// what is left and close the descriptor.
+    pub async fn finish(self, outcome: RunOutcome) {
+        let success = matches!(outcome, RunOutcome::Succeeded);
         let _ = cuenv_events::emit(EventCategory::Ci(CiEvent::RunFinished { success }));
         if tokio::time::timeout(DRAIN_TIMEOUT, self.forwarder)
             .await
@@ -60,6 +61,23 @@ impl EventStream {
         }
         let writer = self.writer;
         let _ = tokio::task::spawn_blocking(move || writer.join()).await;
+    }
+}
+
+/// How the run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOutcome {
+    Succeeded,
+    Failed,
+}
+
+impl RunOutcome {
+    pub const fn of<T, E>(run: &Result<T, E>) -> Self {
+        if run.is_ok() {
+            Self::Succeeded
+        } else {
+            Self::Failed
+        }
     }
 }
 
