@@ -110,19 +110,20 @@ pub fn transport_error(uri: &Uri, error: &ureq::Error) -> String {
                 return format!("dial tcp {host}:{port}: connect: connection refused");
             }
             ureq::Error::HostNotFound => return format!("dial tcp: lookup {host}: no such host"),
-            // ToSocketAddrs wraps getaddrinfo's error without preserving its code.
-            ureq::Error::Io(error)
-                if matches!(
-                    error
-                        .to_string()
-                        .strip_prefix("failed to lookup address information: "),
-                    Some(
+            ureq::Error::Io(error) => {
+                // ToSocketAddrs wraps getaddrinfo's error without preserving its code.
+                let message = error.to_string();
+                if let Some(reason) = message.strip_prefix("failed to lookup address information: ")
+                {
+                    let reason = match reason {
                         "nodename nor servname provided, or not known"
-                            | "Name or service not known"
-                    )
-                ) =>
-            {
-                return format!("dial tcp: lookup {host}: no such host");
+                        | "Name or service not known" => "no such host",
+                        // Any other failure, such as an unreachable resolver, does
+                        // not say whether the host exists.
+                        reason => reason,
+                    };
+                    return format!("dial tcp: lookup {host}: {reason}");
+                }
             }
             _ => {}
         }
@@ -572,4 +573,34 @@ fn read_token(
             format!("malformed JSON token in response: {e}"),
         )
     })
+}
+
+#[cfg(test)]
+mod transport_error_tests {
+    use super::transport_error;
+    use std::io::Error;
+
+    fn lookup_failure(reason: &str) -> String {
+        let error = Error::other(format!("failed to lookup address information: {reason}"));
+        transport_error(
+            &"http://registry.invalid:1/v2/".parse().unwrap(),
+            &ureq::Error::Io(error),
+        )
+    }
+
+    #[test]
+    fn an_unknown_host_is_reported_as_no_such_host() {
+        assert_eq!(
+            lookup_failure("Name or service not known"),
+            "dial tcp: lookup registry.invalid: no such host"
+        );
+    }
+
+    #[test]
+    fn a_failed_lookup_keeps_its_reason() {
+        assert_eq!(
+            lookup_failure("Temporary failure in name resolution"),
+            "dial tcp: lookup registry.invalid: Temporary failure in name resolution"
+        );
+    }
 }
