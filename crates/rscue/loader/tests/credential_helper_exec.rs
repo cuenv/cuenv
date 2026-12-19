@@ -20,11 +20,9 @@ fn install_helper(dir: &Path, name: &str, script: &str) {
 }
 
 fn helper_in(dir: &Path) -> ExecCredentialHelper {
-    // The helpers need `cat` and `printf`, so keep the system directories after ours.
-    ExecCredentialHelper::new(Environment::from_vars([(
-        "PATH",
-        format!("{}:/usr/bin:/bin", dir.display()),
-    )]))
+    // The helpers need `cat`, which a Nix sandbox has only on the inherited `PATH`.
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    ExecCredentialHelper::new(Environment::from_vars([("PATH", path)]))
 }
 
 #[test]
