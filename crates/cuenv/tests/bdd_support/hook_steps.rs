@@ -11,6 +11,9 @@ use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+/// How long the background supervisor gets to register a hook run.
+const HOOK_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(10);
+
 const TEST_CUE_MODULE: &str = "module: \"test.example\"\nlanguage: version: \"v0.14.1\"\n";
 
 fn package_for_location(location: &str) -> &'static str {
@@ -309,17 +312,22 @@ async fn hooks_spawned(world: &mut TestWorld) -> StepResult {
     // The env load command doesn't print to stdout (by design, to avoid terminal clutter).
     // Instead, we verify hooks were started by checking the hook execution status.
 
-    // Give the supervisor a moment to start
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-    run_status(world).await?;
-
+    // The detached supervisor registers its state on its own schedule, which on a
+    // busy machine is well after `env load` returns.
     let manager = cuenv_hooks::StateManager::new(world.state_dir.clone());
     let session = uuid::Uuid::parse_str(&world.hook_session)?;
-    let state = manager
-        .fast_status(&world.current_dir, session)
-        .await?
-        .ok_or_else(|| anyhow!("No background hook state: {}", world.last_output))?;
+    let deadline = tokio::time::Instant::now() + HOOK_REGISTRATION_TIMEOUT;
+    let state = loop {
+        if let Some(state) = manager.fast_status(&world.current_dir, session).await? {
+            break state;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            run_status(world).await?;
+            return Err(anyhow!("No background hook state: {}", world.last_output));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    run_status(world).await?;
     if !matches!(
         state.status,
         cuenv_hooks::ExecutionStatus::Running | cuenv_hooks::ExecutionStatus::Completed
