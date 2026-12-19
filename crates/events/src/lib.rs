@@ -61,8 +61,8 @@ pub use bus::{
 pub use console::{eprint_redacted, eprintln_redacted, print_redacted, println_redacted};
 pub use event::{
     ActivityEvent, ActivityOutcome, CacheEvent, CacheSkipReason, CiEvent, CommandEvent, CuenvEvent,
-    EventCategory, EventSource, InteractiveEvent, OutputEvent, RestartReason, ServiceEvent,
-    SkipReason, Stream, SystemEvent, TaskEvent, TaskKind,
+    EventCategory, EventSource, InteractiveEvent, OutputEvent, PlannedTask, RestartReason,
+    ServiceEvent, SkipReason, Stream, SystemEvent, TaskEvent, TaskKind,
 };
 pub use layer::CuenvEventLayer;
 pub use metadata::{MetadataContext, correlation_id, set_correlation_id};

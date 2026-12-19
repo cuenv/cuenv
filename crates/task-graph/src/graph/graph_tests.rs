@@ -903,3 +903,21 @@ fn test_add_image_deduplication() {
     assert_eq!(idx1, idx2);
     assert_eq!(graph.task_count(), 1);
 }
+
+#[test]
+fn dependency_edges_name_each_dependency_and_its_dependent() {
+    let mut graph = TaskGraph::new();
+    graph.add_task("build", TestTask::new(&[])).unwrap();
+    graph.add_task("test", TestTask::new(&["build"])).unwrap();
+    graph
+        .add_task("image", TestTask::new(&["build", "test"]))
+        .unwrap();
+    graph.add_dependency_edges().unwrap();
+
+    let mut edges: Vec<(&str, &str)> = graph.dependency_edges().collect();
+    edges.sort_unstable();
+    assert_eq!(
+        edges,
+        vec![("build", "image"), ("build", "test"), ("test", "image")]
+    );
+}

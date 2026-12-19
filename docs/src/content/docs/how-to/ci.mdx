@@ -506,6 +506,7 @@ provider. The full flag set (verified against
 | `--context-file <PATH>` | Explicit provider-neutral JSON CI context file (`version: "1"`). Validates `HEAD` SHA and checkout cleanliness in process via `gix`; never auto-detected or combined with `--from`/`--export`. |
 | `--report-output <PATH>` | Write a strict atomic JSON pipeline report to `<PATH>` (single-project scope, refuses symlinks, fails on write/sync error, emits explicit `no_affected_tasks` zero-work reports). Conflicts with `--export`, `--dry-run`, `--report-fd`. |
 | `--report-fd <FD>` | Unix-only strict write-once JSON report to an inherited file descriptor (`>= 3`), hardened immediately with `FD_CLOEXEC` and (on Linux) `PR_SET_DUMPABLE=0`. Conflicts with `--export`, `--dry-run`, `--report-output`. |
+| `--events-fd <FD>` | Unix-only stream of the run's events as JSON lines to an inherited file descriptor (`>= 3`), hardened like `--report-fd`: the planned task graph, every task's lifecycle, cache result and output, and a final `RunFinished`. For a launcher that shows the run live. Conflicts with `--export`, `--dry-run`. |
 | `--all` | Run every named task in the selected scope without changing provider context; cannot combine with export. |
 | `--shard <INDEX>/<TOTAL>` | Run a deterministic 1-indexed shard of the planned tasks (e.g., `1/4`); cannot combine with export. |
 | `-j, --jobs <N>` | Max parallel DAG jobs (`0` = host parallelism, the default). |

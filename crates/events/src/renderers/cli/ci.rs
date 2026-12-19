@@ -42,6 +42,10 @@ impl CliRenderer {
             CiEvent::ReportGenerated { path } => {
                 cli_renderer::stdout_line(format_args!("Report written to: {path}"));
             }
+            CiEvent::PipelinePlanned { tasks, .. } => {
+                cli_renderer::stdout_line(format_args!("Planned {} tasks", tasks.len()));
+            }
+            CiEvent::PipelineFinished { .. } | CiEvent::RunFinished { .. } => {}
         }
     }
 }

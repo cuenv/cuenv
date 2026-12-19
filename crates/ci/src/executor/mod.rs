@@ -28,6 +28,8 @@ pub use secrets::{EnvSecretResolver, MockSecretResolver, SaltConfig, SecretResol
 
 #[cfg(unix)]
 pub use crate::report::json::harden_report_fd;
+#[cfg(unix)]
+pub use crate::report::json::prepare_events_fd;
 
 pub use crate::error::ExecutorError;
 

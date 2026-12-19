@@ -3,8 +3,8 @@ use uuid::Uuid;
 
 use super::{
     CacheSkipReason, CiEvent, CommandEvent, CuenvEvent, EventCategory, EventSource,
-    InteractiveEvent, OutputEvent, RestartReason, ServiceEvent, SkipReason, Stream, SystemEvent,
-    TaskEvent, TaskKind,
+    InteractiveEvent, OutputEvent, PlannedTask, RestartReason, ServiceEvent, SkipReason, Stream,
+    SystemEvent, TaskEvent, TaskKind,
 };
 
 #[test]
@@ -699,6 +699,15 @@ fn one_event_per_category(text: &str) -> Vec<CuenvEvent> {
             success: false,
             error: Some(text.to_string()),
         })),
+        category(EventCategory::Ci(CiEvent::PipelinePlanned {
+            project: "app".to_string(),
+            pipeline: "default".to_string(),
+            tasks: vec![PlannedTask {
+                name: "build".to_string(),
+                depends_on: vec![text.to_string()],
+                selected: true,
+            }],
+        })),
         category(EventCategory::Command(CommandEvent::Started {
             command: "run".to_string(),
             args: vec![text.to_string()],
@@ -780,4 +789,38 @@ fn every_category_variant_text_is_redacted() {
             assert!(!json.contains("sekret-ZZZZ"), "{json}");
         }
     });
+}
+
+#[test]
+fn a_planned_pipeline_round_trips_and_leaves_out_tasks_with_nothing_to_wait_for() {
+    let event = CiEvent::PipelinePlanned {
+        project: "projects/web".to_string(),
+        pipeline: "default".to_string(),
+        tasks: vec![
+            PlannedTask {
+                name: "build".to_string(),
+                depends_on: Vec::new(),
+                selected: false,
+            },
+            PlannedTask {
+                name: "image".to_string(),
+                depends_on: vec!["build".to_string()],
+                selected: true,
+            },
+        ],
+    };
+    let json = serde_json::to_value(&event).unwrap();
+    assert_eq!(json["event"], "PipelinePlanned");
+    assert!(json["data"]["tasks"][0].get("depends_on").is_none());
+    assert_eq!(json["data"]["tasks"][1]["depends_on"][0], "build");
+    let back: CiEvent = serde_json::from_value(json).unwrap();
+    assert!(
+        matches!(back, CiEvent::PipelinePlanned { tasks, .. } if tasks.len() == 2 && tasks[1].selected)
+    );
+
+    let finished = serde_json::to_value(CiEvent::RunFinished { success: true }).unwrap();
+    assert_eq!(
+        finished,
+        serde_json::json!({ "event": "RunFinished", "data": { "success": true } })
+    );
 }

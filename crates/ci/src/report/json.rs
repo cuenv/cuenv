@@ -111,11 +111,46 @@ pub fn write_report_strict_file(report: &PipelineReport, path: &Path) -> Result<
 /// `FD_CLOEXEC` fails, or clearing the dumpable flag fails on Linux.
 #[cfg(unix)]
 pub fn harden_report_fd(fd: i32) -> Result<()> {
+    harden_inherited_fd(fd, InheritedFd::Report)
+}
+
+/// The inherited descriptors `cuenv ci` writes to.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum InheritedFd {
+    /// `--report-fd`.
+    Report,
+    /// `--events-fd`.
+    Events,
+}
+
+#[cfg(unix)]
+impl InheritedFd {
+    const fn flag(self) -> &'static str {
+        match self {
+            Self::Report => "--report-fd",
+            Self::Events => "--events-fd",
+        }
+    }
+
+    const fn what(self) -> &'static str {
+        match self {
+            Self::Report => "report",
+            Self::Events => "events",
+        }
+    }
+}
+
+#[cfg(unix)]
+fn harden_inherited_fd(fd: i32, kind: InheritedFd) -> Result<()> {
     use std::os::fd::BorrowedFd;
+
+    let flag = kind.flag();
+    let what = kind.what();
 
     if fd < 3 {
         return Err(cuenv_core::Error::configuration(format!(
-            "Invalid --report-fd {fd}: file descriptor must be >= 3 (stdin/stdout/stderr 0..=2 are reserved)"
+            "Invalid {flag} {fd}: file descriptor must be >= 3 (stdin/stdout/stderr 0..=2 are reserved)"
         )));
     }
 
@@ -130,14 +165,14 @@ pub fn harden_report_fd(fd: i32) -> Result<()> {
 
     let flags = rustix::io::fcntl_getfd(borrowed).map_err(|err| {
         cuenv_core::Error::io(
-            format!("inspect inherited report file descriptor {fd}"),
+            format!("inspect inherited {what} file descriptor {fd} given to {flag}"),
             err.into(),
         )
     })?;
 
     rustix::io::fcntl_setfd(borrowed, flags | rustix::io::FdFlags::CLOEXEC).map_err(|err| {
         cuenv_core::Error::io(
-            format!("set FD_CLOEXEC on inherited report file descriptor {fd}"),
+            format!("set FD_CLOEXEC on inherited {what} file descriptor {fd}"),
             err.into(),
         )
     })?;
@@ -146,7 +181,7 @@ pub fn harden_report_fd(fd: i32) -> Result<()> {
     rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
         .map_err(|err| {
             cuenv_core::Error::io(
-                "set PR_SET_DUMPABLE=0 for --report-fd hardening",
+                format!("set PR_SET_DUMPABLE=0 for {flag} hardening"),
                 err.into(),
             )
         })?;
@@ -172,6 +207,30 @@ pub fn prepare_strict_fd(fd: i32) -> Result<std::os::fd::OwnedFd> {
     // SAFETY: `harden_report_fd` verified `fd >= 3` refers to an open file
     // descriptor, and the launcher transferred ownership of `--report-fd` to
     // this process so cuenv closes it after writing once (or on error exit).
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    Ok(owned)
+}
+
+/// Harden and take ownership of the inherited descriptor `--events-fd` names,
+/// which receives the run's events as JSON lines.
+///
+/// # Errors
+///
+/// Returns an error if the descriptor is below 3, closed, or cannot be hardened
+/// the way [`harden_report_fd`] hardens a report descriptor.
+#[cfg(unix)]
+pub fn prepare_events_fd(fd: i32) -> Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    harden_inherited_fd(fd, InheritedFd::Events)?;
+
+    #[expect(
+        unsafe_code,
+        reason = "Taking ownership of a validated inherited --events-fd requires OwnedFd::from_raw_fd"
+    )]
+    // SAFETY: `harden_inherited_fd` verified `fd >= 3` refers to an open file
+    // descriptor, and the launcher transferred ownership of `--events-fd` to
+    // this process, which closes it once the run's last event is written.
     let owned = unsafe { OwnedFd::from_raw_fd(fd) };
     Ok(owned)
 }

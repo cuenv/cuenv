@@ -305,6 +305,14 @@ impl<T: TaskNodeData> TaskGraph<T> {
         self.graph.node_weight_mut(idx).map(|node| &mut node.task)
     }
 
+    /// Every dependency edge, as `(dependency, dependent)` task names.
+    pub fn dependency_edges(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.graph.edge_indices().filter_map(|edge| {
+            let (from, to) = self.graph.edge_endpoints(edge)?;
+            Some((self.graph[from].name.as_str(), self.graph[to].name.as_str()))
+        })
+    }
+
     /// Iterate over all nodes in the graph.
     pub fn iter_nodes(&self) -> impl Iterator<Item = (NodeIndex, &GraphNode<T>)> {
         self.graph.node_references()
