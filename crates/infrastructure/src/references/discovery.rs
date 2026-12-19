@@ -42,14 +42,15 @@ impl ConfigurationReferences {
                     destination.problem("multiple native references have the same destination")
                 );
             }
-            let write_only = block.reference_destination(&destination)?.is_write_only();
+            let checked = block.reference_destination(&destination)?;
             references.push(ResourceOutputReference {
                 destination_attribute: destination.root_attribute().to_string(),
                 destination,
                 source: reference.source.clone(),
                 attribute: reference.attribute.clone(),
                 native: reference.clone(),
-                write_only,
+                write_only: checked.is_write_only(),
+                set: checked.set().cloned(),
             });
         }
         references.sort_by(|left, right| left.destination.cmp(&right.destination));
@@ -205,6 +206,63 @@ mod tests {
             filled.to_display_json(),
             json!({"argument": {"a.b": ["neighbor", "resolved"]}})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn set_members_stay_apart_until_their_values_are_known() -> Result<()> {
+        let block = block(Type::Set(Box::new(Type::String)));
+        let value_type = block.implied_type();
+        // Two literals are equal, and two references have the same placeholder.
+        let configuration =
+            Map::from_iter([("argument".into(), json!(["a", "a", null, "b", null]))]);
+        let member = |index, attribute: &str| NativeReference {
+            attribute: attribute.into(),
+            ..native(vec![
+                ConfigurationSelector::Field("argument".into()),
+                ConfigurationSelector::Index(index),
+            ])
+        };
+        let references = ConfigurationReferences::extract_with_schema(
+            &configuration,
+            &block,
+            &[member(2, "first"), member(4, "second")],
+        )?;
+        let prepared = references.prepare(&configuration, &value_type)?;
+        let resolved = |first: Value, second: Value| -> Result<Value> {
+            Ok(references
+                .resolve_planned(&prepared, |reference| {
+                    Ok(if reference.attribute == "first".into() {
+                        first.clone()
+                    } else {
+                        second.clone()
+                    })
+                })?
+                .merge_equal_set_members(&value_type))
+        };
+        let text = |value: &str| Value::String(value.into());
+        let members = |values: Vec<Value>| {
+            Value::Object(BTreeMap::from([("argument".into(), Value::List(values))]))
+        };
+
+        let unknown = resolved(Value::Unknown, Value::Unknown)?;
+        assert_eq!(
+            unknown,
+            members(vec![text("a"), Value::Unknown, text("b"), Value::Unknown])
+        );
+        assert!(references.has_unknown_destination(&unknown));
+
+        // The unknown member is no longer at its declared position.
+        let partly_known = resolved(text("b"), Value::Unknown)?;
+        assert_eq!(
+            partly_known,
+            members(vec![text("a"), text("b"), Value::Unknown])
+        );
+        assert!(references.has_unknown_destination(&partly_known));
+
+        let known = resolved(text("c"), text("c"))?;
+        assert_eq!(known, members(vec![text("a"), text("c"), text("b")]));
+        assert!(!references.has_unknown_destination(&known));
         Ok(())
     }
 

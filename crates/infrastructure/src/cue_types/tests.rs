@@ -324,7 +324,7 @@ fn only_resource_and_data_source_strings_accept_a_secret() {
     package.configuration(&block);
     assert_eq!(
         package.body,
-        "#Configuration: {\n\tlisted?: [...string | #Secret | #String]\n\tnested_unordered?: [...{\n\t\ttoken!: string\n\t}]\n\tunordered?: [...string]\n\tunordered_block?: [...{\n\t\ttoken!: string\n\t}]\n\tunordered_objects?: [...{\n\t\ttoken!: string\n\t}]\n}\n"
+        "#Configuration: {\n\tlisted?: [...string | #Secret | #String]\n\tnested_unordered?: [...{\n\t\ttoken!: string | #String\n\t}]\n\tunordered?: [...string | #String]\n\tunordered_block?: [...{\n\t\ttoken!: string | #String\n\t}]\n\tunordered_objects?: [...{\n\t\ttoken!: string | #String\n\t}]\n}\n"
     );
 }
 
@@ -884,6 +884,10 @@ fn generated_arguments_take_output_references_of_their_own_type() -> TestResult 
                 nested_mapping: {key: {token: resourceProducer.outputs.output_token, sibling: "ordinary"}}
                 nested_sequence_block: [{token: resourceProducer.outputs.output_token, sibling: "ordinary"}]
                 nested_mapping_block: {key: {token: dataProducer.outputs.output_token, sibling: "ordinary"}}
+                unordered: [{token: resourceProducer.outputs.output_token}]
+                unordered_strings: ["literal", resourceProducer.outputs.output_token]
+                nested_unordered: [{token: dataProducer.outputs.output_token, sibling: "ordinary"}]
+                nested_unordered_block: [{token: resourceProducer.outputs.output_token, sibling: "ordinary"}]
             }"#,
                 true,
             ),
@@ -925,7 +929,11 @@ fn generated_arguments_take_output_references_of_their_own_type() -> TestResult 
                 false,
             ),
             (
-                "{unordered_strings: [resourceProducer.outputs.output_token]}",
+                "{unordered_strings: [resourceProducer.outputs.output_count]}",
+                false,
+            ),
+            (
+                r#"{unordered_strings: [{resolver: "exec", command: "secret"}]}"#,
                 false,
             ),
         ] {

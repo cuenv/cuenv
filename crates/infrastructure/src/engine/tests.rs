@@ -3929,6 +3929,7 @@ fn token_reference() -> ResourceOutputReference {
         source: SourceAddress::Resource(ResourceAddress::new("example_token", "deploy")),
         attribute: "value".into(),
         write_only: false,
+        set: None,
     }
 }
 

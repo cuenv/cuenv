@@ -59,6 +59,9 @@ pub struct ResourceOutputReference {
     /// The destination is a string argument the provider marks write-only: its
     /// value reaches the provider at apply and is never planned or stored.
     pub write_only: bool,
+    /// The outermost set the destination is in. Once equal members have merged,
+    /// `destination` may name another member, so read this set instead.
+    pub set: Option<DestinationPath>,
 }
 
 /// What a configuration takes from outside itself: resource and data-source
@@ -158,6 +161,10 @@ impl ConfigurationReferences {
     /// The supplied cty object type gives each unknown its scalar type during
     /// encoding. Reference identity is carried separately from JSON values.
     ///
+    /// Equal members of a set are kept, so that every destination stays at its
+    /// declared position. Call [`Value::merge_equal_set_members`] once the
+    /// references are resolved.
+    ///
     /// # Errors
     ///
     /// Returns a configuration error if a destination is not a declared
@@ -185,7 +192,7 @@ impl ConfigurationReferences {
         for destination in self.destinations() {
             destination.replace_json(&mut ordinary, Json::Null)?;
         }
-        let mut prepared = Value::from_configuration_json(&ordinary, value_type)?;
+        let mut prepared = Value::from_positional_configuration_json(&ordinary, value_type)?;
         // A secret stays unknown until the engine resolves it for a provider.
         for destination in self.destinations() {
             destination.replace_value(&mut prepared, Value::Unknown)?;
@@ -241,11 +248,15 @@ impl ConfigurationReferences {
         self.references
             .iter()
             .filter(|reference| !reference.write_only)
-            .any(|reference| {
-                reference
+            .any(|reference| match &reference.set {
+                // Only a reference puts an unknown value in a set.
+                Some(set) => set
+                    .value(configuration)
+                    .is_some_and(Value::contains_unknown),
+                None => reference
                     .destination
                     .value(configuration)
-                    .is_some_and(Value::is_unknown)
+                    .is_some_and(Value::is_unknown),
             })
     }
 
@@ -327,6 +338,7 @@ mod tests {
             source,
             attribute: "id".into(),
             write_only: false,
+            set: None,
         }
     }
 

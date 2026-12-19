@@ -631,12 +631,26 @@ struct Scope {
 /// What a generated string argument accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Strings {
-    /// Only a string: provider configuration, outputs, and set elements.
+    /// Only a string: provider configuration and outputs.
     Plain,
+    /// Inside a set of a resource or data source argument: every scalar can be
+    /// an output reference or function of its type, but a string cannot be a
+    /// `#Secret`, because a set element's identity is its value.
+    OrReference,
     /// A resource or data source argument: a string can also be a
     /// `#Secret`, resolved when the configuration reaches the provider, and
     /// every scalar can be an output reference or function of its type.
     OrSecret,
+}
+
+impl Strings {
+    /// What the elements of a set accept, where the set itself is in `self`.
+    const fn inside_set(self) -> Self {
+        match self {
+            Self::Plain => Self::Plain,
+            Self::OrReference | Self::OrSecret => Self::OrReference,
+        }
+    }
 }
 
 impl Package {
@@ -895,9 +909,8 @@ impl Package {
         depth: usize,
         strings: Strings,
     ) -> String {
-        // A set element cannot hold a secret: its identity is its value.
         let strings = if nested.nesting == Nesting::Set {
-            Strings::Plain
+            strings.inside_set()
         } else {
             strings
         };
@@ -925,7 +938,7 @@ impl Package {
     fn nested_block_field(&mut self, name: &str, nested: &NestedBlock, scope: Scope) -> Field {
         let Scope { depth, strings } = scope;
         let strings = if nested.nesting == Nesting::Set {
-            Strings::Plain
+            strings.inside_set()
         } else {
             strings
         };
@@ -958,11 +971,11 @@ impl Package {
     /// Render the provider's cty type, retaining its nested container shape.
     fn type_expression(&mut self, value_type: &Type, depth: usize, strings: Strings) -> String {
         match value_type {
-            Type::Boolean if strings == Strings::OrSecret => {
+            Type::Boolean if strings != Strings::Plain => {
                 self.uses.insert(Uses::References);
                 "bool | #Bool".to_string()
             }
-            Type::Number if strings == Strings::OrSecret => {
+            Type::Number if strings != Strings::Plain => {
                 self.uses.insert(Uses::References);
                 "number | #Number".to_string()
             }
@@ -970,6 +983,10 @@ impl Package {
                 self.uses.insert(Uses::Secret);
                 self.uses.insert(Uses::References);
                 "string | #Secret | #String".to_string()
+            }
+            Type::String if strings == Strings::OrReference => {
+                self.uses.insert(Uses::References);
+                "string | #String".to_string()
             }
             Type::Boolean => "bool".to_string(),
             Type::Number => "number".to_string(),
@@ -981,7 +998,7 @@ impl Package {
             Type::Set(element) => {
                 format!(
                     "[...{}]",
-                    self.type_expression(element, depth, Strings::Plain)
+                    self.type_expression(element, depth, strings.inside_set())
                 )
             }
             Type::Map(element) => {

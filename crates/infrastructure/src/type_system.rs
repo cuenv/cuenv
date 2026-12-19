@@ -699,7 +699,73 @@ impl Value {
     ///
     /// Returns [`InfrastructureError::Configuration`] when the JSON cannot be converted.
     pub fn from_configuration_json(json: &serde_json::Value, value_type: &Type) -> Result<Self> {
+        Self::from_positional_configuration_json(json, value_type)
+            .map(|value| value.merge_equal_set_members(value_type))
+    }
+
+    /// Like [`Self::from_configuration_json`], but keeps equal members of a set,
+    /// so that each element stays at its position in the JSON.
+    pub(crate) fn from_positional_configuration_json(
+        json: &serde_json::Value,
+        value_type: &Type,
+    ) -> Result<Self> {
         from_configuration_json(json, value_type, &mut Vec::new())
+    }
+
+    /// Hold each distinct value of every set once, at any depth, as Terraform's
+    /// configuration decoding does. Unknown members never merge.
+    #[must_use]
+    pub fn merge_equal_set_members(self, value_type: &Type) -> Self {
+        match (self, value_type) {
+            (Self::Typed(mut typed), _) => {
+                let inner = std::mem::replace(&mut typed.value, Self::Null);
+                typed.value = inner.merge_equal_set_members(&typed.value_type);
+                Self::Typed(typed)
+            }
+            (Self::List(items), Type::List(element_type)) => Self::List(
+                items
+                    .into_iter()
+                    .map(|item| item.merge_equal_set_members(element_type))
+                    .collect(),
+            ),
+            (Self::List(items), Type::Set(element_type)) => Self::List(deduplicate(
+                items
+                    .into_iter()
+                    .map(|item| item.merge_equal_set_members(element_type))
+                    .collect(),
+                element_type,
+            )),
+            (Self::List(items), Type::Tuple(element_types))
+                if items.len() == element_types.len() =>
+            {
+                Self::List(
+                    items
+                        .into_iter()
+                        .zip(element_types)
+                        .map(|(item, element_type)| item.merge_equal_set_members(element_type))
+                        .collect(),
+                )
+            }
+            (Self::Object(entries), Type::Map(element_type)) => Self::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, entry)| (key, entry.merge_equal_set_members(element_type)))
+                    .collect(),
+            ),
+            (Self::Object(entries), Type::Object(attribute_types)) => Self::Object(
+                entries
+                    .into_iter()
+                    .map(|(name, entry)| {
+                        let entry = match attribute_types.get(&name) {
+                            Some(attribute_type) => entry.merge_equal_set_members(attribute_type),
+                            None => entry,
+                        };
+                        (name, entry)
+                    })
+                    .collect(),
+            ),
+            (value, _) => value,
+        }
     }
 
     /// Render this value as cty JSON (the format Terraform stores state in).
@@ -771,15 +837,17 @@ pub fn raw_equal(left: &Value, right: &Value, value_type: &Type) -> bool {
     .equal(left, right, value_type)
 }
 
-/// `values` without the elements equal (by [`raw_equal`]) to an earlier
-/// one, as a cty set of `element_type` holds them.
+/// `values` without the elements [`semantically_equal`] to an earlier one.
+///
+/// This is how a cty set of `element_type` holds them: elements that are not
+/// wholly known may still turn out to differ, so they stay apart.
 #[must_use]
 pub fn deduplicate(values: Vec<Value>, element_type: &Type) -> Vec<Value> {
     let mut unique: Vec<Value> = Vec::with_capacity(values.len());
     for value in values {
         if !unique
             .iter()
-            .any(|kept| raw_equal(kept, &value, element_type))
+            .any(|kept| semantically_equal(kept, &value, element_type))
         {
             unique.push(value);
         }
@@ -996,11 +1064,6 @@ fn from_configuration_json(
                 path.push(index.to_string());
                 converted.push(from_configuration_json(item, element_type, path)?);
                 path.pop();
-            }
-            // A set holds each distinct value once, as Terraform's
-            // configuration decoding does.
-            if matches!(value_type, Type::Set(_)) {
-                converted = deduplicate(converted, element_type);
             }
             Ok(Value::List(converted))
         }
