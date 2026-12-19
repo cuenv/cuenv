@@ -91,6 +91,13 @@ let _schemaDocsInputs = [
 	".agents/skills/**",
 	"prompts/**",
 	"scripts/check-schema-docs.sh",
+	// check-schema-docs.sh runs check-quint-specs.sh, which reads the models,
+	// the flake that verifies them, and checks the source files they model
+	// still exist.
+	"scripts/check-quint-specs.sh",
+	"specs/quint/**",
+	"flake.nix",
+	"crates/**/*.rs",
 ]
 
 schema.#Project & {

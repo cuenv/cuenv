@@ -71,6 +71,35 @@ That keeps local formatting on the toolchain CI checks against. Pass the global
 `-e/--env <NAME>` flag to apply an environment overlay. Projects without a
 runtime or tools use the formatters on your inherited `PATH`.
 
+### Multi-Project Repositories
+
+In a monorepo, each project can declare its own `formatters`, and running
+`cuenv fmt` from the module root formats all of them:
+
+```text
+.
+├── cue.mod/
+├── env.cue                 # no formatters, or shared ones
+└── projects/
+    ├── api/env.cue         # formatters: go: {includes: ["**/*.go"]}
+    └── web/env.cue         # formatters: cue: {includes: ["**/*.cue"]}
+```
+
+```bash
+cuenv fmt --fix
+# projects/api: Formatted 12 Go file(s)
+# projects/web: Formatted 4 CUE file(s)
+```
+
+Every file belongs to the deepest directory with an `env.cue` that contains it.
+That project's `formatters` apply, its `includes` patterns are relative to the
+project directory, and its formatters run in the project's own environment, so
+each project uses the toolchain it declares. Formatters declared at the module
+root reach nested projects of the same CUE package through CUE unification; a
+project that ends up with no `formatters` is skipped. `-p` narrows the walk to a
+directory; files there still use the configuration of the project that owns
+them.
+
 ### Filter by Formatter
 
 ```bash
@@ -315,7 +344,8 @@ This ensures generated code matches your project's style without a separate step
 
 ### "No formatters configured"
 
-You need a `formatters` block in your `env.cue`:
+No project or base covering the path declares formatters. You need a
+`formatters` block in an `env.cue`, at the module root or in a project:
 
 ```cue
 formatters: {
@@ -357,7 +387,7 @@ which nixfmt
 
 ### Pattern not matching
 
-Remember patterns are relative to project root:
+Remember patterns are relative to the directory of the `env.cue` that owns the file:
 
 ```cue
 // Wrong: absolute-style pattern
