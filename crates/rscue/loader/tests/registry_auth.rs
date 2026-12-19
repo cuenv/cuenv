@@ -442,7 +442,10 @@ printf '{\"Username\":\"helper-user\",\"Secret\":\"helper-pw\"}'
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let env = setup.env(&[
         ("DOCKER_AUTH_CONFIG", r#"{"credsStore":"fake"}"#.to_owned()),
-        ("PATH", format!("{}:/usr/bin:/bin", bin.display())),
+        (
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        ),
     ]);
 
     fetch(&setup.client(env)).unwrap();
