@@ -52,21 +52,22 @@ pub fn state_dir() -> Result<PathBuf> {
 /// Get the cache directory for cuenv.
 ///
 /// Cache data includes:
-/// - Task execution cache (`tasks/`)
-/// - Task result metadata
+/// - The content-addressed store and action cache of task results
+/// - Hermetic task and `cuenv exec` homes
+/// - Tool activation indexes
 ///
 /// Resolution order:
-/// 1. `CUENV_CACHE_DIR` environment variable
+/// 1. `CUENV_CACHE_DIR` environment variable, made absolute against the
+///    current directory so every caller names the same place
 /// 2. Platform cache directory + `/cuenv`
 ///
 /// # Errors
 ///
 /// Returns an error if the cache directory cannot be determined.
 pub fn cache_dir() -> Result<PathBuf> {
-    if let Ok(dir) = std::env::var("CUENV_CACHE_DIR")
-        && !dir.is_empty()
-    {
-        return Ok(PathBuf::from(dir));
+    if let Some(dir) = std::env::var_os("CUENV_CACHE_DIR").filter(|dir| !dir.is_empty()) {
+        let path = PathBuf::from(dir);
+        return Ok(std::path::absolute(&path).unwrap_or(path));
     }
 
     let base = dirs::cache_dir()
@@ -124,17 +125,6 @@ pub fn hook_state_dir() -> Result<PathBuf> {
 /// Returns an error if [`state_dir`] cannot determine the state directory.
 pub fn approvals_file() -> Result<PathBuf> {
     Ok(state_dir()?.join("approved.json"))
-}
-
-/// Get the path to the task cache directory.
-///
-/// This is where hermetic task execution results are cached.
-///
-/// # Errors
-///
-/// Returns an error if [`cache_dir`] cannot determine the cache directory.
-pub fn task_cache_dir() -> Result<PathBuf> {
-    Ok(cache_dir()?.join("tasks"))
 }
 
 /// Get the path to the coordinator socket.
@@ -206,6 +196,15 @@ mod tests {
     }
 
     #[test]
+    fn test_cache_dir_override_is_absolute() {
+        temp_env::with_var("CUENV_CACHE_DIR", Some("relative-cache"), || {
+            let dir = cache_dir().expect("cache_dir should succeed");
+            assert!(dir.is_absolute(), "not absolute: {}", dir.display());
+            assert!(dir.ends_with("relative-cache"), "{}", dir.display());
+        });
+    }
+
+    #[test]
     fn test_runtime_dir_default() {
         temp_env::with_var_unset("CUENV_RUNTIME_DIR", || {
             let dir = runtime_dir().expect("runtime_dir should succeed");
@@ -239,14 +238,6 @@ mod tests {
                 "Should end with approved.json: {:?}",
                 file
             );
-        });
-    }
-
-    #[test]
-    fn test_task_cache_dir() {
-        temp_env::with_var_unset("CUENV_CACHE_DIR", || {
-            let dir = task_cache_dir().expect("task_cache_dir should succeed");
-            assert!(dir.ends_with("tasks"), "Should end with tasks: {:?}", dir);
         });
     }
 

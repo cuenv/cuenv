@@ -1962,7 +1962,6 @@ dependencies = [
  "cuenv-task-graph",
  "cuenv-vcs",
  "cuenv-workspaces",
- "dirs",
  "globset",
  "hex",
  "libc",

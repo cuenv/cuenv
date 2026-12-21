@@ -290,6 +290,16 @@ caching a task whose own policy is `never`, and `CUENV_CACHE=write` records
 nothing for a task declared `read` — the setting is a brake, not an
 accelerator.
 
+### Where the cache lives
+
+Every part of cuenv uses one cache root: the content-addressed store and action
+cache, the hermetic task and `cuenv exec` homes, and tool activation indexes.
+`CUENV_CACHE_DIR` sets it, and a relative value is resolved against the current
+directory, so `CUENV_CACHE_DIR=.cache/cuenv` names the same directory in every
+subprocess. Without it the root is `cuenv` under your platform's cache
+directory (`~/.cache` on Linux, `~/Library/Caches` on macOS). Only a platform
+with no cache directory falls back to `<project>/.cuenv-cache`.
+
 ## Dependencies & Parallelism
 
 A `Makefile` makes you spell out ordering by hand, re-runs everything every time, and runs serially unless you remember `-j`:
