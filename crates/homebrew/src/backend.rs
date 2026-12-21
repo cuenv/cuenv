@@ -212,6 +212,10 @@ impl HomebrewBackend {
             )
         })?;
 
+        // octocrab needs a process-level rustls provider before it builds.
+        cuenv_core::http::ensure_rustls_crypto_provider()
+            .map_err(|e| cuenv_release::error::Error::backend("Homebrew", e.to_string(), None))?;
+
         let mut builder = Octocrab::builder().personal_token(token);
         if let Some(api_base) = &self.config.api_base {
             builder = builder.base_uri(api_base.as_str()).map_err(|e| {

@@ -73,6 +73,6 @@ pub use unrecorded::{
 pub(crate) fn ensure_rustls_cryptography_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         // Losing an install race to another thread is fine.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     }
 }
