@@ -16,6 +16,7 @@ description = "Homebrew tap provider for cuenv"
 workspace = true
 
 [dependencies]
+cuenv-core = { workspace = true }
 cuenv-release = { workspace = true }
 octocrab = { workspace = true, features = ["rustls", "rustls-aws-lc-rs", "default-client", "timeout", "retry", "jwt-rust-crypto"] }
 tokio = { workspace = true }
