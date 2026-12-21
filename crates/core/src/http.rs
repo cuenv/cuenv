@@ -19,7 +19,7 @@ pub fn ensure_rustls_crypto_provider() -> crate::Result<()> {
     RUSTLS_PROVIDER_INSTALL
         .get_or_init(|| {
             if rustls::crypto::CryptoProvider::get_default().is_some()
-                || rustls::crypto::ring::default_provider()
+                || rustls::crypto::aws_lc_rs::default_provider()
                     .install_default()
                     .is_ok()
                 || rustls::crypto::CryptoProvider::get_default().is_some()

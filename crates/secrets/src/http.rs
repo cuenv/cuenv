@@ -129,7 +129,7 @@ fn ensure_rustls_crypto_provider(provider: &str) -> Result<(), SecretError> {
         if rustls::crypto::CryptoProvider::get_default().is_some() {
             return Ok(());
         }
-        if rustls::crypto::ring::default_provider()
+        if rustls::crypto::aws_lc_rs::default_provider()
             .install_default()
             .is_ok()
         {

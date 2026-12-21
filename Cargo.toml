@@ -81,7 +81,7 @@ memchr = "2"
 num-bigint = "0.4"
 num-traits = "0.2"
 bigdecimal = "0.4"
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 unicode-width = "0.2"
 md-5 = "0.11"
 csv = "1"
@@ -101,6 +101,7 @@ cuenv-infrastructure = { path = "crates/infrastructure", version = "0.94.0" }
 cuenv-workspaces = { path = "crates/workspaces", version = "0.94.0" }
 cuenv-ci = { path = "crates/ci", version = "0.94.0" }
 cuenv-release = { path = "crates/release", version = "0.94.0" }
+cuenv-codegen = { path = "crates/codegen", version = "0.94.0" }
 cuenv-ignore = { path = "crates/ignore", version = "0.94.0" }
 cuenv-editorconfig = { path = "crates/editorconfig", version = "0.94.0" }
 cuenv-codeowners = { path = "crates/codeowners", version = "0.94.0" }
@@ -128,6 +129,7 @@ schemars = "1.2.1"
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+similar = "3.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 libc = "0.2"
@@ -143,7 +145,7 @@ petgraph = "0.8.3"
 regex = "1"
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "unicode", "dfa-build", "dfa-search"] }
 aho-corasick = "1"
-rustls = { version = "0.23.40", default-features = false, features = ["std", "ring"] }
+rustls = { version = "0.23.40", default-features = false, features = ["std", "aws_lc_rs"] }
 reqwest = { version = "0.13.3", default-features = false, features = ["json", "rustls-no-provider"] }
 # New dependencies for hook execution system
 dirs = "6.0"
@@ -155,7 +157,7 @@ hmac = "0.13"
 # prost/tonic bindings, so building it needs no `protoc` on the host.
 bazel-remote-apis = "0.31"
 prost = "0.14"
-tonic = { version = "0.14", features = ["tls-ring", "tls-native-roots"] }
+tonic = { version = "0.14", features = ["tls-aws-lc", "tls-native-roots"] }
 tonic-prost = "0.14"
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { version = "0.5", features = ["util"] }

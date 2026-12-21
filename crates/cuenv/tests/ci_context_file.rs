@@ -20,9 +20,9 @@ name: "fixture"
 let _tasks = tasks
 ci: pipelines: default: tasks: [_tasks.first, _tasks.second, _tasks.other]
 tasks: {
-	first: {command: "sh", args: ["-c", "printf ran > first.ran"], inputs: ["first.txt"]}
-	second: {command: "sh", args: ["-c", "printf ran > second.ran"], inputs: ["second.txt"]}
-	other: {command: "sh", args: ["-c", "printf ran > other.ran"], inputs: ["other.txt"]}
+	first: {hermetic: false, command: "sh", args: ["-c", "printf ran > first.ran"], inputs: ["first.txt"]}
+	second: {hermetic: false, command: "sh", args: ["-c", "printf ran > second.ran"], inputs: ["second.txt"]}
+	other: {hermetic: false, command: "sh", args: ["-c", "printf ran > other.ran"], inputs: ["other.txt"]}
 }
 "#;
 
@@ -654,9 +654,9 @@ name: "failing-fixture"
 let _tasks = tasks
 ci: pipelines: default: tasks: [_tasks.first, _tasks.second, _tasks.other]
 tasks: {
-	first: {command: "sh", args: ["-c", "printf ran > first.ran"], inputs: ["first.txt"]}
-	second: {command: "sh", args: ["-c", "printf ran > second.ran; exit 7"], inputs: ["second.txt"]}
-	other: {command: "sh", args: ["-c", "printf ran > other.ran"], inputs: ["other.txt"]}
+	first: {hermetic: false, command: "sh", args: ["-c", "printf ran > first.ran"], inputs: ["first.txt"]}
+	second: {hermetic: false, command: "sh", args: ["-c", "printf ran > second.ran; exit 7"], inputs: ["second.txt"]}
+	other: {hermetic: false, command: "sh", args: ["-c", "printf ran > other.ran"], inputs: ["other.txt"]}
 }
 "#;
     let fixture = Fixture::with_project(failing_project)?;
@@ -832,7 +832,7 @@ fn strict_report_rejects_multi_project_scope_without_path_filter() -> TestResult
 name: "{name}"
 let _tasks = tasks
 ci: pipelines: default: tasks: [_tasks.build]
-tasks: build: {{command: "sh", args: ["-c", "printf ran > build.ran"], inputs: ["src.txt"]}}
+tasks: build: {{hermetic: false, command: "sh", args: ["-c", "printf ran > build.ran"], inputs: ["src.txt"]}}
 "#
             ),
         )?;
@@ -920,9 +920,9 @@ name: "fd-hardening"
 let _tasks = tasks
 ci: pipelines: default: tasks: [_tasks.first, _tasks.second, _tasks.other]
 tasks: {{
-	first: {{command: "sh", args: ["-c", "printf ran > first.ran"], inputs: ["first.txt"]}}
-	second: {{command: "sh", args: ["-c", {script:?}], inputs: ["second.txt"]}}
-	other: {{command: "sh", args: ["-c", "printf ran > other.ran"], inputs: ["other.txt"]}}
+	first: {{hermetic: false, command: "sh", args: ["-c", "printf ran > first.ran"], inputs: ["first.txt"]}}
+	second: {{hermetic: false, command: "sh", args: ["-c", {script:?}], inputs: ["second.txt"]}}
+	other: {{hermetic: false, command: "sh", args: ["-c", "printf ran > other.ran"], inputs: ["other.txt"]}}
 }}
 "#,
         script = probe_script

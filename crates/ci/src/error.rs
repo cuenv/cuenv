@@ -32,10 +32,6 @@ pub enum ExecutorError {
     #[error(transparent)]
     Secret(#[from] cuenv_secrets::SecretError),
 
-    /// Task execution error
-    #[error(transparent)]
-    Runner(#[from] RunnerError),
-
     /// Task graph could not be ordered (for example, a dependency cycle)
     #[error(transparent)]
     TaskGraph(#[from] cuenv_task_graph::Error),
@@ -63,7 +59,6 @@ impl From<ExecutorError> for cuenv_core::Error {
         match err {
             ExecutorError::Compilation(msg) => Self::configuration(msg),
             ExecutorError::Secret(e) => Self::secret_resolution(e.to_string()),
-            ExecutorError::Runner(e) => Self::execution(e.to_string()),
             ExecutorError::TaskGraph(e) => Self::from(e),
             ExecutorError::TaskPanic(msg) => Self::execution(format!("Task panicked: {msg}")),
             ExecutorError::PipelineNotFound { name, available } => Self::configuration(format!(
@@ -72,38 +67,6 @@ impl From<ExecutorError> for cuenv_core::Error {
             ExecutorError::NoCIConfig => Self::configuration("Project has no CI configuration"),
         }
     }
-}
-
-/// Error types for task execution
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum RunnerError {
-    /// Task command is empty
-    #[error("Task '{task}' has empty command")]
-    EmptyCommand {
-        /// Task whose command is empty.
-        task: String,
-    },
-
-    /// Process spawn failed
-    #[error("Failed to spawn task '{task}': {source}")]
-    SpawnFailed {
-        /// Task whose process could not be started.
-        task: String,
-        /// Operating system error returned when starting the process.
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// Process execution failed
-    #[error("Task '{task}' execution failed: {source}")]
-    ExecutionFailed {
-        /// Task whose process could not be observed to completion.
-        task: String,
-        /// Operating system error returned while running the process.
-        #[source]
-        source: std::io::Error,
-    },
 }
 
 /// Compiler errors

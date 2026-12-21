@@ -5,7 +5,7 @@
 # - Nix flake devShell sets RUSTC_WRAPPER automatically
 # - cuenv tasks use sccache via xRust.#Sccache CI contributor
 
-# For faster linking on Linux with mold (optional, requires Nix devShell):
-# Set these env vars when using `nix develop`:
+# Faster linking on Linux uses Wild (optional, provided by the Nix devShell).
+# The devShell exports these for you when CI is unset:
 #   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang
-#   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+#   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=--ld-path=wild"
