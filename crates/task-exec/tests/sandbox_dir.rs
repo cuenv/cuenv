@@ -450,3 +450,102 @@ async fn isolation_can_be_opted_out_of() {
         "sandbox: \"none\" must run in the project directory"
     );
 }
+
+/// The layout of an isolated Bun or pnpm install: a project links its
+/// dependency into a shared store, where the dependency's own dependencies
+/// are siblings, and `.bin` links to a script beside the package.
+#[cfg(unix)]
+fn isolated_install(workspace: &Path) {
+    let store = workspace.join("node_modules/.bun");
+    fs::create_dir_all(store.join("pkg@1/node_modules/pkg")).unwrap();
+    fs::create_dir_all(store.join("dep@1/node_modules/dep")).unwrap();
+    fs::write(store.join("pkg@1/node_modules/pkg/index.js"), "pkg").unwrap();
+    fs::write(store.join("dep@1/node_modules/dep/index.js"), "dep").unwrap();
+    std::os::unix::fs::symlink(
+        "../../dep@1/node_modules/dep",
+        store.join("pkg@1/node_modules/dep"),
+    )
+    .unwrap();
+    fs::create_dir_all(workspace.join("app/node_modules/.bin")).unwrap();
+    std::os::unix::fs::symlink(
+        "../../node_modules/.bun/pkg@1/node_modules/pkg",
+        workspace.join("app/node_modules/pkg"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("../pkg/index.js", workspace.join("app/node_modules/.bin/tool"))
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_installed_package_keeps_its_layout_when_its_store_is_an_input() {
+    let workspace = TempDir::new().unwrap();
+    let cache_root = TempDir::new().unwrap();
+    isolated_install(workspace.path());
+
+    let executor = build_executor(workspace.path(), cache_root.path()).unwrap();
+    // `pkg/..` is the store entry's `node_modules`, where `dep` is a sibling
+    // of the real package. A copy at `app/node_modules/pkg` has no `dep`.
+    let task = sandboxed(
+        "test -L app/node_modules/pkg && test -L app/node_modules/.bin/tool \
+         && cat app/node_modules/pkg/../dep/index.js && cat app/node_modules/.bin/tool",
+        &["app/node_modules/**", "node_modules/.bun/**"],
+        &[],
+    );
+
+    let result = executor.execute_task("installed", &task).await.unwrap();
+    assert!(result.success, "stderr: {}", result.stderr);
+    assert_eq!(result.stdout.trim(), "deppkg");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_to_something_that_is_not_an_input_is_still_staged_as_a_copy() {
+    // Nothing declares the store, so there is nothing to link to. The package
+    // is the copy it always was, which is right for a task that needs only the
+    // package's own files.
+    let workspace = TempDir::new().unwrap();
+    let cache_root = TempDir::new().unwrap();
+    isolated_install(workspace.path());
+
+    let executor = build_executor(workspace.path(), cache_root.path()).unwrap();
+    let task = sandboxed(
+        "test ! -L app/node_modules/pkg && cat app/node_modules/pkg/index.js",
+        &["app/node_modules/**"],
+        &[],
+    );
+
+    let result = executor.execute_task("copied", &task).await.unwrap();
+    assert!(result.success, "stderr: {}", result.stderr);
+    assert_eq!(result.stdout.trim(), "pkg");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_task_with_links_among_its_inputs_still_caches() {
+    let workspace = TempDir::new().unwrap();
+    let cache_root = TempDir::new().unwrap();
+    isolated_install(workspace.path());
+
+    let executor = build_executor(workspace.path(), cache_root.path()).unwrap();
+    let task = sandboxed(
+        &format!("{PRINT_NONCE}; cat app/node_modules/pkg/../dep/index.js"),
+        &["app/node_modules/**", "node_modules/.bun/**"],
+        &[],
+    );
+
+    let first = executor.execute_task("linked", &task).await.unwrap();
+    assert!(first.success, "stderr: {}", first.stderr);
+    let second = executor.execute_task("linked", &task).await.unwrap();
+    assert_eq!(second.stdout, first.stdout, "the second run must be a cache hit");
+
+    // Pointing the link somewhere else is a different input.
+    fs::remove_file(workspace.path().join("app/node_modules/pkg")).unwrap();
+    std::os::unix::fs::symlink(
+        "../../node_modules/.bun/dep@1/node_modules/dep",
+        workspace.path().join("app/node_modules/pkg"),
+    )
+    .unwrap();
+    let third = executor.execute_task("linked", &task).await.unwrap();
+    assert_ne!(third.stdout, first.stdout, "a retargeted link must miss");
+}

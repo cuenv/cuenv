@@ -15,12 +15,13 @@ use crate::{Sandbox, Task, TaskCacheMode, TaskCachePolicy};
 use cuenv_cas::{
     Action, ActionCache, ActionResult, CacheSource, CanonicalMessage, Cas, Command, Digest,
     Directory, DirectoryNode, ExecutionMetadata, FileNode, OutputDirectory, OutputFile, Platform,
+    SymlinkNode,
 };
 use cuenv_core::environment::{ActionEnvironment, Environment};
 use cuenv_core::tasks::{Input, MappedInput};
 use cuenv_core::{Error, Result};
 use cuenv_events::CacheSkipReason;
-use cuenv_vcs::{HashedInput, VcsHasher, WalkOptions};
+use cuenv_vcs::{HashedInput, VcsHasher, WalkOptions, preserve_covered_links};
 use globset::{Glob, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -314,6 +315,9 @@ pub async fn build_action_with_sandbox(
             ResolveOutcome::Skipped(reason) => return Ok(skipped(reason, None)),
         }
     }
+    // Every input of the action is known now, so a link can be kept when
+    // what it points at is one of them; see `cuenv_vcs::preserve_covered_links`.
+    let mut hashed = preserve_covered_links(hashed);
     let input_root_digest = match build_input_root_digest(&hashed) {
         Ok(digest) => digest,
         Err(InputRootError::Collision(path)) => {
@@ -557,7 +561,11 @@ async fn resolve_hashed_inputs(
             }
         };
 
-    let hashed = match cache.vcs_hasher.resolve_and_hash(&prefixed_patterns).await {
+    let hashed = match cache
+        .vcs_hasher
+        .resolve_and_hash_with(&prefixed_patterns, WalkOptions::preserving_links())
+        .await
+    {
         Ok(hashed) => hashed,
         Err(error) => {
             tracing::warn!(
@@ -647,7 +655,7 @@ impl MappedFrame<'_> {
         let walk = if anchor.is_some() {
             WalkOptions::real_directories()
         } else {
-            WalkOptions::default()
+            WalkOptions::preserving_links()
         };
         let hashed = match self
             .cache
@@ -1305,6 +1313,7 @@ fn multiply_checked(quantity: u64, factor: u64, raw: &str) -> Result<u64> {
 struct InputDirectoryBuilder {
     files: BTreeMap<String, FileNode>,
     directories: BTreeMap<String, Self>,
+    symlinks: BTreeMap<String, SymlinkNode>,
 }
 
 /// Why an input root could not be built.
@@ -1335,12 +1344,31 @@ impl InputDirectoryBuilder {
                 )))
             })?;
             if components.peek().is_some() {
-                if current.files.contains_key(name) {
+                if current.files.contains_key(name) || current.symlinks.contains_key(name) {
                     return Err(InputRootError::Collision(path_to_forward_slashes(
                         relative_path,
                     )));
                 }
                 current = current.directories.entry(name.to_string()).or_default();
+            } else if let Some(target) = &input.link_target {
+                let link = SymlinkNode {
+                    name: name.to_string(),
+                    target: target.clone(),
+                };
+                // The same link declared twice is one input; a link cannot
+                // share its name with a file or a directory.
+                let claimed = match current.symlinks.get(name) {
+                    Some(existing) => *existing != link,
+                    None => {
+                        current.files.contains_key(name) || current.directories.contains_key(name)
+                    }
+                };
+                if claimed {
+                    return Err(InputRootError::Collision(path_to_forward_slashes(
+                        relative_path,
+                    )));
+                }
+                current.symlinks.insert(name.to_string(), link);
             } else {
                 let file = FileNode {
                     name: name.to_string(),
@@ -1357,7 +1385,10 @@ impl InputDirectoryBuilder {
                 // prefix.
                 let claimed = match current.files.get(name) {
                     Some(existing) => *existing != file,
-                    None => current.directories.contains_key(name),
+                    None => {
+                        current.directories.contains_key(name)
+                            || current.symlinks.contains_key(name)
+                    }
                 };
                 if claimed {
                     return Err(InputRootError::Collision(path_to_forward_slashes(
@@ -1384,7 +1415,7 @@ impl InputDirectoryBuilder {
         let directory = Directory {
             files: self.files.into_values().collect(),
             directories,
-            symlinks: Vec::new(),
+            symlinks: self.symlinks.into_values().collect(),
         };
         let digest = cuenv_cas::digest_of(&directory).map_err(|e| {
             InputRootError::Failed(cuenv_core::Error::configuration(format!(

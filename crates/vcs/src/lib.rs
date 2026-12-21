@@ -9,10 +9,14 @@
 pub mod error;
 pub mod hasher;
 mod ignored;
+mod links;
 pub mod pattern;
 pub mod walker;
 
 pub use error::{Error, Result};
 pub use hasher::{HashedInput, VcsHasher};
 pub use ignored::ignored_directories;
-pub use walker::{Obstacle, Reach, SCRATCH_PREFIX, WalkHasher, WalkOptions, is_scratch_dir};
+pub use links::{link_destination, preserve_covered_links};
+pub use walker::{
+    Links, Obstacle, Reach, SCRATCH_PREFIX, WalkHasher, WalkOptions, is_scratch_dir,
+};

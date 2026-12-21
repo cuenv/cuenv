@@ -152,8 +152,12 @@ pub fn prepare(cache_root: &Path, action_digest: &str, inputs: &[HashedInput]) -
                 Error::io_with_path("create exec root directory", parent.to_path_buf(), e)
             })?;
         }
-        place(input, &destination)?;
+        match &input.link_target {
+            Some(target) => place_link(input, target, &destination)?,
+            None => place(input, &destination)?,
+        }
     }
+    check_links_resolve(root.path(), inputs)?;
 
     tracing::debug!(
         path = %root.path().display(),
@@ -501,6 +505,51 @@ fn remove_existing(path: &Path) -> Result<()> {
     }
 }
 
+/// Stage a link input as a link: the text it was resolved with, which names
+/// where it points relative to its own directory. The task sees the same
+/// layout the checkout has, so a package that finds its dependencies beside
+/// its real location still does.
+#[cfg(unix)]
+fn place_link(input: &HashedInput, target: &str, destination: &Path) -> Result<()> {
+    // A link may only point somewhere inside the root; `check_links_resolve`
+    // proves it exists once everything is staged.
+    if cuenv_vcs::link_destination(&input.relative_path, target).is_none() {
+        return Err(Error::configuration(format!(
+            "link input '{}' points outside the execution root ('{target}')",
+            input.relative_path.display()
+        )));
+    }
+    std::os::unix::fs::symlink(target, destination).map_err(|e| {
+        Error::io_with_path("stage link into exec root", destination.to_path_buf(), e)
+    })
+}
+
+#[cfg(not(unix))]
+fn place_link(input: &HashedInput, _target: &str, _destination: &Path) -> Result<()> {
+    Err(Error::configuration(format!(
+        "link input '{}' cannot be staged on this platform",
+        input.relative_path.display()
+    )))
+}
+
+/// Every staged link must lead to something staged: a link that does not is
+/// an input set that disagrees with itself, and the task would fail later with
+/// a message that names neither.
+fn check_links_resolve(root: &Path, inputs: &[HashedInput]) -> Result<()> {
+    for input in inputs.iter().filter(|input| input.is_link()) {
+        let staged = root.join(&input.relative_path);
+        if std::fs::metadata(&staged).is_err() {
+            let target = input.link_target.as_deref().unwrap_or_default();
+            return Err(Error::configuration(format!(
+                "input link '{}' points at '{target}', which is not one of the task's inputs; \
+                 declare what it points at, or the task's inputs may be incomplete",
+                input.relative_path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Copy one input and verify the copied bytes still match the resolved digest.
 fn place(input: &HashedInput, destination: &Path) -> Result<()> {
     std::fs::copy(&input.absolute_path, destination).map_err(|e| {
@@ -570,6 +619,18 @@ mod tests {
             sha256: digest.hash,
             size: digest.size_bytes,
             is_executable: false,
+            link_target: None,
+        }
+    }
+
+    fn link(relative: &str, text: &str) -> HashedInput {
+        HashedInput {
+            relative_path: PathBuf::from(relative),
+            absolute_path: PathBuf::from("/does/not/matter"),
+            sha256: String::new(),
+            size: 0,
+            is_executable: false,
+            link_target: Some(text.to_string()),
         }
     }
 
@@ -640,6 +701,7 @@ mod tests {
             sha256: digest.hash,
             size: digest.size_bytes,
             is_executable: false,
+            link_target: None,
         };
 
         let root = prepare(tmp.path(), "abc123", &[input]).unwrap();
@@ -789,5 +851,77 @@ mod tests {
         .unwrap();
 
         assert!(!workdir.join("stale.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_input_is_staged_as_a_link_that_resolves_inside_the_root() {
+        let tmp = TempDir::new().unwrap();
+        let workspace = tmp.path().join("workspace");
+        fs::create_dir_all(workspace.join("store/pkg")).unwrap();
+        fs::write(workspace.join("store/pkg/index.js"), "module").unwrap();
+        fs::write(workspace.join("store/sibling.js"), "sibling").unwrap();
+        let inputs = vec![
+            hashed(&workspace.join("store/pkg/index.js"), "store/pkg/index.js"),
+            hashed(&workspace.join("store/sibling.js"), "store/sibling.js"),
+            link("app/node_modules/pkg", "../../store/pkg"),
+        ];
+
+        let root = prepare(tmp.path(), "abc123", &inputs).unwrap();
+
+        let staged = root.path().join("app/node_modules/pkg");
+        assert!(
+            fs::symlink_metadata(&staged)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_link(&staged).unwrap(),
+            PathBuf::from("../../store/pkg")
+        );
+        assert_eq!(fs::read_to_string(staged.join("index.js")).unwrap(), "module");
+        // The layout is the checkout's: a sibling of the real location is
+        // still a sibling of it, which is what a flattened copy loses.
+        assert_eq!(
+            fs::read_to_string(staged.canonicalize().unwrap().join("../sibling.js")).unwrap(),
+            "sibling"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_something_not_staged_is_an_error_naming_it() {
+        let tmp = TempDir::new().unwrap();
+        let error = prepare(tmp.path(), "abc123", &[link("app/pkg", "../store/pkg")]).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("app/pkg"), "{message}");
+        assert!(message.contains("../store/pkg"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leaves_the_root_is_refused() {
+        let tmp = TempDir::new().unwrap();
+        let error = prepare(tmp.path(), "abc123", &[link("app/pkg", "../../../etc")]).unwrap_err();
+        assert!(error.to_string().contains("outside"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_root_never_deletes_what_its_links_point_at() {
+        let tmp = TempDir::new().unwrap();
+        let workspace = tmp.path().join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("a.txt"), "kept").unwrap();
+        let inputs = vec![
+            hashed(&workspace.join("a.txt"), "a.txt"),
+            link("b.txt", "a.txt"),
+        ];
+        let root = prepare(tmp.path(), "abc123", &inputs).unwrap();
+        let path = root.path().to_path_buf();
+        drop(root);
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(workspace.join("a.txt")).unwrap(), "kept");
     }
 }
