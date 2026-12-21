@@ -1,46 +1,47 @@
 //! # cuenv-codegen
 //!
-//! CUE-powered code generation and project scaffolding from CUE templates.
+//! Syncs the files declared in a project's `codegen` configuration to disk.
 //!
-//! This crate provides a code generation system that:
-//! - Uses schema-wrapped code blocks (e.g., `schema.#TypeScript`, `schema.#JSON`)
-//! - Supports managed (always regenerated) and scaffold (generate once) file modes
-//! - Integrates with `cuenv sync codegen` command
+//! The CLI evaluates CUE and deserializes it into a
+//! [`CodegenConfig`](cuenv_manifest::manifest::CodegenConfig); this crate takes that
+//! configuration and brings the project directory in line with it:
 //!
-//! ## How it works
+//! - **managed** files are always rewritten to match the configuration,
+//! - **scaffold** files are created once and then left to the user,
+//! - JSON content is linted and re-indented according to the file's format,
+//! - the `cuenv codegen` section of `.gitignore` is kept in step,
+//! - `check` and `diff` modes report drift instead of writing anything.
 //!
-//! A Codegen configuration is a CUE-based template that defines multiple
-//! files to generate for a project. Define your files in CUE with type-safe
-//! schemas, then sync them with `cuenv sync codegen`.
+//! Running configured formatters over the written files is orchestration that
+//! needs the project environment, so it stays in the `cuenv` CLI.
 //!
-//! ## Example
+//! ```no_run
+//! use cuenv_codegen::{SyncOptions, SyncRequest, sync_files};
+//! use cuenv_core::DryRun;
+//! use cuenv_manifest::manifest::CodegenConfig;
+//! use std::path::Path;
 //!
-//! ```cue
-//! schema.#Project & {
-//!     name: "my-service"
-//!     codegen: {
-//!         files: {
-//!             "package.json": schema.#JSON & {
-//!                 mode: "managed"
-//!                 content: """{"name": "my-service"}"""
-//!             }
-//!         }
-//!     }
-//! }
+//! # fn main() -> cuenv_core::Result<()> {
+//! let config = CodegenConfig::default();
+//! let result = sync_files(&SyncRequest {
+//!     project_root: Path::new("."),
+//!     project_name: "my-service",
+//!     codegen_config: &config,
+//!     options: SyncOptions {
+//!         dry_run: DryRun::No,
+//!         check: false,
+//!         diff: false,
+//!     },
+//! })?;
+//! assert!(result.drift_paths.is_empty());
+//! # Ok(())
+//! # }
 //! ```
 
 #![warn(missing_docs)]
-#![warn(clippy::all)]
-#![warn(clippy::pedantic)]
 
-pub mod codegen;
-pub mod config;
-pub mod formatter;
-pub mod generator;
+mod content;
+mod gitignore;
+mod sync;
 
-pub use codegen::Codegen;
-pub use generator::{GenerateOptions, Generator};
-
-mod error;
-
-pub use error::{CodegenError, Result};
+pub use sync::{SyncOptions, SyncRequest, SyncResult, sync_files};

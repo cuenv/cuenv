@@ -71,6 +71,7 @@ cuenv-hooks = { workspace = true }
 cuenv-ci = { workspace = true }
 cuenv-editorconfig = { workspace = true }
 cuenv-events = { workspace = true }
+cuenv-codegen = { workspace = true }
 cuenv-ignore = { workspace = true }
 cuenv-release = { workspace = true }
 cuenv-services = { workspace = true }
@@ -118,7 +119,6 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 walkdir = { workspace = true }
 ctrlc = "3.5"
-similar = "3.2"
 reqwest = { workspace = true, features = ["rustls-no-provider", "blocking"] }
 rustls = { workspace = true, features = ["aws_lc_rs"] }
 tempfile = { workspace = true }

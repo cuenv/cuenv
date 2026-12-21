@@ -3,7 +3,7 @@ title: cuenv-codegen
 description: Code generation and project scaffolding from CUE templates
 ---
 
-The `cuenv-codegen` crate provides a code generation system using CUE templates to generate multiple project files. It supports both managed (regenerated) and scaffolded (created once) file modes with language-specific formatting.
+The `cuenv-codegen` crate syncs the files declared in a project's `codegen` configuration to disk, behind `cuenv sync codegen`. It supports both managed (regenerated) and scaffolded (created once) file modes with language-specific formatting.
 
 ## Overview
 
@@ -18,31 +18,39 @@ Codegen enables you to:
 ## Architecture
 
 ```text
-┌────────────────────┐     ┌─────────────────┐     ┌──────────────────┐
-│  env.cue           │────►│     Codegen     │────►│  Generated Files │
-│  (codegen config)  │     │   (evaluator)   │     │  (src/*, etc.)   │
-└────────────────────┘     └─────────────────┘     └──────────────────┘
-                                   │
-                                   ▼
-                           ┌─────────────────┐
-                           │    Generator    │
-                           │ (file writer)   │
-                           └─────────────────┘
+┌──────────────┐   ┌────────────────────┐   ┌──────────────────────┐
+│  env.cue     │──►│  cuenv CLI         │──►│  cuenv-codegen       │
+│  (codegen    │   │  evaluates CUE and │   │  sync_files(): writes│
+│   config)    │   │  loads the Project │   │  files, .gitignore,  │
+└──────────────┘   └────────────────────┘   │  check and diff      │
+                            │               └──────────────────────┘
+                            ▼
+                   ┌────────────────────┐
+                   │  Project formatters│
+                   │  run on written    │
+                   │  files (CLI)       │
+                   └────────────────────┘
 ```
+
+The CLI evaluates CUE and deserializes the project into the `cuenv-manifest`
+types. `cuenv-codegen` owns everything between the deserialized configuration
+and the files on disk. Running the project's configured formatters needs the
+project environment, so that step stays in the `cuenv` crate
+(`crates/cuenv/src/commands/sync/functions/codegen.rs`).
 
 ### Key Components
 
-**Codegen**
-CUE configuration containing file definitions and optional context data.
+**CodegenConfig** (`cuenv-manifest`)
+The deserialized `codegen` field: file definitions and optional context data.
 
-**ProjectFile**
+**ProjectFile** (`cuenv-manifest`)
 A file definition with content, language, mode, and formatting options.
 
-**FileMode**
+**FileMode** (`cuenv-manifest`)
 Determines whether a file is managed (always regenerated) or scaffolded (created once).
 
-**Generator**
-Handles file writing, status tracking, and sync operations.
+**sync_files** (`cuenv-codegen`)
+Writes the files, updates the `cuenv codegen` section of `.gitignore`, and reports drift in check and diff modes.
 
 ## Schema Reference
 
@@ -230,55 +238,40 @@ gen.#YAMLFile & {
 
 ## Rust API Reference
 
-### Codegen
+### sync_files
 
-Load and evaluate codegen configuration:
-
-```rust
-use cuenv_codegen::Codegen;
-
-let codegen = Codegen::load("my-project/env.cue")?;
-```
-
-### Generator
-
-Generate files from codegen configuration:
+Sync one project's generated files:
 
 ```rust
-use cuenv_codegen::{Generator, GenerateOptions};
-use std::path::PathBuf;
+use cuenv_codegen::{SyncOptions, SyncRequest, sync_files};
+use cuenv_core::DryRun;
+use std::path::Path;
 
-let generator = Generator::new(codegen);
+let result = sync_files(&SyncRequest {
+    project_root: Path::new("./my-project"),
+    project_name: "my-project",
+    codegen_config: &codegen_config, // cuenv_manifest::CodegenConfig
+    options: SyncOptions {
+        dry_run: DryRun::No,
+        check: false, // true: report drift without writing
+        diff: false,  // true: also render unified diffs (implies check)
+    },
+})?;
 
-let options = GenerateOptions {
-    output_dir: PathBuf::from("./my-project"),
-    check: false,  // Set true to verify without writing
-    diff: false,   // Set true to show diffs
-};
-
-let result = generator.generate(&options)?;
-
-for file in &result {
-    println!("{:?}: {}", file.mode, file.path.display());
-}
+println!("{}", result.output);
 ```
 
-### FileStatus
+### SyncResult
 
-Track what happened to each file:
+| Field           | Description                                                        |
+| --------------- | ------------------------------------------------------------------ |
+| `output`        | One line per file, plus `--diff` hunks                             |
+| `written_files` | Files written to disk (empty in dry-run, check and diff modes)     |
+| `drift_paths`   | Paths found missing or stale; only populated in check and diff modes |
 
-```rust
-use cuenv_cubes::FileStatus;
-
-match status {
-    FileStatus::Created => println!("New file created"),
-    FileStatus::Updated => println!("File updated"),
-    FileStatus::Unchanged => println!("No changes needed"),
-    FileStatus::Skipped => println!("Scaffold file exists, skipped"),
-    FileStatus::WouldCreate => println!("Would create (dry-run/check)"),
-    FileStatus::WouldUpdate => println!("Would update (dry-run/check)"),
-}
-```
+Per-file output lines are `Generated`, `Scaffolded`, `Skipped (exists)`,
+`Would create`, `Would update`, `Would scaffold`, `OK`, `Out of sync`,
+`Missing` and `Missing scaffold`.
 
 ## Integration Patterns
 
@@ -370,23 +363,14 @@ codegen: {
 }
 ```
 
-## Features
-
-The crate uses serde for serialization/deserialization.
-
-```toml
-[dependencies]
-cuenv-codegen = "..."
-```
-
 ## Testing
 
 ```bash
 # Run all codegen tests
 cuenv exec -- cargo test -p cuenv-codegen
 
-# Run with features
-cuenv exec -- cargo test -p cuenv-codegen --features serde
+# Smoke test the CLI path
+cuenv exec -- cargo run -- sync codegen --check --path examples/codegen-hello --package examples
 ```
 
 ## See Also

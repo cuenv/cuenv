@@ -1491,6 +1491,7 @@ dependencies = [
  "cuenv-buildkite",
  "cuenv-cas",
  "cuenv-ci",
+ "cuenv-codegen",
  "cuenv-codeowners",
  "cuenv-core",
  "cuenv-editorconfig",
@@ -1539,7 +1540,6 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2 0.11.1",
- "similar",
  "temp-env",
  "tempfile",
  "thiserror 2.0.18",
@@ -1696,12 +1696,13 @@ dependencies = [
 name = "cuenv-codegen"
 version = "0.94.0"
 dependencies = [
- "cuengine",
  "cuenv-core",
+ "cuenv-ignore",
+ "cuenv-manifest",
  "serde",
  "serde_json",
+ "similar",
  "tempfile",
- "thiserror 2.0.18",
  "tracing",
 ]
 

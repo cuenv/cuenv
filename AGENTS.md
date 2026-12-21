@@ -118,7 +118,7 @@ If a change does not match one of the required full-flake triggers, keep the che
 | **cuenv-workspaces**                        | `crates/workspaces`          | Package manager workspace detection (npm, Cargo, pnpm, etc.)   |
 | **cuenv-ci**                                | `crates/ci`                  | CI pipeline integration                                        |
 | **cuenv-release**                           | `crates/release`             | Version management and publishing                              |
-| **cuenv-codegen**                           | `crates/codegen`             | CUE-based code generation                                      |
+| **cuenv-codegen**                           | `crates/codegen`             | Syncs generated files from `codegen` config (`cuenv sync codegen`) |
 | **cuenv-infrastructure**                    | `crates/infrastructure`      | Terraform provider plugins over gRPC, Turso/D1/S3 state        |
 | **cuenv-ignore**                            | `crates/ignore`              | .gitignore/.dockerignore generation                            |
 | **cuenv-editorconfig**                      | `crates/editorconfig`        | .editorconfig generation                                       |
