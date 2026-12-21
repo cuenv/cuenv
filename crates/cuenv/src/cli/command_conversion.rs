@@ -126,6 +126,8 @@ impl Commands {
                 dry_run,
                 affected,
                 from,
+                events_socket: _,
+                run_id: _,
                 task_args,
             } => Command::Task {
                 path,

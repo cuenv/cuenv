@@ -66,7 +66,7 @@ pub use affected::{
 // (see `error` module; RFC-0006 phase 2e)
 pub use error::{
     ConfigError, CueDiagnostic, CueDiagnosticKind, CueFailure, CueFailures, Error, EvalError,
-    IoError, Result,
+    IoError, NoProjectError, Result,
 };
 pub use secrets::SecretResolutionError;
 pub use tasks::TaskError;

@@ -82,6 +82,17 @@ pub enum CliError {
         #[help]
         help: Option<String>,
     },
+    /// No cuenv project at the requested path (exit code 2); JSON code
+    /// `no_project`, so a caller can tell it from a broken configuration.
+    #[error("CLI/configuration error: {message}")]
+    #[diagnostic(code(cuenv::cli::no_project))]
+    NoProject {
+        /// The error message
+        message: String,
+        /// Optional help text
+        #[help]
+        help: Option<String>,
+    },
     /// CUE evaluation error (exit code 3)
     #[error("Evaluation error: {message}")]
     #[diagnostic(code(cuenv::cli::eval))]
@@ -283,6 +294,7 @@ impl CliError {
     pub fn message(&self) -> &str {
         match self {
             Self::Config { message, .. }
+            | Self::NoProject { message, .. }
             | Self::Eval { message, .. }
             | Self::Infrastructure { message, .. }
             | Self::Other { message, .. } => message,
@@ -295,6 +307,7 @@ impl CliError {
     pub fn help(&self) -> Option<&str> {
         match self {
             Self::Config { help, .. }
+            | Self::NoProject { help, .. }
             | Self::Eval { help, .. }
             | Self::Infrastructure { help, .. }
             | Self::Other { help, .. } => help.as_deref(),
@@ -331,6 +344,10 @@ impl CliError {
                 message: redacted(message),
                 help: help.map(redacted),
             },
+            Self::NoProject { message, help } => Self::NoProject {
+                message: redacted(message),
+                help: help.map(redacted),
+            },
             Self::Eval { message, help } => Self::Eval {
                 message: redacted(message),
                 help: help.map(redacted),
@@ -357,6 +374,16 @@ impl CliError {
         }
     }
 
+    /// Add help text to an error that says nothing more specific itself.
+    #[must_use]
+    pub fn with_default_help(self, help_text: impl Into<String>) -> Self {
+        if self.help().is_some() {
+            self
+        } else {
+            self.with_help(help_text)
+        }
+    }
+
     /// Add help text to an existing error, returning a new error with the help text set.
     #[must_use]
     pub fn with_help(self, help_text: impl Into<String>) -> Self {
@@ -364,6 +391,7 @@ impl CliError {
         match self {
             child @ Self::ChildExit { .. } => child,
             Self::Config { message, .. } => Self::Config { message, help },
+            Self::NoProject { message, .. } => Self::NoProject { message, help },
             Self::Eval { message, .. } => Self::Eval { message, help },
             Self::Other { message, .. } => Self::Other { message, help },
             Self::Infrastructure {
@@ -400,6 +428,10 @@ impl From<cuenv_core::Error> for CliError {
             cuenv_core::Error::Configuration(cuenv_core::ConfigError { message, .. }) => {
                 Self::config(message)
             }
+            cuenv_core::Error::NoProject(missing) => Self::NoProject {
+                message: redacted(missing.to_string()),
+                help: missing.help().map(|help| help.to_string()),
+            },
             cuenv_core::Error::ChildExit { code } => Self::ChildExit { code },
             cuenv_core::Error::Eval(eval_err) => Self::eval(eval_err.to_string()),
             cuenv_core::Error::Task(task_err) => match task_err {
@@ -484,7 +516,7 @@ impl From<cuenv_core::Error> for CliError {
 pub const fn exit_code_for(err: &CliError) -> i32 {
     match err {
         CliError::ChildExit { code } => *code,
-        CliError::Config { .. } => EXIT_CLI,
+        CliError::Config { .. } | CliError::NoProject { .. } => EXIT_CLI,
         CliError::Eval { .. } | CliError::Other { .. } => EXIT_EVAL,
         CliError::Infrastructure {
             kind: InfrastructureFailureKind::Cancelled,
@@ -510,6 +542,7 @@ pub const fn exit_code_for(err: &CliError) -> i32 {
 pub const fn error_code_for(err: &CliError) -> &'static str {
     match err {
         CliError::Config { .. } => "config",
+        CliError::NoProject { .. } => "no_project",
         CliError::Eval { .. } => "eval",
         CliError::Other { .. } => "other",
         CliError::ChildExit { .. } => "child_exit",

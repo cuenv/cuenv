@@ -63,12 +63,7 @@ fn evaluate_path_as(
         concrete_paths,
         export_paths,
     } = request;
-    let module_root = env_file::find_cue_module_root(target_path).ok_or_else(|| {
-        cuenv_core::Error::configuration(format!(
-            "No CUE module found (looking for cue.mod/) starting from: {}",
-            target_path.display()
-        ))
-    })?;
+    let module_root = env_file::require_cue_module_root(target_path)?;
     schema_compat::warn_for_module(&module_root)?;
 
     let target_rel_path =
@@ -94,10 +89,7 @@ fn evaluate_path_as(
     // cuenv CLI, however, requires its selected package to exist before
     // any command can operate on the module.
     if raw.instances.is_empty() {
-        return Err(cuenv_core::Error::configuration(format!(
-            "No env.cue files declaring package '{package}' found in module: {}",
-            module_root.display(),
-        )));
+        return Err(cuenv_core::Error::no_package(package, &module_root));
     }
 
     let mut instances = HashMap::new();
@@ -206,11 +198,7 @@ impl CommandExecutor {
         // engine's empty-success result is reserved for integrations that use
         // package presence as an optional lookup.
         if raw.instances.is_empty() {
-            return Err(cuenv_core::Error::configuration(format!(
-                "No env.cue files declaring package '{}' found in module: {}",
-                self.package,
-                module_root.display(),
-            )));
+            return Err(cuenv_core::Error::no_package(&self.package, module_root));
         }
 
         let mut metadata = EvaluationMetadataBuilder::default();
@@ -231,11 +219,7 @@ impl CommandExecutor {
             cuenv_core::cue::discovery::discover_env_cue_directories(module_root, &self.package);
 
         if env_cue_dirs.is_empty() {
-            return Err(cuenv_core::Error::configuration(format!(
-                "No env.cue files declaring package '{}' found in module: {}",
-                self.package,
-                module_root.display(),
-            )));
+            return Err(cuenv_core::Error::no_package(&self.package, module_root));
         }
 
         let package = &self.package;

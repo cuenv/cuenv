@@ -255,6 +255,8 @@ cuenv task [NAME] [OPTIONS] [-- TASK_ARGS...]
 - `-n, --dry-run`: Export the task dependency graph as JSON without executing tasks.
 - `--affected`: Only execute tasks affected by changed files (uncommitted changes vs `HEAD`, or since `--from <REF>`).
 - `--from <REF>`: Base git ref for `--affected` comparison (implies `--affected`).
+- `--events-socket <PATH>`: Send the events of the run to the Unix socket (on Windows, the named pipe) at `<PATH>`, for a launcher that starts cuenv in a terminal and cannot read its exit status. Conflicts with `--dry-run`.
+- `--run-id <ID>`: Name the run in those events (defaults to a random ID).
 - `--help`: Print task-specific help (when a task name is provided).
 
 **Label-based execution:**
@@ -270,6 +272,46 @@ cuenv task -l test -l unit
 ```
 
 Labels are defined in your CUE task configuration and allow grouping related tasks across projects.
+
+**Launching tasks from another program:**
+
+`cuenv task --output json` prints the task list as JSON. When it fails, standard
+output holds the error envelope `{"status":"error","error":{"code","message","help"}}`
+instead. Its `code` is `no_project` when there is no CUE module, or no `env.cue` of
+the package, at the path, so a launcher can tell that from a configuration that
+does not evaluate.
+
+With `--events-socket <PATH>`, cuenv connects to a socket the launcher listens on
+and writes one JSON object per line:
+
+```bash
+cuenv task --events-socket /tmp/launcher.sock --run-id 7 build
+```
+
+```json
+{"event":"run_started","runId":"7"}
+{"event":"task_started","task":"build"}
+{"event":"task_finished","task":"build","success":true,"exitCode":0,"durationMs":5120}
+{"event":"run_finished","status":"succeeded","exitCode":0}
+```
+
+| Event           | Meaning                                                                                                          |
+| --------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `run_started`   | Always first, before anything is evaluated. `runId` is the `--run-id`.                                           |
+| `task_started`  | A task began, or its result came from the cache. A retried task starts and finishes once per attempt.            |
+| `task_skipped`  | A task did not run because one it depends on failed.                                                             |
+| `task_finished` | A task ended, with `success` and `durationMs`, and `exitCode` if it exited.                                      |
+| `run_finished`  | Always last. `status` is `succeeded`, `failed` or `interrupted` (Ctrl-C), and `exitCode` is the one cuenv exits with. |
+
+Each run is one connection, so one socket serves any number of runs. A connection
+that ends without `run_finished` means that cuenv was killed. Ignore events and
+fields you do not know: later versions may add some.
+
+The launcher cannot fail a run or hold it up. When it does not listen, or stops
+reading for a second, cuenv drops the events and prints a warning at the end.
+Task events can also be lost when a task prints faster than cuenv can pass its
+output on; `run_finished` is not. On Windows, the path is that of a named pipe,
+such as `\\.\pipe\launcher`, and forward slashes work too.
 
 **Inspecting the plan without running it:**
 

@@ -64,12 +64,7 @@ pub(super) fn evaluate_project(
     // Legacy path: fresh evaluation
     tracing::debug!("Using fresh module evaluation (no executor)");
 
-    let module_root = env_file::find_cue_module_root(&target_path).ok_or_else(|| {
-        cuenv_core::Error::configuration(format!(
-            "No CUE module found (looking for cue.mod/) starting from: {}",
-            target_path.display()
-        ))
-    })?;
+    let module_root = env_file::require_cue_module_root(&target_path)?;
 
     // Use non-recursive evaluation since export only needs the current project's config,
     // not cross-project references. This is called on every shell prompt so speed matters.

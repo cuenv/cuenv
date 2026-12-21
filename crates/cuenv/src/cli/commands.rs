@@ -5,6 +5,7 @@ use super::{
 use crate::completions::task_completer;
 use clap::Subcommand;
 use clap_complete::Shell;
+use std::path::PathBuf;
 
 /// Available CLI subcommands.
 #[derive(Subcommand, Debug)]
@@ -143,6 +144,23 @@ pub enum Commands {
             help = "Base git ref for --affected comparison (implies --affected)"
         )]
         from: Option<String>,
+        /// Send the events of the run to this socket, for a launcher that
+        /// cannot read the exit status.
+        #[arg(
+            long = "events-socket",
+            value_name = "PATH",
+            help = "Send the events of the run, as lines of JSON, to the Unix socket or Windows named pipe at this path",
+            conflicts_with = "dry_run"
+        )]
+        events_socket: Option<PathBuf>,
+        /// What `--events-socket` calls the run.
+        #[arg(
+            long = "run-id",
+            value_name = "ID",
+            help = "Name the run in its events (defaults to a random ID)",
+            requires = "events_socket"
+        )]
+        run_id: Option<String>,
         /// Arguments to pass to the task (positional and --named values).
         #[arg(help = "Arguments to pass to the task (positional and --named values)")]
         task_args: Vec<String>,

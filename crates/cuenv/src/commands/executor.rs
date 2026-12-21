@@ -235,12 +235,7 @@ impl CommandExecutor {
             cuenv_core::Error::io_with_path("canonicalize path", path.to_path_buf(), e)
         })?;
 
-        let module_root = env_file::find_cue_module_root(&target_path).ok_or_else(|| {
-            cuenv_core::Error::configuration(format!(
-                "No CUE module found (looking for cue.mod/) starting from: {}",
-                target_path.display()
-            ))
-        })?;
+        let module_root = env_file::require_cue_module_root(&target_path)?;
         self.autosync_infrastructure(&module_root);
         let projects = match self.load_workspace_module(&module_root) {
             Ok(projects) => projects,

@@ -69,7 +69,7 @@ cuenv/
 │   ├── cuenv-ci/           # CI pipeline support
 │   └── cuenv-release/      # Release management
 ├── schema/                 # CUE schema definitions
-├── integrations/           # Editor integrations (VSCode)
+├── integrations/           # Editor integrations (VSCode, Orca)
 ├── examples/              # Example configurations
 ├── docs/                   # Documentation (Astro/Nimbus)
 ├── _tests/                 # Integration tests

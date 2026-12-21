@@ -150,6 +150,31 @@ impl ConfigError {
     }
 }
 
+/// There is no cuenv project at the requested path: nothing is wrong with a
+/// configuration, there just is none. Callers that work without a project
+/// match on this rather than on the message.
+#[derive(ThisError, Debug, Clone, PartialEq, Eq, Diagnostic)]
+#[diagnostic(
+    code(cuenv::config::no_project),
+    help("Run cuenv in a directory with an env.cue file inside a CUE module")
+)]
+pub enum NoProjectError {
+    /// No directory from `path` upwards holds a `cue.mod`.
+    #[error("No CUE module found (looking for cue.mod/) starting from: {}", path.display())]
+    Module {
+        /// Where the search started.
+        path: Box<Path>,
+    },
+    /// The module has no `env.cue` of the requested package there.
+    #[error("No env.cue files declaring package '{package}' found in module: {}", module_root.display())]
+    Package {
+        /// The requested CUE package.
+        package: String,
+        /// The root of the CUE module that was searched.
+        module_root: Box<Path>,
+    },
+}
+
 /// CUE evaluation domain errors: FFI bridge failures, CUE parsing, and
 /// schema/config validation.
 #[derive(ThisError, Debug, Diagnostic)]
@@ -254,6 +279,11 @@ pub enum Error {
     #[diagnostic(transparent)]
     Configuration(#[from] ConfigError),
 
+    /// There is no cuenv project at the requested path.
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    NoProject(#[from] NoProjectError),
+
     /// CUE evaluation, FFI bridge, or validation failure.
     #[error(transparent)]
     #[diagnostic(transparent)]
@@ -291,6 +321,17 @@ pub enum Error {
 }
 
 impl Error {
+    /// Creates a [`NoProjectError::Package`] for `package` in the module at
+    /// `module_root`.
+    #[must_use]
+    pub fn no_package(package: impl Into<String>, module_root: impl AsRef<Path>) -> Self {
+        NoProjectError::Package {
+            package: package.into(),
+            module_root: module_root.as_ref().into(),
+        }
+        .into()
+    }
+
     /// Creates a [`ConfigError`] with a message and no source context.
     #[must_use]
     pub fn configuration(msg: impl Into<String>) -> Self {

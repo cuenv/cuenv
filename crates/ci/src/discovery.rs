@@ -65,21 +65,14 @@ pub fn evaluate_module_from_cwd() -> Result<ModuleEvaluation> {
     let cwd =
         std::env::current_dir().map_err(|e| cuenv_core::Error::io("get current directory", e))?;
 
-    let module_root = find_cue_module_root(&cwd).ok_or_else(|| {
-        cuenv_core::Error::configuration(
-            "Not inside a CUE module. Run 'cue mod init' or navigate to a directory with cue.mod/",
-        )
-    })?;
+    let module_root = cuenv_core::cue::discovery::require_cue_module_root(&cwd)?;
 
     // Discover all directories with env.cue files matching our package
     let env_cue_dirs =
         cuenv_core::cue::discovery::discover_env_cue_directories(&module_root, PACKAGE);
 
     if env_cue_dirs.is_empty() {
-        return Err(cuenv_core::Error::configuration(format!(
-            "No env.cue files with package '{PACKAGE}' found in module: {}",
-            module_root.display()
-        )));
+        return Err(cuenv_core::Error::no_package(PACKAGE, &module_root));
     }
 
     // Evaluate each directory individually (non-recursive)

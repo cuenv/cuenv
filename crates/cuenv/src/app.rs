@@ -14,6 +14,7 @@ use std::sync::Arc;
 use super::oci_activate;
 #[cfg(test)]
 use super::oci_activate::activate_lockfile_artifacts;
+use super::run_events::{Launcher, RunEvents, TaskEvents};
 use super::{async_dispatch, hook_supervisor, process_hardening, sync_dispatch};
 
 /// Main entry point - determines sync vs async execution path
@@ -88,7 +89,11 @@ pub fn run_main(hardening_error: Option<process_hardening::HardeningError>) {
         }
 
         // The supervisor always needs tokio
-        let exit_code = run_with_tokio(InterruptPolicy::Process);
+        let policy = RunPolicy {
+            interrupts: InterruptPolicy::Process,
+            errors: OutputFormat::Text,
+        };
+        let exit_code = run_with_tokio(policy, None);
         std::process::exit(exit_code);
     }
 
@@ -102,13 +107,77 @@ pub fn run_main(hardening_error: Option<process_hardening::HardeningError>) {
     // Parse CLI arguments synchronously to determine execution path
     let cli = cli::parse();
 
+    let events = launcher(&cli).and_then(|launcher| {
+        RunEvents::start(launcher)
+            .inspect_err(warn_of_lost_events)
+            .ok()
+    });
+
     // Check if command needs async runtime
     let exit_code = if requires_async_runtime(&cli) {
-        run_with_tokio(interrupt_policy(&cli))
+        let policy = RunPolicy {
+            interrupts: interrupt_policy(&cli),
+            errors: error_format(&cli),
+        };
+        run_with_tokio(policy, events.as_ref().map(RunEvents::tasks))
     } else {
         run_sync(cli)
     };
+    if let Some(Err(error)) = events.map(|events| events.finish(exit_code)) {
+        warn_of_lost_events(&error);
+    }
     std::process::exit(exit_code);
+}
+
+/// The `--events-socket` and `--run-id` of `cuenv task`.
+fn launcher(cli: &cli::Cli) -> Option<Launcher> {
+    let Some(cli::Commands::Task {
+        events_socket: Some(socket),
+        run_id,
+        ..
+    }) = &cli.command
+    else {
+        return None;
+    };
+    Some(Launcher {
+        socket: socket.clone(),
+        run_id: run_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+    })
+}
+
+/// The run goes on without its launcher.
+fn warn_of_lost_events(error: &std::io::Error) {
+    cuenv_events::eprintln_redacted(&format!(
+        "cuenv: warning: cannot send events to --events-socket: {error}"
+    ));
+}
+
+/// How a failed command reports its error: as JSON with `--json`, and for a
+/// task listing asked for as JSON.
+const fn error_format(cli: &cli::Cli) -> OutputFormat {
+    let json_listing = match &cli.command {
+        Some(cli::Commands::Task {
+            name: None,
+            labels,
+            output_format: Some(OutputFormat::Json),
+            ..
+        }) => labels.is_empty(),
+        _ => false,
+    };
+    if cli.json || json_listing {
+        OutputFormat::Json
+    } else {
+        OutputFormat::Text
+    }
+}
+
+/// How the runtime reacts to what can end a command early.
+#[derive(Debug, Clone, Copy)]
+struct RunPolicy {
+    interrupts: InterruptPolicy,
+    errors: OutputFormat,
 }
 
 /// Who handles SIGINT (and, for commands that own them, SIGTERM, SIGHUP and SIGQUIT).
@@ -135,7 +204,7 @@ const fn interrupt_policy(cli: &cli::Cli) -> InterruptPolicy {
 }
 
 /// Create tokio runtime and run async path
-fn run_with_tokio(interrupts: InterruptPolicy) -> i32 {
+fn run_with_tokio(policy: RunPolicy, events: Option<TaskEvents>) -> i32 {
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -151,7 +220,7 @@ fn run_with_tokio(interrupts: InterruptPolicy) -> i32 {
         }
     };
 
-    rt.block_on(run(interrupts))
+    rt.block_on(run(policy, events))
 }
 
 /// Determine if a command requires the async runtime
@@ -388,9 +457,9 @@ fn cue_module_command_path(command: &Command) -> Option<&str> {
 
 /// Main CLI runner that handles errors properly and returns exit codes
 #[instrument(name = "cuenv_run")]
-async fn run(interrupts: InterruptPolicy) -> i32 {
-    let result = match interrupts {
-        InterruptPolicy::Command => Box::pin(real_main()).await,
+async fn run(policy: RunPolicy, events: Option<TaskEvents>) -> i32 {
+    let result = match policy.interrupts {
+        InterruptPolicy::Command => Box::pin(real_main(events)).await,
         // Use biased select to prefer signal handling over normal completion
         // This ensures cleanup runs even if the child process exits simultaneously
         InterruptPolicy::Process => tokio::select! {
@@ -405,21 +474,13 @@ async fn run(interrupts: InterruptPolicy) -> i32 {
                 cleanup_terminal();
                 return EXIT_INTERRUPTED;
             }
-            result = real_main() => result,
+            result = real_main(events) => result,
         },
     };
     match result {
         Ok(()) => EXIT_OK,
         Err(err) => {
-            // Try to determine if JSON mode was requested
-            let json_mode = std::env::args_os().any(|arg| arg == "--json");
-
-            let format = if json_mode {
-                OutputFormat::Json
-            } else {
-                OutputFormat::Text
-            };
-            cuenv::cli::render_error(&err, format);
+            cuenv::cli::render_error(&err, policy.errors);
             cuenv::cli::exit_code_for(&err)
         }
     }
@@ -471,7 +532,7 @@ fn drain_stdin() {
 
 /// Real main implementation that can return `CliError`
 #[instrument(name = "cuenv_real_main")]
-async fn real_main() -> Result<(), CliError> {
+async fn real_main(events: Option<TaskEvents>) -> Result<(), CliError> {
     // Handle shell completion requests first (before any other processing)
     // The shell calls us with special env vars to request completions
     if cli::try_complete() {
@@ -516,6 +577,10 @@ async fn real_main() -> Result<(), CliError> {
         return Ok(());
     }
 
+    let forwarder = events
+        .zip(tracing::subscribe_global_events())
+        .map(|(events, receiver)| tokio::spawn(events.forward(receiver)));
+
     // Create executor with the command's package for correct module caching.
     // Each command specifies its package (--package flag, defaults to "cuenv"),
     // and the executor caches the module evaluation for that specific package.
@@ -537,9 +602,9 @@ async fn real_main() -> Result<(), CliError> {
     // Signal renderers to finish processing and exit gracefully
     cuenv_events::emit_shutdown!();
 
-    // Wait for renderer to finish processing any remaining events
-    if let Some(handle) = init_result.renderer_handle {
-        // Give renderer time to process final events, then abort if stuck
+    // Wait for the renderer and the launcher's events to catch up
+    for handle in init_result.renderer_handle.into_iter().chain(forwarder) {
+        // Give each time to process final events, then abort if stuck
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
     }
 

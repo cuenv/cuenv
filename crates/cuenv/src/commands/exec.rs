@@ -327,14 +327,11 @@ fn load_manifest_kind(target_path: &Path, executor: &CommandExecutor) -> Result<
                 }
             }
         }
-        Err(e) => {
-            if e.to_string().contains("No CUE module found") {
-                tracing::debug!("No CUE module found");
-                Ok(ManifestKind::None)
-            } else {
-                Err(e)
-            }
+        Err(cuenv_core::Error::NoProject(cuenv_core::NoProjectError::Module { .. })) => {
+            tracing::debug!("No CUE module found");
+            Ok(ManifestKind::None)
         }
+        Err(e) => Err(e),
     }
 }
 

@@ -66,7 +66,7 @@ pub async fn execute_command_safe(
 
     executor.execute(command).await.map_err(|e| {
         let cli_err: CliError = e.into();
-        cli_err.with_help("Run with --help for usage information")
+        cli_err.with_default_help("Run with --help for usage information")
     })
 }
 

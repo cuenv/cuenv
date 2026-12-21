@@ -1038,6 +1038,8 @@ fn test_commands_package_method() {
         dry_run: false,
         affected: false,
         from: None,
+        events_socket: None,
+        run_id: None,
         task_args: vec![],
     };
     assert_eq!(task_cmd.package(), "mypackage");
