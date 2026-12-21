@@ -5,8 +5,8 @@ use crate::commands::exec::ProjectEnvironmentRequest;
 use crate::commands::sync::formatters::{
     self, FormatMode, FormatterContext, FormatterEnvironments,
 };
-use cuenv_core::manifest::{Formatters, Project};
 use cuenv_core::Result;
+use cuenv_core::manifest::{Formatters, Project};
 use std::path::{Path, PathBuf};
 use tracing::instrument;
 
