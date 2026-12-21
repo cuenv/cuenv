@@ -213,15 +213,23 @@ impl ExecRoot {
             };
             // The directory may link to anything in the root, never above it.
             let policy = LinkPolicy::within_ancestors(input.relative_path.components().count());
-            let written = TreeStore::new(cas, policy)
-                .materialize_input(&digest, &destination)
-                .await
-                .map_err(|e| {
-                    Error::configuration(format!(
-                        "stage '{}' from the store: {e}",
-                        input.relative_path.display()
-                    ))
-                })?;
+            let store = TreeStore::new(cas, policy);
+            let written = match store.materialize_input(&digest, &destination).await {
+                Ok(written) => written,
+                Err(error) => {
+                    // The directory is on disk, because a task of this run
+                    // built or restored it, so a store that lost some of its
+                    // files can have them back, provided the directory is
+                    // still what the key says it is.
+                    heal_from_disk(&store, input, &destination).await.map_err(|healed| {
+                        Error::configuration(format!(
+                            "stage '{}' from the store: {error}; and it could not be restored from \
+                             the workspace: {healed}",
+                            input.relative_path.display()
+                        ))
+                    })?
+                }
+            };
             tree_links.extend(
                 written
                     .into_iter()
@@ -245,6 +253,42 @@ impl ExecRoot {
         }
         check_links_resolve(self.path(), inputs)
     }
+}
+
+/// Put a directory's files back into the store from where it sits on disk,
+/// then stage it again.
+///
+/// The directory is trusted only if it is what the key says: stored afresh it
+/// must have the digest the input names, or nothing is staged.
+async fn heal_from_disk(
+    store: &TreeStore<'_>,
+    input: &HashedInput,
+    destination: &Path,
+) -> Result<Vec<cuenv_cas::WrittenLink>> {
+    let Some(root) = &input.tree else {
+        return Err(Error::configuration("input is not a stored directory"));
+    };
+    let rebuilt = store
+        .build_output(&input.absolute_path)
+        .await
+        .map_err(|e| Error::configuration(e.to_string()))?;
+    if rebuilt.root_directory_digest.hash != root.hash {
+        return Err(Error::configuration(format!(
+            "'{}' no longer holds what the task that built it left there; run that task again",
+            input.absolute_path.display()
+        )));
+    }
+    std::fs::remove_dir_all(destination).map_err(|e| {
+        Error::io_with_path(
+            "clear partly staged directory",
+            destination.to_path_buf(),
+            e,
+        )
+    })?;
+    store
+        .materialize_input(&rebuilt.root_directory_digest, destination)
+        .await
+        .map_err(|e| Error::configuration(e.to_string()))
 }
 
 /// Inputs to [`project_outputs`].

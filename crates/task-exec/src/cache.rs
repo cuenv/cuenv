@@ -11,6 +11,7 @@
 
 use super::command_ext::command_spec_in_sandbox;
 use super::output_roots::OutputRoots;
+use super::output_stamps::OutputStamps;
 use super::sandbox::EffectiveSandbox;
 use crate::{Sandbox, Task, TaskCacheMode, TaskCachePolicy};
 use cuenv_cas::{
@@ -893,7 +894,22 @@ pub async fn lookup_with_source(
         return Ok(None);
     }
 
-    let missing = match cuenv_cas::missing_blobs(cache.cas.as_ref(), &result).await {
+    // An output directory that can be named by its root digest is checked
+    // only as far as the blobs that name it. Whether every file under it is
+    // there is found out when it is restored or staged, and a hit that cannot
+    // be restored is run instead, as always. Walking it here would cost a
+    // store lookup per file on every run, to protect a restore that the usual
+    // run never makes.
+    let named_by_root = result
+        .output_directories
+        .iter()
+        .all(|directory| directory.root_directory_digest.is_some());
+    let integrity = if named_by_root {
+        cuenv_cas::missing_top_level_blobs(cache.cas.as_ref(), &result).await
+    } else {
+        cuenv_cas::missing_blobs(cache.cas.as_ref(), &result).await
+    };
+    let missing = match integrity {
         Ok(missing) => missing,
         Err(error) => {
             tracing::warn!(
@@ -1044,10 +1060,27 @@ async fn materialize_outputs(cache: &TaskCacheConfig, input: MaterializeOutputs<
         return Ok(());
     }
 
-    let existing = collect_outputs(workdir, &task.outputs)?;
+    let mut existing = collect_outputs(workdir, &task.outputs)?;
     let staging = super::exec_root::ScratchDir::create(workdir)?;
     let mut resolved =
         Vec::with_capacity(result.output_files.len() + result.output_directories.len());
+
+    // A directory already in place and stamped as written from this very tree
+    // is left alone: restoring it would write every file of it again, to leave
+    // what is there exactly as it is.
+    let stamps = OutputStamps::new(&cache.cache_root);
+    let mut in_place = Vec::new();
+    for output_directory in &result.output_directories {
+        let relative = safe_output_path(&output_directory.path)?;
+        if stamps.is_current(&workdir.join(&relative), &output_directory.tree_digest) {
+            tracing::debug!(
+                output = %relative.display(),
+                "output directory is already what the cache holds; not restoring it"
+            );
+            in_place.push(relative);
+        }
+    }
+    existing.retain(|path| !in_place.iter().any(|kept| path.starts_with(kept)));
 
     for output_file in &result.output_files {
         let relative = safe_output_path(&output_file.path)?;
@@ -1065,6 +1098,9 @@ async fn materialize_outputs(cache: &TaskCacheConfig, input: MaterializeOutputs<
 
     for output_directory in &result.output_directories {
         let relative = safe_output_path(&output_directory.path)?;
+        if in_place.contains(&relative) {
+            continue;
+        }
         let staged_path = staging.path().join(&relative);
         create_parent_dir(&staged_path)?;
         cuenv_cas::TreeStore::new(cache.cas.as_ref(), output_links(&relative))
@@ -1084,7 +1120,14 @@ async fn materialize_outputs(cache: &TaskCacheConfig, input: MaterializeOutputs<
             resolved: &resolved,
             existing: &existing,
         },
-    )
+    )?;
+    for output_directory in &result.output_directories {
+        stamps.record(
+            &workdir.join(safe_output_path(&output_directory.path)?),
+            &output_directory.tree_digest,
+        );
+    }
+    Ok(())
 }
 
 /// The links an output directory may hold.

@@ -622,6 +622,8 @@ impl TaskExecutor {
             match recorded {
                 Ok(Some(action_result)) => {
                     self.output_roots.record(&handle.workdir, &action_result);
+                    super::output_stamps::OutputStamps::new(&handle.cache.cache_root)
+                        .record_result(&handle.workdir, &action_result);
                     self.maybe_publish_remote(PublishRemoteInput {
                         task_name: name,
                         handle,

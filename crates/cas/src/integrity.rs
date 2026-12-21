@@ -80,6 +80,38 @@ pub async fn missing_blobs(cas: &dyn Cas, result: &ActionResult) -> Result<Vec<D
     Ok(inventory.missing)
 }
 
+/// Digests referenced directly by `result` that `cas` does not hold, without
+/// walking into output directories.
+///
+/// For an output directory only the blobs that name it are checked: its
+/// `Tree` and the root of its `Directory` hierarchy. Whether every file under
+/// it is present is left to whoever restores or stages it, which finds out as
+/// it fetches them. This is the check for a caller that may not need the
+/// directory's files at all, because it already has them on disk: walking a
+/// tree of a hundred thousand files costs a store lookup per file.
+///
+/// # Errors
+///
+/// Returns an error if the store cannot be queried.
+pub async fn missing_top_level_blobs(cas: &dyn Cas, result: &ActionResult) -> Result<Vec<Digest>> {
+    let mut inventory = BlobInventory::default();
+    let mut direct: Vec<&Digest> = result
+        .output_files
+        .iter()
+        .map(|file| &file.digest)
+        .chain(result.stdout_digest.iter())
+        .chain(result.stderr_digest.iter())
+        .collect();
+    for directory in &result.output_directories {
+        direct.push(&directory.tree_digest);
+        direct.extend(directory.root_directory_digest.iter());
+    }
+    for digest in direct {
+        check(cas, digest, &mut inventory).await?;
+    }
+    Ok(inventory.missing)
+}
+
 /// All CAS blob digests transitively referenced by `result`.
 ///
 /// Includes `output_files`, `stdout_digest`, `stderr_digest`, each

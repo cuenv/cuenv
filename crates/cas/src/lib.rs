@@ -39,7 +39,7 @@ pub use inspect::{
     ActionDiff, ActionInspection, FieldDiff, InputTreeDiff, InspectedActionResult, InspectedInput,
     MapDiff, SetDiff, compute_action_diff, diff_actions, inspect_action,
 };
-pub use integrity::{missing_blobs, referenced_blobs};
+pub use integrity::{missing_blobs, missing_top_level_blobs, referenced_blobs};
 pub use links::{LinkPolicy, LinkSite};
 pub use maintenance::{
     CacheStats, CorruptBlob, DEFAULT_GC_GRACE_WINDOW, GcOptions, GcReport, InvalidActionEntry,
