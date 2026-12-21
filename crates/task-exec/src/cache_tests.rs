@@ -1415,6 +1415,7 @@ fn cached_result_rejects_ancestor_output_overlaps() {
         output_directories: vec![OutputDirectory {
             path: "dist".to_string(),
             tree_digest: Digest::of_bytes(b"tree"),
+            root_directory_digest: None,
         }],
         ..ActionResult::default()
     };

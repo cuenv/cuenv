@@ -459,6 +459,11 @@ impl CanonicalMessage for ActionResult {
             output_directories.push(pb::OutputDirectory {
                 path: directory.path.clone(),
                 tree_digest: Some(directory.tree_digest.to_proto()?),
+                root_directory_digest: directory
+                    .root_directory_digest
+                    .as_ref()
+                    .map(Digest::to_proto)
+                    .transpose()?,
                 ..Default::default()
             });
         }
@@ -511,6 +516,11 @@ impl ActionResult {
                     directory.tree_digest.as_ref(),
                     "OutputDirectory.tree_digest",
                 )?,
+                root_directory_digest: directory
+                    .root_directory_digest
+                    .as_ref()
+                    .map(Digest::from_proto)
+                    .transpose()?,
             });
         }
 
@@ -781,6 +791,7 @@ mod tests {
             output_directories: vec![OutputDirectory {
                 path: "dist".into(),
                 tree_digest: digest(b"tree"),
+                root_directory_digest: None,
             }],
             exit_code: 0,
             stdout_digest: Some(digest(b"stdout")),

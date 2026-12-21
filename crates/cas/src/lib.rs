@@ -46,8 +46,8 @@ pub use maintenance::{
     PruneOptions, RepairReport, VerifyReport,
 };
 pub use merkle::{
-    TreeStore, build_input_tree, build_output_tree, decode_tree, directory_digest,
-    materialize_input_tree, materialize_output_tree,
+    BuiltTree, TreeStore, WrittenLink, build_input_tree, build_output_tree, decode_tree,
+    directory_digest, materialize_input_tree, materialize_output_tree,
 };
 pub use message::{
     ACTION_SEMANTICS_VERSION, Action, ActionResult, Command, Directory, DirectoryNode,

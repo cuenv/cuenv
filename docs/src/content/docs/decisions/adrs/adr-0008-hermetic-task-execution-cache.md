@@ -74,7 +74,15 @@ Tasks must execute deterministically from a set of explicitly declared inputs an
   symbolic links in output trees: targets must be relative, and a link may
   climb above its tree only as far as the policy of the output allows. A tree
   is written by one routine that creates links and never writes through one.
-  Capturing and staging such outputs in the executor follows in later changes.
+  An output directory is stored twice: as the REAPI `Tree` blob the action
+  result names, and as a hierarchy of `Directory` blobs whose root digest the
+  result also records. A task that declares exactly such a directory as an
+  input, in a run where an earlier task built or restored it, is keyed on that
+  root digest and the directory is never walked or hashed; on a cache miss it
+  is staged from the store's blobs. A link the directory holds may leave it
+  only as far as the working directory, and only to something the task
+  declared: a link to anything else fails the task before it runs, naming the
+  link. A directory nothing in the run built is walked as before.
   A link that stays inside the workspace is kept as a link (a REAPI
   `SymlinkNode` in the input root, with its text relative to its own
   directory) when what it points at is itself an input of the action, and the

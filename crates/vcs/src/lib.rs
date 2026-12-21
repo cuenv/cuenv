@@ -16,7 +16,7 @@ pub mod walker;
 
 pub use digests::is_unchanged_since_hashed;
 pub use error::{Error, Result};
-pub use hasher::{HashedInput, VcsHasher};
+pub use hasher::{HashedInput, TreeRoot, VcsHasher};
 pub use ignored::ignored_directories;
 pub use links::{link_destination, preserve_covered_links};
 pub use walker::{Links, Obstacle, Reach, SCRATCH_PREFIX, WalkHasher, WalkOptions, is_scratch_dir};

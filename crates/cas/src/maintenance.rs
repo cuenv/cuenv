@@ -858,7 +858,8 @@ mod tests {
     use super::*;
     use crate::action_cache::{ActionCache, LocalActionCache};
     use crate::cas::Cas;
-    use crate::merkle::build_output_tree;
+    use crate::links::LinkPolicy;
+    use crate::merkle::TreeStore;
     use crate::message::{OutputDirectory, OutputFile};
 
     #[tokio::test]
@@ -1085,7 +1086,11 @@ mod tests {
         let out_src = tempfile::tempdir().unwrap();
         fs::create_dir_all(out_src.path().join("sub")).unwrap();
         fs::write(out_src.path().join("sub/leaf.txt"), b"nested leaf content").unwrap();
-        let tree_digest = build_output_tree(out_src.path(), &cas).await.unwrap();
+        let built = TreeStore::new(&cas, LinkPolicy::contained())
+            .build_output(out_src.path())
+            .await
+            .unwrap();
+        let tree_digest = built.tree_digest.clone();
         let action_digest = Digest::of_bytes(b"action-with-tree");
         ac.update(
             &action_digest,
@@ -1094,6 +1099,7 @@ mod tests {
                 output_directories: vec![OutputDirectory {
                     path: "dist".into(),
                     tree_digest: tree_digest.clone(),
+                    root_directory_digest: Some(built.root_directory_digest.clone()),
                 }],
                 ..Default::default()
             },

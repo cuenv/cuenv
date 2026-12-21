@@ -46,6 +46,7 @@ tempfile = { workspace = true }
 sysinfo = "0.37"
 
 [dev-dependencies]
+async-trait = { workspace = true }
 bazel-remote-apis = { workspace = true }
 prost = { workspace = true }
 tempfile = { workspace = true }

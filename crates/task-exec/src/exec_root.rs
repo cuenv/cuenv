@@ -8,6 +8,7 @@
 //! Strict shared-cache publication needs an OS-level filesystem boundary in
 //! addition to this execution root, so remote uploads remain disabled.
 
+use cuenv_cas::{Cas, Digest, LinkPolicy, LinkSite, TreeStore};
 use cuenv_core::{Error, Result};
 use cuenv_vcs::{HashedInput, SCRATCH_PREFIX};
 use sha2::{Digest as _, Sha256};
@@ -145,7 +146,7 @@ pub fn prepare(cache_root: &Path, action_digest: &str, inputs: &[HashedInput]) -
     };
 
     let root = ExecRoot { path };
-    for input in inputs {
+    for input in inputs.iter().filter(|input| !input.is_tree()) {
         let destination = safe_join(root.path(), &input.relative_path)?;
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
@@ -157,7 +158,11 @@ pub fn prepare(cache_root: &Path, action_digest: &str, inputs: &[HashedInput]) -
             None => place(input, &destination)?,
         }
     }
-    check_links_resolve(root.path(), inputs)?;
+    // Links may point into a directory that is staged from the store, which
+    // happens after this; `ExecRoot::stage_trees` then does the check.
+    if !inputs.iter().any(HashedInput::is_tree) {
+        check_links_resolve(root.path(), inputs)?;
+    }
 
     tracing::debug!(
         path = %root.path().display(),
@@ -165,6 +170,81 @@ pub fn prepare(cache_root: &Path, action_digest: &str, inputs: &[HashedInput]) -
         "prepared exec root"
     );
     Ok(root)
+}
+
+/// What [`ExecRoot::stage_trees`] stages, and from where.
+#[derive(Clone, Copy)]
+pub struct StageTrees<'stage> {
+    /// The store the directories are in.
+    pub cas: &'stage dyn Cas,
+    /// The action's inputs, of which only directories held in the store are
+    /// staged here; [`prepare`] staged the rest.
+    pub inputs: &'stage [HashedInput],
+}
+
+impl ExecRoot {
+    /// Stage every input that names a directory held in the store, then check
+    /// that every link in the root, staged now or by [`prepare`], leads to
+    /// something staged.
+    ///
+    /// A directory is written from the store's blobs; nothing about it is read
+    /// from the workspace. A link the directory holds may point outside it,
+    /// as a workspace member's `node_modules` links to a sibling package, but
+    /// only to something the task declared.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a directory cannot be written from the store, or a
+    /// link leads to something that is not staged.
+    pub async fn stage_trees(&self, input: StageTrees<'_>) -> Result<()> {
+        let StageTrees { cas, inputs } = input;
+        let mut tree_links = Vec::new();
+        for input in inputs.iter().filter(|input| input.is_tree()) {
+            let Some(root) = &input.tree else { continue };
+            let destination = safe_join(self.path(), &input.relative_path)?;
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    Error::io_with_path("create exec root directory", parent.to_path_buf(), e)
+                })?;
+            }
+            let digest = Digest {
+                hash: root.hash.clone(),
+                size_bytes: root.size_bytes,
+            };
+            // The directory may link to anything in the root, never above it.
+            let policy = LinkPolicy::within_ancestors(input.relative_path.components().count());
+            let written = TreeStore::new(cas, policy)
+                .materialize_input(&digest, &destination)
+                .await
+                .map_err(|e| {
+                    Error::configuration(format!(
+                        "stage '{}' from the store: {e}",
+                        input.relative_path.display()
+                    ))
+                })?;
+            tree_links.extend(
+                written
+                    .into_iter()
+                    .map(|link| (input.relative_path.join(link.path), link.target)),
+            );
+        }
+        for (at, target) in &tree_links {
+            if cuenv_vcs::link_destination(at, target).is_none() {
+                return Err(Error::configuration(format!(
+                    "link '{}' points outside the execution root ('{target}')",
+                    at.display()
+                )));
+            }
+            if std::fs::metadata(self.path().join(at)).is_err() {
+                return Err(Error::configuration(format!(
+                    "link '{}' points at '{target}', which is not one of the task's inputs; \
+                     declare what it points at",
+                    at.display()
+                )));
+            }
+        }
+        check_links_resolve(self.path(), inputs)
+    }
 }
 
 /// Inputs to [`project_outputs`].
@@ -218,28 +298,71 @@ pub fn project_outputs(input: ProjectOutputs<'_>) -> Result<()> {
                 Error::io_with_path("create staged output directory", parent.to_path_buf(), e)
             })?;
         }
-        project_entry(&source, &destination)?;
+        project_entry(&source, &destination, relative)?;
     }
 
     commit_staged_outputs(staging.path(), workdir, OutputPaths { resolved, existing })
 }
 
-/// Copy one output entry, recursing into directories.
+/// Copy one output, recursing into directories.
 ///
 /// Copying rather than linking: the workspace copy is the user's to edit, and
 /// a hard link would write through to the exec root of any concurrent action
 /// sharing the same blob.
-fn project_entry(source: &Path, destination: &Path) -> Result<()> {
-    let source_metadata = std::fs::symlink_metadata(source)
+///
+/// A symbolic link inside a directory output is projected as a link, when its
+/// text is one the output may hold: relative, and not climbing out of the
+/// working directory. An output that is itself a link is refused.
+fn project_entry(source: &Path, destination: &Path, output: &Path) -> Result<()> {
+    let metadata = std::fs::symlink_metadata(source)
         .map_err(|e| Error::io_with_path("inspect projected output", source.to_path_buf(), e))?;
-    if source_metadata.file_type().is_symlink() {
+    if metadata.file_type().is_symlink() {
         return Err(Error::configuration(format!(
             "refusing to project symlink output '{}'",
             source.display()
         )));
     }
+    let policy = LinkPolicy::within_ancestors(output.components().count());
+    project_inside(source, destination, Projection { policy, depth: 0 })
+}
 
-    if source_metadata.is_dir() {
+/// How far down an output a projected entry sits, and the links it may hold.
+#[derive(Clone, Copy)]
+struct Projection {
+    policy: LinkPolicy,
+    depth: usize,
+}
+
+fn project_inside(source: &Path, destination: &Path, at: Projection) -> Result<()> {
+    let metadata = std::fs::symlink_metadata(source)
+        .map_err(|e| Error::io_with_path("inspect projected output", source.to_path_buf(), e))?;
+
+    if metadata.file_type().is_symlink() {
+        let target = std::fs::read_link(source)
+            .map_err(|e| Error::io_with_path("read output link", source.to_path_buf(), e))?;
+        let target = target.to_str().ok_or_else(|| {
+            Error::configuration(format!(
+                "output link '{}' has a target that is not UTF-8",
+                source.display()
+            ))
+        })?;
+        let name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        // The link sits in the directory `depth` levels below the output.
+        at.policy
+            .check(LinkSite {
+                depth: at.depth.saturating_sub(1),
+                name,
+                target,
+            })
+            .map_err(|e| Error::configuration(e.to_string()))?;
+        remove_existing(destination)?;
+        return create_projected_link(target, destination);
+    }
+
+    if metadata.is_dir() {
         remove_existing(destination)?;
         std::fs::create_dir_all(destination).map_err(|e| {
             Error::io_with_path("create projected directory", destination.to_path_buf(), e)
@@ -250,7 +373,14 @@ fn project_entry(source: &Path, destination: &Path) -> Result<()> {
             let entry = entry.map_err(|e| {
                 Error::io_with_path("read output directory entry", source.to_path_buf(), e)
             })?;
-            project_entry(&entry.path(), &destination.join(entry.file_name()))?;
+            project_inside(
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                Projection {
+                    policy: at.policy,
+                    depth: at.depth + 1,
+                },
+            )?;
         }
         return Ok(());
     }
@@ -259,6 +389,20 @@ fn project_entry(source: &Path, destination: &Path) -> Result<()> {
     std::fs::copy(source, destination)
         .map(|_| ())
         .map_err(|e| Error::io_with_path("project output", destination.to_path_buf(), e))
+}
+
+#[cfg(unix)]
+fn create_projected_link(target: &str, destination: &Path) -> Result<()> {
+    std::os::unix::fs::symlink(target, destination)
+        .map_err(|e| Error::io_with_path("project output link", destination.to_path_buf(), e))
+}
+
+#[cfg(not(unix))]
+fn create_projected_link(_target: &str, destination: &Path) -> Result<()> {
+    Err(Error::configuration(format!(
+        "cannot project a symbolic link on this platform: {}",
+        destination.display()
+    )))
 }
 
 #[derive(Clone, Copy)]
@@ -669,6 +813,7 @@ mod tests {
             size: digest.size_bytes,
             is_executable: false,
             link_target: None,
+            tree: None,
         }
     }
 
@@ -680,6 +825,7 @@ mod tests {
             size: 0,
             is_executable: false,
             link_target: Some(text.to_string()),
+            tree: None,
         }
     }
 
@@ -751,6 +897,7 @@ mod tests {
             size: digest.size_bytes,
             is_executable: false,
             link_target: None,
+            tree: None,
         };
 
         let root = prepare(tmp.path(), "abc123", &[input]).unwrap();
@@ -975,5 +1122,45 @@ mod tests {
         drop(root);
         assert!(!path.exists());
         assert_eq!(fs::read_to_string(workspace.join("a.txt")).unwrap(), "kept");
+    }
+
+    #[cfg(unix)]
+    fn projected(exec_root: &Path, target: &str) -> Result<()> {
+        let workdir = TempDir::new().unwrap();
+        fs::create_dir_all(exec_root.join("out/inner")).unwrap();
+        std::os::unix::fs::symlink(target, exec_root.join("out/inner/link")).unwrap();
+        project_outputs(ProjectOutputs {
+            exec_root,
+            workdir: workdir.path(),
+            resolved: &[PathBuf::from("out")],
+            existing: &[],
+        })?;
+        assert_eq!(
+            fs::read_link(workdir.path().join("out/inner/link")).unwrap(),
+            Path::new(target)
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_link_inside_an_output_is_projected_as_a_link() {
+        let exec_root = TempDir::new().unwrap();
+        projected(exec_root.path(), "../sibling").unwrap();
+        // Up to the working directory is allowed: `out/inner` is two deep.
+        let exec_root = TempDir::new().unwrap();
+        projected(exec_root.path(), "../../elsewhere").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_output_link_that_is_absolute_or_climbs_out_of_the_workdir_is_refused() {
+        for target in ["/etc/passwd", "../../../outside"] {
+            let exec_root = TempDir::new().unwrap();
+            assert!(
+                projected(exec_root.path(), target).is_err(),
+                "{target:?} must be refused"
+            );
+        }
     }
 }

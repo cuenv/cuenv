@@ -551,6 +551,7 @@ impl Collected {
             size,
             is_executable,
             link_target: None,
+            tree: None,
         });
         Ok(())
     }
@@ -791,6 +792,7 @@ impl Walk<'_> {
             size: 0,
             is_executable: false,
             link_target: Some(text),
+            tree: None,
         });
     }
 }

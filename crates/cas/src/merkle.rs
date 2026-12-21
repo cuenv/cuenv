@@ -18,6 +18,7 @@ use bazel_remote_apis::build::bazel::remote::execution::v2::{
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Build a Merkle tree from `root` and insert every node into `cas`.
 ///
@@ -53,6 +54,7 @@ pub async fn materialize_input_tree(
     TreeStore::new(cas, LinkPolicy::contained())
         .materialize_input(root_digest, destination)
         .await
+        .map(|_| ())
 }
 
 /// Build a REAPI [`Tree`] for an output directory and store it in `cas`.
@@ -71,6 +73,7 @@ pub async fn build_output_tree(root: &Path, cas: &dyn Cas) -> Result<Digest> {
     TreeStore::new(cas, LinkPolicy::contained())
         .build_output(root)
         .await
+        .map(|built| built.tree_digest)
 }
 
 /// Materialize a REAPI output [`Tree`] at `destination`.
@@ -88,6 +91,25 @@ pub async fn materialize_output_tree(
     TreeStore::new(cas, LinkPolicy::contained())
         .materialize_output(tree_digest, destination)
         .await
+}
+
+/// The two names a stored output directory has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltTree {
+    /// Digest of the REAPI `Tree` blob that holds the whole directory.
+    pub tree_digest: Digest,
+    /// Digest of the root `Directory`, whose descendants are blobs of their
+    /// own: the digest to use when the output becomes part of an input root.
+    pub root_directory_digest: Digest,
+}
+
+/// A link a tree write created, for a caller that must check where it leads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenLink {
+    /// Where the link is, relative to the directory the tree was written to.
+    pub path: PathBuf,
+    /// The link's text, as stored.
+    pub target: String,
 }
 
 /// A content-addressed store together with the links its trees may hold.
@@ -124,10 +146,20 @@ impl<'store> TreeStore<'store> {
     /// # Errors
     ///
     /// As for [`build_output_tree`].
-    pub async fn build_output(&self, root: &Path) -> Result<Digest> {
+    pub async fn build_output(&self, root: &Path) -> Result<BuiltTree> {
         let (root, children) = build_tree_directory(self, root, 0).await?;
+        // The same directories are also stored one by one, so that another
+        // action can name this output as a directory of its input root.
+        for directory in &children {
+            self.cas.put_bytes(&directory.to_canonical_bytes()?).await?;
+        }
+        let root_directory_digest = self.cas.put_bytes(&root.to_canonical_bytes()?).await?;
         let tree = Tree { root, children };
-        self.cas.put_bytes(&tree.to_canonical_bytes()?).await
+        let tree_digest = self.cas.put_bytes(&tree.to_canonical_bytes()?).await?;
+        Ok(BuiltTree {
+            tree_digest,
+            root_directory_digest,
+        })
     }
 
     /// Write the output [`Tree`] stored under `tree_digest` to `destination`.
@@ -144,6 +176,8 @@ impl<'store> TreeStore<'store> {
         let writer = TreeWriter {
             store: *self,
             embedded: Some(&children),
+            root: destination,
+            written: Mutex::new(Vec::new()),
         };
         prepare_root(destination)?;
         write_directory(
@@ -162,11 +196,17 @@ impl<'store> TreeStore<'store> {
     /// # Errors
     ///
     /// As for [`materialize_input_tree`].
-    pub async fn materialize_input(&self, root_digest: &Digest, destination: &Path) -> Result<()> {
+    pub async fn materialize_input(
+        &self,
+        root_digest: &Digest,
+        destination: &Path,
+    ) -> Result<Vec<WrittenLink>> {
         let dir = decode_directory(&self.cas.get(root_digest).await?)?;
         let writer = TreeWriter {
             store: *self,
             embedded: None,
+            root: destination,
+            written: Mutex::new(Vec::new()),
         };
         prepare_root(destination)?;
         write_directory(
@@ -177,7 +217,8 @@ impl<'store> TreeStore<'store> {
                 depth: 0,
             },
         )
-        .await
+        .await?;
+        writer.into_links()
     }
 }
 
@@ -320,12 +361,37 @@ fn reapi_name(entry: &fs::DirEntry) -> Result<String> {
 /// What a write needs: the store, and where child directories come from.
 struct TreeWriter<'writer> {
     store: TreeStore<'writer>,
+    /// The directory the whole tree is written to.
+    root: &'writer Path,
+    /// Links created so far.
+    written: Mutex<Vec<WrittenLink>>,
     /// The directories embedded in an output `Tree`, or `None` when each
     /// child is its own blob, as in an input tree.
     embedded: Option<&'writer HashMap<Digest, Directory>>,
 }
 
 impl TreeWriter<'_> {
+    fn into_links(self) -> Result<Vec<WrittenLink>> {
+        self.written
+            .into_inner()
+            .map_err(|_| Error::configuration("tree writer state was poisoned".to_string()))
+    }
+
+    fn record_link(&self, at: &Path, target: &str) -> Result<()> {
+        let path = at
+            .strip_prefix(self.root)
+            .map_err(|_| Error::configuration(format!("link outside tree: {}", at.display())))?
+            .to_path_buf();
+        self.written
+            .lock()
+            .map_err(|_| Error::configuration("tree writer state was poisoned".to_string()))?
+            .push(WrittenLink {
+                path,
+                target: target.to_string(),
+            });
+        Ok(())
+    }
+
     async fn child(&self, node: &DirectoryNode) -> Result<Directory> {
         match self.embedded {
             Some(children) => children.get(&node.digest).cloned().ok_or_else(|| {
@@ -398,7 +464,9 @@ async fn write_directory(
             name,
             target: &link.target,
         })?;
-        create_link(&link.target, &destination.join(name))?;
+        let at = destination.join(name);
+        create_link(&link.target, &at)?;
+        writer.record_link(&at, &link.target)?;
     }
     Ok(())
 }
@@ -746,7 +814,7 @@ mod tests {
         assert!(one.build_output(&src).await.is_err());
 
         let two = TreeStore::new(&cas, LinkPolicy::within_ancestors(2));
-        let digest = two.build_output(&src).await.unwrap();
+        let digest = two.build_output(&src).await.unwrap().tree_digest;
         // The same tree is refused on restore by a store that allows less.
         let out = TempDir::new().unwrap();
         let error = materialize_output_tree(&cas, &digest, &out.path().join("nm"))
@@ -957,5 +1025,35 @@ mod tests {
             fs::read_link(out.path().join("l")).unwrap(),
             Path::new("d/f")
         );
+    }
+
+    #[tokio::test]
+    async fn an_output_is_also_stored_as_a_hierarchy_that_restores_as_an_input_tree() {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("out");
+        write(&src.join("top.txt"), b"top");
+        write(&src.join("sub/nested/leaf.txt"), b"leaf");
+        let cas_root = TempDir::new().unwrap();
+        let cas = LocalCas::open(cas_root.path()).unwrap();
+
+        let built = TreeStore::new(&cas, LinkPolicy::contained())
+            .build_output(&src)
+            .await
+            .unwrap();
+        let tree = decode_tree(&cas.get(&built.tree_digest).await.unwrap()).unwrap();
+        assert_eq!(
+            directory_digest(&tree.root).unwrap(),
+            built.root_directory_digest
+        );
+
+        let out = TempDir::new().unwrap();
+        materialize_input_tree(&cas, &built.root_directory_digest, out.path())
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read(out.path().join("sub/nested/leaf.txt")).unwrap(),
+            b"leaf"
+        );
+        assert_eq!(fs::read(out.path().join("top.txt")).unwrap(), b"top");
     }
 }

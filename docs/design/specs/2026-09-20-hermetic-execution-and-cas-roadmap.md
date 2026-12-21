@@ -162,7 +162,11 @@ A link that stays inside the workspace is now preserved as a link
 877). The store (`cuenv-cas`) now keeps symbolic links in output trees as
 `SymlinkNode`s, under a link policy (relative targets only, no climbing above
 what the policy allows, no write through an existing link on restore); the
-executor does not capture or stage them yet (issue 877 plan, stages 2 to 4).
+executor captures them (with the output's root `Directory` digest recorded
+beside its `Tree`), names an output directory by that digest when a later task
+of the run reads it, and stages it from the store (issue 877 plan, stages 2 to
+3). Not yet done: skipping the rewrite and the per-blob integrity walk on a
+cache hit, and the Bun contributor.
 **F15** *[fixed in phase 0]* — Neither the `Action` nor the `Command` blob was
 stored, so a cache miss could not be explained or diffed against the
 previous run.

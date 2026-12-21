@@ -166,6 +166,7 @@ mod tests {
             size: 1,
             is_executable: false,
             link_target: None,
+            tree: None,
         }
     }
 
@@ -177,6 +178,7 @@ mod tests {
             size: 0,
             is_executable: false,
             link_target: Some(text.to_string()),
+            tree: None,
         }
     }
 

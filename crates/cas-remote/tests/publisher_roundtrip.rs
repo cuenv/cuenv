@@ -205,6 +205,7 @@ async fn client_one_publishes_nested_outputs_and_client_two_restores_from_empty_
         output_directories: vec![OutputDirectory {
             path: "dist".into(),
             tree_digest: tree_digest.clone(),
+            root_directory_digest: None,
         }],
         exit_code: 0,
         stdout_digest: Some(stdout_digest),
@@ -355,6 +356,7 @@ async fn failed_blob_upload_prevents_action_result_publication() {
         output_directories: vec![OutputDirectory {
             path: "dist".into(),
             tree_digest,
+            root_directory_digest: None,
         }],
         exit_code: 0,
         stdout_digest: None,
