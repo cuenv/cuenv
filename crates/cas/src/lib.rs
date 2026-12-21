@@ -24,6 +24,7 @@ pub mod digest;
 pub mod error;
 pub mod inspect;
 pub mod integrity;
+pub mod links;
 pub mod maintenance;
 pub mod merkle;
 pub mod message;
@@ -39,13 +40,14 @@ pub use inspect::{
     MapDiff, SetDiff, compute_action_diff, diff_actions, inspect_action,
 };
 pub use integrity::{missing_blobs, referenced_blobs};
+pub use links::{LinkPolicy, LinkSite};
 pub use maintenance::{
     CacheStats, CorruptBlob, DEFAULT_GC_GRACE_WINDOW, GcOptions, GcReport, InvalidActionEntry,
     PruneOptions, RepairReport, VerifyReport,
 };
 pub use merkle::{
-    build_input_tree, build_output_tree, decode_tree, directory_digest, materialize_input_tree,
-    materialize_output_tree,
+    TreeStore, build_input_tree, build_output_tree, decode_tree, directory_digest,
+    materialize_input_tree, materialize_output_tree,
 };
 pub use message::{
     ACTION_SEMANTICS_VERSION, Action, ActionResult, Command, Directory, DirectoryNode,

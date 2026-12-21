@@ -5,12 +5,11 @@
 //! the file system itself, but inside a git repository a glob or directory
 //! leaves out what the repository ignores (see `crate::ignored`).
 
-use crate::digests;
 use crate::error::{Error, Result};
 use crate::hasher::{HashedInput, VcsHasher};
 use crate::ignored::{Checkout, Kind, Rules, Verdict};
 use crate::links::link_text;
-use crate::pattern;
+use crate::{digests, pattern};
 use async_trait::async_trait;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use sha2::{Digest, Sha256};
@@ -737,13 +736,27 @@ impl Walk<'_> {
                 );
                 return Ok(());
             }
-            self.record_link(collected, link, logical, &target);
+            self.record_link(
+                collected,
+                LinkedAt {
+                    link,
+                    logical,
+                    target: &target,
+                },
+            );
             return self.descend(collected, &target, (logical, Verdict::Keep));
         }
         if selected && target.is_file() {
             collected.push(logical.to_path_buf(), &target)?;
             if target.starts_with(self.workspace) {
-                self.record_link(collected, link, logical, &target);
+                self.record_link(
+                    collected,
+                    LinkedAt {
+                        link,
+                        logical,
+                        target: &target,
+                    },
+                );
             }
         }
         Ok(())
@@ -751,7 +764,12 @@ impl Walk<'_> {
 
     /// Report `link`, which resolves to `target` inside the workspace, as an
     /// input that may stay a link, when the walk was asked to.
-    fn record_link(&self, collected: &mut Collected, link: &Path, logical: &Path, target: &Path) {
+    fn record_link(&self, collected: &mut Collected, at: LinkedAt<'_>) {
+        let LinkedAt {
+            link,
+            logical,
+            target,
+        } = at;
         if !cfg!(unix) || self.links != Links::Preserve || collected.collect != Collect::Hash {
             return;
         }
@@ -775,6 +793,15 @@ impl Walk<'_> {
             link_target: Some(text),
         });
     }
+}
+
+/// A link met during a walk: where it is on disk, the path it is reported at,
+/// and what it resolves to.
+#[derive(Clone, Copy)]
+struct LinkedAt<'link> {
+    link: &'link Path,
+    logical: &'link Path,
+    target: &'link Path,
 }
 
 fn explicit_not_found(raw: &str, abs: &Path) -> Error {

@@ -159,7 +159,10 @@ baking a machine-specific path into the key.
 symlinked source files, hashing and staging the target as a regular file.
 A link that stays inside the workspace is now preserved as a link
 (`SymlinkNode` in the input root) when its destination is also an input (issue
-877); output symlinks are still rejected.
+877). The store (`cuenv-cas`) now keeps symbolic links in output trees as
+`SymlinkNode`s, under a link policy (relative targets only, no climbing above
+what the policy allows, no write through an existing link on restore); the
+executor does not capture or stage them yet (issue 877 plan, stages 2 to 4).
 **F15** *[fixed in phase 0]* — Neither the `Action` nor the `Command` blob was
 stored, so a cache miss could not be explained or diffed against the
 previous run.

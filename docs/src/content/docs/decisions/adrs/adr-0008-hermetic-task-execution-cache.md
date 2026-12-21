@@ -70,7 +70,11 @@ Tasks must execute deterministically from a set of explicitly declared inputs an
   target's contents are hashed and staged as a regular file at the link's
   path. Globs descend through directory symlinks only when they stay inside
   the workspace; a path named explicitly is followed wherever it leads.
-  Dangling selected symlinks are errors; output symlinks are rejected.
+  Dangling selected symlinks are errors. The content-addressed store keeps
+  symbolic links in output trees: targets must be relative, and a link may
+  climb above its tree only as far as the policy of the output allows. A tree
+  is written by one routine that creates links and never writes through one.
+  Capturing and staging such outputs in the executor follows in later changes.
   A link that stays inside the workspace is kept as a link (a REAPI
   `SymlinkNode` in the input root, with its text relative to its own
   directory) when what it points at is itself an input of the action, and the

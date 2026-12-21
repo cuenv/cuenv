@@ -35,8 +35,9 @@
 //!
 //! # What is deliberately not mapped
 //!
-//! cuenv does not yet produce output symlinks, node properties, or tree output
-//! directories, so those REAPI fields are left at their defaults. Because
+//! cuenv does not yet produce `ActionResult.output_symlinks`, node properties,
+//! or tree output directories (symbolic links in an output `Tree` are kept as
+//! `Directory.symlinks`), so those REAPI fields are left at their defaults. Because
 //! proto3 elides defaults, they contribute nothing to the digest, and adding
 //! them later changes the digest only for actions that actually use them.
 
