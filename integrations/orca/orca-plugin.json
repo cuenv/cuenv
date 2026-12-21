@@ -1,0 +1,74 @@
+{
+	"manifestVersion": 2,
+	"id": "cuenv",
+	"name": "cuenv",
+	"version": "0.1.0",
+	"description": "Lists the cuenv tasks of the focused workspace and runs them in Orca terminals.",
+	"engines": {
+		"orca": ">=1.4.259"
+	},
+	"execution": "trusted-worker",
+	"pluginApi": 1,
+	"main": "src/worker.ts",
+	"contributes": {
+		"panels": [
+			{
+				"id": "tasks",
+				"title": "cuenv",
+				"icon": "layers",
+				"entry": "src/panel.tsx",
+				"ui": "components"
+			}
+		],
+		"commands": [
+			{
+				"id": "refresh",
+				"title": "cuenv: Refresh tasks",
+				"when": "workspace"
+			}
+		],
+		"events": [
+			{
+				"on": "workspace.changed"
+			}
+		],
+		"statusBarItems": [
+			{
+				"id": "project",
+				"text": "cuenv",
+				"icon": "layers",
+				"tooltip": "cuenv: no workspace focused",
+				"command": "refresh"
+			}
+		],
+		"settings": [
+			{
+				"key": "cuenvPath",
+				"title": "cuenv executable",
+				"description": "Used to list and run tasks. Set an absolute path if Orca does not find cuenv on its PATH.",
+				"type": "string",
+				"default": "cuenv"
+			},
+			{
+				"key": "focusTerminal",
+				"title": "Focus the terminal when a task starts",
+				"type": "boolean",
+				"default": true
+			}
+		]
+	},
+	"capabilities": [
+		{
+			"kind": "workspace:read"
+		},
+		{
+			"kind": "workspace:write"
+		},
+		{
+			"kind": "terminal:send"
+		},
+		{
+			"kind": "settings:own"
+		}
+	]
+}

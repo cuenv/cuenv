@@ -107,6 +107,18 @@ JetBrains IDEs have a real, published CUE plugin:
 
 This gives you syntax highlighting and CUE awareness for `env.cue` and the rest of your configuration.
 
+## Orca (in development)
+
+[Orca](https://orca.dev) has its own terminals and agents, so cuenv integrates with it as a plugin rather than through CUE language support. The plugin lives in the repository at [`integrations/orca`](https://github.com/cuenv/cuenv/tree/main/integrations/orca). It adds a sidebar panel with the focused workspace's tasks, which it runs in Orca terminals and follows to their end, and a status bar item that counts them. It is **not listed in any Orca catalog**; load it from a clone:
+
+```bash
+git clone https://github.com/cuenv/cuenv.git
+cd cuenv
+orca plugin dev load integrations/orca
+```
+
+Orca prints the access the plugin asks for and the `--approve` command that loads it. It needs Orca 1.4.259 or newer and `cuenv` on your `PATH`, and it lists tasks only for workspaces on your own machine.
+
 ## Verify it works
 
 Whatever editor you chose, the proof is the same: open an `env.cue`, introduce a deliberate type error, and confirm the editor flags it. Then fix it and confirm the warning clears. For a config to validate against, start from a real example such as [`examples/env-basic`](https://github.com/cuenv/cuenv/tree/main/examples/env-basic):
