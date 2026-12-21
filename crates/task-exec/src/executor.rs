@@ -621,7 +621,11 @@ impl TaskExecutor {
             .await;
             match recorded {
                 Ok(Some(action_result)) => {
-                    self.output_roots.record(&handle.workdir, &action_result);
+                    self.output_roots.record(super::output_roots::Built {
+                        workdir: &handle.workdir,
+                        outputs: &task.outputs,
+                        result: &action_result,
+                    });
                     super::output_stamps::OutputStamps::new(&handle.cache.cache_root)
                         .record_result(&handle.workdir, &action_result);
                     self.maybe_publish_remote(PublishRemoteInput {
@@ -841,7 +845,11 @@ impl TaskExecutor {
             },
         )
         .await?;
-        self.output_roots.record(workdir, cached);
+        self.output_roots.record(super::output_roots::Built {
+            workdir,
+            outputs: &task.outputs,
+            result: cached,
+        });
         if let Err(error) = cache
             .action_cache
             .commit_verified(action_digest, cached)

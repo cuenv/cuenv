@@ -319,6 +319,7 @@ pub async fn build_action_with_sandbox(
         cache,
         module_root,
         task_name,
+        roots,
     };
     for mapping in local_mappings {
         match mapped_frame.resolve(mapping).await? {
@@ -653,9 +654,39 @@ struct MappedFrame<'mapped> {
     /// Root of the CUE module of the project that owns the task.
     module_root: &'mapped Path,
     task_name: &'mapped str,
+    /// The directories tasks of this run built.
+    roots: &'mapped OutputRoots,
 }
 
 impl MappedFrame<'_> {
+    /// A mapped input that is exactly the output a task of this run declared
+    /// and left only directories for, named by the digests they were stored
+    /// under rather than walked.
+    fn built_directories(&self, source: &Path) -> Option<Vec<HashedInput>> {
+        let declared = self
+            .roots
+            .declared(&self.cache.vcs_hasher_root.join(source))?;
+        declared
+            .into_iter()
+            .map(|built| {
+                let relative = built
+                    .path
+                    .strip_prefix(&self.cache.vcs_hasher_root)
+                    .ok()?
+                    .to_path_buf();
+                Some(HashedInput {
+                    relative_path: relative,
+                    absolute_path: built.path,
+                    sha256: built.root.hash.clone(),
+                    size: built.root.size_bytes,
+                    is_executable: false,
+                    link_target: None,
+                    tree: Some(built.root),
+                })
+            })
+            .collect()
+    }
+
     /// Hash the files `mapping` names and place them at its destination.
     ///
     /// `source` bounds where its matches live; everything below its literal
@@ -701,6 +732,12 @@ impl MappedFrame<'_> {
         };
 
         let pattern = path_to_forward_slashes(&source);
+        if anchor.is_none()
+            && !mapping.relocates()
+            && let Some(built) = self.built_directories(&source)
+        {
+            return Ok(ResolveOutcome::Resolved(built));
+        }
         let walk = if anchor.is_some() {
             WalkOptions::real_directories()
         } else {
@@ -1757,25 +1794,20 @@ pub(crate) fn collect_outputs(workdir: &Path, patterns: &[String]) -> Result<Vec
             })?;
             reject_output_symlink_ancestors(workdir, relative_root)?;
 
-            let walker = WalkDir::new(&root)
+            let mut walker = WalkDir::new(&root)
                 .follow_links(false)
                 .into_iter()
                 .filter_entry(|entry| !cuenv_vcs::is_scratch_dir(entry.path()));
 
-            for entry in walker {
+            while let Some(entry) = walker.next() {
                 let entry = entry.map_err(|e| {
                     cuenv_core::Error::configuration(format!(
                         "walk output tree {}: {e}",
                         root.display()
                     ))
                 })?;
-                if entry.file_type().is_symlink() {
-                    return Err(cuenv_core::Error::configuration(format!(
-                        "output glob encountered unsupported symlink '{}'",
-                        entry.path().display()
-                    )));
-                }
-                if !entry.file_type().is_file() && !entry.file_type().is_dir() {
+                let file_type = entry.file_type();
+                if !file_type.is_symlink() && !file_type.is_file() && !file_type.is_dir() {
                     continue;
                 }
 
@@ -1786,8 +1818,27 @@ pub(crate) fn collect_outputs(workdir: &Path, patterns: &[String]) -> Result<Vec
                         workdir.display()
                     ))
                 })?;
-                if !relative.as_os_str().is_empty() && globset.is_match(relative) {
+                let selected = !relative.as_os_str().is_empty() && globset.is_match(relative);
+                if file_type.is_symlink() {
+                    // A link is an output only inside a selected directory,
+                    // where the directory's tree holds it. Selecting a link
+                    // itself has no meaning.
+                    if selected {
+                        return Err(cuenv_core::Error::configuration(format!(
+                            "output glob selects the symbolic link '{}'; name the directory \
+                             that holds it instead",
+                            entry.path().display()
+                        )));
+                    }
+                    continue;
+                }
+                if selected {
                     resolved.push(relative.to_path_buf());
+                    if file_type.is_dir() {
+                        // The directory's tree holds what is below it, links
+                        // included, so there is nothing to walk.
+                        walker.skip_current_dir();
+                    }
                 }
             }
         }

@@ -13,6 +13,7 @@
 
 use cuenv_cas::{ActionResult, Digest};
 use cuenv_vcs::TreeRoot;
+use globset::Glob;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -21,13 +22,42 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone, Default)]
 pub struct OutputRoots {
     roots: Arc<Mutex<BTreeMap<PathBuf, TreeRoot>>>,
+    declared: Arc<Mutex<BTreeMap<PathBuf, Vec<BuiltDirectory>>>>,
+}
+
+/// A directory a task built, where it sits on disk, and the digest it was
+/// stored under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltDirectory {
+    /// Where the directory lies, absolute.
+    pub path: PathBuf,
+    /// What it was stored as.
+    pub root: TreeRoot,
+}
+
+/// What a task left under `workdir`: the output patterns it declared and the
+/// result they were captured as.
+#[derive(Clone, Copy)]
+pub struct Built<'built> {
+    /// The directory the task ran in.
+    pub workdir: &'built Path,
+    /// The task's `outputs`, as declared.
+    pub outputs: &'built [String],
+    /// What was captured.
+    pub result: &'built ActionResult,
 }
 
 impl OutputRoots {
-    /// Record the directories `result` holds, which a task built or restored
-    /// under `workdir`. Entries stored before root digests were recorded are
-    /// left out, so a consumer of one walks the directory as it always did.
-    pub fn record(&self, workdir: &Path, result: &ActionResult) {
+    /// Record the directories `built.result` holds, which a task built or
+    /// restored under `built.workdir`. Entries stored before root digests
+    /// were recorded are left out, so a consumer of one walks the directory
+    /// as it always did.
+    pub fn record(&self, built: Built<'_>) {
+        let Built {
+            workdir,
+            outputs,
+            result,
+        } = built;
         let Ok(mut roots) = self.roots.lock() else {
             return;
         };
@@ -42,6 +72,55 @@ impl OutputRoots {
                 }
             }
         }
+        drop(roots);
+        self.record_declared(built.workdir, outputs, result);
+    }
+
+    /// Remember, for each output pattern, which directories it selected, but
+    /// only when they are all there is to it: a pattern that also selected a
+    /// file, or a directory stored without a root digest, is forgotten, and a
+    /// consumer of it walks the files as it always did.
+    fn record_declared(&self, workdir: &Path, outputs: &[String], result: &ActionResult) {
+        let Ok(mut declared) = self.declared.lock() else {
+            return;
+        };
+        for pattern in outputs {
+            let pattern = pattern.trim();
+            let key = lexical(&workdir.join(pattern));
+            let selects = selector(pattern);
+            let selected_file = result
+                .output_files
+                .iter()
+                .any(|file| selects(Path::new(&file.path)));
+            let mut directories = Vec::new();
+            let mut whole = !selected_file;
+            for directory in result
+                .output_directories
+                .iter()
+                .filter(|directory| selects(Path::new(&directory.path)))
+            {
+                match &directory.root_directory_digest {
+                    Some(root) => directories.push(BuiltDirectory {
+                        path: lexical(&workdir.join(&directory.path)),
+                        root: tree_root(root),
+                    }),
+                    None => whole = false,
+                }
+            }
+            if whole {
+                directories.sort_by(|a, b| a.path.cmp(&b.path));
+                declared.insert(key, directories);
+            } else {
+                declared.remove(&key);
+            }
+        }
+    }
+
+    /// The directories the output pattern at `pattern` selected, when a task
+    /// of this run built exactly those and nothing else.
+    #[must_use]
+    pub fn declared(&self, pattern: &Path) -> Option<Vec<BuiltDirectory>> {
+        self.declared.lock().ok()?.get(&lexical(pattern)).cloned()
     }
 
     /// The recorded digest of the directory at `path`, if a task of this run
@@ -49,6 +128,20 @@ impl OutputRoots {
     #[must_use]
     pub fn get(&self, path: &Path) -> Option<TreeRoot> {
         self.roots.lock().ok()?.get(&lexical(path)).cloned()
+    }
+}
+
+/// Whether an output pattern selects a path of the working directory.
+fn selector(pattern: &str) -> impl Fn(&Path) -> bool {
+    let literal = lexical(Path::new(pattern));
+    let glob = if pattern.contains(['*', '?', '[', '{']) {
+        Glob::new(pattern).ok().map(|glob| glob.compile_matcher())
+    } else {
+        None
+    };
+    move |path| match &glob {
+        Some(matcher) => matcher.is_match(path),
+        None => lexical(path) == literal,
     }
 }
 
@@ -88,10 +181,12 @@ mod tests {
     fn a_recorded_directory_is_found_by_the_path_a_consumer_writes() {
         let roots = OutputRoots::default();
         let root = Digest::of_bytes(b"root");
-        roots.record(
-            Path::new("/ws/app"),
-            &result_with("node_modules", Some(root.clone())),
-        );
+        let result = result_with("node_modules", Some(root.clone()));
+        roots.record(Built {
+            workdir: Path::new("/ws/app"),
+            outputs: &["node_modules".to_string()],
+            result: &result,
+        });
 
         let found = roots.get(Path::new("/ws/app/./node_modules")).unwrap();
         assert_eq!(found.hash, root.hash);
@@ -102,11 +197,19 @@ mod tests {
     #[test]
     fn an_entry_without_a_root_digest_clears_what_was_recorded_there() {
         let roots = OutputRoots::default();
-        roots.record(
-            Path::new("/ws"),
-            &result_with("dist", Some(Digest::of_bytes(b"a"))),
-        );
-        roots.record(Path::new("/ws"), &result_with("dist", None));
+        let outputs = ["dist".to_string()];
+        let with = result_with("dist", Some(Digest::of_bytes(b"a")));
+        roots.record(Built {
+            workdir: Path::new("/ws"),
+            outputs: &outputs,
+            result: &with,
+        });
+        let without = result_with("dist", None);
+        roots.record(Built {
+            workdir: Path::new("/ws"),
+            outputs: &outputs,
+            result: &without,
+        });
         assert!(roots.get(Path::new("/ws/dist")).is_none());
     }
 
@@ -114,10 +217,62 @@ mod tests {
     fn clones_share_one_record() {
         let roots = OutputRoots::default();
         let shared = roots.clone();
-        roots.record(
-            Path::new("/ws"),
-            &result_with("dist", Some(Digest::of_bytes(b"a"))),
-        );
+        let result = result_with("dist", Some(Digest::of_bytes(b"a")));
+        roots.record(Built {
+            workdir: Path::new("/ws"),
+            outputs: &["dist".to_string()],
+            result: &result,
+        });
         assert!(shared.get(Path::new("/ws/dist")).is_some());
+    }
+
+    #[test]
+    fn a_glob_remembers_the_directories_it_selected() {
+        let roots = OutputRoots::default();
+        let result = ActionResult {
+            output_directories: ["a", "b"]
+                .iter()
+                .map(|member| OutputDirectory {
+                    path: format!("packages/{member}/node_modules"),
+                    tree_digest: Digest::of_bytes(member.as_bytes()),
+                    root_directory_digest: Some(Digest::of_bytes(member.as_bytes())),
+                })
+                .collect(),
+            ..ActionResult::default()
+        };
+        roots.record(Built {
+            workdir: Path::new("/ws"),
+            outputs: &["packages/*/node_modules".to_string()],
+            result: &result,
+        });
+
+        let found = roots
+            .declared(Path::new("/ws/packages/*/node_modules"))
+            .unwrap();
+        let paths: Vec<_> = found.iter().map(|built| built.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("/ws/packages/a/node_modules"),
+                PathBuf::from("/ws/packages/b/node_modules")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pattern_that_also_selected_a_file_is_not_remembered() {
+        let roots = OutputRoots::default();
+        let mut result = result_with("dist/sub", Some(Digest::of_bytes(b"a")));
+        result.output_files.push(cuenv_cas::OutputFile {
+            path: "dist/app.js".to_string(),
+            digest: Digest::of_bytes(b"js"),
+            is_executable: false,
+        });
+        roots.record(Built {
+            workdir: Path::new("/ws"),
+            outputs: &["dist/*".to_string()],
+            result: &result,
+        });
+        assert!(roots.declared(Path::new("/ws/dist/*")).is_none());
     }
 }

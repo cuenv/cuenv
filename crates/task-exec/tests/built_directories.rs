@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use cuenv_cas::{LocalActionCache, LocalCas};
 use cuenv_core::OutputCapture;
 use cuenv_core::environment::Environment;
+use cuenv_core::tasks::MappedInput;
 use cuenv_core::tasks::{Hermetic, HermeticOptions, Sandbox};
 use cuenv_task_exec::cache::TaskCacheConfig;
 use cuenv_task_exec::executor::{ExecutorConfig, TaskExecutor};
@@ -563,4 +564,182 @@ async fn a_directory_edited_since_it_was_built_is_not_staged_in_its_place() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("run that task again"), "{error}");
+}
+
+/// The consumer as `tasks.install.outputFiles` writes it.
+fn test_reading_output_files() -> Task {
+    let mut task = test_task();
+    task.inputs = vec![
+        Input::Mapped(MappedInput {
+            source: "node_modules".to_string(),
+            destination: "node_modules".to_string(),
+            producer_task: Some("install".to_string()),
+            anchor: None,
+        }),
+        Input::Path("src/main.js".to_string()),
+    ];
+    task
+}
+
+#[tokio::test]
+async fn nothing_is_walked_in_the_output_files_of_the_install_either() {
+    let (workspace, cache_root) = project().unwrap();
+
+    let first = invocation(workspace.path(), cache_root.path()).unwrap();
+    first
+        .executor
+        .execute_task("install", &install())
+        .await
+        .unwrap();
+    let ran = first
+        .executor
+        .execute_task("test", &test_reading_output_files())
+        .await
+        .unwrap();
+    assert!(ran.success, "test: {}", ran.stderr);
+
+    let second = invocation(workspace.path(), cache_root.path()).unwrap();
+    second
+        .executor
+        .execute_task("install", &install())
+        .await
+        .unwrap();
+    let again = second
+        .executor
+        .execute_task("test", &test_reading_output_files())
+        .await
+        .unwrap();
+    assert_eq!(
+        again.stdout, ran.stdout,
+        "the test task must be a cache hit"
+    );
+
+    for run in [&first, &second] {
+        let walked = run.walked();
+        assert!(
+            walked
+                .iter()
+                .all(|pattern| !pattern.contains("node_modules")),
+            "node_modules was walked: {walked:?}"
+        );
+    }
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|directory| directory.join(program).is_file())
+    })
+}
+
+/// A workspace for Bun's isolated linker, from folders only so no network is
+/// needed: `app` depends on `pkg`, which depends on `leaf`.
+fn bun_workspace(workspace: &Path) -> std::io::Result<()> {
+    let write = |path: &str, content: &str| -> std::io::Result<()> {
+        let path = workspace.join(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, content)
+    };
+    write(
+        "package.json",
+        r#"{"name":"root","private":true,"workspaces":["packages/*"]}"#,
+    )?;
+    write(
+        "vendor/leaf/package.json",
+        r#"{"name":"leaf","version":"1.0.0","main":"index.js"}"#,
+    )?;
+    write("vendor/leaf/index.js", r#"module.exports = "leaf""#)?;
+    write(
+        "vendor/pkg/package.json",
+        r#"{"name":"pkg","version":"1.0.0","main":"index.js","dependencies":{"leaf":"file:../leaf"}}"#,
+    )?;
+    write(
+        "vendor/pkg/index.js",
+        r#"module.exports = "pkg+" + require("leaf")"#,
+    )?;
+    write(
+        "packages/app/package.json",
+        r#"{"name":"app","version":"1.0.0","dependencies":{"pkg":"file:../../vendor/pkg"}}"#,
+    )?;
+    write("packages/app/src.js", "console.log(require('pkg'))")
+}
+
+#[tokio::test]
+async fn a_real_bun_install_is_built_once_and_read_without_walking_it() {
+    if !on_path("bun") {
+        return;
+    }
+    let workspace = TempDir::new().unwrap();
+    let cache_root = TempDir::new().unwrap();
+    bun_workspace(workspace.path()).unwrap();
+
+    let install = task(
+        "bun install --linker isolated",
+        &["package.json", "vendor/**", "packages/*/package.json"],
+        &["node_modules", "packages/*/node_modules"],
+    );
+    let consumer = {
+        let mut run = task(
+            "cd packages/app && bun src.js",
+            &["packages/app/src.js"],
+            &[],
+        );
+        run.inputs.extend(
+            [
+                ("node_modules", "node_modules"),
+                ("packages/*/node_modules", "packages"),
+            ]
+            .iter()
+            .map(|(source, destination)| {
+                Input::Mapped(MappedInput {
+                    source: (*source).to_string(),
+                    destination: (*destination).to_string(),
+                    producer_task: Some("install".to_string()),
+                    anchor: None,
+                })
+            }),
+        );
+        run
+    };
+
+    let first = invocation(workspace.path(), cache_root.path()).unwrap();
+    let installed = first
+        .executor
+        .execute_task("install", &install)
+        .await
+        .unwrap();
+    assert!(installed.success, "install: {}", installed.stderr);
+    let ran = first
+        .executor
+        .execute_task("test", &consumer)
+        .await
+        .unwrap();
+    assert!(ran.success, "consumer: {}{}", ran.stdout, ran.stderr);
+    assert_eq!(ran.stdout.trim(), "pkg+leaf");
+
+    // The next invocation changes nothing. Bun does not run again, and
+    // nothing of what it installed is read to find that out.
+    let second = invocation(workspace.path(), cache_root.path()).unwrap();
+    let installed = second
+        .executor
+        .execute_task("install", &install)
+        .await
+        .unwrap();
+    assert!(installed.success, "install: {}", installed.stderr);
+    let again = second
+        .executor
+        .execute_task("test", &consumer)
+        .await
+        .unwrap();
+    assert_eq!(again.stdout.trim(), "pkg+leaf");
+    for run in [&first, &second] {
+        let walked = run.walked();
+        assert!(
+            walked
+                .iter()
+                .all(|pattern| !pattern.contains("node_modules")),
+            "node_modules was walked: {walked:?}"
+        );
+    }
 }
