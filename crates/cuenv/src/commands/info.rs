@@ -163,12 +163,8 @@ fn resolve_info_context(options: InfoOptions<'_>) -> Result<InfoContext> {
     })?;
 
     // Find the CUE module root
-    let module_root = env_file::find_cue_module_root(&start_path).ok_or_else(|| {
-        cuenv_core::Error::configuration(format!(
-            "No CUE module found (looking for cue.mod/) starting from: {}",
-            start_path.display()
-        ))
-    })?;
+    let module_root = env_file::find_cue_module_root(&start_path)
+        .ok_or_else(|| cuenv_core::Error::no_module(&start_path))?;
 
     Ok(InfoContext {
         scan_all,

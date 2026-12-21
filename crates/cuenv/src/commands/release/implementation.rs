@@ -37,13 +37,8 @@ pub(super) fn load_release_config(root: &Path) -> cuenv_core::Result<ReleaseConf
         }
     };
 
-    let module_root =
-        crate::commands::env_file::find_cue_module_root(&config_dir).ok_or_else(|| {
-            cuenv_core::Error::configuration(format!(
-                "No CUE module found (looking for cue.mod/) starting from: {}",
-                config_dir.display()
-            ))
-        })?;
+    let module_root = crate::commands::env_file::find_cue_module_root(&config_dir)
+        .ok_or_else(|| cuenv_core::Error::no_module(&config_dir))?;
     crate::commands::schema_compat::warn_for_module(&module_root)?;
 
     let options = ModuleEvalOptions {

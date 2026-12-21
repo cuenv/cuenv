@@ -8,6 +8,7 @@ mod async_dispatch;
 mod hook_supervisor;
 mod oci_activate;
 mod process_hardening;
+mod run_events;
 mod sync_dispatch;
 
 fn main() {

@@ -786,16 +786,6 @@ fn safe_evaluation_failure(
             }
             CliError::eval_with_help(subject, help)
         }
-        cuenv_core::Error::Configuration(ref detail)
-            if detail
-                .message
-                .starts_with("No CUE module found (looking for cue.mod/)")
-                || detail
-                    .message
-                    .starts_with("No env.cue files declaring package '") =>
-        {
-            CliError::from(error)
-        }
         cuenv_core::Error::Configuration(_) => {
             CliError::config_with_help(subject, PRIVATE_CUE_DIAGNOSTIC_HELP)
         }
