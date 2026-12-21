@@ -491,6 +491,26 @@ define.
 Provider-native matrix workflows are produced by `cuenv sync ci`. Local
 `cuenv ci` does not yet filter matrices (see the reserved flag below).
 
+## How tasks run under `cuenv ci`
+
+`cuenv ci` runs every task through the same executor as `cuenv task`, cached or
+not. A task's `timeout` and `retry` apply, a task that times out or fails the
+run is stopped with its whole process group, and the child environment follows
+`hermetic`:
+
+- `hermetic: false` tasks inherit the runner's environment, minus the
+  credentials cuenv withholds from tasks, and see the project's `env` on top.
+- Hermetic tasks (the default) see only what the project and the task declare,
+  plus the host variables named in `hermetic: {passthrough: [...]}`. `HOME` is
+  a fixed home for the task, not the runner's.
+
+The one difference from `cuenv task` is the filesystem. A task that runs with
+cache mode `never` and names no sandbox runs in the checkout, as it always has
+under `cuenv ci`, so it does not have to declare every input it reads. A task
+that caches, sets `hermetic: {sandbox: ...}`, or maps an input to another path
+runs in an execution root holding only its declared inputs, as under
+`cuenv task`.
+
 ## Export and run flags
 
 `cuenv ci` runs the pipeline by default and can also export it for another

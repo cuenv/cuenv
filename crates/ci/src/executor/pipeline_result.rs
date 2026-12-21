@@ -1,6 +1,6 @@
 //! The result of a CI pipeline execution.
 
-use super::runner::TaskOutput;
+use super::task_output::TaskOutput;
 
 /// Result of pipeline execution
 #[derive(Debug)]
