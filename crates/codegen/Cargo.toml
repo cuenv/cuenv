@@ -10,22 +10,16 @@ homepage.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "CUE-based code generation and project scaffolding from CUE templates"
-
-[features]
-default = []
+description = "Sync generated project files from a CUE codegen configuration"
 
 [dependencies]
 cuenv-core = { workspace = true }
-cuengine = { workspace = true }
-thiserror = { workspace = true }
+cuenv-ignore = { workspace = true }
+cuenv-manifest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+similar = { workspace = true }
 tracing = { workspace = true }
-
-# File system operations
-
-# JSON formatting
 
 [dev-dependencies]
 tempfile = { workspace = true }
