@@ -27,7 +27,7 @@ cuenv-core = { workspace = true }
 cuenv-codeowners = { workspace = true, optional = true }
 cuenv-ci = { workspace = true, optional = true }
 cuenv-release = { workspace = true, optional = true }
-octocrab = { workspace = true, optional = true, features = ["rustls", "rustls-ring", "default-client", "timeout", "retry", "jwt-rust-crypto"] }
+octocrab = { workspace = true, optional = true, features = ["rustls", "rustls-aws-lc-rs", "default-client", "timeout", "retry", "jwt-rust-crypto"] }
 async-trait = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["fs"] }
 bytes = { workspace = true, optional = true }

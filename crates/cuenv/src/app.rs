@@ -24,8 +24,9 @@ pub fn run_main(hardening_error: Option<process_hardening::HardeningError>) {
     }
 
     // Install the rustls crypto provider before any HTTP clients are created.
-    // Required because reqwest uses `rustls-no-provider` to avoid bundling aws-lc-sys.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Required because reqwest uses `rustls-no-provider`, so the provider is ours to choose: aws-lc-rs,
+    // which rustls recommends and which offers post-quantum key exchange that ring does not.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // Set up error handling first. Use direct redacted stderr output because
     // tracing infrastructure may be corrupted during a panic.

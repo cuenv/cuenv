@@ -17,7 +17,7 @@ workspace = true
 
 [dependencies]
 cuenv-release = { workspace = true }
-octocrab = { workspace = true, features = ["rustls", "rustls-ring", "default-client", "timeout", "retry", "jwt-rust-crypto"] }
+octocrab = { workspace = true, features = ["rustls", "rustls-aws-lc-rs", "default-client", "timeout", "retry", "jwt-rust-crypto"] }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
