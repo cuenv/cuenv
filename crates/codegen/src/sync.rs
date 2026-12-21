@@ -307,13 +307,17 @@ mod tests {
     use cuenv_manifest::manifest::{FormatConfig, ProjectFile};
     use std::collections::HashMap;
 
-    fn options(check: bool) -> SyncOptions {
-        SyncOptions {
-            dry_run: DryRun::No,
-            check,
-            diff: false,
-        }
-    }
+    const WRITE: SyncOptions = SyncOptions {
+        dry_run: DryRun::No,
+        check: false,
+        diff: false,
+    };
+
+    const CHECK: SyncOptions = SyncOptions {
+        dry_run: DryRun::No,
+        check: true,
+        diff: false,
+    };
 
     fn project_file(content: &str, language: &str) -> ProjectFile {
         ProjectFile {
@@ -361,7 +365,7 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let codegen_config = config([("generated.json", project_file(r#"{"ok":true}"#, "json"))]);
 
-        let result = sync(temp_dir.path(), &codegen_config, options(true));
+        let result = sync(temp_dir.path(), &codegen_config, CHECK);
 
         assert_ne!(result.drift_paths, [] as [String; 0]);
         assert!(result.output.contains("Missing: generated.json"));
@@ -373,7 +377,7 @@ mod tests {
         std::fs::write(temp_dir.path().join("generated.txt"), "old").expect("write stale file");
         let codegen_config = config([("generated.txt", project_file("new", "text"))]);
 
-        let result = sync(temp_dir.path(), &codegen_config, options(true));
+        let result = sync(temp_dir.path(), &codegen_config, CHECK);
 
         assert_ne!(result.drift_paths, [] as [String; 0]);
         assert!(result.output.contains("Out of sync: generated.txt"));
@@ -386,7 +390,7 @@ mod tests {
         file.format.indent_size = Some(4);
         let codegen_config = config([("generated.json", file)]);
 
-        sync(temp_dir.path(), &codegen_config, options(false));
+        sync(temp_dir.path(), &codegen_config, WRITE);
         let content =
             std::fs::read_to_string(temp_dir.path().join("generated.json")).expect("read json");
 
@@ -401,7 +405,7 @@ mod tests {
         let tracked = project_file("tracked", "text");
         let codegen_config = config([("ignored.txt", ignored), ("tracked.txt", tracked)]);
 
-        sync(temp_dir.path(), &codegen_config, options(false));
+        sync(temp_dir.path(), &codegen_config, WRITE);
         let gitignore =
             std::fs::read_to_string(temp_dir.path().join(".gitignore")).expect("read gitignore");
 
@@ -418,7 +422,7 @@ mod tests {
         std::fs::write(temp_dir.path().join("ignored.txt"), "ignored").expect("write file");
         let codegen_config = config([("ignored.txt", ignored)]);
 
-        let result = sync(temp_dir.path(), &codegen_config, options(true));
+        let result = sync(temp_dir.path(), &codegen_config, CHECK);
 
         assert_ne!(result.drift_paths, [] as [String; 0]);
         assert!(result.output.contains("Out of sync: .gitignore"));
@@ -435,7 +439,7 @@ mod tests {
         std::fs::write(temp_dir.path().join("tracked.txt"), "tracked").expect("write file");
         let codegen_config = config([("tracked.txt", project_file("tracked", "text"))]);
 
-        let result = sync(temp_dir.path(), &codegen_config, options(true));
+        let result = sync(temp_dir.path(), &codegen_config, CHECK);
 
         assert_ne!(result.drift_paths, [] as [String; 0]);
         assert!(result.output.contains("Out of sync: .gitignore"));
@@ -448,12 +452,12 @@ mod tests {
         file.mode = FileMode::Scaffold;
         let codegen_config = config([("src/main.txt", file)]);
 
-        let first = sync(temp_dir.path(), &codegen_config, options(false));
+        let first = sync(temp_dir.path(), &codegen_config, WRITE);
         assert!(first.output.contains("Scaffolded: src/main.txt"));
         assert_eq!(first.written_files.len(), 1);
 
         std::fs::write(temp_dir.path().join("src/main.txt"), "user edit").expect("edit");
-        let second = sync(temp_dir.path(), &codegen_config, options(false));
+        let second = sync(temp_dir.path(), &codegen_config, WRITE);
 
         assert!(second.output.contains("Skipped (exists): src/main.txt"));
         assert_eq!(second.written_files, [] as [PathBuf; 0]);

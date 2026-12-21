@@ -221,26 +221,32 @@ mod tests {
     use super::*;
     use cuenv_core::DryRun;
 
-    fn options(check: bool, diff: bool) -> CodegenSyncOptions {
-        CodegenSyncOptions {
-            dry_run: DryRun::No,
-            check,
-            diff,
-        }
-    }
+    const WRITE: CodegenSyncOptions = CodegenSyncOptions {
+        dry_run: DryRun::No,
+        check: false,
+        diff: false,
+    };
 
     #[test]
     fn diff_formats_in_check_mode_without_rewriting() {
-        assert_eq!(format_mode(options(false, true)), FormatMode::Check);
+        let options = CodegenSyncOptions {
+            diff: true,
+            ..WRITE
+        };
+        assert_eq!(format_mode(options), FormatMode::Check);
     }
 
     #[test]
     fn check_formats_in_check_mode() {
-        assert_eq!(format_mode(options(true, false)), FormatMode::Check);
+        let options = CodegenSyncOptions {
+            check: true,
+            ..WRITE
+        };
+        assert_eq!(format_mode(options), FormatMode::Check);
     }
 
     #[test]
     fn write_formats_in_fix_mode() {
-        assert_eq!(format_mode(options(false, false)), FormatMode::Fix);
+        assert_eq!(format_mode(WRITE), FormatMode::Fix);
     }
 }
