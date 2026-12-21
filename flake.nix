@@ -325,10 +325,21 @@
 
         # Test checks need no debugger payload. Keep dependency and consumer
         # profiles identical so Cargo can reuse every compiled dependency.
+        #
+        # On Linux they link with Wild instead of rustc's default rust-lld.
+        # `useWildLinker` puts Wild behind the stdenv's `ld`, and turning the
+        # default lld feature off stops rustc from asking for lld instead.
+        # Wild links the same test binaries about twice as fast as lld, and the
+        # check derivations link well over a hundred of them. Release builds
+        # (thin LTO, zig) and macOS keep their own linkers.
+        fastLinkerArgs = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          stdenv = p: pkgsUnstable.useWildLinker p.stdenv;
+          CARGO_BUILD_RUSTFLAGS = "-C linker-features=-lld";
+        };
         ciBuildArgs = {
           CARGO_PROFILE = "ci";
           CARGO_PROFILE_CI_DEBUG = "0";
-        };
+        } // fastLinkerArgs;
 
         # Keep dependency-only derivations aligned with downstream cargo flags.
         # Mixing workspace-wide and package-specific scopes forces Cargo to rebuild.
@@ -836,8 +847,8 @@
           gcc # Provides cc linker for cargo
           patchelf
           libgccjit
-          mold # Fast linker for faster link times
-          clang # Required for mold integration
+          pkgsUnstable.wild # Fast linker (Linux only), see the shellHook
+          clang # Drives the linker so that Wild can be named with --ld-path
         ];
 
 
@@ -1053,13 +1064,13 @@
               ${pkgs.patchelf}/bin/patchelf --set-interpreter ${pkgs.glibc}/lib/ld-linux-x86-64.so.2 "$__patchTarget"
             fi
 
-            # Use clang+mold linker for faster linking (local dev only).
+            # Use clang+Wild for faster linking (local dev only).
             # In CI, clang can't handle LTO objects from some crates (alloca).
             if [ -z "''${CI:-}" ]; then
               export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="clang"
-              export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+              export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=--ld-path=wild"
               export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="clang"
-              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=--ld-path=wild"
             fi
             ''}
 
@@ -1068,7 +1079,7 @@
             echo "cuenv development environment ready!"
             echo "Crane-based build system active"
             echo "sccache enabled (RUSTC_WRAPPER set)"
-            echo "Docs dependencies installed${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ", wrangler patched, mold linker available"}"
+            echo "Docs dependencies installed${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ", wrangler patched, Wild linker available"}"
           '';
         } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           LD_LIBRARY_PATH = "${pkgs.libgccjit}/lib:$LD_LIBRARY_PATH";

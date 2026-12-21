@@ -3,18 +3,17 @@
 #[cfg(test)]
 use super::projects::CiModule;
 use super::projects::{CiProjects, HookEnvironment, HookProject};
-use super::runner::{IRTaskRunner, TaskOutput};
+use super::task_output::TaskOutput;
 
-use super::{ExecutorError, task_env, tools};
+use super::{ExecutorError, tools};
 use crate::affected;
 use crate::affected::ChangedInputs;
-use crate::compiler::Compiler;
 use crate::ir::CachePolicy;
 use crate::report::{PipelineStatus, TaskReport, TaskStatus};
 use cuenv_core::context::{TaskEnv, TaskSelection, TaskSelectionOptions, TaskSubject};
 use cuenv_core::environment::Environment;
 use cuenv_core::manifest::Project;
-use cuenv_core::tasks::{Hermetic, Input, Sandbox, Task, TaskCacheMode};
+use cuenv_core::tasks::{Task, TaskCacheMode};
 
 use cuenv_task_exec::cache::TaskCacheConfig;
 use cuenv_task_exec::cache_setup::{
@@ -469,7 +468,7 @@ impl PipelineRun {
                 ))
             })?,
         };
-        compile_and_execute_ir(IrExecutionRequest {
+        execute_ci_task(CiTaskRequest {
             config: &owner.project.manifest,
             task_name: &node.name,
             task: &node.task,
@@ -603,7 +602,7 @@ struct Staging<'staging> {
     withheld_env: &'staging BTreeSet<String>,
 }
 
-struct IrExecutionRequest<'request> {
+struct CiTaskRequest<'request> {
     /// The project that owns the task.
     config: &'request Project,
     /// The task's name in the graph, qualified when it is another project's.
@@ -619,10 +618,10 @@ struct IrExecutionRequest<'request> {
     staging: Staging<'request>,
 }
 
-async fn compile_and_execute_ir(
-    request: IrExecutionRequest<'_>,
+async fn execute_ci_task(
+    request: CiTaskRequest<'_>,
 ) -> std::result::Result<TaskOutput, ExecutorError> {
-    let IrExecutionRequest {
+    let CiTaskRequest {
         config,
         task_name,
         task,
@@ -634,15 +633,6 @@ async fn compile_and_execute_ir(
         staging,
     } = request;
     let start = std::time::Instant::now();
-
-    let options = crate::compiler::CompilerOptions {
-        project_root: Some(project_root.to_path_buf()),
-        ..Default::default()
-    };
-    let compiler = Compiler::with_options(config.clone(), options);
-    let ir_task = compiler
-        .compile_single_task(task_name, task)
-        .map_err(|e| ExecutorError::Compilation(e.to_string()))?;
 
     let env_name = selected_environment(environment);
 
@@ -707,66 +697,21 @@ async fn compile_and_execute_ir(
     let mut env: BTreeMap<String, String> = hook_env.clone();
     env.extend(runtime_env);
     env.extend(resolved);
-    let task_cache_mode = effective_ci_cache_mode(task, cache_policy_override);
-    let explicit_sandbox = matches!(&task.hermetic, Hermetic::Options(options)
-        if options.sandbox.is_some_and(Sandbox::uses_exec_root));
-    let needs_task_executor = relocates_an_input(task)
-        || explicit_sandbox
-        || task_cache_mode.allows_read()
-        || task_cache_mode.allows_write();
-
-    let output = if needs_task_executor {
-        tools::apply_tool_activation_steps(&mut env, &activation_steps);
-        execute_staged(StagedTask {
-            task_name,
-            task,
-            env,
-            secret_var_names,
-            cache_mode: task_cache_mode,
-            config,
-            staging,
-        })
-        .await?
-    } else {
-        // TaskExecutor resolves its own task overlay. Resolve it here only for the IR runner.
-        let (resolved, secrets) = cuenv_task_exec::env::resolve_task_env_withheld(
-            subject,
-            &task.env,
-            staging.withheld_env,
-        )
-        .await
-        .map_err(|e| ExecutorError::Compilation(format!("Secret resolution failed: {e}")))?;
-        cuenv_events::register_secrets(secrets);
-        env.extend(resolved);
-        let mut task_to_run = ir_task;
-        if let Some(policy) = cache_policy_override {
-            task_to_run.cache_policy = policy;
-        }
-        task_env::apply_task_env(&mut env, &task_to_run.env, staging.withheld_env);
-        tools::apply_tool_activation_steps(&mut env, &activation_steps);
-        // TaskExecutor reports a task's start and end itself; the IR runner
-        // does not, so the run reports them here for it.
-        cuenv_events::emit_task_started!(task_name, task_to_run.command.join(" "), false);
-        let started = std::time::Instant::now();
-        let output = IRTaskRunner::new(
-            project_root.to_path_buf(),
-            cuenv_core::OutputCapture::Capture,
-        )
-        .with_withheld_env(staging.withheld_env.clone())
-        .execute(&task_to_run, env)
-        .await;
-        let took = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        match &output {
-            Ok(output) => cuenv_events::emit_task_completed!(
-                task_name,
-                output.success,
-                Some(output.exit_code),
-                took
-            ),
-            Err(_) => cuenv_events::emit_task_completed!(task_name, false, None, took),
-        }
-        output?
-    };
+    // Every CI task runs through `TaskExecutor`, as it does under `cuenv task`,
+    // so timeouts, retries, process-group cleanup, hermetic environments and
+    // the cache behave the same way in both. A task whose cache mode is
+    // `never` simply runs without a cache.
+    tools::apply_tool_activation_steps(&mut env, &activation_steps);
+    let output = execute_staged(StagedTask {
+        task_name,
+        task,
+        env,
+        secret_var_names,
+        cache_mode: effective_ci_cache_mode(task, cache_policy_override),
+        config,
+        staging,
+    })
+    .await?;
 
     let duration = start.elapsed();
     let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
@@ -808,15 +753,6 @@ fn intersect_cache_modes(left: TaskCacheMode, right: TaskCacheMode) -> TaskCache
         (false, true) => TaskCacheMode::Write,
         (false, false) => TaskCacheMode::Never,
     }
-}
-
-/// Whether a task reads a file somewhere other than where it was produced.
-fn relocates_an_input(task: &Task) -> bool {
-    task.inputs.iter().any(|input| match input {
-        Input::Mapped(mapping) => mapping.relocates(),
-        // A file reference is read where it lies, in the checkout.
-        Input::Path(_) | Input::Task(_) | Input::Files(_) => false,
-    })
 }
 
 struct StagedTask<'staged> {
@@ -931,6 +867,7 @@ async fn execute_staged(staged: StagedTask<'_>) -> std::result::Result<TaskOutpu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cuenv_core::tasks::Input;
 
     /// Run one task of `project` in `directory`, as a node of a graph would.
     async fn run_in_project(
@@ -939,7 +876,7 @@ mod tests {
         name: &str,
     ) -> std::result::Result<TaskOutput, ExecutorError> {
         let task = project.tasks[name].as_task().expect("a task");
-        compile_and_execute_ir(IrExecutionRequest {
+        execute_ci_task(CiTaskRequest {
             config: project,
             task_name: name,
             task,
@@ -1282,7 +1219,7 @@ mod tests {
         );
         let task = project.tasks["step"].as_task().expect("a task");
 
-        let output = compile_and_execute_ir(IrExecutionRequest {
+        let output = execute_ci_task(CiTaskRequest {
             config: &project,
             task_name: "release[0]",
             task,
@@ -1411,5 +1348,180 @@ mod tests {
 
         assert_eq!(policy.max_parallel, 1);
         assert!(!policy.continue_on_error);
+    }
+
+    /// The task of `project` named `name`, run uncached the way `cuenv ci` does.
+    async fn run_uncached(
+        project: &Project,
+        directory: &Path,
+        name: &str,
+    ) -> std::result::Result<TaskOutput, ExecutorError> {
+        run_in_project(project, directory, name).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_uncached_ci_task_stops_at_its_timeout() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let project = project_with_task(
+            "slow",
+            serde_json::json!({
+                "command": "sh",
+                "args": ["-c", "sleep 20"],
+                "hermetic": false,
+                "timeout": "1s",
+            }),
+        );
+
+        let started = std::time::Instant::now();
+        let output = run_uncached(&project, directory.path(), "slow")
+            .await
+            .expect("the task is reported, not an error");
+
+        assert!(!output.success, "a timed-out task fails: {output:?}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the timeout ended the task after {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_uncached_ci_task_is_retried_as_declared() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let project = project_with_task(
+            "flaky",
+            serde_json::json!({
+                "command": "sh",
+                "args": ["-c", "if [ -e attempted ]; then exit 0; fi; touch attempted; exit 1"],
+                "hermetic": false,
+                "retry": {"attempts": 1, "delay": "10ms"},
+            }),
+        );
+
+        let output = run_uncached(&project, directory.path(), "flaky")
+            .await
+            .expect("task runs");
+
+        assert!(output.success, "the second attempt passes: {output:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_host_ci_task_inherits_the_callers_environment_as_cuenv_task_does() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let project = project_with_task(
+            "probe",
+            serde_json::json!({
+                "command": "sh",
+                "args": ["-c", "test \"$CUENV_TEST_AMBIENT\" = inherited"],
+                "hermetic": false,
+            }),
+        );
+
+        let output = temp_env::async_with_vars(
+            [("CUENV_TEST_AMBIENT", Some("inherited"))],
+            Box::pin(run_uncached(&project, directory.path(), "probe")),
+        )
+        .await
+        .expect("task runs");
+
+        assert!(output.success, "{output:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hermetic_ci_task_does_not_see_the_callers_environment() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let project = project_with_task(
+            "probe",
+            serde_json::json!({
+                "command": "sh",
+                "args": ["-c", "test -z \"$CUENV_TEST_AMBIENT\""],
+            }),
+        );
+
+        let output = temp_env::async_with_vars(
+            [("CUENV_TEST_AMBIENT", Some("leaked"))],
+            Box::pin(run_uncached(&project, directory.path(), "probe")),
+        )
+        .await
+        .expect("task runs");
+
+        assert!(output.success, "{output:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_passthrough_in_a_task_env_reads_the_callers_value_in_a_hermetic_task() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let project = project_with_task(
+            "probe",
+            serde_json::json!({
+                "command": "sh",
+                "args": ["-c", "test \"$ACTOR\" = octocat"],
+                "env": {"ACTOR": "cuenv:passthrough:CUENV_TEST_GITHUB_ACTOR"},
+            }),
+        );
+
+        let output = temp_env::async_with_vars(
+            [("CUENV_TEST_GITHUB_ACTOR", Some("octocat"))],
+            Box::pin(run_uncached(&project, directory.path(), "probe")),
+        )
+        .await
+        .expect("task runs");
+
+        assert!(output.success, "{output:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_uncached_hermetic_ci_task_reads_only_its_declared_inputs() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        std::fs::write(directory.path().join("declared"), "declared").expect("file");
+        std::fs::write(directory.path().join("undeclared"), "undeclared").expect("file");
+        let project = project_with_task(
+            "probe",
+            serde_json::json!({
+                "command": "sh",
+                "args": ["-c", "test -e declared && test ! -e undeclared"],
+                "inputs": ["declared"],
+            }),
+        );
+
+        let output = run_uncached(&project, directory.path(), "probe")
+            .await
+            .expect("task runs");
+
+        assert!(
+            output.success,
+            "a hermetic task runs in an execution root, as under `cuenv task`: {output:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_host_ci_task_runs_in_the_checkout() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        std::fs::write(directory.path().join("undeclared"), "in the checkout").expect("file");
+        let project = project_with_task(
+            "probe",
+            serde_json::json!({
+                "command": "sh",
+                "args": ["-c", "test -e undeclared && printf done > out"],
+                "hermetic": false,
+            }),
+        );
+
+        let output = run_uncached(&project, directory.path(), "probe")
+            .await
+            .expect("task runs");
+
+        assert!(output.success, "{output:?}");
+        assert_eq!(
+            std::fs::read(directory.path().join("out")).expect("written in the checkout"),
+            b"done"
+        );
     }
 }

@@ -73,9 +73,9 @@ name: "fixture"
 let _tasks = tasks
 ci: pipelines: verify: tasks: [_tasks.check, _tasks.always]
 tasks: {
-  prepare: {command: "sh", args: ["-c", "printf before > trace"], inputs: ["untouched.txt"]}
-  check: {command: "sh", args: ["-c", "printf after >> trace"], inputs: ["untouched.txt"], dependsOn: [_tasks.prepare]}
-  always: {command: "sh", args: ["-c", "printf ran > always-ran"]}
+  prepare: {hermetic: false, command: "sh", args: ["-c", "printf before > trace"], inputs: ["untouched.txt"]}
+  check: {hermetic: false, command: "sh", args: ["-c", "printf after >> trace"], inputs: ["untouched.txt"], dependsOn: [_tasks.prepare]}
+  always: {hermetic: false, command: "sh", args: ["-c", "printf ran > always-ran"]}
 }
 "#,
     )?;
@@ -104,7 +104,7 @@ fn all_propagates_a_real_task_failure() -> TestResult {
 name: "fixture"
 let _tasks = tasks
 ci: pipelines: verify: tasks: [_tasks.reject]
-tasks: reject: {command: "sh", args: ["-c", "exit 7"], inputs: ["untouched.txt"]}
+tasks: reject: {hermetic: false, command: "sh", args: ["-c", "exit 7"], inputs: ["untouched.txt"]}
 "#,
     )?;
     let output = fixture.run(&["ci", "--pipeline", "verify", "--all"])?;
@@ -120,12 +120,13 @@ fn all_keeps_the_real_provider_event_in_hooks_and_reports() -> TestResult {
 name: "fixture"
 let _tasks = tasks
 hooks: onEnter: capture: {
+  hermetic: false
   command: "sh"
   args: ["-c", "printf 'export OBSERVED_EVENT=%s\\n' \"$GITHUB_EVENT_NAME\""]
   source: true
 }
 ci: pipelines: verify: tasks: [_tasks.check]
-tasks: check: {command: "sh", args: ["-c", "test \"$OBSERVED_EVENT\" = merge_group && printf checked > event-checked"], inputs: ["untouched.txt"]}
+tasks: check: {hermetic: false, command: "sh", args: ["-c", "test \"$OBSERVED_EVENT\" = merge_group && printf checked > event-checked"], inputs: ["untouched.txt"]}
 "#,
     )?;
     let output = fixture
@@ -162,7 +163,7 @@ fn all_runs_an_inline_pipeline_task() -> TestResult {
     let fixture = Fixture::new(
         r#"package cuenv
 name: "fixture"
-ci: pipelines: verify: tasks: [{command: "sh", args: ["-c", "printf inline > inline-ran"], description: "announce"}]
+ci: pipelines: verify: tasks: [{hermetic: false, command: "sh", args: ["-c", "printf inline > inline-ran"], description: "announce"}]
 "#,
     )?;
     assert_success(&fixture.run(&["ci", "--pipeline", "verify", "--all"])?);

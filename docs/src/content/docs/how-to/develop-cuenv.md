@@ -35,6 +35,22 @@ The Nix shell provides:
 - All required system dependencies
 - Development tools (treefmt, cargo-nextest, etc.)
 
+### Linker
+
+On Linux the Nix shell links through [Wild](https://github.com/wild-linker/wild)
+(`clang --ld-path=wild`). On this repository's debug binary Wild links in about
+0.45 s where rust-lld, the Rust default on x86-64 Linux, takes about 1.0 s and
+mold 3.0 about 0.85 s. A cold `cargo build -p cuenv` takes minutes, so the gain
+shows in edit-and-test loops and in the many test binaries, not in a cold build.
+
+The Nix test checks (`cuenv-nextest`, the BDD and doc-test checks, and the
+infrastructure end-to-end check) also link with Wild on Linux, through
+`useWildLinker` and `-C linker-features=-lld`. Release builds keep their own
+linkers: the Linux binaries link through zig for glibc 2.17, and macOS uses
+Apple's linker, which Wild does not support. To fall back to the Rust default in
+a shell, `unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`
+(use the `AARCH64` names on ARM).
+
 ### Manual Setup
 
 If not using Nix:

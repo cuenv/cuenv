@@ -1,5 +1,6 @@
 {
   "files": [
+    ".cargo/audit.toml",
     ".cargo/config.toml",
     ".config/nextest.toml",
     "Cargo.lock",
