@@ -778,7 +778,9 @@ fn generated_workflows_trigger_on_the_files_a_reference_names_in_every_mode() ->
             .map(String::as_str)
             // The CUE the project is built from, and the workflow itself.
             .filter(|path| {
-                !path.ends_with("*.cue")
+                std::path::Path::new(path)
+                    .extension()
+                    .is_none_or(|extension| extension != "cue")
                     && !path.starts_with("cue.mod")
                     && !path.starts_with(".github/")
             })

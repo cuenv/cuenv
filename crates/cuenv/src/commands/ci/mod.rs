@@ -16,6 +16,8 @@
 //!    - Configurable per-pipeline in env.cue
 
 mod args;
+#[cfg(unix)]
+mod events;
 mod exporter;
 mod runner;
 
@@ -33,6 +35,18 @@ use cuenv_core::Result;
 ///
 /// Returns error if pipeline execution fails, export fails, or configuration is invalid.
 pub async fn execute_ci(args: CiArgs) -> Result<()> {
+    // Harden any inherited --report-fd immediately before CUE evaluation,
+    // autosync recovery, hooks, or tasks can spawn child processes.
+    #[cfg(unix)]
+    if let Some(fd) = args.report_fd {
+        cuenv_ci::executor::harden_report_fd(fd)?;
+    }
+    #[cfg(unix)]
+    let events = match args.events_fd {
+        Some(fd) => events::EventStream::start(cuenv_ci::executor::prepare_events_fd(fd)?),
+        None => None,
+    };
+
     // CI evaluates every project on its own; bring scripts.gen.cue, which is
     // not committed, up to date first.
     if let Ok(cwd) = std::env::current_dir() {
@@ -45,5 +59,10 @@ pub async fn execute_ci(args: CiArgs) -> Result<()> {
     }
 
     // Runner mode: execute pipeline
-    runner::execute_runner(&args).await
+    let result = runner::execute_runner(&args).await;
+    #[cfg(unix)]
+    if let Some(events) = events {
+        events.finish(events::RunOutcome::of(&result)).await;
+    }
+    result
 }

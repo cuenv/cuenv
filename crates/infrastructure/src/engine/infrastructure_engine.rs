@@ -1265,7 +1265,11 @@ impl InfrastructureEngine {
             ConfigurationPhase::Planning => input.references.resolve_planned(&prepared, resolve),
             ConfigurationPhase::Apply => input.references.resolve(&prepared, resolve),
         }?;
-        configuration = input.block.normalize_configuration(configuration);
+        // Every value is at its declared position until here. Secrets are filled
+        // in below, but never inside a set.
+        configuration = input.block.normalize_configuration(
+            configuration.merge_equal_set_members(&input.block.implied_type()),
+        );
         self.register_write_only_references(&input, &configuration)?;
         self.fill_secrets(&input, &projected, &mut configuration)
             .await?;

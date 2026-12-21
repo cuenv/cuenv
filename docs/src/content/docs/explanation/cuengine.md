@@ -268,6 +268,14 @@ continuing on a leaked worker thread. A cancelled evaluation reports
 evaluation step is not interrupted: loading files, fetching registry modules,
 and a single stdlib call run to completion before the cancellation is seen.
 
+**`field not allowed` that stock `cue` does not report**
+Evaluation should accept and reject the same configurations as CUE v0.18. A
+value embedded in a definition is part of that definition, so with
+`#P: {v, s: c: 3}` the declarations of `v` and the literal admit each other's
+nested fields, while a unification outside `#P` still cannot add any. Known
+differences are listed in `crates/rscue/AGENTS.md`. If `cue export` accepts a
+package that cuenv rejects, and it is not listed there, report it as a bug.
+
 ### Debug Mode
 
 Enable debug logging for detailed operation tracing:

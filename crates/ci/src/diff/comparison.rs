@@ -273,17 +273,22 @@ mod tests {
 
     fn make_report(sha: &str, tasks: Vec<TaskReport>) -> PipelineReport {
         PipelineReport {
+            schema_version: crate::report::REPORT_SCHEMA_VERSION.to_string(),
             version: "1.0".to_string(),
             project: "test".to_string(),
+            project_name: Some("test".to_string()),
             pipeline: "test-pipeline".to_string(),
+            selection: None,
             context: ContextReport {
                 provider: "test".to_string(),
                 event: "push".to_string(),
                 ref_name: "refs/heads/main".to_string(),
                 base_ref: None,
+                base_sha: None,
                 sha: sha.to_string(),
                 changed_files: vec![],
                 no_base: None,
+                metadata: std::collections::BTreeMap::new(),
             },
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),

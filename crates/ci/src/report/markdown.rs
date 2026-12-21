@@ -185,17 +185,22 @@ mod tests {
     #[test]
     fn test_generate_summary_success() {
         let report = PipelineReport {
+            schema_version: crate::report::REPORT_SCHEMA_VERSION.to_string(),
             version: "0.11.8".to_string(),
             project: "my-project".to_string(),
+            project_name: Some("my-project".to_string()),
             pipeline: "ci".to_string(),
+            selection: None,
             context: ContextReport {
                 provider: "github".to_string(),
                 event: "pull_request".to_string(),
                 ref_name: "refs/pull/123/merge".to_string(),
                 base_ref: Some("main".to_string()),
+                base_sha: None,
                 sha: "abc123def456".to_string(),
                 changed_files: vec!["src/lib.rs".to_string()],
                 no_base: None,
+                metadata: std::collections::BTreeMap::new(),
             },
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
@@ -225,17 +230,22 @@ mod tests {
     #[test]
     fn test_generate_summary_failed() {
         let report = PipelineReport {
+            schema_version: crate::report::REPORT_SCHEMA_VERSION.to_string(),
             version: "0.11.8".to_string(),
             project: "my-project".to_string(),
+            project_name: Some("my-project".to_string()),
             pipeline: "ci".to_string(),
+            selection: None,
             context: ContextReport {
                 provider: "github".to_string(),
                 event: "pull_request".to_string(),
                 ref_name: "refs/pull/123/merge".to_string(),
                 base_ref: Some("main".to_string()),
+                base_sha: None,
                 sha: "abc123def456".to_string(),
                 changed_files: vec!["src/lib.rs".to_string()],
                 no_base: None,
+                metadata: std::collections::BTreeMap::new(),
             },
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
@@ -269,17 +279,22 @@ mod tests {
         annotations.insert("Version".to_string(), "1.2.3".to_string());
 
         let report = PipelineReport {
+            schema_version: crate::report::REPORT_SCHEMA_VERSION.to_string(),
             version: "0.11.8".to_string(),
             project: "my-project".to_string(),
+            project_name: Some("my-project".to_string()),
             pipeline: "pullRequest".to_string(),
+            selection: None,
             context: ContextReport {
                 provider: "github".to_string(),
                 event: "pull_request".to_string(),
                 ref_name: "refs/pull/42/merge".to_string(),
                 base_ref: Some("main".to_string()),
+                base_sha: None,
                 sha: "abc123def456".to_string(),
                 changed_files: vec![],
                 no_base: None,
+                metadata: std::collections::BTreeMap::new(),
             },
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),
@@ -303,17 +318,22 @@ mod tests {
     #[test]
     fn a_run_without_a_base_does_not_report_zero_changed_files() {
         let mut report = PipelineReport {
+            schema_version: crate::report::REPORT_SCHEMA_VERSION.to_string(),
             version: "0.11.8".to_string(),
             project: "my-project".to_string(),
+            project_name: Some("my-project".to_string()),
             pipeline: "default".to_string(),
+            selection: None,
             context: ContextReport {
                 provider: "buildkite".to_string(),
                 event: "webhook".to_string(),
                 ref_name: "main".to_string(),
                 base_ref: None,
+                base_sha: None,
                 sha: "abc123def456".to_string(),
                 changed_files: vec![],
                 no_base: Some("Buildkite branch build".to_string()),
+                metadata: std::collections::BTreeMap::new(),
             },
             started_at: Utc::now(),
             completed_at: Some(Utc::now()),

@@ -243,7 +243,9 @@ impl CiEvent {
                 scrub(event_type);
                 scrub(ref_name);
             }
-            Self::ChangedFilesFound { .. } | Self::ProjectsDiscovered { .. } => {}
+            Self::ChangedFilesFound { .. }
+            | Self::ProjectsDiscovered { .. }
+            | Self::RunFinished { .. } => {}
             Self::ProjectSkipped { path, reason } => {
                 scrub(path);
                 scrub(reason);
@@ -263,6 +265,24 @@ impl CiEvent {
                 scrub_option(error);
             }
             Self::ReportGenerated { path } => scrub(path),
+            Self::PipelinePlanned {
+                project,
+                pipeline,
+                tasks,
+            } => {
+                scrub(project);
+                scrub(pipeline);
+                for task in tasks {
+                    scrub(&mut task.name);
+                    task.depends_on.iter_mut().for_each(scrub);
+                }
+            }
+            Self::PipelineFinished {
+                project, pipeline, ..
+            } => {
+                scrub(project);
+                scrub(pipeline);
+            }
         }
     }
 }

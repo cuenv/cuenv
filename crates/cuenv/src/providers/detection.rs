@@ -61,6 +61,38 @@ pub fn detect_code_owners_provider(repo_root: &Path) -> Box<dyn CodeOwnersProvid
     compile_error!("At least one platform feature must be enabled (github, gitlab, or bitbucket)");
 }
 
+/// Options controlling how the CI provider is resolved.
+#[derive(Debug, Default, Clone)]
+pub struct ProviderOptions {
+    /// Explicit path to a JSON CI context file (`--context-file`).
+    pub context_file: Option<std::path::PathBuf>,
+    /// Optional base ref for `LocalProvider` when no CI provider is detected (`--from`).
+    pub from_ref: Option<String>,
+}
+
+/// Resolve the CI provider for a `cuenv ci` run.
+///
+/// When `options.context_file` is provided, explicitly loads and validates
+/// `ContextFileProvider` without checking ambient environment variables and
+/// without falling back to `LocalProvider`.
+///
+/// When `options.context_file` is `None`, delegates to the standard
+/// `Buildkite -> GitHub -> LocalProvider` detection chain.
+///
+/// # Errors
+///
+/// Returns an error if `options.context_file` is set and the file cannot be
+/// read, parsed, or validated.
+pub fn resolve_ci_provider(
+    options: ProviderOptions,
+) -> cuenv_core::Result<std::sync::Arc<dyn cuenv_ci::provider::CIProvider>> {
+    if let Some(context_path) = options.context_file {
+        let provider = cuenv_ci::provider::ContextFileProvider::from_path(&context_path)?;
+        return Ok(std::sync::Arc::new(provider));
+    }
+    Ok(detect_ci_provider(options.from_ref))
+}
+
 /// Detect the appropriate CI provider.
 ///
 /// Tries to detect the CI environment in order:
@@ -192,5 +224,64 @@ mod tests {
         let provider = detect_code_owners_provider(temp.path());
         // Should fall back to GitHub when no platform indicators found
         assert_eq!(provider.output_path(), ".github/CODEOWNERS");
+    }
+
+    #[test]
+    fn resolve_ci_provider_uses_context_file_over_ambient_ci_env() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx_path = temp.path().join("context.json");
+        fs::write(
+            &ctx_path,
+            serde_json::json!({
+                "version": "1",
+                "provider": "external-ci",
+                "event": "push",
+                "ref_name": "refs/heads/main",
+                "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "base": { "kind": "no_base", "reason": "manual" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let provider = temp_env::with_vars(
+            [
+                ("GITHUB_ACTIONS", Some("true")),
+                ("GITHUB_REPOSITORY", Some("org/repo")),
+                ("BUILDKITE", Some("true")),
+            ],
+            || {
+                resolve_ci_provider(ProviderOptions {
+                    context_file: Some(ctx_path),
+                    from_ref: None,
+                })
+            },
+        )
+        .unwrap();
+
+        assert_eq!(provider.context().provider, "external-ci");
+        assert_eq!(
+            provider.context().sha,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+    }
+
+    #[test]
+    fn resolve_ci_provider_fails_on_bad_context_file_without_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("does-not-exist.json");
+        let err = resolve_ci_provider(ProviderOptions {
+            context_file: Some(missing),
+            from_ref: None,
+        });
+        assert!(err.is_err());
+
+        let invalid = temp.path().join("invalid.json");
+        fs::write(&invalid, r#"{"version":"1","provider":"current"}"#).unwrap();
+        let err = resolve_ci_provider(ProviderOptions {
+            context_file: Some(invalid),
+            from_ref: None,
+        });
+        assert!(err.is_err());
     }
 }

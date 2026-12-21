@@ -1565,11 +1565,12 @@ resource or data source may hold a reference such as
 primitive argument accepts. cuenv replaces each reference and function with
 its value when it plans, or plans the argument as known after apply. All of
 these are data, so the configuration exports with plain `cue export`.
-Destinations can be nested in objects, maps and ordered lists or tuples.
+Destinations can be nested in objects, maps, sets and ordered lists or tuples.
+Equal set elements merge once their values are known.
 References must belong to the selected configuration, name a declared
 output, and match the destination's type. A list or object output must be read
 with `#Select`. A path the provider did not return fails the plan by name.
-Map keys, set elements, write-only fields, provider configuration, and
+Map keys, write-only fields inside a set, provider configuration, and
 interpolation, arithmetic or constraints over outputs are unsupported.
 
 Sensitive primitive outputs are masked in plans. Known sensitive strings are
@@ -2381,10 +2382,12 @@ cuenv can generate CI workflow manifests for multiple providers. CI configuratio
 
 Schema-recognized CI provider names for workflow generation. Provider support
 varies: GitHub and Buildkite have `cuenv sync ci` support today, while GitLab
-is schema-only and sync rejects it until a GitLab emitter exists.
+is schema-only and sync rejects it until a GitLab emitter exists. `tartan`
+marks a pipeline that a forge runs natively with `cuenv ci --context-file`;
+`cuenv sync ci` writes nothing for it.
 
 ```cue
-#CIProvider: "github" | "buildkite" | "gitlab"
+#CIProvider: "github" | "buildkite" | "gitlab" | "tartan"
 ```
 
 ### #CI
@@ -2485,7 +2488,7 @@ The derived filters are a superset of the changes that affect a task, so a workf
 
 A path of a file reference takes the same two shapes, starting from its anchor in the module: `content.#Files & {paths: ["articles/**"]}` becomes `content/articles/**` whichever project reads it, and `schema.#ModuleFiles & {paths: ["bun.lock"]}` becomes `bun.lock` and `bun.lock/**`. A glob with no literal directory falls back to its anchor: `content/**` for `content.#Files & {paths: ["*.md"]}`, `**` for `schema.#ModuleFiles & {paths: ["**/*.proto"]}`. A reference to a project the module does not have, or a path that leaves its anchor, fails compilation; whether a path matches any file is not checked, since generating workflows does not read the working tree. A task whose only inputs are file references does not make the whole project a trigger.
 
-The CUE a project is built from is a trigger as well, because a change to it selects every task of the project: each directory that contributes `.cue` files to the project's instance is emitted as `<dir>/*.cue` (the project's own directory, the directories above it in the same package, and every imported package of the module), each file an `@embed` attribute reads as itself (a glob as its directory), and `cue.mod/**`. Naming directories instead of files means adding a `.cue` file does not change the generated workflow.
+The CUE a project is built from is a trigger as well, because a change to it selects every task of the project: each file of the project's instance is emitted as itself (the project's own files, the same-package files of the directories above it, and the files of every imported package of the module), each file an `@embed` attribute reads as itself (a glob as its directory), and `cue.mod/**`. A `.cue` file of another package beside them, such as a forge's `tartan.cue` at the module root, starts nothing. A file joining or leaving the instance changes the generated workflow, so `cuenv sync ci --check` fails until it is regenerated, and the regenerated workflow file is itself a trigger path.
 
 A path segment that GitHub would read as a pattern (`+page.svelte`, `c++`) cuts the filter at its parent directory. When any task the pipeline reaches has no path inputs, the whole project is a trigger, because that task always runs. An input that resolves outside the repository root, an absolute input and an invalid glob make every change a trigger, because `cuenv ci` selects their task on any change. An input with a `..` segment inside the repository is emitted at the path it resolves to, although `cuenv ci` selects its task on any change until such inputs are rejected. `cuenv ci` does the precise selection once the workflow has started.
 

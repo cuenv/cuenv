@@ -544,6 +544,46 @@ pub enum CiEvent {
         /// Report file path.
         path: String,
     },
+    /// The task graph a project's pipeline is about to run, before any of
+    /// it runs: every task, those of other projects it depends on included,
+    /// and what each waits for.
+    PipelinePlanned {
+        /// Project path.
+        project: String,
+        /// Pipeline name.
+        pipeline: String,
+        /// Every task of the graph, dependencies before their dependents.
+        tasks: Vec<PlannedTask>,
+    },
+    /// A project's pipeline finished.
+    PipelineFinished {
+        /// Project path.
+        project: String,
+        /// Pipeline name.
+        pipeline: String,
+        /// Whether every task succeeded.
+        success: bool,
+        /// Duration in milliseconds.
+        duration_ms: u64,
+    },
+    /// The CI run is over: nothing more follows.
+    RunFinished {
+        /// Whether every pipeline of the run succeeded.
+        success: bool,
+    },
+}
+
+/// One task of a [`CiEvent::PipelinePlanned`] graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedTask {
+    /// Task name, as task events name it.
+    pub name: String,
+    /// The tasks it waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    /// Whether the pipeline names it, rather than reaching it as a dependency.
+    #[serde(default)]
+    pub selected: bool,
 }
 
 /// Command lifecycle events.

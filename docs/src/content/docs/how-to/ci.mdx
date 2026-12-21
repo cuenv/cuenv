@@ -384,6 +384,7 @@ for work that never ran.
 | --- | --- | --- |
 | GitHub Actions | A pull request (its base), when the checkout holds the pull request or the changed-files API lists it. A push (the event's `before` commit). A merge queue run (`merge_group.base_sha`). | `schedule`, `workflow_dispatch`, `release` and every other event. A tag push. The first push of a branch. A run whose base commit cannot be compared. |
 | Buildkite | A pull request build (its base branch). | Every other build: a branch or a tag, whether a webhook, the UI, the API, a trigger step or a schedule started it. Buildkite reports no previous commit for a branch build, and the default branch is not one: it says how a branch differs from `main`, not what the branch gained since its last build. |
+| Explicit `--context-file <PATH>` | `base.kind: "sha"` with `mode: "revision"` (`base..HEAD`) or `mode: "merge_base"` (`merge-base..HEAD`), after verifying `HEAD` matches `sha` and (by default) the checkout is clean. | `base.kind: "no_base"` with a non-empty `reason`, or an unresolvable `base.sha` when `on_unresolvable: "full_run"` (the default `"fail"` errors pre-execution). |
 | A CI system cuenv does not recognise | A run given `--from <ref>`. | A run without `--from`. |
 | A local run (no `CI` set) | A run inside a git repository: its uncommitted changes, plus what `HEAD` has that `--from <ref>` does not. | A run in a directory that is not inside a git repository. `--from` there is an error. |
 
@@ -501,7 +502,11 @@ provider. The full flag set (verified against
 | `-p, --pipeline <NAME>` | Pipeline to run or export (defaults to `default`). |
 | `--export <FORMAT>` | Export pipeline YAML to stdout instead of running. `FORMAT` is `buildkite`, `gitlab`, `github-actions`, or `circleci`. |
 | `-o, --output <PATH>` | Write exported YAML, or the `--plan-format` plan, to a file instead of stdout. |
-| `--from <REF>` | Base ref for affected-task detection, compared through its merge base with `HEAD`. Ignored when GitHub Actions or Buildkite is detected. |
+| `--from <REF>` | Base ref for affected-task detection, compared through its merge base with `HEAD`. Ignored when GitHub Actions or Buildkite is detected. Conflicts with `--context-file`. |
+| `--context-file <PATH>` | Explicit provider-neutral JSON CI context file (`version: "1"`). Validates `HEAD` SHA and checkout cleanliness in process via `gix`; never auto-detected or combined with `--from`/`--export`. |
+| `--report-output <PATH>` | Write a strict atomic JSON pipeline report to `<PATH>` (single-project scope, refuses symlinks, fails on write/sync error, emits explicit `no_affected_tasks` zero-work reports). Conflicts with `--export`, `--dry-run`, `--report-fd`. |
+| `--report-fd <FD>` | Unix-only strict write-once JSON report to an inherited file descriptor (`>= 3`), hardened immediately with `FD_CLOEXEC` and (on Linux) `PR_SET_DUMPABLE=0`. Conflicts with `--export`, `--dry-run`, `--report-output`. |
+| `--events-fd <FD>` | Unix-only stream of the run's events as JSON lines to an inherited file descriptor (`>= 3`), hardened like `--report-fd`: the planned task graph, every task's lifecycle, cache result and output, and a final `RunFinished`. For a launcher that shows the run live. Conflicts with `--export`, `--dry-run`. |
 | `--all` | Run every named task in the selected scope without changing provider context; cannot combine with export. |
 | `--shard <INDEX>/<TOTAL>` | Run a deterministic 1-indexed shard of the planned tasks (e.g., `1/4`); cannot combine with export. |
 | `-j, --jobs <N>` | Max parallel DAG jobs (`0` = host parallelism, the default). |
@@ -544,6 +549,7 @@ provider; do not treat the non-GitHub paths as production-ready.
 | Buildkite | Partial | `buildkite` | **Partial** (export-focused) |
 | GitLab | Rejected (no emitter) | `gitlab` accepted by the flag, but no emitter | **Schema-only** |
 | CircleCI | — | `circleci` flag present | Export flag only |
+| Tartan | Nothing to write | Not needed | **Native** (the forge runs `cuenv ci --context-file`) |
 
 This reconciles with the [CLI reference](/reference/cli/) note on `cuenv ci` and
 the [schema status](/reference/schema/status/) page: GitHub CI sync is the
@@ -585,6 +591,11 @@ ci: {
 	}
 }
 ```
+
+A pipeline whose providers leave out `github` gets no GitHub workflow. Use
+`providers: ["tartan"]` for a pipeline that only a Tartan forge runs: Tartan
+reads it from the repository and runs `cuenv ci --context-file`, so
+`cuenv sync ci` writes nothing for it.
 
 ### Workflow run name, permissions, and concurrency
 

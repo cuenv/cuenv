@@ -478,9 +478,10 @@ fn sync_nested_project_names_module_files_from_the_module_root() -> TestResult {
         workflow.contains("infrastructure/waddle.cloud/gitops/waddle-server/**"),
         "{workflow}"
     );
-    // The project's CUE sources are named by directory, so that adding a
-    // file to the project does not change the workflow.
-    assert!(workflow.contains("server/*.cue"), "{workflow}");
+    // The project's CUE sources are named file by file, so another package
+    // in the same directory does not start the workflow.
+    assert!(workflow.contains("server/env.cue"), "{workflow}");
+    assert!(!workflow.contains("server/*.cue"), "{workflow}");
     assert!(!workflow.contains("server/../"), "{workflow}");
     assert!(!workflow.contains("../"), "{workflow}");
 

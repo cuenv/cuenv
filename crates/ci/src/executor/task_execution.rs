@@ -744,13 +744,28 @@ async fn compile_and_execute_ir(
         }
         task_env::apply_task_env(&mut env, &task_to_run.env, staging.withheld_env);
         tools::apply_tool_activation_steps(&mut env, &activation_steps);
-        IRTaskRunner::new(
+        // TaskExecutor reports a task's start and end itself; the IR runner
+        // does not, so the run reports them here for it.
+        cuenv_events::emit_task_started!(task_name, task_to_run.command.join(" "), false);
+        let started = std::time::Instant::now();
+        let output = IRTaskRunner::new(
             project_root.to_path_buf(),
             cuenv_core::OutputCapture::Capture,
         )
         .with_withheld_env(staging.withheld_env.clone())
         .execute(&task_to_run, env)
-        .await?
+        .await;
+        let took = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &output {
+            Ok(output) => cuenv_events::emit_task_completed!(
+                task_name,
+                output.success,
+                Some(output.exit_code),
+                took
+            ),
+            Err(_) => cuenv_events::emit_task_completed!(task_name, false, None, took),
+        }
+        output?
     };
 
     let duration = start.elapsed();

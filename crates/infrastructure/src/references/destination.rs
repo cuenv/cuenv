@@ -13,6 +13,7 @@ pub struct ReferenceDestination {
     value_type: Type,
     sensitive: bool,
     write_only: bool,
+    set: Option<DestinationPath>,
 }
 
 impl ReferenceDestination {
@@ -62,6 +63,14 @@ impl ReferenceDestination {
         self.write_only
     }
 
+    /// The outermost set the destination is in, if any. Members of a set have no
+    /// position of their own: equal ones merge once their values are known, so
+    /// a position below this path is only valid until then.
+    #[must_use]
+    pub const fn set(&self) -> Option<&DestinationPath> {
+        self.set.as_ref()
+    }
+
     /// Whether a resolved value has this exact scalar type. Unknown, null and
     /// composite values are refused; planning handles unknown outputs separately.
     /// Concrete dynamic wrappers must agree with the destination type too.
@@ -85,7 +94,11 @@ impl ReferenceDestination {
             write_only: false,
         };
         let mut diagnostic_steps = Vec::new();
-        for step in path.steps() {
+        let mut set = None;
+        for (depth, step) in path.steps().iter().enumerate() {
+            if set.is_none() && cursor.is_set() {
+                set = Some(DestinationPath::try_from(path.steps()[..depth].to_vec())?);
+            }
             diagnostic_steps.push(cursor.diagnostic_step(step));
             let diagnostic = DestinationPath::try_from(diagnostic_steps.clone())?;
             cursor = cursor
@@ -104,10 +117,14 @@ impl ReferenceDestination {
         if cursor.write_only && value_type != Type::String {
             return Err(path.problem("a write-only argument takes a string reference"));
         }
+        if cursor.write_only && set.is_some() {
+            return Err(path.problem("a write-only argument inside a set cannot take a reference"));
+        }
         Ok(Self {
             value_type,
             sensitive: cursor.sensitive,
             write_only: cursor.write_only,
+            set,
         })
     }
 }
@@ -133,6 +150,15 @@ struct Cursor<'schema> {
 type TraversalResult<'schema> = std::result::Result<Cursor<'schema>, &'static str>;
 
 impl<'schema> Cursor<'schema> {
+    const fn is_set(self) -> bool {
+        match self.shape {
+            Shape::Type(value_type) => matches!(value_type, Type::Set(_)),
+            Shape::NestedAttributes(nested) => matches!(nested.nesting, Nesting::Set),
+            Shape::NestedBlock(nested) => matches!(nested.nesting, Nesting::Set),
+            Shape::Block(_) | Shape::Attributes(_) => false,
+        }
+    }
+
     fn selector_step(self, selector: &ConfigurationSelector) -> PathStep {
         let name = match selector {
             ConfigurationSelector::Field(name) => name,
@@ -231,12 +257,11 @@ impl<'schema> Cursor<'schema> {
                             .get(name)
                             .ok_or("reference destination is not declared in the schema")?,
                         (Type::Map(element), PathStep::Key(_))
-                        | (Type::List(element), PathStep::Index(_)) => element,
+                        | (Type::List(element) | Type::Set(element), PathStep::Index(_)) => element,
                         (Type::Tuple(elements), PathStep::Index(index)) => usize::try_from(*index)
                             .ok()
                             .and_then(|index| elements.get(index))
                             .ok_or("reference destination tuple index is out of bounds")?,
-                        (Type::Set(_), _) => return Err("references cannot traverse sets"),
                         (Type::Dynamic, _) => {
                             return Err("references cannot traverse unresolved dynamic types");
                         }
@@ -279,8 +304,8 @@ impl<'schema> Cursor<'schema> {
         };
         match (nesting, step) {
             (Nesting::Single | Nesting::Group, _) => cursor.select(step),
-            (Nesting::List, PathStep::Index(_)) | (Nesting::Map, PathStep::Key(_)) => Ok(cursor),
-            (Nesting::Set, _) => Err("references cannot traverse sets"),
+            (Nesting::List | Nesting::Set, PathStep::Index(_))
+            | (Nesting::Map, PathStep::Key(_)) => Ok(cursor),
             _ => Err("reference path step does not match the destination nesting"),
         }
     }
@@ -456,7 +481,13 @@ mod tests {
 
     #[test]
     fn follows_schema_nested_attributes_and_blocks_with_each_stable_nesting() -> Result<()> {
-        for nesting in [Nesting::Single, Nesting::Group, Nesting::List, Nesting::Map] {
+        for nesting in [
+            Nesting::Single,
+            Nesting::Group,
+            Nesting::List,
+            Nesting::Map,
+            Nesting::Set,
+        ] {
             let attributes = block_with(nested_attribute(nesting));
             let blocks = Block {
                 blocks: BTreeMap::from([(
@@ -475,9 +506,13 @@ mod tests {
             };
             let path = nested_path(nesting)?;
             for block in [attributes, blocks] {
+                let destination = block.reference_destination(&path)?;
+                assert_eq!(destination.value_type(), &Type::String);
                 assert_eq!(
-                    block.reference_destination(&path)?.value_type(),
-                    &Type::String
+                    destination.set(),
+                    (nesting == Nesting::Set)
+                        .then(|| DestinationPath::attribute("argument"))
+                        .as_ref()
                 );
                 assert!(
                     block
@@ -490,43 +525,56 @@ mod tests {
     }
 
     #[test]
-    fn refuses_sets_unresolved_dynamic_and_non_scalar_destinations() -> Result<()> {
-        for value_type in [Type::Set(Box::new(Type::String)), Type::Dynamic] {
-            let block = block_with(attribute(value_type));
-            assert!(
-                block
-                    .reference_destination(&DestinationPath::attribute("argument"))
-                    .is_err()
-            );
-            let path = DestinationPath::try_from(vec![
-                PathStep::Attribute("argument".into()),
-                PathStep::Index(0),
-            ])?;
-            assert!(block.reference_destination(&path).is_err());
+    fn refuses_unresolved_dynamic_and_non_scalar_destinations() -> Result<()> {
+        let whole = DestinationPath::attribute("argument");
+        let element = DestinationPath::try_from(vec![
+            PathStep::Attribute("argument".into()),
+            PathStep::Index(0),
+        ])?;
+        let dynamic = block_with(attribute(Type::Dynamic));
+        assert!(dynamic.reference_destination(&whole).is_err());
+        assert!(dynamic.reference_destination(&element).is_err());
+        let set = block_with(attribute(Type::Set(Box::new(Type::String))));
+        assert!(set.reference_destination(&whole).is_err());
+        assert!(set.reference_destination(&element).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn names_the_outermost_set_a_destination_is_in() -> Result<()> {
+        let block = block_with(attribute(Type::List(Box::new(Type::Set(Box::new(
+            Type::Set(Box::new(Type::String)),
+        ))))));
+        let steps = vec![
+            PathStep::Attribute("argument".into()),
+            PathStep::Index(2),
+            PathStep::Index(1),
+            PathStep::Index(0),
+        ];
+        let destination =
+            block.reference_destination(&DestinationPath::try_from(steps.clone())?)?;
+        assert_eq!(
+            destination.set(),
+            Some(&DestinationPath::try_from(steps[..2].to_vec())?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_a_write_only_argument_inside_a_set() -> Result<()> {
+        let mut parent = nested_attribute(Nesting::Set);
+        if let Some(leaf) = parent
+            .nested
+            .as_mut()
+            .and_then(|nested| nested.attributes.get_mut("leaf"))
+        {
+            leaf.write_only = true;
         }
-        let block = block_with(nested_attribute(Nesting::Set));
-        assert!(
-            block
-                .reference_destination(&nested_path(Nesting::Set)?)
-                .is_err()
-        );
-        let block = Block {
-            blocks: BTreeMap::from([(
-                "argument".into(),
-                NestedBlock {
-                    block: Block::default(),
-                    nesting: Nesting::Set,
-                    minimum_items: 0,
-                    maximum_items: 0,
-                },
-            )]),
-            ..Block::default()
-        };
-        assert!(
-            block
-                .reference_destination(&nested_path(Nesting::Set)?)
-                .is_err()
-        );
+        let error = block_with(parent)
+            .reference_destination(&nested_path(Nesting::Set)?)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("inside a set"), "{error}");
         Ok(())
     }
 

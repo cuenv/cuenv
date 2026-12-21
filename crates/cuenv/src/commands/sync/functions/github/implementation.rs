@@ -68,6 +68,15 @@ pub(in crate::commands::sync::functions) async fn execute_sync_github(
             continue;
         };
         for (pipeline_name, pipeline) in &ci.pipelines {
+            // Per-pipeline `providers` replaces the global list, so a pipeline
+            // for another provider gets no GitHub workflow.
+            if !ci
+                .providers_for_pipeline(pipeline_name)
+                .iter()
+                .any(|provider| provider == "github")
+            {
+                continue;
+            }
             let github_config = ci.github_config_for_pipeline(pipeline_name);
             hestia_enabled |= github_config.hestia.is_some();
             validate_workflow_file(pipeline_name, github_config.file.as_deref())?;

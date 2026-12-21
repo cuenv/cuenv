@@ -7182,6 +7182,13 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                     other => other,
                 };
                 let comp_st_span = state.hir.hir_struct(struct_id).span;
+                // The yielded literal is part of the struct that holds the comprehension.
+                let mut host = env;
+                while state.arena.env(host).kind == ScopeKind::ComprehensionClause
+                    && let Some(parent) = state.arena.env(host).parent
+                {
+                    host = parent;
+                }
                 install_hir_struct(InstallHirStructArgs {
                     target_vid,
                     sid: struct_id,
@@ -7190,7 +7197,7 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                     is_embedding: true,
                     inherited_owner_cs: owner_cs,
                     override_closed_group: None,
-                    embedding_host: None,
+                    embedding_host: Some(host),
                     chain_span: comp_st_span,
                     is_explicit: false,
                     is_comp: true,
@@ -7788,6 +7795,9 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
                         }
                         false
                     })
+                    || sib
+                        .conjunct_env
+                        .is_some_and(|env| embedded_together(de, env, state))
                 {
                     for &lbl in &sib.allowed_fields {
                         if !cs.allowed_fields.contains(&lbl) {
@@ -7846,6 +7856,56 @@ fn check_struct_closedness_with_policies<R, B, C, CD, DR>(
         }
     }
 }
+/// Whether the literal `sibling` belongs to a struct that embeds the value `member` comes from.
+///
+/// A value embedded in a definition is part of that definition, so its declarations, the
+/// other embeddings and the enclosing literal admit each other's nested fields:
+/// `v: s: {a: 1}, v: s: {b: 2}, #P: {v, s: c: 3}`. An embedded definition is not
+/// `InheritedClosed` and keeps its own restrictions, so the walk from `member` stops there.
+fn embedded_together<R: StdlibRegistry>(
+    member: EnvId,
+    sibling: EnvId,
+    state: &EngineState<'_, R>,
+) -> bool {
+    let mut hosts: SmallVec<[EnvId; 4]> = SmallVec::new();
+    let mut scope = Some(member);
+    while let Some(env) = scope {
+        let frame = state.arena.env(env);
+        scope = match state.embedding_hosts.get(&env) {
+            Some(&host)
+                if (frame.close_mode.is_inherited_closed()
+                    || matches!(frame.close_mode, CloseMode::InheritedChildren { .. }))
+                    && !hosts.contains(&host) =>
+            {
+                hosts.push(host);
+                Some(host)
+            }
+            Some(_) => None,
+            None => frame.parent,
+        };
+    }
+    if hosts.is_empty() {
+        return false;
+    }
+    let mut visited: SmallVec<[EnvId; 8]> = SmallVec::new();
+    let mut scope = Some(sibling);
+    while let Some(env) = scope {
+        if hosts.contains(&env) {
+            return true;
+        }
+        if visited.contains(&env) {
+            return false;
+        }
+        visited.push(env);
+        scope = state
+            .embedding_hosts
+            .get(&env)
+            .copied()
+            .or(state.arena.env(env).parent);
+    }
+    false
+}
+
 #[cfg(test)]
 mod closed_def_cache_tests {
     use super::*;

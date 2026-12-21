@@ -57,10 +57,12 @@ import "strings"
 // the real value, so the configuration exports with plain `cue export`.
 // Compute a value from outputs with #Format, #Sha256, #Base64 and #Join, and
 // read inside a list or object output with #Select. Interpolation,
-// arithmetic and builtins cannot read an output: they fail in CUE. Sets,
-// data sources' arguments and provider configuration do not take references
-// at write-only fields; a managed resource's write-only string argument takes
-// an output or a string expression, resolved at apply and never stored.
+// arithmetic and builtins cannot read an output: they fail in CUE. A set
+// takes references as its elements, and equal elements merge once they are
+// known. Sets, data sources' arguments and provider configuration do not take
+// references at write-only fields; a managed resource's write-only string
+// argument takes an output or a string expression, resolved at apply and never
+// stored.
 // A sensitive source attribute may be referenced: plans mask the receiving
 // argument, and a string computed from it is registered for redaction too.
 // References infer dependencies; use `dependsOn` when only ordering is needed.

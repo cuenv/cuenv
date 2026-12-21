@@ -16,7 +16,10 @@ use crate::affected::{
 use crate::configuration::{ConfigurationSources, ProjectInstance};
 use crate::discovery;
 use crate::provider::{CIProvider, ChangedFiles};
-use crate::report::{ContextReport, PipelineReport, PipelineStatus};
+use crate::report::{
+    ContextReport, PipelineReport, PipelineStatus, REPORT_SCHEMA_VERSION, ReportSelection,
+    TaskReport,
+};
 use chrono::{DateTime, Utc};
 use cuenv_core::ci::PipelineTask;
 use cuenv_core::manifest::Project;
@@ -30,6 +33,7 @@ use std::sync::Arc;
 
 use super::plan_output::{self, PlanOutput, PlannedProject};
 use super::projects::{CiModule, CiProjects, HookProject};
+use super::reporting::{PreparedReportSink, ReportSink, ReportWriteRequest};
 use super::task_env;
 use super::task_execution::{PipelineScope, PipelineTaskResults, PipelineTasksRequest};
 
@@ -126,6 +130,8 @@ pub struct RunCiRequest {
     pub shard: Option<ShardSpec>,
     /// Where a dry run writes the tasks it selected, in machine-readable form.
     pub plan_output: Option<PlanOutput>,
+    /// Where completed pipeline reports are written.
+    pub report_sink: ReportSink,
 }
 
 /// Run the CI pipeline logic
@@ -146,7 +152,11 @@ pub async fn run_ci(request: RunCiRequest) -> Result<()> {
         max_parallel,
         shard,
         plan_output,
+        report_sink,
     } = request;
+
+    // Immediately harden strict FD sinks before CUE evaluation, hooks, or tasks.
+    let mut report_sink = PreparedReportSink::prepare(report_sink)?;
 
     let context = provider.context();
     cuenv_events::emit_ci_context!(&context.provider, &context.event, &context.ref_name);
@@ -166,6 +176,11 @@ pub async fn run_ci(request: RunCiRequest) -> Result<()> {
         {
             plan_output::write(output, &[])?;
         }
+        if report_sink.is_strict() {
+            return Err(cuenv_core::Error::configuration(
+                "Strict report output requires exactly one discovered project in scope, found 0",
+            ));
+        }
         return match task_selection {
             TaskSelection::Affected => Ok(()),
             TaskSelection::All => Err(cuenv_core::Error::configuration(
@@ -173,6 +188,14 @@ pub async fn run_ci(request: RunCiRequest) -> Result<()> {
             )),
         };
     };
+
+    if report_sink.is_strict() && discovered.projects.len() != 1 {
+        return Err(cuenv_core::Error::configuration(format!(
+            "Strict report output requires exactly one discovered project in scope, found {} \
+             (use --path to select a single project)",
+            discovered.projects.len()
+        )));
+    }
 
     let failures = run_ci_projects(CiProjectRunRequest {
         provider: provider.as_ref(),
@@ -186,6 +209,7 @@ pub async fn run_ci(request: RunCiRequest) -> Result<()> {
         max_parallel: max_parallel.max(1),
         shard,
         plan_output: plan_output.as_ref(),
+        report_sink: &mut report_sink,
     })
     .await?;
 
@@ -396,6 +420,7 @@ struct CiProjectRunRequest<'request> {
     max_parallel: usize,
     shard: Option<ShardSpec>,
     plan_output: Option<&'request PlanOutput>,
+    report_sink: &'request mut PreparedReportSink,
 }
 
 async fn run_ci_projects(
@@ -413,6 +438,7 @@ async fn run_ci_projects(
         max_parallel,
         shard,
         plan_output,
+        report_sink,
     } = request;
 
     // Track failures with structured errors
@@ -426,6 +452,7 @@ async fn run_ci_projects(
     let module_prefix = discovered.frame.place(&discovered.module_root);
 
     let mut plans = Vec::new();
+    let mut zero_work_project: Option<(&PathBuf, &Project, String)> = None;
     let mut pipeline_defined = false;
     for (project_path, config) in &discovered.projects {
         let scope = if discovered.named_path.as_deref() == Some(project_path.as_path()) {
@@ -451,7 +478,12 @@ async fn run_ci_projects(
                 pipeline_defined = true;
                 plans.push((project_path, config, plan));
             }
-            ProjectPlan::NothingAffected => pipeline_defined = true,
+            ProjectPlan::NothingAffected { pipeline_name } => {
+                pipeline_defined = true;
+                if zero_work_project.is_none() {
+                    zero_work_project = Some((project_path, config, pipeline_name));
+                }
+            }
             ProjectPlan::NoSuchPipeline => {}
         }
     }
@@ -470,7 +502,7 @@ async fn run_ci_projects(
 
     if let Some(shard) = shard {
         let mut global_index = 0_usize;
-        plans.retain_mut(|(project_path, _, plan)| {
+        plans.retain_mut(|(project_path, config, plan)| {
             let mut kept = Vec::new();
             for task in std::mem::take(&mut plan.tasks_to_run) {
                 if shard.contains_index(global_index) {
@@ -483,6 +515,9 @@ async fn run_ci_projects(
                     project_path.display(),
                     format!("No tasks assigned to shard {shard}")
                 );
+                if zero_work_project.is_none() {
+                    zero_work_project = Some((project_path, config, plan.pipeline_name.clone()));
+                }
                 false
             } else {
                 plan.tasks_to_run = kept;
@@ -516,6 +551,33 @@ async fn run_ci_projects(
         plan_output::write(output, &planned)?;
     }
 
+    if !dry_run.is_dry_run() && plans.is_empty() {
+        if report_sink.is_strict()
+            && let Some((project_path, config, pipeline_name)) = zero_work_project
+        {
+            let now = Utc::now();
+            let report = build_pipeline_report(PipelineReportInputs {
+                project_path,
+                config,
+                pipeline_name: &pipeline_name,
+                selection: ReportSelection::NoAffectedTasks,
+                context,
+                changes,
+                started_at: now,
+                completed_at: now,
+                status: PipelineStatus::Success,
+                tasks: Vec::new(),
+                annotations: HashMap::new(),
+            });
+            report_sink.write_report(ReportWriteRequest {
+                report: &report,
+                context,
+                project_path,
+            })?;
+        }
+        return Ok(failures);
+    }
+
     if !dry_run.is_dry_run() {
         prepare_secret_providers(&plans, &discovered.all_projects).await?;
     }
@@ -528,7 +590,7 @@ async fn run_ci_projects(
         );
 
         if !dry_run.is_dry_run() {
-            let result = execute_project_pipeline(&PipelineExecutionRequest {
+            let result = execute_project_pipeline(&mut PipelineExecutionRequest {
                 project_path,
                 config,
                 pipeline_name: &plan.pipeline_name,
@@ -540,6 +602,7 @@ async fn run_ci_projects(
                 project_configs: &discovered.project_configs,
                 all_projects: &discovered.all_projects,
                 max_parallel,
+                report_sink,
             })
             .await;
 
@@ -611,7 +674,7 @@ enum ProjectPlan {
     /// The project has the pipeline and these tasks run.
     Run(ProjectPipelinePlan),
     /// The project has the pipeline and no task of it is affected.
-    NothingAffected,
+    NothingAffected { pipeline_name: String },
     /// A discovered project has no CI configuration, or not this pipeline.
     NoSuchPipeline,
 }
@@ -850,7 +913,7 @@ fn plan_project_pipeline(request: ProjectPipelinePlanRequest<'_>) -> Result<Proj
 
     if tasks_to_run.is_empty() {
         cuenv_events::emit_ci_project_skipped!(project_path.display(), "No affected tasks");
-        return Ok(ProjectPlan::NothingAffected);
+        return Ok(ProjectPlan::NothingAffected { pipeline_name });
     }
 
     Ok(ProjectPlan::Run(ProjectPipelinePlan {
@@ -909,13 +972,14 @@ struct PipelineExecutionRequest<'request> {
     project_configs: &'request HashMap<PathBuf, Project>,
     all_projects: &'request Arc<CiProjects>,
     max_parallel: usize,
+    report_sink: &'request mut PreparedReportSink,
 }
 
 /// Execute a project's pipeline and handle reporting
 ///
 /// Returns the pipeline status and a list of task failures (project path, error).
 async fn execute_project_pipeline(
-    request: &PipelineExecutionRequest<'_>,
+    request: &mut PipelineExecutionRequest<'_>,
 ) -> Result<(PipelineStatus, Vec<(String, cuenv_core::Error)>)> {
     let project_path = request.project_path;
     let config = request.config;
@@ -949,6 +1013,13 @@ async fn execute_project_pipeline(
         task_names: tasks_to_run,
         projects: request.all_projects,
     }));
+    emit_pipeline_planned(&PlannedGraph {
+        scope: &scope,
+        task_index: &task_index,
+        tasks_to_run,
+        project: &project_display,
+        pipeline: pipeline_name,
+    });
     let withheld_env: BTreeSet<String> = std::iter::once(config)
         .chain(project_configs.values())
         .chain(
@@ -1005,7 +1076,6 @@ async fn execute_project_pipeline(
     .await;
 
     let completed_at = Utc::now();
-    let duration_ms = pipeline_duration_ms(start_time, completed_at);
 
     // Resolve pipeline annotations from capture refs
     let Some(ci) = &config.ci else {
@@ -1017,35 +1087,143 @@ async fn execute_project_pipeline(
         .map_or_default(|p| super::reporting::resolve_annotations(&p.annotations, &all_captures));
 
     // Generate report
-    let report = PipelineReport {
-        version: cuenv_core::VERSION.to_string(),
-        project: project_path.display().to_string(),
-        pipeline: pipeline_name.to_string(),
-        context: ContextReport {
-            provider: context.provider.clone(),
-            event: context.event.clone(),
-            ref_name: context.ref_name.clone(),
-            base_ref: context.base_ref.clone(),
-            sha: context.sha.clone(),
-            changed_files: changed_files
-                .iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect(),
-            no_base: changes.no_base().map(|why| why.reason().to_string()),
-        },
+    let report = build_pipeline_report(PipelineReportInputs {
+        project_path,
+        config,
+        pipeline_name,
+        selection: ReportSelection::Executed,
+        context,
+        changes,
         started_at: start_time,
-        completed_at: Some(completed_at),
-        duration_ms: Some(duration_ms),
+        completed_at,
         status: pipeline_status,
         tasks: tasks_reports,
         annotations: resolved_annotations,
-    };
+    });
 
-    // Write reports and notify provider
-    super::reporting::write_pipeline_report(&report, context, project_path);
+    // Write reports (propagating strict sink failures) and notify provider
+    request.report_sink.write_report(ReportWriteRequest {
+        report: &report,
+        context,
+        project_path,
+    })?;
     super::reporting::notify_provider(provider, &report, pipeline_name).await;
+    let _ = cuenv_events::emit(cuenv_events::EventCategory::Ci(
+        cuenv_events::CiEvent::PipelineFinished {
+            project: project_display.clone(),
+            pipeline: pipeline_name.to_string(),
+            success: pipeline_status != PipelineStatus::Failed,
+            duration_ms: report.duration_ms.unwrap_or_default(),
+        },
+    ));
 
     Ok((pipeline_status, task_errors))
+}
+
+/// The graph a project's pipeline is about to run.
+struct PlannedGraph<'a> {
+    scope: &'a cuenv_task_exec::TaskScope,
+    task_index: &'a TaskIndex,
+    tasks_to_run: &'a [String],
+    project: &'a str,
+    pipeline: &'a str,
+}
+
+/// Tell subscribers which tasks the pipeline will run and what each waits
+/// for, before any runs. A graph that cannot be built fails when the tasks
+/// run, so nothing is announced for it here.
+fn emit_pipeline_planned(planned: &PlannedGraph<'_>) {
+    let selected: BTreeSet<&str> = planned
+        .tasks_to_run
+        .iter()
+        .filter_map(|name| planned.task_index.resolve(name).ok())
+        .map(|entry| entry.name.as_str())
+        .collect();
+    let Ok(graph) = planned.scope.graph(selected.iter().copied()) else {
+        return;
+    };
+    let Ok(order) = graph.inner().topological_sort() else {
+        return;
+    };
+    let mut depends_on: HashMap<&str, Vec<String>> = HashMap::new();
+    for (dependency, dependent) in graph.inner().dependency_edges() {
+        depends_on
+            .entry(dependent)
+            .or_default()
+            .push(dependency.to_string());
+    }
+    let tasks = order
+        .iter()
+        .map(|node| {
+            let mut waits_for = depends_on.remove(node.name.as_str()).unwrap_or_default();
+            waits_for.sort();
+            cuenv_events::PlannedTask {
+                name: node.name.clone(),
+                depends_on: waits_for,
+                selected: selected.contains(node.name.as_str()),
+            }
+        })
+        .collect();
+    let _ = cuenv_events::emit(cuenv_events::EventCategory::Ci(
+        cuenv_events::CiEvent::PipelinePlanned {
+            project: planned.project.to_string(),
+            pipeline: planned.pipeline.to_string(),
+            tasks,
+        },
+    ));
+}
+
+struct PipelineReportInputs<'a> {
+    project_path: &'a Path,
+    config: &'a Project,
+    pipeline_name: &'a str,
+    selection: ReportSelection,
+    context: &'a crate::context::CIContext,
+    changes: &'a ChangedFiles,
+    started_at: DateTime<Utc>,
+    completed_at: DateTime<Utc>,
+    status: PipelineStatus,
+    tasks: Vec<TaskReport>,
+    annotations: HashMap<String, String>,
+}
+
+fn build_pipeline_report(inputs: PipelineReportInputs<'_>) -> PipelineReport {
+    let project_name = {
+        let trimmed = inputs.config.name.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    };
+    let duration_ms = pipeline_duration_ms(inputs.started_at, inputs.completed_at);
+
+    PipelineReport {
+        schema_version: REPORT_SCHEMA_VERSION.to_string(),
+        version: cuenv_core::VERSION.to_string(),
+        project: inputs.project_path.display().to_string(),
+        project_name,
+        pipeline: inputs.pipeline_name.to_string(),
+        selection: Some(inputs.selection),
+        context: ContextReport {
+            provider: inputs.context.provider.clone(),
+            event: inputs.context.event.clone(),
+            ref_name: inputs.context.ref_name.clone(),
+            base_ref: inputs.context.base_ref.clone(),
+            base_sha: inputs.context.base_sha.clone(),
+            sha: inputs.context.sha.clone(),
+            changed_files: inputs
+                .changes
+                .files()
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect(),
+            no_base: inputs.changes.no_base().map(|why| why.reason().to_string()),
+            metadata: inputs.context.metadata.clone(),
+        },
+        started_at: inputs.started_at,
+        completed_at: Some(inputs.completed_at),
+        duration_ms: Some(duration_ms),
+        status: inputs.status,
+        tasks: inputs.tasks,
+        annotations: inputs.annotations,
+    }
 }
 
 fn pipeline_continue_on_error(config: &Project, pipeline_name: &str) -> bool {
@@ -1251,7 +1429,7 @@ mod tests {
         let nothing_changed = ChangedFiles::Compared(Vec::new());
         assert!(matches!(
             plan_selection(&config, TaskSelection::Affected, &nothing_changed).unwrap(),
-            ProjectPlan::NothingAffected
+            ProjectPlan::NothingAffected { .. }
         ));
     }
 

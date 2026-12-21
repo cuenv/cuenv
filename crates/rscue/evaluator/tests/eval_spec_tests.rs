@@ -642,6 +642,49 @@ fn unifying_a_definition_with_a_literal_leaves_nested_structs_open() {
 }
 
 #[test]
+fn values_embedded_in_a_definition_admit_each_others_nested_fields() {
+    // CUE v0.18: a value embedded in a definition is part of it, however many
+    // declarations the value has and whichever comprehension embeds it.
+    for source in [
+        "v: s: {a: 1}, v: s: {b: 2}, #P: {v}, x: #P",
+        "v: s: t: {a: 1}, v: s: t: {b: 2}, #P: out: {v}, x: #P",
+        "v: s: {a: 1}, w: s: {b: 2}, #P: {v, w, s: c: 3}, x: #P",
+        "v: s: {a: 1}, w: s: {b: 2}, #P: {v & w}, x: #P",
+        "v: s: {a: 1}, v: s: {b: 2}, #P: {v}, #Q: {#P}, x: #Q",
+        "v: s: {a: 1}, v: s: {b: 2}, #P: {if true {v}, s: c: 3}, x: #P",
+        "v: s: {a: 1}, v: s: {b: 2}, #P: {for _ in [1, 2] {v}}, x: #P",
+        "#S: {a: 1, b?: int}, v: s: #S, v: s: b: 2, #P: {v}, x: #P",
+        "v: s: {a: 1}, v: s: {b: 2}, #B: s: {a: 1, b: 2, c: 3}, #P: {v, #B}, x: #P",
+    ] {
+        let out = eval_src(source);
+        assert!(out.value.collect_errors().is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn embedded_values_stay_closed_to_everything_outside_the_definition() {
+    for source in [
+        "v: s: {a: 1}, v: s: {b: 2}, #P: {v}, x: #P & {s: c: 3}",
+        "v: s: {a: 1}, v: s: {b: 2}, #P: {v}, #Q: s: {a: 1}, x: #P & #Q",
+        "v: s: {a: 1}, w: s: {d: 1}, #P: {v}, #Q: {v, w}, x: #P & #Q",
+        "v: s: {a: 1}, v: s: {b: 2}, #P: {v}, #Q: {#P, s: c: 3}, x: #Q",
+        "#A: s: {a: 1}, v: s: {b: 2}, #P: {#A, v}, x: #P",
+        "#A: s: {a: 1}, #P: {if true {#A}, s: c: 3}, x: #P",
+        "#S: {a: 1}, v: s: #S, v: s: b: 2, #P: {v}, x: #P",
+        "v: s: {a: 1}, #P: {if true {v}, s: c: 3}, x: #P & {s: d: 4}",
+    ] {
+        let out = eval_src(source);
+        assert!(
+            out.value
+                .collect_errors()
+                .iter()
+                .any(|e| e.kind == BottomKind::NotAllowedField),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn selecting_from_a_definition_keeps_each_closed_branch() {
     for source in [
         "#D: s: {x: 1}, d: #D, v: d.s... & {y: 2}",

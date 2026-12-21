@@ -238,8 +238,9 @@ impl Block {
     /// # Errors
     ///
     /// Returns a configuration error for an absent or incompatible path, a
-    /// computed-only or write-only ancestor or leaf, traversal through a set or
-    /// unresolved dynamic type, or a nonscalar destination.
+    /// computed-only ancestor or leaf, a write-only ancestor, a write-only leaf
+    /// inside a set, traversal through an unresolved dynamic type, or a
+    /// nonscalar destination.
     pub fn reference_destination(
         &self,
         path: &crate::references::DestinationPath,

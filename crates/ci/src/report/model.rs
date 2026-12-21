@@ -2,17 +2,43 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+
+/// Current schema version for [`PipelineReport`].
+pub const REPORT_SCHEMA_VERSION: &str = "1";
+
+fn default_schema_version() -> String {
+    REPORT_SCHEMA_VERSION.to_string()
+}
+
+/// How tasks were selected for a pipeline report.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportSelection {
+    /// One or more pipeline tasks were selected and executed.
+    Executed,
+    /// A valid base comparison found no affected tasks for this pipeline.
+    NoAffectedTasks,
+}
 
 /// Final pipeline report for a completed execution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PipelineReport {
-    /// Report format version.
+    /// Report schema version (defaults to `"1"`).
+    #[serde(default = "default_schema_version")]
+    pub schema_version: String,
+    /// Report format / cuenv version.
     pub version: String,
-    /// Project name.
+    /// Project directory path display string.
     pub project: String,
+    /// Stable CUE project name (`config.name`), when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
     /// Pipeline name.
     pub pipeline: String,
+    /// How tasks were selected for this report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<ReportSelection>,
     /// Execution context (CI provider, event, etc.).
     pub context: ContextReport,
     /// When the pipeline started.
@@ -52,6 +78,9 @@ pub struct ContextReport {
     pub ref_name: String,
     /// Base ref for comparison (for PRs).
     pub base_ref: Option<String>,
+    /// Base commit SHA for comparison, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
     /// Git commit SHA.
     pub sha: String,
     /// List of changed files. Empty when the run had no base.
@@ -60,6 +89,9 @@ pub struct ContextReport {
     /// task of the pipeline ran then, whatever `changed_files` holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_base: Option<String>,
+    /// Opaque correlation metadata supplied by the CI context.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub metadata: BTreeMap<String, String>,
 }
 
 /// Individual task execution report.

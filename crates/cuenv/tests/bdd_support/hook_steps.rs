@@ -306,20 +306,18 @@ async fn change_directory(world: &mut TestWorld, dir: String) -> StepResult {
 
 #[then(expr = "hooks should be spawned in the background")]
 async fn hooks_spawned(world: &mut TestWorld) -> StepResult {
-    // The env load command doesn't print to stdout (by design, to avoid terminal clutter).
-    // Instead, we verify hooks were started by checking the hook execution status.
-
-    // Give the supervisor a moment to start
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-    run_status(world).await?;
-
-    let manager = cuenv_hooks::StateManager::new(world.state_dir.clone());
+    // `env load` registers the run before it returns, and prints nothing so that
+    // it does not clutter the terminal. Read the stored state: the status
+    // commands stop showing a finished run after two seconds, which a busy
+    // machine can spend between two steps.
+    let directory = fs::canonicalize(&world.current_dir).await?;
     let session = uuid::Uuid::parse_str(&world.hook_session)?;
-    let state = manager
-        .fast_status(&world.current_dir, session)
+    let state = cuenv_hooks::StateManager::new(world.state_dir.clone())
+        .list_active_states()
         .await?
-        .ok_or_else(|| anyhow!("No background hook state: {}", world.last_output))?;
+        .into_iter()
+        .find(|state| state.directory_path == directory && state.session_id == session)
+        .ok_or_else(|| anyhow!("No hook run was registered for {}", directory.display()))?;
     if !matches!(
         state.status,
         cuenv_hooks::ExecutionStatus::Running | cuenv_hooks::ExecutionStatus::Completed
@@ -431,7 +429,9 @@ fn hooks_are_running(world: &mut TestWorld) {
 
 #[when(expr = "I check the hook execution status again")]
 async fn check_hook_status_again(world: &mut TestWorld) -> StepResult {
-    run_status(world).await
+    // Plain `env status` hides a finished run after two seconds; `--wait` still
+    // reports its stored result.
+    run_status_wait(world).await
 }
 
 #[then(expr = "I should see hooks have completed successfully")]
