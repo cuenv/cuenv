@@ -13,7 +13,7 @@ use crate::report::{PipelineStatus, TaskReport, TaskStatus};
 use cuenv_core::context::{TaskEnv, TaskSelection, TaskSelectionOptions, TaskSubject};
 use cuenv_core::environment::Environment;
 use cuenv_core::manifest::Project;
-use cuenv_core::tasks::{Hermetic, HermeticOptions, Input, Sandbox, Task, TaskCacheMode};
+use cuenv_core::tasks::{Task, TaskCacheMode};
 
 use cuenv_task_exec::cache::TaskCacheConfig;
 use cuenv_task_exec::cache_setup::{
@@ -755,46 +755,6 @@ fn intersect_cache_modes(left: TaskCacheMode, right: TaskCacheMode) -> TaskCache
     }
 }
 
-/// Whether a task reads a file somewhere other than where it was produced.
-fn relocates_an_input(task: &Task) -> bool {
-    task.inputs.iter().any(|input| match input {
-        Input::Mapped(mapping) => mapping.relocates(),
-        // A file reference is read where it lies, in the checkout.
-        Input::Path(_) | Input::Task(_) | Input::Files(_) => false,
-    })
-}
-
-/// The task as `cuenv ci` runs it.
-///
-/// Under `cuenv task` every hermetic task runs in an execution root that holds
-/// only its declared inputs. A task `cuenv ci` runs without a cache has never
-/// had to declare its inputs, so it keeps running in the checkout unless it
-/// names a sandbox, caches, or relocates an input. Its environment, timeout,
-/// retries and process cleanup are those of any other task.
-fn in_the_checkout_unless_isolated(
-    task: &Task,
-    cache_mode: TaskCacheMode,
-) -> std::borrow::Cow<'_, Task> {
-    let names_a_sandbox = matches!(&task.hermetic, Hermetic::Options(options)
-        if options.sandbox.is_some_and(Sandbox::uses_exec_root));
-    if !task.is_hermetic()
-        || names_a_sandbox
-        || cache_mode.allows_read()
-        || cache_mode.allows_write()
-        || relocates_an_input(task)
-    {
-        return std::borrow::Cow::Borrowed(task);
-    }
-    let mut options = match &task.hermetic {
-        Hermetic::Options(options) => options.clone(),
-        Hermetic::Enabled(_) => HermeticOptions::default(),
-    };
-    options.sandbox = Some(Sandbox::None);
-    let mut task = task.clone();
-    task.hermetic = Hermetic::Options(options);
-    std::borrow::Cow::Owned(task)
-}
-
 struct StagedTask<'staged> {
     task_name: &'staged str,
     task: &'staged Task,
@@ -820,7 +780,6 @@ async fn execute_staged(staged: StagedTask<'_>) -> std::result::Result<TaskOutpu
         config,
         staging,
     } = staged;
-    let task = &*in_the_checkout_unless_isolated(task, cache_mode);
     let mut environment = Environment::new();
     for (name, value) in env {
         if secret_var_names.contains(&name) {
@@ -1518,7 +1477,32 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn an_uncached_hermetic_ci_task_without_a_declared_sandbox_runs_in_the_checkout() {
+    async fn an_uncached_hermetic_ci_task_reads_only_its_declared_inputs() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        std::fs::write(directory.path().join("declared"), "declared").expect("file");
+        std::fs::write(directory.path().join("undeclared"), "undeclared").expect("file");
+        let project = project_with_task(
+            "probe",
+            serde_json::json!({
+                "command": "sh",
+                "args": ["-c", "test -e declared && test ! -e undeclared"],
+                "inputs": ["declared"],
+            }),
+        );
+
+        let output = run_uncached(&project, directory.path(), "probe")
+            .await
+            .expect("task runs");
+
+        assert!(
+            output.success,
+            "a hermetic task runs in an execution root, as under `cuenv task`: {output:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_host_ci_task_runs_in_the_checkout() {
         let directory = tempfile::tempdir().expect("temporary directory");
         std::fs::write(directory.path().join("undeclared"), "in the checkout").expect("file");
         let project = project_with_task(
@@ -1526,6 +1510,7 @@ mod tests {
             serde_json::json!({
                 "command": "sh",
                 "args": ["-c", "test -e undeclared && printf done > out"],
+                "hermetic": false,
             }),
         );
 
