@@ -23,8 +23,7 @@ const states: RunState[] = [
   'failed',
   'interrupted',
   'killed',
-  'closed',
-  'started'
+  'closed'
 ]
 
 export default defineCheck({
@@ -39,13 +38,12 @@ export default defineCheck({
   'every run state': showing(
     ready,
     states.map((state) => ({
-      terminalId: state,
-      workspaceId: 'w1',
+      id: state,
       task: `task-${state}`,
       state,
       since: 0,
       active: state === 'running' ? ['checks.clippy', 'checks.fmt'] : [],
-      finished: 3
+      done: 3
     }))
   )
 })

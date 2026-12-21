@@ -40,26 +40,28 @@ fn cuenv(directory: &Path, args: &[&str]) -> TestResult<Output> {
         .output()?)
 }
 
-fn listing_error_code(directory: &Path) -> TestResult<String> {
+fn listing_error(directory: &Path, field: &str) -> TestResult<String> {
     let output = cuenv(directory, &["task", "--output", "json"])?;
     assert!(!output.status.success());
     let envelope: Value = serde_json::from_slice(&output.stdout)?;
-    Ok(envelope["error"]["code"]
+    Ok(envelope["error"][field]
         .as_str()
-        .ok_or("the envelope has no error code")?
+        .ok_or("the envelope lacks the field")?
         .to_string())
 }
 
 #[test]
 fn a_json_listing_tells_a_missing_project_from_a_broken_one() -> TestResult {
     let outside = tempfile::tempdir()?;
-    assert_eq!(listing_error_code(outside.path())?, "no_project");
+    assert_eq!(listing_error(outside.path(), "code")?, "no_project");
+
+    assert!(listing_error(outside.path(), "help")?.contains("env.cue"));
 
     let module = module()?;
-    assert_eq!(listing_error_code(module.path())?, "no_project");
+    assert_eq!(listing_error(module.path(), "code")?, "no_project");
 
     fs::write(module.path().join("env.cue"), "package cuenv\n\nname: {\n")?;
-    assert_ne!(listing_error_code(module.path())?, "no_project");
+    assert_ne!(listing_error(module.path(), "code")?, "no_project");
     Ok(())
 }
 

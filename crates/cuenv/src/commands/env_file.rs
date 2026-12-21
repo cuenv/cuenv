@@ -4,5 +4,5 @@
 
 pub use cuenv_core::cue::discovery::{
     EnvFileStatus, discover_env_cue_directories, find_ancestor_env_files, find_cue_module_root,
-    find_env_file,
+    find_env_file, require_cue_module_root,
 };

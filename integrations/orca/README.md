@@ -7,7 +7,7 @@ An [Orca](https://orca.dev) plugin that shows the cuenv tasks of the focused wor
 - **Status bar**: the number of tasks, or how many are running or failed. It turns red when the configuration does not evaluate, and is hidden without a cuenv project. Press it to refresh.
 - **Command**: `cuenv: Refresh tasks`.
 
-It needs Orca 1.4.259 or newer and `cuenv`. How a run is going needs a cuenv with `cuenv task --events-socket`, which 0.94.0 does not have; with an older one, runs only show as `started`.
+It needs Orca 1.4.259 or newer, and a cuenv newer than 0.94.0 for `cuenv task --events-socket`.
 
 ## Install from a clone
 

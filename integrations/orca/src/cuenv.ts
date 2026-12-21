@@ -1,7 +1,6 @@
 // Everything that knows about the cuenv CLI: listing tasks and spelling the command to run one.
 import { execFile, type ExecFileException } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import type { Listing, Task } from './protocol'
 
@@ -47,12 +46,6 @@ export async function listTasks(invocation: Invocation): Promise<Listing> {
   }
 }
 
-/** Whether `cuenv task` has `--events-socket`, which cuenv 0.94 and older lack. */
-export async function reportsEvents(invocation: Invocation): Promise<boolean> {
-  const { stdout } = await run(['task', '--help'], invocation)
-  return stdout.includes('--events-socket')
-}
-
 /** Reads the output of `cuenv task --output json`. */
 export function parseTasks(output: string): Task[] {
   const listed: unknown = JSON.parse(output)
@@ -88,7 +81,7 @@ function needsArguments(params: unknown): boolean {
     .some((param) => isObject(param) && param.required === true)
 }
 
-/** The error in cuenv's JSON envelope; null from cuenv 0.94 and older, which print none. */
+/** The error in cuenv's JSON envelope, or null when it failed before it could print one. */
 function parseError(output: string): { code: unknown; message: string } | null {
   try {
     const envelope: unknown = JSON.parse(output)
@@ -114,7 +107,7 @@ function failure({ error, stdout, stderr }: Finished, invocation: Invocation): L
     return { status: 'error', message: 'cuenv took too long to list the tasks.' }
   }
   const reported = parseError(stdout)
-  if (reported ? reported.code === 'no_project' : !existsSync(join(directory, 'env.cue'))) {
+  if (reported?.code === 'no_project') {
     return { status: 'no-project' }
   }
   const message = reported?.message ?? stripVTControlCharacters(stderr).trim()
@@ -134,18 +127,24 @@ function shellWord(word: string): string {
   throw new Error(`"${word}" cannot be quoted safely. Run the task from a terminal.`)
 }
 
-/** The command line that runs a task, and that sends its events when `events` says where. */
+/** The command line that runs a task and reports it to `socket` as `runId`. */
 export function taskCommand(options: {
   executable: string
   task: string
-  events: { socket: string; runId: string } | null
+  socket: string
+  runId: string
 }): string {
   // A quoted first word is a string, not a command, in nushell and PowerShell.
   if (shellWord(options.executable) !== options.executable) {
     throw new Error(`The path "${options.executable}" needs quoting, which some shells refuse.`)
   }
-  const events = options.events
-    ? ['--events-socket', shellWord(options.events.socket), '--run-id', options.events.runId]
-    : []
-  return [options.executable, 'task', ...events, shellWord(options.task)].join(' ')
+  return [
+    options.executable,
+    'task',
+    '--events-socket',
+    shellWord(options.socket),
+    '--run-id',
+    shellWord(options.runId),
+    shellWord(options.task)
+  ].join(' ')
 }

@@ -16,10 +16,9 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(directory, { recursive: true, force: true }))
 
-/** A cuenv that prints `help` for `--help` and otherwise runs `listing`. */
-function fakeCuenv(listing: string, help = '--events-socket'): void {
-  const body = `if (process.argv.includes('--help')) console.log('${help}'); else { ${listing} }`
-  writeFileSync(executable, `#!/usr/bin/env node\n${body}\n`)
+/** A cuenv that runs `listing`, whatever it is asked. */
+function fakeCuenv(listing: string): void {
+  writeFileSync(executable, `#!/usr/bin/env node\n${listing}\n`)
   chmodSync(executable, 0o755)
 }
 
@@ -38,15 +37,15 @@ const context = (terminals: string[] = []) => ({
   terminals: terminals.map((id) => ({ id }))
 })
 
-async function mountOn(options: { hostId?: string; focusTerminal?: boolean } = {}) {
-  const { hostId = 'local', focusTerminal = true } = options
+async function mountOn(options: { hostId?: string; focusTerminal?: boolean; terminal?: boolean } = {}) {
+  const { hostId = 'local', focusTerminal = true, terminal = true } = options
   const row = { id: 'w1', kind: 'worktree', name: 'demo', path: directory, branch: 'main', hostId }
   const host = mockHost({
     settings: { cuenvPath: executable, focusTerminal },
     results: {
       'workspace.list': { truncated: false, workspaces: [row] },
       'statusBar.update': { ok: true },
-      'terminal.create': { terminalId: 't1' },
+      ...(terminal ? { 'terminal.create': { terminalId: 't1' } } : {}),
       'terminal.sendText': { accepted: true },
       'terminal.focus': { focused: true }
     }
@@ -108,13 +107,16 @@ test('follows a run and its tasks through the events socket', async () => {
 
   const failing = await run()
   assert.deepEqual(host.callsOf('terminal.focus'), [])
-  assert.equal((await snapshot()).runs[0]?.state, 'running')
+  await until(({ runs }) => runs[0]?.state === 'running')
   assert.equal(statusText(host), 'cuenv: 1 running')
-  failing.send({ event: 'task_started', task: 'deps' })
-  failing.send({ event: 'task_finished', task: 'deps', success: true })
+  // A retried task counts once.
+  for (const success of [false, true]) {
+    failing.send({ event: 'task_started', task: 'deps' })
+    failing.send({ event: 'task_finished', task: 'deps', success })
+  }
   failing.send({ event: 'from_a_later_version' })
   failing.send({ event: 'task_started', task: 'build' })
-  await until(({ runs }) => runs[0]?.finished === 1 && runs[0].active.join() === 'build')
+  await until(({ runs }) => runs[0]?.done === 1 && runs[0].active.join() === 'build')
   failing.send({ event: 'run_finished', status: 'failed', exitCode: 3 })
   failing.end()
   await until(({ runs }) => runs[0]?.state === 'failed')
@@ -122,10 +124,7 @@ test('follows a run and its tasks through the events socket', async () => {
 
   // Running it again replaces the earlier run, and a cuenv that vanishes was killed.
   const killed = await run()
-  assert.deepEqual(
-    (await snapshot()).runs.map(({ state }) => state),
-    ['running']
-  )
+  await until(({ runs }) => runs.length === 1 && runs[0]?.state === 'running')
   killed.end()
   await until(({ runs }) => runs[0]?.state === 'killed')
   assert.deepEqual(worker.refusals, [])
@@ -152,14 +151,12 @@ test('only types a task that needs arguments, and notices its terminal closing',
   await worker.deactivate()
 })
 
-test('runs tasks untracked with a cuenv that has no events socket', async () => {
-  fakeCuenv(listing, 'Usage')
-  const { host, worker, snapshot } = await mountOn()
+test('forgets a run whose terminal could not be opened', async () => {
+  fakeCuenv(listing)
+  const { worker, snapshot } = await mountOn({ terminal: false })
   await worker.emit('workspace.changed', { context: context() })
-  await worker.request('task.run', { workspaceId: 'w1', name: 'build' })
-  const [created] = host.callsOf('terminal.create') as { command: string }[]
-  assert.equal(created?.command, `${executable} task build`)
-  assert.equal((await snapshot()).runs[0]?.state, 'started')
+  await assert.rejects(worker.request('task.run', { workspaceId: 'w1', name: 'build' }))
+  assert.deepEqual((await snapshot()).runs, [])
   await worker.deactivate()
 })
 
@@ -187,10 +184,8 @@ test('tells a missing project, a broken one and a missing cuenv apart', async ()
   fakeCuenv(failing('eval', 'env.cue:3:1: expected label'))
   assert.deepEqual(await refreshed(), { status: 'error', message: 'env.cue:3:1: expected label' })
 
-  // cuenv 0.94 and older print the error for people only.
+  // Before cuenv can print an envelope, such as for a bad option.
   fakeCuenv(`console.error('\\u001b[31mbroken\\u001b[0m'); process.exitCode = 2`)
-  assert.deepEqual(await refreshed(), { status: 'no-project' })
-  writeFileSync(join(directory, 'env.cue'), '')
   assert.deepEqual(await refreshed(), { status: 'error', message: 'broken' })
   await worker.deactivate()
 })

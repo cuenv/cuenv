@@ -298,8 +298,7 @@ cuenv task --events-socket /tmp/launcher.sock --run-id 7 build
 | Event           | Meaning                                                                                                          |
 | --------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `run_started`   | Always first, before anything is evaluated. `runId` is the `--run-id`.                                           |
-| `task_started`  | A task began. It can begin again when it is retried.                                                             |
-| `task_cached`   | The result of a task comes from the cache. Its `task_started` and `task_finished` still follow.                  |
+| `task_started`  | A task began, or its result came from the cache. A retried task starts and finishes once per attempt.            |
 | `task_skipped`  | A task did not run because one it depends on failed.                                                             |
 | `task_finished` | A task ended, with `success` and `durationMs`, and `exitCode` if it exited.                                      |
 | `run_finished`  | Always last. `status` is `succeeded`, `failed` or `interrupted` (Ctrl-C), and `exitCode` is the one cuenv exits with. |

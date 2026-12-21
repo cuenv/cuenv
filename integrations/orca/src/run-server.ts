@@ -11,8 +11,12 @@ export type RunEvent =
   | { event: 'run_started'; runId: string }
   | { event: 'task_started' | 'task_finished' | 'task_skipped'; task: string }
   | { event: 'run_finished'; status: 'succeeded' | 'failed' | 'interrupted' }
-  /** Not from cuenv: the connection ended. After anything but `run_finished`, cuenv was killed. */
-  | { event: 'disconnected' }
+
+export type RunListener = {
+  event(runId: string, event: RunEvent): void
+  /** The connection closed. Without a `run_finished` before it, cuenv was killed. */
+  ended(runId: string): void
+}
 
 export class RunServer {
   readonly #server: Server
@@ -22,14 +26,14 @@ export class RunServer {
   /** The path to give cuenv, once it can connect. */
   readonly address: Promise<string>
 
-  constructor(receive: (runId: string, event: RunEvent) => void) {
+  constructor(listener: RunListener) {
     const windows = process.platform === 'win32'
     this.#directory = windows ? null : mkdtempSync(join(tmpdir(), 'orca-cuenv-'))
     // cuenv takes forward slashes in a pipe's name, and no shell gives them a meaning.
     const address = this.#directory
       ? join(this.#directory, 'events.sock')
       : `//./pipe/orca-cuenv-${randomUUID()}`
-    this.#server = createServer((connection) => this.#follow(connection, receive))
+    this.#server = createServer((connection) => this.#follow(connection, listener))
     this.address = new Promise((resolve, reject) => {
       this.#server.once('error', reject)
       this.#server.listen(windows ? address.replaceAll('/', '\\') : address, () => resolve(address))
@@ -48,7 +52,7 @@ export class RunServer {
     }
   }
 
-  #follow(connection: Socket, receive: (runId: string, event: RunEvent) => void): void {
+  #follow(connection: Socket, listener: RunListener): void {
     this.#connections.add(connection)
     let runId: string | null = null
     connection.on('error', () => connection.destroy())
@@ -59,13 +63,13 @@ export class RunServer {
         runId = event.runId
       }
       if (event && runId !== null) {
-        receive(runId, event)
+        listener.event(runId, event)
       }
     })
     lines.on('close', () => {
       this.#connections.delete(connection)
       if (runId !== null) {
-        receive(runId, { event: 'disconnected' })
+        listener.ended(runId)
       }
     })
   }

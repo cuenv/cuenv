@@ -21,7 +21,7 @@ export type Listing =
   | { status: 'ready'; tasks: Task[]; total: number }
 
 export type RunState =
-  /** Typed into a terminal, for the person to add arguments. */
+  /** Its command is in a terminal, but cuenv has not started: it may need arguments first. */
   | 'waiting'
   | 'running'
   | 'succeeded'
@@ -31,12 +31,9 @@ export type RunState =
   | 'killed'
   /** Its terminal closed before it finished. */
   | 'closed'
-  /** Started by a cuenv too old to say how it is going. */
-  | 'started'
 
 export type Run = {
-  terminalId: string
-  workspaceId: string
+  id: string
   task: string
   state: RunState
   /** Milliseconds since the epoch of the last change of `state`. */
@@ -44,7 +41,7 @@ export type Run = {
   /** The tasks of its graph that run now. */
   active: string[]
   /** How many tasks of its graph are done. */
-  finished: number
+  done: number
 }
 
 /** Everything the panel shows. */
@@ -61,7 +58,7 @@ declare module 'orca' {
     'snapshot.get': { output: Snapshot }
     'tasks.refresh': { output: null }
     'task.run': { input: { workspaceId: string; name: string }; output: null }
-    'run.show': { input: { terminalId: string }; output: null }
+    'run.show': { input: { id: string }; output: null }
   }
   interface PluginPanelEvents {
     /** Ask for `snapshot.get` again; it may be larger than a post can be. */

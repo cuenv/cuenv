@@ -36,8 +36,7 @@ const RUN_TONES: Record<RunState, Tone> = {
   failed: 'danger',
   interrupted: 'warning',
   killed: 'danger',
-  closed: 'neutral',
-  started: 'neutral'
+  closed: 'neutral'
 }
 
 /** Null until the worker first answers. */
@@ -64,7 +63,7 @@ async function attempt(action: () => Promise<unknown>): Promise<void> {
 
 const load = () => attempt(async () => set(snapshot, await plugin.request('snapshot.get')))
 const refresh = () => attempt(() => plugin.request('tasks.refresh', undefined, { timeoutMs: 90_000 }))
-const show = (terminalId: string) => attempt(() => plugin.request('run.show', { terminalId }))
+const show = (id: string) => attempt(() => plugin.request('run.show', { id }))
 const start = (name: string) =>
   attempt(async () => {
     const workspace = read(snapshot)?.workspace
@@ -80,14 +79,13 @@ export function setup(ctx: PanelContext): void {
 }
 
 /** What a run of several tasks is doing, or null when its state says it all. */
-function progress({ task, active, finished }: Run): string | null {
-  const others = active.filter((name) => name !== task)
-  if (others.length === 0 && (active.length === 0 || finished === 0)) {
+function progress({ active, done }: Run): string | null {
+  if (active.length === 0 || active.length + done < 2) {
     return null
   }
   const names = active.slice(0, 3).join(', ')
   const more = active.length > 3 ? ` and ${active.length - 3} more` : ''
-  return `${finished} done · ${names}${more}`
+  return `${done} done · ${names}${more}`
 }
 
 function RunItem({ run }: { run: Run }) {
@@ -105,7 +103,7 @@ function RunItem({ run }: { run: Run }) {
             label={`Show the terminal of ${run.task}`}
             size="sm"
             variant="ghost"
-            onPress={() => show(run.terminalId)}
+            onPress={() => show(run.id)}
           />
         )}
         <IconButton
@@ -147,7 +145,7 @@ function Tasks({ total, runs }: { total: number; runs: Run[] }) {
       {runs.length > 0 ? (
         <List label="Runs">
           {runs.map((run) => (
-            <RunItem key={run.terminalId} run={run} />
+            <RunItem key={run.id} run={run} />
           ))}
         </List>
       ) : null}

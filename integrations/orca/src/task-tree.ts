@@ -9,8 +9,7 @@ export const RUN_ICONS: Record<RunState, IconName> = {
   failed: 'error',
   interrupted: 'stop',
   killed: 'error',
-  closed: 'close',
-  started: 'terminal'
+  closed: 'close'
 }
 
 type Branch = { item: TreeItem; children: Branch[] }

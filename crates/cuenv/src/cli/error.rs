@@ -374,6 +374,16 @@ impl CliError {
         }
     }
 
+    /// Add help text to an error that says nothing more specific itself.
+    #[must_use]
+    pub fn with_default_help(self, help_text: impl Into<String>) -> Self {
+        if self.help().is_some() {
+            self
+        } else {
+            self.with_help(help_text)
+        }
+    }
+
     /// Add help text to an existing error, returning a new error with the help text set.
     #[must_use]
     pub fn with_help(self, help_text: impl Into<String>) -> Self {
@@ -420,7 +430,7 @@ impl From<cuenv_core::Error> for CliError {
             }
             cuenv_core::Error::NoProject(missing) => Self::NoProject {
                 message: redacted(missing.to_string()),
-                help: None,
+                help: missing.help().map(|help| help.to_string()),
             },
             cuenv_core::Error::ChildExit { code } => Self::ChildExit { code },
             cuenv_core::Error::Eval(eval_err) => Self::eval(eval_err.to_string()),

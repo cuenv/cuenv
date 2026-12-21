@@ -19,7 +19,7 @@ const tasks = [
 ]
 
 test('nests tasks under their nearest listed group and shows run states', () => {
-  const run = { terminalId: 't', workspaceId: 'w', task: 'ci.rust.lint', since: 0, active: [], finished: 0 }
+  const run = { id: '1', task: 'ci.rust.lint', since: 0, active: [], done: 0 }
   const tree = taskTree(tasks, [{ ...run, state: 'failed' }])
   assert.deepEqual(
     tree.map(({ label }) => label),

@@ -321,15 +321,6 @@ pub enum Error {
 }
 
 impl Error {
-    /// Creates a [`NoProjectError::Module`] for a search that started at `path`.
-    #[must_use]
-    pub fn no_module(path: impl AsRef<Path>) -> Self {
-        NoProjectError::Module {
-            path: path.as_ref().into(),
-        }
-        .into()
-    }
-
     /// Creates a [`NoProjectError::Package`] for `package` in the module at
     /// `module_root`.
     #[must_use]

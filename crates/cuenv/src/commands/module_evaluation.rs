@@ -63,8 +63,7 @@ fn evaluate_path_as(
         concrete_paths,
         export_paths,
     } = request;
-    let module_root = env_file::find_cue_module_root(target_path)
-        .ok_or_else(|| cuenv_core::Error::no_module(target_path))?;
+    let module_root = env_file::require_cue_module_root(target_path)?;
     schema_compat::warn_for_module(&module_root)?;
 
     let target_rel_path =

@@ -163,8 +163,7 @@ fn resolve_info_context(options: InfoOptions<'_>) -> Result<InfoContext> {
     })?;
 
     // Find the CUE module root
-    let module_root = env_file::find_cue_module_root(&start_path)
-        .ok_or_else(|| cuenv_core::Error::no_module(&start_path))?;
+    let module_root = env_file::require_cue_module_root(&start_path)?;
 
     Ok(InfoContext {
         scan_all,
@@ -192,11 +191,10 @@ fn evaluate_discovered_env_cue_directories(
         env_file::discover_env_cue_directories(&context.module_root, options.package);
 
     if env_cue_dirs.is_empty() {
-        return Err(cuenv_core::Error::configuration(format!(
-            "No env.cue files with package '{}' found in module: {}",
+        return Err(cuenv_core::Error::no_package(
             options.package,
-            context.module_root.display()
-        )));
+            &context.module_root,
+        ));
     }
 
     let mut discovered = DiscoveredModuleResults::default();

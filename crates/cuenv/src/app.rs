@@ -89,11 +89,11 @@ pub fn run_main(hardening_error: Option<process_hardening::HardeningError>) {
         }
 
         // The supervisor always needs tokio
-        let exit_code = run_with_tokio(RunPolicy {
+        let policy = RunPolicy {
             interrupts: InterruptPolicy::Process,
             errors: OutputFormat::Text,
-            events: None,
-        });
+        };
+        let exit_code = run_with_tokio(policy, None);
         std::process::exit(exit_code);
     }
 
@@ -105,9 +105,9 @@ pub fn run_main(hardening_error: Option<process_hardening::HardeningError>) {
     }
 
     // Parse CLI arguments synchronously to determine execution path
-    let mut cli = cli::parse();
+    let cli = cli::parse();
 
-    let events = take_launcher(&mut cli).and_then(|launcher| {
+    let events = launcher(&cli).and_then(|launcher| {
         RunEvents::start(launcher)
             .inspect_err(warn_of_lost_events)
             .ok()
@@ -115,11 +115,11 @@ pub fn run_main(hardening_error: Option<process_hardening::HardeningError>) {
 
     // Check if command needs async runtime
     let exit_code = if requires_async_runtime(&cli) {
-        run_with_tokio(RunPolicy {
+        let policy = RunPolicy {
             interrupts: interrupt_policy(&cli),
             errors: error_format(&cli),
-            events: events.as_ref().map(RunEvents::tasks),
-        })
+        };
+        run_with_tokio(policy, events.as_ref().map(RunEvents::tasks))
     } else {
         run_sync(cli)
     };
@@ -130,19 +130,19 @@ pub fn run_main(hardening_error: Option<process_hardening::HardeningError>) {
 }
 
 /// The `--events-socket` and `--run-id` of `cuenv task`.
-fn take_launcher(cli: &mut cli::Cli) -> Option<Launcher> {
+fn launcher(cli: &cli::Cli) -> Option<Launcher> {
     let Some(cli::Commands::Task {
-        events_socket,
+        events_socket: Some(socket),
         run_id,
         ..
-    }) = &mut cli.command
+    }) = &cli.command
     else {
         return None;
     };
     Some(Launcher {
-        socket: events_socket.take()?,
+        socket: socket.clone(),
         run_id: run_id
-            .take()
+            .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
     })
 }
@@ -157,13 +157,15 @@ fn warn_of_lost_events(error: &std::io::Error) {
 /// How a failed command reports its error: as JSON with `--json`, and for a
 /// task listing asked for as JSON.
 const fn error_format(cli: &cli::Cli) -> OutputFormat {
-    let json_listing = matches!(
-        &cli.command,
+    let json_listing = match &cli.command {
         Some(cli::Commands::Task {
+            name: None,
+            labels,
             output_format: Some(OutputFormat::Json),
             ..
-        })
-    );
+        }) => labels.is_empty(),
+        _ => false,
+    };
     if cli.json || json_listing {
         OutputFormat::Json
     } else {
@@ -171,13 +173,11 @@ const fn error_format(cli: &cli::Cli) -> OutputFormat {
     }
 }
 
-/// What the runtime needs to know before the command is dispatched.
-#[derive(Debug)]
+/// How the runtime reacts to what can end a command early.
+#[derive(Debug, Clone, Copy)]
 struct RunPolicy {
     interrupts: InterruptPolicy,
     errors: OutputFormat,
-    /// Where the task events go besides the renderer.
-    events: Option<TaskEvents>,
 }
 
 /// Who handles SIGINT (and, for commands that own them, SIGTERM, SIGHUP and SIGQUIT).
@@ -204,7 +204,7 @@ const fn interrupt_policy(cli: &cli::Cli) -> InterruptPolicy {
 }
 
 /// Create tokio runtime and run async path
-fn run_with_tokio(policy: RunPolicy) -> i32 {
+fn run_with_tokio(policy: RunPolicy, events: Option<TaskEvents>) -> i32 {
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -220,7 +220,7 @@ fn run_with_tokio(policy: RunPolicy) -> i32 {
         }
     };
 
-    rt.block_on(run(policy))
+    rt.block_on(run(policy, events))
 }
 
 /// Determine if a command requires the async runtime
@@ -457,9 +457,9 @@ fn cue_module_command_path(command: &Command) -> Option<&str> {
 
 /// Main CLI runner that handles errors properly and returns exit codes
 #[instrument(name = "cuenv_run")]
-async fn run(policy: RunPolicy) -> i32 {
+async fn run(policy: RunPolicy, events: Option<TaskEvents>) -> i32 {
     let result = match policy.interrupts {
-        InterruptPolicy::Command => Box::pin(real_main(policy.events)).await,
+        InterruptPolicy::Command => Box::pin(real_main(events)).await,
         // Use biased select to prefer signal handling over normal completion
         // This ensures cleanup runs even if the child process exits simultaneously
         InterruptPolicy::Process => tokio::select! {
@@ -474,7 +474,7 @@ async fn run(policy: RunPolicy) -> i32 {
                 cleanup_terminal();
                 return EXIT_INTERRUPTED;
             }
-            result = real_main(policy.events) => result,
+            result = real_main(events) => result,
         },
     };
     match result {
@@ -556,10 +556,6 @@ async fn real_main(events: Option<TaskEvents>) -> Result<(), CliError> {
         }
     };
 
-    let forwarder = events
-        .zip(tracing::subscribe_global_events())
-        .map(|(events, receiver)| tokio::spawn(events.forward(receiver)));
-
     // Handle --llms flag (print LLM context and exit)
     if init_result.cli.llms {
         cuenv_events::print_redacted(LLMS_CONTENT);
@@ -580,6 +576,10 @@ async fn real_main(events: Option<TaskEvents>) -> Result<(), CliError> {
         cli::generate_completions(*shell);
         return Ok(());
     }
+
+    let forwarder = events
+        .zip(tracing::subscribe_global_events())
+        .map(|(events, receiver)| tokio::spawn(events.forward(receiver)));
 
     // Create executor with the command's package for correct module caching.
     // Each command specifies its package (--package flag, defaults to "cuenv"),

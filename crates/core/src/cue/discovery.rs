@@ -3,7 +3,7 @@
 //! Provides utilities for finding and validating env.cue files
 //! within a CUE module hierarchy.
 
-use crate::{Error, Result};
+use crate::{Error, NoProjectError, Result};
 use ignore::WalkBuilder;
 use std::fmt::Display;
 use std::fs;
@@ -183,6 +183,16 @@ pub fn find_cue_module_root(start: &Path) -> Option<PathBuf> {
 
         current = current.parent()?.to_path_buf();
     }
+}
+
+/// Find the CUE module root as [`find_cue_module_root`] does, for a caller that
+/// cannot work without one.
+///
+/// # Errors
+///
+/// Returns [`NoProjectError::Module`] when no parent of `start` holds a `cue.mod/`.
+pub fn require_cue_module_root(start: &Path) -> std::result::Result<PathBuf, NoProjectError> {
+    find_cue_module_root(start).ok_or_else(|| NoProjectError::Module { path: start.into() })
 }
 
 /// Walk up from `start` collecting directories containing env.cue files.

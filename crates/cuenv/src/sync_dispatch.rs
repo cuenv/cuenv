@@ -252,7 +252,7 @@ fn execute_env_print_command(request: EnvPrintSyncRequest) -> Result<(), CliErro
             }
             Err(e) => {
                 let cli_err: CliError = e.into();
-                Err(cli_err.with_help("Check your CUE files and package configuration"))
+                Err(cli_err.with_default_help("Check your CUE files and package configuration"))
             }
         }
     })
@@ -273,7 +273,7 @@ fn execute_env_list_command(request: EnvListSyncRequest) -> Result<(), CliError>
             }
             Err(e) => {
                 let cli_err: CliError = e.into();
-                Err(cli_err.with_help("Check your CUE files and package configuration"))
+                Err(cli_err.with_default_help("Check your CUE files and package configuration"))
             }
         }
     })
@@ -449,13 +449,13 @@ fn execute_export_command(request: ExportSyncRequest) -> Result<(), CliError> {
                 }
                 Err(e) => {
                     let cli_err: CliError = e.into();
-                    Err(cli_err.with_help("Check your CUE configuration"))
+                    Err(cli_err.with_default_help("Check your CUE configuration"))
                 }
             }
         }),
         Err(e) => {
             let cli_err: CliError = e.into();
-            Err(cli_err.with_help("Check your CUE configuration"))
+            Err(cli_err.with_default_help("Check your CUE configuration"))
         }
     }
 }

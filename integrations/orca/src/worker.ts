@@ -60,8 +60,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     await runs.start(workspaceId, task)
     return null
   })
-  orca.panels.handle('run.show', async ({ terminalId }) => {
-    await runs.show(terminalId)
+  orca.panels.handle('run.show', async ({ id }) => {
+    await runs.show(id)
     return null
   })
   orca.commands.register('refresh', async () => {

@@ -64,13 +64,12 @@ test('follows the worker, shows runs and reports a failed request', async () => 
     ...ready,
     runs: [
       {
-        terminalId: 't1',
-        workspaceId: 'w1',
+        id: '1',
         task: 'build',
         state: 'failed',
         since: 0,
         active: [],
-        finished: 1
+        done: 1
       }
     ]
   }

@@ -121,8 +121,7 @@ fn evaluate_config(
     // Legacy path: fresh evaluation
     tracing::debug!("Using fresh module evaluation (no executor)");
 
-    let module_root = env_file::find_cue_module_root(&target_path)
-        .ok_or_else(|| cuenv_core::Error::no_module(&target_path))?;
+    let module_root = env_file::require_cue_module_root(&target_path)?;
 
     // Use non-recursive evaluation since hooks only need the current project's config,
     // not cross-project references.

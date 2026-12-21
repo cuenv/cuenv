@@ -40,10 +40,6 @@ enum RunEvent {
     TaskStarted {
         task: String,
     },
-    /// The result comes from the cache. `TaskStarted` and `TaskFinished` follow.
-    TaskCached {
-        task: String,
-    },
     /// Not run, because a task it depends on failed.
     TaskSkipped {
         task: String,
@@ -87,7 +83,6 @@ impl RunEvent {
     fn of(event: TaskEvent) -> Option<Self> {
         match event {
             TaskEvent::Started { name, .. } => Some(Self::TaskStarted { task: name }),
-            TaskEvent::CacheHit { name, .. } => Some(Self::TaskCached { task: name }),
             TaskEvent::Skipped { name, .. } => Some(Self::TaskSkipped { task: name }),
             TaskEvent::Completed {
                 name,
@@ -101,7 +96,9 @@ impl RunEvent {
                 exit_code,
                 duration_ms,
             }),
-            TaskEvent::CacheMiss { .. }
+            // A task from the cache is started and finished like any other.
+            TaskEvent::CacheHit { .. }
+            | TaskEvent::CacheMiss { .. }
             | TaskEvent::CacheSkipped { .. }
             | TaskEvent::Queued { .. }
             | TaskEvent::Retrying { .. }
