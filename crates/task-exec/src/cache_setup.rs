@@ -14,22 +14,13 @@ use super::remote_cache;
 
 /// Resolve the on-disk root for the local CAS + action cache.
 ///
-/// Resolution order:
-/// 1. `$CUENV_CACHE_DIR` (explicit override)
-/// 2. `$XDG_CACHE_HOME/cuenv` or the platform default
-/// 3. `<project>/.cuenv-cache`
+/// This is [`cuenv_core::paths::cache_dir`], the one cache root every part of
+/// cuenv shares: `$CUENV_CACHE_DIR` (made absolute), else the platform cache
+/// directory plus `cuenv`. Only when the platform has no cache directory does
+/// the cache live in `<project>/.cuenv-cache`.
 #[must_use]
 pub fn resolve_cache_root(project_root: &Path) -> PathBuf {
-    if let Some(env) = std::env::var_os("CUENV_CACHE_DIR")
-        && !env.is_empty()
-    {
-        let path = PathBuf::from(env);
-        return std::path::absolute(&path).unwrap_or(path);
-    }
-    if let Some(d) = dirs::cache_dir() {
-        return d.join("cuenv");
-    }
-    project_root.join(".cuenv-cache")
+    cuenv_core::paths::cache_dir().unwrap_or_else(|_| project_root.join(".cuenv-cache"))
 }
 
 /// Everything `build_task_cache` needs that is not the cache's own settings.
@@ -336,4 +327,41 @@ pub fn resolve_runtime_cache_identity(
         }
     }
     identity
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The task cache, the hermetic homes and `cuenv cache` must all name the
+    /// same directory, however `CUENV_CACHE_DIR` is spelled.
+    #[test]
+    fn a_relative_cache_override_names_one_directory_everywhere() {
+        temp_env::with_var("CUENV_CACHE_DIR", Some("relative-cache"), || {
+            let shared = cuenv_core::paths::cache_dir().expect("a cache directory");
+            assert!(
+                shared.is_absolute(),
+                "the shared cache directory must be absolute: {}",
+                shared.display()
+            );
+            assert_eq!(resolve_cache_root(Path::new("/project")), shared);
+        });
+    }
+
+    #[test]
+    fn without_an_override_the_task_cache_lives_in_the_shared_cache_directory() {
+        temp_env::with_var_unset("CUENV_CACHE_DIR", || {
+            let shared = cuenv_core::paths::cache_dir().expect("a cache directory");
+            assert_eq!(resolve_cache_root(Path::new("/project")), shared);
+        });
+    }
+
+    #[test]
+    fn an_empty_override_is_ignored() {
+        temp_env::with_vars([("CUENV_CACHE_DIR", Some(""))], || {
+            let shared = cuenv_core::paths::cache_dir().expect("a cache directory");
+            assert!(shared.ends_with("cuenv"), "{}", shared.display());
+            assert_eq!(resolve_cache_root(Path::new("/project")), shared);
+        });
+    }
 }
