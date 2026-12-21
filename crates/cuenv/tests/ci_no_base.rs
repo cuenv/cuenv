@@ -25,9 +25,9 @@ name: "fixture"
 let _tasks = tasks
 ci: pipelines: default: tasks: [_tasks.first, _tasks.second, _tasks.untouched]
 tasks: {
-	first: {command: "sh", args: ["-c", "printf ran > first.ran"], inputs: ["first.txt"]}
-	second: {command: "sh", args: ["-c", "printf ran > second.ran"], inputs: ["second.txt"]}
-	untouched: {command: "sh", args: ["-c", "printf ran > untouched.ran"], inputs: ["untouched.txt"]}
+	first: {hermetic: false, command: "sh", args: ["-c", "printf ran > first.ran"], inputs: ["first.txt"]}
+	second: {hermetic: false, command: "sh", args: ["-c", "printf ran > second.ran"], inputs: ["second.txt"]}
+	untouched: {hermetic: false, command: "sh", args: ["-c", "printf ran > untouched.ran"], inputs: ["untouched.txt"]}
 }
 "#;
 
