@@ -157,7 +157,9 @@ baking a machine-specific path into the key.
 **F14** *[partly fixed]* — Symlinks were silently dropped from input trees
 (`merkle.rs:72`). The input walker now follows them the way Bazel treats
 symlinked source files, hashing and staging the target as a regular file.
-Preserving a link *as a link* (`SymlinkNode`) is still not implemented.
+A link that stays inside the workspace is now preserved as a link
+(`SymlinkNode` in the input root) when its destination is also an input (issue
+877); output symlinks are still rejected.
 **F15** *[fixed in phase 0]* — Neither the `Action` nor the `Command` blob was
 stored, so a cache miss could not be explained or diffed against the
 previous run.
@@ -352,7 +354,7 @@ Still open:
   is a genuine differentiator over moon.
 - Absolute host-path confinement. `"dir"` isolates relative workspace access,
   but it is not an OS security boundary.
-- Preserving input symlinks as REAPI `SymlinkNode`s rather than following them. **(F14)**
+- Preserving *output* symlinks as REAPI `SymlinkNode`s. Input symlinks are preserved when their destination is an input (issue 877). **(F14)**
 
 *Exit (partially met):* a hermetic task that reads an undeclared relative file
 fails by default, instead of silently producing a poisoned cache entry. It can

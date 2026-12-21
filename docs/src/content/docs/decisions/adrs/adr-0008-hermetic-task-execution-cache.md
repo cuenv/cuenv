@@ -71,6 +71,13 @@ Tasks must execute deterministically from a set of explicitly declared inputs an
   path. Globs descend through directory symlinks only when they stay inside
   the workspace; a path named explicitly is followed wherever it leads.
   Dangling selected symlinks are errors; output symlinks are rejected.
+  A link that stays inside the workspace is kept as a link (a REAPI
+  `SymlinkNode` in the input root, with its text relative to its own
+  directory) when what it points at is itself an input of the action, and the
+  files copied through it are dropped: an isolated Bun or pnpm install is
+  layout, not just files, since a package finds its dependencies beside its
+  real location. A link whose destination is not an input is followed as
+  described above, so no existing declaration changes meaning.
   Inputs are copied, digest-verified,
   and assigned the executable mode recorded in the action key; hard links are
   forbidden because a task could mutate the live workspace through them.

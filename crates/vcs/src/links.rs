@@ -20,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 /// forward slashes.
 ///
 /// `None` when either path is not made of plain UTF-8 names.
-pub(crate) fn link_text(link: &Path, target: &Path) -> Option<String> {
+pub fn link_text(link: &Path, target: &Path) -> Option<String> {
     let holder: Vec<&str> = names(link.parent()?)?;
     let target: Vec<&str> = names(target)?;
     let shared = holder
@@ -252,7 +252,10 @@ mod tests {
             file("lib/tool.js"),
         ];
         let result = preserve_covered_links(inputs);
-        assert_eq!(paths(&result), vec!["bin/tool -> ../lib/tool.js", "lib/tool.js"]);
+        assert_eq!(
+            paths(&result),
+            vec!["bin/tool -> ../lib/tool.js", "lib/tool.js"]
+        );
     }
 
     #[test]

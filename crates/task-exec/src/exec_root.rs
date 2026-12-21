@@ -519,9 +519,8 @@ fn place_link(input: &HashedInput, target: &str, destination: &Path) -> Result<(
             input.relative_path.display()
         )));
     }
-    std::os::unix::fs::symlink(target, destination).map_err(|e| {
-        Error::io_with_path("stage link into exec root", destination.to_path_buf(), e)
-    })
+    std::os::unix::fs::symlink(target, destination)
+        .map_err(|e| Error::io_with_path("stage link into exec root", destination.to_path_buf(), e))
 }
 
 #[cfg(not(unix))]
@@ -550,12 +549,63 @@ fn check_links_resolve(root: &Path, inputs: &[HashedInput]) -> Result<()> {
     Ok(())
 }
 
-/// Copy one input and verify the copied bytes still match the resolved digest.
+/// Stage one input and verify the staged bytes match the resolved digest.
+///
+/// The file is cloned where the file system can share its blocks (a reflink,
+/// on btrfs and xfs) and copied where it cannot. A hard link would let the
+/// task write through to the workspace; a clone is a copy that happens to cost
+/// no I/O. Reading a clone back to hash it would cost what the clone saved, so
+/// when the source is provably the file that was hashed (its identity and
+/// timestamps are those of the read that produced the digest) the clone is
+/// taken to hold those bytes.
 fn place(input: &HashedInput, destination: &Path) -> Result<()> {
-    std::fs::copy(&input.absolute_path, destination).map_err(|e| {
-        Error::io_with_path("stage input into exec root", destination.to_path_buf(), e)
-    })?;
+    let verified = clone_or_copy(input, destination)?;
+    if !verified {
+        verify_staged(input, destination)?;
+    }
+    normalize_executable(destination, input)?;
+    Ok(())
+}
 
+/// Put the input at `destination`. Returns whether the bytes there are
+/// already known to be the ones that were hashed.
+fn clone_or_copy(input: &HashedInput, destination: &Path) -> Result<bool> {
+    let stage = |e| Error::io_with_path("stage input into exec root", destination.to_path_buf(), e);
+    #[cfg(target_os = "linux")]
+    if let Some(unchanged) = try_reflink(input, destination).map_err(stage)? {
+        return Ok(unchanged);
+    }
+    std::fs::copy(&input.absolute_path, destination).map_err(stage)?;
+    Ok(false)
+}
+
+/// Clone the input's blocks into `destination`. `None` when the file system
+/// cannot, in which case nothing was left at `destination`.
+#[cfg(target_os = "linux")]
+fn try_reflink(input: &HashedInput, destination: &Path) -> std::io::Result<Option<bool>> {
+    let source = std::fs::File::open(&input.absolute_path)?;
+    let source_metadata = source.metadata()?;
+    let target = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    if rustix::fs::ioctl_ficlone(&target, &source).is_err() {
+        // Not supported here (another file system, another device, or a
+        // file the kernel will not share): remove the empty file so the
+        // copy that follows starts from nothing.
+        drop(target);
+        std::fs::remove_file(destination)?;
+        return Ok(None);
+    }
+    target.set_permissions(source_metadata.permissions())?;
+    Ok(Some(cuenv_vcs::is_unchanged_since_hashed(
+        &source_metadata,
+        &input.sha256,
+    )))
+}
+
+/// Read the staged file back and compare it with the resolved digest.
+fn verify_staged(input: &HashedInput, destination: &Path) -> Result<()> {
     let mut file = std::fs::File::open(destination)
         .map_err(|e| Error::io_with_path("verify staged input", destination.to_path_buf(), e))?;
     let mut hasher = Sha256::new();
@@ -578,7 +628,6 @@ fn place(input: &HashedInput, destination: &Path) -> Result<()> {
             input.relative_path.display()
         )));
     }
-    normalize_executable(destination, input)?;
     Ok(())
 }
 
@@ -880,7 +929,10 @@ mod tests {
             fs::read_link(&staged).unwrap(),
             PathBuf::from("../../store/pkg")
         );
-        assert_eq!(fs::read_to_string(staged.join("index.js")).unwrap(), "module");
+        assert_eq!(
+            fs::read_to_string(staged.join("index.js")).unwrap(),
+            "module"
+        );
         // The layout is the checkout's: a sibling of the real location is
         // still a sibling of it, which is what a flattened copy loses.
         assert_eq!(

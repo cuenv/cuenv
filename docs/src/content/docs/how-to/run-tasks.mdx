@@ -981,6 +981,37 @@ link from `nix build` — name a path through that link explicitly
 symlink is an error only when a pattern selects it, and a symlink cycle is
 not followed. Output symlinks are still rejected.
 
+A link that stays inside the workspace is kept as a link when what it points
+at is also an input of the task. That is what an installed `node_modules`
+needs. Bun's isolated linker (the default for new workspaces) and pnpm link
+`node_modules/<package>` to a shared store at the workspace root, where the
+package's own dependencies are siblings of its real location, and link
+`node_modules/.bin/<tool>` to a script that finds its files relative to
+itself. A copy of either has lost that layout, and the task fails with
+`command not found` or `ERR_MODULE_NOT_FOUND`. Declare the store as well as
+the project's links:
+
+```cue
+tasks: test: schema.#Task & {
+    command: "bun"
+    args: ["run", "test"]
+    inputs: [
+        "package.json", "src/**",
+        "node_modules/**",                                      // the project's links
+        schema.#ModuleFiles & {paths: ["node_modules/.bun/**"]}, // the store they point at
+    ]
+}
+```
+
+Declaring only `node_modules/**` still works for a task that needs only the
+package's own files: the links are followed and copied, as before. The hoisted
+linker (`bun install --linker hoisted`) does not avoid this: it keeps no
+`node_modules` in the project at all and still links `.bin`.
+
+Staging a store copies it into the execution root once per task. A task that
+does not need the installed tools in its cache key can run in the checkout
+with `hermetic: false`, which is what the `#BunWorkspace` install task does.
+
 #### Opting out
 
 Some tasks must touch the live checkout. Say so, the way you would with

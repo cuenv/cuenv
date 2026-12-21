@@ -455,25 +455,26 @@ async fn isolation_can_be_opted_out_of() {
 /// dependency into a shared store, where the dependency's own dependencies
 /// are siblings, and `.bin` links to a script beside the package.
 #[cfg(unix)]
-fn isolated_install(workspace: &Path) {
+fn isolated_install(workspace: &Path) -> std::io::Result<()> {
     let store = workspace.join("node_modules/.bun");
-    fs::create_dir_all(store.join("pkg@1/node_modules/pkg")).unwrap();
-    fs::create_dir_all(store.join("dep@1/node_modules/dep")).unwrap();
-    fs::write(store.join("pkg@1/node_modules/pkg/index.js"), "pkg").unwrap();
-    fs::write(store.join("dep@1/node_modules/dep/index.js"), "dep").unwrap();
+    fs::create_dir_all(store.join("pkg@1/node_modules/pkg"))?;
+    fs::create_dir_all(store.join("dep@1/node_modules/dep"))?;
+    fs::write(store.join("pkg@1/node_modules/pkg/index.js"), "pkg")?;
+    fs::write(store.join("dep@1/node_modules/dep/index.js"), "dep")?;
     std::os::unix::fs::symlink(
         "../../dep@1/node_modules/dep",
         store.join("pkg@1/node_modules/dep"),
-    )
-    .unwrap();
-    fs::create_dir_all(workspace.join("app/node_modules/.bin")).unwrap();
+    )?;
+    fs::create_dir_all(workspace.join("app/node_modules/.bin"))?;
     std::os::unix::fs::symlink(
         "../../node_modules/.bun/pkg@1/node_modules/pkg",
         workspace.join("app/node_modules/pkg"),
-    )
-    .unwrap();
-    std::os::unix::fs::symlink("../pkg/index.js", workspace.join("app/node_modules/.bin/tool"))
-        .unwrap();
+    )?;
+    std::os::unix::fs::symlink(
+        "../pkg/index.js",
+        workspace.join("app/node_modules/.bin/tool"),
+    )?;
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -481,7 +482,7 @@ fn isolated_install(workspace: &Path) {
 async fn an_installed_package_keeps_its_layout_when_its_store_is_an_input() {
     let workspace = TempDir::new().unwrap();
     let cache_root = TempDir::new().unwrap();
-    isolated_install(workspace.path());
+    isolated_install(workspace.path()).unwrap();
 
     let executor = build_executor(workspace.path(), cache_root.path()).unwrap();
     // `pkg/..` is the store entry's `node_modules`, where `dep` is a sibling
@@ -506,7 +507,7 @@ async fn a_link_to_something_that_is_not_an_input_is_still_staged_as_a_copy() {
     // package's own files.
     let workspace = TempDir::new().unwrap();
     let cache_root = TempDir::new().unwrap();
-    isolated_install(workspace.path());
+    isolated_install(workspace.path()).unwrap();
 
     let executor = build_executor(workspace.path(), cache_root.path()).unwrap();
     let task = sandboxed(
@@ -525,7 +526,7 @@ async fn a_link_to_something_that_is_not_an_input_is_still_staged_as_a_copy() {
 async fn a_task_with_links_among_its_inputs_still_caches() {
     let workspace = TempDir::new().unwrap();
     let cache_root = TempDir::new().unwrap();
-    isolated_install(workspace.path());
+    isolated_install(workspace.path()).unwrap();
 
     let executor = build_executor(workspace.path(), cache_root.path()).unwrap();
     let task = sandboxed(
@@ -537,7 +538,10 @@ async fn a_task_with_links_among_its_inputs_still_caches() {
     let first = executor.execute_task("linked", &task).await.unwrap();
     assert!(first.success, "stderr: {}", first.stderr);
     let second = executor.execute_task("linked", &task).await.unwrap();
-    assert_eq!(second.stdout, first.stdout, "the second run must be a cache hit");
+    assert_eq!(
+        second.stdout, first.stdout,
+        "the second run must be a cache hit"
+    );
 
     // Pointing the link somewhere else is a different input.
     fs::remove_file(workspace.path().join("app/node_modules/pkg")).unwrap();
@@ -548,4 +552,83 @@ async fn a_task_with_links_among_its_inputs_still_caches() {
     .unwrap();
     let third = executor.execute_task("linked", &task).await.unwrap();
     assert_ne!(third.stdout, first.stdout, "a retargeted link must miss");
+}
+
+/// Whether `program` is on the host `PATH`.
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|directory| directory.join(program).is_file())
+    })
+}
+
+/// A workspace installed by Bun's own isolated linker, from folders only, so
+/// no network is needed: `app` depends on `pkg`, which depends on `leaf`.
+#[cfg(unix)]
+fn bun_installed_workspace(workspace: &Path) -> std::io::Result<bool> {
+    let write = |path: &str, content: &str| -> std::io::Result<()> {
+        let path = workspace.join(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, content)
+    };
+    write(
+        "package.json",
+        r#"{"name":"root","private":true,"workspaces":["packages/*"]}"#,
+    )?;
+    write(
+        "vendor/leaf/package.json",
+        r#"{"name":"leaf","version":"1.0.0","main":"index.js"}"#,
+    )?;
+    write("vendor/leaf/index.js", r#"module.exports = "leaf""#)?;
+    write(
+        "vendor/pkg/package.json",
+        r#"{"name":"pkg","version":"1.0.0","main":"index.js","dependencies":{"leaf":"file:../leaf"}}"#,
+    )?;
+    write(
+        "vendor/pkg/index.js",
+        r#"module.exports = "pkg+" + require("leaf")"#,
+    )?;
+    write(
+        "packages/app/package.json",
+        r#"{"name":"app","version":"1.0.0","dependencies":{"pkg":"file:../../vendor/pkg"}}"#,
+    )?;
+    let installed = std::process::Command::new("bun")
+        .args(["install", "--linker", "isolated"])
+        .current_dir(workspace)
+        .output()?;
+    Ok(installed.status.success())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_real_bun_isolated_install_runs_when_its_store_is_an_input() {
+    if !on_path("bun") {
+        return;
+    }
+    let workspace = TempDir::new().unwrap();
+    let cache_root = TempDir::new().unwrap();
+    assert!(
+        bun_installed_workspace(workspace.path()).unwrap(),
+        "bun is on PATH but could not install the fixture"
+    );
+    let executor = build_executor(workspace.path(), cache_root.path()).unwrap();
+    let script = "cd packages/app && bun -e 'console.log(require(\"pkg\"))'";
+
+    let with_store = sandboxed(script, &["packages/app/**", "node_modules/.bun/**"], &[]);
+    let result = executor
+        .execute_task("bun-store", &with_store)
+        .await
+        .unwrap();
+    assert!(result.success, "stderr: {}", result.stderr);
+    assert_eq!(result.stdout.trim(), "pkg+leaf");
+
+    // Without the store there is nothing to link to: the package is a copy
+    // that cannot find `leaf`, which is the failure the docs describe.
+    let without_store = sandboxed(script, &["packages/app/**"], &[]);
+    let result = executor
+        .execute_task("bun-copy", &without_store)
+        .await
+        .unwrap();
+    assert!(!result.success, "a copy of the package has no `leaf`");
 }
