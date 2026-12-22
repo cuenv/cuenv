@@ -30,9 +30,10 @@ pub mod merkle;
 pub mod message;
 pub mod publisher;
 pub mod reapi;
+pub mod shared;
 
 pub use action_cache::{ActionCache, CacheSource, LocalActionCache};
-pub use cas::{Cas, LocalCas};
+pub use cas::{Cas, LocalCas, Staged};
 pub use digest::{Digest, canonical_bytes, digest_of};
 pub use error::{Error, Result};
 pub use inspect::{
@@ -46,8 +47,8 @@ pub use maintenance::{
     PruneOptions, RepairReport, VerifyReport,
 };
 pub use merkle::{
-    BuiltTree, TreeStore, WrittenLink, build_input_tree, build_output_tree, decode_tree,
-    directory_digest, materialize_input_tree, materialize_output_tree,
+    BuiltTree, StagedTree, TreeStore, WrittenLink, build_input_tree, build_output_tree,
+    decode_tree, directory_digest, materialize_input_tree, materialize_output_tree,
 };
 pub use message::{
     ACTION_SEMANTICS_VERSION, Action, ActionResult, Command, Directory, DirectoryNode,
@@ -55,3 +56,4 @@ pub use message::{
 };
 pub use publisher::{ActionPublisher, PublishActionRequest};
 pub use reapi::CanonicalMessage;
+pub use shared::{SharedFile, sweep};

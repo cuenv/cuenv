@@ -10,6 +10,16 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use tracing::trace;
 
+/// How [`Cas::stage_file`] put a blob at a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Staged {
+    /// The file is a copy of the blob, verified, and the caller's to change.
+    Copied,
+    /// The file is the store's own, under another name. Writing to it writes
+    /// the blob.
+    Linked,
+}
+
 /// A content-addressed blob store.
 ///
 /// Implementations must be safe to use from multiple threads concurrently.
@@ -43,6 +53,35 @@ pub trait Cas: Send + Sync {
     /// Returns [`Error::NotFound`] if the digest is not present, or an
     /// I/O error if the copy/link fails.
     async fn get_to_file(&self, digest: &Digest, destination: &Path) -> Result<()>;
+
+    /// Put the blob at `digest` at `destination`, sharing the store's own
+    /// file when the store can and copying it otherwise. The parent directory
+    /// need not exist.
+    ///
+    /// A shared file is not verified, which is what makes sharing cheap: the
+    /// caller owns the check that nothing wrote through it afterwards (see
+    /// [`Cas::evict`]). A file that must be changed after staging, or given a
+    /// mode of its own, has to be copied: use [`Cas::get_to_file`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Cas::get_to_file`].
+    async fn stage_file(&self, digest: &Digest, destination: &Path) -> Result<Staged> {
+        self.get_to_file(digest, destination).await?;
+        Ok(Staged::Copied)
+    }
+
+    /// Remove the blob at `digest` from the store, because a file that shared
+    /// it was written through and no longer holds what the digest names. A
+    /// blob that is not there is not an error, and a store that never shares
+    /// files has nothing to do.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the blob exists and cannot be removed.
+    async fn evict(&self, _digest: &Digest) -> Result<()> {
+        Ok(())
+    }
 
     /// Store `bytes` and return its digest.
     ///
@@ -210,6 +249,42 @@ impl LocalCas {
         }
     }
 
+    /// Give `destination` a second name for the blob at `blob`, which nothing
+    /// may write to from then on. `false` when the file system will not.
+    #[cfg(unix)]
+    fn share(blob: &Path, metadata: &fs::Metadata, destination: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        // A blob is read-only, so that writing through a second name fails
+        // for anyone but its owner. Blobs written before that was so are made
+        // so here.
+        if metadata.permissions().mode() & 0o222 != 0 {
+            let mut permissions = metadata.permissions();
+            permissions.set_mode(permissions.mode() & !0o222);
+            if fs::set_permissions(blob, permissions).is_err() {
+                return false;
+            }
+        }
+        fs::hard_link(blob, destination).is_ok()
+    }
+
+    #[cfg(not(unix))]
+    fn share(_blob: &Path, _metadata: &fs::Metadata, _destination: &Path) -> bool {
+        false
+    }
+
+    /// Blobs are stored read-only; a copy of one is the caller's to change.
+    #[cfg(unix)]
+    fn make_writable(path: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::io(e, path, "set_permissions"))
+    }
+
+    #[cfg(not(unix))]
+    fn make_writable(_path: &Path) -> Result<()> {
+        Ok(())
+    }
+
     /// Atomically persist `src` into `dst`.
     ///
     /// `NamedTempFile::persist` uses replacement semantics on Windows as well
@@ -219,6 +294,13 @@ impl LocalCas {
     fn install(src: tempfile::NamedTempFile, dst: &Path, digest: &Digest) -> Result<()> {
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent).map_err(|e| Error::io(e, parent, "create_dir_all"))?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            src.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o444))
+                .map_err(|e| Error::io(e, src.path(), "set_permissions"))?;
         }
         match src.persist(dst) {
             Ok(_) => Ok(()),
@@ -264,7 +346,42 @@ impl Cas for LocalCas {
             fs::create_dir_all(parent).map_err(|e| Error::io(e, parent, "create_dir_all"))?;
         }
         fs::copy(&src, destination).map_err(|e| Error::io(e, destination, "copy"))?;
+        Self::make_writable(destination)?;
         Self::verify_file(destination, digest)
+    }
+
+    async fn stage_file(&self, digest: &Digest, destination: &Path) -> Result<Staged> {
+        let _lock = self.lock_for_read()?;
+        let src = self.blob_path(digest)?;
+        let metadata = match fs::metadata(&src) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(Error::not_found(digest.hash.clone()));
+            }
+            Err(e) => return Err(Error::io(e, &src, "metadata")),
+        };
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|e| Error::io(e, parent, "create_dir_all"))?;
+        }
+        // A blob whose size is not its digest's is not shared: the copy below
+        // reads it and says what is wrong.
+        if metadata.len() == digest.size_bytes && Self::share(&src, &metadata, destination) {
+            return Ok(Staged::Linked);
+        }
+        fs::copy(&src, destination).map_err(|e| Error::io(e, destination, "copy"))?;
+        Self::make_writable(destination)?;
+        Self::verify_file(destination, digest)?;
+        Ok(Staged::Copied)
+    }
+
+    async fn evict(&self, digest: &Digest) -> Result<()> {
+        let _lock = CacheUseGuard::acquire(&self.root)?;
+        let path = self.blob_path(digest)?;
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(Error::io(e, &path, "remove_file")),
+        }
     }
 
     async fn put_bytes(&self, bytes: &[u8]) -> Result<Digest> {
@@ -331,6 +448,23 @@ impl Cas for LocalCas {
     }
 }
 
+/// What tests that damage a blob on purpose share.
+#[cfg(test)]
+pub mod tests_support {
+    use std::path::Path;
+
+    /// Replace the bytes of a blob, which is read-only, the way a stray writer
+    /// that owns it would.
+    pub fn overwrite(path: &Path, bytes: &[u8]) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,7 +515,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cas = LocalCas::open(tmp.path()).unwrap();
         let digest = cas.put_bytes(b"immutable").await.unwrap();
-        fs::write(cas.blob_path(&digest).unwrap(), b"mutated").unwrap();
+        super::tests_support::overwrite(&cas.blob_path(&digest).unwrap(), b"mutated");
 
         assert!(!cas.contains(&digest).await.unwrap());
         let err = cas.get(&digest).await.unwrap_err();
@@ -393,7 +527,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cas = LocalCas::open(tmp.path()).unwrap();
         let digest = cas.put_bytes(b"immutable").await.unwrap();
-        fs::write(cas.blob_path(&digest).unwrap(), b"mutated").unwrap();
+        super::tests_support::overwrite(&cas.blob_path(&digest).unwrap(), b"mutated");
 
         assert_eq!(cas.put_bytes(b"immutable").await.unwrap(), digest);
         assert_eq!(cas.get(&digest).await.unwrap(), b"immutable");

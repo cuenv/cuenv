@@ -743,3 +743,77 @@ async fn a_real_bun_install_is_built_once_and_read_without_walking_it() {
         );
     }
 }
+
+fn reading(script: &str) -> Task {
+    let mut task = task(script, &["node_modules", "src/main.js"], &[]);
+    task.inputs = vec![
+        Input::Mapped(MappedInput {
+            source: "node_modules".to_string(),
+            destination: "node_modules".to_string(),
+            producer_task: Some("install".to_string()),
+            anchor: None,
+        }),
+        Input::Path("src/main.js".to_string()),
+    ];
+    task
+}
+
+#[tokio::test]
+async fn a_staged_directory_shares_its_files_with_the_store() {
+    let (workspace, cache_root) = project().unwrap();
+    let run = invocation(workspace.path(), cache_root.path()).unwrap();
+    run.executor
+        .execute_task("install", &install())
+        .await
+        .unwrap();
+
+    // The file has a second name: the blob. A copy would have one.
+    let result = run
+        .executor
+        .execute_task(
+            "links",
+            &reading("stat -c %h node_modules/.store/dep@1/node_modules/dep/index.js"),
+        )
+        .await
+        .unwrap();
+    assert!(result.success, "{}", result.stderr);
+    assert!(
+        result.stdout.trim().parse::<u64>().unwrap() >= 2,
+        "{}",
+        result.stdout
+    );
+}
+
+#[tokio::test]
+async fn a_task_that_writes_to_a_staged_file_fails_and_the_store_is_left_sound() {
+    let (workspace, cache_root) = project().unwrap();
+    let run = invocation(workspace.path(), cache_root.path()).unwrap();
+    run.executor
+        .execute_task("install", &install())
+        .await
+        .unwrap();
+
+    // The owner can make the file writable and write to it, which writes the blob.
+    let error = run
+        .executor
+        .execute_task(
+            "scribble",
+            &reading(
+                "f=node_modules/.store/dep@1/node_modules/dep/index.js; \
+                 chmod u+w $f && echo changed > $f",
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("the task wrote to"), "{error}");
+
+    // The next task is staged from a store without that blob, puts it back
+    // from the workspace, and reads what the install built.
+    let again = run
+        .executor
+        .execute_task("test", &test_task())
+        .await
+        .unwrap();
+    assert!(again.success, "{}", again.stderr);
+    assert!(again.stdout.starts_with("dep\nmain"), "{}", again.stdout);
+}

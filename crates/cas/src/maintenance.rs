@@ -919,7 +919,7 @@ mod tests {
 
         // Corrupt the stored CAS blob on disk.
         let blob_path = cas.blob_path(&blob).unwrap();
-        fs::write(&blob_path, b"tampered").unwrap();
+        crate::cas::tests_support::overwrite(&blob_path, b"tampered");
 
         let report = verify(dir.path()).await.unwrap();
         assert!(!report.is_ok());
@@ -1232,7 +1232,7 @@ mod tests {
         .unwrap();
 
         // Corrupt the blob after writing the action entry.
-        fs::write(cas.blob_path(&blob).unwrap(), b"corrupted").unwrap();
+        crate::cas::tests_support::overwrite(&cas.blob_path(&blob).unwrap(), b"corrupted");
 
         let repair = verify_and_repair(dir.path()).await.unwrap();
         assert_eq!(repair.blobs_removed, 1);

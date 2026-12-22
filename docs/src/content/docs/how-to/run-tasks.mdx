@@ -1035,7 +1035,12 @@ That has four consequences:
 
 A consumer that is a cache miss has the tree staged from the store into its
 execution root, and a directory the install built in this run is staged
-rather than walked. A path or glob that selects files below an installed
+rather than walked. Staging gives each plain file of the tree a second name
+for the store's own read-only copy instead of copying it, which is what keeps
+a miss cheap on a large install: a task that needs to change a file of an
+installed directory must write it somewhere it owns, such as an output path.
+A task that writes through anyway (as root, or after `chmod`) fails with the
+file named, and the store drops that copy. Executables are copied. A path or glob that selects files below an installed
 directory, rather than the directory, is walked as before, and a link in it is
 kept when its destination is also an input and followed otherwise.
 

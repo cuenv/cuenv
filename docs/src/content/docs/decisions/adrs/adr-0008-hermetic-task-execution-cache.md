@@ -101,8 +101,16 @@ Tasks must execute deterministically from a set of explicitly declared inputs an
   real location. A link whose destination is not an input is followed as
   described above, so no existing declaration changes meaning.
   Inputs are copied, digest-verified,
-  and assigned the executable mode recorded in the action key; hard links are
-  forbidden because a task could mutate the live workspace through them.
+  and assigned the executable mode recorded in the action key; a hard link to
+  a file of the live workspace is forbidden because a task could mutate the
+  workspace through it. The one exception is a directory staged from the
+  store: a file of it that needs no mode of its own is a second name for the
+  store's blob, which is read-only, and the file is checked after the run (size,
+  modification time and inode, never its bytes). A task that wrote to one, as
+  its owner or as root, fails with the file named, and the blob is evicted so
+  that nothing is staged from it. Executables are copies. Where the file system
+  will not link, the file is copied and verified as before. Reflinks are not
+  used yet.
 
 3. Cache key
 

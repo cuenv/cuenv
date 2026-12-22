@@ -5,12 +5,13 @@
 //! digest identifies the entire input tree and is what an
 //! [`Action`](crate::message::Action) references as its `input_root_digest`.
 
-use crate::cas::Cas;
+use crate::cas::{Cas, Staged};
 use crate::digest::Digest;
 use crate::error::{Error, Result};
 use crate::links::{LinkPolicy, LinkSite};
 use crate::message::{Directory, DirectoryNode, FileNode, SymlinkNode, Tree};
 use crate::reapi::CanonicalMessage;
+use crate::shared::SharedFile;
 use async_recursion::async_recursion;
 use bazel_remote_apis::build::bazel::remote::execution::v2::{
     Directory as PbDirectory, Tree as PbTree,
@@ -175,6 +176,8 @@ impl<'store> TreeStore<'store> {
         }
         let writer = TreeWriter {
             store: *self,
+            sharing: Sharing::Never,
+            shared: Mutex::new(Vec::new()),
             embedded: Some(&children),
             root: destination,
             written: Mutex::new(Vec::new()),
@@ -201,9 +204,41 @@ impl<'store> TreeStore<'store> {
         root_digest: &Digest,
         destination: &Path,
     ) -> Result<Vec<WrittenLink>> {
+        self.write_input(root_digest, destination, Sharing::Never)
+            .await
+            .map(|staged| staged.links)
+    }
+
+    /// Write the input tree whose root [`Directory`] is `root_digest`, for a
+    /// task to read, with each file that needs no mode of its own a second
+    /// name for its blob when the store can give one.
+    ///
+    /// The files that are not copies come back in the result. The caller
+    /// checks them after the task has run with [`crate::sweep`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`materialize_input_tree`].
+    pub async fn stage_input(
+        &self,
+        root_digest: &Digest,
+        destination: &Path,
+    ) -> Result<StagedTree> {
+        self.write_input(root_digest, destination, Sharing::Allowed)
+            .await
+    }
+
+    async fn write_input(
+        &self,
+        root_digest: &Digest,
+        destination: &Path,
+        sharing: Sharing,
+    ) -> Result<StagedTree> {
         let dir = decode_directory(&self.cas.get(root_digest).await?)?;
         let writer = TreeWriter {
             store: *self,
+            sharing,
+            shared: Mutex::new(Vec::new()),
             embedded: None,
             root: destination,
             written: Mutex::new(Vec::new()),
@@ -218,7 +253,7 @@ impl<'store> TreeStore<'store> {
             },
         )
         .await?;
-        writer.into_links()
+        writer.into_staged()
     }
 }
 
@@ -361,6 +396,10 @@ fn reapi_name(entry: &fs::DirEntry) -> Result<String> {
 /// What a write needs: the store, and where child directories come from.
 struct TreeWriter<'writer> {
     store: TreeStore<'writer>,
+    /// Whether a file may be the store's own, under another name.
+    sharing: Sharing,
+    /// The files that are, so far.
+    shared: Mutex<Vec<SharedFile>>,
     /// The directory the whole tree is written to.
     root: &'writer Path,
     /// Links created so far.
@@ -370,11 +409,59 @@ struct TreeWriter<'writer> {
     embedded: Option<&'writer HashMap<Digest, Directory>>,
 }
 
+/// Whether a tree's files may share the store's blobs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sharing {
+    /// Every file is a copy of its own.
+    Never,
+    /// A file that needs no mode of its own may be a second name for its blob.
+    Allowed,
+}
+
+/// A tree written for a task to read: its links, and the files that are the
+/// store's own and must be checked afterwards.
+#[derive(Debug, Default)]
+pub struct StagedTree {
+    /// The links the tree holds.
+    pub links: Vec<WrittenLink>,
+    /// The files staged as second names for blobs, below the tree's root.
+    pub shared: Vec<SharedFile>,
+}
+
 impl TreeWriter<'_> {
-    fn into_links(self) -> Result<Vec<WrittenLink>> {
-        self.written
-            .into_inner()
-            .map_err(|_| Error::configuration("tree writer state was poisoned".to_string()))
+    fn into_staged(self) -> Result<StagedTree> {
+        let poisoned = || Error::configuration("tree writer state was poisoned".to_string());
+        Ok(StagedTree {
+            links: self.written.into_inner().map_err(|_| poisoned())?,
+            shared: self.shared.into_inner().map_err(|_| poisoned())?,
+        })
+    }
+
+    /// Write one file, as a second name for its blob when that is allowed.
+    async fn write_file(&self, file: &FileNode, destination: &Path) -> Result<()> {
+        if self.sharing == Sharing::Allowed && !file.is_executable {
+            let staged = self.store.cas.stage_file(&file.digest, destination).await?;
+            if staged == Staged::Linked {
+                let path = destination
+                    .strip_prefix(self.root)
+                    .map_err(|_| {
+                        Error::configuration(format!(
+                            "file outside tree: {}",
+                            destination.display()
+                        ))
+                    })?
+                    .to_path_buf();
+                let noted = SharedFile::note(path, destination, &file.digest)?;
+                self.shared
+                    .lock()
+                    .map_err(|_| {
+                        Error::configuration("tree writer state was poisoned".to_string())
+                    })?
+                    .push(noted);
+            }
+            return Ok(());
+        }
+        self.store.cas.get_to_file(&file.digest, destination).await
     }
 
     fn record_link(&self, at: &Path, target: &str) -> Result<()> {
@@ -427,11 +514,7 @@ async fn write_directory(
     for file in &directory.files {
         let destination = destination.join(safe_node_name(&file.name)?);
         refuse_link_at(&destination)?;
-        writer
-            .store
-            .cas
-            .get_to_file(&file.digest, &destination)
-            .await?;
+        writer.write_file(file, &destination).await?;
         #[cfg(unix)]
         if file.is_executable {
             use std::os::unix::fs::PermissionsExt;
@@ -1024,6 +1107,75 @@ mod tests {
         assert_eq!(
             fs::read_link(out.path().join("l")).unwrap(),
             Path::new("d/f")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_staged_tree_shares_files_that_need_no_mode_and_copies_the_rest() {
+        use std::os::unix::fs::MetadataExt;
+        let cas_root = TempDir::new().unwrap();
+        let cas = LocalCas::open(cas_root.path()).unwrap();
+        let plain = cas.put_bytes(b"plain").await.unwrap();
+        let tool = cas.put_bytes(b"#!/bin/sh").await.unwrap();
+        let root = Directory {
+            files: vec![
+                FileNode {
+                    name: "plain".into(),
+                    digest: plain.clone(),
+                    is_executable: false,
+                },
+                FileNode {
+                    name: "tool".into(),
+                    digest: tool.clone(),
+                    is_executable: true,
+                },
+            ],
+            symlinks: vec![SymlinkNode {
+                name: "l".into(),
+                target: "plain".into(),
+            }],
+            ..Directory::default()
+        };
+        let root_digest = cas
+            .put_bytes(&root.to_canonical_bytes().unwrap())
+            .await
+            .unwrap();
+
+        let out = TempDir::new().unwrap();
+        let staged = TreeStore::new(&cas, LinkPolicy::contained())
+            .stage_input(&root_digest, out.path())
+            .await
+            .unwrap();
+
+        assert_eq!(staged.links.len(), 1);
+        let shared: Vec<_> = staged.shared.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(shared, [PathBuf::from("plain")]);
+        let blob = |digest: &Digest| fs::metadata(cas.blob_path(digest).unwrap()).unwrap();
+        assert_eq!(
+            fs::metadata(out.path().join("plain")).unwrap().ino(),
+            blob(&plain).ino(),
+            "a file that needs no mode is the blob itself"
+        );
+        assert_ne!(
+            fs::metadata(out.path().join("tool")).unwrap().ino(),
+            blob(&tool).ino(),
+            "an executable has a mode of its own, so it is a copy"
+        );
+        assert_ne!(
+            fs::metadata(out.path().join("tool")).unwrap().mode() & 0o111,
+            0
+        );
+        assert_eq!(
+            blob(&tool).mode() & 0o111,
+            0,
+            "the blob of an executable is not made executable"
+        );
+        assert_eq!(
+            crate::sweep(&cas, out.path(), &staged.shared)
+                .await
+                .unwrap(),
+            Vec::<PathBuf>::new()
         );
     }
 

@@ -26,6 +26,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Debug)]
 pub struct ExecRoot {
     path: PathBuf,
+    /// Files staged as second names for blobs of the store, which the task
+    /// must not have written to; see [`ExecRoot::verify_staged`].
+    shared: std::sync::Mutex<Vec<cuenv_cas::SharedFile>>,
 }
 
 impl ExecRoot {
@@ -145,7 +148,10 @@ pub fn prepare(cache_root: &Path, action_digest: &str, inputs: &[HashedInput]) -
         }
     };
 
-    let root = ExecRoot { path };
+    let root = ExecRoot {
+        path,
+        shared: std::sync::Mutex::new(Vec::new()),
+    };
     for input in inputs.iter().filter(|input| !input.is_tree()) {
         let destination = safe_join(root.path(), &input.relative_path)?;
         if let Some(parent) = destination.parent() {
@@ -214,8 +220,8 @@ impl ExecRoot {
             // The directory may link to anything in the root, never above it.
             let policy = LinkPolicy::within_ancestors(input.relative_path.components().count());
             let store = TreeStore::new(cas, policy);
-            let written = match store.materialize_input(&digest, &destination).await {
-                Ok(written) => written,
+            let written = match store.stage_input(&digest, &destination).await {
+                Ok(staged) => staged,
                 Err(error) => {
                     // The directory is on disk, because a task of this run
                     // built or restored it, so a store that lost some of its
@@ -232,9 +238,19 @@ impl ExecRoot {
             };
             tree_links.extend(
                 written
+                    .links
                     .into_iter()
                     .map(|link| (input.relative_path.join(link.path), link.target)),
             );
+            self.shared
+                .lock()
+                .map_err(|_| Error::configuration("exec root state was poisoned"))?
+                .extend(
+                    written
+                        .shared
+                        .into_iter()
+                        .map(|file| file.under(&input.relative_path)),
+                );
         }
         for (at, target) in &tree_links {
             if cuenv_vcs::link_destination(at, target).is_none() {
@@ -255,6 +271,42 @@ impl ExecRoot {
     }
 }
 
+impl ExecRoot {
+    /// Check that the task wrote to none of the files that are the store's
+    /// own, and evict the blob of each it did.
+    ///
+    /// Staging a directory gives each of its plain files a second name for its
+    /// blob instead of a copy. A task that writes to one writes the blob, and
+    /// the next task to be staged from it would run on bytes the digest does
+    /// not describe, so a write is an error and the blob is gone from the
+    /// store before anything else can be staged from it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the first file written to.
+    pub async fn verify_staged(&self, cas: &dyn Cas) -> Result<()> {
+        let shared = std::mem::take(
+            &mut *self
+                .shared
+                .lock()
+                .map_err(|_| Error::configuration("exec root state was poisoned"))?,
+        );
+        let damaged = cuenv_cas::sweep(cas, self.path(), &shared)
+            .await
+            .map_err(|e| Error::configuration(e.to_string()))?;
+        match damaged.first() {
+            Some(first) => Err(Error::configuration(format!(
+                "the task wrote to '{}', a file of an input directory staged from the store \
+                 ({} in all); inputs are read-only, so write what the task produces to an output \
+                 path",
+                first.display(),
+                damaged.len()
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Put a directory's files back into the store from where it sits on disk,
 /// then stage it again.
 ///
@@ -264,7 +316,7 @@ async fn heal_from_disk(
     store: &TreeStore<'_>,
     input: &HashedInput,
     destination: &Path,
-) -> Result<Vec<cuenv_cas::WrittenLink>> {
+) -> Result<cuenv_cas::StagedTree> {
     let Some(root) = &input.tree else {
         return Err(Error::configuration("input is not a stored directory"));
     };
@@ -286,7 +338,7 @@ async fn heal_from_disk(
         )
     })?;
     store
-        .materialize_input(&rebuilt.root_directory_digest, destination)
+        .stage_input(&rebuilt.root_directory_digest, destination)
         .await
         .map_err(|e| Error::configuration(e.to_string()))
 }

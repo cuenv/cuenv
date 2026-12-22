@@ -568,6 +568,13 @@ impl TaskExecutor {
             .execute_task_with_retries(context, cache_handle.as_mut())
             .await?;
         let duration_ms = start.elapsed().as_millis();
+        // A file staged as a second name for a blob must be what it was
+        // before the outputs are read or anything is recorded.
+        if let Some(handle) = &cache_handle
+            && let Some(exec_root) = &handle.exec_root
+        {
+            exec_root.verify_staged(handle.cache.cas.as_ref()).await?;
+        }
 
         let resolved_outputs = if result.success {
             cache_handle
@@ -761,6 +768,11 @@ impl TaskExecutor {
         // Dropping the failed attempt's guard removes every undeclared write
         // it left behind. The next attempt starts from the same verified input
         // snapshot as the action key.
+        if let Some(previous) = &handle.exec_root {
+            // The failed attempt may have written to a file that is the
+            // store's own; the next attempt must not be staged from it.
+            previous.verify_staged(handle.cache.cas.as_ref()).await?;
+        }
         handle.exec_root.take();
         let exec_root = Self::prepare_exec_root(PrepareExecRootInput {
             name,
