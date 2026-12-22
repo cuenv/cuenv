@@ -111,7 +111,7 @@ mod tests {
     async fn a_file_nothing_wrote_to_is_intact() {
         let store = TempDir::new().unwrap();
         let root = TempDir::new().unwrap();
-        let cas = LocalCas::open(store.path()).unwrap();
+        let cas = LocalCas::open(store.path()).unwrap().without_reflinks();
         let (_, file) = shared_in(&cas, root.path(), b"content").await;
 
         assert_eq!(
@@ -124,7 +124,7 @@ mod tests {
     async fn a_blob_is_read_only_and_its_copy_is_not() {
         let store = TempDir::new().unwrap();
         let root = TempDir::new().unwrap();
-        let cas = LocalCas::open(store.path()).unwrap();
+        let cas = LocalCas::open(store.path()).unwrap().without_reflinks();
         let (digest, _) = shared_in(&cas, root.path(), b"content").await;
 
         let mode = fs::metadata(cas.blob_path(&digest).unwrap())
@@ -147,7 +147,7 @@ mod tests {
     async fn a_write_through_the_second_name_evicts_the_blob() {
         let store = TempDir::new().unwrap();
         let root = TempDir::new().unwrap();
-        let cas = LocalCas::open(store.path()).unwrap();
+        let cas = LocalCas::open(store.path()).unwrap().without_reflinks();
         let (digest, file) = shared_in(&cas, root.path(), b"content").await;
 
         // The owner (or root) can still write: make it so and do it.
@@ -167,7 +167,7 @@ mod tests {
     async fn a_file_replaced_by_another_leaves_the_blob_alone() {
         let store = TempDir::new().unwrap();
         let root = TempDir::new().unwrap();
-        let cas = LocalCas::open(store.path()).unwrap();
+        let cas = LocalCas::open(store.path()).unwrap().without_reflinks();
         let (digest, file) = shared_in(&cas, root.path(), b"content").await;
 
         fs::remove_file(root.path().join("staged")).unwrap();
@@ -184,7 +184,7 @@ mod tests {
     async fn a_blob_written_through_is_not_staged_again() {
         let store = TempDir::new().unwrap();
         let root = TempDir::new().unwrap();
-        let cas = LocalCas::open(store.path()).unwrap();
+        let cas = LocalCas::open(store.path()).unwrap().without_reflinks();
         let (digest, _) = shared_in(&cas, root.path(), b"content").await;
 
         // A task writes through its staged file, and before its sweep runs
@@ -202,7 +202,7 @@ mod tests {
     async fn a_blob_stored_before_blobs_were_sealed_is_checked_then_shared() {
         let store = TempDir::new().unwrap();
         let root = TempDir::new().unwrap();
-        let cas = LocalCas::open(store.path()).unwrap();
+        let cas = LocalCas::open(store.path()).unwrap().without_reflinks();
         let digest = cas.put_bytes(b"old").await.unwrap();
         let blob = cas.blob_path(&digest).unwrap();
         // As an older version left it: writable, with an ordinary time.

@@ -1115,7 +1115,7 @@ mod tests {
     async fn a_staged_tree_shares_files_that_need_no_mode_and_copies_the_rest() {
         use std::os::unix::fs::MetadataExt;
         let cas_root = TempDir::new().unwrap();
-        let cas = LocalCas::open(cas_root.path()).unwrap();
+        let cas = LocalCas::open(cas_root.path()).unwrap().without_reflinks();
         let plain = cas.put_bytes(b"plain").await.unwrap();
         let tool = cas.put_bytes(b"#!/bin/sh").await.unwrap();
         let root = Directory {

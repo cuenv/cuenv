@@ -193,6 +193,8 @@ pub trait Cas: Send + Sync {
 pub struct LocalCas {
     root: PathBuf,
     coordinated_reads: bool,
+    /// Whether a file may be cloned from a blob where the file system can.
+    reflinks: bool,
 }
 
 impl LocalCas {
@@ -210,7 +212,17 @@ impl LocalCas {
         Ok(Self {
             root,
             coordinated_reads: true,
+            reflinks: true,
         })
+    }
+
+    /// The same store, never cloning a file from a blob. Staging then shares
+    /// the blob by hard link, or copies it, on every file system, which is
+    /// what a test of either needs to see.
+    #[must_use]
+    pub fn without_reflinks(mut self) -> Self {
+        self.reflinks = false;
+        self
     }
 
     /// Read CAS data on behalf of maintenance, which coordinates its own locking.
@@ -218,6 +230,7 @@ impl LocalCas {
         Self {
             root: root.to_path_buf(),
             coordinated_reads: false,
+            reflinks: false,
         }
     }
 
@@ -302,32 +315,64 @@ impl LocalCas {
         }
     }
 
-    /// Give `destination` a second name for the blob at `blob`, which nothing
-    /// may write to from then on. `Ok(false)` when the file system will not.
-    ///
-    /// Only a sealed blob is shared (see [`Seal`]). One that is not, because
-    /// it was stored before blobs were sealed or because something wrote to
-    /// it, is read and checked against `digest` first, so a second task
-    /// staged while another has written through a shared file gets the bytes
-    /// the digest names or an error, never the damaged ones.
+    /// Whether the blob at `blob` is known to hold what `digest` names: it is
+    /// sealed (see [`Seal`]), or it has just been read and sealed. One that is
+    /// neither, because it was stored before blobs were sealed or because
+    /// something wrote to it, is hashed first, so a task staged while another
+    /// has written through a shared file gets the bytes the digest names or an
+    /// error, never the damaged ones. `Ok(false)` when it cannot be sealed,
+    /// and so cannot be trusted without reading it again.
     ///
     /// # Errors
     ///
     /// Returns a digest mismatch if the blob does not hold what its name says.
     #[cfg(unix)]
-    fn share(blob: &Path, digest: &Digest, destination: &Path) -> Result<bool> {
-        if !Seal::holds(blob) {
-            Self::verify_file(blob, digest)?;
-            if Seal::apply(blob).is_err() {
-                return Ok(false);
-            }
+    fn trusted(blob: &Path, digest: &Digest) -> Result<bool> {
+        if Seal::holds(blob) {
+            return Ok(true);
         }
-        Ok(fs::hard_link(blob, destination).is_ok())
+        Self::verify_file(blob, digest)?;
+        Ok(Seal::apply(blob).is_ok())
     }
 
     #[cfg(not(unix))]
-    fn share(_blob: &Path, _digest: &Digest, _destination: &Path) -> Result<bool> {
+    fn trusted(_blob: &Path, _digest: &Digest) -> Result<bool> {
         Ok(false)
+    }
+
+    /// Give `destination` a copy of `blob` that shares its blocks, where the
+    /// file system can (a reflink, on btrfs and xfs). The copy is its own file:
+    /// writing to it leaves the blob alone. `false` when it cannot, in which
+    /// case nothing was left at `destination`.
+    #[cfg(target_os = "linux")]
+    fn clone_blocks(blob: &Path, destination: &Path) -> bool {
+        let Ok(source) = fs::File::open(blob) else {
+            return false;
+        };
+        let Ok(target) = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+        else {
+            return false;
+        };
+        if rustix::fs::ioctl_ficlone(&target, &source).is_ok() {
+            return true;
+        }
+        drop(target);
+        let _ = fs::remove_file(destination);
+        false
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn clone_blocks(_blob: &Path, _destination: &Path) -> bool {
+        false
+    }
+
+    /// Give `destination` a second name for the blob at `blob`, which nothing
+    /// but its owner may write to. `false` when the file system will not.
+    fn share(blob: &Path, destination: &Path) -> bool {
+        fs::hard_link(blob, destination).is_ok()
     }
 
     /// Blobs are stored read-only; a copy of one is the caller's to change.
@@ -398,6 +443,9 @@ impl Cas for LocalCas {
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|e| Error::io(e, parent, "create_dir_all"))?;
         }
+        if self.reflinks && Self::trusted(&src, digest)? && Self::clone_blocks(&src, destination) {
+            return Self::make_writable(destination);
+        }
         fs::copy(&src, destination).map_err(|e| Error::io(e, destination, "copy"))?;
         Self::make_writable(destination)?;
         Self::verify_file(destination, digest)
@@ -418,8 +466,14 @@ impl Cas for LocalCas {
         }
         // A blob whose size is not its digest's is not shared: the copy below
         // reads it and says what is wrong.
-        if metadata.len() == digest.size_bytes && Self::share(&src, digest, destination)? {
-            return Ok(Staged::Linked);
+        if metadata.len() == digest.size_bytes && Self::trusted(&src, digest)? {
+            if self.reflinks && Self::clone_blocks(&src, destination) {
+                Self::make_writable(destination)?;
+                return Ok(Staged::Copied);
+            }
+            if Self::share(&src, destination) {
+                return Ok(Staged::Linked);
+            }
         }
         fs::copy(&src, destination).map_err(|e| Error::io(e, destination, "copy"))?;
         Self::make_writable(destination)?;
@@ -520,6 +574,42 @@ pub mod tests_support {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cloning_a_blob_makes_an_independent_file_or_leaves_nothing() {
+        use std::os::unix::fs::MetadataExt;
+        let store = tempfile::TempDir::new().unwrap();
+        let out = tempfile::TempDir::new().unwrap();
+        let cas = super::LocalCas::open(store.path()).unwrap();
+        let digest = super::Cas::put_bytes(&cas, b"blocks").await.unwrap();
+        let blob = cas.blob_path(&digest).unwrap();
+        let clone = out.path().join("clone");
+
+        if super::LocalCas::clone_blocks(&blob, &clone) {
+            assert_eq!(std::fs::read(&clone).unwrap(), b"blocks");
+            assert_ne!(
+                std::fs::metadata(&clone).unwrap().ino(),
+                std::fs::metadata(&blob).unwrap().ino(),
+                "a clone is a file of its own"
+            );
+        } else {
+            assert!(!clone.exists(), "a failed clone leaves nothing behind");
+        }
+    }
+
+    #[tokio::test]
+    async fn staging_yields_the_blob_whatever_the_file_system_can_do() {
+        let store = tempfile::TempDir::new().unwrap();
+        let out = tempfile::TempDir::new().unwrap();
+        let cas = super::LocalCas::open(store.path()).unwrap();
+        let digest = super::Cas::put_bytes(&cas, b"same").await.unwrap();
+        let staged = out.path().join("staged");
+        super::Cas::stage_file(&cas, &digest, &staged)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"same");
+    }
+
     use super::*;
     use tempfile::TempDir;
 

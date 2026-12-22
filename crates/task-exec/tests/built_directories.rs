@@ -84,7 +84,7 @@ impl Run {
 fn invocation(workspace: &Path, cache_root: &Path) -> cuenv_cas::Result<Run> {
     let hasher = Arc::new(Recording::new(workspace));
     let cache = TaskCacheConfig {
-        cas: Arc::new(LocalCas::open(cache_root)?),
+        cas: Arc::new(LocalCas::open(cache_root)?.without_reflinks()),
         action_cache: Arc::new(LocalActionCache::open(cache_root)?),
         vcs_hasher: hasher.clone(),
         vcs_hasher_root: workspace.to_path_buf(),

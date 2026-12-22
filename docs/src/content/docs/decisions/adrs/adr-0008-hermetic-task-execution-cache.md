@@ -111,9 +111,15 @@ Tasks must execute deterministically from a set of explicitly declared inputs an
   store's blob, which is read-only, and the file is checked after the run (size,
   modification time and inode, never its bytes). A task that wrote to one, as
   its owner or as root, fails with the file named, and the blob is evicted so
-  that nothing is staged from it. Executables are copies. Where the file system
-  will not link, the file is copied and verified as before. Reflinks are not
-  used yet.
+  that nothing is staged from it. Executables are copies. A blob is sealed when it
+  is stored (read-only, and a modification time whose nanoseconds no write
+  leaves behind), and one that is not sealed is hashed before it is shared,
+  cloned or copied, so a task staged while another has written through a
+  shared file gets the right bytes or an error; a task that shared the blob
+  fails as well and is not recorded. On Linux a file is first cloned from the
+  blob (a reflink) where the file system can, which is a file of its own and
+  needs neither the sweep nor a copy; where it cannot, the file is linked or
+  copied and verified as before.
 
 3. Cache key
 
