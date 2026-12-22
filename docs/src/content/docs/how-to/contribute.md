@@ -158,6 +158,11 @@ git push origin feature/my-new-feature
 - Fill out the PR template
 - Link any related issues
 
+Maintainers work on Tartan, where `main` lives and only takes pull requests.
+Tartan pushes every branch and tag on to GitHub. A pull request opened on
+GitHub is landed through Tartan. The settings are in `tartan.cue` at the root of
+the repository.
+
 ### Coding Standards
 
 #### Rust Code Style
