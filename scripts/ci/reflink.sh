@@ -22,4 +22,9 @@ mkfs.xfs -q -m reflink=1 "$image"
 sudo mount -o loop "$image" "$mount_point"
 sudo chown "$(id -u):$(id -g)" "$mount_point"
 
-CUENV_REFLINK_DIR="$mount_point" cargo test -p cuenv-cas --lib -- reflink
+# A runner has no toolchain of its own; the flake's shell has.
+run=()
+if ! command -v cargo >/dev/null 2>&1; then
+	run=(nix develop --accept-flake-config --command)
+fi
+CUENV_REFLINK_DIR="$mount_point" "${run[@]}" cargo test -p cuenv-cas --lib -- reflink

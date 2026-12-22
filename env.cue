@@ -305,6 +305,17 @@ schema.#Project & {
 				tasks: [_t.fuzz]
 			}
 
+			// The store clones blobs where the file system can (btrfs, xfs), which
+			// no runner has by default: this mounts xfs on a loop device and runs the
+			// store's own test there. It runs only when the store changes.
+			reflink: {
+				when: {
+					branch:      "main"
+					pullRequest: true
+				}
+				tasks: [_t.reflink]
+			}
+
 			// Pull requests validate x86_64 Linux only. macOS checks run after
 			// merge, and on demand for a branch that needs them sooner:
 			//   gh workflow run cuenv-darwin.yml --ref <branch>
@@ -674,6 +685,19 @@ schema.#Project & {
 				"crates/**",
 				"tools/fuzz/**",
 				"scripts/ci/fuzz.sh",
+			]
+		}
+
+		// Mounts a loop device, so it runs in the checkout: `inputs` only say what
+		// starts it.
+		reflink: schema.#Task & {
+			script:   _ @embed(file=scripts/ci/reflink.sh,type=text)
+			hermetic: false
+			inputs: [
+				"Cargo.toml",
+				"Cargo.lock",
+				"crates/cas/**",
+				"scripts/ci/reflink.sh",
 			]
 		}
 
