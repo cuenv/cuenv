@@ -1525,6 +1525,7 @@ dependencies = [
  "indexmap",
  "libc",
  "miette",
+ "mimalloc",
  "opentelemetry",
  "opentelemetry-http",
  "opentelemetry-otlp",

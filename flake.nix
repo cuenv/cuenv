@@ -331,7 +331,7 @@
         # default lld feature off stops rustc from asking for lld instead.
         # Wild links the same test binaries about twice as fast as lld, and the
         # check derivations link well over a hundred of them. Release builds
-        # (thin LTO, zig) and macOS keep their own linkers.
+        # (thin LTO, static musl) and macOS keep their own linkers.
         fastLinkerArgs = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           stdenv = p: pkgsUnstable.useWildLinker p.stdenv;
           CARGO_BUILD_RUSTFLAGS = "-C linker-features=-lld";
@@ -832,7 +832,6 @@
           cargo-deny
           cargo-audit
           cargo-cyclonedx
-          zig
           git
           gh
           jq
@@ -852,17 +851,16 @@
         ];
 
 
-        # Release binaries. They are built with zig against glibc 2.17 and the
-        # system loader, never against the Nix store, so they run on any Linux
-        # and are what `cuenv release` publishes. `cuenv release verify` runs
-        # on each result as its install check, which fails the build if the
-        # binary is tied to /nix/store.
+        # Linux release binaries. They are static musl executables: no ELF
+        # interpreter, no shared libraries and no glibc floor, so they run on
+        # any Linux of the right architecture and never touch /nix/store.
+        # `cuenv release verify` runs on each result as its install check,
+        # which fails the build if the binary is tied to /nix/store.
         releaseToolchain = pkgs.rust-bin.stable."1.100.0".default.override {
-          targets = [ "x86_64-unknown-linux-gnu" "aarch64-unknown-linux-gnu" ];
+          targets = [ "x86_64-unknown-linux-musl" "aarch64-unknown-linux-musl" ];
         };
         releaseCraneLib = (crane.mkLib pkgs).overrideToolchain releaseToolchain;
         releaseDepsCraneLib = pinDepsVersions { } releaseCraneLib;
-        releaseCargoZigbuild = pkgsUnstable.cargo-zigbuild.override { zig = pkgs.zig; };
         # Inspect the installed executable without running it, including cross builds.
         checkReleaseMetadata = ''
           ${pkgsUnstable.rust-audit-info}/bin/rust-audit-info "$out/bin/cuenv" |
@@ -873,71 +871,65 @@
         '';
         releaseTargets = {
           linux-x64 = {
-            rust = "x86_64-unknown-linux-gnu";
-            zig = "x86_64-linux-gnu.2.17";
-            goarch = "amd64";
+            rust = "x86_64-unknown-linux-musl";
+            cross = pkgs.pkgsCross.musl64;
           };
           linux-arm64 = {
-            rust = "aarch64-unknown-linux-gnu";
-            zig = "aarch64-linux-gnu.2.17";
-            goarch = "arm64";
+            rust = "aarch64-unknown-linux-musl";
+            cross = pkgs.pkgsCross.aarch64-multiplatform-musl;
           };
         };
         releaseBinary = arch: target:
           let
-            releaseCargoCommand = "cargo auditable zigbuild --release --locked --package cuenv --target ${target.rust}.2.17";
-            # Fixed paths: zig and cargo-zigbuild hand these to cargo (linker
-            # and C compiler wrappers, build script environment), and a path
-            # that changes per build makes every cached dependency stale.
-            # One directory per architecture: the x64 and arm64 builds run
-            # concurrently and would otherwise share (and race on) zig's
-            # cache files.
-            releaseZigEnv = ''
-              export ZIG_GLOBAL_CACHE_DIR=/tmp/cuenv-zig/${arch}/global ZIG_LOCAL_CACHE_DIR=/tmp/cuenv-zig/${arch}/local
-              export CARGO_ZIGBUILD_CACHE_DIR=/tmp/cuenv-zig/${arch}/zigbuild XDG_CACHE_HOME=/tmp/cuenv-zig/${arch}/xdg
-              mkdir -p /tmp/cuenv-zig/${arch}
-            '';
+            cc = target.cross.stdenv.cc;
+            ccBinary = "${cc}/bin/${cc.targetPrefix}cc";
+            rustEnvName = builtins.replaceStrings [ "-" ] [ "_" ] target.rust;
+            cargoEnvName = pkgs.lib.toUpper rustEnvName;
+            # Cargo links with the musl cross compiler, and the C code in
+            # dependencies (aws-lc-sys, mimalloc, SQLite) is built with it too.
+            releaseEnv = {
+              CARGO_BUILD_TARGET = target.rust;
+              "CARGO_TARGET_${cargoEnvName}_LINKER" = ccBinary;
+              "CC_${rustEnvName}" = ccBinary;
+              HOST_CC = "${pkgs.stdenv.cc}/bin/cc";
+            };
+            releaseNativeBuildInputs = [ pkgs.pkg-config pkgs.cmake pkgsUnstable.cargo-auditable cc ];
+            releaseCargoCommand = "cargo auditable build --release --locked --package cuenv";
             # Dependencies only, built from the version-pinned stand-in
             # workspace the host build uses, so the derivation (and its Cachix
             # entry) is the same for every release. The build scripts are not
             # needed to compile them.
-            releaseCargoArtifacts = releaseDepsCraneLib.buildDepsOnly (cargoArtifactsArgs // {
+            releaseCargoArtifacts = releaseDepsCraneLib.buildDepsOnly (cargoArtifactsArgs // releaseEnv // {
               pname = "cuenv-release-deps-${arch}";
               strictDeps = true;
-              nativeBuildInputs = [ pkgs.pkg-config pkgs.zig releaseCargoZigbuild pkgsUnstable.cargo-auditable ];
+              nativeBuildInputs = releaseNativeBuildInputs;
               doCheck = false;
-              buildPhaseCargoCommand = ''
-                ${releaseZigEnv}
-                ${releaseCargoCommand}
-              '';
+              buildPhaseCargoCommand = releaseCargoCommand;
             });
           in
-          releaseCraneLib.buildPackage {
+          releaseCraneLib.buildPackage (releaseEnv // {
             inherit src version;
             pname = "cuenv-release-${arch}";
             strictDeps = true;
-            nativeBuildInputs = [ pkgs.zig releaseCargoZigbuild pkgsUnstable.cargo-auditable ];
+            nativeBuildInputs = releaseNativeBuildInputs;
             cargoArtifacts = releaseCargoArtifacts;
             doInstallCargoArtifacts = false;
             doCheck = false;
             doNotPostBuildInstallCargoBinaries = true;
-            buildPhaseCargoCommand = ''
-              ${releaseZigEnv}
-              ${releaseCargoCommand}
-            '';
+            buildPhaseCargoCommand = releaseCargoCommand;
             installPhaseCommand = ''
               mkdir -p $out/bin
               install -m755 target/${target.rust}/release/cuenv $out/bin/cuenv
             '';
-            # Fixup would point the ELF interpreter into the Nix store, which
-            # is exactly what a release binary must never have.
+            # Fixup would rewrite the binary's loader and rpath into the Nix
+            # store, which is exactly what a release binary must never have.
             dontFixup = true;
             doInstallCheck = true;
             installCheckPhase = ''
               ${cuenv}/bin/cuenv release verify "$out/bin/cuenv"
               ${checkReleaseMetadata}
             '';
-          };
+          });
         # The macOS binary targets macOS 11, which nixpkgs' default (14) would
         # not, so it has its own dependency derivation and package, built with
         # the deployment target set. The one thing a release binary must not do

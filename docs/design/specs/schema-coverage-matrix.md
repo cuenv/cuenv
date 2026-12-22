@@ -195,7 +195,8 @@ realize the checkout's `.#cuenv` package on each runner and put its store path o
 `PATH`; they never compare binaries, because the derivation is not
 bit-reproducible. GitHub's release task builds portable artifacts separately
 from the Nix-native package; both use `[profile.release]` (thin LTO, 16 codegen
-units, `opt-level = "z"`). Portable Linux and macOS builds use
+units, `opt-level = "z"`). Portable Linux builds are static musl
+executables (no zig, no loader) and, with the macOS build, use
 `cargo auditable`. Their install checks read the embedded dependency graph
 and require the cuenv root package and the rscue evaluator.
 Hermetic tasks use cuenv's writable task `HOME`;
