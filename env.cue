@@ -307,14 +307,12 @@ schema.#Project & {
 
 			// The store clones blobs where the file system can (btrfs, xfs), which
 			// no runner has by default: this mounts xfs on a loop device and runs the
-			// store's own test there. It runs only when the store changes, on a
-			// GitHub-hosted runner: a Namespace runner has no loop devices.
+			// store's own test there. It runs only when the store changes.
 			reflink: {
 				when: {
 					branch:      "main"
 					pullRequest: true
 				}
-				provider: github: runner: "ubuntu-latest"
 				tasks: [_t.reflink]
 			}
 

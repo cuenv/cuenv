@@ -19,7 +19,17 @@ trap cleanup EXIT
 
 truncate -s 512M "$image"
 mkfs.xfs -q -m reflink=1 "$image"
-sudo mount -o loop "$image" "$mount_point"
+# A minimal VM image may ship the loop driver without its device nodes.
+if [ ! -e /dev/loop-control ]; then
+	sudo modprobe loop 2>/dev/null || true
+	[ -e /dev/loop-control ] || sudo mknod /dev/loop-control c 10 237
+fi
+device="$(sudo losetup --find --show "$image")" || {
+	echo "no loop device: $(ls /dev/loop* 2>&1 | tr '\n' ' ')" >&2
+	exit 1
+}
+trap 'sudo umount "$mount_point" 2>/dev/null || true; sudo losetup -d "$device" 2>/dev/null || true; rm -rf "$image" "$mount_point"' EXIT
+sudo mount "$device" "$mount_point"
 sudo chown "$(id -u):$(id -g)" "$mount_point"
 
 # A runner has no toolchain of its own; the flake's shell has.
