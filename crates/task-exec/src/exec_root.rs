@@ -795,35 +795,30 @@ fn check_links_resolve(root: &Path, inputs: &[HashedInput]) -> Result<()> {
 /// The file is cloned where the file system can share its blocks (a reflink,
 /// on btrfs and xfs) and copied where it cannot. A hard link would let the
 /// task write through to the workspace; a clone is a copy that happens to cost
-/// no I/O. Reading a clone back to hash it would cost what the clone saved, so
-/// when the source is provably the file that was hashed (its identity and
-/// timestamps are those of the read that produced the digest) the clone is
-/// taken to hold those bytes.
+/// no I/O. The staged bytes are read back and compared with the digest either
+/// way, because the source may have changed since it was hashed.
 fn place(input: &HashedInput, destination: &Path) -> Result<()> {
-    let verified = clone_or_copy(input, destination)?;
-    if !verified {
-        verify_staged(input, destination)?;
-    }
+    clone_or_copy(input, destination)?;
+    verify_staged(input, destination)?;
     normalize_executable(destination, input)?;
     Ok(())
 }
 
-/// Put the input at `destination`. Returns whether the bytes there are
-/// already known to be the ones that were hashed.
-fn clone_or_copy(input: &HashedInput, destination: &Path) -> Result<bool> {
+/// Put the input at `destination`.
+fn clone_or_copy(input: &HashedInput, destination: &Path) -> Result<()> {
     let stage = |e| Error::io_with_path("stage input into exec root", destination.to_path_buf(), e);
     #[cfg(target_os = "linux")]
-    if let Some(unchanged) = try_reflink(input, destination).map_err(stage)? {
-        return Ok(unchanged);
+    if try_reflink(input, destination).map_err(stage)? {
+        return Ok(());
     }
     std::fs::copy(&input.absolute_path, destination).map_err(stage)?;
-    Ok(false)
+    Ok(())
 }
 
-/// Clone the input's blocks into `destination`. `None` when the file system
+/// Clone the input's blocks into `destination`. `false` when the file system
 /// cannot, in which case nothing was left at `destination`.
 #[cfg(target_os = "linux")]
-fn try_reflink(input: &HashedInput, destination: &Path) -> std::io::Result<Option<bool>> {
+fn try_reflink(input: &HashedInput, destination: &Path) -> std::io::Result<bool> {
     let source = std::fs::File::open(&input.absolute_path)?;
     let source_metadata = source.metadata()?;
     let target = std::fs::OpenOptions::new()
@@ -836,13 +831,10 @@ fn try_reflink(input: &HashedInput, destination: &Path) -> std::io::Result<Optio
         // copy that follows starts from nothing.
         drop(target);
         std::fs::remove_file(destination)?;
-        return Ok(None);
+        return Ok(false);
     }
     target.set_permissions(source_metadata.permissions())?;
-    Ok(Some(cuenv_vcs::is_unchanged_since_hashed(
-        &source_metadata,
-        &input.sha256,
-    )))
+    Ok(true)
 }
 
 /// Read the staged file back and compare it with the resolved digest.

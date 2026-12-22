@@ -6,7 +6,6 @@
 //! [`WalkHasher`], walks the filesystem and, inside a git repository,
 //! leaves out what the repository's `.gitignore` files ignore.
 
-mod digests;
 pub mod error;
 pub mod hasher;
 mod ignored;
@@ -14,7 +13,6 @@ mod links;
 pub mod pattern;
 pub mod walker;
 
-pub use digests::is_unchanged_since_hashed;
 pub use error::{Error, Result};
 pub use hasher::{HashedInput, TreeRoot, VcsHasher};
 pub use ignored::ignored_directories;

@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::hasher::{HashedInput, VcsHasher};
 use crate::ignored::{Checkout, Kind, Rules, Verdict};
 use crate::links::link_text;
-use crate::{digests, pattern};
+use crate::pattern;
 use async_trait::async_trait;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use sha2::{Digest, Sha256};
@@ -18,7 +18,6 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 use tracing::{debug, trace};
 
 /// Name prefix of the transient directories cuenv creates inside a workspace
@@ -76,15 +75,6 @@ impl WalkHasher {
 
     fn hash_file(path: &Path) -> Result<(String, u64)> {
         let mut file = fs::File::open(path).map_err(|e| Error::io(e, path, "open"))?;
-        let before = file
-            .metadata()
-            .map_err(|e| Error::io(e, path, "metadata"))?;
-        // A file that has not been touched since it was last read has the
-        // digest it had then; see `crate::digests`.
-        if let Some(sha256) = digests::recall(&before) {
-            return Ok((sha256, before.len()));
-        }
-        let read_at = SystemTime::now();
         let mut hasher = Sha256::new();
         let mut buf: Box<[u8]> = vec![0u8; 64 * 1024].into_boxed_slice();
         let mut size: u64 = 0;
@@ -98,18 +88,7 @@ impl WalkHasher {
             hasher.update(&buf[..n]);
             size += n as u64;
         }
-        let sha256 = hex::encode(hasher.finalize());
-        if let Ok(after) = file.metadata() {
-            digests::remember(
-                &digests::Read {
-                    before: &before,
-                    after: &after,
-                    at: read_at,
-                },
-                &sha256,
-            );
-        }
-        Ok((sha256, size))
+        Ok((hex::encode(hasher.finalize()), size))
     }
 
     /// Whether `pattern` selects at least one file of the workspace.
