@@ -1,0 +1,12 @@
+name: probe-reflink
+on:
+  pull_request:
+    paths:
+    - scripts/ci/reflink.sh
+    - .github/workflows/probe-reflink.yml
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - run: scripts/ci/reflink.sh

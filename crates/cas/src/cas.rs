@@ -597,6 +597,44 @@ mod tests {
         }
     }
 
+    /// On a file system that can clone (`CUENV_REFLINK_DIR` names a directory
+    /// on one: CI mounts xfs on a loop device), a clone must succeed, be a
+    /// file of its own, and leave the blob alone when written to. Without the
+    /// variable there is nothing to check here.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_reflink_file_system_clones_a_blob_into_a_file_of_its_own() {
+        use std::os::unix::fs::MetadataExt;
+        let Some(dir) = std::env::var_os("CUENV_REFLINK_DIR") else {
+            return;
+        };
+        let dir = tempfile::TempDir::new_in(dir).unwrap();
+        let cas = super::LocalCas::open(dir.path().join("store")).unwrap();
+        let digest = super::Cas::put_bytes(&cas, &vec![7_u8; 1 << 20])
+            .await
+            .unwrap();
+        let blob = cas.blob_path(&digest).unwrap();
+
+        let staged = dir.path().join("staged");
+        let how = super::Cas::stage_file(&cas, &digest, &staged)
+            .await
+            .unwrap();
+        assert_eq!(how, super::Staged::Copied);
+        assert_ne!(
+            std::fs::metadata(&staged).unwrap().ino(),
+            std::fs::metadata(&blob).unwrap().ino()
+        );
+        // Not just a copy: the blocks are shared, so cloning cost no I/O.
+        let clone = dir.path().join("clone");
+        assert!(
+            super::LocalCas::clone_blocks(&blob, &clone),
+            "the file system refused to clone"
+        );
+        std::fs::write(&clone, b"changed").unwrap();
+        assert_eq!(std::fs::read(&blob).unwrap().len(), 1 << 20);
+        assert!(super::Cas::get(&cas, &digest).await.is_ok());
+    }
+
     #[tokio::test]
     async fn staging_yields_the_blob_whatever_the_file_system_can_do() {
         let store = tempfile::TempDir::new().unwrap();
