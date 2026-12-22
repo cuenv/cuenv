@@ -2,9 +2,12 @@
 set -euo pipefail
 
 # cargo-fuzz needs `cargo +nightly`, which only rustup's proxies
-# provide, so the flake's pinned toolchain stays untouched.
-if ! command -v rustup >/dev/null 2>&1; then
-	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+# provide, so the flake's pinned toolchain stays untouched. Tasks run with
+# their own writable HOME, and rustup's proxies look for their toolchains
+# under it, so rustup has to live there too: a `rustup` found on PATH
+# points at the host's home and fails here.
+if [[ ! -x "$HOME/.cargo/bin/rustup" ]]; then
+	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
 rustup toolchain install nightly --profile minimal
