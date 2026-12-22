@@ -32,9 +32,4 @@ trap 'sudo umount "$mount_point" 2>/dev/null || true; sudo losetup -d "$device" 
 sudo mount "$device" "$mount_point"
 sudo chown "$(id -u):$(id -g)" "$mount_point"
 
-# A runner has no toolchain of its own; the flake's shell has.
-run=()
-if ! command -v cargo >/dev/null 2>&1; then
-	run=(nix develop --accept-flake-config --command)
-fi
-CUENV_REFLINK_DIR="$mount_point" "${run[@]}" cargo test -p cuenv-cas --lib -- reflink
+CUENV_REFLINK_DIR="$mount_point" cargo test -p cuenv-cas --lib -- reflink

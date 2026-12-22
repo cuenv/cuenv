@@ -1,0 +1,26 @@
+# Hand-written on purpose: the store's reflink test needs a loop-mounted xfs,
+# and the Namespace runners that every generated pipeline uses cannot attach a
+# loop device. Generated workflows are `cuenv-*.yml`; this one is not.
+name: reflink
+on:
+  push:
+    branches:
+    - main
+    paths: &paths
+    - crates/cas/**
+    - Cargo.toml
+    - Cargo.lock
+    - scripts/ci/reflink.sh
+    - .github/workflows/reflink.yml
+  pull_request:
+    branches:
+    - main
+    paths: *paths
+permissions:
+  contents: read
+jobs:
+  reflink:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - run: scripts/ci/reflink.sh

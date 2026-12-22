@@ -119,7 +119,7 @@ Tasks must execute deterministically from a set of explicitly declared inputs an
   fails as well and is not recorded. On Linux a file is first cloned from the
   blob (a reflink) where the file system can, which is a file of its own and
   needs neither the sweep nor a copy; where it cannot, the file is linked or
-  copied and verified as before. The `reflink` CI pipeline loop-mounts an xfs image with reflink
+  copied and verified as before. The hand-written `reflink` workflow (GitHub-hosted runner; Namespace runners cannot attach loop devices) loop-mounts an xfs image with reflink
   enabled and runs the store's clone test on it, because no runner's default file system clones.
 
 3. Cache key
