@@ -25,7 +25,7 @@ Start with `docs/design/specs/schema-coverage-matrix.md`, then read the relevant
 - Hook integration tests should share `crates/cuenv/tests/hook_test_support` for temporary CUE module setup and approval; return `Result` from filesystem and command setup; use `Command::new(env!("CARGO_BIN_EXE_cuenv"))`; and fail on approval, execution, or prerequisite errors instead of treating them as passing tests.
 - `crates/cuenv/src/commands/hooks.rs` for CLI hook command orchestration; `crates/cuenv/src/commands/hooks/status.rs` for status/starship rendering; `crates/cuenv/src/commands/hooks/shell.rs` for `cuenv shell init` snippets. The shell export path lives in `crates/cuenv/src/commands/export/implementation.rs` and checks approval before starting hooks. Export performance regression tests should keep command execution behind shared `Result` helpers instead of reintroducing file-level unwrap/expect allowances.
 - `crates/ci/src/executor/hook_env.rs` for hook-backed environment assembly during CI task execution.
-- `crates/ci/src/executor/task_env.rs` for CI task env precedence and passthrough handling.
+- `crates/task-exec` (`TaskExecutor::apply_task_env`) for task env precedence and passthrough, in `cuenv task` and `cuenv ci` alike.
 - Interactive prompt and wait-progress CLI output is rendered in `crates/events/src/renderers/cli/interactive.rs`; keep approval-facing wording aligned there when prompt semantics change.
 
 Generation rules:
