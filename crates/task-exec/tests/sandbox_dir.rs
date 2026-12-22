@@ -501,24 +501,28 @@ async fn an_installed_package_keeps_its_layout_when_its_store_is_an_input() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_link_to_something_that_is_not_an_input_is_still_staged_as_a_copy() {
-    // Nothing declares the store, so there is nothing to link to. The package
-    // is the copy it always was, which is right for a task that needs only the
-    // package's own files.
+async fn a_link_to_something_that_is_not_an_input_is_an_error_not_a_copy() {
+    // Nothing declares the store, so there is nothing to link to. A copy of
+    // the package would be a layout nobody declared, so the task does not run.
     let workspace = TempDir::new().unwrap();
     let cache_root = TempDir::new().unwrap();
     isolated_install(workspace.path()).unwrap();
 
     let executor = build_executor(workspace.path(), cache_root.path()).unwrap();
     let task = sandboxed(
-        "test ! -L app/node_modules/pkg && cat app/node_modules/pkg/index.js",
+        "cat app/node_modules/pkg/index.js",
         &["app/node_modules/**"],
         &[],
     );
 
-    let result = executor.execute_task("copied", &task).await.unwrap();
-    assert!(result.success, "stderr: {}", result.stderr);
-    assert_eq!(result.stdout.trim(), "pkg");
+    let error = executor.execute_task("copied", &task).await.unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("app/node_modules/"), "{message}");
+    assert!(
+        message.contains("which is not one of the task's inputs"),
+        "{message}"
+    );
+    assert!(message.contains("outputFiles"), "{message}");
 }
 
 #[cfg(unix)]
@@ -623,12 +627,17 @@ async fn a_real_bun_isolated_install_runs_when_its_store_is_an_input() {
     assert!(result.success, "stderr: {}", result.stderr);
     assert_eq!(result.stdout.trim(), "pkg+leaf");
 
-    // Without the store there is nothing to link to: the package is a copy
-    // that cannot find `leaf`, which is the failure the docs describe.
+    // Without the store there is nothing to link to. The task does not run
+    // on a copy that cannot find `leaf`; it is told what to declare.
     let without_store = sandboxed(script, &["packages/app/**"], &[]);
-    let result = executor
+    let error = executor
         .execute_task("bun-copy", &without_store)
         .await
-        .unwrap();
-    assert!(!result.success, "a copy of the package has no `leaf`");
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("which is not one of the task's inputs"),
+        "{error}"
+    );
 }

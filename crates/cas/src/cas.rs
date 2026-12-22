@@ -20,6 +20,59 @@ pub enum Staged {
     Linked,
 }
 
+/// What marks a blob as untouched since it was verified.
+///
+/// A file staged as a second name for a blob is the blob: a write to it is a
+/// write to the store. The blob is therefore read-only, which stops anyone
+/// but its owner, and carries a modification time whose nanoseconds are
+/// [`Seal::NANOS`], which no write leaves behind: a write sets the time to
+/// when it happened. The seconds are the time of sealing, so that the grace
+/// window of [`crate::maintenance`] still means what it says. Checking a seal
+/// is one `stat`; a blob without one is hashed before it is shared.
+#[cfg(unix)]
+struct Seal;
+
+#[cfg(unix)]
+impl Seal {
+    /// The nanoseconds of the modification time of a sealed blob.
+    const NANOS: u32 = 777_777_777;
+
+    fn time() -> std::time::SystemTime {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        std::time::UNIX_EPOCH + std::time::Duration::new(now.as_secs(), Self::NANOS)
+    }
+
+    /// Whether `path` is read-only and carries the seal's time.
+    fn holds(path: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(metadata) = fs::metadata(path) else {
+            return false;
+        };
+        metadata.permissions().mode() & 0o222 == 0
+            && metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|since| since.subsec_nanos() == Self::NANOS)
+    }
+
+    /// Seal the blob at `path`, which has been checked.
+    fn apply(path: &Path) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o444))?;
+        fs::File::open(path)?.set_modified(Self::time())
+    }
+
+    /// Seal a file as it is written.
+    fn apply_to(file: &fs::File) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_modified(Self::time())?;
+        file.set_permissions(fs::Permissions::from_mode(0o444))
+    }
+}
+
 /// A content-addressed blob store.
 ///
 /// Implementations must be safe to use from multiple threads concurrently.
@@ -250,26 +303,31 @@ impl LocalCas {
     }
 
     /// Give `destination` a second name for the blob at `blob`, which nothing
-    /// may write to from then on. `false` when the file system will not.
+    /// may write to from then on. `Ok(false)` when the file system will not.
+    ///
+    /// Only a sealed blob is shared (see [`Seal`]). One that is not, because
+    /// it was stored before blobs were sealed or because something wrote to
+    /// it, is read and checked against `digest` first, so a second task
+    /// staged while another has written through a shared file gets the bytes
+    /// the digest names or an error, never the damaged ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns a digest mismatch if the blob does not hold what its name says.
     #[cfg(unix)]
-    fn share(blob: &Path, metadata: &fs::Metadata, destination: &Path) -> bool {
-        use std::os::unix::fs::PermissionsExt;
-        // A blob is read-only, so that writing through a second name fails
-        // for anyone but its owner. Blobs written before that was so are made
-        // so here.
-        if metadata.permissions().mode() & 0o222 != 0 {
-            let mut permissions = metadata.permissions();
-            permissions.set_mode(permissions.mode() & !0o222);
-            if fs::set_permissions(blob, permissions).is_err() {
-                return false;
+    fn share(blob: &Path, digest: &Digest, destination: &Path) -> Result<bool> {
+        if !Seal::holds(blob) {
+            Self::verify_file(blob, digest)?;
+            if Seal::apply(blob).is_err() {
+                return Ok(false);
             }
         }
-        fs::hard_link(blob, destination).is_ok()
+        Ok(fs::hard_link(blob, destination).is_ok())
     }
 
     #[cfg(not(unix))]
-    fn share(_blob: &Path, _metadata: &fs::Metadata, _destination: &Path) -> bool {
-        false
+    fn share(_blob: &Path, _digest: &Digest, _destination: &Path) -> Result<bool> {
+        Ok(false)
     }
 
     /// Blobs are stored read-only; a copy of one is the caller's to change.
@@ -296,12 +354,7 @@ impl LocalCas {
             fs::create_dir_all(parent).map_err(|e| Error::io(e, parent, "create_dir_all"))?;
         }
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            src.as_file()
-                .set_permissions(fs::Permissions::from_mode(0o444))
-                .map_err(|e| Error::io(e, src.path(), "set_permissions"))?;
-        }
+        Seal::apply_to(src.as_file()).map_err(|e| Error::io(e, src.path(), "seal"))?;
         match src.persist(dst) {
             Ok(_) => Ok(()),
             Err(error) => {
@@ -365,7 +418,7 @@ impl Cas for LocalCas {
         }
         // A blob whose size is not its digest's is not shared: the copy below
         // reads it and says what is wrong.
-        if metadata.len() == digest.size_bytes && Self::share(&src, &metadata, destination) {
+        if metadata.len() == digest.size_bytes && Self::share(&src, digest, destination)? {
             return Ok(Staged::Linked);
         }
         fs::copy(&src, destination).map_err(|e| Error::io(e, destination, "copy"))?;

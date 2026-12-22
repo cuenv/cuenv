@@ -179,4 +179,51 @@ mod tests {
         );
         assert!(cas.blob_path(&digest).unwrap().exists());
     }
+
+    #[tokio::test]
+    async fn a_blob_written_through_is_not_staged_again() {
+        let store = TempDir::new().unwrap();
+        let root = TempDir::new().unwrap();
+        let cas = LocalCas::open(store.path()).unwrap();
+        let (digest, _) = shared_in(&cas, root.path(), b"content").await;
+
+        // A task writes through its staged file, and before its sweep runs
+        // another task is staged from the same blob.
+        let staged = root.path().join("staged");
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(&staged, b"changed").unwrap();
+
+        let second = cas.stage_file(&digest, &root.path().join("second")).await;
+        assert!(second.is_err(), "damaged bytes were handed out: {second:?}");
+        assert!(!root.path().join("second").exists());
+    }
+
+    #[tokio::test]
+    async fn a_blob_stored_before_blobs_were_sealed_is_checked_then_shared() {
+        let store = TempDir::new().unwrap();
+        let root = TempDir::new().unwrap();
+        let cas = LocalCas::open(store.path()).unwrap();
+        let digest = cas.put_bytes(b"old").await.unwrap();
+        let blob = cas.blob_path(&digest).unwrap();
+        // As an older version left it: writable, with an ordinary time.
+        fs::set_permissions(&blob, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::File::open(&blob)
+            .unwrap()
+            .set_modified(SystemTime::now())
+            .unwrap();
+
+        let staged = cas
+            .stage_file(&digest, &root.path().join("staged"))
+            .await
+            .unwrap();
+        assert_eq!(staged, crate::cas::Staged::Linked);
+        assert_eq!(fs::metadata(&blob).unwrap().permissions().mode() & 0o222, 0);
+
+        // Damaged the same way, it is refused instead.
+        let other = cas.put_bytes(b"older").await.unwrap();
+        let other_blob = cas.blob_path(&other).unwrap();
+        crate::cas::tests_support::overwrite(&other_blob, b"damaged");
+        let refused = cas.stage_file(&other, &root.path().join("other")).await;
+        assert!(refused.is_err());
+    }
 }

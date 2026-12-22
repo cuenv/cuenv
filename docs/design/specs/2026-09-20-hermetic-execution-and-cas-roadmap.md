@@ -170,9 +170,9 @@ would restore (a stamp), and checks only the top-level blobs, healing a lost
 file from the workspace when the key still matches; a task reading an install's
 `outputFiles`, path or glob, is keyed on the stored digests (verified with a
 real Bun isolated install). A directory staged from the store shares the store's read-only blobs by hard
-link, with a post-run check that evicts a blob a task wrote through. Not yet
-done: reflinks, the undeclared-link error for walked inputs, and a hermetic
-built-in Bun install.
+link, with a post-run check that evicts a blob a task wrote through. A link in a walked input whose destination is not an input is now an error for
+a task in an execution root. Not yet done: reflinks and a hermetic built-in Bun
+install.
 **F15** *[fixed in phase 0]* — Neither the `Action` nor the `Command` blob was
 stored, so a cache miss could not be explained or diffed against the
 previous run.

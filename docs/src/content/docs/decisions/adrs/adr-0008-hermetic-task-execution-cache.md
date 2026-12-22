@@ -98,8 +98,11 @@ Tasks must execute deterministically from a set of explicitly declared inputs an
   directory) when what it points at is itself an input of the action, and the
   files copied through it are dropped: an isolated Bun or pnpm install is
   layout, not just files, since a package finds its dependencies beside its
-  real location. A link whose destination is not an input is followed as
-  described above, so no existing declaration changes meaning.
+  real location. A link whose destination is not an input fails a task that
+  runs in an execution root, naming the link, instead of being followed and
+  copied: the copy is a layout nobody declared. A task that runs in the
+  checkout keeps its real links. This changes the meaning of a declaration
+  that relied on the copy, which the error says how to fix.
   Inputs are copied, digest-verified,
   and assigned the executable mode recorded in the action key; a hard link to
   a file of the live workspace is forbidden because a task could mutate the

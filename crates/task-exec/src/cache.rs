@@ -23,7 +23,7 @@ use cuenv_core::environment::{ActionEnvironment, Environment};
 use cuenv_core::tasks::{Input, MappedInput};
 use cuenv_core::{Error, Result};
 use cuenv_events::CacheSkipReason;
-use cuenv_vcs::{HashedInput, VcsHasher, WalkOptions, preserve_covered_links};
+use cuenv_vcs::{HashedInput, Uncovered, VcsHasher, WalkOptions, preserve_covered_links};
 use globset::{Glob, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -329,7 +329,20 @@ pub async fn build_action_with_sandbox(
     }
     // Every input of the action is known now, so a link can be kept when
     // what it points at is one of them; see `cuenv_vcs::preserve_covered_links`.
-    let mut hashed = preserve_covered_links(hashed);
+    // A task staged into an execution root must have what a link points at,
+    // or it gets a copy it never declared.
+    let uncovered = if task.sandbox().uses_exec_root() {
+        Uncovered::Refuse
+    } else {
+        Uncovered::Follow
+    };
+    let mut hashed = preserve_covered_links(hashed, uncovered).map_err(|link| {
+        Error::configuration(format!(
+            "Task '{task_name}': {link}; declare what it points at: the task that builds it \
+             through `outputFiles`, a file of another project through `<pkg>.#Files`, or a file \
+             of the module through `schema.#ModuleFiles & {{paths: [...]}}`"
+        ))
+    })?;
     let input_root_digest = match build_input_root_digest(&hashed) {
         Ok(digest) => digest,
         Err(InputRootError::Collision(path)) => {

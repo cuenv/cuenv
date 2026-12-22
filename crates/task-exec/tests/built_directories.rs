@@ -675,7 +675,7 @@ async fn a_real_bun_install_is_built_once_and_read_without_walking_it() {
 
     let install = task(
         "bun install --linker isolated",
-        &["package.json", "vendor/**", "packages/*/package.json"],
+        &["package.json", "vendor/**", "packages/app/package.json"],
         &["node_modules", "packages/*/node_modules"],
     );
     let consumer = {
@@ -725,12 +725,13 @@ async fn a_real_bun_install_is_built_once_and_read_without_walking_it() {
         .execute_task("install", &install)
         .await
         .unwrap();
-    assert!(installed.success, "install: {}", installed.stderr);
+    assert!(installed.from_cache, "the install must be a cache hit");
     let again = second
         .executor
         .execute_task("test", &consumer)
         .await
         .unwrap();
+    assert!(again.from_cache, "the consumer must be a cache hit");
     assert_eq!(again.stdout.trim(), "pkg+leaf");
     for run in [&first, &second] {
         let walked = run.walked();
@@ -804,7 +805,10 @@ async fn a_task_that_writes_to_a_staged_file_fails_and_the_store_is_left_sound()
         )
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("the task wrote to"), "{error}");
+    assert!(
+        error.to_string().contains("changed while the task ran"),
+        "{error}"
+    );
 
     // The next task is staged from a store without that blob, puts it back
     // from the workspace, and reads what the install built.
@@ -815,4 +819,79 @@ async fn a_task_that_writes_to_a_staged_file_fails_and_the_store_is_left_sound()
         .unwrap();
     assert!(again.success, "{}", again.stderr);
     assert!(again.stdout.starts_with("dep\nmain"), "{}", again.stdout);
+}
+
+#[tokio::test]
+async fn a_task_staged_while_another_has_written_through_gets_the_right_bytes_or_none() {
+    let (workspace, cache_root) = project().unwrap();
+    let run = invocation(workspace.path(), cache_root.path()).unwrap();
+    run.executor
+        .execute_task("install", &install())
+        .await
+        .unwrap();
+
+    let file = "node_modules/.store/dep@1/node_modules/dep/index.js";
+    let writing = reading(&format!(
+        "chmod u+w {file} && echo changed > {file}; sleep 1"
+    ));
+    let writer = run.executor.execute_task("writer", &writing);
+    // Staged after the write and before the writer's check, from the same blob.
+    let reader = async {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let reading = reading(&format!("cat {file}"));
+        run.executor.execute_task("reader", &reading).await
+    };
+    let (written, read) = tokio::join!(writer, reader);
+
+    assert!(
+        written
+            .unwrap_err()
+            .to_string()
+            .contains("changed while the task ran")
+    );
+    let read = read.unwrap();
+    assert!(read.success, "{}", read.stderr);
+    assert_eq!(
+        read.stdout.trim(),
+        "dep",
+        "the reader saw the writer's bytes"
+    );
+}
+
+#[tokio::test]
+async fn a_task_staged_before_another_wrote_through_is_not_recorded() {
+    let (workspace, cache_root) = project().unwrap();
+    let run = invocation(workspace.path(), cache_root.path()).unwrap();
+    run.executor
+        .execute_task("install", &install())
+        .await
+        .unwrap();
+
+    let file = "node_modules/.store/dep@1/node_modules/dep/index.js";
+    let writing = reading(&format!(
+        "sleep 0.4; chmod u+w {file} && echo changed > {file}"
+    ));
+    // Both are staged from the same blob before either runs; the reader
+    // reads after the write.
+    let reader_task = reading(&format!("sleep 1; cat {file}; {PRINT_NONCE}"));
+    let (written, read) = tokio::join!(
+        run.executor.execute_task("writer", &writing),
+        run.executor.execute_task("reader", &reader_task)
+    );
+    assert!(written.is_err());
+    assert!(
+        read.unwrap_err()
+            .to_string()
+            .contains("changed while the task ran"),
+        "the reader saw the writer's bytes and must not succeed"
+    );
+
+    // Nothing of it was recorded: running it again runs it, on the right bytes.
+    let again = run
+        .executor
+        .execute_task("reader", &reader_task)
+        .await
+        .unwrap();
+    assert!(again.success, "{}", again.stderr);
+    assert!(again.stdout.starts_with("dep"), "{}", again.stdout);
 }

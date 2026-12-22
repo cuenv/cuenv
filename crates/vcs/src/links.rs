@@ -9,7 +9,12 @@
 //! its real location. A copy of either loses the layout.
 //!
 //! A link is kept when what it points at is itself an input of the action.
-//! Otherwise nothing could be linked to, and the link is followed as before.
+//! A link that something was selected through, and whose destination is not
+//! an input, is an error for a task that runs in an execution root: the task
+//! would see a copy of what the link points at, which is the layout-losing
+//! copy above, or fail on it later, and a key that does not say which
+//! is not a key. The error names the link; what it points at has to be
+//! declared.
 
 use crate::hasher::HashedInput;
 use std::collections::BTreeSet;
@@ -74,13 +79,21 @@ pub fn link_destination(link: &Path, text: &str) -> Option<PathBuf> {
 ///
 /// `inputs` is every input of one action, as walks that preserve links
 /// returned them: a link is listed next to the files it was followed to.
-/// A link that is kept replaces what its walk copied under its name; a link
-/// that is not kept is left out, and what was copied stays, so an action
-/// without the destination staged behaves as it always did.
-#[must_use]
-pub fn preserve_covered_links(inputs: Vec<HashedInput>) -> Vec<HashedInput> {
+/// A link that is kept replaces what its walk copied under its name.
+///
+/// # Errors
+///
+/// Returns the first link that files were selected through, in path order,
+/// whose destination is not an input, when `uncovered` is
+/// [`Uncovered::Refuse`]. With [`Uncovered::Follow`] such a link is left out
+/// and what was copied stays, so an action that is not staged into an
+/// execution root behaves as it always did.
+pub fn preserve_covered_links(
+    inputs: Vec<HashedInput>,
+    uncovered: Uncovered,
+) -> Result<Vec<HashedInput>, UncoveredLink> {
     if !inputs.iter().any(HashedInput::is_link) {
-        return inputs;
+        return Ok(inputs);
     }
     let (candidates, files): (Vec<_>, Vec<_>) = inputs.into_iter().partition(HashedInput::is_link);
     let candidate_paths: BTreeSet<&Path> = candidates
@@ -126,6 +139,11 @@ pub fn preserve_covered_links(inputs: Vec<HashedInput>) -> Vec<HashedInput> {
             .is_some_and(|destination| holds(&present, &destination, &candidate.relative_path));
         if selected && covered {
             kept.push(candidate);
+        } else if selected && uncovered == Uncovered::Refuse {
+            return Err(UncoveredLink {
+                link: candidate.relative_path,
+                target: text.to_string(),
+            });
         }
     }
 
@@ -142,8 +160,40 @@ pub fn preserve_covered_links(inputs: Vec<HashedInput>) -> Vec<HashedInput> {
         })
         .collect();
     result.extend(kept);
-    result
+    Ok(result)
 }
+
+/// What to do with a link whose destination is not an input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uncovered {
+    /// Follow it: the files it led to are inputs in its place.
+    Follow,
+    /// Refuse it.
+    Refuse,
+}
+
+/// A link that files were selected through, and whose destination is not an
+/// input of the action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncoveredLink {
+    /// The link, relative to the workspace root.
+    pub link: PathBuf,
+    /// Its text.
+    pub target: String,
+}
+
+impl std::fmt::Display for UncoveredLink {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "link '{}' points at '{}', which is not one of the task's inputs",
+            self.link.display(),
+            self.target
+        )
+    }
+}
+
+impl std::error::Error for UncoveredLink {}
 
 /// Whether anything at or beneath `destination` is present, other than at
 /// the link's own path.
@@ -232,7 +282,7 @@ mod tests {
             link("app/lib", "../shared/lib"),
             file("shared/lib/index.js"),
         ];
-        let result = preserve_covered_links(inputs);
+        let result = preserve_covered_links(inputs, Uncovered::Follow).unwrap();
         assert_eq!(
             paths(&result),
             vec!["app/lib -> ../shared/lib", "shared/lib/index.js"]
@@ -242,7 +292,7 @@ mod tests {
     #[test]
     fn a_link_to_something_that_is_not_an_input_is_followed_as_before() {
         let inputs = vec![file("app/lib/index.js"), link("app/lib", "../shared/lib")];
-        let result = preserve_covered_links(inputs);
+        let result = preserve_covered_links(inputs, Uncovered::Follow).unwrap();
         assert_eq!(paths(&result), vec!["app/lib/index.js"]);
     }
 
@@ -253,7 +303,7 @@ mod tests {
             link("bin/tool", "../lib/tool.js"),
             file("lib/tool.js"),
         ];
-        let result = preserve_covered_links(inputs);
+        let result = preserve_covered_links(inputs, Uncovered::Follow).unwrap();
         assert_eq!(
             paths(&result),
             vec!["bin/tool -> ../lib/tool.js", "lib/tool.js"]
@@ -263,7 +313,7 @@ mod tests {
     #[test]
     fn a_link_nothing_selected_through_is_not_an_input() {
         let inputs = vec![link("app/lib", "../shared/lib"), file("shared/lib/a.js")];
-        let result = preserve_covered_links(inputs);
+        let result = preserve_covered_links(inputs, Uncovered::Follow).unwrap();
         assert_eq!(paths(&result), vec!["shared/lib/a.js"]);
     }
 
@@ -278,13 +328,34 @@ mod tests {
             file("b/y"),
             link("b", "a"),
         ];
-        let result = preserve_covered_links(inputs);
+        let result = preserve_covered_links(inputs, Uncovered::Follow).unwrap();
         assert_eq!(paths(&result), vec!["a -> real", "b -> a", "real/x"]);
     }
 
     #[test]
     fn inputs_without_links_pass_through_untouched() {
         let inputs = vec![file("a"), file("b/c")];
-        assert_eq!(preserve_covered_links(inputs.clone()), inputs);
+        assert_eq!(
+            preserve_covered_links(inputs.clone(), Uncovered::Refuse).unwrap(),
+            inputs
+        );
+    }
+
+    #[test]
+    fn a_link_to_something_that_is_not_an_input_is_refused_when_asked() {
+        let inputs = vec![file("app/lib/index.js"), link("app/lib", "../shared/lib")];
+        let refused = preserve_covered_links(inputs, Uncovered::Refuse).unwrap_err();
+        assert_eq!(refused.link, PathBuf::from("app/lib"));
+        assert_eq!(refused.target, "../shared/lib");
+        assert_eq!(
+            refused.to_string(),
+            "link 'app/lib' points at '../shared/lib', which is not one of the task's inputs"
+        );
+    }
+
+    #[test]
+    fn a_link_nothing_selected_through_is_never_refused() {
+        let inputs = vec![link("app/lib", "../shared/lib"), file("shared/lib/a.js")];
+        assert!(preserve_covered_links(inputs, Uncovered::Refuse).is_ok());
     }
 }

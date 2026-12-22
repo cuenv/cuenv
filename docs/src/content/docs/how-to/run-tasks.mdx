@@ -971,18 +971,25 @@ The `"dir"` tier isolates relative workspace paths; it is not an OS security
 boundary. Absolute host paths and the network remain reachable. Remote cache
 uploads remain disabled until a strict platform sandbox closes those gaps.
 
-Symlinked inputs behave like Bazel's symlinked source files: the link is
-followed, the target's contents are hashed, and the task sees a regular file
-at the link's path. A symlinked file is followed wherever it points. A glob
-also descends through a symlinked directory that stays inside the workspace,
-such as a pnpm workspace link, but not one that leaves it, such as a `result`
-link from `nix build` — name a path through that link explicitly
-(`inputs: ["result/bin/tool"]`) when you do mean to depend on it. A dangling
-symlink is an error only when a pattern selects it, and a symlink cycle is
-not followed. Output symlinks are still rejected.
+A symlink that leaves the workspace is followed: the target's contents are
+hashed and the task sees a regular file at the link's path, as with Bazel's
+symlinked source files. A glob does not descend through a symlinked directory
+that leaves the workspace, such as a `result` link from `nix build` — name a
+path through that link explicitly (`inputs: ["result/bin/tool"]`) when you do
+mean to depend on it. A dangling symlink is an error only when a pattern selects
+it, and a symlink cycle is not followed. Output symlinks are rejected, except
+inside a directory the task declares as an output.
 
-A link that stays inside the workspace is kept as a link when what it points
-at is also an input of the task. That is what an installed `node_modules`
+A symlink that stays inside the workspace is a link in the execution root, so
+what it points at has to be there too. A task that selects files through such a
+link, and does not have what the link points at among its inputs, does not
+run: it is an error naming the link and where it points, instead of a copy the
+task never declared. Declare the destination as an input, through the
+producing task's `outputFiles`, `<pkg>.#Files`, or
+`schema.#ModuleFiles & {paths: [...]}`. A task with `hermetic: false` or
+`sandbox: "none"` runs in the checkout, where its links are the real ones.
+
+That is what an installed `node_modules`
 needs. Bun's isolated linker (the default for new workspaces) and pnpm link
 `node_modules/<package>` to a shared store at the workspace root, where the
 package's own dependencies are siblings of its real location, and link
@@ -1041,8 +1048,8 @@ a miss cheap on a large install: a task that needs to change a file of an
 installed directory must write it somewhere it owns, such as an output path.
 A task that writes through anyway (as root, or after `chmod`) fails with the
 file named, and the store drops that copy. Executables are copied. A path or glob that selects files below an installed
-directory, rather than the directory, is walked as before, and a link in it is
-kept when its destination is also an input and followed otherwise.
+directory, rather than the directory, is walked as before, and a link in it must
+have its destination among the inputs too.
 
 The built-in `#BunWorkspace` install task runs in the checkout
 (`hermetic: false`) and is not cached, so a task that depends on it does not

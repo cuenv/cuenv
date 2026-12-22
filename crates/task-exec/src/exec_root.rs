@@ -296,8 +296,9 @@ impl ExecRoot {
             .map_err(|e| Error::configuration(e.to_string()))?;
         match damaged.first() {
             Some(first) => Err(Error::configuration(format!(
-                "the task wrote to '{}', a file of an input directory staged from the store \
-                 ({} in all); inputs are read-only, so write what the task produces to an output \
+                "'{}' changed while the task ran ({} such files in all): it is a file of an input \
+                 directory staged from the store, written to by this task or by another that \
+                 shared it. Inputs are read-only, so write what a task produces to an output \
                  path",
                 first.display(),
                 damaged.len()
