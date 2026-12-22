@@ -13,9 +13,13 @@ export PATH="$HOME/.cargo/bin:$PATH"
 rustup toolchain install nightly --profile minimal
 cargo +nightly install cargo-fuzz --locked --version 0.13.2
 
-# libFuzzer needs the C++ runtime. The task's hermetic environment has no
-# library path for the toolchain's libstdc++, so link it statically.
-export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-static-libstdc++"
+# libFuzzer's C++ runtime is linked dynamically against the compiler's
+# libstdc++, which the task's hermetic environment does not put on the
+# loader path. Ask the compiler where it is.
+libstdcxx="$(cc -print-file-name=libstdc++.so.6)"
+if [[ "$libstdcxx" == /* ]]; then
+	export LD_LIBRARY_PATH="$(dirname "$(readlink -f "$libstdcxx")")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 
 seconds="${FUZZ_SECONDS:-120}"
 fuzz="--fuzz-dir tools/fuzz"
