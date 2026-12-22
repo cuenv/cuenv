@@ -596,12 +596,14 @@ Example: [`examples/ci-gh-models`](https://github.com/cuenv/cuenv/tree/main/exam
 
 These detect a `bun.lock` / `package-lock.json` and inject the dependency
 install (`bun install --frozen-lockfile` / `npm ci`) ahead of your own tasks, so
-you never declare the install step yourself.
+a task that runs in the checkout needs no install step of its own.
 
-The install runs in the checkout (`hermetic: false`) and a task that depends on
-it is not given `node_modules` as an input. A hermetic task that runs the
-installed tools must declare the install tree itself, including the shared
-store when Bun's isolated linker is in use; see
+The install runs in the checkout (`hermetic: false`) and is not cached, and a
+task that depends on it is not given `node_modules` as an input. A hermetic
+task that runs the installed tools needs an install task of its own whose
+`outputs` list the installed directories and that the consumer reads through
+`outputFiles`, which keeps an isolated layout's links intact and does not walk
+the install; see
 [Filesystem isolation](/how-to/run-tasks/#filesystem-isolation). Or run it with
 `hermetic: false`. Example:
 [`examples/ci-bun-workspace`](https://github.com/cuenv/cuenv/tree/main/examples/ci-bun-workspace).

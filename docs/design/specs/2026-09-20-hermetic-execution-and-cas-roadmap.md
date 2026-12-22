@@ -165,8 +165,13 @@ what the policy allows, no write through an existing link on restore); the
 executor captures them (with the output's root `Directory` digest recorded
 beside its `Tree`), names an output directory by that digest when a later task
 of the run reads it, and stages it from the store (issue 877 plan, stages 2 to
-3). Not yet done: skipping the rewrite and the per-blob integrity walk on a
-cache hit, and the Bun contributor.
+3). A cache hit no longer rewrites an output directory that is already what it
+would restore (a stamp), and checks only the top-level blobs, healing a lost
+file from the workspace when the key still matches; a task reading an install's
+`outputFiles`, path or glob, is keyed on the stored digests (verified with a
+real Bun isolated install). Not yet done: staging by reflink or hard link,
+the sweep that catches a write through a hard link, the undeclared-link error
+for walked inputs, and a hermetic built-in Bun install.
 **F15** *[fixed in phase 0]* — Neither the `Action` nor the `Command` blob was
 stored, so a cache miss could not be explained or diffed against the
 previous run.

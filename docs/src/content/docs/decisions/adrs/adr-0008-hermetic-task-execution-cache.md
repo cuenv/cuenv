@@ -82,7 +82,17 @@ Tasks must execute deterministically from a set of explicitly declared inputs an
   is staged from the store's blobs. A link the directory holds may leave it
   only as far as the working directory, and only to something the task
   declared: a link to anything else fails the task before it runs, naming the
-  link. A directory nothing in the run built is walked as before.
+  link. A directory nothing in the run built is walked as before. A task that
+  reads another task's `outputFiles` is keyed the same way, for an output that
+  is a path or a glob such as `packages/*/node_modules`, as long as the
+  pattern selected directories only; an output glob does not descend into a
+  directory it selected, and selecting a link itself is an error. A cache hit
+  leaves an output directory alone when a stamp, written when the directory
+  was last captured or restored, still names the tree the hit would restore,
+  and a hit checks only the blobs that name each stored directory, not every
+  file below it; a file the store has lost is found when the directory is
+  restored or staged, and is stored again from the workspace if the workspace
+  still holds the tree the key names.
   A link that stays inside the workspace is kept as a link (a REAPI
   `SymlinkNode` in the input root, with its text relative to its own
   directory) when what it points at is itself an input of the action, and the
