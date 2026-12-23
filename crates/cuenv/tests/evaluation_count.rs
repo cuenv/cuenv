@@ -57,10 +57,22 @@ fn copy_checkout(src: &Path, dst: &Path) -> TestResult {
     Ok(())
 }
 
+/// Run cuenv with debug logging in `project_root` and return its stderr.
+fn run_cuenv(project_root: &Path, home: &Path, args: &[&str]) -> TestResult<String> {
+    let mut cmd = clean_environment_command(env!("CARGO_BIN_EXE_cuenv"), home);
+    cmd.arg("-L").arg("debug");
+    cmd.args(args).current_dir(project_root);
+    Ok(String::from_utf8_lossy(&cmd.output()?.stderr).into_owned())
+}
+
 /// Run cuenv with debug logging in a copy of this repository
 /// and count module evaluations. The copy is the test's own: `cuenv sync`
 /// writes generated files, and tests that run it in the real checkout change
 /// it and race each other.
+///
+/// The command runs twice and the second run is counted. A first sync writes
+/// the gitignored `scripts.gen.cue`, and evaluates again to read it; a
+/// checkout that has already synced does not. The count belongs to the second.
 fn count_evaluate_module_calls_in_repo(args: &[&str]) -> TestResult<usize> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent() // crates
@@ -75,18 +87,8 @@ fn count_evaluate_module_calls_in_repo(args: &[&str]) -> TestResult<usize> {
     let home = scratch.path().join("home");
     std::fs::create_dir_all(&home)?;
 
-    let mut cmd = clean_environment_command(env!("CARGO_BIN_EXE_cuenv"), &home);
-    cmd.arg("-L").arg("debug");
-    cmd.args(args).current_dir(&project_root);
-
-    let output = cmd.output()?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    // Count occurrences of the module evaluation log message
-    // This message is logged at INFO level in cuengine::evaluate_module
-    let evaluations = stderr
-        .matches("Starting module-wide CUE evaluation")
-        .count();
+    run_cuenv(&project_root, &home, args)?;
+    let stderr = run_cuenv(&project_root, &home, args)?;
 
     // The exit status is not asserted: the infrastructure step of `sync`
     // downloads providers, which fails in an offline build sandbox after the
@@ -97,7 +99,12 @@ fn count_evaluate_module_calls_in_repo(args: &[&str]) -> TestResult<usize> {
         stderr.contains("Starting ignore file generation"),
         "cuenv {args:?} stopped before generating anything, so its evaluations say nothing: {stderr}"
     );
-    Ok(evaluations)
+
+    // Count occurrences of the module evaluation log message
+    // This message is logged at INFO level in cuengine::evaluate_module
+    Ok(stderr
+        .matches("Starting module-wide CUE evaluation")
+        .count())
 }
 
 /// Test that workspace sync (`-A`) uses one recursive workspace evaluation in this repo.
