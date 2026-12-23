@@ -1095,3 +1095,73 @@ fn test_contributor_secrets_provider_uses_resource_argument_secrets() {
     let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
     assert!(compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
 }
+
+fn project_pulling_scoped_values() -> Project {
+    let mut project = Project::new("test");
+    let task: Task = serde_json::from_value(serde_json::json!({
+        "command": "deploy",
+        "env": {
+            "API_URL": {
+                "cuenvScopedVar": true,
+                "default": "http://localhost",
+                "production": "https://api.example.com",
+            },
+            "TOKEN": {
+                "cuenvScopedVar": true,
+                "production": {"resolver": "onepassword", "ref": "op://vault/item/field"},
+            },
+        },
+    }))
+    .unwrap();
+    project
+        .tasks
+        .insert("deploy".to_string(), TaskNode::Task(Box::new(task)));
+    project
+}
+
+fn compile_for_environment(
+    project: Project,
+    environment: Option<&str>,
+) -> crate::ir::IntermediateRepresentation {
+    let options = CompilerOptions {
+        pipeline: Some(cuenv_core::ci::Pipeline {
+            environment: environment.map(str::to_string),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    Compiler::with_options(project, options).compile().unwrap()
+}
+
+#[test]
+fn test_scoped_task_env_is_lowered_for_the_pipeline_environment() {
+    let local = compile_for_environment(project_pulling_scoped_values(), None);
+    assert_eq!(
+        local.tasks[0].env.get("API_URL").map(String::as_str),
+        Some("http://localhost")
+    );
+    // A secret has no value to write into a workflow.
+    assert!(!local.tasks[0].env.contains_key("TOKEN"));
+
+    let production = compile_for_environment(project_pulling_scoped_values(), Some("production"));
+    assert_eq!(
+        production.tasks[0].env.get("API_URL").map(String::as_str),
+        Some("https://api.example.com")
+    );
+}
+
+#[test]
+fn test_contributor_secrets_provider_counts_a_pulled_scoped_secret_for_its_environment() {
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    let compiler = Compiler::new(project_pulling_scoped_values());
+
+    let mut production = super::test_ir();
+    production.tasks = compile_for_environment(project_pulling_scoped_values(), None).tasks;
+    production.pipeline.environment = Some("production".to_string());
+    assert!(compiler.cue_contributor_is_active(&contributor, &production));
+
+    // The secret is the production key of the value: staging never reads it.
+    let mut staging = production.clone();
+    staging.pipeline.environment = Some("staging".to_string());
+    assert!(!compiler.cue_contributor_is_active(&contributor, &staging));
+}
