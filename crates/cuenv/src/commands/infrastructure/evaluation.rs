@@ -1300,7 +1300,13 @@ mod tests {
         )?;
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         // `infrastructure.cue` and the definitions its state token uses.
-        for file in ["infrastructure.cue", "env.cue", "secrets.cue", "policy.cue"] {
+        for file in [
+            "infrastructure.cue",
+            "env.cue",
+            "secrets.cue",
+            "policy.cue",
+            "scoped.cue",
+        ] {
             std::fs::copy(
                 repository.join("schema").join(file),
                 directory.path().join("schema").join(file),
