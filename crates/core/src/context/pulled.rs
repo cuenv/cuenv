@@ -53,6 +53,30 @@ pub struct Pulled<'a> {
     pub directory: &'a Path,
 }
 
+/// What a consumer's scoped values are selected with: the selected
+/// environment and the contexts active for the consumer. The git facts are
+/// detected only when the project defines contexts.
+///
+/// # Errors
+///
+/// Returns an error if a context filter cannot be read.
+pub fn scope_for(
+    definitions: &HashMap<String, ContextDefinition>,
+    environment: Option<&str>,
+    consumer: Consumer<'_>,
+    directory: &Path,
+) -> Result<ScopeSelection> {
+    let contexts = if definitions.is_empty() {
+        Vec::new()
+    } else {
+        active_contexts(definitions, &Facts::detect(directory), consumer)?
+    };
+    Ok(ScopeSelection {
+        environment: environment.map(str::to_string),
+        contexts,
+    })
+}
+
 impl Pulled<'_> {
     /// What the pulled values are selected with. The git facts are detected
     /// only when a pulled value is scoped and the project defines contexts.
@@ -65,19 +89,18 @@ impl Pulled<'_> {
             .env
             .values()
             .any(|value| matches!(value, EnvValue::Scoped(_)));
-        let contexts = if scoped && !self.definitions.is_empty() {
-            active_contexts(
-                self.definitions,
-                &Facts::detect(self.directory),
-                self.consumer,
-            )?
-        } else {
-            Vec::new()
-        };
-        Ok(ScopeSelection {
-            environment: self.environment.map(str::to_string),
-            contexts,
-        })
+        if !scoped {
+            return Ok(ScopeSelection {
+                environment: self.environment.map(str::to_string),
+                contexts: Vec::new(),
+            });
+        }
+        scope_for(
+            self.definitions,
+            self.environment,
+            self.consumer,
+            self.directory,
+        )
     }
 
     /// Select, then resolve the pulled values, returning them with the

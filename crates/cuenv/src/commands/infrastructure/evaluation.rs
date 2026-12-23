@@ -613,20 +613,25 @@ fn select_infrastructure(
             None
         }
     };
-    Infrastructure::select(value, environment).map_err(|error| match error {
-        InfrastructureSelectionError::UnknownEnvironment { requested, .. } => unknown_environment(
-            context.project_name,
-            &requested,
-            context.declared_environments,
-        ),
-        other @ (InfrastructureSelectionError::NotAnObject { .. }
-        | InfrastructureSelectionError::ProviderEnvironmentNotSet { .. }) => {
-            CliError::config(other.to_string())
+    Infrastructure::select_for(value, environment, context.request.environment).map_err(|error| {
+        match error {
+            InfrastructureSelectionError::UnknownEnvironment { requested, .. } => {
+                unknown_environment(
+                    context.project_name,
+                    &requested,
+                    context.declared_environments,
+                )
+            }
+            other @ (InfrastructureSelectionError::NotAnObject { .. }
+            | InfrastructureSelectionError::ProviderEnvironmentNotSet { .. }
+            | InfrastructureSelectionError::ScopedConflict(_)) => {
+                CliError::config(other.to_string())
+            }
+            _ => CliError::config_with_help(
+                "invalid `infrastructure` configuration",
+                PRIVATE_CUE_DIAGNOSTIC_HELP,
+            ),
         }
-        _ => CliError::config_with_help(
-            "invalid `infrastructure` configuration",
-            PRIVATE_CUE_DIAGNOSTIC_HELP,
-        ),
     })
 }
 

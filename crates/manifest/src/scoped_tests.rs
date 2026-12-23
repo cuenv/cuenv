@@ -148,3 +148,78 @@ fn scoped_arms_are_simple_values() {
     };
     assert_eq!(value.default, Some(EnvValueSimple::Int(3)));
 }
+
+mod in_json {
+    use super::super::{contains_scoped, passthrough_names, select_in_json};
+    use crate::environment::EnvSelection;
+    use serde_json::json;
+
+    fn state() -> serde_json::Value {
+        json!({"s3": {
+            "region": "auto",
+            "bucket": {"cuenvScopedVar": true, "default": "dev", "production": "prod"},
+            "accessKeyId": {
+                "cuenvScopedVar": true,
+                "default": {"cuenvPassthrough": true, "name": "READ_KEY"},
+                "apply": {"cuenvPassthrough": true, "name": "WRITE_KEY"},
+            },
+            "sessionToken": {"cuenvScopedVar": true, "production": "token"},
+        }})
+    }
+
+    fn select(environment: Option<&str>, contexts: &[&str]) -> serde_json::Value {
+        let contexts: Vec<String> = contexts.iter().map(ToString::to_string).collect();
+        let mut value = state();
+        select_in_json(
+            &mut value,
+            EnvSelection {
+                environment,
+                contexts: &contexts,
+            },
+        )
+        .unwrap();
+        value
+    }
+
+    #[test]
+    fn defaults_apply_without_a_selection() {
+        let value = select(None, &[]);
+        assert_eq!(value["s3"]["bucket"], "dev");
+        assert_eq!(value["s3"]["accessKeyId"]["name"], "READ_KEY");
+        assert!(value["s3"].get("sessionToken").is_none());
+        assert!(!contains_scoped(&value));
+    }
+
+    #[test]
+    fn an_environment_and_a_context_each_pick_their_key() {
+        let value = select(Some("production"), &["apply"]);
+        assert_eq!(value["s3"]["bucket"], "prod");
+        assert_eq!(value["s3"]["accessKeyId"]["name"], "WRITE_KEY");
+        assert_eq!(value["s3"]["sessionToken"], "token");
+    }
+
+    #[test]
+    fn two_active_contexts_with_a_key_each_conflict() {
+        let mut value = json!({"a": {"cuenvScopedVar": true, "apply": "x", "plan": "y"}});
+        let contexts = vec!["apply".to_string(), "plan".to_string()];
+        let error = select_in_json(
+            &mut value,
+            EnvSelection {
+                environment: None,
+                contexts: &contexts,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.contexts, ["apply", "plan"]);
+    }
+
+    #[test]
+    fn passthrough_names_are_read_from_every_arm() {
+        let mut names = Vec::new();
+        passthrough_names(&state(), &mut names);
+        names.sort();
+        assert_eq!(names, ["READ_KEY", "WRITE_KEY"]);
+        assert!(contains_scoped(&state()));
+        assert!(!contains_scoped(&json!({"a": "b"})));
+    }
+}

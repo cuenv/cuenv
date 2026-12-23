@@ -5,12 +5,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cuenv_core::context::{Consumer, Facts, Overrides, Pulled, Selection, select_scoped};
+use cuenv_core::context::{
+    Consumer, Facts, Overrides, Pulled, Selection, scope_for, select_scoped,
+};
+use cuenv_core::environment::ScopeSelection;
 use cuenv_infrastructure::StateStore;
 use cuenv_infrastructure::secrets::{SecretFailure, SecretReference, SecretResolver, Secrets};
 use cuenv_manifest::environment::EnvValue;
 use cuenv_manifest::manifest::{
-    InfrastructurePolicyAction, InfrastructureState, ProviderEnvironment, StateToken,
+    InfrastructurePolicyAction, InfrastructureSelectionError, InfrastructureState,
+    ProviderEnvironment, StateToken,
 };
 use cuenv_manifest::secrets::Secret;
 
@@ -93,6 +97,7 @@ pub(super) async fn resolve(
         .chain(configured_state.context_tokens())
         .filter_map(StateToken::passthrough_variable)
         .map(str::to_string)
+        .chain(target.infrastructure.scoped_state_passthrough_variables())
         .collect();
     // The state backend's credentials are resolved first and on their own:
     // the store is connected before any other project secret is resolved.
@@ -163,6 +168,25 @@ pub(super) async fn resolve(
     })
 }
 
+/// What the scoped values of the state are selected with for `action`; `None`
+/// when the state holds none.
+fn state_scope(
+    action: InfrastructurePolicyAction,
+    target: &Target,
+) -> Result<Option<ScopeSelection>, CliError> {
+    if target.infrastructure.scoped_state.is_none() {
+        return Ok(None);
+    }
+    scope_for(
+        &target.contexts,
+        target.environment.as_deref(),
+        Consumer::Infrastructure(action),
+        &target.project_directory,
+    )
+    .map(Some)
+    .map_err(|error| CliError::config(error.to_string()))
+}
+
 /// The state backend with the credentials `action` uses: those of the active
 /// context when `infrastructure.state.s3.context` names it, the backend's
 /// own otherwise. Facts are detected only when a context has credentials.
@@ -170,6 +194,23 @@ pub(super) fn state_for_contexts(
     action: InfrastructurePolicyAction,
     target: &Target,
 ) -> Result<Cow<'_, InfrastructureState>, CliError> {
+    if let Some(scope) = state_scope(action, target)? {
+        let selected = target
+            .infrastructure
+            .state_in(&scope)
+            .map_err(|error| match error {
+                InfrastructureSelectionError::ScopedConflict(conflict) => {
+                    CliError::config(format!("`infrastructure.state`: {conflict}"))
+                }
+                _ => CliError::config_with_help(
+                    "invalid `infrastructure.state` for this command",
+                    "Give every required state field a `default`, or a key for each environment and context a command can run with.",
+                ),
+            })?;
+        if let Some(selected) = selected {
+            return Ok(Cow::Owned(selected));
+        }
+    }
     let state = &target.infrastructure.state;
     let InfrastructureState::S3(s3) = state else {
         return Ok(Cow::Borrowed(state));

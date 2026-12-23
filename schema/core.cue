@@ -103,5 +103,12 @@ package schema
 				}
 			}
 		}
+		if infrastructure != _|_ if infrastructure.state != _|_ {
+			for b, backend in infrastructure.state for f, v in backend if (v & {cuenvScopedVar: true, ...}) != _|_ {
+				for k, _ in v if k != "default" && k != "cuenvScopedVar" && environments[k] == _|_ && contexts[k] == _|_ {
+					(b): (f): (k): error("infrastructure.state.\(b).\(f): `\(k)` is not a declared environment or context")
+				}
+			}
+		}
 	}
 }
