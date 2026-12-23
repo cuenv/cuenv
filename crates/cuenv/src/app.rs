@@ -239,10 +239,12 @@ const fn requires_async_runtime(cli: &cli::Cli) -> bool {
             // (shell prompt integration requires sub-10ms response time)
             cli::Commands::Version { .. }
             | cli::Commands::Info { .. }
+            | cli::Commands::Audit { .. }
             | cli::Commands::Completions { .. }
             | cli::Commands::Changeset { .. }
             | cli::Commands::Secrets { .. }
             | cli::Commands::Export { .. }
+            | cli::Commands::Migrate { .. }
             | cli::Commands::Fmt { .. } => false,
             cli::Commands::Shell { subcommand } => match subcommand {
                 cli::ShellCommands::Init { .. }
@@ -285,6 +287,7 @@ const fn requires_async_runtime(cli: &cli::Cli) -> bool {
             | cli::Commands::Ps { .. }
             | cli::Commands::Restart { .. }
             | cli::Commands::Infrastructure { .. }
+            | cli::Commands::Query { .. }
             | cli::Commands::Cache { .. } => true,
             // Tools commands - download/activate need async, list is sync
             cli::Commands::Tools { subcommand } => match subcommand {
@@ -396,12 +399,13 @@ pub fn warn_for_schema_cli_mismatch(command: &Command) -> Result<(), CliError> {
 }
 
 fn should_precheck_schema_cli_mismatch(command: &Command) -> bool {
-    matches!(command, Command::Info { .. })
+    matches!(command, Command::Info { .. } | Command::Audit { .. })
 }
 
 fn cue_module_command_path(command: &Command) -> Option<&str> {
     match command {
-        Command::Info { path, .. } => path.as_deref().or(Some(".")),
+        Command::Info { path, .. } | Command::Audit { path, .. } => path.as_deref().or(Some(".")),
+        Command::Query(request) => Some(request.path.as_str()),
         Command::Version { .. }
         | Command::EnvRecover { .. }
         | Command::EnvPrint { .. }
@@ -417,6 +421,7 @@ fn cue_module_command_path(command: &Command) -> Option<&str> {
         | Command::Task { .. }
         | Command::Sync { .. }
         | Command::Fmt { .. }
+        | Command::MigrateEnv { .. }
         | Command::Build { .. }
         | Command::Up { .. }
         | Command::Down { .. }
@@ -463,20 +468,40 @@ async fn run(policy: RunPolicy, events: Option<TaskEvents>) -> i32 {
         InterruptPolicy::Command => Box::pin(real_main(events)).await,
         // Use biased select to prefer signal handling over normal completion
         // This ensures cleanup runs even if the child process exits simultaneously
-        InterruptPolicy::Process => tokio::select! {
-            biased;
+        InterruptPolicy::Process => {
+            let main = real_main(events);
+            tokio::pin!(main);
+            tokio::select! {
+                biased;
 
-            () = stop_requested() => {
-                // Terminate all child processes gracefully before exiting
-                let registry = cuenv_task_exec::global_registry();
-                registry.terminate_all(std::time::Duration::from_secs(5)).await;
+                () = stop_requested() => {
+                    // A run with cleanups to do is asked to stop, not ended:
+                    // it stops its tasks and runs the cleanups that are due.
+                    // A second interrupt ends the process as an interrupt
+                    // always has.
+                    if cuenv_task_exec::interrupt::request_all() > 0 {
+                        tokio::select! {
+                            biased;
+                            () = stop_requested() => {}
+                            _ = &mut main => {}
+                        }
+                    }
+                    // Terminate all child processes gracefully before exiting
+                    let registry = cuenv_task_exec::global_registry();
+                    registry.terminate_all(std::time::Duration::from_secs(5)).await;
 
-                // Clean up terminal state to prevent escape sequence garbage
-                cleanup_terminal();
-                return EXIT_INTERRUPTED;
+                    // Output the renderer holds until its task ends is printed
+                    // now: an interrupted run must not lose it.
+                    cuenv_events::emit_shutdown!();
+                    cuenv_events::wait_for_cli_renderer(std::time::Duration::from_secs(2)).await;
+
+                    // Clean up terminal state to prevent escape sequence garbage
+                    cleanup_terminal();
+                    return EXIT_INTERRUPTED;
+                }
+                result = &mut main => result,
             }
-            result = real_main(events) => result,
-        },
+        }
     };
     match result {
         Ok(()) => EXIT_OK,
@@ -744,7 +769,12 @@ async fn initialize_cli_and_tracing() -> Result<InitResult, CliError> {
         drop(receiver);
         None
     } else {
-        // CLI mode: pretty-print events to terminal
+        // CLI mode: pretty-print events to terminal. Only here do tasks
+        // choose how their output is printed.
+        cuenv_events::enable_output_styles();
+        if let Some(style) = requested_output_style(&cli) {
+            cuenv_events::force_output_style(style);
+        }
         let renderer = CliRenderer::new();
         Some(tokio::spawn(async move {
             renderer.run(receiver).await;
@@ -755,6 +785,15 @@ async fn initialize_cli_and_tracing() -> Result<InitResult, CliError> {
         cli,
         renderer_handle,
     })
+}
+
+/// The `--output-style` of the command, if it has the flag and it was given.
+const fn requested_output_style(cli: &cli::Cli) -> Option<cuenv_events::OutputStyle> {
+    match &cli.command {
+        Some(cli::Commands::Task { output_style, .. }) => *output_style,
+        Some(cli::Commands::Ci(args)) => args.output_style,
+        _ => None,
+    }
 }
 
 /// Where JSON events go in `--json` mode.

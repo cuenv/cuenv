@@ -303,6 +303,17 @@ impl Compiler {
         })
     }
 
+    /// A job that runs the command itself has no cuenv to list the changed
+    /// files, so a task that takes them as arguments cannot run that way.
+    fn reject_changed_files_args(id: &str, task: &Task) -> Result<(), CompilerError> {
+        if cuenv_core::tasks::has_changed_files(&task.args) {
+            return Err(CompilerError::InvalidTaskStructure(format!(
+                "Task '{id}' sets ci.github.execution to \"direct\", but only cuenv can list the changed files its arguments ask for"
+            )));
+        }
+        Ok(())
+    }
+
     /// Compile a single task to IR format.
     ///
     /// `id` need not name the task in this compiler's project: a node of a
@@ -340,6 +351,7 @@ impl Compiler {
             .and_then(|gh| gh.execution);
         if github_execution.is_some() {
             Self::reject_env_needing_cuenv(id, task)?;
+            Self::reject_changed_files_args(id, task)?;
         }
 
         // Convert environment variables (filter out complex JSON values)
@@ -456,6 +468,7 @@ impl Compiler {
                 .filter(|dependency| is_external(dependency))
                 .map(str::to_string)
                 .collect(),
+            cleanup: task.cleanup_names().map(str::to_string).collect(),
             cache_policy,
             deployment,
             manual_approval: false, // Would come from task metadata

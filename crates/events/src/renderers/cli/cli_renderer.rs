@@ -2,12 +2,15 @@
 
 use crate::bus::EventReceiver;
 use crate::event::{CuenvEvent, EventCategory, SystemEvent};
+use crate::output_style::{OutputBuffers, OutputStyles};
 #[cfg(feature = "spinner")]
 use crate::renderers::SpinnerRenderer;
 use std::fmt;
 use std::io::{self, IsTerminal, Write};
-#[cfg(feature = "spinner")]
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Notify;
 
 /// CLI renderer configuration.
 #[derive(Debug, Clone)]
@@ -46,9 +49,31 @@ impl Default for CliRendererConfig {
     }
 }
 
+const RENDERING_RUNNING: u8 = 1;
+const RENDERING_DONE: u8 = 2;
+static RENDERING: AtomicU8 = AtomicU8::new(0);
+static RENDERING_DONE_SIGNAL: Notify = Notify::const_new();
+
+/// Wait until the CLI renderer has printed what it holds and stopped.
+///
+/// For a process that is about to exit without its command finishing; the
+/// caller emits the shutdown event first. Returns at once when no CLI
+/// renderer runs, and gives up after `limit`.
+pub async fn wait_for_cli_renderer(limit: Duration) {
+    if RENDERING.load(Ordering::Acquire) == RENDERING_RUNNING {
+        // `notify_one` stores a permit, so a renderer that finishes before
+        // this waits is not missed.
+        let _ = tokio::time::timeout(limit, RENDERING_DONE_SIGNAL.notified()).await;
+    }
+}
+
 /// CLI renderer that outputs events to stdout/stderr.
 pub struct CliRenderer {
     pub(super) config: CliRendererConfig,
+    /// How each task prints; the command line and the tasks set it.
+    pub(super) styles: Arc<OutputStyles>,
+    /// Output held until its task ends.
+    pub(super) buffers: Mutex<OutputBuffers>,
     #[cfg(feature = "spinner")]
     pub(super) spinner: Option<Mutex<SpinnerRenderer>>,
 }
@@ -57,6 +82,8 @@ impl std::fmt::Debug for CliRenderer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = f.debug_struct("CliRenderer");
         s.field("config", &self.config);
+        s.field("styles", &self.styles);
+        s.field("buffers", &self.buffers);
         #[cfg(feature = "spinner")]
         s.field("spinner", &self.spinner.is_some());
         s.finish()
@@ -73,6 +100,13 @@ impl CliRenderer {
     /// Create a new CLI renderer with the given configuration.
     #[must_use]
     pub fn with_config(config: CliRendererConfig) -> Self {
+        Self::with_styles(config, OutputStyles::global())
+    }
+
+    /// Create a CLI renderer that reads task output styles from `styles`
+    /// instead of the process-wide set.
+    #[must_use]
+    pub fn with_styles(config: CliRendererConfig, styles: Arc<OutputStyles>) -> Self {
         #[cfg(feature = "spinner")]
         let spinner = if config.spinner.enabled {
             let renderer = SpinnerRenderer::new();
@@ -87,6 +121,8 @@ impl CliRenderer {
         };
         Self {
             config,
+            styles,
+            buffers: Mutex::new(OutputBuffers::default()),
             #[cfg(feature = "spinner")]
             spinner,
         }
@@ -97,6 +133,13 @@ impl CliRenderer {
     /// The renderer will exit gracefully when it receives a `SystemEvent::Shutdown` event,
     /// ensuring all pending events are processed before termination.
     pub async fn run(self, mut receiver: EventReceiver) {
+        RENDERING.store(RENDERING_RUNNING, Ordering::Release);
+        self.render_until_shutdown(&mut receiver).await;
+        RENDERING.store(RENDERING_DONE, Ordering::Release);
+        RENDERING_DONE_SIGNAL.notify_one();
+    }
+
+    async fn render_until_shutdown(&self, receiver: &mut EventReceiver) {
         while let Some(event) = receiver.recv().await {
             self.render(&event);
             // Exit after rendering shutdown event
@@ -104,6 +147,8 @@ impl CliRenderer {
                 break;
             }
         }
+        // A run that ends before its tasks do must not lose their output.
+        self.flush_held_output();
     }
 
     /// Render a single event.

@@ -206,49 +206,68 @@ impl Compiler {
     /// infrastructure action, so a project's pipelines never log in for the
     /// secrets its infrastructure plans read.
     fn has_secrets_provider(&self, providers: &[String], ir: &IntermediateRepresentation) -> bool {
+        let environment = ir.pipeline.environment.as_deref();
         if self.options.infrastructure {
             return self
                 .project
                 .infrastructure
                 .as_ref()
-                .is_some_and(|infrastructure| Self::json_has_provider(infrastructure, providers));
+                .is_some_and(|infrastructure| {
+                    self.scoped_json_has_provider(
+                        infrastructure,
+                        providers,
+                        "infrastructure",
+                        environment,
+                    )
+                });
         }
-        self.pulled_task_env_has_provider(providers, ir)
-    }
-
-    /// Check if a task of the pipeline pulls a secret of one of the
-    /// providers into its own `env`.
-    ///
-    /// A scoped value counts through its `default`, the key of the
-    /// pipeline's environment and the keys of the contexts that can be active
-    /// for a task: the job has to be able to log in for any of them, and for
-    /// no other environment's key.
-    fn pulled_task_env_has_provider(
-        &self,
-        providers: &[String],
-        ir: &IntermediateRepresentation,
-    ) -> bool {
-        let environment = ir.pipeline.environment.as_deref();
         ir.tasks
             .iter()
             .filter_map(|task| cuenv_core::pulls::find_task(&self.project, &task.id))
             .flat_map(|task| task.env.values())
-            .any(|value| {
-                let Some(fields) = value
-                    .as_object()
-                    .filter(|fields| fields.contains_key("cuenvScopedVar"))
-                else {
-                    return Self::json_has_provider(value, providers);
-                };
+            .any(|value| self.scoped_json_has_provider(value, providers, "task", environment))
+    }
+
+    /// Check if a raw configuration value holds a secret of one of the
+    /// providers.
+    ///
+    /// A scoped value counts through its `default`, the key of the
+    /// pipeline's environment and the keys of the contexts that can be active
+    /// for `consumer`: the job has to be able to log in for any of them, and
+    /// for no other environment's key, nor a context that cannot be active
+    /// for the consumer.
+    fn scoped_json_has_provider(
+        &self,
+        value: &serde_json::Value,
+        providers: &[String],
+        consumer: &str,
+        environment: Option<&str>,
+    ) -> bool {
+        match value {
+            serde_json::Value::Array(items) => items
+                .iter()
+                .any(|item| self.scoped_json_has_provider(item, providers, consumer, environment)),
+            serde_json::Value::Object(fields) if fields.contains_key("cuenvScopedVar") => {
                 fields.iter().any(|(key, arm)| {
                     let counts = key == "default"
                         || Some(key.as_str()) == environment
                         || self.project.contexts.get(key).is_some_and(|definition| {
-                            cuenv_core::context::can_be_active_for(definition, "task")
+                            cuenv_core::context::can_be_active_for(definition, consumer)
                         });
-                    counts && Self::json_has_provider(arm, providers)
+                    counts && self.scoped_json_has_provider(arm, providers, consumer, environment)
                 })
-            })
+            }
+            serde_json::Value::Object(fields) => {
+                fields
+                    .get("resolver")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|resolver| providers.iter().any(|p| p == resolver))
+                    || fields.values().any(|item| {
+                        self.scoped_json_has_provider(item, providers, consumer, environment)
+                    })
+            }
+            _ => Self::json_has_provider(value, providers),
+        }
     }
 
     /// Check if a raw configuration value holds a secret (`{resolver: ...}`)
@@ -571,6 +590,7 @@ impl Compiler {
             github_job: None,
             provider_hints,
             external_dependencies: Vec::new(),
+            cleanup: Vec::new(),
         }
     }
 

@@ -2,6 +2,7 @@
 
 use super::super::CiSyncOptions;
 use super::super::implementation::ProjectInfo;
+use super::batch::{self, ResolvedBatch};
 use super::{infrastructure, matrix};
 use cuenv_core::Result;
 use cuenv_github::GitHubConfigExt;
@@ -296,8 +297,11 @@ pub(super) struct PipelineContext {
     pub(super) runtimes: Vec<cuenv_ci::ir::Runtime>,
     /// All tasks including phase tasks (phase tasks have phase field set)
     pub(super) tasks: Vec<cuenv_ci::ir::Task>,
-    /// Original pipeline tasks (with matrix/artifacts/params info)
+    /// Original pipeline tasks (with matrix/artifacts/params info), each job
+    /// replaced by the tasks it runs
     pub(super) pipeline_tasks: Vec<cuenv_core::ci::PipelineTask>,
+    /// The pipeline's jobs: tasks that share one job of the workflow
+    pub(super) batches: Vec<ResolvedBatch>,
     /// Optional project remote cache config with CI trust-boundary settings
     pub(super) remote_cache: Option<cuenv_core::manifest::RemoteCache>,
 }
@@ -339,6 +343,13 @@ impl PipelineContext {
             Some(remote) => emitter.with_remote_cache(remote.clone()),
             None => emitter,
         }
+    }
+
+    /// The job that runs the task, when it is a member of one.
+    pub(super) fn batch_of(&self, task_id: &str) -> Option<&ResolvedBatch> {
+        self.batches
+            .iter()
+            .find(|batch| batch.members.iter().any(|member| member.id == task_id))
     }
 
     /// Get regular (non-phase) tasks from this context.
@@ -388,6 +399,7 @@ fn generate_github_workflow_for_project(
             if has_matrix_tasks(&ctx.pipeline_tasks) {
                 reject_job_if(pipeline_name, &ctx)?;
                 reject_external_dependencies(pipeline_name, &ctx)?;
+                reject_cleanups(pipeline_name, &ctx)?;
                 matrix::emit_matrix_workflow(pipeline_name, &ctx)
             } else {
                 // Pure thin mode: single job with cuenv ci orchestration
@@ -401,6 +413,7 @@ fn generate_github_workflow_for_project(
             }
             reject_job_if(pipeline_name, &ctx)?;
             reject_external_dependencies(pipeline_name, &ctx)?;
+            reject_cleanups(pipeline_name, &ctx)?;
             if has_matrix_tasks(&ctx.pipeline_tasks) {
                 matrix::emit_matrix_workflow(pipeline_name, &ctx)
             } else if ctx.is_release {
@@ -430,6 +443,33 @@ fn reject_job_if(pipeline_name: &str, ctx: &PipelineContext) -> Result<()> {
         "pipeline '{pipeline_name}': `provider.github.if` ({condition:?}) is the `if` of a thin \
          pipeline's job, but this pipeline {layout}. Set `mode: \"thin\"` and remove its matrix \
          tasks to use it, or set `ci.github.if` on the tasks instead"
+    )))
+}
+
+/// Refuse a workflow that runs each task in a job of its own when one of its
+/// tasks names a `cleanup`.
+///
+/// A job ends when its steps do, and a job of its own for the cleanup would
+/// run on another runner, after the state it must remove has gone. A thin
+/// workflow runs `cuenv ci`, which runs the cleanup after the task in the
+/// same job.
+fn reject_cleanups(pipeline_name: &str, ctx: &PipelineContext) -> Result<()> {
+    let Some((task, cleanup)) = ctx.tasks.iter().find_map(|task| {
+        task.cleanup
+            .first()
+            .map(|cleanup| (task.id.as_str(), cleanup.as_str()))
+    }) else {
+        return Ok(());
+    };
+    let thin = if has_matrix_tasks(&ctx.pipeline_tasks) {
+        "remove the matrix task, whose jobs each run one task"
+    } else {
+        "set `mode: \"thin\"` on the pipeline, so one job runs `cuenv ci`"
+    };
+    Err(cuenv_core::Error::configuration(format!(
+        "pipeline '{pipeline_name}': task '{task}' names cleanup '{cleanup}'. This workflow runs \
+         each task in a job of its own, which cannot run a cleanup after the task, in the job \
+         that holds what it must clean up; {thin}, or remove the cleanup"
     )))
 }
 
@@ -508,8 +548,8 @@ fn build_project_pipeline_context(request: WorkflowRequest<'_>) -> Result<Pipeli
         .map_err(|e| cuenv_core::Error::configuration(format!("Failed to compile project: {e}")))?;
 
     // Extract task names from pipeline tasks (which can be simple strings or matrix tasks)
-    let pipeline_task_names: Vec<String> = pipeline
-        .tasks
+    let flat_tasks = pipeline.flat_tasks();
+    let pipeline_task_names: Vec<String> = flat_tasks
         .iter()
         .map(|t| t.task_name().to_string())
         .collect();
@@ -522,6 +562,13 @@ fn build_project_pipeline_context(request: WorkflowRequest<'_>) -> Result<Pipeli
         ir.tasks.into_iter().filter(|t| t.phase.is_some()).collect();
     let mut all_tasks = phase_tasks;
     all_tasks.extend(filtered_tasks);
+
+    let batches = batch::resolve_batches(&batch::BatchRequest {
+        pipeline_name,
+        pipeline,
+        is_release,
+        tasks: &all_tasks,
+    })?;
 
     // Use the compiler-derived trigger which includes paths from task inputs
     let trigger = ir
@@ -551,7 +598,8 @@ fn build_project_pipeline_context(request: WorkflowRequest<'_>) -> Result<Pipeli
         environment: pipeline.environment.clone(),
         runtimes: ir.runtimes,
         tasks: all_tasks,
-        pipeline_tasks: pipeline.tasks.clone(),
+        pipeline_tasks: flat_tasks.into_owned(),
+        batches,
         remote_cache,
     })
 }
@@ -765,7 +813,7 @@ pub(super) fn simple_job_options<'a>(
     }
 }
 
-fn emit_standard_workflow(
+pub(super) fn emit_standard_workflow(
     pipeline_name: &str,
     ctx: &PipelineContext,
 ) -> Result<Vec<(String, String)>> {
@@ -786,7 +834,16 @@ fn emit_standard_workflow(
     // Only iterate over regular tasks (non-phase tasks) - phase tasks are handled internally
     let mut jobs = IndexMap::new();
     let mut bootstrap_consumers = HashSet::new();
+    let batch_input = batch::BatchJobInput {
+        ctx,
+        ir: &ir,
+        emitter: &emitter,
+        cuenv_setup,
+    };
     for task in ctx.regular_tasks() {
+        if batch_input.insert(&mut jobs, &mut bootstrap_consumers, &task.id) {
+            continue;
+        }
         let job_id = task.id.replace(['.', ' '], "-");
         let execution = simple_job_execution(ctx, task);
         let mut job =
@@ -802,6 +859,7 @@ fn emit_standard_workflow(
         jobs.insert(job_id, job);
     }
 
+    batch::redirect_needs(pipeline_name, &mut jobs, &ctx.batches)?;
     inject_cuenv_bootstrap_jobs(
         &mut jobs,
         BootstrapInput {
@@ -813,7 +871,7 @@ fn emit_standard_workflow(
 
     let filename = emitter.workflow_filename(&ir);
 
-    let workflow = Workflow {
+    let mut workflow = Workflow {
         name: workflow_name,
         run_name: emitter.run_name.clone(),
         on: emitter.build_triggers(&ir, &filename),
@@ -824,6 +882,12 @@ fn emit_standard_workflow(
         env: IndexMap::new(),
         jobs,
     };
+    emitter
+        .apply_pipeline_changes_with_members(&ir, &mut workflow, &batch::member_jobs(&ctx.batches))
+        .map_err(|e| cuenv_core::Error::configuration(e.to_string()))?;
+    emitter
+        .apply_pipeline_gate(&ir, &mut workflow)
+        .map_err(|e| cuenv_core::Error::configuration(e.to_string()))?;
     let yaml = emitter
         .serialize_workflow_with_pins(&workflow)
         .map_err(|e| {
@@ -1044,6 +1108,7 @@ mod tests {
             github_job: None,
             provider_hints: None,
             external_dependencies: Vec::new(),
+            cleanup: Vec::new(),
         }
     }
 
@@ -1108,6 +1173,7 @@ mod tests {
             github_job: None,
             provider_hints: None,
             external_dependencies: Vec::new(),
+            cleanup: Vec::new(),
         }
     }
 
@@ -1153,6 +1219,7 @@ mod tests {
             pipeline_tasks: vec![cuenv_core::ci::PipelineTask::Simple(
                 cuenv_core::ci::TaskRef::from_name("build"),
             )],
+            batches: Vec::new(),
             remote_cache: None,
         }
     }
@@ -1345,6 +1412,47 @@ mod tests {
             .expect_err("a matrix has no single job to skip")
             .to_string();
         assert!(error.contains("has matrix tasks"), "{error}");
+    }
+
+    #[test]
+    fn a_job_per_task_workflow_refuses_a_cleanup() {
+        let mut test = make_regular_task("test");
+        test.cleanup = vec!["down".to_string()];
+        let mut ctx = make_pipeline_context(
+            cuenv_manifest::config::CuenvSource::Release,
+            vec![make_regular_task("down"), test],
+        );
+
+        let error = reject_cleanups("default", &ctx)
+            .expect_err("a job of its own cannot run it after the task")
+            .to_string();
+        assert!(
+            error.contains("task 'test' names cleanup 'down'"),
+            "{error}"
+        );
+        assert!(error.contains("mode: \"thin\""), "{error}");
+
+        // A matrix runs each entry in a job of its own, whatever the mode.
+        ctx.pipeline_tasks = vec![cuenv_core::ci::PipelineTask::Matrix(
+            cuenv_core::ci::MatrixTask {
+                task_type: Some("matrix".to_string()),
+                task: cuenv_core::ci::TaskRef::from_name("test"),
+                matrix: BTreeMap::from([("arch".to_string(), vec!["x86".to_string()])]),
+                artifacts: None,
+                params: None,
+            },
+        )];
+        let error = reject_cleanups("default", &ctx)
+            .expect_err("a matrix cannot run it")
+            .to_string();
+        assert!(error.contains("remove the matrix task"), "{error}");
+
+        // Without one, nothing is refused.
+        let ctx = make_pipeline_context(
+            cuenv_manifest::config::CuenvSource::Release,
+            vec![make_regular_task("build")],
+        );
+        assert!(reject_cleanups("default", &ctx).is_ok());
     }
 
     #[test]

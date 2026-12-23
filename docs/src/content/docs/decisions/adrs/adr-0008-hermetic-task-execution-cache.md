@@ -116,10 +116,10 @@ Tasks must execute deterministically from a set of explicitly declared inputs an
   leaves behind), and one that is not sealed is hashed before it is shared,
   cloned or copied, so a task staged while another has written through a
   shared file gets the right bytes or an error; a task that shared the blob
-  fails as well and is not recorded. On Linux a file is first cloned from the
+  fails as well and is not recorded. On Linux (`FICLONE`) and macOS (`clonefile`, APFS) a file is first cloned from the
   blob (a reflink) where the file system can, which is a file of its own and
   needs neither the sweep nor a copy; where it cannot, the file is linked or
-  copied and verified as before. The hand-written `reflink` workflow (GitHub-hosted runner; Namespace runners cannot attach loop devices) loop-mounts an xfs image with reflink
+  copied and verified as before, and the store remembers which device pairs refused, so a restore onto ext4 or tmpfs asks once and not for each file. The hand-written `reflink` workflow (GitHub-hosted runner; Namespace runners cannot attach loop devices) loop-mounts an xfs image with reflink
   enabled and runs the store's clone test on it, because no runner's default file system clones.
 
 3. Cache key

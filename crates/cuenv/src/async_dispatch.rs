@@ -11,6 +11,12 @@ struct InfoAsyncRequest<'request> {
 }
 
 #[derive(Clone, Copy)]
+struct AuditAsyncRequest<'request> {
+    path: Option<&'request str>,
+    package: &'request str,
+}
+
+#[derive(Clone, Copy)]
 struct ChangesetAddRequest<'request> {
     path: &'request str,
     summary: Option<&'request str>,
@@ -218,6 +224,14 @@ async fn execute_output_command(
             },
             json_format,
         )),
+        Command::Audit { path, package } => Some(execute_audit_command(
+            AuditAsyncRequest {
+                path: path.as_deref(),
+                package,
+            },
+            json_format,
+        )),
+        Command::Query(request) => Some(execute_query_command(request.clone()).await),
         command @ (Command::ChangesetAdd { .. }
         | Command::ChangesetStatus { .. }
         | Command::ChangesetFromCommits { .. }) => {
@@ -234,6 +248,20 @@ async fn execute_output_command(
             Some(execute_release_command(command, json_format).await)
         }
         _ => None,
+    }
+}
+
+/// Print what `cuenv query` found. The output is JSON whatever the format.
+async fn execute_query_command(request: commands::query::QueryRequest) -> Result<(), CliError> {
+    match commands::query::execute_query(request).await {
+        Ok(output) => {
+            cuenv_events::print_redacted(&output);
+            Ok(())
+        }
+        Err(error) => Err(CliError::eval_with_help(
+            format!("Query failed: {error}"),
+            "Check that you are in a CUE module with valid env.cue files",
+        )),
     }
 }
 
@@ -255,6 +283,28 @@ fn execute_info_command(
         }
         Err(e) => Err(CliError::eval_with_help(
             format!("Info command failed: {e}"),
+            "Check that you are in a CUE module with valid env.cue files",
+        )),
+    }
+}
+
+fn execute_audit_command(
+    request: AuditAsyncRequest<'_>,
+    json_format: OutputFormat,
+) -> Result<(), CliError> {
+    let options = commands::audit::AuditOptions {
+        path: request.path,
+        package: request.package,
+        json_output: json_format.is_json(),
+    };
+
+    match commands::audit::execute_audit(options) {
+        Ok(output) => {
+            cuenv_events::print_redacted(&output);
+            Ok(())
+        }
+        Err(e) => Err(CliError::eval_with_help(
+            format!("Audit command failed: {e}"),
             "Check that you are in a CUE module with valid env.cue files",
         )),
     }

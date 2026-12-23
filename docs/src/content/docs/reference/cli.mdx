@@ -100,6 +100,98 @@ cuenv info examples/env-basic
 cuenv info --meta --json
 ```
 
+### `cuenv audit`
+
+Read-only inventory of what a project can run: its `vars` and who receives
+each one, its tasks, services, hooks, secret resolvers that run a program,
+infrastructure providers pinned in `cuenv.lock`, its runtime, and what cuenv
+does by itself. Never resolves a secret, never evaluates or fetches anything
+`cuenv sync` would otherwise be needed for — a project whose imported
+provider types are missing or stale is reported as not evaluated, not
+evaluated anyway. See [Audit a project](/how-to/audit/).
+
+```bash
+cuenv audit [PATH] [OPTIONS]
+```
+
+**Arguments:**
+
+- `[PATH]`: Directory to audit. If omitted, audits every project the module declares.
+
+**Options:**
+
+- `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
+- `-o, --output <FORMAT>` (global flag, or `--json`): Emit JSON instead of text.
+
+**Examples:**
+
+```bash
+# Audit the whole module
+cuenv audit
+
+# Audit one project, as JSON
+cuenv --json audit services/api
+```
+
+### `cuenv query`
+
+List the projects or tasks of a module as JSON, for scripts, agents and editors. The output is a stable contract: always JSON (never colored), the same bytes for the same module, and read without changing anything (no autosync, no files written). Paths are relative to the module root, never absolute.
+
+```bash
+cuenv query projects [OPTIONS]
+cuenv query tasks [OPTIONS]
+```
+
+**Options (both):**
+
+- `-p, --path <PATH>`: A directory inside the module. Default: `.`
+- `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
+- `--name <GLOB>`: Keep entries whose name matches (a project name for `projects`, a task name such as `checks.*` for `tasks`).
+- `--affected`: Keep projects with an affected task, or the affected tasks. It runs the engine of `cuenv task --affected` and `cuenv ci` for every project of the module, so it fails closed: a task without inputs, or whose inputs cannot be compared with the changes, is selected.
+- `--from <REF>`: With `--affected`, compare against the merge base of `REF` and `HEAD`, plus uncommitted changes, instead of uncommitted changes alone.
+
+**Options (`tasks` only):**
+
+- `--project <GLOB>`: Keep tasks of projects whose name matches.
+- `--label <LABEL>`: Keep tasks that carry this label. Repeat the flag to require several; a group or a sequence has no labels.
+
+Filters combine with AND. Projects come ordered by name and then path; tasks by project, path and then task name.
+
+**`cuenv query projects`** prints `{"version": 1, "projects": [...]}`; each project has `name`, `path` (its directory, `.` for the module root), `displayName` and `group` (`null` when unset).
+
+**`cuenv query tasks`** prints `{"version": 1, "tasks": [...]}`. Every task has the same fields, with `null` where one does not apply:
+
+| Field | Meaning |
+| --- | --- |
+| `project`, `path` | The project's name and its directory. |
+| `name` | The task's name in the project: `build`, or `checks.lint` for a member of a group. |
+| `kind` | `task`, `group`, `sequence`, or `script` (a script file found in a `scriptDirs` directory). |
+| `labels` | The task's `labels`. |
+| `dependsOn` | What the task waits for; `#project:task` for a task of another project. |
+| `inputs` | Objects tagged by `kind`: `path` (`path`), `files` (`project` or `null` for the module, `paths`), `taskOutput` (`task`) and `mapped` (`source`, `destination`, `task`). |
+| `outputs` | The declared output paths. |
+| `cacheMode` | `never`, `read`, `write` or `read-write`; `null` for a group or a sequence. |
+| `hermetic` | Whether the task runs hermetically; `null` for a group or a sequence. |
+| `requiresArguments` | Whether a parameter is required and has no default (the rule `cuenv task` applies). |
+| `description` | The task's `description`. |
+
+A field is never renamed or removed within a `version`; new fields may appear, so read by name. A change that is not additive bumps `version` and ships a new schema beside the old one. JSON Schemas, checked against the types by a test, are published at [`/schemas/query-projects.v1.schema.json`](/schemas/query-projects.v1.schema.json) and [`/schemas/query-tasks.v1.schema.json`](/schemas/query-tasks.v1.schema.json).
+
+A project that does not load is reported on stderr and left out of the output; a directory that does not evaluate fails the query, as it fails `cuenv ci`.
+
+**Examples:**
+
+```bash
+# Every task a CI job should run, as JSON
+cuenv query tasks --label ci
+
+# Projects with something to rebuild since main
+cuenv query projects --affected --from origin/main
+
+# Tasks a launcher can run without asking for arguments
+cuenv query tasks | jq '.tasks[] | select(.kind == "task" and (.requiresArguments | not)) | "\(.project):\(.name)"'
+```
+
 ### `cuenv env`
 
 Environment variable operations. Subcommands are listed in source order.
@@ -261,7 +353,12 @@ cuenv task [NAME] [OPTIONS] [-- TASK_ARGS...]
 - `-i, --interactive`: Interactive task picker — select a task to run.
 - `-S, --skip-dependencies`: Skip executing task dependencies (for CI orchestrators that handle deps externally).
 - `--continue-on-error`: Don't abort on first failure; dependents of the failing task are emitted as `task.skipped` and unrelated siblings keep running.
+- `--output-style <STYLE>`: How to print the output of every task of the run: `stream` (each line as written), `buffer` (a task's output together when it ends), `onFailure` (buffered, printed only if the task fails) or `none`. Wins over a task's `outputStyle`. `--json` is unaffected.
 - `-n, --dry-run`: Export the task dependency graph as JSON without executing tasks.
+- `--graph`: Draw the task graph and run nothing. Needs a task name, `--label` or `--affected`. Conflicts with `--dry-run`, `--tui`, `-i` and `--events-socket`.
+- `--format <FORMAT>`: With `--graph`, `tree` (default, for the terminal), `dot` (Graphviz) or `mermaid` (a flowchart for a pull request description). Output is sorted, so the same graph prints the same bytes.
+- `--mark-affected`: With `--graph`, mark the tasks `--affected` would select (uncommitted changes vs `HEAD`, or since `--from <REF>`) as `[affected]` in the tree, or with a fill in `dot` and `mermaid`. A task that waits for an affected task is affected. With no comparable base, every task is marked and the same warning as `--affected` is printed.
+- `--dependents`: With `--graph`, draw the task and the tasks that depend on it, directly or not, instead of what it depends on: what changing it can break. A group or sequence name starts the drawing at its members.
 - `--affected`: Only execute tasks affected by changed files (uncommitted changes vs `HEAD`, or since `--from <REF>`).
 - `--from <REF>`: Base git ref for `--affected` comparison (implies `--affected`).
 - `--events-socket <PATH>`: Send the events of the run to the Unix socket (on Windows, the named pipe) at `<PATH>`, for a launcher that starts cuenv in a terminal and cannot read its exit status. Conflicts with `--dry-run`.
@@ -331,6 +428,8 @@ such as `\\.\pipe\launcher`, and forward slashes work too.
 ```bash
 # Print the resolved task DAG as JSON and exit (no execution)
 cuenv task build --dry-run
+cuenv task build --graph
+cuenv task build --graph --format mermaid
 
 # Pick a task interactively
 cuenv task --interactive
@@ -1128,6 +1227,7 @@ cuenv ci [OPTIONS]
 - `--events-fd <FD>` (Unix only): Write the run's events, one JSON object per line, to an inherited file descriptor `<FD>` (`>= 3`) until the run ends. The stream carries the CI context, the projects found and skipped, each pipeline's planned task graph (`PipelinePlanned`: every task, dependencies of other projects included, with what each waits for), every task's lifecycle (queued, started, cache hit, miss or skip, retried, skipped, completed with exit code and duration), task output lines, each pipeline's end (`PipelineFinished`) and a final `RunFinished`. Hardened like `--report-fd` before anything runs, so tasks never see it. A launcher reads it to show a run as it happens. Conflicts with `--export` and `--dry-run`.
 - `--all`: Run every named task in the selected project/pipeline scope, regardless of changed inputs. Keeps the real provider event, environment, hooks, dependencies and CI executor. Rejects empty/missing scope, unresolved task references, inline/matrix pipeline entries, and combination with `--export`.
 - `--shard <INDEX>/<TOTAL>`: Run a deterministic 1-indexed shard of the planned tasks (for example `1/4`). Conflicts with `--export`.
+- `--output-style <STYLE>`: How to print the output of every task of the run: `stream`, `buffer`, `onFailure` or `none`, as for `cuenv task`. Wins over a task's `outputStyle`. Typical for CI: `--output-style onFailure`.
 - `--dry-run`: Show what would be executed without running it.
 - `-e, --environment <NAME>`: Environment for secrets resolution.
 
@@ -1152,6 +1252,38 @@ cuenv ci --from main
 ```
 
 For generating committed workflow files (rather than running or exporting on the fly), use [`cuenv sync ci`](#cuenv-sync) below.
+
+### `cuenv migrate env`
+
+Rewrite a 0.x module's `env` to the 1.0 `vars` form: the project `env`,
+`env.environment`, `env.context`, `{value, policies}` values and
+`infrastructure.state.s3.context` become `vars`, `environments`,
+`schema.#Scoped` values and the pulls (`NAME: vars.NAME`) that keep every
+task, service, shell and infrastructure run receiving what it received before.
+See [Migrate `env` to `vars`](/how-to/migrate-env-to-vars/).
+
+```bash
+cuenv migrate env [OPTIONS]
+```
+
+The command evaluates the whole module that contains `--path`, because a
+package file in a parent directory applies to every project below it. Without
+`--write` it prints a unified diff of every file it would change and writes
+nothing.
+
+**Options:**
+
+- `-p, --path <PATH>`: A directory of the CUE module. Default: `.`
+- `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
+- `--write`: Write the changes. Nothing is written while any file is reported as `NOT MIGRATED`.
+- `--schema <DIR>`: A cuenv checkout (or release) whose `schema` and `contrib` directories check the rewritten module, for a module whose schema dependency still predates `vars`.
+
+**Output:**
+
+- A diff per rewritten file (including `cue.mod/module.cue`, whose `github.com/cuenv/cuenv@v0` dependency moves to `@v1` at `v1.0.0`), then `warning:` lines (one per project) naming the variables `cuenv exec` no longer receives, `note:` lines for what the new form cannot keep exactly, and `NOT MIGRATED: file:line: reason` for what the command will not guess, such as an `allowInfrastructure` limit it cannot express.
+- A last line says whether the rewrite was verified: the rewritten module is evaluated and each task, service, shell and infrastructure run is compared with the old module, with no environment selected and under each environment, for the variables it receives and their values.
+
+**Exit status:** non-zero when any file is `NOT MIGRATED` or the rewrite does not verify.
 
 ### `cuenv sync`
 

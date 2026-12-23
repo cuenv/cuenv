@@ -3,7 +3,7 @@
 use clap_complete::Shell;
 use cuenv_core::DryRun;
 
-use super::{ci, infrastructure, sync};
+use super::{ci, infrastructure, query, sync};
 use crate::cli::StatusFormat;
 
 /// Represents all available CLI commands with their associated parameters.
@@ -26,6 +26,15 @@ pub enum Command {
         /// Whether to show extended metadata.
         meta: bool,
     },
+    /// Read-only inventory of what a project can run.
+    Audit {
+        /// None = every project the module declares, Some(path) = one project.
+        path: Option<String>,
+        /// CUE package name to evaluate.
+        package: String,
+    },
+    /// List the projects or tasks of a module as JSON.
+    Query(query::QueryRequest),
     /// List or recover abandoned hook reservations.
     EnvRecover {
         /// List reservations without recovering one.
@@ -127,6 +136,8 @@ pub enum Command {
         affected: bool,
         /// Base git ref for affected-task comparison (implies --affected).
         from: Option<String>,
+        /// Draw the task graph instead of running anything.
+        graph: Option<crate::commands::task::GraphOptions>,
         /// Additional arguments to pass to the task.
         task_args: Vec<String>,
     },
@@ -155,6 +166,17 @@ pub enum Command {
         only: Option<Vec<String>>,
         /// Optional environment name whose `env` overlay formatters run with.
         environment: Option<String>,
+    },
+    /// Rewrite the 0.x project `env` as `vars` and pulls.
+    MigrateEnv {
+        /// Directory of the CUE module to migrate.
+        path: String,
+        /// CUE package name to evaluate.
+        package: String,
+        /// Whether to show the changes or write them.
+        dry_run: cuenv_core::DryRun,
+        /// A cuenv checkout whose schema checks the rewritten files.
+        schema: Option<String>,
     },
     /// Initialize shell integration for the specified shell.
     ShellInit {
