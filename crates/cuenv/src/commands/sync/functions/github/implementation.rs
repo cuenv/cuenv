@@ -842,7 +842,7 @@ pub(super) fn emit_standard_workflow(
 
     let filename = emitter.workflow_filename(&ir);
 
-    let workflow = Workflow {
+    let mut workflow = Workflow {
         name: workflow_name,
         run_name: emitter.run_name.clone(),
         on: emitter.build_triggers(&ir, &filename),
@@ -853,6 +853,12 @@ pub(super) fn emit_standard_workflow(
         env: IndexMap::new(),
         jobs,
     };
+    emitter
+        .apply_pipeline_changes_with_members(&ir, &mut workflow, &batch::member_jobs(&ctx.batches))
+        .map_err(|e| cuenv_core::Error::configuration(e.to_string()))?;
+    emitter
+        .apply_pipeline_gate(&ir, &mut workflow)
+        .map_err(|e| cuenv_core::Error::configuration(e.to_string()))?;
     let yaml = emitter
         .serialize_workflow_with_pins(&workflow)
         .map_err(|e| {

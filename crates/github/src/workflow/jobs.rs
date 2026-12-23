@@ -499,7 +499,7 @@ impl GitHubActionsEmitter {
             );
             environment = environment.or(member_environment);
             if batched {
-                Self::order_batch_step(&mut task_step, member, &member_ids);
+                Self::order_batch_step(&mut task_step, member, &members);
             }
             Self::push_task_step_with_custom(&mut steps, member, task_step);
         }
@@ -844,19 +844,31 @@ impl GitHubActionsEmitter {
 
     /// Give a batched member's step the id and condition that order it.
     ///
-    /// A member runs after the members it depends on and, so that one failure
-    /// does not hide the others' results, after a failed member that it does
-    /// not depend on; the job still fails. A member whose dependency failed
-    /// or was skipped is skipped.
-    fn order_batch_step(step: &mut Step, member: &Task, member_ids: &[&str]) {
+    /// A member runs unless the job was cancelled or a member it depends on,
+    /// directly or through other members, failed. One failure therefore does
+    /// not hide the results of members that do not depend on it, a member
+    /// whose dependency failed does not run (`--skip-dependencies` would not
+    /// stop it), and the job still fails. A dependency that was skipped for
+    /// another reason, such as a change lane, does not stop its dependents.
+    fn order_batch_step(step: &mut Step, member: &Task, members: &[&Task]) {
         step.id = Some(batch_step_id(&member.id));
-        let after_dependencies = member
-            .depends_on
-            .iter()
-            .filter(|dependency| member_ids.contains(&dependency.as_str()))
-            .map(|dependency| format!("steps.{}.outcome == 'success'", batch_step_id(dependency)));
+        let mut upstream: Vec<&str> = Vec::new();
+        let mut pending: Vec<&str> = member.depends_on.iter().map(String::as_str).collect();
+        while let Some(id) = pending.pop() {
+            if let Some(dependency) = members.iter().find(|m| m.id == id)
+                && !upstream.contains(&id)
+            {
+                upstream.push(id);
+                pending.extend(dependency.depends_on.iter().map(String::as_str));
+            }
+        }
+        upstream.sort_by_key(|id| members.iter().position(|m| m.id == *id));
         let condition = std::iter::once("!cancelled()".to_string())
-            .chain(after_dependencies)
+            .chain(
+                upstream
+                    .into_iter()
+                    .map(|id| format!("steps.{}.outcome != 'failure'", batch_step_id(id))),
+            )
             .collect::<Vec<_>>()
             .join(" && ");
         step.if_condition = Some(format!("${{{{ {condition} }}}}"));
@@ -888,6 +900,6 @@ impl GitHubActionsEmitter {
 }
 
 /// The id of the step that runs a member of a batched job.
-fn batch_step_id(task_id: &str) -> String {
+pub(super) fn batch_step_id(task_id: &str) -> String {
     task_id.replace(['.', ' '], "-")
 }

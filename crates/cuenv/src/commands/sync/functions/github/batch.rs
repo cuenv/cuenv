@@ -143,7 +143,6 @@ pub(super) fn resolve_batches(request: &BatchRequest<'_>) -> Result<Vec<Resolved
             }
         }
     }
-    reject_lanes_naming_members(pipeline_name, pipeline, &batches)?;
     Ok(batches)
 }
 
@@ -319,34 +318,17 @@ fn in_dependency_order(members: &[&Task]) -> Vec<Task> {
     done.into_iter().cloned().collect()
 }
 
-/// A change lane names the job whose `if` it sets; naming a member would find
-/// no job of that id.
-fn reject_lanes_naming_members(
-    pipeline_name: &str,
-    pipeline: &Pipeline,
-    batches: &[ResolvedBatch],
-) -> Result<()> {
-    let Some(changes) = &pipeline.changes else {
-        return Ok(());
-    };
-    for (lane, config) in &changes.lanes {
-        for task in &config.tasks {
-            if let Some(batch) = batches
+/// The job each member task runs in, by the task's id.
+pub(super) fn member_jobs(batches: &[ResolvedBatch]) -> HashMap<String, String> {
+    batches
+        .iter()
+        .flat_map(|batch| {
+            batch
+                .members
                 .iter()
-                .find(|batch| batch.members.iter().any(|member| member.id == *task))
-            {
-                return Err(error(
-                    pipeline_name,
-                    &format!(
-                        "change lane '{lane}' lists task '{task}', which runs in job '{}'; list \
-                         the job instead",
-                        batch.name
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(())
+                .map(|member| (member.id.clone(), batch.job_id()))
+        })
+        .collect()
 }
 
 fn error(pipeline_name: &str, message: &str) -> cuenv_core::Error {
@@ -409,14 +391,9 @@ pub(super) fn redirect_needs(
     if batches.is_empty() {
         return Ok(());
     }
-    let job_of: HashMap<String, String> = batches
-        .iter()
-        .flat_map(|batch| {
-            batch
-                .members
-                .iter()
-                .map(|member| (job_id(&member.id), batch.job_id()))
-        })
+    let job_of: HashMap<String, String> = member_jobs(batches)
+        .into_iter()
+        .map(|(task, job)| (job_id(&task), job))
         .collect();
     for (id, job) in jobs.iter_mut() {
         let mut needs: Vec<String> = Vec::with_capacity(job.needs.len());
@@ -553,8 +530,8 @@ mod tests {
             github_config: cuenv_github::config::GitHubConfig::default(),
             trigger: cuenv_ci::ir::TriggerCondition::default(),
             concurrency: None,
-            gate: None,
-            changes: None,
+            gate: pipeline.gate.clone(),
+            changes: pipeline.changes.clone(),
             project_name: Some("test".to_string()),
             project_path: None,
             environment: None,
@@ -627,7 +604,7 @@ mod tests {
         assert_eq!(fmt["if"].as_str(), Some("${{ !cancelled() }}"));
         assert_eq!(
             lint["if"].as_str(),
-            Some("${{ !cancelled() && steps.fmt.outcome == 'success' }}")
+            Some("${{ !cancelled() && steps.fmt.outcome != 'failure' }}")
         );
         // A task that depends on a member waits for the job.
         let needs: Vec<_> = yaml["jobs"]["test"]["needs"]
@@ -744,15 +721,297 @@ mod tests {
         assert!(message.contains("differ on `ci.github.token`"), "{message}");
     }
 
+    /// What GitHub knows when it evaluates an `if`.
+    struct Known<'known> {
+        outcomes: &'known HashMap<String, &'static str>,
+        lanes: &'known HashMap<String, bool>,
+    }
+
+    impl Known<'_> {
+        /// The `if` expressions cuenv emits: `!cancelled()`, comparisons of a
+        /// step outcome or a lane output, `&&`, `||` and parentheses.
+        fn holds(&self, condition: &str) -> bool {
+            let condition = condition.trim();
+            let condition = condition
+                .strip_prefix("${{")
+                .and_then(|inner| inner.strip_suffix("}}"))
+                .unwrap_or(condition);
+            self.any_of(condition.trim())
+        }
+
+        fn any_of(&self, expression: &str) -> bool {
+            Self::split(expression, "||")
+                .iter()
+                .any(|part| self.all_of(part))
+        }
+
+        fn all_of(&self, expression: &str) -> bool {
+            Self::split(expression, "&&")
+                .iter()
+                .all(|part| self.atom(part.trim()))
+        }
+
+        fn atom(&self, atom: &str) -> bool {
+            if let Some(inner) = atom.strip_prefix('(').and_then(|a| a.strip_suffix(')')) {
+                return self.any_of(inner);
+            }
+            if atom == "!cancelled()" {
+                return true;
+            }
+            let (left, equal, right) = if let Some((l, r)) = atom.split_once(" != ") {
+                (l, false, r)
+            } else if let Some((l, r)) = atom.split_once(" == ") {
+                (l, true, r)
+            } else {
+                panic!("an expression the test does not know: {atom}");
+            };
+            let right = right.trim_matches('\'');
+            let left = if let Some(step) = left
+                .strip_prefix("steps.")
+                .and_then(|l| l.strip_suffix(".outcome"))
+            {
+                self.outcomes
+                    .get(step)
+                    .copied()
+                    .unwrap_or("skipped")
+                    .to_string()
+            } else if let Some(lane) = left.strip_prefix("needs.changes.outputs.") {
+                self.lanes[lane].to_string()
+            } else {
+                panic!("an expression the test does not know: {atom}");
+            };
+            (left == right) == equal
+        }
+
+        /// Split at a top-level operator, outside parentheses.
+        fn split<'a>(expression: &'a str, operator: &str) -> Vec<&'a str> {
+            let mut parts = Vec::new();
+            let (mut depth, mut start) = (0_i32, 0);
+            let bytes = expression.as_bytes();
+            let mut at = 0;
+            while at < bytes.len() {
+                match bytes[at] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ if depth == 0 && expression[at..].starts_with(operator) => {
+                        parts.push(&expression[start..at]);
+                        start = at + operator.len();
+                        at += operator.len() - 1;
+                    }
+                    _ => {}
+                }
+                at += 1;
+            }
+            parts.push(&expression[start..]);
+            parts
+        }
+    }
+
+    /// Run the steps of a job the way GitHub decides them: what each member
+    /// step ends as, given which of them fail, and whether the job fails.
+    fn run_job(
+        job: &serde_yaml::Value,
+        failing: &[&str],
+        lanes: &HashMap<String, bool>,
+    ) -> (Vec<(String, &'static str)>, bool) {
+        let mut outcomes: HashMap<String, &'static str> = HashMap::new();
+        let mut order = Vec::new();
+        for step in job["steps"].as_sequence().expect("steps") {
+            let Some(id) = step["id"].as_str() else {
+                continue;
+            };
+            let known = Known {
+                outcomes: &outcomes,
+                lanes,
+            };
+            let runs = step["if"]
+                .as_str()
+                .is_none_or(|condition| known.holds(condition));
+            let outcome = match (runs, failing.contains(&id)) {
+                (false, _) => "skipped",
+                (true, true) => "failure",
+                (true, false) => "success",
+            };
+            outcomes.insert(id.to_string(), outcome);
+            order.push((id.to_string(), outcome));
+        }
+        let failed = order.iter().any(|(_, outcome)| *outcome == "failure");
+        (order, failed)
+    }
+
+    fn emitted_job(parsed: &Pipeline, tasks: Vec<Task>) -> TestResult2 {
+        let ctx = context(parsed, tasks)?;
+        let workflows = emit_standard_workflow("check", &ctx)?;
+        Ok(serde_yaml::from_str(&workflows[0].1)?)
+    }
+
+    type TestResult2 = std::result::Result<serde_yaml::Value, Box<dyn std::error::Error>>;
+
+    fn outcome(order: &[(String, &'static str)], id: &str) -> &'static str {
+        order
+            .iter()
+            .find(|(step, _)| step == id)
+            .map_or("missing", |(_, outcome)| outcome)
+    }
+
     #[test]
-    fn a_lane_names_the_job_not_its_member() {
-        let mut parsed = pipeline(&[job("quick", &["fmt"]), reference("lint")]);
-        parsed.changes = Some(
-            serde_json::from_value(json!({"lanes": {"rust": {"tasks": ["fmt"]}}}))
-                .expect("changes deserialize"),
+    fn a_failed_member_does_not_hide_the_results_of_the_others() -> TestResult {
+        // `lint` needs `fmt`; `docs` needs nothing.
+        let tasks = vec![task("fmt", &[]), task("lint", &["fmt"]), task("docs", &[])];
+        let parsed = pipeline(&[job("quick", &["fmt", "lint", "docs"])]);
+        let yaml = emitted_job(&parsed, tasks)?;
+        let job = &yaml["jobs"]["quick"];
+        let no_lanes = HashMap::new();
+
+        let (steps, failed) = run_job(job, &["docs"], &no_lanes);
+        assert_eq!(
+            [
+                outcome(&steps, "fmt"),
+                outcome(&steps, "lint"),
+                outcome(&steps, "docs")
+            ],
+            ["success", "success", "failure"],
+            "members after a failure still run and report"
         );
-        let message = error_of(&parsed, standard_tasks());
-        assert!(message.contains("which runs in job 'quick'"), "{message}");
+        assert!(failed, "the job fails when a member does");
+
+        let (steps, failed) = run_job(job, &[], &no_lanes);
+        assert!(steps.iter().all(|(_, outcome)| *outcome == "success"));
+        assert!(!failed);
+        Ok(())
+    }
+
+    #[test]
+    fn a_member_whose_dependency_failed_in_the_job_does_not_run() -> TestResult {
+        // A chain: `--skip-dependencies` would not stop `test` after `fmt` failed.
+        let tasks = vec![
+            task("fmt", &[]),
+            task("lint", &["fmt"]),
+            task("unit", &["lint"]),
+        ];
+        let parsed = pipeline(&[job("quick", &["fmt", "lint", "unit"])]);
+        let yaml = emitted_job(&parsed, tasks)?;
+        let job = &yaml["jobs"]["quick"];
+
+        let (steps, failed) = run_job(job, &["fmt"], &HashMap::new());
+        assert_eq!(
+            [
+                outcome(&steps, "fmt"),
+                outcome(&steps, "lint"),
+                outcome(&steps, "unit")
+            ],
+            ["failure", "skipped", "skipped"],
+            "the dependents of a failed member are skipped, however far down"
+        );
+        assert!(failed);
+
+        let (steps, _) = run_job(job, &["lint"], &HashMap::new());
+        assert_eq!(
+            [
+                outcome(&steps, "fmt"),
+                outcome(&steps, "lint"),
+                outcome(&steps, "unit")
+            ],
+            ["success", "failure", "skipped"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_lane_guards_the_steps_of_its_members_and_unaffected_members_are_skipped() -> TestResult {
+        let tasks = vec![
+            task("fmt", &[]),
+            task("lint", &["fmt"]),
+            task("test", &["lint"]),
+        ];
+        let mut parsed = pipeline(&[job("quick", &["fmt", "lint"]), reference("test")]);
+        parsed.changes = Some(serde_json::from_value(json!({
+            "lanes": {"rust": {"tasks": ["fmt"]}, "web": {"tasks": ["lint"]}}
+        }))?);
+        let yaml = emitted_job(&parsed, tasks)?;
+        let job = &yaml["jobs"]["quick"];
+        let needs: Vec<_> = job["needs"]
+            .as_sequence()
+            .ok_or("no needs")?
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect();
+        assert_eq!(needs, ["changes"]);
+
+        let lanes =
+            |rust, web| HashMap::from([("rust".to_string(), rust), ("web".to_string(), web)]);
+        let job_runs = |lanes: &HashMap<String, bool>| {
+            let outcomes = HashMap::new();
+            let known = Known {
+                outcomes: &outcomes,
+                lanes,
+            };
+            job["if"]
+                .as_str()
+                .is_none_or(|condition| known.holds(condition))
+        };
+
+        // Only `lint` is affected: `fmt` is skipped, and `lint` still runs,
+        // because a skipped dependency is not a failed one.
+        let only_web = lanes(false, true);
+        assert!(job_runs(&only_web));
+        let (steps, failed) = run_job(job, &[], &only_web);
+        assert_eq!(
+            [outcome(&steps, "fmt"), outcome(&steps, "lint")],
+            ["skipped", "success"]
+        );
+        assert!(!failed);
+
+        // Only `fmt`: `lint` is skipped.
+        let (steps, _) = run_job(job, &[], &lanes(true, false));
+        assert_eq!(
+            [outcome(&steps, "fmt"), outcome(&steps, "lint")],
+            ["success", "skipped"]
+        );
+
+        // Neither: the whole job is skipped.
+        assert!(!job_runs(&lanes(false, false)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_workflow_of_a_job_per_task_gets_its_change_detection_and_gate() -> TestResult {
+        // The standard emitter used to drop `changes` and `gate`.
+        let tasks = vec![task("fmt", &[]), task("lint", &["fmt"])];
+        let mut parsed = pipeline(&[reference("fmt"), reference("lint")]);
+        parsed.changes = Some(serde_json::from_value(json!({
+            "lanes": {"rust": {"tasks": ["fmt", "lint"]}}
+        }))?);
+        parsed.gate = Some(serde_json::from_value(json!({"name": "ci-ok"}))?);
+        let yaml = emitted_job(&parsed, tasks)?;
+        let jobs = yaml["jobs"].as_mapping().ok_or("no jobs")?;
+        for id in ["changes", "ci-ok", "fmt", "lint"] {
+            assert!(jobs.contains_key(id), "no job {id}");
+        }
+        assert_eq!(
+            yaml["jobs"]["fmt"]["if"].as_str(),
+            Some("needs.changes.outputs.rust == 'true'")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_lane_that_lists_the_job_guards_the_job() -> TestResult {
+        let tasks = vec![
+            task("fmt", &[]),
+            task("lint", &["fmt"]),
+            task("test", &["lint"]),
+        ];
+        let mut parsed = pipeline(&[job("quick", &["fmt", "lint"]), reference("test")]);
+        parsed.changes = Some(serde_json::from_value(json!({
+            "lanes": {"rust": {"tasks": ["quick", "test"]}}
+        }))?);
+        let yaml = emitted_job(&parsed, tasks)?;
+        assert_eq!(
+            yaml["jobs"]["quick"]["if"].as_str(),
+            Some("needs.changes.outputs.rust == 'true'")
+        );
+        Ok(())
     }
 
     #[test]

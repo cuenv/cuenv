@@ -903,8 +903,9 @@ keeps its own step, name, environment and secrets, so it is reported on its own.
 - Members run in dependency order, otherwise in the order listed. A group
   stands for its tasks.
 - A failed member does not stop the others: each later step runs unless the job
-  was cancelled or a member it depends on did not succeed (that step is then
-  skipped). The job fails if any step failed.
+  was cancelled or a member it depends on, directly or through other members,
+  failed (that step is then skipped, since `--skip-dependencies` would not stop
+  it). The job fails if any step failed.
 - A task that depends on a member waits for the whole job (`needs: [quick]`), and
   a member's own dependencies outside the job become the job's `needs`. A job
   that would wait on a task that waits on the job (a task outside it sits between
@@ -916,9 +917,12 @@ keeps its own step, name, environment and secrets, so it is reported on its own.
   job (`runner`, `timeoutMinutes`, `environment`, `container`, `steps` and the
   like); set `runner` and `timeoutMinutes` on the job. Members must agree on
   `ci.github.token`, and the job gets the permissions of all of them.
-- A change lane (`changes`) lists the job, not its members. `cuenv ci` ignores
-  the grouping: it runs the member tasks like any other tasks of the pipeline,
-  with affected selection per task.
+- A change lane (`changes`) may list the job, which then runs or is skipped as a
+  whole, or its members: a member's step then runs only when one of its lanes
+  does, and the job is skipped when every member has a lane and none is set. A
+  member skipped by its lane does not stop the members that depend on it.
+  `cuenv ci` ignores the grouping: it runs the member tasks like any other
+  tasks of the pipeline, with affected selection per task.
 - Jobs need `mode: "expanded"` and a GitHub pipeline that is not a release
   workflow; generation fails otherwise. Buildkite takes `cuenv ci --export`,
   which has no jobs to group.

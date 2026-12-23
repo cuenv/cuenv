@@ -96,7 +96,7 @@ pub(super) fn emit_matrix_workflow(
         jobs,
     };
     emitter
-        .apply_pipeline_changes(&ir, &mut workflow)
+        .apply_pipeline_changes_with_members(&ir, &mut workflow, &batch::member_jobs(&ctx.batches))
         .map_err(|e| cuenv_core::Error::configuration(e.to_string()))?;
     emitter
         .apply_pipeline_gate(&ir, &mut workflow)

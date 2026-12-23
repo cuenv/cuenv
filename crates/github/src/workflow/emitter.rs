@@ -210,6 +210,15 @@ impl Default for GitHubActionsEmitter {
     }
 }
 
+/// The change lanes that guard the members of one batched job.
+#[derive(Clone, Copy)]
+struct BatchGuards<'guards> {
+    /// The lanes of each member that has any, by task ID.
+    by_task: &'guards IndexMap<String, Vec<String>>,
+    /// How many tasks the job runs.
+    member_count: usize,
+}
+
 impl GitHubActionsEmitter {
     /// Create a new GitHub Actions emitter with default settings
     #[must_use]
@@ -1278,6 +1287,25 @@ impl GitHubActionsEmitter {
         ir: &IntermediateRepresentation,
         workflow: &mut Workflow,
     ) -> EmitterResult<()> {
+        self.apply_pipeline_changes_with_members(ir, workflow, &HashMap::new())
+    }
+
+    /// [`Self::apply_pipeline_changes`] for a workflow whose jobs run several
+    /// tasks: `members` maps the ID of each such task to the ID of its job.
+    ///
+    /// A lane that lists a member guards the member's step, not the job: the
+    /// step runs when one of its lanes does, and the job is skipped as a whole
+    /// when none of its members' lanes do.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::apply_pipeline_changes`].
+    pub fn apply_pipeline_changes_with_members(
+        &self,
+        ir: &IntermediateRepresentation,
+        workflow: &mut Workflow,
+        members: &HashMap<String, String>,
+    ) -> EmitterResult<()> {
         let Some(changes) = &ir.pipeline.changes else {
             return Ok(());
         };
@@ -1375,8 +1403,19 @@ impl GitHubActionsEmitter {
             .map(|task| sanitize_job_id(&task.id))
             .collect();
 
+        // The lanes that guard each member step, by job and task.
+        let mut member_lanes: IndexMap<String, IndexMap<String, Vec<String>>> = IndexMap::new();
         for (lane_name, lane) in &changes.lanes {
             for task_id in &lane.tasks {
+                if let Some(job_id) = members.get(task_id) {
+                    member_lanes
+                        .entry(job_id.clone())
+                        .or_default()
+                        .entry(task_id.clone())
+                        .or_default()
+                        .push(lane_name.clone());
+                    continue;
+                }
                 let sanitized = sanitize_job_id(task_id);
                 let variant_prefix = format!("{sanitized}-");
                 let mut matched = false;
@@ -1404,12 +1443,76 @@ impl GitHubActionsEmitter {
             }
         }
 
+        for (job_id, guarded) in &member_lanes {
+            let member_count = members.values().filter(|id| *id == job_id).count();
+            Self::guard_batch_members(
+                workflow.jobs.get_mut(job_id),
+                &changes_job_id,
+                &BatchGuards {
+                    by_task: guarded,
+                    member_count,
+                },
+            );
+        }
+
         let existing = std::mem::take(&mut workflow.jobs);
         workflow.jobs.insert(changes_job_id, changes_job);
         for (id, job) in existing {
             workflow.jobs.insert(id, job);
         }
         Ok(())
+    }
+
+    /// Guard the steps of a batched job by the lanes of their members, and
+    /// the job by the lanes of all of them when every member has one.
+    fn guard_batch_members(job: Option<&mut Job>, changes_job_id: &str, guards: &BatchGuards<'_>) {
+        let BatchGuards {
+            by_task: guarded,
+            member_count,
+        } = *guards;
+        let Some(job) = job else {
+            return;
+        };
+        let lane_is_set =
+            |lane: &String| format!("needs.{changes_job_id}.outputs.{lane} == 'true'");
+        let any_of = |lanes: &[String]| {
+            lanes
+                .iter()
+                .map(lane_is_set)
+                .collect::<Vec<_>>()
+                .join(" || ")
+        };
+        if !job.needs.iter().any(|need| need == changes_job_id) {
+            job.needs.push(changes_job_id.to_string());
+        }
+        for (task_id, lanes) in guarded {
+            let step_id = super::jobs::batch_step_id(task_id);
+            let Some(step) = job
+                .steps
+                .iter_mut()
+                .find(|step| step.id.as_deref() == Some(step_id.as_str()))
+            else {
+                continue;
+            };
+            let guard = if lanes.len() == 1 {
+                any_of(lanes)
+            } else {
+                format!("({})", any_of(lanes))
+            };
+            let ordering = step
+                .if_condition
+                .as_deref()
+                .and_then(|condition| condition.strip_prefix("${{ "))
+                .and_then(|condition| condition.strip_suffix(" }}"))
+                .unwrap_or("!cancelled()");
+            step.if_condition = Some(format!("${{{{ {ordering} && {guard} }}}}"));
+        }
+        if guarded.len() == member_count && job.if_condition.is_none() {
+            let mut lanes: Vec<String> = guarded.values().flatten().cloned().collect();
+            lanes.sort();
+            lanes.dedup();
+            job.if_condition = Some(any_of(&lanes));
+        }
     }
 
     /// The default detection step: ask `cuenv ci` which tasks a dry run of the
