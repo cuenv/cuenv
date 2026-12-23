@@ -170,6 +170,92 @@ fn imported_providers(module: &Module) -> BTreeMap<ProviderSource, PathBuf> {
     imported
 }
 
+/// What a module needs before it can evaluate, found without starting a
+/// provider or reaching the network.
+#[derive(Debug, Default)]
+pub struct ImportStatus {
+    /// Imported, but `cuenv.lock` does not pin them.
+    pub unpinned: Vec<UnpinnedProvider>,
+    /// Pinned and imported, but their generated types are missing, or were
+    /// generated from a different version or schema.
+    pub out_of_date: Vec<UnpinnedProvider>,
+}
+
+impl ImportStatus {
+    /// Whether the module can evaluate without `cuenv sync` first.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.unpinned.is_empty() && self.out_of_date.is_empty()
+    }
+}
+
+/// The [`ImportStatus`] of the module's imports against `lockfile`. Reads the
+/// lock, the module's CUE files and, for a pinned import, the `version` and
+/// `schemaDigest` its `provider.cue` records; never starts a provider or
+/// reaches the network, so a module whose types are current costs a few
+/// `stat`/read calls.
+pub fn import_status(module: &Module, lockfile: &Lockfile) -> ImportStatus {
+    let pinned: BTreeMap<ProviderSource, &LockedInfrastructureProvider> = lockfile
+        .infrastructure_providers
+        .iter()
+        .filter_map(|(source, pin)| {
+            ProviderSource::parse(source)
+                .ok()
+                .map(|source| (source, pin))
+        })
+        .collect();
+    let mut status = ImportStatus::default();
+    for (source, imported_by) in imported_providers(module) {
+        match pinned.get(&source) {
+            None => status.unpinned.push(UnpinnedProvider {
+                source,
+                imported_by,
+            }),
+            Some(pin) if !generated_types_match(module, &source, pin) => {
+                status.out_of_date.push(UnpinnedProvider {
+                    source,
+                    imported_by,
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    status
+}
+
+/// Whether the provider directory of `source` on disk was generated from
+/// exactly `pin`'s version and schema digest.
+fn generated_types_match(
+    module: &Module,
+    source: &ProviderSource,
+    pin: &LockedInfrastructureProvider,
+) -> bool {
+    let Ok(directory) = cue_types::directory(source) else {
+        return false;
+    };
+    let Ok(content) = std::fs::read_to_string(module.root.join(directory).join(PROVIDER_FILE_NAME))
+    else {
+        return false;
+    };
+    content.starts_with(GENERATED_HEADER)
+        && quoted_field(&content, "version").as_deref() == Some(pin.version.as_str())
+        && quoted_field(&content, "schemaDigest").as_deref() == Some(pin.schema_digest.as_str())
+}
+
+/// The value of a quoted `label: "value"` line generated types write,
+/// ignoring indentation. A `// `-commented line can never match: the prefix
+/// is checked only after trimming leading whitespace, and a comment always
+/// starts with `//` there.
+fn quoted_field(content: &str, label: &str) -> Option<String> {
+    let prefix = format!("{label}: \"");
+    content.lines().find_map(|line| {
+        line.trim_start()
+            .strip_prefix(prefix.as_str())
+            .and_then(|rest| rest.strip_suffix('"'))
+            .map(str::to_string)
+    })
+}
+
 /// The providers the module's CUE files import that `lockfile` does not pin,
 /// sorted by source.
 pub fn unpinned_imports(module: &Module, lockfile: &Lockfile) -> Vec<UnpinnedProvider> {

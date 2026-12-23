@@ -85,7 +85,7 @@ impl CommandExecutor {
         })?;
 
         if let Some(module_root) = env_file::find_cue_module_root(&target_path) {
-            self.autosync_infrastructure(&module_root);
+            self.ensure_infrastructure_types_current(&module_root)?;
         }
         let loaded = match self.load_local_module(&target_path) {
             Ok(loaded) => loaded,
@@ -236,7 +236,7 @@ impl CommandExecutor {
         })?;
 
         let module_root = env_file::require_cue_module_root(&target_path)?;
-        self.autosync_infrastructure(&module_root);
+        self.ensure_infrastructure_types_current(&module_root)?;
         let projects = match self.load_workspace_module(&module_root) {
             Ok(projects) => projects,
             Err(error)

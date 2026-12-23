@@ -170,6 +170,51 @@ impl CommandExecutor {
         report(self.sync_infrastructure(module_root));
     }
 
+    /// Refuse to evaluate the module at `module_root` when an imported
+    /// provider has no pin in `cuenv.lock`, or a pinned, imported provider's
+    /// generated types are missing or were generated from a different
+    /// version or schema, instead of downloading and running a provider to
+    /// fix it: an ordinary command never reaches the network on its own.
+    /// Only `cuenv sync`, `cuenv infrastructure init` and other `cuenv
+    /// infrastructure` commands do that.
+    ///
+    /// Once per process. Reads the lock and the files on disk only, so a
+    /// module that imports nothing, or whose types are current, costs a few
+    /// `stat`/read calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the imports to pin or regenerate, and
+    /// `cuenv sync`.
+    pub(super) fn ensure_infrastructure_types_current(&self, module_root: &Path) -> Result<()> {
+        if self.autosync.mode() == AutoSyncMode::Off
+            || !module_root.join(LOCKFILE_NAME).is_file()
+            || !self.autosync.claim(
+                &module_root
+                    .join("cue.mod")
+                    .join("gen")
+                    .join(".infrastructure-import-check"),
+            )
+        {
+            return Ok(());
+        }
+        let lockfile = Lockfile::load(&module_root.join(LOCKFILE_NAME))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if lockfile.infrastructure_providers.is_empty() {
+            return Ok(());
+        }
+        let module = super::infrastructure::types::Module {
+            root: module_root.to_path_buf(),
+        };
+        let status = super::infrastructure::types::import_status(&module, &lockfile);
+        if status.is_current() {
+            return Ok(());
+        }
+        Err(out_of_date_error(&status))
+    }
+
     fn sync_infrastructure(&self, module_root: &Path) -> Result<()> {
         let Some(mut store) = Store::open(module_root) else {
             return Ok(());
@@ -592,6 +637,31 @@ fn report_ok(result: Result<()>) -> bool {
     let ok = result.is_ok();
     report(result);
     ok
+}
+
+/// The error naming what `import_status` found, and the command to fix it.
+fn out_of_date_error(status: &super::infrastructure::types::ImportStatus) -> cuenv_core::Error {
+    let mut lines = Vec::new();
+    for provider in &status.unpinned {
+        lines.push(format!(
+            "  {} (imported by {}): not pinned in cuenv.lock",
+            provider.source,
+            provider.imported_by.display()
+        ));
+    }
+    for provider in &status.out_of_date {
+        lines.push(format!(
+            "  {} (imported by {}): generated types are missing or out of date",
+            provider.source,
+            provider.imported_by.display()
+        ));
+    }
+    cuenv_core::Error::configuration(format!(
+        "Infrastructure provider types need `cuenv sync`:\n{}\nRun `cuenv sync` to pin or \
+         regenerate them from cuenv.lock; cuenv no longer downloads or runs a provider on an \
+         ordinary command.",
+        lines.join("\n")
+    ))
 }
 
 fn report(result: Result<()>) {
