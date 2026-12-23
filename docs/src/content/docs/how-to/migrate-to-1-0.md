@@ -72,6 +72,7 @@ deps: "github.com/cuenv/cuenv@v1": v: "v1.0.0"
 ```
 
 Imports stay as they are: `import "github.com/cuenv/cuenv/schema"`.
+[Configure a project](/how-to/configure-a-project/#moving-from-the-0x-schema-to-10) has the short version of this step.
 
 **Do not run `cue mod get github.com/cuenv/cuenv@latest`.** It adds the `@v1`
 entry next to the `@v0` one and leaves both:
