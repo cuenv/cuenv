@@ -43,6 +43,8 @@ mod module_evaluation;
 mod module_utils;
 /// List running services and their status.
 pub mod ps;
+/// Projects and tasks of a module as JSON.
+pub mod query;
 /// Release management commands (prepare, version, publish, binaries).
 pub mod release;
 mod removed_forms;

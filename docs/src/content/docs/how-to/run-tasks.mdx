@@ -273,7 +273,17 @@ cuenv task --affected --from origin/main --graph --mark-affected
 `--dependents` reads the graph the other way, from the task to the tasks that
 wait for it. `--mark-affected` marks the tasks that `--affected` would select.
 
-### Quiet logs with `outputStyle`
+### List tasks for scripts with `cuenv query`
+
+`cuenv task` with no name lists tasks for people. To read them from a script, a launcher or an agent, use `cuenv query tasks`: JSON with each task's project, name, kind, labels, dependencies, inputs, outputs, cache mode and whether it needs arguments, filterable by project, label, name and `--affected`.
+
+```bash
+cuenv query tasks --label ci --affected --from origin/main | jq -r '.tasks[] | "\(.project) \(.name)"'
+```
+
+The [CLI reference](/reference/cli/#cuenv-query) lists the fields and the stability promise.
+
+## Quiet logs with `outputStyle`
 
 A CI log with forty passing tasks and one failure should show the failure.
 Set `outputStyle` on a task, or `--output-style` for the whole run:

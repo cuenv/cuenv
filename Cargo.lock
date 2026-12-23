@@ -1539,6 +1539,7 @@ dependencies = [
  "rscue-parser",
  "rustix",
  "rustls",
+ "schemars",
  "semver",
  "serde",
  "serde_json",

@@ -33,7 +33,7 @@ Everything else is experimental: the object form of `hermetic`, `shellOptions`, 
 
 ## Stable commands
 
-`cuenv version`, `cuenv env`, `cuenv task` (including `--output json`), `cuenv exec`, `cuenv fmt`, `cuenv ci` and `cuenv sync`, with the flags and exit codes the [CLI reference](/reference/cli/) documents for them. Every other command is experimental: `info`, `build`, `up`, `down`, `logs`, `ps`, `restart`, `infrastructure`, `shell`, `allow`, `deny`, `runtime`, `tools`, `secrets`, `changeset`, `release` and `completions`.
+`cuenv version`, `cuenv env`, `cuenv task` (including `--output json`), `cuenv exec`, `cuenv fmt`, `cuenv ci` and `cuenv sync`, with the flags and exit codes the [CLI reference](/reference/cli/) documents for them. Every other command is experimental: `info`, `build`, `up`, `down`, `logs`, `ps`, `query` (its JSON carries its own `version`, and a field is never renamed or removed within one), `restart`, `infrastructure`, `shell`, `allow`, `deny`, `runtime`, `tools`, `secrets`, `changeset`, `release` and `completions`.
 
 ## How it is checked
 
