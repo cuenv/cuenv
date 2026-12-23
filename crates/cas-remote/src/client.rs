@@ -27,7 +27,11 @@ impl RemoteClient {
     pub async fn connect(config: RemoteConfig) -> Result<Self> {
         config.tls.validate()?;
         let uri = config.uri()?;
-        let mut endpoint = Channel::builder(uri).timeout(config.timeout);
+        let mut endpoint = Channel::builder(uri)
+            .timeout(config.timeout)
+            .http2_keep_alive_interval(config.keepalive.interval)
+            .keep_alive_timeout(config.keepalive.timeout)
+            .keep_alive_while_idle(false);
         if config.is_tls()? {
             let mut tls = ClientTlsConfig::new().with_enabled_roots();
             if let Some(ca_pem) = &config.tls.ca_cert_pem {
