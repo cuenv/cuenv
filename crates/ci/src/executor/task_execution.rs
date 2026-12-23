@@ -1227,7 +1227,6 @@ mod tests {
                     config: project,
                     task_name: "lint",
                     task,
-                    subject: "lint",
                     project_root: directory,
                     cache_policy_override: None,
                     environment: None,
