@@ -162,8 +162,12 @@ schema.#Project & {
 				value: schema.#OnePasswordRef & {ref: "op://cuenv-github/cloudflare/password"}
 				policies: [{allowTasks: ["docs.deploy", "docs.preview"]}]
 			}
-			CODECOV_TOKEN:        schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
-			VSCE_PAT:             schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
+			CODECOV_TOKEN: schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
+			// Publishes the VS Code extension; only `vscode.publish` sees it.
+			VSCE_PAT: {
+				value: schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
+				policies: [{allowTasks: ["vscode.publish"]}]
+			}
 		}
 	}
 
@@ -267,6 +271,7 @@ schema.#Project & {
 					_t.ci."sync-check",
 					_t.ci."release-rehearsal",
 					_t.ci."cue-publish-rehearsal",
+					_t.vscode.package,
 					scripts["ci-cache-hit-check"],
 					_t.ci."schema-docs-check",
 					_t.ci."schema-compat",
@@ -372,6 +377,7 @@ schema.#Project & {
 							filter: ""
 						}]
 					},
+					_t.vscode.package,
 				]
 			}
 
@@ -430,6 +436,7 @@ schema.#Project & {
 					},
 					_t.publish.cue,
 					_t.publish.homebrew,
+					_t.vscode.publish,
 					_t.docs.deploy,
 				]
 			}
@@ -889,6 +896,62 @@ schema.#Project & {
 				env: HOMEBREW_TAP_TOKEN: schema.#OnePasswordRef & {ref: "op://cuenv-github/homebrew-tap/password"}
 				command: "cuenv"
 				args:    ["release", "homebrew"]
+			}
+		}
+
+		// --- VS Code extension ---
+		// The extension in integrations/vscode is published to the VS Code
+		// Marketplace with each cuenv release, at the release's version.
+		vscode: {
+			type: "group"
+
+			// `bun install` reads every workspace manifest of the root
+			// package.json, the docs one included.
+			let _inputs = [
+				"package.json",
+				"bun.lock",
+				"docs/package.json",
+				"integrations/*/package.json",
+				"integrations/vscode/**",
+				"Cargo.toml",
+			]
+
+			// Type-checks and tests the extension, then packages it as
+			// dist/vscode/cuenv-vscode-<version>.vsix, where <version> is the
+			// workspace version. Publishes nothing, so pull requests and the
+			// release dry run rehearse the whole path.
+			package: #host & {
+				command: "bash"
+				args: ["-c", """
+					set -euo pipefail
+					version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+					bun install --frozen-lockfile
+					cd integrations/vscode
+					bun run test
+					bun run bundle
+					mkdir -p ../../dist/vscode
+					bunx --bun vsce package "$version" --no-git-tag-version --no-update-package-json \\
+						--allow-missing-repository --no-dependencies --skip-license \\
+						--out "../../dist/vscode/cuenv-vscode-$version.vsix"
+					"""]
+				inputs:  _inputs
+				outputs: ["dist/vscode"]
+			}
+
+			// Uploads the packaged .vsix to the Marketplace. `--skip-duplicate`
+			// makes a re-run of a release that already published it succeed.
+			publish: #host & {
+				dependsOn: [_t.vscode.package]
+				// vsce reads the token from VSCE_PAT, which the production
+				// environment hands to this task only.
+				command: "bash"
+				args: ["-c", """
+					set -euo pipefail
+					bun install --frozen-lockfile
+					cd integrations/vscode
+					bunx --bun vsce publish --packagePath ../../dist/vscode/*.vsix --skip-duplicate
+					"""]
+				inputs: list.Concat([_inputs, [{task: "vscode.package"}]])
 			}
 		}
 

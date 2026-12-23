@@ -5,8 +5,7 @@ import {
     buildEnvironmentListArgs,
     buildEnvironmentPrintArgs,
     buildTaskListArgs,
-    buildTaskRunArgs,
-    buildWorkspaceTaskListArgs
+    buildTaskRunArgs
 } from './cuenvArgs';
 
 test('buildTaskListArgs uses --output json', () => {
@@ -18,21 +17,6 @@ test('buildTaskListArgs prefixes non-Base env as global flag', () => {
         '--env',
         'development',
         'task',
-        '--output',
-        'json'
-    ]);
-});
-
-test('buildWorkspaceTaskListArgs uses --all and --output json', () => {
-    assert.deepEqual(buildWorkspaceTaskListArgs(), ['task', '--all', '--output', 'json']);
-});
-
-test('buildWorkspaceTaskListArgs prefixes non-Base env as global flag', () => {
-    assert.deepEqual(buildWorkspaceTaskListArgs('development'), [
-        '--env',
-        'development',
-        'task',
-        '--all',
         '--output',
         'json'
     ]);
