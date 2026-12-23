@@ -15,8 +15,8 @@ pub use output::{ErrorEnvelope, OkEnvelope, OutputFormat};
 pub use subcommands::{
     CacheCommands, ChangesetCommands, EnvCommands, InfrastructureCommands,
     InfrastructureProviderCommands, InfrastructureStateCommands, MigrateCommands, OciCommands,
-    ReleaseCommands, RuntimeCommands, SecretsCommands, SecretsProvider, ShellCommands, ShellType,
-    StatusFormat, SyncCommands, ToolsCommands,
+    QueryCommands, ReleaseCommands, RuntimeCommands, SecretsCommands, SecretsProvider,
+    ShellCommands, ShellType, StatusFormat, SyncCommands, ToolsCommands,
 };
 
 pub use application::{Cli, generate_completions, parse, try_complete};

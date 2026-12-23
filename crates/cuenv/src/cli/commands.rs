@@ -1,7 +1,7 @@
 use super::{
     CacheCommands, ChangesetCommands, EnvCommands, InfrastructureCommands, MigrateCommands,
-    OutputFormat, ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands, SyncCommands,
-    ToolsCommands,
+    OutputFormat, QueryCommands, ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands,
+    SyncCommands, ToolsCommands,
 };
 use crate::completions::task_completer;
 use clap::Subcommand;
@@ -620,6 +620,13 @@ pub enum Commands {
         )]
         package: String,
     },
+    /// List the projects or tasks of a module as JSON.
+    #[command(about = "List the projects or tasks of a module as JSON")]
+    Query {
+        /// What to list.
+        #[command(subcommand)]
+        subcommand: QueryCommands,
+    },
     /// Cache diagnostics and maintenance operations.
     #[command(about = "Cache diagnostics and maintenance operations")]
     Cache {
@@ -652,6 +659,12 @@ impl Commands {
             | Self::Logs { package, .. }
             | Self::Ps { package, .. }
             | Self::Restart { package, .. } => package,
+
+            Self::Query { subcommand } => match subcommand {
+                QueryCommands::Projects { package, .. } | QueryCommands::Tasks { package, .. } => {
+                    package
+                }
+            },
 
             Self::Cache { subcommand } => match subcommand {
                 CacheCommands::Status { package, .. } | CacheCommands::Gc { package, .. } => {
