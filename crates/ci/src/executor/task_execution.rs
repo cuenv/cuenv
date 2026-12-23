@@ -11,7 +11,7 @@ use crate::affected::ChangedInputs;
 use crate::ir::CachePolicy;
 use crate::report::{PipelineStatus, TaskReport, TaskStatus};
 use cuenv_core::context::{TaskEnv, TaskSelection, TaskSelectionOptions, TaskSubject};
-use cuenv_core::environment::Environment;
+use cuenv_core::environment::{Env, Environment, ScopeSelection};
 use cuenv_core::manifest::Project;
 use cuenv_core::tasks::{Task, TaskCacheMode};
 
@@ -662,16 +662,18 @@ async fn execute_ci_task(
     // A named context can select variables for one task and not for another,
     // and so can a variable's policies, so the project variables are
     // selected for the task that receives them, by its name in its project.
+    let scoped = !config.vars.is_empty() && !config.contexts.is_empty();
     let task_env = config
         .env
         .clone()
+        .or_else(|| scoped.then(Env::default))
         .map(|env| {
             TaskSelection::new(TaskSelectionOptions {
                 env,
                 definitions: config.contexts.clone(),
                 environment: env_name.clone(),
                 directory: project_root.to_path_buf(),
-                scoped: false,
+                scoped,
             })
         })
         .transpose()
@@ -681,6 +683,14 @@ async fn execute_ci_task(
                 .transpose()
         })
         .map_err(|e| ExecutorError::Compilation(e.to_string()))?;
+    // A scoped value the task pulls is selected with the same environment and
+    // contexts.
+    let scope = ScopeSelection {
+        environment: env_name.clone(),
+        contexts: task_env
+            .as_ref()
+            .map_or_default(|task_env| task_env.key().contexts.clone()),
+    };
     let variables = task_env.as_ref().map_or_default(TaskEnv::variables);
     let (resolved, secrets) = Environment::resolve_all_withheld(&variables, staging.withheld_env)
         .await
@@ -709,6 +719,7 @@ async fn execute_ci_task(
         env,
         secret_var_names,
         cache_mode: effective_ci_cache_mode(task, cache_policy_override),
+        scope,
         config,
         staging,
     })
@@ -765,6 +776,8 @@ struct StagedTask<'staged> {
     secret_var_names: BTreeSet<String>,
     /// Cache permissions after applying the CI policy.
     cache_mode: TaskCacheMode,
+    /// What scoped values the task pulls are selected with.
+    scope: ScopeSelection,
     config: &'staged Project,
     staging: Staging<'staged>,
 }
@@ -778,10 +791,12 @@ async fn execute_staged(staged: StagedTask<'_>) -> std::result::Result<TaskOutpu
         env,
         secret_var_names,
         cache_mode,
+        scope,
         config,
         staging,
     } = staged;
     let mut environment = Environment::new();
+    environment.set_scope(scope);
     for (name, value) in env {
         if secret_var_names.contains(&name) {
             environment.set_secret(name, value);
