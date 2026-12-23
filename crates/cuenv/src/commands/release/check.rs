@@ -134,6 +134,7 @@ pub async fn execute_release_check(
 
     let mut findings = check_versions(&root, &version)?;
     findings.extend(check_release_notes(&root, &version));
+    findings.extend(check_stability_baseline(&root, &version));
     findings.extend(check_git(&root, &release, &version));
     if opts.ci == CiCheck::Run {
         findings.extend(check_workflows(&root, &release).await);
@@ -326,6 +327,35 @@ fn check_release_notes(root: &Path, version: &str) -> Option<Finding> {
             "release notes are missing",
         )
     })
+}
+
+/// A project that promises stable fixtures needs the baseline of the version it
+/// is about to tag, and its deprecations in that version's notes.
+fn check_stability_baseline(root: &Path, version: &str) -> Vec<Finding> {
+    if !super::stability::tracks_stability(root) {
+        return Vec::new();
+    }
+    let mut findings = Vec::new();
+    findings.push(match super::stability::baseline_version(root) {
+        Some(found) if found == version => {
+            Finding::pass(format!("stable fixtures baseline is {version}"))
+        }
+        Some(found) => Finding::fail(
+            "stable fixtures baseline",
+            format!("is {found}, expected {version}: `cuenv release prepare` refreshes it"),
+        ),
+        None => Finding::fail(
+            "stable fixtures baseline",
+            "there is not exactly one baseline under tests/schema-compat/testdata/released",
+        ),
+    });
+    if super::stability::unreleased_notes(root).exists() {
+        findings.push(Finding::fail(
+            "docs/releases/unreleased.md",
+            "deprecations were not moved into the release notes: `cuenv release prepare` does that",
+        ));
+    }
+    findings
 }
 
 /// Checks that HEAD is the tip of the default branch and the tag is free.
@@ -605,6 +635,40 @@ mod tests {
                 .problem
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_stable_fixtures_baseline_must_be_the_release_being_tagged() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        assert_eq!(check_stability_baseline(root, "1.0.0").len(), 0);
+
+        fs::create_dir_all(root.join("tests/schema-compat/testdata/stable/tasks")).unwrap();
+        assert!(
+            check_stability_baseline(root, "1.0.0")[0].problem.is_some(),
+            "no baseline"
+        );
+
+        fs::create_dir_all(root.join("tests/schema-compat/testdata/released/0.9.0")).unwrap();
+        let stale = check_stability_baseline(root, "1.0.0");
+        assert!(stale[0].problem.as_deref().unwrap().contains("is 0.9.0"));
+
+        fs::rename(
+            root.join("tests/schema-compat/testdata/released/0.9.0"),
+            root.join("tests/schema-compat/testdata/released/1.0.0"),
+        )
+        .unwrap();
+        assert!(check_stability_baseline(root, "1.0.0")[0].problem.is_none());
+
+        fs::create_dir_all(root.join("docs/releases")).unwrap();
+        fs::write(
+            root.join("docs/releases/unreleased.md"),
+            "## Deprecations\n",
+        )
+        .unwrap();
+        let findings = check_stability_baseline(root, "1.0.0");
+        assert_eq!(findings.len(), 2);
+        assert!(findings[1].problem.is_some());
     }
 
     #[test]

@@ -28,6 +28,7 @@ Review this scope when docs or agent behavior changes:
 - `schema/**/*.cue`
 - `docs/design/specs/schema-coverage-matrix.md`
 - `docs/src/content/docs/reference/schema/status.md`
+- `docs/src/content/docs/reference/stability.md`
 - `docs/src/content/docs/agents/**`
 - `docs/src/content/docs/how-to/**`
 - `docs/src/content/docs/tutorials/**`

@@ -1,0 +1,182 @@
+//! The stability baseline of a release (`docs/src/content/docs/reference/stability.md`).
+//!
+//! A project that keeps `tests/schema-compat/testdata/stable/` promises that
+//! what those fixtures declare keeps evaluating. CI evaluates the copy taken
+//! at the last release (`tests/schema-compat/testdata/released/<version>/`)
+//! against the current schema, so the copy must be refreshed when a release is
+//! prepared. A release also announces what it deprecates, written down while
+//! the work happens in `docs/releases/unreleased.md` and moved into the notes
+//! of the release that ships it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The fixtures a project promises to keep evaluating.
+const STABLE: &str = "tests/schema-compat/testdata/stable";
+/// The copies of those fixtures taken at releases, one directory per version.
+const RELEASED: &str = "tests/schema-compat/testdata/released";
+/// Deprecations written down since the last release.
+const UNRELEASED: &str = "docs/releases/unreleased.md";
+/// The heading of the section that lists deprecations, in notes and in
+/// `unreleased.md`.
+const HEADING: &str = "## Deprecations";
+
+fn configuration(what: &str, path: &Path, error: &std::io::Error) -> cuenv_core::Error {
+    cuenv_core::Error::configuration(format!("Failed to {what} {}: {error}", path.display()))
+}
+
+/// Whether the project keeps stable fixtures.
+pub(super) fn tracks_stability(root: &Path) -> bool {
+    root.join(STABLE).is_dir()
+}
+
+/// The path of the draft deprecations file, which exists only between
+/// releases.
+pub(super) fn unreleased_notes(root: &Path) -> PathBuf {
+    root.join(UNRELEASED)
+}
+
+/// The version the committed baseline was taken at, when there is exactly one.
+pub(super) fn baseline_version(root: &Path) -> Option<String> {
+    let mut versions = fs::read_dir(root.join(RELEASED))
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned());
+    let only = versions.next()?;
+    versions.next().is_none().then_some(only)
+}
+
+/// Replaces the baseline with a copy of the stable fixtures, named `version`.
+///
+/// # Errors
+///
+/// Returns an error when a fixture cannot be read or the baseline cannot be
+/// written.
+pub(super) fn refresh_baseline(root: &Path, version: &str) -> cuenv_core::Result<()> {
+    let released = root.join(RELEASED);
+    if let Ok(entries) = fs::read_dir(&released) {
+        let previous: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        for path in previous {
+            fs::remove_dir_all(&path).map_err(|e| configuration("remove", &path, &e))?;
+        }
+    }
+    copy_tree(&root.join(STABLE), &released.join(version))
+}
+
+fn copy_tree(from: &Path, to: &Path) -> cuenv_core::Result<()> {
+    fs::create_dir_all(to).map_err(|e| configuration("create", to, &e))?;
+    let entries = fs::read_dir(from).map_err(|e| configuration("read", from, &e))?;
+    for entry in entries.flatten() {
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        if source.is_dir() {
+            copy_tree(&source, &target)?;
+        } else {
+            fs::copy(&source, &target).map_err(|e| configuration("copy", &source, &e))?;
+        }
+    }
+    Ok(())
+}
+
+/// The deprecations section for the notes of the release being prepared:
+/// what `unreleased.md` collected, or "None.". The draft file is removed, so
+/// that the next release starts from nothing.
+///
+/// # Errors
+///
+/// Returns an error when the draft cannot be read or removed.
+pub(super) fn take_deprecations(root: &Path) -> cuenv_core::Result<String> {
+    let path = unreleased_notes(root);
+    let body = match fs::read_to_string(&path) {
+        Ok(text) => section(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(configuration("read", &path, &e)),
+    };
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| configuration("remove", &path, &e))?;
+    }
+    let body = if body.is_empty() { "None." } else { &body };
+    Ok(format!("\n{HEADING}\n\n{body}\n"))
+}
+
+/// The text under the deprecations heading, up to the next heading.
+fn section(text: &str) -> String {
+    let mut lines = text.lines().skip_while(|line| line.trim() != HEADING);
+    lines.next();
+    let kept: Vec<&str> = lines.take_while(|line| !line.starts_with("## ")).collect();
+    kept.join("\n").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn project() -> TempDir {
+        let temp = TempDir::new().unwrap();
+        let fixture = temp.path().join(STABLE).join("tasks");
+        fs::create_dir_all(&fixture).unwrap();
+        fs::write(fixture.join("env.cue"), "package compat\n").unwrap();
+        temp
+    }
+
+    #[test]
+    fn a_project_without_stable_fixtures_is_not_tracked() {
+        assert!(!tracks_stability(TempDir::new().unwrap().path()));
+        assert!(tracks_stability(project().path()));
+    }
+
+    #[test]
+    fn refreshing_replaces_the_previous_baseline() {
+        let temp = project();
+        let root = temp.path();
+        refresh_baseline(root, "1.0.0").unwrap();
+        assert_eq!(baseline_version(root).as_deref(), Some("1.0.0"));
+
+        fs::write(
+            root.join(STABLE).join("tasks/extra.cue"),
+            "package compat\n",
+        )
+        .unwrap();
+        refresh_baseline(root, "1.1.0").unwrap();
+        assert_eq!(baseline_version(root).as_deref(), Some("1.1.0"));
+        assert!(!root.join(RELEASED).join("1.0.0").exists());
+        assert!(root.join(RELEASED).join("1.1.0/tasks/extra.cue").is_file());
+    }
+
+    #[test]
+    fn two_baselines_are_no_baseline() {
+        let temp = project();
+        fs::create_dir_all(temp.path().join(RELEASED).join("1.0.0")).unwrap();
+        fs::create_dir_all(temp.path().join(RELEASED).join("1.1.0")).unwrap();
+        assert_eq!(baseline_version(temp.path()), None);
+    }
+
+    #[test]
+    fn deprecations_move_from_the_draft_into_the_notes() {
+        let temp = project();
+        let root = temp.path();
+        fs::create_dir_all(root.join("docs/releases")).unwrap();
+        fs::write(
+            unreleased_notes(root),
+            "# Unreleased\n\n## Deprecations\n\n- `tasks` (deprecated in 1.0.0): `timeout` is replaced.\n\n## Other\n\nignored\n",
+        )
+        .unwrap();
+
+        let text = take_deprecations(root).unwrap();
+        assert_eq!(
+            text,
+            "\n## Deprecations\n\n- `tasks` (deprecated in 1.0.0): `timeout` is replaced.\n"
+        );
+        assert!(!unreleased_notes(root).exists());
+        assert_eq!(
+            take_deprecations(root).unwrap(),
+            "\n## Deprecations\n\nNone.\n"
+        );
+    }
+}

@@ -283,17 +283,24 @@ fn apply(root: &Path, plan: &LockstepPlan) -> cuenv_core::Result<()> {
         update_lockfile_versions(lock, &plan.packages, &plan.next)
             .map_err(|e| configuration(&display_relative(root, lock), e))?;
     }
+    let tracked = super::stability::tracks_stability(root);
     if let Some(notes) = &plan.notes {
         let version = plan.next.to_string();
-        let text = render_release_notes(&ReleaseNotes {
+        let mut text = render_release_notes(&ReleaseNotes {
             title: &plan.title,
             version: &version,
             commits: &plan.commits,
             repository_url: plan.repository_url.as_deref(),
         });
+        if tracked {
+            text.push_str(&super::stability::take_deprecations(root)?);
+        }
         std::fs::write(notes, text).map_err(|e| {
             cuenv_core::Error::configuration(format!("Failed to write {}: {e}", notes.display()))
         })?;
+    }
+    if tracked {
+        super::stability::refresh_baseline(root, &plan.next.to_string())?;
     }
     Ok(())
 }
