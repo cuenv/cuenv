@@ -18,7 +18,7 @@ package schema
 	// infrastructure engine names it in its own `env` (see #Scoped).
 	vars?: [string]: #Var
 	// The environments `-e` may select and a #Scoped value may name.
-	environments?: [!~"^(default|cuenvScopedVar)$"]: {}
+	environments?: [!~"^(default|value|policies|resolver|cuenv.*)$"]: {}
 	// Named contexts, selected automatically for each invocation.
 	// `env.context.<name>` overrides variables while the context is active.
 	contexts?: [string]: {#When} | {#TaskFilter}
@@ -93,7 +93,7 @@ package schema
 	// A #Scoped key must name a declared environment or context, so a
 	// misspelling fails `cue export` instead of silently using `default`.
 	vars?: [string]: #Var
-	environments?: [!~"^(default|cuenvScopedVar)$"]: {}
+	environments?: [!~"^(default|value|policies|resolver|cuenv.*)$"]: {}
 	contexts?: [string]: {#When} | {#TaskFilter}
 	_cuenvScopeCheck: {
 		if vars != _|_ {
