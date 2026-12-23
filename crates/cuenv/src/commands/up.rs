@@ -581,6 +581,8 @@ async fn service_executor_config(
                 )
             })
             .collect(),
+        // A service is not run for a change, so it has none to list.
+        changed_files: cuenv_task_exec::ChangeScope::Unknown,
     })
 }
 

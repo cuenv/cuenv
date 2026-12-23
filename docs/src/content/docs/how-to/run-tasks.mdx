@@ -1179,6 +1179,51 @@ See [Schema status](/reference/schema/status/) for the current implementation
 limits around task execution policies such as `timeout`, `retry`,
 `continueOnError`, and group `maxConcurrency`.
 
+## Hand a task the files that changed
+
+Some tools judge one file at a time: a formatter, a linter, a license-header
+check. Run on three changed files they take milliseconds; run on three thousand
+they take minutes. Put `#ChangedFiles` in a task's `args` and cuenv replaces it
+with one argument per changed file:
+
+```cue
+tasks: lint: schema.#Task & {
+    command: "eslint"
+    inputs:  ["src/**/*.ts"]
+    args:    ["--max-warnings=0", schema.#ChangedFiles & {filter: ["src/**/*.ts"]}]
+}
+```
+
+```bash
+cuenv task lint --affected --from origin/main
+# runs: eslint --max-warnings=0 src/a.ts src/b.ts
+```
+
+This is for tools that judge one file at a time. A type-checker or a test runner
+given only the changed files can pass while a file that imports them is broken;
+keep those on their normal inputs and let `--affected` decide whether they run.
+
+- **The list is the intersection** of the files the run changed, the files
+  matching `filter` (patterns relative to the project; leave it out for every
+  input), and the task's own path `inputs`. Paths are relative to the task's
+  working directory and sorted. A deleted file is not an input, so it is not
+  listed.
+- **The same definition works everywhere.** `cuenv ci` passes the same arguments
+  for the files that run changed. Without `--affected`, or when a CI run has no
+  base to compare with, the argument lists every input the filter matches, so
+  the task checks everything.
+- **Nothing changed means skipped.** A task whose list is empty is skipped
+  (`no changed files`) and reported as a success, because most tools given no
+  files check everything.
+- **The list is part of the cache key.** A cache hit needs the same list of
+  files, so a different set of changes is a different entry, never a stale
+  result.
+- **At most 256 KiB** of arguments are added. Beyond that the task fails with a
+  message that says so, instead of the kernel's `Argument list too long`.
+- **Jobs that run the command themselves cannot take it.** A GitHub task with
+  `ci.github.execution: "direct"` has no cuenv to list the files, and
+  compiling it is an error.
+
 ## Lock a task across terminals
 
 Two tasks that use the same database, port or directory should not run at the
