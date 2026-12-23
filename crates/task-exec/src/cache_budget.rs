@@ -380,10 +380,9 @@ mod tests {
         .unwrap();
         let entry = ac.entry_path(&action).unwrap();
         let long_ago = std::time::SystemTime::now() - Duration::from_hours(24 * 40);
+        // Blobs are read-only, and setting a time needs no write access.
         for path in [&entry, &blob_path] {
-            std::fs::File::options()
-                .write(true)
-                .open(path)
+            std::fs::File::open(path)
                 .unwrap()
                 .set_modified(long_ago)
                 .unwrap();

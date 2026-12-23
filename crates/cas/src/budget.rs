@@ -294,13 +294,9 @@ mod tests {
         .await
         .unwrap();
         let long_ago = SystemTime::now() - Duration::from_hours(24 * 40);
+        // Blobs are read-only, and setting a time needs no write access.
         for path in [ac.entry_path(&action).unwrap(), blob_path] {
-            File::options()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_modified(long_ago)
-                .unwrap();
+            File::open(path).unwrap().set_modified(long_ago).unwrap();
         }
         action
     }

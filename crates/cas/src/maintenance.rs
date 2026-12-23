@@ -1563,22 +1563,15 @@ mod tests {
             .unwrap();
             actions.push(action);
         }
+        // Blobs are read-only, and setting a time needs no write access.
         let long_ago = SystemTime::now() - Duration::from_hours(24 * 40);
-        for action in &actions {
-            File::options()
-                .write(true)
-                .open(ac.entry_path(action).unwrap())
-                .unwrap()
-                .set_modified(long_ago)
-                .unwrap();
-        }
-        for (_, path) in collect_sharded_entries(&root.join("cas").join("sha256")).unwrap() {
-            File::options()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_modified(long_ago)
-                .unwrap();
+        let entries = actions.iter().map(|action| ac.entry_path(action).unwrap());
+        let blobs = collect_sharded_entries(&root.join("cas").join("sha256"))
+            .unwrap()
+            .into_iter()
+            .map(|(_, path)| path);
+        for path in entries.chain(blobs) {
+            File::open(path).unwrap().set_modified(long_ago).unwrap();
         }
         actions
     }
