@@ -1954,6 +1954,8 @@ dependencies = [
  "miette",
  "petgraph",
  "proptest",
+ "rscue-core",
+ "rscue-loader",
  "semver",
  "serde",
  "serde_json",

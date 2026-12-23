@@ -1174,7 +1174,7 @@ recorded in `cue.mod/module.cue`. The warning that the schema dependency and the
 - `vcs`: Sync cuenv-managed Git dependencies. Supports `-u/--update [NAMES...]` to refresh locked refs.
 - `rules`: Sync ignore files, `.editorconfig` and `CODEOWNERS` from `.rules.cue` files. Supports `--dry-run`, `--check` and `-A/--all`.
 - `git-hooks`: Sync the pre-push hook from project configuration. The generated hook runs every `hooks.prePush` entry directly, in `order` then name, each in its `dir` (relative to the project), and aborts the push at the first failure. Hooks receive the pushed files in `CUENV_CHANGED_FILES` (newline separated); `inputs` is not used to skip them. `--check` reports an installed hook that differs from the configuration, but not a hook that was never installed: hooks live in `.git/hooks` and are local to each clone. Supports `--dry-run`, `--check` and `-A/--all`. On Unix, `--check` uses Git's execute-access test for a matching hook. If access fails, syncing adds the owner execute bit without changing the contents or other permissions and checks access again; it reports an error if access remains unavailable.
-- `infrastructure`: Regenerate the CUE types of every infrastructure provider `cuenv.lock` pins (see `cuenv infrastructure provider add`), and their `.gitignore` entries; like managed codegen files they are not committed, so run it after a clone. Reads `cuenv.lock` and the import declarations of your CUE files (never an evaluation), installs each pinned release (requiring the pinned archive), and re-pins the `schema_digest` of one whose archive is unchanged but whose schema cuenv now digests differently (printed; `--dry-run` reports it, `--check` fails naming it, and automatic sync stops and names `cuenv sync infrastructure`; once every pin follows the current digest contract it raises `cuenv.lock` to format version 6, which cuenv releases that do not know it refuse instead of re-pinning, and `--check` fails naming `format version 5 -> 6` until then). A provider your CUE imports that `cuenv.lock` does not pin is pinned at its newest stable release (never a prerelease) by `cuenv sync` and `cuenv infrastructure init`, which print the version chosen and the importing file; `--dry-run` reports it and `--check` fails naming it. Automatic sync before other commands never reaches the registry and fails naming the provider. A provider that fails (for example, not published for this platform) does not stop the others from being generated: every failure is reported, each naming its provider, and `cuenv sync` runs this step first and folds the later steps' "cannot find package" failures into one line under the infrastructure error. `cuenv infrastructure plan`, `apply`, `import`, `destroy`, `state` and `unlock` run the same automatic sync before evaluating (outside CI and without `CUENV_AUTOSYNC=0`) and otherwise stop with "the generated types of these infrastructure providers are missing" when the project imports a pinned provider whose types are absent. Supports `--dry-run` and `--check`.
+- `infrastructure`: Regenerate the CUE types of every infrastructure provider `cuenv.lock` pins (see `cuenv infrastructure provider add`), and their `.gitignore` entries; like managed codegen files they are not committed, so run it after a clone. Reads `cuenv.lock` and the import declarations of your CUE files (never an evaluation), installs each pinned release (requiring the pinned archive), and re-pins the `schema_digest` of one whose archive is unchanged but whose schema cuenv now digests differently (printed; `--dry-run` reports it, `--check` fails naming it, and automatic sync stops and names `cuenv sync infrastructure`; once every pin follows the current digest contract it raises `cuenv.lock` to format version 6, which cuenv releases that do not know it refuse instead of re-pinning, and `--check` fails naming `format version 5 -> 6` until then). A provider your CUE imports that `cuenv.lock` does not pin is pinned at its newest stable release (never a prerelease) by `cuenv sync` and `cuenv infrastructure init`, which print the version chosen and the importing file; `--dry-run` reports it and `--check` fails naming it. An ordinary command never reaches the registry at all: it checks the lock against the files already on disk and fails naming the provider instead of pinning one or regenerating anything. A provider that fails (for example, not published for this platform) does not stop the others from being generated: every failure is reported, each naming its provider, and `cuenv sync` runs this step first and folds the later steps' "cannot find package" failures into one line under the infrastructure error. `cuenv infrastructure plan`, `apply`, `import`, `destroy`, `state` and `unlock` restore missing or stale types before evaluating, the same way `cuenv infra init` does (outside CI and without `CUENV_AUTOSYNC=0`), and otherwise stop with "the generated types of these infrastructure providers are missing" when the project imports a pinned provider whose types are absent. Supports `--dry-run` and `--check`.
 
 #### Automatic sync
 
@@ -1190,12 +1190,14 @@ needed by hand:
   file changed since the last sync. Syncing runs the project's configured
   formatters, which are external programs; they run only when something
   changed.
-- The infrastructure provider types in `cue.mod/gen`, when `cuenv.lock`, a
-  generated provider file or the cuenv version changed since they were last
-  written, or they are missing as after a clone. They are written before the
-  module is first evaluated, so an upgrade or a fresh checkout no longer fails
-  with `cannot find package`. This may download the provider release
-  `cuenv.lock` pins; the shell hook never does.
+- The infrastructure provider types in `cue.mod/gen`: before the module is
+  first evaluated, cuenv checks whether an import's pinned release has
+  generated types on disk that match `cuenv.lock`, reading only the lock and
+  the files already there. It never downloads or starts a provider itself;
+  only `cuenv sync`, `cuenv infra init` and other `cuenv infrastructure`
+  commands do that. A project that imports a provider whose types are
+  missing or do not match the pin stops and names `cuenv sync`, instead of
+  failing later with `cannot find package`.
 - The outputs of `.rules.cue` files a previous `cuenv sync rules` wrote, when
   one of those `.rules.cue` files changed. Changes to files they import are
   not seen; run `cuenv sync rules` for those.
@@ -1207,8 +1209,10 @@ sync at once.
 
 When the `CI` environment variable is set, only `scripts.gen.cue`, which is
 not committed, is written; `cuenv ci` brings it up to date before it starts.
-Everything else is left alone. Set
-`CUENV_AUTOSYNC=0` to turn automatic sync off. `cuenv sync` itself never
+Nothing else is written, but the infrastructure provider types are still
+checked against `cuenv.lock` and fail naming `cuenv sync` when they are
+missing or stale; everything else is left alone. Set
+`CUENV_AUTOSYNC=0` to turn automatic sync off, including that check. `cuenv sync` itself never
 syncs automatically, with one exception: `scripts.gen.cue`, which is not
 committed, is written first so that every provider (`sync ci` included, even
 with `--check` or `--dry-run`) evaluates the scripts of `scriptDirs`;
@@ -1643,10 +1647,11 @@ cuenv release check --version 0.83.0
 
 #### `cuenv release cue`
 
-Publish the project's CUE module to the CUE registry. It recreates the
-checked-out commit in a scratch repository and runs `cue mod publish
-v<version>` there, with the credentials `cue` finds (`cue login` or
-`CUE_REGISTRY`). Configured by `release.backends.cue`.
+Publish the project's CUE module to the CUE registry. It zips the files of the
+checked-out commit, checks that the module is tidy and pushes it in process
+with rscue, using the credentials `cue login` saved, the Docker configuration,
+or `CUE_REGISTRY`. The version must have the major version of the module path
+(`@v1` for 1.x; no suffix means v0). Configured by `release.backends.cue`.
 
 ```bash
 cuenv release cue [OPTIONS]
@@ -1655,8 +1660,14 @@ cuenv release cue [OPTIONS]
 **Options:**
 
 - `-p, --path <PATH>`: Path to project root. Default: `.`
-- `--dry-run`: Run `cue mod publish --dry-run`; nothing is published.
+- `--dry-run`: Build the archive and manifest; nothing is published.
 - `--version <VER>`: Version to release. Default: read from `Cargo.toml`.
+- `--engine <rscue|cue>`: The program that publishes the module. `cue` recreates
+  the commit in a scratch repository and runs `cue mod publish`, which needs the
+  `cue` binary; it is a fallback for one release. Default: `rscue`. Also read
+  from `CUENV_RELEASE_CUE_ENGINE`.
+- `--files`: With `--dry-run`, list the files of the module archive after the
+  summary line.
 
 **Example:**
 
