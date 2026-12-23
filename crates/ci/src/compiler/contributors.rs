@@ -4,6 +4,7 @@ use crate::ir::{
     TaskCondition,
 };
 use cuenv_core::ci::{Contributor, ContributorTask, SecretRef, TaskCondition as CueTaskCondition};
+use cuenv_core::tasks::{Task, TaskNode};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,9 +242,20 @@ impl Compiler {
         ir.tasks
             .iter()
             .filter(|task| selected.as_ref().is_none_or(|ids| ids.contains(&task.id)))
-            .filter_map(|task| cuenv_core::pulls::find_task(&self.project, &task.id))
+            .filter_map(|task| self.declared_task(&task.id))
             .flat_map(|task| task.env.values())
             .any(|value| self.scoped_json_has_provider(value, providers, &reach))
+    }
+
+    /// The task called `id`: one of the project's, or one written inline in
+    /// the pipeline.
+    fn declared_task(&self, id: &str) -> Option<&Task> {
+        cuenv_core::pulls::find_task(&self.project, id).or_else(|| {
+            self.inline_tasks().find_map(|(name, node)| match node {
+                TaskNode::Task(task) if name == id => Some(&**task),
+                _ => None,
+            })
+        })
     }
 
     /// Check if a raw configuration value holds a secret of one of the
