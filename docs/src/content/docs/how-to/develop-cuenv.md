@@ -132,6 +132,21 @@ How `env.cue` is organised:
   the apex's proxied AAAA record belongs to the custom domain, so it is not declared.
   Adopt the existing domain once with `cuenv i import domain <id>` (the id is in the
   comment of `infrastructure.cue`).
+- `infrastructure/github` manages GitHub's side of this repository now that it lives on
+  Tartan (`https://code.rawkode.dev/cuenv/cuenv`). GitHub keeps a read-only copy that
+  Tartan's Mirrors extension pushes `main` and its tags to; Actions still build and release
+  from it. The project turns issues off, adds the mirror's deploy key and pins every other
+  repository setting to its current value, with `archive_on_destroy` so a destroy archives
+  the repository instead of deleting it. State is in the same `cuenv-state` bucket, and the
+  provider token is your own `gh auth token`. Do not apply it until all of these hold:
+  the deploy key in `infrastructure.cue` is the real public key of Tartan's `github` mirror
+  (the file carries a placeholder, which GitHub refuses, and the repository change waits for
+  the key), Tartan's `main` has caught up with GitHub's `main` so the fast-forward mirror can
+  push, and the open pull requests and issues on GitHub have moved. Adopt the repository once
+  with `cuenv i import repository cuenv -p infrastructure/github`, read the plan, then apply.
+  The GitHub provider cannot turn pull requests off yet
+  (integrations/terraform-provider-github#3198), so `cuenv task pulls.disable` does that
+  one setting and `cuenv task pulls.check` fails while it is still on.
 - `hooks.prePush` runs `cuenv fmt` and `ci.schema-docs-check` before every push. Install
   the git hook once with `cuenv sync git-hooks` (cuenv 0.83.0 or later; earlier
   versions generated a hook that never ran the declared hooks). A failing hook aborts the push.

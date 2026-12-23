@@ -461,7 +461,7 @@ schema.#Project & {
 			"sync-check": schema.#Task & {
 				// Runs the cuenv on the host PATH.
 				hermetic: false
-				// The provider types of infrastructure/cuenv-dev are generated and
+				// The provider types of infrastructure/cuenv-dev and infrastructure/github are generated and
 				// gitignored, so a fresh checkout restores them from cuenv.lock first.
 				script: """
 					#!/usr/bin/env bash
