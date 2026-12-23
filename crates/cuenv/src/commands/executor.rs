@@ -29,6 +29,18 @@ pub struct CommandExecutor {
     pub(super) autosync: super::autosync::AutoSync,
 }
 
+/// `error` with what CUE cannot say about the failure: a missing provider's
+/// `cuenv sync`, and what replaced a form removed in 1.0.
+fn friendlier_load_error(
+    module_root: Option<&Path>,
+    error: cuenv_core::Error,
+) -> cuenv_core::Error {
+    super::removed_forms::explain_removed_forms(
+        module_root,
+        super::autosync::friendlier_missing_provider_error(module_root, error),
+    )
+}
+
 impl CommandExecutor {
     /// Create a new executor for the specified package name.
     #[must_use]
@@ -100,18 +112,11 @@ impl CommandExecutor {
                 if self.recover_scripts(super::autosync::RecoveryScope::Project(&target_path)) =>
             {
                 tracing::debug!(%error, "evaluating again after updating scripts.gen.cue");
-                self.load_local_module(&target_path).map_err(|error| {
-                    super::autosync::friendlier_missing_provider_error(
-                        module_root.as_deref(),
-                        error,
-                    )
-                })?
+                self.load_local_module(&target_path)
+                    .map_err(|error| friendlier_load_error(module_root.as_deref(), error))?
             }
             Err(error) => {
-                return Err(super::autosync::friendlier_missing_provider_error(
-                    module_root.as_deref(),
-                    error,
-                ));
+                return Err(friendlier_load_error(module_root.as_deref(), error));
             }
         };
         // Syncing reads the project through this method, so it runs with
@@ -262,15 +267,11 @@ impl CommandExecutor {
             {
                 tracing::debug!(%error, "evaluating again after updating scripts.gen.cue");
                 self.forget_workspace_failures();
-                self.load_workspace_module(&module_root).map_err(|error| {
-                    super::autosync::friendlier_missing_provider_error(Some(&module_root), error)
-                })?
+                self.load_workspace_module(&module_root)
+                    .map_err(|error| friendlier_load_error(Some(&module_root), error))?
             }
             Err(error) => {
-                return Err(super::autosync::friendlier_missing_provider_error(
-                    Some(&module_root),
-                    error,
-                ));
+                return Err(friendlier_load_error(Some(&module_root), error));
             }
         };
         let mut stale = false;
