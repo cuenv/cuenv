@@ -263,6 +263,7 @@ The drawing is built from the edges the executor walks, so it includes a
 sequence's step order, a dependency on a group and the edges output
 references add. A group or sequence is drawn as the tasks that run (`checks.lint`,
 `release[0]`), and a task of another project as `project:task`.
+A `cleanup` task has no place in the order, so it is not drawn.
 
 ```bash
 cuenv task ship --graph --dependents         # what changing ship can break
