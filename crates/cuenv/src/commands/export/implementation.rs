@@ -3,7 +3,7 @@
 use crate::commands::env_file::{self, EnvFileStatus};
 use crate::commands::{CommandExecutor, convert_engine_error};
 use cuengine::ModuleEvalOptions;
-use cuenv_core::context::{Consumer, Selection};
+use cuenv_core::context::{Consumer, Pulled, Selection, select_scoped};
 use cuenv_core::environment::EnvValue;
 use cuenv_core::manifest::Project;
 use cuenv_core::module::{ModuleEvaluationOptions, TASK_FIELD};
@@ -506,32 +506,49 @@ pub fn extract_static_env_vars(
 }
 
 /// The static variables the interactive shell receives for the project in
-/// `directory`: `env`'s base and the variables of every context active for
-/// the shell, which is what `cuenv env print` reports.
+/// `directory`.
 ///
-/// Secrets and values with a policy list are left out, as
-/// [`extract_static_env_vars`] leaves them out.
+/// They are `env`'s base and the variables of every context active for the
+/// shell, which is what `cuenv env print` reports, and the variables
+/// `shell.env` pulls from `vars`. Secrets and values with a policy list are
+/// left out, as [`extract_static_env_vars`] leaves them out.
 ///
 /// # Errors
 ///
-/// Returns an error if `env.context` is invalid.
+/// Returns an error if `env.context` is invalid or a pulled value is scoped
+/// for two contexts that are active together.
 pub fn shell_env_vars(config: &Project, directory: &Path) -> Result<HashMap<String, String>> {
-    let Some(env) = &config.env else {
-        return Ok(HashMap::new());
+    let mut vars = match &config.env {
+        Some(env) => Selection {
+            env,
+            definitions: &config.contexts,
+            environment: None,
+            consumer: Consumer::Shell,
+            directory,
+        }
+        .variables()?
+        .into_iter()
+        .filter(|(_, value)| !value.is_secret() && StaticEnvConsumer::Shell.may_receive(value))
+        .map(|(key, value)| (key, value.to_string_value()))
+        .collect(),
+        None => HashMap::new(),
     };
-    let variables = Selection {
-        env,
+    let Some(shell) = &config.shell else {
+        return Ok(vars);
+    };
+    let pulled = Pulled {
+        env: &shell.env,
         definitions: &config.contexts,
         environment: None,
         consumer: Consumer::Shell,
         directory,
+    };
+    for (key, value) in select_scoped(&shell.env, &pulled.scope()?)? {
+        if !value.is_secret() {
+            vars.insert(key, value.to_string_value());
+        }
     }
-    .variables()?;
-    Ok(variables
-        .into_iter()
-        .filter(|(_, value)| !value.is_secret() && StaticEnvConsumer::Shell.may_receive(value))
-        .map(|(key, value)| (key, value.to_string_value()))
-        .collect())
+    Ok(vars)
 }
 
 /// Collect all environment variables (static + hook-generated)

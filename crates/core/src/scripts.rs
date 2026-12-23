@@ -176,7 +176,7 @@ struct ScriptEntry {
     #[serde(default)]
     dir: Option<Value>,
     #[serde(default)]
-    env: BTreeMap<String, String>,
+    env: BTreeMap<String, Value>,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
@@ -491,9 +491,9 @@ fn task_value(name: &str, entry: &ScriptEntry, origin: &Origin<'_>) -> Map<Strin
 
 /// A directory's values, then a script's over them.
 fn merged(
-    directory: &BTreeMap<String, String>,
-    script: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
+    directory: &BTreeMap<String, Value>,
+    script: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
     directory
         .iter()
         .chain(script)

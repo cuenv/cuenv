@@ -28,8 +28,10 @@ use serde_json::{Map, Value, json};
 
 use crate::{Error, Result};
 
+mod pulled;
 mod task_selection;
 
+pub use pulled::{Pulled, ResolvedPulled, select_scoped};
 pub use task_selection::{TaskEnv, TaskEnvKey, TaskSelection, TaskSelectionOptions};
 
 /// The outcome of reading a filter, with the problem in words. [`validate`]

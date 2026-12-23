@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cuenv_core::context::{Consumer, Facts, Overrides, Selection};
+use cuenv_core::context::{Consumer, Facts, Overrides, Pulled, Selection, select_scoped};
 use cuenv_infrastructure::StateStore;
 use cuenv_infrastructure::secrets::{SecretFailure, SecretReference, SecretResolver, Secrets};
 use cuenv_manifest::environment::EnvValue;
@@ -32,6 +32,25 @@ pub(super) struct Resolved {
     pub(super) withheld_environment_variables: Vec<String>,
 }
 
+/// The variables `infrastructure.env` pulls from `vars`, selected for the
+/// action.
+fn pulled_variables(
+    target: &Target,
+    action: InfrastructurePolicyAction,
+) -> Result<HashMap<String, EnvValue>, CliError> {
+    let pulled = Pulled {
+        env: &target.infrastructure.env,
+        definitions: &target.contexts,
+        environment: target.environment.as_deref(),
+        consumer: Consumer::Infrastructure(action),
+        directory: &target.project_directory,
+    };
+    pulled
+        .scope()
+        .and_then(|scope| select_scoped(pulled.env, &scope))
+        .map_err(|error| CliError::config(error.to_string()))
+}
+
 /// Resolve the project's environment variables the action may use, connect
 /// to the state store, and decide what providers inherit.
 #[tracing::instrument(name = "infra.resolve", skip_all)]
@@ -40,7 +59,7 @@ pub(super) async fn resolve(
     target: &Target,
 ) -> Result<Resolved, CliError> {
     let policy_name = action.policy_name();
-    let project_environment_variables = match &target.project_environment {
+    let mut project_environment_variables = match &target.project_environment {
         Some(project_environment) => Selection {
             env: project_environment,
             definitions: &target.contexts,
@@ -52,6 +71,7 @@ pub(super) async fn resolve(
         .map_err(|error| CliError::config(error.to_string()))?,
         None => HashMap::new(),
     };
+    project_environment_variables.extend(pulled_variables(target, policy_name)?);
     let policy_withheld: Vec<String> = if action.uses_provider_environment() {
         project_environment_variables
             .iter()
