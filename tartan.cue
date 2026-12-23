@@ -13,6 +13,13 @@ extensions: "pulls.tartan.rawkode.academy": {
 	}
 }
 
-// Every branch and tag pushed to Tartan is pushed on to GitHub with a deploy key Tartan makes.
-// Not forced: a branch GitHub has moved past is reported as diverged, never overwritten.
-mirrors: github: url: "git@github.com:cuenv/cuenv.git"
+// Main, and the tags on it, are copied to GitHub after every push. Not forced: when GitHub's main
+// has commits this one lacks, the copy is refused and reported, never overwritten. The deploy key
+// is in the repository's Settings. It goes by the name "github", so keep that.
+extensions: "mirrors.tartan.rawkode.academy": {
+	version: "0.1.0"
+	settings: mirrors: github: {
+		url:  "git@github.com:cuenv/cuenv.git"
+		push: "fast-forward"
+	}
+}
