@@ -11,6 +11,7 @@ use indicatif::{HumanDuration, MultiProgress, ProgressBar, ProgressStyle};
 
 use crate::event::{
     ActivityEvent, ActivityOutcome, CacheSkipReason, SkipReason, Stream, TaskEvent,
+    lock_wait_message,
 };
 
 /// Tail of the most recent stdout/stderr line shown under a task's spinner.
@@ -217,6 +218,17 @@ impl SpinnerRenderer {
                 parent_group,
                 ..
             } => self.queue_task(name, *queue_position, parent_group.as_deref()),
+            TaskEvent::Waiting {
+                name,
+                lock,
+                holder,
+                parent_group,
+                ..
+            } => self.wait_for_lock(
+                name,
+                parent_group.as_deref(),
+                &lock_wait_message(lock, holder.as_ref()),
+            ),
             TaskEvent::CacheHit {
                 name, parent_group, ..
             } => self.finish_cache_hit(name, parent_group.as_deref()),
@@ -314,6 +326,11 @@ impl SpinnerRenderer {
     fn queue_task(&mut self, name: &str, queue_position: usize, parent_group: Option<&str>) {
         let bar = self.spawn_task_bar(name, parent_group);
         bar.set_message(format!("queued (#{queue_position})"));
+    }
+
+    fn wait_for_lock(&mut self, name: &str, parent_group: Option<&str>, message: &str) {
+        let bar = self.spawn_task_bar(name, parent_group);
+        bar.set_message(message.to_owned());
     }
 
     fn spawn_task_bar(&mut self, name: &str, parent_group: Option<&str>) -> &mut ProgressBar {
