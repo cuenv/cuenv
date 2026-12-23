@@ -22,6 +22,24 @@ CLI-only note: cuenv reads `cue.mod/module.cue` only to warn when a module's
 `github.com/cuenv/cuenv` schema dependency version differs from the running CLI.
 `cuenv sync` never writes `cue.mod/module.cue`.
 
+CLI-only note: `cuenv migrate env [--write] [--schema DIR]` rewrites a 0.x module's
+project `env`, `env.environment`, `env.context`, `{value, policies}` values and
+`infrastructure.state.s3.context` into `vars`, `environments`, `schema.#Scoped`
+values and per-consumer pulls (`NAME: vars.NAME`). It reads the old forms from
+each project's evaluated JSON, not from the manifest types, and edits the CUE
+source by byte span, so it keeps working after the old forms leave the schema
+(`crates/cuenv/src/commands/migrate/`). It is a dry run unless `--write` is
+given, writes nothing while any file is reported `NOT MIGRATED`, and, when a
+schema with `vars` is available (the module's own dependency, or `--schema`),
+re-evaluates the rewritten module and compares what every task, service, shell
+and infrastructure consumer receives, for no selection and for each environment,
+before and after. It does not cover tasks that contributors inject
+(`cuenv:contributor:*`), commands run by `cuenv exec` (they need `exec:` entries;
+the report lists what they received), or per-action infrastructure policies
+(`infrastructure.env` has no per-action form). Agents recommend it for any
+module that still uses the 0.x `env`; see the
+[migration guide](/how-to/migrate-env-to-vars/).
+
 Docs site note: the cuenv.dev site is built with Nimbus
 (`@cloudflare/nimbus-docs`) on Astro. The release pipeline's `docs.build` task
 produces a static `docs/dist` (including the Pagefind search index) and

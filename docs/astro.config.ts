@@ -36,6 +36,7 @@ const nimbusConfig = defineNimbusConfig({
           { label: "Run services", link: "/how-to/services/" },
           { label: "Manage infrastructure", link: "/how-to/infrastructure/" },
           { label: "Task scripts", link: "/how-to/task-scripts/" },
+          { label: "Migrate env to vars", link: "/how-to/migrate-env-to-vars/" },
           { label: "CI", link: "/how-to/ci/" },
           { label: "Codegen", link: "/how-to/codegen/" },
           { label: "Formatters", link: "/how-to/formatters/" },
