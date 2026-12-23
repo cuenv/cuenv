@@ -74,6 +74,8 @@ fn query(directory: &Path, arguments: &[&str]) -> TestResult<Output> {
         .arg("query")
         .args(arguments)
         .current_dir(directory)
+        .env("HOME", directory.join(".test-home"))
+        .env("CUENV_CACHE_DIR", directory.join(".test-home/cache"))
         .output()?)
 }
 

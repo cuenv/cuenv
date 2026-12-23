@@ -47,6 +47,8 @@ fn run(arguments: &[&str]) -> TestResult<Output> {
     Ok(Command::new(env!("CARGO_BIN_EXE_cuenv"))
         .args(arguments)
         .current_dir(directory.path())
+        .env("HOME", directory.path().join(".test-home"))
+        .env("CUENV_CACHE_DIR", directory.path().join(".test-home/cache"))
         .output()?)
 }
 

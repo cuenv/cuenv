@@ -30,6 +30,8 @@ fn unwrapped(report: &[u8]) -> Result<String, Box<dyn Error>> {
 fn invoke(root: &Path, args: &[&str]) -> Result<Output, Box<dyn Error>> {
     Ok(Command::new(env!("CARGO_BIN_EXE_cuenv"))
         .current_dir(root)
+        .env("HOME", root.join(".test-home"))
+        .env("CUENV_CACHE_DIR", root.join(".test-home/cache"))
         .env("TF_PLUGIN_CACHE_DIR", root.join("plugin-cache"))
         .args(args)
         .output()?)

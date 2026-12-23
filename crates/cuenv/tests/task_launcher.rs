@@ -37,6 +37,8 @@ fn cuenv(directory: &Path, args: &[&str]) -> TestResult<Output> {
     Ok(Command::new(env!("CARGO_BIN_EXE_cuenv"))
         .args(args)
         .current_dir(directory)
+        .env("HOME", directory.join(".test-home"))
+        .env("CUENV_CACHE_DIR", directory.join(".test-home/cache"))
         .output()?)
 }
 
@@ -125,6 +127,8 @@ fn a_killed_run_ends_its_events_without_a_result() -> TestResult {
     let mut child = Command::new(env!("CARGO_BIN_EXE_cuenv"))
         .args(["task", "--events-socket", "events.sock", "wait"])
         .current_dir(module.path())
+        .env("HOME", module.path().join(".test-home"))
+        .env("CUENV_CACHE_DIR", module.path().join(".test-home/cache"))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
