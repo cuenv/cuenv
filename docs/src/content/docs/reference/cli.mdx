@@ -1426,6 +1426,8 @@ cuenv can generate CI workflow files for different providers via `cuenv sync ci`
 
 The `--check` flag validates that generated workflows match existing files, exiting with an error if they differ — useful for enforcing workflow consistency in CI.
 
+When a pipeline is renamed or removed, the workflow cuenv wrote for it stays where it was. `cuenv sync ci -A` (and `-A --check`) names each file under `.github/workflows` that starts with the header cuenv writes and that no pipeline of the module generates any more, and tells you to delete it if the pipeline is gone. Nothing is deleted, a workflow you wrote yourself is never named, and a sync of one project cannot tell, so it names none.
+
 **Security:**
 
 - Must be run within a Git repository.
