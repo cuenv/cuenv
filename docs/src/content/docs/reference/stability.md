@@ -45,7 +45,7 @@ Before 1.0 ships, the copy is the 1.0 candidate. It can be rewritten with the ch
 
 ## Deprecating a stable definition
 
-1. Keep the definition working. Mark it deprecated in the schema comment and the docs, and add the entry to the release notes of the release that ships the mark. Notes live in `docs/releases/`; `cuenv release prepare` adds every section of `docs/releases/unreleased.md` to the new notes and ends them with "Deprecations", so write the entry there while the work happens (the same file takes any other note a release needs, such as what adopters will see change):
+1. Keep the definition working. Mark it deprecated in the schema comment and the docs, and add the entry to the release notes of the release that ships the mark. Notes live in `docs/releases/`; `cuenv release prepare` adds every section of `docs/releases/unreleased.md` to the new notes and ends them with "Deprecations", so write the entry there while the work happens (the same file takes any other note a release needs, such as what adopters will see change; if the notes of that release already exist, `prepare` merges the file into them without touching what is written there):
 
    ```markdown
    ## Deprecations

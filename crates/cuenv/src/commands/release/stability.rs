@@ -120,6 +120,80 @@ pub(super) fn take_unreleased(root: &Path) -> cuenv_core::Result<String> {
     Ok(text)
 }
 
+/// Adds what `unreleased.md` collected to release notes that already exist,
+/// and removes the draft.
+///
+/// Hand-written text is never changed. A section the notes already have gets
+/// the blocks (paragraphs and lists, separated by blank lines) it lacks at its
+/// end; a section it lacks is added before "Deprecations", or at the end. A
+/// block that is already there is not added again, so running this twice, or
+/// writing the same entry in both files, repeats nothing. "Deprecations" is
+/// added only when the draft has an entry for it.
+///
+/// # Errors
+///
+/// Returns an error when the notes or the draft cannot be read or written.
+pub(super) fn merge_unreleased(root: &Path, notes: &Path) -> cuenv_core::Result<()> {
+    let path = unreleased_notes(root);
+    let draft = match fs::read_to_string(&path) {
+        Ok(text) => sections(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(configuration("read", &path, &e)),
+    };
+    let existing = fs::read_to_string(notes).map_err(|e| configuration("read", notes, &e))?;
+    let (head, mut merged) = split_sections(&existing);
+    for (heading, body) in draft {
+        if body.is_empty() {
+            continue;
+        }
+        if let Some((_, text)) = merged.iter_mut().find(|(found, _)| *found == heading) {
+            append_blocks(text, &body);
+        } else {
+            let at = merged
+                .iter()
+                .position(|(found, _)| found == HEADING)
+                .filter(|_| heading != HEADING)
+                .unwrap_or(merged.len());
+            merged.insert(at, (heading, body));
+        }
+    }
+    let mut text = head.trim_end().to_string();
+    text.push('\n');
+    for (heading, body) in merged {
+        let _ = write!(text, "\n{heading}\n\n{}\n", body.trim());
+    }
+    fs::write(notes, text).map_err(|e| configuration("write", notes, &e))?;
+    fs::remove_file(&path).map_err(|e| configuration("remove", &path, &e))
+}
+
+/// Notes split into what precedes the first `## ` heading and the sections.
+fn split_sections(text: &str) -> (String, Vec<(String, String)>) {
+    let at = text
+        .lines()
+        .position(|line| line.starts_with("## "))
+        .unwrap_or_else(|| text.lines().count());
+    let head: Vec<&str> = text.lines().take(at).collect();
+    let rest: Vec<&str> = text.lines().skip(at).collect();
+    (head.join("\n"), sections(&rest.join("\n")))
+}
+
+fn blocks(text: &str) -> Vec<String> {
+    text.split("\n\n")
+        .map(|block| block.trim().to_string())
+        .filter(|block| !block.is_empty())
+        .collect()
+}
+
+/// Adds the blocks of `addition` that `text` does not hold yet.
+fn append_blocks(text: &mut String, addition: &str) {
+    let present = blocks(text);
+    for block in blocks(addition) {
+        if !present.contains(&block) {
+            let _ = write!(text, "\n\n{block}");
+        }
+    }
+}
+
 /// The `## ` sections of a draft, each with its heading line and trimmed body.
 fn sections(text: &str) -> Vec<(String, String)> {
     let mut found: Vec<(String, Vec<&str>)> = Vec::new();
@@ -201,6 +275,53 @@ mod tests {
         assert_eq!(
             take_unreleased(root).unwrap(),
             "\n## Deprecations\n\nNone.\n"
+        );
+    }
+
+    #[test]
+    fn merging_keeps_hand_written_notes_and_repeats_nothing() {
+        let temp = project();
+        let root = temp.path();
+        fs::create_dir_all(root.join("docs/releases")).unwrap();
+        let notes = root.join("docs/releases/1.0.0.md");
+        fs::write(
+            &notes,
+            "# cuenv 1.0.0\n\nIntro by hand.\n\n## Adopters\n\n- Expect a new job.\n\n## Fixes\n\n- Something.\n",
+        )
+        .unwrap();
+        let draft = "# Unreleased\n\n## Adopters\n\n- Expect a new job.\n\n- A second thing.\n\n## Deprecations\n\n- `tasks` (deprecated in 1.0.0): x.\n\n## Empty\n";
+        fs::write(unreleased_notes(root), draft).unwrap();
+
+        merge_unreleased(root, &notes).unwrap();
+        let merged = fs::read_to_string(&notes).unwrap();
+        assert_eq!(
+            merged,
+            "# cuenv 1.0.0\n\nIntro by hand.\n\n## Adopters\n\n- Expect a new job.\n\n- A second thing.\n\n## Fixes\n\n- Something.\n\n## Deprecations\n\n- `tasks` (deprecated in 1.0.0): x.\n"
+        );
+        assert!(!unreleased_notes(root).exists());
+
+        // The same entries written again, and merged again, change nothing.
+        fs::write(unreleased_notes(root), draft).unwrap();
+        merge_unreleased(root, &notes).unwrap();
+        assert_eq!(fs::read_to_string(&notes).unwrap(), merged);
+
+        // Without a draft there is nothing to do.
+        merge_unreleased(root, &notes).unwrap();
+        assert_eq!(fs::read_to_string(&notes).unwrap(), merged);
+    }
+
+    #[test]
+    fn a_new_section_goes_before_deprecations() {
+        let temp = project();
+        let root = temp.path();
+        fs::create_dir_all(root.join("docs/releases")).unwrap();
+        let notes = root.join("docs/releases/1.0.0.md");
+        fs::write(&notes, "# cuenv 1.0.0\n\n## Deprecations\n\nNone.\n").unwrap();
+        fs::write(unreleased_notes(root), "## Adopters\n\n- Note.\n").unwrap();
+        merge_unreleased(root, &notes).unwrap();
+        assert_eq!(
+            fs::read_to_string(&notes).unwrap(),
+            "# cuenv 1.0.0\n\n## Adopters\n\n- Note.\n\n## Deprecations\n\nNone.\n"
         );
     }
 }
