@@ -4493,8 +4493,19 @@ where
                     }
                     return true;
                 }
-                // Nested close calls are idempotent.
+                // Nested close calls are idempotent. `close(#Def)` closes the outermost struct
+                // only: the structs `#Def` declares inline stay as open as they are in CUE.
                 if parts.iter().all(|r| r.2.is_closed()) {
+                    let mode = if parts.len() == 1 {
+                        CloseMode::ShallowClosed
+                    } else {
+                        CloseMode::CloseCall { call: expr_id, env }
+                    };
+                    for part in parts.iter_mut() {
+                        if matches!(part.2, CloseMode::RecursiveClosed { .. }) {
+                            part.2 = mode;
+                        }
+                    }
                     return true;
                 }
             }

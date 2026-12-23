@@ -8098,3 +8098,534 @@ S: {
 	out: _c + "x"
 }
 s: S
+-- closedef_inline_top_extra --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {z: 1}
+-- closedef_inline_top_ok --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {t: 2}
+-- closedef_inline_nested_extra --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {s: {z: 1}}
+-- closedef_inline_nested_ok --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {s: {a: 1}}
+-- closedef_inline_deep_extra --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {s: {u: {z: 1}}}
+-- closedef_inline_list_extra --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {l: [{z: 1}]}
+-- closedef_inline_after --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P)
+y: x & {s: {z: 1}}
+-- closedef_inline_after_top --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P)
+y: x & {z: 1}
+-- closedef_inline_def_wrap --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#W: close(#P)
+y: #W & {s: {z: 1}}
+-- closedef_inline_def_wrap_top --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#W: close(#P)
+y: #W & {z: 1}
+-- closedef_inline_open_wrapper --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#G: {...}
+x: #G & {v: close(#P)}
+y: x.v & {s: {z: 1}}
+-- closedef_inline_twice --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(close(#P)) & {s: {z: 1}}
+-- closedef_inline_and_def --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & #Q
+-- closedef_inline_and_def_ok --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#Q: {s: {a: 1, z: 1}}
+x: close(#P) & #Q
+-- closedef_inline_and_close --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & close(#Q)
+-- closedef_inline_inside --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P & {s: {z: 1}})
+-- closedef_inline_embed_in --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close({#P, w: 1})
+-- closedef_inline_embed_in_nested --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close({#P, w: 1}) & {s: {z: 1}}
+-- closedef_ref_top_extra --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {z: 1}
+-- closedef_ref_top_ok --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {t: 2}
+-- closedef_ref_nested_extra --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {s: {z: 1}}
+-- closedef_ref_nested_ok --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {s: {a: 1}}
+-- closedef_ref_deep_extra --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {s: {u: {z: 1}}}
+-- closedef_ref_list_extra --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {l: [{z: 1}]}
+-- closedef_ref_after --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P)
+y: x & {s: {z: 1}}
+-- closedef_ref_after_top --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P)
+y: x & {z: 1}
+-- closedef_ref_def_wrap --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#W: close(#P)
+y: #W & {s: {z: 1}}
+-- closedef_ref_def_wrap_top --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#W: close(#P)
+y: #W & {z: 1}
+-- closedef_ref_open_wrapper --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#G: {...}
+x: #G & {v: close(#P)}
+y: x.v & {s: {z: 1}}
+-- closedef_ref_twice --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(close(#P)) & {s: {z: 1}}
+-- closedef_ref_and_def --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & #Q
+-- closedef_ref_and_def_ok --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#Q: {s: {a: 1, z: 1}}
+x: close(#P) & #Q
+-- closedef_ref_and_close --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & close(#Q)
+-- closedef_ref_inside --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P & {s: {z: 1}})
+-- closedef_ref_embed_in --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close({#P, w: 1})
+-- closedef_ref_embed_in_nested --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close({#P, w: 1}) & {s: {z: 1}}
+-- closedef_deep_top_extra --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {z: 1}
+-- closedef_deep_top_ok --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {t: 2}
+-- closedef_deep_nested_extra --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {s: {z: 1}}
+-- closedef_deep_nested_ok --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {s: {a: 1}}
+-- closedef_deep_deep_extra --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {s: {u: {z: 1}}}
+-- closedef_deep_list_extra --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {l: [{z: 1}]}
+-- closedef_deep_after --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P)
+y: x & {s: {z: 1}}
+-- closedef_deep_after_top --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P)
+y: x & {z: 1}
+-- closedef_deep_def_wrap --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#W: close(#P)
+y: #W & {s: {z: 1}}
+-- closedef_deep_def_wrap_top --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#W: close(#P)
+y: #W & {z: 1}
+-- closedef_deep_open_wrapper --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#G: {...}
+x: #G & {v: close(#P)}
+y: x.v & {s: {z: 1}}
+-- closedef_deep_twice --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(close(#P)) & {s: {z: 1}}
+-- closedef_deep_and_def --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & #Q
+-- closedef_deep_and_def_ok --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#Q: {s: {a: 1, z: 1}}
+x: close(#P) & #Q
+-- closedef_deep_and_close --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & close(#Q)
+-- closedef_deep_inside --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P & {s: {z: 1}})
+-- closedef_deep_embed_in --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close({#P, w: 1})
+-- closedef_deep_embed_in_nested --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close({#P, w: 1}) & {s: {z: 1}}
+-- closedef_list_top_extra --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {z: 1}
+-- closedef_list_top_ok --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {t: 2}
+-- closedef_list_nested_extra --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {s: {z: 1}}
+-- closedef_list_nested_ok --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {s: {a: 1}}
+-- closedef_list_deep_extra --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {s: {u: {z: 1}}}
+-- closedef_list_list_extra --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {l: [{z: 1}]}
+-- closedef_list_after --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P)
+y: x & {s: {z: 1}}
+-- closedef_list_after_top --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P)
+y: x & {z: 1}
+-- closedef_list_def_wrap --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#W: close(#P)
+y: #W & {s: {z: 1}}
+-- closedef_list_def_wrap_top --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#W: close(#P)
+y: #W & {z: 1}
+-- closedef_list_open_wrapper --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#G: {...}
+x: #G & {v: close(#P)}
+y: x.v & {s: {z: 1}}
+-- closedef_list_twice --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(close(#P)) & {s: {z: 1}}
+-- closedef_list_and_def --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & #Q
+-- closedef_list_and_def_ok --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#Q: {s: {a: 1, z: 1}}
+x: close(#P) & #Q
+-- closedef_list_and_close --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & close(#Q)
+-- closedef_list_inside --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P & {s: {z: 1}})
+-- closedef_list_embed_in --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close({#P, w: 1})
+-- closedef_list_embed_in_nested --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close({#P, w: 1}) & {s: {z: 1}}
+-- closedef_embed_top_extra --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {z: 1}
+-- closedef_embed_top_ok --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {t: 2}
+-- closedef_embed_nested_extra --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {s: {z: 1}}
+-- closedef_embed_nested_ok --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {s: {a: 1}}
+-- closedef_embed_deep_extra --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {s: {u: {z: 1}}}
+-- closedef_embed_list_extra --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {l: [{z: 1}]}
+-- closedef_embed_after --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P)
+y: x & {s: {z: 1}}
+-- closedef_embed_after_top --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P)
+y: x & {z: 1}
+-- closedef_embed_def_wrap --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#W: close(#P)
+y: #W & {s: {z: 1}}
+-- closedef_embed_def_wrap_top --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#W: close(#P)
+y: #W & {z: 1}
+-- closedef_embed_open_wrapper --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#G: {...}
+x: #G & {v: close(#P)}
+y: x.v & {s: {z: 1}}
+-- closedef_embed_twice --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(close(#P)) & {s: {z: 1}}
+-- closedef_embed_and_def --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & #Q
+-- closedef_embed_and_def_ok --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#Q: {s: {a: 1, z: 1}}
+x: close(#P) & #Q
+-- closedef_embed_and_close --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & close(#Q)
+-- closedef_embed_inside --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P & {s: {z: 1}})
+-- closedef_embed_embed_in --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close({#P, w: 1})
+-- closedef_embed_embed_in_nested --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close({#P, w: 1}) & {s: {z: 1}}

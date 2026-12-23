@@ -22,6 +22,9 @@ const KNOWN_GAPS: &[&str] = &[
     "gap_embedded_def_in_struct",
     "gap_embedded_def_via_def",
     "gap_embedded_def_literal",
+    // `#W: close(#P)` inside a definition keeps the nested structs closed (issue 945).
+    "closedef_inline_def_wrap",
+    "closedef_deep_def_wrap",
 ];
 
 /// Whether `name` is a case where rscue differs from stock CUE for a reason other than closedness.

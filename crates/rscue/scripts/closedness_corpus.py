@@ -300,6 +300,38 @@ SCALAR_HOSTS = {
 for (sn, (sv, op)), (hn, hv) in itertools.product(SCALARS.items(), SCALAR_HOSTS.items()):
     add(f"scalar_{sn}_{hn}", hv.format(s=sv, op=op))
 
+# close(#Def) closes the outermost struct only; the structs the definition declares inline
+# are as open as in CUE, and definitions it references stay closed.
+CLOSE_DEF_DECLS = {
+    "inline": "#P: {s: {a: 1}, t: 2}",
+    "ref": "#B: {a: 1}\n#P: {s: #B, t: 2}",
+    "deep": "#P: {s: {u: {a: 1}}, t: 2}",
+    "list": "#P: {l: [{a: 1}], t: 2}",
+    "embed": "#B: {s: {a: 1}}\n#P: {#B, t: 2}",
+}
+CLOSE_DEF_USES = {
+    "top_extra": "x: close(#P) & {z: 1}",
+    "top_ok": "x: close(#P) & {t: 2}",
+    "nested_extra": "x: close(#P) & {s: {z: 1}}",
+    "nested_ok": "x: close(#P) & {s: {a: 1}}",
+    "deep_extra": "x: close(#P) & {s: {u: {z: 1}}}",
+    "list_extra": "x: close(#P) & {l: [{z: 1}]}",
+    "after": "x: close(#P)\ny: x & {s: {z: 1}}",
+    "after_top": "x: close(#P)\ny: x & {z: 1}",
+    "def_wrap": "#W: close(#P)\ny: #W & {s: {z: 1}}",
+    "def_wrap_top": "#W: close(#P)\ny: #W & {z: 1}",
+    "open_wrapper": "#G: {...}\nx: #G & {v: close(#P)}\ny: x.v & {s: {z: 1}}",
+    "twice": "x: close(close(#P)) & {s: {z: 1}}",
+    "and_def": "#Q: {s: {z: 1}}\nx: close(#P) & #Q",
+    "and_def_ok": "#Q: {s: {a: 1, z: 1}}\nx: close(#P) & #Q",
+    "and_close": "#Q: {s: {z: 1}}\nx: close(#P) & close(#Q)",
+    "inside": "x: close(#P & {s: {z: 1}})",
+    "embed_in": "x: close({#P, w: 1})",
+    "embed_in_nested": "x: close({#P, w: 1}) & {s: {z: 1}}",
+}
+for (dn, dv), (un, uv) in itertools.product(CLOSE_DEF_DECLS.items(), CLOSE_DEF_USES.items()):
+    add(f"closedef_{dn}_{un}", dv + "\n" + uv)
+
 
 def case_names_unique():
     seen = set()

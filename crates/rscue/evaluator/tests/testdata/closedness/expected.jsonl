@@ -1066,3 +1066,93 @@
 {"case": "scalar_from_ref_def_unified", "outcome": "accept", "value": {"s": {"out": "qx"}}}
 {"case": "scalar_from_ref_def_visible", "outcome": "accept", "value": {"s": {"c": "q", "out": "qx"}}}
 {"case": "scalar_from_ref_plain", "outcome": "accept", "value": {"S": {"out": "qx"}, "s": {"out": "qx"}}}
+{"case": "closedef_inline_top_extra", "outcome": "reject"}
+{"case": "closedef_inline_top_ok", "outcome": "accept", "value": {"x": {"s": {"a": 1}, "t": 2}}}
+{"case": "closedef_inline_nested_extra", "outcome": "accept", "value": {"x": {"s": {"a": 1, "z": 1}, "t": 2}}}
+{"case": "closedef_inline_nested_ok", "outcome": "accept", "value": {"x": {"s": {"a": 1}, "t": 2}}}
+{"case": "closedef_inline_deep_extra", "outcome": "accept", "value": {"x": {"s": {"a": 1, "u": {"z": 1}}, "t": 2}}}
+{"case": "closedef_inline_list_extra", "outcome": "reject"}
+{"case": "closedef_inline_after", "outcome": "accept", "value": {"x": {"s": {"a": 1}, "t": 2}, "y": {"s": {"a": 1, "z": 1}, "t": 2}}}
+{"case": "closedef_inline_after_top", "outcome": "reject"}
+{"case": "closedef_inline_def_wrap", "outcome": "accept", "value": {"y": {"s": {"a": 1, "z": 1}, "t": 2}}}
+{"case": "closedef_inline_def_wrap_top", "outcome": "reject"}
+{"case": "closedef_inline_open_wrapper", "outcome": "accept", "value": {"x": {"v": {"s": {"a": 1}, "t": 2}}, "y": {"s": {"a": 1, "z": 1}, "t": 2}}}
+{"case": "closedef_inline_twice", "outcome": "accept", "value": {"x": {"s": {"a": 1, "z": 1}, "t": 2}}}
+{"case": "closedef_inline_and_def", "outcome": "reject"}
+{"case": "closedef_inline_and_def_ok", "outcome": "reject"}
+{"case": "closedef_inline_and_close", "outcome": "reject"}
+{"case": "closedef_inline_inside", "outcome": "reject"}
+{"case": "closedef_inline_embed_in", "outcome": "reject"}
+{"case": "closedef_inline_embed_in_nested", "outcome": "reject"}
+{"case": "closedef_ref_top_extra", "outcome": "reject"}
+{"case": "closedef_ref_top_ok", "outcome": "accept", "value": {"x": {"s": {"a": 1}, "t": 2}}}
+{"case": "closedef_ref_nested_extra", "outcome": "reject"}
+{"case": "closedef_ref_nested_ok", "outcome": "accept", "value": {"x": {"s": {"a": 1}, "t": 2}}}
+{"case": "closedef_ref_deep_extra", "outcome": "reject"}
+{"case": "closedef_ref_list_extra", "outcome": "reject"}
+{"case": "closedef_ref_after", "outcome": "reject"}
+{"case": "closedef_ref_after_top", "outcome": "reject"}
+{"case": "closedef_ref_def_wrap", "outcome": "reject"}
+{"case": "closedef_ref_def_wrap_top", "outcome": "reject"}
+{"case": "closedef_ref_open_wrapper", "outcome": "reject"}
+{"case": "closedef_ref_twice", "outcome": "reject"}
+{"case": "closedef_ref_and_def", "outcome": "reject"}
+{"case": "closedef_ref_and_def_ok", "outcome": "reject"}
+{"case": "closedef_ref_and_close", "outcome": "reject"}
+{"case": "closedef_ref_inside", "outcome": "reject"}
+{"case": "closedef_ref_embed_in", "outcome": "reject"}
+{"case": "closedef_ref_embed_in_nested", "outcome": "reject"}
+{"case": "closedef_deep_top_extra", "outcome": "reject"}
+{"case": "closedef_deep_top_ok", "outcome": "accept", "value": {"x": {"s": {"u": {"a": 1}}, "t": 2}}}
+{"case": "closedef_deep_nested_extra", "outcome": "accept", "value": {"x": {"s": {"u": {"a": 1}, "z": 1}, "t": 2}}}
+{"case": "closedef_deep_nested_ok", "outcome": "accept", "value": {"x": {"s": {"a": 1, "u": {"a": 1}}, "t": 2}}}
+{"case": "closedef_deep_deep_extra", "outcome": "accept", "value": {"x": {"s": {"u": {"a": 1, "z": 1}}, "t": 2}}}
+{"case": "closedef_deep_list_extra", "outcome": "reject"}
+{"case": "closedef_deep_after", "outcome": "accept", "value": {"x": {"s": {"u": {"a": 1}}, "t": 2}, "y": {"s": {"u": {"a": 1}, "z": 1}, "t": 2}}}
+{"case": "closedef_deep_after_top", "outcome": "reject"}
+{"case": "closedef_deep_def_wrap", "outcome": "accept", "value": {"y": {"s": {"u": {"a": 1}, "z": 1}, "t": 2}}}
+{"case": "closedef_deep_def_wrap_top", "outcome": "reject"}
+{"case": "closedef_deep_open_wrapper", "outcome": "accept", "value": {"x": {"v": {"s": {"u": {"a": 1}}, "t": 2}}, "y": {"s": {"u": {"a": 1}, "z": 1}, "t": 2}}}
+{"case": "closedef_deep_twice", "outcome": "accept", "value": {"x": {"s": {"u": {"a": 1}, "z": 1}, "t": 2}}}
+{"case": "closedef_deep_and_def", "outcome": "reject"}
+{"case": "closedef_deep_and_def_ok", "outcome": "reject"}
+{"case": "closedef_deep_and_close", "outcome": "reject"}
+{"case": "closedef_deep_inside", "outcome": "reject"}
+{"case": "closedef_deep_embed_in", "outcome": "reject"}
+{"case": "closedef_deep_embed_in_nested", "outcome": "reject"}
+{"case": "closedef_list_top_extra", "outcome": "reject"}
+{"case": "closedef_list_top_ok", "outcome": "accept", "value": {"x": {"l": [{"a": 1}], "t": 2}}}
+{"case": "closedef_list_nested_extra", "outcome": "reject"}
+{"case": "closedef_list_nested_ok", "outcome": "reject"}
+{"case": "closedef_list_deep_extra", "outcome": "reject"}
+{"case": "closedef_list_list_extra", "outcome": "accept", "value": {"x": {"l": [{"a": 1, "z": 1}], "t": 2}}}
+{"case": "closedef_list_after", "outcome": "reject"}
+{"case": "closedef_list_after_top", "outcome": "reject"}
+{"case": "closedef_list_def_wrap", "outcome": "reject"}
+{"case": "closedef_list_def_wrap_top", "outcome": "reject"}
+{"case": "closedef_list_open_wrapper", "outcome": "reject"}
+{"case": "closedef_list_twice", "outcome": "reject"}
+{"case": "closedef_list_and_def", "outcome": "reject"}
+{"case": "closedef_list_and_def_ok", "outcome": "reject"}
+{"case": "closedef_list_and_close", "outcome": "reject"}
+{"case": "closedef_list_inside", "outcome": "reject"}
+{"case": "closedef_list_embed_in", "outcome": "reject"}
+{"case": "closedef_list_embed_in_nested", "outcome": "reject"}
+{"case": "closedef_embed_top_extra", "outcome": "reject"}
+{"case": "closedef_embed_top_ok", "outcome": "reject"}
+{"case": "closedef_embed_nested_extra", "outcome": "reject"}
+{"case": "closedef_embed_nested_ok", "outcome": "reject"}
+{"case": "closedef_embed_deep_extra", "outcome": "reject"}
+{"case": "closedef_embed_list_extra", "outcome": "reject"}
+{"case": "closedef_embed_after", "outcome": "reject"}
+{"case": "closedef_embed_after_top", "outcome": "reject"}
+{"case": "closedef_embed_def_wrap", "outcome": "reject"}
+{"case": "closedef_embed_def_wrap_top", "outcome": "reject"}
+{"case": "closedef_embed_open_wrapper", "outcome": "reject"}
+{"case": "closedef_embed_twice", "outcome": "reject"}
+{"case": "closedef_embed_and_def", "outcome": "reject"}
+{"case": "closedef_embed_and_def_ok", "outcome": "reject"}
+{"case": "closedef_embed_and_close", "outcome": "reject"}
+{"case": "closedef_embed_inside", "outcome": "reject"}
+{"case": "closedef_embed_embed_in", "outcome": "reject"}
+{"case": "closedef_embed_embed_in_nested", "outcome": "reject"}
