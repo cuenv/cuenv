@@ -9,10 +9,10 @@ task, script, service, `exec` command, the shell or the infrastructure engine
 receives only the variables it names. Per-environment and per-context values
 move into one type, `schema.#Scoped`.
 
-The upgrade is mostly mechanical. `cuenv migrate env` rewrites your CUE and
-checks that every consumer still receives what it received before. You do the
-rest by hand: one line in `cue.mod/module.cue`, and a few settings that changed
-behaviour (see [What else breaks](#what-else-breaks)).
+The upgrade is mostly mechanical. `cuenv migrate env` rewrites your CUE, moves
+the schema dependency in `cue.mod/module.cue` to `@v1`, and checks that every
+consumer still receives what it received before. You do the rest by hand: a few
+settings that changed behaviour (see [What else breaks](#what-else-breaks)).
 
 ## Upgrade in four steps
 
@@ -55,12 +55,16 @@ What it does, and what it will not guess, is covered in
 [Variables: `env` becomes `vars`](#variables-env-becomes-vars). It writes
 nothing while any file is reported `NOT MIGRATED`.
 
-The rewritten files only evaluate against the 1.0 schema. Do steps 2 and 3 in
-one commit.
+The command also moves `cue.mod/module.cue` from `github.com/cuenv/cuenv@v0`
+to `@v1` at `v1.0.0`; `v1.0.0` has to be published before the migrated module
+can be loaded. The rewritten files only evaluate against the 1.0 schema, so
+commit both changes together.
 
-### 3. Move the schema dependency to `@v1`
+### 3. Check the schema dependency
 
-The CUE module is `github.com/cuenv/cuenv@v1` from 1.0. In
+The CUE module is `github.com/cuenv/cuenv@v1` from 1.0. `cuenv migrate env
+--write` makes the change below. Make it by hand if you do not use the command,
+or if the module lists both majors, which the command cannot load. In
 `cue.mod/module.cue`, replace the `@v0` entry:
 
 ```cue
@@ -90,8 +94,8 @@ With two majors and no default, plain `cue export` then fails:
 example.com/shop@v0: import failed: cannot find package "github.com/cuenv/cuenv/schema": cannot find module providing package github.com/cuenv/cuenv/schema:
 ```
 
-`cue mod tidy` does not repair it. Delete the `@v0` line, or mark the `@v1`
-entry `default: true`. Starting from a module with no cuenv dependency,
+`cue mod tidy` does not repair it, and `cuenv migrate env` cannot load a module
+in this state. Delete the `@v0` line, or mark the `@v1` entry `default: true`. Starting from a module with no cuenv dependency,
 `cue mod get github.com/cuenv/cuenv@v1` writes the right entry.
 
 A project that imports generated infrastructure provider types also needs
@@ -230,7 +234,7 @@ not need. That is the point of the new form.
 | `env: NAME: V` | `vars: NAME: V`, pulled by each consumer: `NAME: vars.NAME` |
 | `env: NAME: {value: V, policies: [{allowTasks: [...]}]}` | `vars: NAME: V`; the tasks that were allowed pull it |
 | `allowExec: [...]` | `exec: <command>: env: {...}`, keyed by the command as typed |
-| `allowInfrastructure: [...]` | `infrastructure: env: {...}`; every infrastructure action receives it |
+| `allowInfrastructure: [...]` | a scoped value keyed by a context that matches those actions, pulled in `infrastructure: env` |
 | `env: environment: production: NAME: V` | a `production` key in `schema.#Scoped`, and `environments: production: {}` |
 | `env: context: plan: NAME: V` | a `plan` key in `schema.#Scoped` |
 | `contexts: NAME: schema.#TaskFilter & {...}` | removed; the task that needs the variable pulls it |
@@ -241,12 +245,17 @@ not need. That is the point of the new form.
 What the command does not do, and what it tells you instead:
 
 - **`cuenv exec -- COMMAND`** used to receive every variable. Commands are
-  named in `exec` now, and the command prints a `note:` with the number of
-  variables involved. Add `exec: psql: env: {DATABASE_URL: vars.DATABASE_URL}`
-  for the commands that need variables.
+  named in `exec` now, and the command prints one `warning:` per project that
+  lists the variables `exec` no longer receives. Add
+  `exec: psql: env: {DATABASE_URL: vars.DATABASE_URL}` for the commands that
+  need variables, and look for scripts and workflows that call `cuenv exec`,
+  because they are not in the CUE the command reads.
 - **`allowInfrastructure`** limited a variable to some infrastructure actions.
-  `infrastructure.env` has no per-action form, so every action receives what it
-  names.
+  The command keeps that: a variable limited to `plan` and `apply` becomes a
+  scoped value with no `default`, keyed by a context that matches those actions
+  (`TOKEN: schema.#Scoped & {infra_apply_plan: ...}` and
+  `contexts: infra_apply_plan: schema.#When & {infrastructure: "apply|plan"}`).
+  A limit that cannot be written that way is reported as `NOT MIGRATED`.
 - **Contributor tasks** (`cuenv:contributor:*`) are not in the evaluated
   project, so they get no pulls. If one relied on the project `env`, add the
   pull in the contributor.
@@ -258,8 +267,9 @@ What the command does not do, and what it tells you instead:
 
 ### What the old forms look like now
 
-A project that still declares a removed form fails evaluation. cuenv's own
-message names the rewrite where the schema can say it:
+A project that still declares a removed form fails evaluation, and cuenv ends
+its error with the rewrite and `cuenv migrate env`. For the forms below, plain
+`cue export` shows only CUE's own error:
 
 - The top-level `env`: `` `env` was removed in 1.0: declare `vars` and pull each
   variable by name in the consumer that needs it, for example
@@ -268,20 +278,20 @@ message names the rewrite where the schema can say it:
 - `infrastructure.state.s3.context`: `` `infrastructure.state.s3.context` was
   removed in 1.0: make `accessKeyId`, `secretAccessKey` and `sessionToken`
   schema.#Scoped values with a key per context ``.
+- The policy form, `vars: TOKEN: {value: "x", policies: [...]}`. CUE says
+  `conflicting values {value:"x",...} and [...#EnvPart]`; cuenv adds `This
+  project uses a form removed in 1.0` and the rewrite.
+- The list form of `scriptDirs`. CUE says `scriptDirs: conflicting values [...]
+  and {[#AnchoredPath]:#ScriptDirectory} (mismatched types list and struct)`;
+  cuenv adds that `scriptDirs` is a map keyed by directory.
+- `schema.#TaskFilter`. CUE says `undefined field: #TaskFilter`; cuenv adds that
+  a context matches the facts of an invocation and a task names the variable it
+  needs.
 - A misspelt key of a scoped value, `prodution`: `` `prodution` is not a declared
   environment or context ``. Plain `cue export` reports it too.
 
-Three removals show only CUE's generic conflict error, in plain `cue export`
-and in cuenv alike, and no rewrite hint:
-
-- The policy form, `vars: TOKEN: {value: "x", policies: [...]}`:
-  `conflicting values {value:"x",...} and [...#EnvPart]`.
-- The list form of `scriptDirs`: `scriptDirs: conflicting values [...] and
-  {[#AnchoredPath]:#ScriptDirectory} (mismatched types list and struct)`.
-- `schema.#TaskFilter`: `undefined field: #TaskFilter`.
-
-`cuenv migrate env` handles the first and the third. Rewrite `scriptDirs` by
-hand: the `path` becomes the key.
+Only the list form of `scriptDirs` needs a hand rewrite: the `path` becomes the
+key.
 
 ### Contexts and state credentials
 
@@ -476,4 +486,10 @@ conditions to the generated workflow. Review the diff before you commit it.
 None of these needs a change to a 1.0 project, and each is described in the
 [1.0.0 release notes](https://github.com/cuenv/cuenv/blob/main/docs/releases/1.0.0.md):
 task locks, changed files as arguments, a cache size and age limit, CI jobs
-that batch several tasks, and publishing the CUE module in process.
+that batch several tasks, cleanup tasks, output styles, and publishing the CUE
+module in process.
+
+After the migration, [`cuenv audit`](/how-to/audit/) lists every variable, who
+pulls it, and what each task, service and hook launches, without running any of
+it. The step-by-step version of the variables change is in
+[Migrate env to vars](/how-to/migrate-env-to-vars/).
