@@ -17,6 +17,7 @@ mod dependency;
 mod group;
 mod hermetic;
 mod inputs;
+mod lock;
 mod node;
 mod params;
 mod resolver;
@@ -34,6 +35,7 @@ pub use inputs::{
     FilesAnchor, FilesReference, Input, InputPattern, MappedInput, Mapping, SourceLocation,
     TaskDirectory, TaskDirectoryBase, TaskOutput, anchored_path_problem, literal_path_prefix,
 };
+pub use lock::TaskLock;
 pub use node::{TaskNode, Tasks};
 pub use params::{ParamDef, ParamType, ResolvedArgs, TaskParams};
 pub use retry::RetryConfig;
