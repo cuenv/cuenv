@@ -1,9 +1,36 @@
+/**
+ * One entry of `cuenv task --output json`.
+ *
+ * `node` is the task itself (an object with `command` or `script`), a group (an
+ * object with `"type": "group"` whose other keys are its children), or a
+ * sequence (an array of steps).
+ */
 export interface CuenvTask {
     name: string;
-    definition: TaskDefinition;
+    original_name?: string;
+    node: TaskNodeJson;
     is_group: boolean;
-    description?: string;
+    source_file?: string | null;
+    /** True when the task cannot run without arguments. Reported by cuenv releases after 0.94.0. */
+    needs_arguments?: boolean;
 }
+
+export type TaskNodeJson = TaskDefinition | GroupDefinition | TaskNodeJson[];
+
+export interface GroupDefinition {
+    type: 'group';
+    description?: string | null;
+    dependsOn?: TaskDependency[];
+    [child: string]: unknown;
+}
+
+/** A dependency as `cuenv task --output json` prints it: the target's name. */
+export interface TaskReference {
+    _name?: string;
+    [key: string]: unknown;
+}
+
+export type TaskDependency = string | TaskReference;
 
 /**
  * Task reference for workspace-wide task listing (used by IDE completions).
@@ -31,10 +58,10 @@ export interface TaskDefinition {
     args?: string[];
     env?: Record<string, any>;
     hermetic?: boolean;
-    dependsOn?: string[];
+    dependsOn?: TaskDependency[];
     inputs?: string[];
     outputs?: string[];
-    description?: string;
+    description?: string | null;
     // Group definitions can have nested tasks, but the CLI output currently flattens groups
     // or returns the raw structure for 'definition'.
     // If is_group is true, definition might be an object of TaskDefinitions or array.

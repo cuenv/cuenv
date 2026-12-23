@@ -46,8 +46,8 @@ shows in edit-and-test loops and in the many test binaries, not in a cold build.
 The Nix test checks (`cuenv-nextest`, the BDD and doc-test checks, and the
 infrastructure end-to-end check) also link with Wild on Linux, through
 `useWildLinker` and `-C linker-features=-lld`. Release builds keep their own
-linkers: the Linux binaries link through zig for glibc 2.17, and macOS uses
-Apple's linker, which Wild does not support. To fall back to the Rust default in
+linkers: the Linux binaries are static musl executables linked by the musl
+cross compiler, and macOS uses Apple's linker, which Wild does not support. To fall back to the Rust default in
 a shell, `unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`
 (use the `AARCH64` names on ARM).
 
@@ -303,16 +303,17 @@ lldb target/debug/cuenv
 
 ## Release Process
 
-The flake's Linux release outputs use the pinned unstable `cargo-zigbuild` package
-from the flake inputs. Version 0.23.4 handles the Cortex-A53
-linker flag emitted by the current Rust toolchain, which the stable package's
-Zig linker rejects. It filters that flag, so binaries do not receive its
-Cortex-A53 erratum mitigation. The flake's `cuenv` package is built separately
-with Nix's native toolchain and runtime dependencies.
+The flake's Linux release outputs are static musl executables built with plain
+cargo and nixpkgs' musl cross compilers (`pkgsCross.musl64` and
+`pkgsCross.aarch64-multiplatform-musl`). They need no zig, no ELF interpreter
+and no glibc, so they run on any Linux of the right architecture. The cuenv
+binary uses mimalloc, because musl's own allocator is markedly slower on large
+CUE evaluations. The flake's `cuenv` package is built separately with Nix's
+native toolchain and runtime dependencies.
 
 `linux-arm64` artifacts are cross-compiled on x86_64 Linux, where the release
-script runs its smoke test under `qemu-aarch64` with Nix's ARM glibc. The flake
-output also builds on an ARM Linux host. To run the script's builds in CI
+script runs its smoke test under `qemu-aarch64`; a static binary needs no
+loader. The flake output also builds on an ARM Linux host. To run the script's builds in CI
 without publishing, use the `cuenv-release-dry-run` workflow.
 
 No workflow opens a release PR or runs `cuenv release version` or `publish`;
@@ -327,8 +328,8 @@ without executing the target binary.
 
 The flake exposes the Linux release binaries as `packages.<system>.release-linux-x64`
 and `release-linux-arm64`, and as the checks `cuenv-release-linux-x64` and
-`cuenv-release-linux-arm64`. They are built with zig against glibc 2.17 and
-keep the system loader, and their install check runs `cuenv release verify`, so
+`cuenv-release-linux-arm64`. They are static musl binaries with no loader
+and no shared libraries, and their install check runs `cuenv release verify`, so
 a change that ties a release binary to `/nix/store` fails the pull request. The
 `ci` pipeline builds both checks on every pull request. Each target compiles
 its dependencies in a separate crane derivation built from the version-pinned

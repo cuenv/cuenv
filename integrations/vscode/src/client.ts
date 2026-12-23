@@ -6,17 +6,11 @@ import {
     buildEnvironmentListArgs,
     buildEnvironmentPrintArgs,
     buildTaskListArgs,
-    buildTaskRunArgs,
-    buildWorkspaceTaskListArgs
+    buildTaskRunArgs
 } from './cuenvArgs';
 
 export class CuenvClient {
     private currentEnv: string | undefined = BASE_ENVIRONMENT;
-
-    // Cache for workspace tasks (used by completion provider)
-    private workspaceTasksCache: WorkspaceTask[] | null = null;
-    private workspaceTasksCacheTime: number = 0;
-    private readonly CACHE_TTL_MS = 30000; // 30 seconds
 
     constructor(private outputChannel: vscode.OutputChannel) {}
 
@@ -124,40 +118,13 @@ export class CuenvClient {
     }
 
     /**
-     * Get all tasks from all projects in the workspace.
-     * Results are cached for 30 seconds.
+     * Tasks of other projects in the workspace, for cross-project completions.
+     *
+     * The cuenv CLI has no workspace-wide task listing (`cuenv task --all` does
+     * not exist), so there is nothing to ask for and completions offer the
+     * current project's tasks only.
      */
-    async getWorkspaceTasks(forceRefresh = false): Promise<WorkspaceTask[]> {
-        const now = Date.now();
-        if (
-            !forceRefresh &&
-            this.workspaceTasksCache &&
-            now - this.workspaceTasksCacheTime < this.CACHE_TTL_MS
-        ) {
-            return this.workspaceTasksCache;
-        }
-
-        const root = this.getWorkspaceRoot();
-        if (!root) return [];
-
-        try {
-            const output = await this.execJson(buildWorkspaceTaskListArgs(this.currentEnv), root);
-            this.workspaceTasksCache = output as WorkspaceTask[];
-            this.workspaceTasksCacheTime = now;
-            return this.workspaceTasksCache;
-        } catch (e) {
-            this.outputChannel.appendLine(`Error fetching workspace tasks: ${e}`);
-            // Return stale cache if available, otherwise empty array
-            return this.workspaceTasksCache || [];
-        }
-    }
-
-    /**
-     * Invalidate the workspace tasks cache.
-     * Call this when CUE files change.
-     */
-    invalidateTaskCache(): void {
-        this.workspaceTasksCache = null;
-        this.workspaceTasksCacheTime = 0;
+    async getWorkspaceTasks(): Promise<WorkspaceTask[]> {
+        return [];
     }
 }

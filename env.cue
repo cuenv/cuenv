@@ -14,6 +14,12 @@ import (
 // Command template for cargo tasks
 #cargo: schema.#Task & {command: "cargo"}
 
+// Tasks of the cuenv release. rscue is released from this repository too, under
+// `rscue/<version>` tags, and publishing one must not publish cuenv.
+#cuenvRelease: schema.#Task & {
+	ci: github: if: "!startsWith(github.ref, 'refs/tags/rscue/')"
+}
+
 // A task that runs host tools (`bash`, `bun`, `gh`, ...) and so keeps `PATH`
 // inside its hermetic environment. Nothing else leaks in.
 #host: schema.#Task & {hermetic: {passthrough: ["PATH"]}}
@@ -162,8 +168,12 @@ schema.#Project & {
 				value: schema.#OnePasswordRef & {ref: "op://cuenv-github/cloudflare/password"}
 				policies: [{allowTasks: ["docs.deploy", "docs.preview"]}]
 			}
-			CODECOV_TOKEN:        schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
-			VSCE_PAT:             schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
+			CODECOV_TOKEN: schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
+			// Publishes the VS Code extension; only `vscode.publish` sees it.
+			VSCE_PAT: {
+				value: schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
+				policies: [{allowTasks: ["vscode.publish"]}]
+			}
 		}
 	}
 
@@ -267,6 +277,7 @@ schema.#Project & {
 					_t.ci."sync-check",
 					_t.ci."release-rehearsal",
 					_t.ci."cue-publish-rehearsal",
+					_t.vscode.package,
 					scripts["ci-cache-hit-check"],
 					_t.ci."schema-docs-check",
 					_t.ci."schema-compat",
@@ -372,6 +383,7 @@ schema.#Project & {
 							filter: ""
 						}]
 					},
+					_t.vscode.package,
 				]
 			}
 
@@ -430,6 +442,7 @@ schema.#Project & {
 					},
 					_t.publish.cue,
 					_t.publish.homebrew,
+					_t.vscode.publish,
 					_t.docs.deploy,
 				]
 			}
@@ -721,7 +734,7 @@ schema.#Project & {
 			]
 			let _workerInputs = list.Concat([_bunInputs, ["docs/package.json", "docs/wrangler.jsonc"]])
 
-			build: #host & #cached & {
+			build: #host & #cached & #cuenvRelease & {
 				command: "bash"
 				args: ["-c", """
 					set -euo pipefail
@@ -733,7 +746,7 @@ schema.#Project & {
 				outputs: ["docs/dist"]
 			}
 
-			deploy: #host & {
+			deploy: #host & #cuenvRelease & {
 				// The task output carries docs/dist; this adds Wrangler's config.
 				command: "bash"
 				args: ["-c", """
@@ -769,7 +782,7 @@ schema.#Project & {
 
 			// GitHub release binaries use their own portable toolchain. The
 			// public flake package is the Nix-native CLI.
-			build: #host & {
+			build: #host & #cuenvRelease & {
 				// Needs nothing from cuenv, so release jobs don't wait for a build
 				// of it, and the jobs producing release binaries hold no 1Password token.
 				ci: github: execution: "direct"
@@ -838,7 +851,7 @@ schema.#Project & {
 			// through the GitHub release backend (`assets: "binary"`), the same
 			// code `github-dry-run` rehearses. `scripts/ci/publish-github.sh` stays
 			// until one real release has gone through this task.
-			github: schema.#Task & {
+			github: #cuenvRelease & {
 				ci: github: permissions: contents: "write"
 				// Reads dist/ and release.backends.github, and calls the GitHub API.
 				hermetic:  false
@@ -865,7 +878,7 @@ schema.#Project & {
 				inputs: ["dist/*/cuenv"]
 			}
 
-			cue: schema.#Task & {
+			cue: #cuenvRelease & {
 				// CUE's git source publishes the complete tracked module tree.
 				// Publishing uses the caller's CUE auth configuration under HOME.
 				hermetic: false
@@ -883,12 +896,68 @@ schema.#Project & {
 
 			// Reads release.backends.homebrew from env.cue and the binaries that
 			// publish.github uploaded, so it runs in the workspace with network access.
-			homebrew: schema.#Task & {
+			homebrew: #cuenvRelease & {
 				hermetic:  false
 				dependsOn: [_t.publish.github]
 				env: HOMEBREW_TAP_TOKEN: schema.#OnePasswordRef & {ref: "op://cuenv-github/homebrew-tap/password"}
 				command: "cuenv"
 				args:    ["release", "homebrew"]
+			}
+		}
+
+		// --- VS Code extension ---
+		// The extension in integrations/vscode is published to the VS Code
+		// Marketplace with each cuenv release, at the release's version.
+		vscode: {
+			type: "group"
+
+			// `bun install` reads every workspace manifest of the root
+			// package.json, the docs one included.
+			let _inputs = [
+				"package.json",
+				"bun.lock",
+				"docs/package.json",
+				"integrations/*/package.json",
+				"integrations/vscode/**",
+				"Cargo.toml",
+			]
+
+			// Type-checks and tests the extension, then packages it as
+			// dist/vscode/cuenv-vscode-<version>.vsix, where <version> is the
+			// workspace version. Publishes nothing, so pull requests and the
+			// release dry run rehearse the whole path.
+			package: #host & #cuenvRelease & {
+				command: "bash"
+				args: ["-c", """
+					set -euo pipefail
+					version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+					bun install --frozen-lockfile
+					cd integrations/vscode
+					bun run test
+					bun run bundle
+					mkdir -p ../../dist/vscode
+					bunx --bun vsce package "$version" --no-git-tag-version --no-update-package-json \\
+						--allow-missing-repository --no-dependencies --skip-license \\
+						--out "../../dist/vscode/cuenv-vscode-$version.vsix"
+					"""]
+				inputs:  _inputs
+				outputs: ["dist/vscode"]
+			}
+
+			// Uploads the packaged .vsix to the Marketplace. `--skip-duplicate`
+			// makes a re-run of a release that already published it succeed.
+			publish: #host & #cuenvRelease & {
+				dependsOn: [_t.vscode.package]
+				// vsce reads the token from VSCE_PAT, which the production
+				// environment hands to this task only.
+				command: "bash"
+				args: ["-c", """
+					set -euo pipefail
+					bun install --frozen-lockfile
+					cd integrations/vscode
+					bunx --bun vsce publish --packagePath ../../dist/vscode/*.vsix --skip-duplicate
+					"""]
+				inputs: list.Concat([_inputs, [{task: "vscode.package"}]])
 			}
 		}
 

@@ -11,6 +11,11 @@ mod process_hardening;
 mod run_events;
 mod sync_dispatch;
 
+// musl's allocator is much slower than glibc's on large CUE evaluations, and
+// the release binaries are static musl builds.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     #[cfg(target_os = "linux")]
     cuenv_task_exec::sandbox::dispatch_linux_launcher();
