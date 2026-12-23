@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProjectsOutput",
+  "description": "What `cuenv query projects` prints.",
+  "type": "object",
+  "properties": {
+    "projects": {
+      "description": "Matching projects, ordered by name and then path.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProjectEntry"
+      }
+    },
+    "version": {
+      "description": "The contract version, [`QUERY_VERSION`].",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "version",
+    "projects"
+  ],
+  "$defs": {
+    "ProjectEntry": {
+      "description": "One project of the module.",
+      "type": "object",
+      "properties": {
+        "displayName": {
+          "description": "The project's `displayName`, if it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group": {
+          "description": "The project's `group`, if it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The project's `name`.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The project's directory, relative to the module root (`.` for the\nroot itself), written with `/`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "path"
+      ]
+    }
+  }
+}

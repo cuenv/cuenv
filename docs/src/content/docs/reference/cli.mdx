@@ -133,6 +133,65 @@ cuenv audit
 cuenv --json audit services/api
 ```
 
+### `cuenv query`
+
+List the projects or tasks of a module as JSON, for scripts, agents and editors. The output is a stable contract: always JSON (never colored), the same bytes for the same module, and read without changing anything (no autosync, no files written). Paths are relative to the module root, never absolute.
+
+```bash
+cuenv query projects [OPTIONS]
+cuenv query tasks [OPTIONS]
+```
+
+**Options (both):**
+
+- `-p, --path <PATH>`: A directory inside the module. Default: `.`
+- `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
+- `--name <GLOB>`: Keep entries whose name matches (a project name for `projects`, a task name such as `checks.*` for `tasks`).
+- `--affected`: Keep projects with an affected task, or the affected tasks. It runs the engine of `cuenv task --affected` and `cuenv ci` for every project of the module, so it fails closed: a task without inputs, or whose inputs cannot be compared with the changes, is selected.
+- `--from <REF>`: With `--affected`, compare against the merge base of `REF` and `HEAD`, plus uncommitted changes, instead of uncommitted changes alone.
+
+**Options (`tasks` only):**
+
+- `--project <GLOB>`: Keep tasks of projects whose name matches.
+- `--label <LABEL>`: Keep tasks that carry this label. Repeat the flag to require several; a group or a sequence has no labels.
+
+Filters combine with AND. Projects come ordered by name and then path; tasks by project, path and then task name.
+
+**`cuenv query projects`** prints `{"version": 1, "projects": [...]}`; each project has `name`, `path` (its directory, `.` for the module root), `displayName` and `group` (`null` when unset).
+
+**`cuenv query tasks`** prints `{"version": 1, "tasks": [...]}`. Every task has the same fields, with `null` where one does not apply:
+
+| Field | Meaning |
+| --- | --- |
+| `project`, `path` | The project's name and its directory. |
+| `name` | The task's name in the project: `build`, or `checks.lint` for a member of a group. |
+| `kind` | `task`, `group`, `sequence`, or `script` (a script file found in a `scriptDirs` directory). |
+| `labels` | The task's `labels`. |
+| `dependsOn` | What the task waits for; `#project:task` for a task of another project. |
+| `inputs` | Objects tagged by `kind`: `path` (`path`), `files` (`project` or `null` for the module, `paths`), `taskOutput` (`task`) and `mapped` (`source`, `destination`, `task`). |
+| `outputs` | The declared output paths. |
+| `cacheMode` | `never`, `read`, `write` or `read-write`; `null` for a group or a sequence. |
+| `hermetic` | Whether the task runs hermetically; `null` for a group or a sequence. |
+| `requiresArguments` | Whether a parameter is required and has no default (the rule `cuenv task` applies). |
+| `description` | The task's `description`. |
+
+A field is never renamed or removed within a `version`; new fields may appear, so read by name. A change that is not additive bumps `version` and ships a new schema beside the old one. JSON Schemas, checked against the types by a test, are published at [`/schemas/query-projects.v1.schema.json`](/schemas/query-projects.v1.schema.json) and [`/schemas/query-tasks.v1.schema.json`](/schemas/query-tasks.v1.schema.json).
+
+A project that does not load is reported on stderr and left out of the output; a directory that does not evaluate fails the query, as it fails `cuenv ci`.
+
+**Examples:**
+
+```bash
+# Every task a CI job should run, as JSON
+cuenv query tasks --label ci
+
+# Projects with something to rebuild since main
+cuenv query projects --affected --from origin/main
+
+# Tasks a launcher can run without asking for arguments
+cuenv query tasks | jq '.tasks[] | select(.kind == "task" and (.requiresArguments | not)) | "\(.project):\(.name)"'
+```
+
 ### `cuenv env`
 
 Environment variable operations. Subcommands are listed in source order.
@@ -296,6 +355,10 @@ cuenv task [NAME] [OPTIONS] [-- TASK_ARGS...]
 - `--continue-on-error`: Don't abort on first failure; dependents of the failing task are emitted as `task.skipped` and unrelated siblings keep running.
 - `--output-style <STYLE>`: How to print the output of every task of the run: `stream` (each line as written), `buffer` (a task's output together when it ends), `onFailure` (buffered, printed only if the task fails) or `none`. Wins over a task's `outputStyle`. `--json` is unaffected.
 - `-n, --dry-run`: Export the task dependency graph as JSON without executing tasks.
+- `--graph`: Draw the task graph and run nothing. Needs a task name, `--label` or `--affected`. Conflicts with `--dry-run`, `--tui`, `-i` and `--events-socket`.
+- `--format <FORMAT>`: With `--graph`, `tree` (default, for the terminal), `dot` (Graphviz) or `mermaid` (a flowchart for a pull request description). Output is sorted, so the same graph prints the same bytes.
+- `--mark-affected`: With `--graph`, mark the tasks `--affected` would select (uncommitted changes vs `HEAD`, or since `--from <REF>`) as `[affected]` in the tree, or with a fill in `dot` and `mermaid`. A task that waits for an affected task is affected. With no comparable base, every task is marked and the same warning as `--affected` is printed.
+- `--dependents`: With `--graph`, draw the task and the tasks that depend on it, directly or not, instead of what it depends on: what changing it can break. A group or sequence name starts the drawing at its members.
 - `--affected`: Only execute tasks affected by changed files (uncommitted changes vs `HEAD`, or since `--from <REF>`).
 - `--from <REF>`: Base git ref for `--affected` comparison (implies `--affected`).
 - `--events-socket <PATH>`: Send the events of the run to the Unix socket (on Windows, the named pipe) at `<PATH>`, for a launcher that starts cuenv in a terminal and cannot read its exit status. Conflicts with `--dry-run`.
@@ -365,6 +428,8 @@ such as `\\.\pipe\launcher`, and forward slashes work too.
 ```bash
 # Print the resolved task DAG as JSON and exit (no execution)
 cuenv task build --dry-run
+cuenv task build --graph
+cuenv task build --graph --format mermaid
 
 # Pick a task interactively
 cuenv task --interactive
