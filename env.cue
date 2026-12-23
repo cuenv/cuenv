@@ -182,7 +182,11 @@ schema.#Project & {
 		// whole `release: X.Y.Z` commit.
 		packages: strategy: "fixed"
 		backends: {
-			github: repo: "cuenv/cuenv"
+			github: {
+				repo: "cuenv/cuenv"
+				// Publish the CI-built binaries as they are, as cuenv-<target>.
+				assets: "binary"
+			}
 			cue: module: "github.com/cuenv/cuenv"
 			homebrew: {
 				tap:      "cuenv/homebrew-tap"

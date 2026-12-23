@@ -139,7 +139,9 @@ pub async fn execute_release_binaries(opts: ReleaseBinariesOptions) -> cuenv_cor
         config: &release_config,
         dry_run,
     })?;
+    let prebuilt = config.prebuilt_dir.clone();
     let report = run_release_binaries(config, backends, phase).await?;
+    ensure_publish_ran(phase, &report, prebuilt.as_deref())?;
 
     Ok(format_release_binaries_output(&ReleaseBinariesOutput {
         dry_run,
@@ -220,6 +222,28 @@ const fn release_binary_phase(phase: ReleaseBinariesPhase) -> ReleasePhase {
         ReleaseBinariesPhase::Publish => ReleasePhase::Publish,
         ReleaseBinariesPhase::Full => ReleasePhase::Full,
     }
+}
+
+/// A publish-only run that reached no backend published nothing: no artifacts
+/// where it looked, or no backend to give them to. The orchestrator reports
+/// both as success, which would let a release pipeline pass having uploaded
+/// nothing.
+fn ensure_publish_ran(
+    phase: ReleasePhase,
+    report: &ReleaseReport,
+    prebuilt: Option<&Path>,
+) -> cuenv_core::Result<()> {
+    if phase != ReleasePhase::Publish || !report.backend_results.is_empty() {
+        return Ok(());
+    }
+    let looked = prebuilt.map_or_else(
+        || "target/release-artifacts".to_string(),
+        |dir| format!("{}/<target>/<binary>", dir.display()),
+    );
+    Err(cuenv_core::Error::configuration(format!(
+        "Nothing was published: no artifacts under {looked}, or no release backend ran. \
+         Bare binaries need release.backends.github.assets: \"binary\" (or --dist)."
+    )))
 }
 
 #[derive(Clone, Copy)]
@@ -530,6 +554,23 @@ mod tests {
             Some(&names(&["github", "homebrew"])),
             "homebrew"
         ));
+    }
+
+    #[test]
+    fn a_publish_that_reached_no_backend_is_an_error() {
+        let empty = ReleaseReport {
+            phase: ReleasePhase::Publish,
+            artifacts: Vec::new(),
+            backend_results: Vec::new(),
+            success: true,
+        };
+        let error = ensure_publish_ran(ReleasePhase::Publish, &empty, Some(Path::new("dist")))
+            .expect_err("nothing published");
+        let message = error.to_string();
+        assert!(message.contains("Nothing was published"), "{message}");
+        assert!(message.contains("dist/<target>/<binary>"), "{message}");
+        // Other phases legitimately report no backend results.
+        assert!(ensure_publish_ran(ReleasePhase::Package, &empty, None).is_ok());
     }
 
     #[test]
