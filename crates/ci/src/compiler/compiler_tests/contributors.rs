@@ -1255,3 +1255,34 @@ fn test_a_job_needs_a_login_only_for_the_tasks_its_pipeline_runs() {
     assert!(!pipeline_running("lint"));
     assert!(pipeline_running("publish"));
 }
+
+#[test]
+fn test_a_task_written_inline_in_the_pipeline_counts_for_the_login() {
+    // `schema.#Task & {...}` in a pipeline's `tasks` is not a task of the
+    // project, but the job runs it and resolves what it pulls.
+    let inline = |env: serde_json::Value| {
+        PipelineTask::Node(TaskNode::Task(Box::new(Task {
+            command: "deploy".to_string(),
+            description: Some("deploy".to_string()),
+            env: serde_json::from_value(env).unwrap(),
+            ..Default::default()
+        })))
+    };
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    let active = |env: serde_json::Value| {
+        let options = CompilerOptions {
+            pipeline: Some(Pipeline {
+                tasks: vec![inline(env)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let compiler = Compiler::with_options(Project::new("test"), options);
+        let ir = compiler.compile().unwrap();
+        compiler.cue_contributor_is_active(&contributor, &ir)
+    };
+    assert!(active(
+        serde_json::json!({"TOKEN": "op://vault/item/field"})
+    ));
+    assert!(!active(serde_json::json!({"TOKEN": "plain"})));
+}
