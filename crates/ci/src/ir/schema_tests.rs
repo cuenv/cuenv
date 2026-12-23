@@ -87,6 +87,7 @@ fn test_task_minimal() {
         github_job: None,
         provider_hints: None,
         external_dependencies: Vec::new(),
+        cleanup: Vec::new(),
     };
 
     let json = serde_json::to_value(&task).unwrap();
@@ -127,6 +128,7 @@ fn test_task_with_deployment() {
         github_job: None,
         provider_hints: None,
         external_dependencies: Vec::new(),
+        cleanup: Vec::new(),
     };
 
     let json = serde_json::to_value(&task).unwrap();
@@ -176,6 +178,7 @@ fn test_task_with_matrix() {
         github_job: None,
         provider_hints: None,
         external_dependencies: Vec::new(),
+        cleanup: Vec::new(),
     };
 
     let json = serde_json::to_value(&task).unwrap();
@@ -281,6 +284,7 @@ fn test_full_ir_serialization() {
         github_job: None,
         provider_hints: None,
         external_dependencies: Vec::new(),
+        cleanup: Vec::new(),
     });
 
     let json = serde_json::to_string_pretty(&ir).unwrap();
@@ -349,6 +353,7 @@ fn make_test_task(id: &str) -> Task {
         github_job: None,
         provider_hints: None,
         external_dependencies: Vec::new(),
+        cleanup: Vec::new(),
     }
 }
 
