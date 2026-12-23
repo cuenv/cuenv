@@ -111,54 +111,55 @@ pub fn resolve(inputs: &BudgetInputs<'_>, ownership: CacheOwnership) -> Resolved
     let project_size = inputs.project.and_then(|local| local.max_size.as_deref());
     let project_age = inputs.project.and_then(|local| local.max_age.as_deref());
 
-    let (size, size_source) = pick(
-        inputs.env_max_size.as_deref(),
-        project_size,
-        ownership,
-        &mut resolved,
-    );
-    resolved.budget.max_bytes = size.and_then(|raw| {
+    let size = pick(inputs.env_max_size.as_deref(), project_size, ownership);
+    resolved.project_limit_ignored |= size.project_ignored;
+    resolved.budget.max_bytes = size.value.and_then(|raw| {
         parse_into(
             budget::parse_byte_size(raw),
-            size_source,
+            size.source,
             &mut resolved.problems,
         )
     });
-    resolved.max_size_source = resolved.budget.max_bytes.and(size_source);
+    resolved.max_size_source = resolved.budget.max_bytes.and(size.source);
 
-    let (age, age_source) = pick(
-        inputs.env_max_age.as_deref(),
-        project_age,
-        ownership,
-        &mut resolved,
-    );
-    resolved.budget.max_age = age.and_then(|raw| {
+    let age = pick(inputs.env_max_age.as_deref(), project_age, ownership);
+    resolved.project_limit_ignored |= age.project_ignored;
+    resolved.budget.max_age = age.value.and_then(|raw| {
         parse_into(
             budget::parse_duration(raw),
-            age_source,
+            age.source,
             &mut resolved.problems,
         )
     });
-    resolved.max_age_source = resolved.budget.max_age.and(age_source);
+    resolved.max_age_source = resolved.budget.max_age.and(age.source);
     resolved
+}
+
+/// One limit as the environment, the project and the cache's ownership leave it.
+struct Picked<'value> {
+    value: Option<&'value str>,
+    source: Option<LimitSource>,
+    /// The project set it, but the cache is shared and the environment did not.
+    project_ignored: bool,
 }
 
 fn pick<'value>(
     environment: Option<&'value str>,
     project: Option<&'value str>,
     ownership: CacheOwnership,
-    resolved: &mut ResolvedBudget,
-) -> (Option<&'value str>, Option<LimitSource>) {
-    if let Some(value) = environment {
-        return (Some(value), Some(LimitSource::Environment));
-    }
-    match (project, ownership) {
-        (Some(value), CacheOwnership::Dedicated) => (Some(value), Some(LimitSource::Project)),
-        (Some(_), CacheOwnership::Shared) => {
-            resolved.project_limit_ignored = true;
-            (None, None)
+) -> Picked<'value> {
+    let (value, source, project_ignored) = match (environment, project, ownership) {
+        (Some(value), _, _) => (Some(value), Some(LimitSource::Environment), false),
+        (None, Some(value), CacheOwnership::Dedicated) => {
+            (Some(value), Some(LimitSource::Project), false)
         }
-        (None, _) => (None, None),
+        (None, Some(_), CacheOwnership::Shared) => (None, None, true),
+        (None, None, _) => (None, None, false),
+    };
+    Picked {
+        value,
+        source,
+        project_ignored,
     }
 }
 
