@@ -116,12 +116,9 @@ async fn d1_state_is_validated_before_any_secret_and_needs_its_token() {
 
     // Unlike Turso (a local `sqld` may need none), D1 refuses to connect
     // without a token; a passthrough to an unset variable names it.
-    let credential = super::resolve::resolve_state_token(
-        InfrastructurePolicyAction::StateList,
-        &infrastructure.state,
-    )
-    .await
-    .unwrap();
+    let credential = super::resolve::resolve_state_token(&infrastructure.state)
+        .await
+        .unwrap();
     let Err(missing) = super::dispatch::connect(&infrastructure.state, credential, &store_scope())
     else {
         panic!("connected to D1 without a token");
@@ -141,12 +138,9 @@ async fn a_state_token_is_resolved_like_an_environment_variable() {
         "0b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9",
         &serde_json::json!(["resolved-", "d1-token"]),
     );
-    let credential = super::resolve::resolve_state_token(
-        InfrastructurePolicyAction::StateList,
-        &infrastructure.state,
-    )
-    .await
-    .unwrap();
+    let credential = super::resolve::resolve_state_token(&infrastructure.state)
+        .await
+        .unwrap();
     assert_eq!(
         credential.values[0].value.as_deref(),
         Some("resolved-d1-token")
@@ -160,10 +154,9 @@ async fn a_state_token_is_resolved_like_an_environment_variable() {
         "state": {"turso": {"url": "http://127.0.0.1:8080"}},
     }))
     .unwrap();
-    let credential =
-        super::resolve::resolve_state_token(InfrastructurePolicyAction::StateList, &turso.state)
-            .await
-            .unwrap();
+    let credential = super::resolve::resolve_state_token(&turso.state)
+        .await
+        .unwrap();
     assert_eq!(credential.values[0].value, None);
     assert!(
         credential.values[0]
@@ -214,12 +207,9 @@ async fn s3_state_is_validated_first_and_needs_both_keys() {
         assert!(error.contains(expected), "{extra}: {error}");
     }
 
-    let credential = super::resolve::resolve_state_token(
-        InfrastructurePolicyAction::StateList,
-        &infrastructure.state,
-    )
-    .await
-    .unwrap();
+    let credential = super::resolve::resolve_state_token(&infrastructure.state)
+        .await
+        .unwrap();
     let Err(missing) = super::dispatch::connect(&infrastructure.state, credential, &store_scope())
     else {
         panic!("connected to S3 without a secret access key");
@@ -234,10 +224,9 @@ async fn s3_state_is_validated_first_and_needs_both_keys() {
 
     let complete =
         s3(serde_json::json!({"secretAccessKey": "secret", "minWriteInterval": "250ms"}));
-    let credential =
-        super::resolve::resolve_state_token(InfrastructurePolicyAction::StateList, &complete.state)
-            .await
-            .unwrap();
+    let credential = super::resolve::resolve_state_token(&complete.state)
+        .await
+        .unwrap();
     let store = super::dispatch::connect(&complete.state, credential, &store_scope()).unwrap();
     assert!(store.recovery_identity().is_some());
     assert_eq!(
@@ -400,25 +389,6 @@ infrastructure: {
     assert!(target.infrastructure.resources.contains_key("pet"));
     assert!(!target.infrastructure.resources.contains_key("old"));
     assert!(target.infrastructure.environments.is_empty());
-    assert_eq!(
-        target
-            .project_environment
-            .as_ref()
-            .unwrap()
-            .for_environment("dev")["BASE"]
-            .to_string_value(),
-        "development"
-    );
-    assert!(
-        !target
-            .project_environment
-            .as_ref()
-            .unwrap()
-            .environment
-            .as_ref()
-            .unwrap()
-            .contains_key("prod")
-    );
     assert_eq!(
         target.tenant,
         TenantKey::with_environment("example.com/infrastructure", "app", "dev").unwrap()
@@ -3649,10 +3619,9 @@ async fn a_failing_secret_names_its_variable_and_never_echoes_the_command_output
             )),
         ),
     ]);
-    let error =
-        super::resolve::resolve_environment_variables(InfrastructurePolicyAction::Plan, &variables)
-            .await
-            .unwrap_err();
+    let error = super::resolve::resolve_environment_variables(&variables)
+        .await
+        .unwrap_err();
     let text = format!("{error} {}", error.help().unwrap_or_default());
     assert!(text.contains("DB_PASSWORD"), "{text}");
     assert!(!text.contains("leaked-token"), "{text}");

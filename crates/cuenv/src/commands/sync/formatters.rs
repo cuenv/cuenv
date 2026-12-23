@@ -80,8 +80,8 @@ impl FormatterEnvironments {
     /// Resolve the project environment for each formatter command.
     ///
     /// Reuses the `cuenv exec` environment: the project's runtime and tools
-    /// are loaded once, and each command gets the CUE `env` variables its
-    /// `allowExec` policies permit. When the project configures no runtime
+    /// are loaded once, and each command gets the variables its own
+    /// `exec.<command>.env` pulls from `vars`. When the project configures no runtime
     /// or tools, formatters resolve against the inherited `PATH`.
     ///
     /// # Errors

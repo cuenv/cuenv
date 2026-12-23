@@ -188,7 +188,7 @@ async fn test_execute_env_status_no_file() {
 #[tokio::test]
 async fn test_execute_env_load_package_mismatch_message() {
     let temp_dir = TempDir::new().unwrap();
-    fs::write(temp_dir.path().join("env.cue"), "package other\n\nenv: {}").unwrap();
+    fs::write(temp_dir.path().join("env.cue"), "package other\n\nvars: {}").unwrap();
 
     let output = super::execute_env_load(temp_dir.path().to_str().unwrap(), "cuenv", None)
         .await

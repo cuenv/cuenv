@@ -3,8 +3,7 @@
 use crate::commands::env_file::{self, EnvFileStatus};
 use crate::commands::{CommandExecutor, convert_engine_error};
 use cuengine::ModuleEvalOptions;
-use cuenv_core::context::{Consumer, Pulled, Selection, select_scoped};
-use cuenv_core::environment::EnvValue;
+use cuenv_core::context::{Consumer, Pulled, select_scoped};
 use cuenv_core::manifest::Project;
 use cuenv_core::module::{ModuleEvaluationOptions, TASK_FIELD};
 use cuenv_core::shell::Shell;
@@ -460,79 +459,16 @@ fn extract_hooks_from_config(config: &Project) -> Vec<cuenv_hooks::Hook> {
     config.on_enter_hooks()
 }
 
-/// The consumer of a set of static environment variables.
-///
-/// A value declared with `policies` is restricted to the consumers its
-/// policies list, the same rule that applies to secrets: `allowTasks` for
-/// tasks and `allowExec` for `cuenv exec`. No policy names the interactive
-/// shell, so the shell receives only values without a policy list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StaticEnvConsumer<'static_env_consumer> {
-    /// The interactive shell integration (`cuenv export`).
-    Shell,
-    /// A task, by its fully qualified name.
-    Task(&'static_env_consumer str),
-    /// A `cuenv exec` command.
-    Exec(&'static_env_consumer str),
-}
-
-impl StaticEnvConsumer<'_> {
-    fn may_receive(self, value: &EnvValue) -> bool {
-        match self {
-            Self::Shell => value.is_accessible_by_shell(),
-            Self::Task(name) => value.is_accessible_by_task(name),
-            Self::Exec(command) => value.is_accessible_by_exec(command),
-        }
-    }
-}
-
-/// Extract static environment variables from CUE config for one consumer.
-///
-/// Secrets (including interpolated values containing secrets) are excluded
-/// from the returned map, and so are values whose policies do not allow the
-/// consumer.
-#[must_use]
-pub fn extract_static_env_vars(
-    config: &Project,
-    consumer: StaticEnvConsumer<'_>,
-) -> HashMap<String, String> {
-    config
-        .env
-        .iter()
-        .flat_map(|env| &env.base)
-        .filter(|(_, value)| !value.is_secret() && consumer.may_receive(value))
-        .map(|(key, value)| (key.clone(), value.to_string_value()))
-        .collect()
-}
-
 /// The static variables the interactive shell receives for the project in
-/// `directory`.
-///
-/// They are `env`'s base and the variables of every context active for the
-/// shell, which is what `cuenv env print` reports, and the variables
-/// `shell.env` pulls from `vars`. Secrets and values with a policy list are
-/// left out, as [`extract_static_env_vars`] leaves them out.
+/// `directory`: the variables `shell.env` pulls from `vars`, selected with the
+/// contexts active for the shell. Secrets are left out.
 ///
 /// # Errors
 ///
-/// Returns an error if `env.context` is invalid or a pulled value is scoped
-/// for two contexts that are active together.
+/// Returns an error if a context filter cannot be read or a pulled value is
+/// scoped for two contexts that are active together.
 pub fn shell_env_vars(config: &Project, directory: &Path) -> Result<HashMap<String, String>> {
-    let mut vars = match &config.env {
-        Some(env) => Selection {
-            env,
-            definitions: &config.contexts,
-            environment: None,
-            consumer: Consumer::Shell,
-            directory,
-        }
-        .variables()?
-        .into_iter()
-        .filter(|(_, value)| !value.is_secret() && StaticEnvConsumer::Shell.may_receive(value))
-        .map(|(key, value)| (key, value.to_string_value()))
-        .collect(),
-        None => HashMap::new(),
-    };
+    let mut vars = HashMap::new();
     let Some(shell) = &config.shell else {
         return Ok(vars);
     };

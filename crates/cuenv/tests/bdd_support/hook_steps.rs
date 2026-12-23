@@ -227,11 +227,18 @@ async fn cuenv_allowed_in_dir(world: &mut TestWorld, dir: String) -> StepResult 
 name: "hook-test"
 
 // Environment variables to be loaded after hooks complete
-env: {
+vars: {
     CUENV_TEST: "loaded_successfully"
     API_ENDPOINT: "http://localhost:8080/api"
     DEBUG_MODE: "true"
     PROJECT_NAME: "hook-example"
+}
+
+shell: env: {
+    CUENV_TEST: vars.CUENV_TEST
+    API_ENDPOINT: vars.API_ENDPOINT
+    DEBUG_MODE: vars.DEBUG_MODE
+    PROJECT_NAME: vars.PROJECT_NAME
 }
 
 // Hooks to execute when entering this directory
@@ -476,9 +483,9 @@ async fn cuenv_allowed_with_failing_hooks(world: &mut TestWorld, dir: String) ->
 
 name: "failing-hook-test"
 
-env: {
-    SHOULD_NOT_LOAD: "this_should_not_be_set"
-}
+vars: SHOULD_NOT_LOAD: "this_should_not_be_set"
+
+shell: env: SHOULD_NOT_LOAD: vars.SHOULD_NOT_LOAD
 
 hooks: {
     onEnter: {

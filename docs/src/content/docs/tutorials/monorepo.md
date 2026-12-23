@@ -27,7 +27,7 @@ my-monorepo/
 ```cue
 package shared
 
-#SharedEnv: {
+#SharedVars: {
   LOG_LEVEL: "debug" | "info" | "warn" | "error" | *"info"
 }
 ```
@@ -48,13 +48,22 @@ schema.#Project & {
   name: "api"
 }
 
-env: shared.#SharedEnv & {
+vars: shared.#SharedVars & {
   SERVICE_NAME: "api"
   PORT:         "8080"
 }
 
 tasks: {
-  dev: schema.#Task & { command: "cargo", args: ["run"] }
+  dev: schema.#Task & {
+    command: "cargo"
+    args: ["run"]
+    // A task receives only the variables it names.
+    env: {
+      SERVICE_NAME: vars.SERVICE_NAME
+      PORT:         vars.PORT
+      LOG_LEVEL:    vars.LOG_LEVEL
+    }
+  }
 }
 ```
 
@@ -72,13 +81,21 @@ schema.#Project & {
   name: "web"
 }
 
-env: shared.#SharedEnv & {
+vars: shared.#SharedVars & {
   SERVICE_NAME: "web"
   PORT:         "3000"
 }
 
 tasks: {
-  dev: schema.#Task & { command: "bun", args: ["run", "dev"] }
+  dev: schema.#Task & {
+    command: "bun"
+    args: ["run", "dev"]
+    env: {
+      SERVICE_NAME: vars.SERVICE_NAME
+      PORT:         vars.PORT
+      LOG_LEVEL:    vars.LOG_LEVEL
+    }
+  }
 }
 ```
 

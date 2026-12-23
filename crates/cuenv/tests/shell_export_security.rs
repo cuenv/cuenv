@@ -45,7 +45,7 @@ impl Fixture {
         let value = serde_json::to_string(value)?;
         fs::write(
             self.path().join("env.cue"),
-            format!("package cuenv\nname: \"test\"\nenv: {{{name}: {value}}}\n"),
+            format!("package cuenv\nname: \"test\"\nshell: env: {{{name}: {value}}}\n"),
         )?;
         Ok(())
     }
@@ -233,9 +233,10 @@ fn env_check_validates_names_policies_and_approval_after_a_source_hook() -> Test
         format!(
             r#"package cuenv
 name: "test"
-env: {{
+// Only what `shell.env` names reaches the shell.
+vars: RESTRICTED_VALUE: "not-for-shell"
+shell: env: {{
     PUBLIC_VALUE: "visible"
-    RESTRICTED_VALUE: {{value: "not-for-shell", policies: [{{allowExec: ["env"]}}]}}
     {extra}
 }}
 hooks: onEnter: probe: {{command: "printf", args: ["%s\n", {hook}], source: true}}

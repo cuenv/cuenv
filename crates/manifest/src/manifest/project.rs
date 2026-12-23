@@ -7,8 +7,8 @@ use super::{
 };
 use crate::ci::CI;
 use crate::config::Config;
-use crate::context::ContextDefinition;
-use crate::environment::{ConsumerEnv, Env, EnvValue};
+use crate::context::When;
+use crate::environment::{ConsumerEnv, EnvValue};
 use crate::hook::{Hook, Hooks};
 use crate::tasks::{
     Input, MappedInput, SourceLocation, Task, TaskDirectoryBase, TaskNode, TaskOutput,
@@ -43,10 +43,6 @@ pub struct Project {
     #[serde(rename = "displayName", skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
 
-    /// Environment variables configuration
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub env: Option<Env>,
-
     /// The project's variables: a dictionary that reaches no process until a
     /// consumer names an entry in its own `env`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -58,7 +54,7 @@ pub struct Project {
 
     /// Named contexts, selected from the facts of an invocation
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub contexts: HashMap<String, ContextDefinition>,
+    pub contexts: HashMap<String, When>,
 
     /// What `cuenv exec -- COMMAND` receives, by the command as typed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -149,19 +145,10 @@ fn declared_list(declared: &[String]) -> String {
 }
 
 impl Project {
-    /// The environments the project declares: `environments`, and the names
-    /// `env.environment` has values for, sorted.
+    /// The environments the project declares in `environments`, sorted.
     #[must_use]
     pub fn declared_environments(&self) -> Vec<String> {
-        let legacy = self
-            .env
-            .iter()
-            .flat_map(|env| env.environment.iter().flatten())
-            .map(|(name, _)| name);
-        let mut declared: Vec<String> = self.environments.keys().chain(legacy).cloned().collect();
-        declared.sort();
-        declared.dedup();
-        declared
+        self.environments.keys().cloned().collect()
     }
 
     /// Check that `name`, given with `-e`, is an environment the project

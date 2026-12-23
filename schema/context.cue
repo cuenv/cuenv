@@ -1,12 +1,12 @@
 package schema
 
 // A named context is a filter over one invocation of cuenv. While the filter
-// matches, `env.context.<name>` sets its variables.
+// matches, the key of that name in a #Scoped value is the one selected.
 //
 // A filter is data: fields left out match anything, and a string is a regular
 // expression that must match the whole value, so "bun" matches only "bun" and
 // "deploy.*" matches every name that starts with "deploy". Write an entry as
-// `schema.#When & {...}` or `schema.#TaskFilter & {...}`.
+// `schema.#When & {...}`.
 //
 // Everything a filter reads is reported by the machine running cuenv. A
 // context chooses what a run asks for. It does not establish that the run is
@@ -62,16 +62,8 @@ package schema
 	}
 }
 
-// #TaskFilter matches the tasks cuenv runs, one task at a time: the context
-// is active for each task of the graph that the filter matches, and for
-// nothing that is not a task.
-#TaskFilter: {
-	// The task's full name, such as "deploy" or "deploy.staging".
-	name?: string
-
-	// The program the task runs. A script task has none and never matches.
-	command?: string
-
-	// Labels the task must carry: each entry must match one of its labels.
-	labels?: [...string]
-}
+// An infrastructure command that a context can name in `infrastructure`.
+// The names match the `cuenv infrastructure` subcommands: the `state-` names
+// are the `state` subcommands. `state-adopt` is retired (the command does
+// nothing) and stays accepted so existing contexts keep evaluating.
+#InfrastructureAction: "plan" | "apply" | "import" | "destroy" | "state-list" | "state-remove" | "state-recover" | "state-adopt" | "state-pull" | "state-restore" | "state-migrate" | "state-rename" | "unlock"

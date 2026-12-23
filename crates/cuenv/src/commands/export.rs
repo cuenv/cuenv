@@ -11,7 +11,4 @@ mod shell_state;
 pub(super) use implementation::{
     EnvironmentContext, format_environment, preflight_shell_transition,
 };
-pub use implementation::{
-    ExportOptions, StaticEnvConsumer, execute_export, execute_export_sync, extract_static_env_vars,
-    shell_env_vars,
-};
+pub use implementation::{ExportOptions, execute_export, execute_export_sync, shell_env_vars};

@@ -199,9 +199,9 @@ cuenv sync codegen --dry-run
 
 Formatters run inside the project's resolved environment, the same one
 `cuenv exec` builds. cuenv loads the project's runtime (Nix or devenv), keeps
-the lockfile in sync, activates lockfile tools, and overlays the `env` block
-(filtered by each formatter command's `allowExec` policies, with the global
-`-e/--env` overlay applied). Each formatter binary is resolved against that
+the lockfile in sync, activates lockfile tools, and overlays the variables each
+formatter command pulls in `exec.<command>.env` (with the global `-e/--env`
+environment selected for scoped values). Each formatter binary is resolved against that
 environment's `PATH`, falling back to the inherited `PATH`, and the process
 inherits cuenv's environment overlaid with the project environment.
 

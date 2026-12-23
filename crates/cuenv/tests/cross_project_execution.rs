@@ -9,6 +9,9 @@
 #[path = "../src/test_git.rs"]
 mod test_git;
 
+#[path = "search_path/mod.rs"]
+mod search_path;
+
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,11 +26,10 @@ const MODULE: &str = "module: \"test.example/monorepo\"\nlanguage: version: \"v0
 /// ran with beside it.
 const CONTENT: &str = r#"package cuenv
 name: "content"
-env: {
-	CONTENT_VALUE: "content-own"
-	environment: production: CONTENT_VALUE: "content-production"
-}
+environments: production: {}
+vars: CONTENT_VALUE: {cuenvScopedVar: true, default: "content-own", production: "content-production"}
 tasks: articles: {
+	env: CONTENT_VALUE: vars.CONTENT_VALUE
 	command: "sh"
 	args: ["-c", "mkdir -p out && cp articles/one.md out/one.md && printf '%s|%s' \"${CONTENT_VALUE:-unset}\" \"${APP_SECRET:-unset}\" > out/env.txt"]
 	inputs: ["articles/**"]
@@ -43,13 +45,17 @@ tasks: articles: {
 const APP: &str = r#"package cuenv
 import content "test.example/monorepo/content:cuenv"
 name: "app"
-env: {
+environments: production: {}
+vars: {
 	APP_SECRET: {resolver: "exec", command: "echo", args: ["app-only"]}
-	APP_MODE: "development"
-	environment: production: APP_MODE: "production"
+	APP_MODE: {cuenvScopedVar: true, default: "development", production: "production"}
 }
 tasks: {
 	build: {
+		env: {
+			APP_SECRET: vars.APP_SECRET
+			APP_MODE: vars.APP_MODE
+		}
 		command: "sh"
 		args: ["-c", "cp ../content/out/one.md seen.md && printf '%s|%s|%s' \"${APP_SECRET:-unset}\" \"${APP_MODE:-unset}\" \"${CONTENT_VALUE:-unset}\" > env.txt"]
 		inputs: ["src/**", {cuenvOutputFilesRef: true, cuenvProject: content.name, cuenvTask: "articles"}]
@@ -67,8 +73,9 @@ tasks: {
 /// `sources`: records the one variable it has. It defines no environments.
 const SOURCES: &str = r#"package cuenv
 name: "sources"
-env: SOURCES_VALUE: "sources-base"
+vars: SOURCES_VALUE: "sources-base"
 tasks: pull: {
+	env: SOURCES_VALUE: vars.SOURCES_VALUE
 	command: "sh"
 	args: ["-c", "printf '%s' \"${SOURCES_VALUE:-unset}\" > env.txt"]
 	inputs: ["env.cue"]
@@ -133,11 +140,7 @@ impl Workspace {
         }
         let declares_a_project = relative.ends_with("env.cue") && content.contains("\nname:");
         let content = if declares_a_project {
-            let search_path = std::env::var("PATH").unwrap_or_default();
-            format!(
-                "{content}\nenv: PATH: {}\n",
-                serde_json::to_string(&search_path)?
-            )
+            search_path::declare_search_path(content)?
         } else {
             content.to_string()
         };

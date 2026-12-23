@@ -233,9 +233,10 @@ pub enum ProviderEnvironment {
     Isolated,
 }
 
-/// An infrastructure command that an `allowInfrastructure` policy can name.
+/// An infrastructure command that a context can name in its `infrastructure`
+/// fact.
 ///
-/// Based on `#InfrastructureAction` in schema/policy.cue; the serde names are
+/// Based on `#InfrastructureAction` in schema/context.cue; the serde names are
 /// the CUE strings, so a name outside this set fails deserialization.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
@@ -353,6 +354,12 @@ pub enum InfrastructureSelectionError {
     /// value of `state`.
     #[error("`infrastructure.state`: {0}")]
     ScopedConflict(#[from] crate::scoped::ScopedConflict),
+    /// `migrateStateTo` holds a scoped value.
+    #[error(
+        "`infrastructure.migrateStateTo` cannot hold a scoped value: a migration target takes \
+         one set of settings and credentials"
+    )]
+    ScopedMigrationTarget,
 }
 
 fn unknown_environment_message(requested: &str, declared: &[String]) -> String {
@@ -512,6 +519,12 @@ impl Infrastructure {
         {
             environments.retain(|declared_name, _| environment == Some(declared_name.as_str()));
         }
+        if object
+            .get("migrateStateTo")
+            .is_some_and(crate::scoped::contains_scoped)
+        {
+            return Err(InfrastructureSelectionError::ScopedMigrationTarget);
+        }
         // Scoped values of `state` are selected with the environment alone
         // here; a command that has contexts active selects them again.
         let scoped_state = match object.get_mut("state") {
@@ -632,27 +645,6 @@ impl InfrastructureState {
         }
     }
 
-    /// The tokens of every per-context credential, whichever context is
-    /// active: none of them may reach a provider.
-    #[must_use]
-    pub fn context_tokens(&self) -> Vec<&StateToken> {
-        match self {
-            Self::S3(s3) => s3
-                .context
-                .values()
-                .flat_map(|credentials| {
-                    [
-                        Some(&credentials.access_key_id),
-                        Some(&credentials.secret_access_key),
-                        credentials.session_token.as_ref(),
-                    ]
-                })
-                .flatten()
-                .collect(),
-            Self::Turso(_) | Self::D1(_) => Vec::new(),
-        }
-    }
-
     /// The backend's name, as it is written in `infrastructure.state`.
     #[must_use]
     pub const fn backend(&self) -> &'static str {
@@ -727,11 +719,8 @@ impl<'de> Deserialize<'de> for StateToken {
             EnvValue::Int(_) | EnvValue::Bool(_) => Err(D::Error::custom(
                 "a state token must be a string, a secret, an interpolation or a passthrough",
             )),
-            EnvValue::WithPolicies(_) => Err(D::Error::custom(
-                "policies do not apply to a state token: only cuenv reads it",
-            )),
             EnvValue::Scoped(_) => Err(D::Error::custom(
-                "a scoped state token is not supported yet",
+                "a scoped state token is selected before it is decoded; this is a cuenv bug",
             )),
         }
     }
@@ -830,11 +819,6 @@ pub struct S3State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_token: Option<StateToken>,
 
-    /// Credentials that replace the three above while the named context is
-    /// active.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub context: BTreeMap<String, S3StateCredentials>,
-
     /// Least time between two writes of one tenant's state, such as `1s`
     /// or `250ms`. Defaults to `1s` on R2 endpoints and none elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -845,37 +829,7 @@ pub struct S3State {
     pub history: u32,
 }
 
-/// The credentials of an S3 state bucket for one named context.
-///
-/// Based on `#S3StateCredentials` in schema/infrastructure.cue.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct S3StateCredentials {
-    /// Access key ID.
-    pub access_key_id: StateToken,
-
-    /// Secret access key.
-    pub secret_access_key: StateToken,
-
-    /// Session token of temporary credentials.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_token: Option<StateToken>,
-}
-
 impl S3State {
-    /// The same bucket with the credentials of one context, and no
-    /// per-context credentials left to select.
-    #[must_use]
-    pub fn with_credentials(&self, credentials: &S3StateCredentials) -> Self {
-        Self {
-            access_key_id: credentials.access_key_id.clone(),
-            secret_access_key: credentials.secret_access_key.clone(),
-            session_token: credentials.session_token.clone(),
-            context: BTreeMap::new(),
-            ..self.clone()
-        }
-    }
-
     /// Where the access key ID is configured.
     pub const ACCESS_KEY_ID_FIELD: &'static str = "infrastructure.state.s3.accessKeyId";
     /// Where the secret access key is configured.
@@ -1029,39 +983,6 @@ mod tests {
         let top = Infrastructure::select(value, None)?;
         assert_eq!(top.data.len(), 1);
         assert!(top.data.contains_key("base"));
-        Ok(())
-    }
-
-    #[test]
-    fn s3_state_credentials_can_be_replaced_by_a_context() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let state: S3State = serde_json::from_value(serde_json::json!({
-            "bucket": "acme-cuenv-state",
-            "region": "auto",
-            "accessKeyId": "base-key",
-            "secretAccessKey": "base-secret",
-            "sessionToken": "base-session",
-            "context": {
-                "apply": {"accessKeyId": "apply-key", "secretAccessKey": "apply-secret"},
-            },
-        }))?;
-        let selected = state.with_credentials(&state.context["apply"]);
-        // All three credentials are replaced, so a base session token never
-        // travels with a context's access key.
-        assert_eq!(selected.access_key_id, state.context["apply"].access_key_id);
-        assert_eq!(
-            selected.secret_access_key,
-            state.context["apply"].secret_access_key
-        );
-        assert_eq!(selected.session_token, None);
-        assert!(selected.context.is_empty());
-        assert_eq!(selected.bucket, state.bucket);
-        assert_eq!(
-            InfrastructureState::S3(Box::new(state))
-                .context_tokens()
-                .len(),
-            2
-        );
         Ok(())
     }
 
@@ -1278,7 +1199,7 @@ mod tests {
             (serde_json::json!(true), "must be a string, a secret"),
             (
                 serde_json::json!({"value": "x", "policies": []}),
-                "policies do not apply to a state token",
+                "removed in 1.0",
             ),
             (
                 serde_json::json!({"cuenvPassthrough": true}),

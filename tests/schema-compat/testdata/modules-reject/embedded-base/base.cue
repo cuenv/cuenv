@@ -6,4 +6,4 @@ import "github.com/cuenv/cuenv/schema"
 // project below cannot add its `name`. Write `schema.#Base...` instead.
 schema.#Base
 
-env: SHARED: "root"
+vars: SHARED: "root"

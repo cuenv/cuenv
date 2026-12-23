@@ -125,7 +125,7 @@ pub async fn resolve_task_env_withheld(
     }
 
     let (deferred_resolved, secrets) =
-        Environment::resolve_for_task_withheld(task_name, &deferred, withheld_env).await?;
+        Environment::resolve_all_withheld(&deferred, withheld_env).await?;
     resolved.extend(deferred_resolved);
 
     Ok((resolved, secrets))

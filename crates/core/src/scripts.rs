@@ -32,7 +32,7 @@ pub fn generated_path(project_dir: &Path) -> PathBuf {
 #[must_use]
 pub fn directories(project: &Value) -> Option<Vec<ScriptDirectory>> {
     let declared = project.get("scriptDirs")?;
-    match serde_json::from_value(declared.clone()) {
+    match ScriptDirectory::declared(declared) {
         Ok(directories) => Some(directories),
         Err(error) => {
             tracing::warn!(%error, "scriptDirs could not be read");
@@ -214,7 +214,7 @@ pub(crate) fn into_tasks(
     };
     let directories: Vec<ScriptDirectory> = root
         .get("scriptDirs")
-        .and_then(|declared| serde_json::from_value(declared.clone()).ok())
+        .and_then(|declared| ScriptDirectory::declared(declared).ok())
         .unwrap_or_default();
     let converted: Vec<(String, Converted)> = scripts
         .iter()

@@ -15,9 +15,7 @@ use cuenv_infrastructure::{
     TursoStateStore, UnrecordedStore,
 };
 use cuenv_manifest::lockfile::LockedInfrastructureProvider;
-use cuenv_manifest::manifest::{
-    Infrastructure, InfrastructurePolicyAction, InfrastructureState, S3Addressing, S3State,
-};
+use cuenv_manifest::manifest::{Infrastructure, InfrastructureState, S3Addressing, S3State};
 
 use super::action::{InfrastructureAction, LockListing, MigrateRequest, StateAction};
 use super::apply::{Convergence, ImportRequest};
@@ -244,15 +242,7 @@ async fn migrate_state(
             target.backend()
         )));
     };
-    if !s3.context.is_empty() {
-        return Err(CliError::config(
-            "`migrateStateTo.s3.context` is not supported: a migration target takes one set of \
-             credentials",
-        ));
-    }
-    let credential =
-        super::resolve::resolve_state_token(InfrastructurePolicyAction::StateMigrate, target)
-            .await?;
+    let credential = super::resolve::resolve_state_token(target).await?;
     let store = connect_object_store(
         s3,
         &credential,

@@ -450,7 +450,7 @@ that row is left out.
 
 The same evaluation fills the project panel, above the
 palette hint: the project's `name`, its `runtime` type and runnable task count, the variables
-in `env`, and each named set of overrides in `env.environment`. It says what the active tab's
+in `vars` (a scoped value shows its `default`), and, for each declared environment, the scoped values that have a value of their own. It says what the active tab's
 exact directory declares, not what its shell has loaded, and it resolves nothing. A secret
 shows as `•••• onepassword`, and parsing keeps only that resolver's name, so its reference
 and an `exec` secret's command never reach the UI. A passthrough shows as `from $NAME`.

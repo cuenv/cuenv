@@ -42,7 +42,7 @@ Schema version 1 databases migrate in place to version 2. Incompatible earlier d
 
 ## Separate infrastructure package
 
-Keep the project and its `env` in `env.cue`, and select a separate package with `.infrastructure.cue` in the project directory:
+Keep the project and its `vars` in `env.cue`, and select a separate package with `.infrastructure.cue` in the project directory:
 
 ```cue
 package cuenv
@@ -289,7 +289,7 @@ set has no order. Write-only attributes cannot be referenced.
 
 ## Dev and Staging environments
 
-`--env` selects a case-sensitive name in `infrastructure.environments` and, when present, the matching `env.environment` overlay. The infrastructure entry must contain the complete provider, resource and data source configuration for that environment. The common `infrastructure.state` backend stays outside the selector. cuenv does not merge top-level providers, resources or data sources into a named configuration.
+`--env` selects a case-sensitive name in `infrastructure.environments` and the `schema.#Scoped` values keyed by that name. The infrastructure entry must contain the complete provider, resource and data source configuration for that environment. The common `infrastructure.state` backend stays outside the selector. cuenv does not merge top-level providers, resources or data sources into a named configuration.
 
 ```cue
 package cuenv
@@ -323,18 +323,25 @@ infrastructure: {
 	}
 }
 
-env: {
+environments: {Dev: {}, Staging: {}}
+
+vars: {
 	AWS_REGION: "eu-west-2"
-	environment: {
-		Dev: {
-			AWS_PROFILE: "platform-dev"
-			DEPLOY_TOKEN: schema.#OnePasswordRef & {ref: "op://Development/platform/deploy-token"}
-		}
-		Staging: {
-			AWS_PROFILE: "platform-staging"
-			DEPLOY_TOKEN: schema.#OnePasswordRef & {ref: "op://Staging/platform/deploy-token"}
-		}
+	AWS_PROFILE: schema.#Scoped & {
+		Dev:     "platform-dev"
+		Staging: "platform-staging"
 	}
+	DEPLOY_TOKEN: schema.#Scoped & {
+		Dev:     schema.#OnePasswordRef & {ref: "op://Development/platform/deploy-token"}
+		Staging: schema.#OnePasswordRef & {ref: "op://Staging/platform/deploy-token"}
+	}
+}
+
+// What the providers receive. Nothing else of `vars` reaches them.
+infrastructure: env: {
+	AWS_REGION:   vars.AWS_REGION
+	AWS_PROFILE:  vars.AWS_PROFILE
+	DEPLOY_TOKEN: vars.DEPLOY_TOKEN
 }
 ```
 
@@ -343,7 +350,7 @@ cuenv i plan --env Dev -p . --package cuenv
 cuenv i apply --env Staging -p . --package cuenv --yes
 ```
 
-Without `--env`, cuenv uses the top-level `infrastructure.providers`, `infrastructure.resources` and `infrastructure.data` configuration and the base `env` values. An unknown name fails before connecting to the state backend or starting a provider, and the error lists the declared environments. Names are case-sensitive, and an infrastructure environment name is a letter followed by letters, digits, `_` or `-` (`env.environment` overlays accept any name, but only names of that form can also be infrastructure environments).
+Without `--env`, cuenv uses the top-level `infrastructure.providers`, `infrastructure.resources` and `infrastructure.data` configuration and the `default` (or unkeyed) values of the variables `infrastructure.env` pulls. An unknown name fails before connecting to the state backend or starting a provider, and the error lists the declared environments. Names are case-sensitive, and an infrastructure environment name is a letter followed by letters, digits, `_` or `-` (`env.environment` overlays accept any name, but only names of that form can also be infrastructure environments).
 
 Each named environment has its own state identity, lock, last writer and recovery records, even though every environment uses the one `infrastructure.state` backend. This keeps `Dev` and `Staging` from planning or deleting one another's resources. Explicit `--env default` is a named identity, separate from the no-flag identity.
 
@@ -359,22 +366,29 @@ State is not moved automatically. The identity without `--env` and each named en
 
 Renaming an environment, or removing it from the configuration, strands its state: `--env OLD` can no longer select a configuration, so `plan`, `apply` and `destroy` cannot act on it (their error says that `state remove` forgets the records without touching the real objects, and that restoring the environment's configuration lets `destroy` run). **Destroy an environment's resources before renaming or removing it.** The state commands (`state list`, `state pull`, `state remove`, `state recover`, `state restore` and `unlock`) still work for an environment that is no longer declared: they need only `infrastructure.state`, print a warning, and use the state recorded under that name. A mistyped name is told apart from a removed environment by the state itself: when the state backend holds no records, lock, last writer or saved unrecorded change for the name, the command refuses (exit code `2`) and lists the declared environments instead of reporting an empty result. Without `--env`, `state list`, `unlock` and `state recover` also mention the declared environments (resources recorded for each, held locks, unrecorded changes) as notes on standard error and, with `--json`, in the result as `otherEnvironments`. If a declared environment has an invalid identity, or its state, locks or recovery directory cannot be read when needed, the command fails instead of reporting an incomplete result. Without `--env`, `state recover` checks the other declared environments before changing the no-flag state. Every command cuenv suggests in an error carries the `--env`, `-p` and `--package` of the run that failed.
 
-## Project environment values and secrets
+## Project variables and secrets
 
-Plan, apply and destroy resolve the selected project environment through cuenv's normal runtime secret resolvers. Existing `#OnePasswordRef`, `#InfisicalSecret`, `#AwsSecret`, `#GcpSecret` and `#ExecSecret` values can be placed in `env` or a named overlay, and the resolved values are passed to provider processes as environment variables. State-only commands (`state list`, `state pull`, `state remove`, `state recover`, `state restore`, `state rename` and `unlock`) resolve only the configured backend credentials, so an unavailable provider credential does not prevent listing, recovery or unlocking state.
+Plan, apply and destroy resolve the variables `infrastructure.env` pulls from `vars`, for the selected environment, through cuenv's normal runtime secret resolvers. Existing `#OnePasswordRef`, `#InfisicalSecret`, `#AwsSecret`, `#GcpSecret` and `#ExecSecret` values can be declared in `vars` (scoped per environment or context when they differ), and the resolved values are passed to provider processes as environment variables. State-only commands (`state list`, `state pull`, `state remove`, `state recover`, `state restore`, `state rename` and `unlock`) resolve only the configured backend credentials, so an unavailable provider credential does not prevent listing, recovery or unlocking state.
 
-Use `allowInfrastructure` to restrict a value to the actions that may use it:
+A variable reaches the providers only when `infrastructure.env` names it. To give an action its own value, key a scoped value by a [context](/how-to/contexts/) that matches the action:
 
 ```cue
-DEPLOY_TOKEN: {
-	value: schema.#OnePasswordRef & {ref: "op://Development/platform/deploy-token"}
-	policies: [{allowInfrastructure: ["plan", "apply"]}]
+contexts: {
+	plan:  schema.#When & {infrastructure: "plan"}
+	apply: schema.#When & {infrastructure: "apply"}
 }
+
+vars: DEPLOY_TOKEN: schema.#Scoped & {
+	plan:  schema.#OnePasswordRef & {ref: "op://Development/platform/read-token"}
+	apply: schema.#OnePasswordRef & {ref: "op://Development/platform/deploy-token"}
+}
+
+infrastructure: env: DEPLOY_TOKEN: vars.DEPLOY_TOKEN
 ```
 
-- The names are `plan`, `apply`, `import`, `destroy`, `state-list`, `state-remove`, `state-recover`, `state-pull`, `state-restore`, `state-migrate`, `state-rename`, `unlock` and the retired `state-adopt` (`#InfrastructureAction`). Any other name fails evaluation, and so does a misspelled field such as `allowInfrastucture`.
-- A variable that has policies is available to an infrastructure action only when some policy lists that action. `allowTasks` and `allowExec` do not grant it: a variable that was reachable from infrastructure commands before it carried only `allowTasks` is now withheld from them.
-- Policy filtering happens before any secret is retrieved. A variable the policy denies is also removed from the environment the provider inherits, so a same-named host variable cannot bypass the policy.
+- The action names are `plan`, `apply`, `import`, `destroy`, `state-list`, `state-remove`, `state-recover`, `state-pull`, `state-restore`, `state-migrate`, `state-rename`, `unlock` and the retired `state-adopt` (`#InfrastructureAction`). A filter that names any other action fails evaluation.
+- Selection happens before any secret is retrieved: a secret under a key that is not selected is never resolved.
+- `allowInfrastructure` and the rest of the `{value, policies}` form were removed in 1.0. A variable `infrastructure.env` does not name is never resolved for the providers; the ambient environment they inherit follows `providerEnvironment`.
 - A secret that cannot be resolved fails the command with an error that names the variable. The error never quotes the secret command's own error output, because a failing command can print the secret or the credentials it was given.
 
 ### Secrets in output
@@ -397,10 +411,10 @@ infrastructure: {
 
 | Value                 | What the provider receives                                                                                                                                                                                                                                         |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `"inherit"` (default) | The ambient environment, **minus the credentials of cuenv's own secret resolvers, the state token and the runner's `GITHUB_TOKEN`**, plus the project values the action's policy allows                                                                                                         |
-| `"isolated"`          | Only `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` and their lowercase forms) and the TLS variables (`SSL_CERT_FILE`, `SSL_CERT_DIR`), plus the project values the action's policy allows |
+| `"inherit"` (default) | The ambient environment, **minus the credentials of cuenv's own secret resolvers, the state token and the runner's `GITHUB_TOKEN`**, plus the variables `infrastructure.env` pulls                                                                                                         |
+| `"isolated"`          | Only `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` and their lowercase forms) and the TLS variables (`SSL_CERT_FILE`, `SSL_CERT_DIR`), plus the variables `infrastructure.env` pulls |
 
-In both modes cuenv sets its own plugin handshake variables and a private `TMPDIR`, and the state authentication token is withheld. Variables whose names are not valid unicode are never passed. In `isolated` mode the environment is built from nothing, so only the listed variables and the project values exist; a proxy URL that carries credentials (`http://user:password@proxy:3128`) is passed without them, because the credentials were not given to the provider on purpose (cuenv logs a warning naming the variable). To use an authenticated proxy, pass the full URL explicitly in the project's `env` under the same name.
+In both modes cuenv sets its own plugin handshake variables and a private `TMPDIR`, and the state authentication token is withheld. Variables whose names are not valid unicode are never passed. In `isolated` mode the environment is built from nothing, so only the listed variables and the pulled values exist; a proxy URL that carries credentials (`http://user:password@proxy:3128`) is passed without them, because the credentials were not given to the provider on purpose (cuenv logs a warning naming the variable). To use an authenticated proxy, pass the full URL explicitly in the project's `env` under the same name.
 
 The withheld resolver variables are `OP_SERVICE_ACCOUNT_TOKEN`, `OP_CONNECT_TOKEN`, every `OP_SESSION_*` (the 1Password CLI's session tokens), `OP_CONNECT_HOST` (not a secret, so it is withheld but not redacted), `INFISICAL_TOKEN`, `INFISICAL_CLIENT_ID`, `INFISICAL_CLIENT_SECRET`, `INFISICAL_MACHINE_IDENTITY_ID`, `INFISICAL_AUTH_JWT`, `VAULT_TOKEN`, `CUENV_SECRET_SALT`, `CUENV_SECRET_SALT_PREV`, and the variables the project's `cache.remote.auth` names (`bearerTokenEnv` and `header.valueEnv`). `GITHUB_TOKEN` is withheld too: a runner sets it for the workflow, not for a provider. To give a provider one of them, pass it explicitly in the project's `env` under the same name (subject to its policy); the GitHub provider, for example, takes `GITHUB_TOKEN: {value: schema.#ExecSecret & {command: "gh", args: ["auth", "token"]}}` or a token from a secret provider.
 
@@ -408,7 +422,7 @@ The withheld resolver variables are `OP_SERVICE_ACCOUNT_TOKEN`, `OP_CONNECT_TOKE
 Withholding variables and `isolated` mode keep secrets out of a provider's environment by accident; they do not stop a provider that wants them.
 
 - A provider runs as you. In `isolated` mode `HOME` is still passed, so a provider can read `~/.aws`, `~/.vault-token`, `~/.config/op`, `~/.terraformrc` and `credentials.tfrc.json`, and anything else your user can read.
-- Every provider receives every project variable the action's policy allows. There is no per-provider scoping: a secret you pass for one provider reaches all the others in the same run. Policies (`allowInfrastructure`) choose which actions may use a variable, not which provider.
+- Every provider receives every variable `infrastructure.env` pulls. There is no per-provider scoping: a secret you pass for one provider reaches all the others in the same run. Contexts choose which actions get a value, not which provider.
 - On Linux, cuenv marks its own process non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`) as soon as it starts, so a provider cannot read cuenv's `/proc/<pid>/environ` or memory, which would otherwise hold every ambient variable that was withheld from it. This does not exist on macOS, where a process of the same user may be able to read another's environment. A side effect is that a same-user debugger cannot attach to cuenv and cuenv writes no core dump.
 - Credentials that providers legitimately read are not withheld in `inherit` mode: the `AWS_*` variables, `GOOGLE_APPLICATION_CREDENTIALS` and similar cloud credentials stay, because the AWS and Google providers need them. A continuous integration runner's own tokens (an OIDC request token) and anything else in the environment, except the names withheld above, are visible to every provider too. The generated workflows add no `GITHUB_TOKEN` to the plan and apply steps, so a provider never sees the workflow's token there.
 
@@ -629,8 +643,8 @@ cuenv exec -- cargo test -p cuenv-infrastructure --lib -- --ignored lifecycle_ag
 Turso and D1 take one `token`; S3 takes `accessKeyId`, `secretAccessKey` and an optional `sessionToken`. Each is written like a project environment variable: any `#Secret`, a literal, or an interpolation of both. One backend serves the top level and every environment, so credentials do not change with `--env`. Nothing is read from the environment unless the configuration names it: S3 reads no ambient AWS credential chain (no `AWS_*` variables, no `~/.aws`, no instance metadata).
 
 - In CI, where the token arrives as an environment variable, name it explicitly: `token: schema.#EnvPassthrough & {name: "CLOUDFLARE_D1_API_TOKEN"}`. The variable is withheld from provider processes. Do not pass through `CLOUDFLARE_API_TOKEN` if the Cloudflare provider needs it, because the provider would lose its credential.
-- S3 credentials can differ by [named context](/how-to/contexts/#state-credentials): `infrastructure.state.s3.context.<name>` replaces `accessKeyId`, `secretAccessKey` and `sessionToken` while that context is active, so `plan` can hold a key that cannot write. Passthrough variables named by any context are withheld from provider processes, whichever is active. `migrateStateTo.s3` takes no `context`.
-- The token is resolved before anything else (state commands resolve nothing else), redacted from all output, never written to state and never passed to a provider. Integers, booleans and policies are rejected.
+- S3 credentials can differ by [named context](/how-to/contexts/#state-credentials): make `accessKeyId`, `secretAccessKey` and `sessionToken` `schema.#Scoped` values with a key per context (see below), so `plan` can hold a key that cannot write. `infrastructure.state.s3.context` was removed in 1.0.
+- The token is resolved before anything else (state commands resolve nothing else), redacted from all output, never written to state and never passed to a provider. Integers and booleans are rejected.
 
 ### Per environment and per context
 
@@ -656,7 +670,7 @@ infrastructure: state: s3: {
 - The bucket follows the environment only through `-e`; the credentials also follow the contexts, so `plan` can hold a key that cannot write. State recorded for an environment lives under that environment's key inside whichever bucket it selects.
 - An arm can be a host passthrough (`schema.#EnvPassthrough`); `vars` rejects one. Every passthrough variable named in any arm is withheld from provider processes, whichever arm is chosen.
 - Recovery files record the backend they were saved for (host, bucket and root), so a file saved while one bucket was selected is refused when another is selected, unless the backend override is given.
-- This replaces `infrastructure.environments.NAME.state`, which was never built, and supersedes `state.s3.context` once the old forms are removed.
+- This replaces `infrastructure.environments.NAME.state`, which was never built, and `state.s3.context`, which was removed in 1.0.
 
 ### Turso
 
@@ -928,7 +942,7 @@ infrastructure: resources: ci_cloudflare_token: infisical_secret.#Resource & {
 - **CUE never sees the value.** cuenv replaces the secret after evaluation, so a CUE constraint, interpolation or builtin cannot read or transform it: `"Bearer \(token)"` does not work with a `#Secret`.
 - **What is shown.** The argument holding the secret is masked as `(sensitive)` in plans, a changed secret plans an update (or the replacement the provider asks for) without printing either value, and the value is registered for redaction before any provider receives it.
 - **Failures.** A secret that cannot be resolved fails the command with an error that names the resource, the argument and the resolver, never the resolver's own message (exit code `3`).
-- **No policy gate.** `allowInfrastructure` restricts the project's shared variables; a secret written in the infrastructure configuration is available to the commands that need it. The configuration can already run any provider binary, so an `#ExecSecret` there grants nothing new. Resolver credentials are still withheld from providers.
+- **No policy gate.** `infrastructure.env` chooses which of the project's variables the providers receive; a secret written in the infrastructure configuration is available to the commands that need it. The configuration can already run any provider binary, so an `#ExecSecret` there grants nothing new. Resolver credentials are still withheld from providers.
 
 :::caution[The value is stored in state]
 Terraform providers return the arguments they were given, so the resolved value is written to the resource's state record in plaintext, as Terraform does, and marked sensitive there. Anyone who can read the state backend can read the secret, including through `state pull`, and so can anyone who can read a saved unrecorded-change file (written `0600` under your user state directory). Treat state access as secret access. Use a supported write-only argument below when the secret must stay out of state.

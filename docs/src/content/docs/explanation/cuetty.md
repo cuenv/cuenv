@@ -204,7 +204,7 @@ The current usable slice includes:
   panel beneath it. The panel's pin button, or Cmd-B (Ctrl-Shift-B on Linux), pins the
   panel to a 240px sidebar on the right, which the terminal makes room for, and unpins it
   again. The panel shows the project's name, its runtime type and runnable task count, the variables
-  in `env`, and each named set of overrides in `env.environment`. It says what the CUE declares,
+  in `vars` (a scoped value shows its `default`), and, for each declared environment, the scoped values that have a value of their own. It says what the CUE declares,
   not what the shell has loaded. Nothing is resolved: a secret appears as `•••• onepassword`, and
   its reference is dropped while parsing, while a value written out in CUE is shown as written.
   A passthrough appears as `from $NAME`, and a tooltip holds a whole value. Floating, the

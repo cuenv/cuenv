@@ -21,9 +21,7 @@ async fn test_list_tasks_empty() {
     .unwrap();
     let cue_content = r#"package cuenv
 name: "test"
-env: {
-    FOO: "bar"
-}"#;
+vars: FOO: "bar""#;
     fs::write(temp_dir.path().join("env.cue"), cue_content).expect("write to string");
 
     let executor = create_test_executor();

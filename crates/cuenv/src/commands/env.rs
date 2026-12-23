@@ -5,8 +5,8 @@
 
 use crate::commands::CommandExecutor;
 use cuenv_core::Result;
-use cuenv_core::context::{Consumer, Pulled, Selection, TaskSubject};
-use cuenv_core::environment::{EnvValue, Environment};
+use cuenv_core::context::{Consumer, Pulled};
+use cuenv_core::environment::EnvValue;
 use cuenv_core::manifest::{Base, Project};
 use cuenv_core::pulls::{ConsumerName, find_task, pulls};
 use std::collections::{BTreeMap, HashMap};
@@ -53,15 +53,7 @@ pub async fn execute_env_list(
     tracing::debug!("Loading CUE config at path '{}'", path);
     let manifest: Base = load_base_config(path, executor)?;
 
-    let environments: Vec<String> =
-        manifest
-            .env
-            .and_then(|env| env.environment)
-            .map_or_default(|envs| {
-                let mut keys: Vec<String> = envs.keys().cloned().collect();
-                keys.sort();
-                keys
-            });
+    let environments: Vec<String> = manifest.environments.keys().cloned().collect();
 
     // Format and return the output
     let output = match format {
@@ -103,7 +95,8 @@ pub enum PrintConsumer {
 
 /// Print environment variables from the CUE configuration.
 ///
-/// Resolves secrets and applies environment-specific overrides if specified.
+/// Lists the declared variables, or prints what one consumer receives with the
+/// selected environment applied.
 ///
 /// # Errors
 ///
@@ -122,59 +115,27 @@ pub async fn execute_env_print(
     } = options;
     tracing::info!("Starting env print command");
 
-    if let Some(project) = load_project(path, executor)? {
-        if let Some(environment) = environment {
-            project
-                .check_environment(environment)
-                .map_err(|error| cuenv_core::Error::configuration(error.to_string()))?;
-        }
-        if let Some(consumer) = consumer {
-            let request = ConsumerRequest {
-                project: &project,
-                consumer,
-                environment,
-                directory: Path::new(path),
-            };
-            let resolved = consumer_variables(&request).await?;
-            return format_variables(&resolved, format);
-        }
-        if project.env.is_none() {
-            return list_pulls(&project, format);
-        }
-    } else if consumer.is_some() {
+    let Some(project) = load_project(path, executor)? else {
         return Err(cuenv_core::Error::configuration(
-            "`--task`, `--exec` and `--shell` need a project; this CUE package is not one"
-                .to_string(),
+            "`env print` needs a project; this CUE package is not one".to_string(),
         ));
+    };
+    if let Some(environment) = environment {
+        project
+            .check_environment(environment)
+            .map_err(|error| cuenv_core::Error::configuration(error.to_string()))?;
     }
-
-    // Load Base configuration using module-wide evaluation
-    tracing::debug!("Loading CUE config at path '{}'", path);
-    let manifest: Base = load_base_config(path, executor)?;
-
-    // Extract the env field
-    let env = manifest.env.ok_or_else(|| {
-        cuenv_core::Error::configuration("No 'env' field found in CUE package".to_string())
-    })?;
-
-    // Get environment variables, applying environment-specific overrides if specified
-    let env_vars = Selection {
-        env: &env,
-        definitions: &manifest.contexts,
+    let Some(consumer) = consumer else {
+        return list_pulls(&project, format);
+    };
+    let request = ConsumerRequest {
+        project: &project,
+        consumer,
         environment,
-        consumer: Consumer::Shell,
         directory: Path::new(path),
-    }
-    .variables()?;
-
-    // Resolve all environment variables including secrets (parallel resolution)
-    let (resolved_vars, secrets) =
-        cuenv_core::environment::Environment::resolve_all_with_secrets(&env_vars).await?;
-
-    // Register resolved secrets for global redaction
-    cuenv_events::register_secrets(secrets.into_iter());
-
-    format_variables(&resolved_vars, format)
+    };
+    let resolved = consumer_variables(&request).await?;
+    format_variables(&resolved, format)
 }
 
 fn format_variables(resolved_vars: &HashMap<String, String>, format: &str) -> Result<String> {
@@ -217,8 +178,9 @@ struct ConsumerRequest<'request> {
     directory: &'request Path,
 }
 
-/// The variables the consumer receives, resolved: the project's `env`
-/// selected for it, then what it pulls into its own `env`.
+/// The variables the consumer receives, resolved: what it pulls into its own
+/// `env`, selected with the selected environment and the contexts active for
+/// it.
 async fn consumer_variables(request: &ConsumerRequest<'_>) -> Result<HashMap<String, String>> {
     let ConsumerRequest {
         project,
@@ -226,14 +188,12 @@ async fn consumer_variables(request: &ConsumerRequest<'_>) -> Result<HashMap<Str
         environment,
         directory,
     } = *request;
-    let definitions = &project.contexts;
-    let mut variables: HashMap<String, EnvValue> = HashMap::new();
-    let mut own: HashMap<String, EnvValue> = HashMap::new();
-    let consumer_kind = match consumer {
+    let (own, kind): (HashMap<String, EnvValue>, Consumer<'_>) = match consumer {
         PrintConsumer::Task(name) => {
             let task = find_task(project, name).ok_or_else(|| {
                 cuenv_core::Error::configuration(format!("task '{name}' is not defined"))
             })?;
+            let mut own = HashMap::new();
             for (variable, value) in &task.env {
                 // An output reference or a host passthrough is known only
                 // when the task runs.
@@ -241,57 +201,30 @@ async fn consumer_variables(request: &ConsumerRequest<'_>) -> Result<HashMap<Str
                     own.insert(variable.clone(), value);
                 }
             }
-            Some(Consumer::Task(TaskSubject::of(name, task)))
+            (own, Consumer::Task)
         }
-        PrintConsumer::Exec(command) => {
-            if let Some(exec) = project.exec.get(command) {
-                own.clone_from(&exec.env);
-            }
-            Some(Consumer::Exec(command))
+        PrintConsumer::Exec(command) => (
+            project
+                .exec
+                .get(command)
+                .map_or_default(|exec| exec.env.clone()),
+            Consumer::Exec(command),
+        ),
+        PrintConsumer::Shell => {
+            return crate::commands::export::shell_env_vars(project, directory);
         }
-        PrintConsumer::Shell => None,
     };
-
-    if let Some(env) = &project.env
-        && let Some(kind) = consumer_kind
-    {
-        variables = Selection {
-            env,
-            definitions,
-            environment,
-            consumer: kind,
-            directory,
-        }
-        .variables()?;
-        variables.retain(|_, value| match consumer {
-            PrintConsumer::Task(name) => value.is_accessible_by_task(name),
-            PrintConsumer::Exec(command) => value.is_accessible_by_exec(command),
-            PrintConsumer::Shell => true,
-        });
+    let pulled = Pulled {
+        env: &own,
+        definitions: &project.contexts,
+        environment,
+        consumer: kind,
+        directory,
     }
-
-    let (mut resolved, secrets) = Environment::resolve_all_with_secrets(&variables).await?;
-    cuenv_events::register_secrets(secrets);
-
-    match consumer_kind {
-        Some(kind) => {
-            let pulled = Pulled {
-                env: &own,
-                definitions,
-                environment,
-                consumer: kind,
-                directory,
-            }
-            .resolve(&std::collections::BTreeSet::new())
-            .await?;
-            cuenv_events::register_secrets(pulled.secrets);
-            resolved.extend(pulled.vars);
-        }
-        None => {
-            resolved.extend(crate::commands::export::shell_env_vars(project, directory)?);
-        }
-    }
-    Ok(resolved)
+    .resolve(&std::collections::BTreeSet::new())
+    .await?;
+    cuenv_events::register_secrets(pulled.secrets);
+    Ok(pulled.vars)
 }
 
 /// The `vars` of a project and who pulls each, without values.
@@ -353,11 +286,6 @@ fn list_pulls(project: &Project, format: &str) -> Result<String> {
             })
         }
         "env" | "text" | "simple" => {
-            if project.vars.is_empty() {
-                return Err(cuenv_core::Error::configuration(
-                    "No 'env' or 'vars' field found in CUE package".to_string(),
-                ));
-            }
             let lines: Vec<String> = project
                 .vars
                 .iter()

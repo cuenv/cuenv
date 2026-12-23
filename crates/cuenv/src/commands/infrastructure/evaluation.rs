@@ -27,8 +27,7 @@ use cuenv_infrastructure::references::{
     ExpressionEvaluator, LoweredReferences, Selection, SourceAddress,
 };
 use cuenv_infrastructure::{ProjectInstance, TenantKey};
-use cuenv_manifest::context::ContextDefinition;
-use cuenv_manifest::environment::Env;
+use cuenv_manifest::context::When;
 use cuenv_manifest::manifest::{
     Infrastructure, InfrastructureSelectionError, InfrastructureState, ProviderEnvironment,
 };
@@ -143,10 +142,8 @@ pub(super) struct Target {
     /// Names of the environment variables the project's remote cache is
     /// configured to read credentials from (`cache.remote.auth`).
     pub(super) remote_cache_credential_variables: Vec<String>,
-    /// Project environment variables, including only the selected overlay.
-    pub(super) project_environment: Option<Env>,
-    /// The project's named contexts, which select `env.context` variables.
-    pub(super) contexts: HashMap<String, ContextDefinition>,
+    /// The project's named contexts, which select the keys of scoped values.
+    pub(super) contexts: HashMap<String, When>,
     /// Canonical project directory.
     pub(super) project_directory: PathBuf,
     /// The output references of the selected configuration, which the engine
@@ -343,7 +340,6 @@ pub(super) fn evaluate(request: TargetRequest<'_>) -> Result<Target, CliError> {
         selection,
         warnings: Vec::new(),
         remote_cache_credential_variables,
-        project_environment: project.env,
         contexts: project.contexts,
         project_directory: project_path,
         configuration_evaluator,
@@ -451,16 +447,10 @@ fn project_target(
         project.remove(CACHE_PATH);
     }
     let project = selected.deserialize().map_err(|_| {
-        let message = if selected
-            .value
-            .get("env")
-            .is_some_and(|env| serde_json::from_value::<Env>(env.clone()).is_err())
-        {
-            "the project `env` configuration could not be decoded"
-        } else {
-            "the CUE project could not be decoded"
-        };
-        CliError::config_with_help(message, PRIVATE_CUE_DIAGNOSTIC_HELP)
+        CliError::config_with_help(
+            "the CUE project could not be decoded",
+            PRIVATE_CUE_DIAGNOSTIC_HELP,
+        )
     })?;
     // Ordinary Project decoding keeps infrastructure as raw JSON. Only this
     // command consumes it, decoding strictly just the selected configuration.
@@ -1305,13 +1295,7 @@ mod tests {
         )?;
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         // `infrastructure.cue` and the definitions its state token uses.
-        for file in [
-            "infrastructure.cue",
-            "env.cue",
-            "secrets.cue",
-            "policy.cue",
-            "scoped.cue",
-        ] {
+        for file in ["infrastructure.cue", "env.cue", "secrets.cue", "scoped.cue"] {
             std::fs::copy(
                 repository.join("schema").join(file),
                 directory.path().join("schema").join(file),
@@ -1381,7 +1365,6 @@ infrastructure: schema.#Infrastructure & {
         let target = evaluate_native_fixture(directory.path(), None)?;
         assert_eq!(target.tenant.project(), "native");
         assert_eq!(target.instance.as_str(), ".:cuenv");
-        assert!(target.project_environment.is_some());
         assert_eq!(
             target.infrastructure.resources["primary"]
                 .output_types
@@ -1461,7 +1444,7 @@ infrastructure: {
     }
 
     #[test]
-    fn separate_infrastructure_cannot_supply_the_project_environment() -> TestResult {
+    fn separate_infrastructure_cannot_supply_the_project_cache_credentials() -> TestResult {
         let directory = native_fixture("")?;
         std::fs::write(
             directory.path().join("env.cue"),
@@ -1475,7 +1458,7 @@ infrastructure: {
         std::fs::write(
             directory.path().join("infra/stack.cue"),
             r#"package infrastructure
-env: BAD: "must-not-be-used"
+vars: BAD: "must-not-be-used"
 cache: remote: auth: bearerTokenEnv: "BAD_CACHE_TOKEN"
 infrastructure: {
  state: turso: url: "http://127.0.0.1:8080"
@@ -1484,7 +1467,6 @@ infrastructure: {
 "#,
         )?;
         let target = evaluate_native_fixture(directory.path(), None)?;
-        assert!(target.project_environment.is_none());
         assert_eq!(target.remote_cache_credential_variables, [] as [String; 0]);
         Ok(())
     }
@@ -1853,8 +1835,8 @@ resources: record: {{type: "fake_plain", configuration: labels: {{"\(secretKey)"
     }
 
     #[test]
-    fn project_decoding_hides_computed_environment_keys_and_values() -> TestResult {
-        let directory = native_fixture("")?;
+    fn a_removed_policy_form_hides_computed_environment_keys_and_values() -> TestResult {
+        let directory = native_fixture("env: SYNTHETIC_PRIVATE_KEY: vars.SYNTHETIC_PRIVATE_KEY")?;
         let file = directory.path().join("env.cue");
         let original = std::fs::read_to_string(&file)?;
         std::fs::write(
@@ -1862,15 +1844,14 @@ resources: record: {{type: "fake_plain", configuration: labels: {{"\(secretKey)"
             format!(
                 r#"{original}
 let secretKey = "SYNTHETIC_PRIVATE_KEY"
-env: "\(secretKey)": {{value: "ordinary", policies: [{{allowInfrastructure: ["synthetic-sensitive-value"]}}]}}
+vars: "\(secretKey)": {{value: "ordinary", policies: [{{allowInfrastructure: ["synthetic-sensitive-value"]}}]}}
 "#
             ),
         )?;
         let error =
-            evaluate_native_fixture(directory.path(), None).expect_err("invalid env must fail");
+            evaluate_native_fixture(directory.path(), None).expect_err("invalid vars must fail");
         let printed = error.to_string();
-        assert_eq!(crate::cli::exit_code_for(&error), 2);
-        assert!(printed.contains("`env`"), "{printed}");
+        assert_eq!(crate::cli::exit_code_for(&error), 3);
         assert!(!printed.contains("SYNTHETIC_PRIVATE_KEY"), "{printed}");
         assert!(!printed.contains("synthetic-sensitive-value"), "{printed}");
         Ok(())

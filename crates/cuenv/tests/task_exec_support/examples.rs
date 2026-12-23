@@ -116,7 +116,7 @@ fn test_complex_task_dependency_chain() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     COUNTER: "0"
 }
 
@@ -186,7 +186,7 @@ fn test_task_failure_handling() -> TestResult {
 
 name: "test"
 
-env: {}
+vars: {}
 
 tasks: {
     failing_task: {
@@ -223,24 +223,24 @@ fn test_mixed_task_types() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     PREFIX: "MIX"
 }
 
 tasks: {
     single_task: {
         command: "echo"
-        args: [env.PREFIX, "single"]
+        args: [vars.PREFIX, "single"]
     }
 
     sequential_tasks: [
         {
             command: "echo"
-            args: [env.PREFIX, "seq1"]
+            args: [vars.PREFIX, "seq1"]
         },
         {
             command: "echo"
-            args: [env.PREFIX, "seq2"]
+            args: [vars.PREFIX, "seq2"]
         }
     ]
 
@@ -248,11 +248,11 @@ tasks: {
         type: "group"
         par1: {
             command: "echo"
-            args: [env.PREFIX, "par1"]
+            args: [vars.PREFIX, "par1"]
         }
         par2: {
             command: "echo"
-            args: [env.PREFIX, "par2"]
+            args: [vars.PREFIX, "par2"]
         }
     }
 }"#;
@@ -308,7 +308,7 @@ fn test_special_characters_in_environment() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     SPECIAL_CHARS: "Hello $USER & $(whoami) | `date` > /dev/null"
     QUOTES: "He said \"Hello world\" and 'goodbye'"
     SPACES: "Value with spaces"
@@ -318,16 +318,19 @@ tasks: {
     test_special: {
         command: "printenv"
         args: ["SPECIAL_CHARS"]
+        env: SPECIAL_CHARS: vars.SPECIAL_CHARS
     }
 
     test_quotes: {
         command: "printenv"
         args: ["QUOTES"]
+        env: QUOTES: vars.QUOTES
     }
 
     test_spaces: {
         command: "printenv"
         args: ["SPACES"]
+        env: SPACES: vars.SPACES
     }
 }"#;
 
@@ -380,7 +383,7 @@ fn test_exec_with_complex_args() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     TEST_VAR: "test_value"
 }"#;
 

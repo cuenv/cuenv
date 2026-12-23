@@ -158,7 +158,9 @@ package schema
 // as "python3.12" from a shebang.
 #ScriptInterpreter: "bash" | "sh" | "fish" | "nu" | "python" | "python3" | "bun" | =~"^python3\\.[0-9]+$"
 
-// A directory whose script files become `scripts` of the project. Only files
+// A directory whose script files become `scripts` of the project, declared
+// in `scriptDirs` under its path (relative to `from`):
+// `scriptDirs: "tools": {from: "module"}`. Only files
 // directly inside it are read, never in subdirectories; dotfiles, excluded
 // names and links that leave the project are skipped. A file's interpreter is
 // its shebang, else an extension only one interpreter uses (.bash, .fish,
@@ -167,12 +169,10 @@ package schema
 // name without its extension, or its entry in `rename`. cuenv writes the
 // entries to `scripts.gen.cue` beside the project, on any command.
 #ScriptDirectory: {
-	// What `path` is relative to: the project (the default) or the module
-	// root, like `dir` of a task. `from: "module"` reaches a directory outside
+	// What the key of the entry is relative to: the project (the default) or
+	// the module root, like `dir` of a task. `from: "module"` reaches a directory outside
 	// the project, such as the repository's `tools`.
 	from?: "project" | "module"
-	// The directory, relative to `from`.
-	path!: #AnchoredPath
 	// Prepended to each file name to name its script.
 	prefix?: string & =~"^[A-Za-z0-9_-]*$"
 	// File-name globs that never become scripts, such as "*.lib.sh".
@@ -292,7 +292,7 @@ package schema
 	// host task inherits the caller's environment without declaring a marker.
 	env?: {
 		[string]: #EnvironmentVariable | #TaskOutputRef
-		HOME?:    (string & !~"(?i)^cuenv:passthrough:HOME$") | int | bool | #Secret | #InterpolatedEnv | #EnvironmentVariableWithPolicies | #Scoped | #TaskOutputRef
+		HOME?:    (string & !~"(?i)^cuenv:passthrough:HOME$") | int | bool | #Secret | #InterpolatedEnv | #Scoped | #TaskOutputRef
 	}
 
 	// Working directory override. Defaults to the task definition directory.

@@ -27,19 +27,25 @@ fn test_exec_hermetic_path_no_host_pollution() -> TestResult {
     let temp_dir = super::create_test_dir()?;
     super::init_cue_module(temp_dir.path())?;
 
-    // Create a minimal project with a custom PATH in env
-    let cue_content = r#"package test
+    // Create a minimal project whose exec command receives a custom PATH.
+    // Use the absolute path of the command since PATH is hermetic; `exec`
+    // matches the command as it is typed.
+    let printenv = super::find_in_path("printenv")?;
+    let cue_content = format!(
+        r#"package test
 
 name: "test"
 
-env: {
+vars: {{
     PATH: "/cuenv/tools/bin"
-}"#;
+}}
 
-    write_env(&temp_dir, cue_content)?;
+exec: "{printenv}": env: PATH: vars.PATH"#
+    );
 
-    // Run printenv PATH via exec - use absolute path since PATH is hermetic
-    let printenv = super::find_in_path("printenv")?;
+    write_env(&temp_dir, &cue_content)?;
+
+    // Run printenv PATH via exec
     let (stdout, _stderr, success) = super::run_cuenv(&[
         "exec",
         "-p",
@@ -88,7 +94,7 @@ fn test_task_hermetic_path_no_host_pollution() -> TestResult {
 
 name: "test"
 
-env: {{
+vars: {{
     PATH: "/cuenv/tools/bin"
 }}
 
@@ -96,6 +102,7 @@ tasks: {{
     show_path: {{
         command: "{printenv}"
         args: ["PATH"]
+        env: PATH: vars.PATH
     }}
 }}"#
     );

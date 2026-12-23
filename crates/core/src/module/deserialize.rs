@@ -1,6 +1,6 @@
 use serde::de::DeserializeOwned;
 
-const ENV_VALUE_HINT: &str = "Hint: `env` values must be a string, int, bool, secret object (`{resolver: ...}`), interpolated array (`[\"prefix\", {resolver: ...}]`), or `{ value: <value>, policies: [...] }`.";
+const ENV_VALUE_HINT: &str = "Hint: `vars` values must be a string, int, bool, secret object (`{resolver: ...}`), interpolated array (`[\"prefix\", {resolver: ...}]`), or a scoped value (`schema.#Scoped & {default: ..., NAME: ...}`).";
 
 pub(super) fn detailed_deserialize_error<T: DeserializeOwned>(
     value: &serde_json::Value,
@@ -45,29 +45,13 @@ fn should_include_env_value_hint(message: &str) -> bool {
 }
 
 fn find_invalid_env_value_path(value: &serde_json::Value) -> Option<String> {
-    let env = value.get("env")?.as_object()?;
+    let vars = value.get("vars")?.as_object()?;
 
-    for (key, raw_value) in env {
-        if key == "environment" {
-            continue;
-        }
-
-        if serde_json::from_value::<crate::environment::EnvValue>(raw_value.clone()).is_err() {
-            return Some(format!("env.{key}"));
-        }
-    }
-
-    let environments = env.get("environment")?.as_object()?;
-    for (environment_name, overrides) in environments {
-        let overrides = overrides.as_object()?;
-        for (key, raw_value) in overrides {
-            if serde_json::from_value::<crate::environment::EnvValue>(raw_value.clone()).is_err() {
-                return Some(format!("env.environment.{environment_name}.{key}"));
-            }
-        }
-    }
-
-    None
+    vars.iter()
+        .find(|(_, raw_value)| {
+            serde_json::from_value::<crate::environment::EnvValue>((*raw_value).clone()).is_err()
+        })
+        .map(|(key, _)| format!("vars.{key}"))
 }
 
 #[cfg(test)]
@@ -76,8 +60,8 @@ mod tests {
     use crate::manifest::Project;
     use serde_json::json;
 
-    fn error_for(env: &serde_json::Value) -> String {
-        let value = json!({"name": "api", "env": env});
+    fn error_for(vars: &serde_json::Value) -> String {
+        let value = json!({"name": "api", "vars": vars});
         let fallback = serde_json::from_str::<Project>("{").unwrap_err();
         detailed_deserialize_error::<Project>(&value, &fallback)
     }
@@ -90,28 +74,21 @@ mod tests {
     #[test]
     fn invalid_interpolated_value_keeps_its_variable_path_and_hint() {
         let message = error_for(&json!({"A": ["a", {"command": "echo"}]}));
-        assert_names_variable(&message, "env.A");
-    }
-
-    #[test]
-    fn invalid_interpolated_value_in_an_environment_override_keeps_its_path() {
-        let message =
-            error_for(&json!({"environment": {"dev": {"A": ["a", {"command": "echo"}]}}}));
-        assert_names_variable(&message, "env.environment.dev.A");
+        assert_names_variable(&message, "vars.A");
     }
 
     #[test]
     fn project_passthrough_is_explained_not_reported_as_a_secret() {
         let message = error_for(&json!({"A": {"cuenvPassthrough": true, "name": "USER"}}));
-        assert_names_variable(&message, "env.A");
+        assert_names_variable(&message, "vars.A");
         assert!(message.contains("task's `env`"), "{message}");
         assert!(!message.contains("missing field"), "{message}");
     }
 
     #[test]
-    fn null_value_inside_a_policies_object_is_called_incomplete() {
-        let message = error_for(&json!({"A": {"value": null, "policies": []}}));
-        assert_names_variable(&message, "env.A");
-        assert!(message.contains("incomplete CUE value"), "{message}");
+    fn the_removed_policy_form_names_its_replacement() {
+        let message = error_for(&json!({"A": {"value": "x", "policies": []}}));
+        assert_names_variable(&message, "vars.A");
+        assert!(message.contains("removed in 1.0"), "{message}");
     }
 }

@@ -5,13 +5,14 @@ use cucumber::codegen::anyhow::anyhow;
 use cucumber::{given, then};
 use std::fmt::Write;
 
+/// A project that declares `vars` and a task `show` that pulls each of them.
 fn generate_env_cue(vars: &[(String, String)]) -> String {
     let mut cue = String::from(
         r#"package test
 
 name: "env-test"
 
-env: {
+vars: {
 "#,
     );
 
@@ -19,7 +20,11 @@ env: {
         let _ = writeln!(cue, "    {name}: \"{value}\"");
     }
 
-    cue.push_str("}\n");
+    cue.push_str("}\n\ntasks: show: {\n    command: \"true\"\n    env: {\n");
+    for (name, _) in vars {
+        let _ = writeln!(cue, "        {name}: vars.{name}");
+    }
+    cue.push_str("    }\n}\n");
     cue
 }
 
@@ -51,7 +56,7 @@ async fn given_project_with_no_env_vars(world: &mut TestWorld) -> StepResult {
 
 name: "empty-env-test"
 
-env: {}
+vars: {}
 "#;
 
     world
@@ -67,7 +72,7 @@ async fn given_project_with_missing_required_env(world: &mut TestWorld) -> StepR
             r#"package test
 
 name: "missing-env-test"
-env: { API_KEY!: string }
+vars: { API_KEY!: string }
 "#,
         )
         .await
@@ -85,13 +90,15 @@ async fn given_project_with_base_env(world: &mut TestWorld, base_env: String) ->
 
 name: "env-inheritance-test"
 
-env: {{
+environments: dev: {{}}
+
+vars: {{
     {var_name}: "{var_value}"
-    environment: {{
-        dev: {{
-            // Will be filled in by next step
-        }}
-    }}
+}}
+
+tasks: show: {{
+    command: "true"
+    env: {var_name}: vars.{var_name}
 }}
 "#
     );
@@ -135,12 +142,18 @@ async fn given_derived_environment(
 
 name: "env-inheritance-test"
 
-env: {{
+environments: {env_name}: {{}}
+
+vars: {{
     {base_var}: "{base_value}"
-    environment: {{
-        {env_name}: {{
-            {var_name}: "{var_value}"
-        }}
+    {var_name}: {{cuenvScopedVar: true, {env_name}: "{var_value}"}}
+}}
+
+tasks: show: {{
+    command: "true"
+    env: {{
+        {base_var}: vars.{base_var}
+        {var_name}: vars.{var_name}
     }}
 }}
 "#
@@ -171,7 +184,7 @@ async fn given_project_with_invalid_cue(world: &mut TestWorld) -> StepResult {
 name: "invalid-syntax-test"
 
 // Missing closing brace and invalid syntax
-env: {
+vars: {
     BROKEN: "this is broken
     UNCLOSED: {
 "#;

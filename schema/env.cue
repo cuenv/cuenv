@@ -8,14 +8,6 @@ package schema
 // Parts are concatenated at runtime after resolving any secrets.
 #InterpolatedEnv: [...#EnvPart]
 
-// Environment variable value with optional policies
-// Being a definition, it is closed, which keeps it distinct from a direct
-// #Secret in #EnvironmentVariable
-#EnvironmentVariableWithPolicies: {
-	value: string | int | bool | #Secret | #InterpolatedEnv
-	policies?: [...#Policy]
-}
-
 // Host environment variable passthrough for task environments.
 // HOME cannot be passed through explicitly; set hermetic to false to inherit
 // the caller's environment, including HOME.
@@ -30,32 +22,7 @@ package schema
 	cuenvScopedVar?: _|_
 }
 
-// Environment variable can be a simple value or a value with policies
-#EnvironmentVariable: string | int | bool | #Secret | #InterpolatedEnv | #EnvironmentVariableWithPolicies | #EnvPassthrough | #Scoped
-
-// We support non-string types for constraints
-// but when exported to the actual environment,
-// these will always be strings.
-#Environment: {
-	[=~"^[A-Z_][A-Z0-9_]*$"]: #EnvironmentVariable
-}
-
-// #Env defines the structure for environment variable configuration
-#Env: {
-	#Environment...
-
-	// Environment-specific overrides
-	environment?: [string]: #Environment
-
-	// Overrides applied while the named context is active (see `contexts` on
-	// #Base). A variable set under a context exists only there: it must not
-	// also be set in the base or under `environment`, so it is withheld, and
-	// its secret is never resolved, when no context that sets it is active.
-	// Two contexts that can be active together must not set the same variable.
-	context?: [string]: {
-		#Environment...
-
-		// Environment-specific overrides within the context
-		environment?: [string]: #Environment
-	}
-}
+// What a consumer's `env` entry may hold: a value of its own, a secret, a
+// host passthrough, or a #Scoped value. Most entries pull a variable of `vars`
+// by name, `NAME: vars.NAME`.
+#EnvironmentVariable: string | int | bool | #Secret | #InterpolatedEnv | #EnvPassthrough | #Scoped

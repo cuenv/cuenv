@@ -1,18 +1,19 @@
 ---
 title: Contexts
-description: Select environment variables from the facts of an invocation
+description: Select variable values from the facts of an invocation
 ---
 
 A context gives a variable a value only for some invocations: an infrastructure
 plan, a deploy task, a pull request, a workstation. cuenv decides which contexts
 are active each time it resolves an environment, so there is no flag to pass.
 
-Use an [environment](/how-to/typed-environments/) when you choose the target
-yourself (`-e production`). Use a context when the invocation decides.
+Use an [environment](/how-to/typed-environments/#different-values-per-environment)
+when you choose the target yourself (`-e production`). Use a context when the
+invocation decides.
 
 ## Define a context
 
-A context is a filter. There are two kinds:
+A context is a filter over the facts of an invocation:
 
 ```cue
 contexts: {
@@ -20,17 +21,13 @@ contexts: {
     apply:       schema.#When & {infrastructure: "apply|import|destroy"}
     pullRequest: schema.#When & {ci: event: "pull_request"}
     local:       schema.#When & {ci: null}
-    deploy:      schema.#TaskFilter & {name: "deploy.*"}
-    bun:         schema.#TaskFilter & {command: "bun"}
 }
 ```
 
-- `#When` matches the facts of an invocation: what is being run, where, and by
-  whom.
-- `#TaskFilter` matches the tasks cuenv runs, one task at a time.
-
-A filter is data, so `cue export` shows your contexts like any other field.
-Fields you leave out match anything.
+`#When` matches the facts of an invocation: what is being run, where, and by
+whom. A filter is data, so `cue export` shows your contexts like any other
+field. Fields you leave out match anything, and a filter must name at least one
+fact: an empty one is an error.
 
 ### Strings match the whole value
 
@@ -49,7 +46,7 @@ character you mean literally: `"g\\+\\+"` for `g++`. CUE's own constraint
 operators (`=~`, `!=`, `|` between values) cannot be used in a filter: they are
 not data, and `cue export` rejects them.
 
-## `#When`: the facts
+## The facts
 
 | Fact             | Value                                                             |
 | ---------------- | ----------------------------------------------------------------- |
@@ -57,7 +54,7 @@ not data, and `cue export` rejects them.
 | `exec`           | The program `cuenv exec` runs, as written, otherwise `null`       |
 | `infrastructure` | The infrastructure action, otherwise `null`                       |
 | `ci`             | `null` outside CI, otherwise `{provider, event, ref, actor}`      |
-| `user`           | `{name, email}` from `git config`                                 |
+| `user`           | `{name, email}` from the repository's git configuration           |
 | `host`           | `{os, arch, name}`                                                |
 | `vcs`            | `{branch}`                                                        |
 
@@ -68,67 +65,51 @@ provider's own names (on GitHub, `GITHUB_EVENT_NAME`, `GITHUB_REF` and
 `GITHUB_ACTOR`). `ref` is the full ref on GitHub (`refs/heads/main`) and the
 branch or tag name on GitLab and Buildkite. `exec` is the program exactly as
 it is written on the command line, so `terraform` does not match
-`/usr/bin/terraform`; an `allowExec` policy compares the same string.
+`/usr/bin/terraform`; it is also the key of `exec.<command>`.
 
 A string for `consumer` or `infrastructure` must match at least one of the
 fact's values, so `infrastructure: "aply"` is an error.
 
-## `#TaskFilter`: the task
+## Give a variable a value per context
 
-| Field     | Matches                                                          |
-| --------- | ---------------------------------------------------------------- |
-| `name`    | The task's full name, such as `deploy` or `deploy.staging`       |
-| `command` | The program the task runs. A script task has none and never matches |
-| `labels`  | Each entry must match one of the task's labels                   |
-
-A task filter is checked for every task cuenv runs. With
-`deploy: schema.#TaskFilter & {name: "deploy"}`, running `cuenv task deploy`
-gives the `deploy` task the context's variables and withholds them from the
-tasks it depends on. A task filter is never active for `cuenv exec`,
-`cuenv infrastructure` or `cuenv env print`.
-
-## Set variables under a context
-
-`env.context.<name>` mirrors `env.environment.<name>`:
+A context is a key of a [`#Scoped`](/how-to/typed-environments/#different-values-per-environment)
+value, next to `default` and the declared environments:
 
 ```cue
-env: {
+vars: {
     REGION: "eu-west-1"
 
-    context: {
-        plan: CLOUDFLARE_API_TOKEN:  _readOnly & {secretName: "CLOUDFLARE_READ_ONLY_TOKEN"}
-        apply: CLOUDFLARE_API_TOKEN: _readWrite & {secretName: "CLOUDFLARE_READ_WRITE_TOKEN"}
-        deploy: WRANGLER_TOKEN:      _wrangler
+    CLOUDFLARE_API_TOKEN: schema.#Scoped & {
+        plan:  _readOnly & {secretName: "CLOUDFLARE_READ_ONLY_TOKEN"}
+        apply: _readWrite & {secretName: "CLOUDFLARE_READ_WRITE_TOKEN"}
     }
+}
+
+infrastructure: env: {
+    REGION:               vars.REGION
+    CLOUDFLARE_API_TOKEN: vars.CLOUDFLARE_API_TOKEN
 }
 ```
 
 `cuenv infrastructure plan` receives the read-only token, `apply` the read-write
-one, and no other command receives either. A secret under a context that is not
-active is never resolved.
+one, and no consumer that does not pull the variable receives either. A secret
+under a context that is not active is never resolved.
 
-Three rules keep the result unambiguous. cuenv reports a violation whenever it
-resolves the environment, not only in the invocation that would hit it:
+A consumer gets the value under the key of the active context, else the key of
+the selected environment, else `default`; with none of them the variable is not
+delivered. Two rules keep the result unambiguous. cuenv reports a violation
+whenever it resolves the variable, not only in the invocation that would hit it:
 
-- A variable set under a context must not also be set in the base `env` or
-  under an environment. That is what guarantees it is withheld when no context
-  matches.
-- Two contexts that set the same variable must be exclusive, and cuenv has to
-  be able to prove it. It can when they need different consumers, when one
-  needs a fact to be `null` and the other needs a value, and when they name
-  the same fact or task field with values that cannot both match. `plan` and
-  `apply` are exclusive; `plan` and `local` are not. Two strings are exclusive
-  when no value can match both: `"release-1"` and `"release-2"` are, and so
-  are `"a.*"` and `"b.*"`, but `"a.*"` and `".*b"` are not (`ab` matches both).
-  An expression too large to analyse is treated as not proved.
-- `env.context.<name>` needs a `contexts.<name>`, and a filter must name
-  something: an empty one is an error.
-
-Precedence is base, then the selected environment, then active contexts, then
-`env.context.<name>.environment.<environment>`.
-
-[Policies](/reference/cue-schema/#policy) are unchanged: a context chooses the
-value, and a policy still decides which consumer may read it.
+- A key must name a declared environment or a declared context. A typo fails
+  `cue export`.
+- Two contexts that are both keys of one value must be exclusive, and cuenv has
+  to be able to prove it. It can when they need different consumers, when one
+  needs a fact to be `null` and the other needs a value, and when they name the
+  same fact with values that cannot both match. `plan` and `apply` are
+  exclusive; `plan` and `local` are not. Two strings are exclusive when no value
+  can match both: `"release-1"` and `"release-2"` are, and so are `"a.*"` and
+  `"b.*"`, but `"a.*"` and `".*b"` are not (`ab` matches both). An expression
+  too large to analyse is treated as not proved.
 
 ## Contexts do not grant access
 
@@ -142,50 +123,47 @@ A context chooses which credential an invocation asks for. Whether it may have
 it is for the secrets backend to enforce, from claims it can verify: for GitHub
 Actions, an OIDC identity bound to the repository, ref, environment and event.
 Give the read-only and read-write secrets separate identities there. Do not key
-a privileged credential on `user`.
+a privileged credential on `user`. A variable reaches only the consumers that
+name it in their own `env`.
 
 ## Where contexts apply
 
 `cuenv task`, `cuenv exec`, `cuenv infrastructure`, `cuenv env print` and
-`cuenv ci` select context variables. `cuenv task` and `cuenv ci` decide the
+`cuenv ci` select context values. `cuenv task` and `cuenv ci` decide the
 contexts for each task they run, and resolve a context's secrets only once a
-task needs them. [Policies](/reference/cue-schema/#policy) are checked for
-each task as well: a variable reaches the tasks its `allowTasks` names, whether
-a task was asked for or runs as a dependency. CI jobs log in to the secret
-providers of every context, since the generator does not predict which will be
-active.
+task needs them. CI jobs log in to the secret providers of every context, since
+the generator does not predict which will be active.
 
 The shell integration (`cuenv export` and shell hooks) selects the contexts
-active for the `shell` consumer, which is what `cuenv env print` shows. As for
-every shell variable, secrets and values with a policy list are left out.
+active for the `shell` consumer, which is what `cuenv env print --shell`
+shows. As for every shell variable, secrets are left out.
 
-Services (`cuenv up`) do not read `env.context` yet: context variables are
-absent there.
+Services (`cuenv up`) select scoped values by environment only. They do not
+read contexts, so a value keyed by a context alone is absent there.
 
 ## State credentials
 
-S3 infrastructure state takes credentials by context too, so a plan can read
-the state with a key that cannot write it:
+Infrastructure state takes scoped values too, so a plan can read the state with
+a key that cannot write it:
 
 ```cue
 infrastructure: state: s3: {
 	bucket: "acme-cuenv-state"
 	region: "auto"
 
-	// Used when no context below is active: keep these the weakest.
-	accessKeyId:     _readOnly & {secretName: "STATE_READ_ONLY_ACCESS_KEY_ID"}
-	secretAccessKey: _readOnly & {secretName: "STATE_READ_ONLY_SECRET_ACCESS_KEY"}
-
-	context: apply: {
-		accessKeyId:     _readWrite & {secretName: "STATE_ACCESS_KEY_ID"}
-		secretAccessKey: _readWrite & {secretName: "STATE_SECRET_ACCESS_KEY"}
+	// The weakest credentials are the default; `apply` replaces them.
+	accessKeyId: schema.#Scoped & {
+		default: _readOnly & {secretName: "STATE_READ_ONLY_ACCESS_KEY_ID"}
+		apply:   _readWrite & {secretName: "STATE_ACCESS_KEY_ID"}
+	}
+	secretAccessKey: schema.#Scoped & {
+		default: _readOnly & {secretName: "STATE_READ_ONLY_SECRET_ACCESS_KEY"}
+		apply:   _readWrite & {secretName: "STATE_SECRET_ACCESS_KEY"}
 	}
 }
 ```
 
-While `apply` is active its credentials replace all three base credentials,
-`sessionToken` included. Every other invocation, `state` subcommands among
-them, uses the base credentials: the `infrastructure` fact names each action
-(`"state-list"`, `"state-pull"`, `"unlock"` and so on), so a context can select
-those as well. Two contexts that can be active together cannot both be named
-here, and a name without `contexts.<name>` is an error.
+Every other invocation, `state` subcommands among them, uses the `default`
+credentials: the `infrastructure` fact names each action (`"state-list"`,
+`"state-pull"`, `"unlock"` and so on), so a context can select those as well.
+`infrastructure.state.s3.context` was removed in 1.0.

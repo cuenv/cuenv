@@ -33,7 +33,7 @@ fn test_task_label_execution_is_path_scoped() -> TestResult {
 
 name: "project-a"
 
-env: {}
+vars: {}
 
 tasks: {
   projen: {
@@ -52,7 +52,7 @@ tasks: {
 
 name: "project-b"
 
-env: {}
+vars: {}
 
 tasks: {
   generate: {
@@ -98,7 +98,7 @@ fn test_task_label_multiple_labels_and_semantics() -> TestResult {
 
 name: "test"
 
-env: {}
+vars: {}
 
 tasks: {
   unit_tests: {
@@ -162,7 +162,7 @@ fn test_task_label_error_conflicting_task_name_and_label() -> TestResult {
         &temp_dir,
         r#"package test
 name: "test"
-env: {}
+vars: {}
 tasks: {
   mytask: {
     command: "echo"
@@ -205,7 +205,7 @@ fn test_task_label_error_trailing_args_become_task_name() -> TestResult {
         &temp_dir,
         r#"package test
 name: "test"
-env: {}
+vars: {}
 tasks: {
   mytask: {
     command: "echo"
@@ -251,7 +251,7 @@ fn test_task_label_error_no_matching_tasks() -> TestResult {
         &temp_dir,
         r#"package test
 name: "test"
-env: {}
+vars: {}
 tasks: {
   mytask: {
     command: "echo"
@@ -289,7 +289,7 @@ fn test_task_label_error_empty_labels() -> TestResult {
         &temp_dir,
         r#"package test
 name: "test"
-env: {}
+vars: {}
 tasks: {
   mytask: {
     command: "echo"

@@ -105,7 +105,7 @@ language: version: "v0.9.0"
 
 name: "sync-test"
 
-env: {
+vars: {
     TEST_VAR: "test_value"
 }
 "#,
@@ -333,19 +333,42 @@ fn test_env_print_command_basic() -> TestResult {
     ])?;
 
     assert_success(&output, "Command should succeed");
+    // Without a consumer the command lists the declared variables and who
+    // pulls them; it prints no values.
+    assert!(output.stdout.contains("DATABASE_URL [plain]: exec psql"));
+    assert!(output.stdout.contains("DEBUG [plain]: shell"));
+    assert!(
+        output
+            .stdout
+            .contains("PORT [plain]: task serve, exec psql")
+    );
+    assert!(output.stdout.contains("BASE_URL [plain]: not pulled"));
+    assert!(!output.stdout.contains("postgres://localhost/mydb"));
+    Ok(())
+}
+
+#[test]
+fn test_env_print_command_for_an_exec_command() -> TestResult {
+    let test_path = get_testexamples_path()?;
+    let output = run_cuenv_command(&[
+        "env",
+        "print",
+        "--path",
+        &test_path,
+        "--package",
+        "examples",
+        "--exec",
+        "psql",
+    ])?;
+
+    assert_success(&output, "Command should succeed");
     assert!(
         output
             .stdout
             .contains("DATABASE_URL=postgres://localhost/mydb")
     );
-    assert!(output.stdout.contains("DEBUG=true"));
     assert!(output.stdout.contains("PORT=3000"));
-    assert!(output.stdout.contains("BASE_URL=https://api.example.com"));
-    assert!(
-        output
-            .stdout
-            .contains("API_ENDPOINT=https://api.example.com/v1")
-    );
+    assert!(!output.stdout.contains("DEBUG="));
     Ok(())
 }
 
@@ -359,6 +382,8 @@ fn test_env_print_command_json_format() -> TestResult {
         &test_path,
         "--package",
         "examples",
+        "--task",
+        "serve",
         "--output",
         "json",
     ])?;
@@ -367,11 +392,9 @@ fn test_env_print_command_json_format() -> TestResult {
 
     let parsed: serde_json::Value = serde_json::from_str(&output.stdout)?;
 
-    assert_eq!(parsed["DATABASE_URL"], "postgres://localhost/mydb");
-    assert_eq!(parsed["DEBUG"], "true");
     assert_eq!(parsed["PORT"], "3000");
-    assert_eq!(parsed["BASE_URL"], "https://api.example.com");
     assert_eq!(parsed["API_ENDPOINT"], "https://api.example.com/v1");
+    assert!(parsed.get("DATABASE_URL").is_none());
     Ok(())
 }
 
@@ -381,9 +404,9 @@ fn test_env_print_command_with_short_path_flag() -> TestResult {
     let output = run_cuenv_command(&["env", "print", "-p", &test_path, "--package", "examples"])?;
 
     assert_success(&output, "Command should succeed with short path flag");
-    assert!(output.stdout.contains("DATABASE_URL="));
-    assert!(output.stdout.contains("DEBUG="));
-    assert!(output.stdout.contains("PORT="));
+    assert!(output.stdout.contains("DATABASE_URL"));
+    assert!(output.stdout.contains("DEBUG"));
+    assert!(output.stdout.contains("PORT"));
     Ok(())
 }
 

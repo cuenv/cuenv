@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cuenv_core::context::{
-    Consumer, Facts, Overrides, Pulled, Selection, scope_for, select_scoped,
-};
+use cuenv_core::context::{Consumer, Pulled, ScopeRequest, scope_for, select_scoped};
 use cuenv_core::environment::ScopeSelection;
 use cuenv_infrastructure::StateStore;
 use cuenv_infrastructure::secrets::{SecretFailure, SecretReference, SecretResolver, Secrets};
@@ -63,28 +61,7 @@ pub(super) async fn resolve(
     target: &Target,
 ) -> Result<Resolved, CliError> {
     let policy_name = action.policy_name();
-    let mut project_environment_variables = match &target.project_environment {
-        Some(project_environment) => Selection {
-            env: project_environment,
-            definitions: &target.contexts,
-            environment: target.environment.as_deref(),
-            consumer: Consumer::Infrastructure(policy_name),
-            directory: &target.project_directory,
-        }
-        .variables()
-        .map_err(|error| CliError::config(error.to_string()))?,
-        None => HashMap::new(),
-    };
-    project_environment_variables.extend(pulled_variables(target, policy_name)?);
-    let policy_withheld: Vec<String> = if action.uses_provider_environment() {
-        project_environment_variables
-            .iter()
-            .filter(|(_, value)| !value.is_accessible_by_infrastructure(policy_name))
-            .map(|(name, _)| name.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let project_environment_variables = pulled_variables(target, policy_name)?;
     let configured_state = &target.infrastructure.state;
     let state = state_for_contexts(policy_name, target)?;
     let state = state.as_ref();
@@ -94,14 +71,13 @@ pub(super) async fn resolve(
         .credentials()
         .iter()
         .filter_map(|credential| credential.token)
-        .chain(configured_state.context_tokens())
         .filter_map(StateToken::passthrough_variable)
         .map(str::to_string)
         .chain(target.infrastructure.scoped_state_passthrough_variables())
         .collect();
     // The state backend's credentials are resolved first and on their own:
     // the store is connected before any other project secret is resolved.
-    let credential = resolve_state_token(policy_name, state).await?;
+    let credential = resolve_state_token(state).await?;
     let store = super::dispatch::connect(
         state,
         credential,
@@ -112,7 +88,6 @@ pub(super) async fn resolve(
     )
     .map_err(|error| super::failure::failure(&error, &Invocation::default()))?;
     let (resolved_variables, secrets) = resolve_environment_variables(
-        policy_name,
         &environment_variables_for_action(action, &project_environment_variables),
     )
     .await?;
@@ -147,7 +122,6 @@ pub(super) async fn resolve(
             mode: target.provider_environment,
             ambient: std::env::vars_os().map(|(name, _)| name).collect(),
             provided: &provided,
-            policy_withheld: &policy_withheld,
             configured_credentials: &target.remote_cache_credential_variables,
             token_variables: &token_variables
                 .iter()
@@ -177,19 +151,19 @@ fn state_scope(
     if target.infrastructure.scoped_state.is_none() {
         return Ok(None);
     }
-    scope_for(
-        &target.contexts,
-        target.environment.as_deref(),
-        Consumer::Infrastructure(action),
-        &target.project_directory,
-    )
+    scope_for(ScopeRequest {
+        definitions: &target.contexts,
+        environment: target.environment.as_deref(),
+        consumer: Consumer::Infrastructure(action),
+        directory: &target.project_directory,
+    })
     .map(Some)
     .map_err(|error| CliError::config(error.to_string()))
 }
 
-/// The state backend with the credentials `action` uses: those of the active
-/// context when `infrastructure.state.s3.context` names it, the backend's
-/// own otherwise. Facts are detected only when a context has credentials.
+/// The state backend with the values `action` uses: a scoped state field is
+/// selected with the selected environment and the contexts active for the
+/// action. Facts are detected only when the state has a scoped value.
 pub(super) fn state_for_contexts(
     action: InfrastructurePolicyAction,
     target: &Target,
@@ -211,53 +185,22 @@ pub(super) fn state_for_contexts(
             return Ok(Cow::Owned(selected));
         }
     }
-    let state = &target.infrastructure.state;
-    let InfrastructureState::S3(s3) = state else {
-        return Ok(Cow::Borrowed(state));
-    };
-    if s3.context.is_empty() {
-        return Ok(Cow::Borrowed(state));
-    }
-    let names: Vec<&str> = s3.context.keys().map(String::as_str).collect();
-    let active = Overrides {
-        field: "infrastructure.state.s3.context",
-        names: &names,
-        definitions: &target.contexts,
-    }
-    .active(
-        &Facts::detect(&target.project_directory),
-        Consumer::Infrastructure(action),
-    )
-    .map_err(|error| CliError::config(error.to_string()))?;
-    tracing::debug!(?action, ?active, "State credentials context");
-    Ok(match active {
-        Some(name) => Cow::Owned(InfrastructureState::S3(Box::new(
-            s3.with_credentials(&s3.context[name]),
-        ))),
-        None => Cow::Borrowed(state),
-    })
+    Ok(Cow::Borrowed(&target.infrastructure.state))
 }
 
-/// Resolve the variables the policy of `action` allows, one resolution per
-/// variable and all at once, so a failure names the variable it concerns.
+/// Resolve the variables, one resolution per variable and all at once, so a
+/// failure names the variable it concerns.
 /// Returns the values and every secret part, for redaction.
 pub(super) async fn resolve_environment_variables(
-    action: InfrastructurePolicyAction,
     variables: &HashMap<String, EnvValue>,
 ) -> Result<(HashMap<String, String>, Vec<String>), CliError> {
     let mut resolutions = tokio::task::JoinSet::new();
-    for (name, value) in variables
-        .iter()
-        .filter(|(_, value)| value.is_accessible_by_infrastructure(action))
-    {
+    for (name, value) in variables {
         let (name, value) = (name.clone(), value.clone());
         resolutions.spawn(async move {
             let single = HashMap::from([(name.clone(), value)]);
             let resolved =
-                cuenv_core::environment::Environment::resolve_for_infrastructure_with_secrets(
-                    action, &single,
-                )
-                .await;
+                cuenv_core::environment::Environment::resolve_all_with_secrets(&single).await;
             (name, resolved)
         });
     }
@@ -297,8 +240,7 @@ pub(super) fn secret_failure(variable: &str, error: cuenv_core::Error) -> CliErr
         format!("cannot resolve the secret for environment variable {variable}: {reason}"),
         format!(
             "Check the configuration and credentials of the secret provider behind {variable} \
-             (1Password, AWS, Vault, a command...), and that the action's policy \
-             (`allowInfrastructure`) lets it be used."
+             (1Password, AWS, Vault, a command...)."
         ),
     )
 }
@@ -335,18 +277,16 @@ impl StateCredential {
 /// part and every credential is registered for redaction before anything
 /// is connected.
 pub(super) async fn resolve_state_token(
-    action: InfrastructurePolicyAction,
     state: &InfrastructureState,
 ) -> Result<StateCredential, CliError> {
     let mut values = Vec::new();
     for credential in state.credentials() {
-        values.push(resolve_credential(action, credential.field, credential.token).await?);
+        values.push(resolve_credential(credential.field, credential.token).await?);
     }
     Ok(StateCredential { values })
 }
 
 async fn resolve_credential(
-    action: InfrastructurePolicyAction,
     field: &'static str,
     token: Option<&StateToken>,
 ) -> Result<ResolvedCredential, CliError> {
@@ -359,11 +299,9 @@ async fn resolve_credential(
         Some(StateToken::Value(value)) => {
             let single = HashMap::from([(field.to_string(), value.clone())]);
             let (mut values, secrets) =
-                cuenv_core::environment::Environment::resolve_for_infrastructure_with_secrets(
-                    action, &single,
-                )
-                .await
-                .map_err(|error| state_token_failure(field, error))?;
+                cuenv_core::environment::Environment::resolve_all_with_secrets(&single)
+                    .await
+                    .map_err(|error| state_token_failure(field, error))?;
             cuenv_events::register_secrets(secrets);
             (
                 values.remove(field),
@@ -419,9 +357,7 @@ pub(super) fn environment_variables_for_action(
 /// never resolves one.
 pub(super) fn configuration_secrets(action: &InfrastructureAction) -> Arc<Secrets> {
     let resolver: Arc<dyn SecretResolver> = if action.uses_provider_environment() {
-        Arc::new(ConfigurationSecretResolver {
-            action: action.policy_name(),
-        })
+        Arc::new(ConfigurationSecretResolver)
     } else {
         Arc::new(NoSecrets)
     };
@@ -430,12 +366,8 @@ pub(super) fn configuration_secrets(action: &InfrastructureAction) -> Arc<Secret
 
 /// Resolves a `#Secret` from resource or data-source configuration.
 ///
-/// The secret is declared by the infrastructure configuration itself, so no
-/// `allowInfrastructure` policy applies: policies govern the project's shared
-/// variables. Failures carry no resolver output, which could echo the value.
-struct ConfigurationSecretResolver {
-    action: InfrastructurePolicyAction,
-}
+/// Failures carry no resolver output, which could echo the value.
+struct ConfigurationSecretResolver;
 
 #[async_trait]
 impl SecretResolver for ConfigurationSecretResolver {
@@ -446,12 +378,9 @@ impl SecretResolver for ConfigurationSecretResolver {
                 .map_err(|_| SecretFailure::new("its fields do not describe a secret"))?;
         let single = HashMap::from([(NAME.to_string(), EnvValue::Secret(parsed))]);
         let (mut values, parts) =
-            cuenv_core::environment::Environment::resolve_for_infrastructure_with_secrets(
-                self.action,
-                &single,
-            )
-            .await
-            .map_err(|_| SecretFailure::new("the resolver reported an error"))?;
+            cuenv_core::environment::Environment::resolve_all_with_secrets(&single)
+                .await
+                .map_err(|_| SecretFailure::new("the resolver reported an error"))?;
         cuenv_events::register_secrets(parts);
         values
             .remove(NAME)

@@ -16,7 +16,7 @@ Do not infer that a schema definition is fully implemented. Respect `implemented
 
 Schema project/base regression tests should build temporary local modules from the checked-out schema, return `Result` from filesystem, schema-copy, command, and evaluation setup, and avoid file-level unwrap/expect allowances so schema failures stay explicit.
 
-Plain `cue export` must work on every project, example and accept fixture. A regular field of the schema never holds a constraint or any other non-concrete value: express a match as data (see `#When` and `#TaskFilter` in `schema/context.cue`) or put what is not data in a definition or hidden field. Never relax `ci.schema-compat` to accept something `cue export` rejects.
+Plain `cue export` must work on every project, example and accept fixture. A regular field of the schema never holds a constraint or any other non-concrete value: express a match as data (see `#When` in `schema/context.cue`) or put what is not data in a definition or hidden field. Never relax `ci.schema-compat` to accept something `cue export` rejects.
 
 Use CUE v0.18 or later with module language `v0.18.0` or later. The compatibility check evaluates examples and fixtures with stock CUE v0.18 at language `v0.18.0`.
 

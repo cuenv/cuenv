@@ -6,26 +6,40 @@ schema.#Project & {
 	name: "checkout-api"
 }
 
-env: {
-	NODE_ENV: "development" | "staging" | "production" | *"development"
+// Names `-e` may select, and a scoped value may key.
+environments: {
+	staging:    {}
+	production: {}
+}
 
-	HOST: "127.0.0.1"
-	PORT: "8080"
-	URL:  "http://\(HOST):\(PORT)"
-
-	// Per-environment overrides. Pick one with `cuenv exec -e production`.
-	environment: {
-		staging: {
-			NODE_ENV: "staging"
-			HOST:     "staging.checkout.example.com"
-			PORT:     "443"
-			URL:      "https://staging.checkout.example.com"
-		}
-		production: {
-			NODE_ENV: "production"
-			HOST:     "checkout.example.com"
-			PORT:     "443"
-			URL:      "https://checkout.example.com"
-		}
+vars: {
+	NODE_ENV: schema.#Scoped & {
+		default:    "development"
+		staging:    "staging"
+		production: "production"
 	}
+
+	HOST: schema.#Scoped & {
+		default:    "127.0.0.1"
+		staging:    "staging.checkout.example.com"
+		production: "checkout.example.com"
+	}
+	PORT: schema.#Scoped & {
+		default:    "8080"
+		staging:    "443"
+		production: "443"
+	}
+	URL: schema.#Scoped & {
+		default:    "http://127.0.0.1:8080"
+		staging:    "https://staging.checkout.example.com"
+		production: "https://checkout.example.com"
+	}
+}
+
+// Pick an environment with `cuenv exec -e production -- node server.js`.
+exec: node: env: {
+	NODE_ENV: vars.NODE_ENV
+	HOST:     vars.HOST
+	PORT:     vars.PORT
+	URL:      vars.URL
 }

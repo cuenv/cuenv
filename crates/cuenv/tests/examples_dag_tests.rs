@@ -271,7 +271,7 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
             name: "ci-bun-workspace",
             min_task_count: 1, // version
             has_hooks: false,
-            has_env: true, // Has empty env block
+            has_env: false,
         },
         ExampleExpectations {
             name: "ci-codecov",
@@ -403,7 +403,7 @@ fn test_allexamples_have_expected_env() -> TestResult {
         let name = expectation.name;
         let manifest = load_named_example(&examples_dir, name)?;
 
-        let has_env = manifest.env.is_some();
+        let has_env = !manifest.vars.is_empty();
 
         let expected_has_env = expectation.has_env;
         assert_eq!(

@@ -1811,38 +1811,6 @@ async fn a_mapping_is_refused_where_nothing_would_stage_it() {
 }
 
 #[tokio::test]
-async fn a_policy_on_a_task_variable_names_the_task_as_its_own_project_does() {
-    // `content` allows its task `articles` a variable. Run as a dependency
-    // of another project the task is called `#content:articles`, and is
-    // still the task the policy names.
-    let tmp = TempDir::new().unwrap();
-    let module_root = tmp.path().canonicalize().unwrap();
-    let executor = executor_with_another_project(&module_root);
-    let task: Task = serde_json::from_value(serde_json::json!({
-        "command": "sh",
-        "args": ["-c", "printf '%s' \"$TOKEN\""],
-        "hermetic": false,
-        "env": {
-            "TOKEN": {"value": "for-articles", "policies": [{"allowTasks": ["articles"]}]},
-        },
-        "project_root": module_root.join("content"),
-    }))
-    .unwrap();
-
-    let allowed = executor
-        .execute_task("#content:articles", &task)
-        .await
-        .unwrap();
-    assert_eq!(allowed.stdout, "for-articles");
-
-    let denied = executor
-        .execute_task("#content:publish", &task)
-        .await
-        .unwrap();
-    assert_eq!(denied.stdout, "");
-}
-
-#[tokio::test]
 async fn background_remote_upload_runs_async_and_flushes_on_demand() {
     use super::{CacheHandle, PublishRemoteInput, UploadDispatchMode};
     use std::collections::BTreeMap;

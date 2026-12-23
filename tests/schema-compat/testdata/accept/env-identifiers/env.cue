@@ -6,9 +6,14 @@ schema.#Project
 
 name: "accept"
 
-env: {
+vars: {
 	FOO:        "x"
 	FOO_1:      "y"
 	"_LEADING": "z"
-	environment: production: BAR_2: "z"
+	BAR_2:      schema.#Scoped & {default: "z"}
+}
+
+shell: env: {
+	FOO:        vars.FOO
+	"_LEADING": vars."_LEADING"
 }

@@ -6,4 +6,4 @@ import "github.com/cuenv/cuenv/schema"
 // #Files: files beside it are module files.
 schema.#Base...
 
-env: TIER: "services"
+vars: TIER: "services"

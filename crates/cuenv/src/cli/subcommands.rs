@@ -805,8 +805,8 @@ pub enum EnvCommands {
         #[arg(long, required_unless_present = "list")]
         drained: bool,
     },
-    /// Print environment variables from CUE package.
-    #[command(about = "Print environment variables from CUE package")]
+    /// List the declared variables, or print what one consumer receives.
+    #[command(about = "List the declared variables, or print what one consumer receives")]
     Print {
         /// Path to directory containing CUE files.
         #[arg(

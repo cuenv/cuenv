@@ -15,9 +15,7 @@
 
 use cuengine::{InstanceFailures, ModuleEvalOptions, ModuleResult, PackageScope};
 use cuenv_core::environment::EnvValue;
-use cuenv_core::manifest::{
-    Infrastructure, InfrastructurePolicyAction, Project, ProviderEnvironment,
-};
+use cuenv_core::manifest::{Infrastructure, Project, ProviderEnvironment};
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -603,7 +601,7 @@ fn state_tokens_are_written_like_environment_variables() -> TestResult {
             "schema.#OnePasswordRef & {ref: \"op://ci/d1/token\"}",
             |token| matches!(token, StateToken::Value(EnvValue::Secret(_))),
         ),
-        ("env.D1_TOKEN", |token| {
+        ("vars.D1_TOKEN", |token| {
             matches!(token, StateToken::Value(EnvValue::Secret(_)))
         }),
         (
@@ -621,7 +619,7 @@ fn state_tokens_are_written_like_environment_variables() -> TestResult {
         ),
     ] {
         let fixture = SchemaFixture::new(&format!(
-            "env: D1_TOKEN: schema.#ExecSecret & {{command: \"echo\"}}\n{}",
+            "vars: D1_TOKEN: schema.#ExecSecret & {{command: \"echo\"}}\n{}",
             infrastructure(&[D1_STATE, &format!("state: d1: token: {token}"), PROVIDER])
         ))?;
         let declared = declared_infrastructure(&fixture)?;
@@ -958,8 +956,8 @@ enum ProjectForm {
 }
 
 /// A project that uses `schema.#Project` in the given form, with the given
-/// `env` body.
-fn environment_fixture(form: ProjectForm, env_body: &str) -> TestResult<SchemaFixture> {
+/// fields.
+fn environment_fixture(form: ProjectForm, body: &str) -> TestResult<SchemaFixture> {
     let repository = repository_root()?;
     let module = temporary_module("cuengine-environment-schema-")?;
     copy_cue_files(&repository.join("cue.mod"), &module.path().join("cue.mod"))?;
@@ -968,11 +966,11 @@ fn environment_fixture(form: ProjectForm, env_body: &str) -> TestResult<SchemaFi
     fs::create_dir_all(&project)?;
     let source = if form == ProjectForm::FileLevel {
         format!(
-            "package app\n\nimport \"github.com/cuenv/cuenv/schema\"\n\nschema.#Project\n\nname: \"schema-fixture\"\n\nenv: {{\n{env_body}\n}}\n"
+            "package app\n\nimport \"github.com/cuenv/cuenv/schema\"\n\nschema.#Project\n\nname: \"schema-fixture\"\n\n{body}\n"
         )
     } else {
         format!(
-            "package app\n\nimport \"github.com/cuenv/cuenv/schema\"\n\nschema.#Project & {{\n\tname: \"schema-fixture\"\n\tenv: {{\n{env_body}\n\t}}\n}}\n"
+            "package app\n\nimport \"github.com/cuenv/cuenv/schema\"\n\nschema.#Project & {{\n\tname: \"schema-fixture\"\n{body}\n}}\n"
         )
     };
     fs::write(project.join("env.cue"), source)?;
@@ -994,129 +992,119 @@ impl SchemaFixture {
     }
 }
 
-const POLICY_VARIABLES: &str = r#"
-	PLAIN: "visible"
-	GUARDED: {value: "x", policies: [{allowInfrastructure: ["plan", "state-list"]}]}
-	TASKS_ONLY: {value: "y", policies: [{allowTasks: ["build"]}]}
-	EXEC: {resolver: "exec", command: "echo", args: ["secret"]}
-	GUARDED_EXEC: {value: {resolver: "exec", command: "echo", args: ["secret"]}, policies: [{allowInfrastructure: ["apply"]}, {allowTasks: ["build"]}]}
-	ONEPASSWORD: {resolver: "onepassword", ref: "op://vault/item/field"}
-	GUARDED_ONEPASSWORD: {value: {resolver: "onepassword", ref: "op://vault/item/field"}, policies: [{allowInfrastructure: ["plan"], allowExec: ["deploy"]}]}
+const VARIABLES: &str = r#"
+	environments: production: {}
+	contexts: apply: schema.#When & {infrastructure: "apply"}
+	vars: {
+		PLAIN: "visible"
+		EXEC: {resolver: "exec", command: "echo", args: ["secret"]}
+		ONEPASSWORD: {resolver: "onepassword", ref: "op://vault/item/field"}
+		SCOPED: schema.#Scoped & {default: "d", production: "p", apply: "a"}
+	}
 "#;
 
 #[test]
-fn documented_policy_form_evaluates_and_deserializes() -> TestResult {
-    // `{value: …, policies: […]}` next to plain values and secrets: the
-    // #EnvironmentVariable disjunction must pick exactly one alternative,
-    // with `schema.#Project` embedded at file level and unified with `&`.
+fn documented_var_forms_evaluate_and_deserialize() -> TestResult {
+    // A plain value, secrets and a scoped value next to each other: the
+    // #Var disjunction must pick exactly one alternative, with
+    // `schema.#Project` embedded at file level and unified with `&`.
     for form in [ProjectForm::FileLevel, ProjectForm::Unified] {
-        let fixture = environment_fixture(form, POLICY_VARIABLES)?;
+        let fixture = environment_fixture(form, VARIABLES)?;
         let project = fixture.project()?;
-        let base = project.env.ok_or("env missing")?.base;
-        assert_eq!(base.len(), 7, "{form:?}");
-        let accessible = |name: &str, action: InfrastructurePolicyAction| {
-            base[name].is_accessible_by_infrastructure(action)
-        };
-        assert!(accessible("PLAIN", InfrastructurePolicyAction::Apply));
-        assert!(accessible("EXEC", InfrastructurePolicyAction::Apply));
-        assert!(accessible(
-            "ONEPASSWORD",
-            InfrastructurePolicyAction::Destroy
-        ));
-        assert!(accessible("GUARDED", InfrastructurePolicyAction::Plan));
-        assert!(accessible("GUARDED", InfrastructurePolicyAction::StateList));
-        assert!(!accessible("GUARDED", InfrastructurePolicyAction::Apply));
-        assert!(!accessible("TASKS_ONLY", InfrastructurePolicyAction::Plan));
-        assert!(accessible(
-            "GUARDED_EXEC",
-            InfrastructurePolicyAction::Apply
-        ));
-        assert!(!accessible(
-            "GUARDED_EXEC",
-            InfrastructurePolicyAction::Plan
-        ));
-        assert!(accessible(
-            "GUARDED_ONEPASSWORD",
-            InfrastructurePolicyAction::Plan
-        ));
-        assert!(!accessible(
-            "GUARDED_ONEPASSWORD",
-            InfrastructurePolicyAction::Unlock
-        ));
-        assert!(matches!(base["EXEC"], EnvValue::Secret(_)));
-        assert!(matches!(base["ONEPASSWORD"], EnvValue::Secret(_)));
-        assert!(matches!(base["GUARDED"], EnvValue::WithPolicies(_)));
+        assert_eq!(project.vars.len(), 4, "{form:?}");
+        assert!(matches!(project.vars["PLAIN"], EnvValue::String(_)));
+        assert!(matches!(project.vars["EXEC"], EnvValue::Secret(_)));
+        assert!(matches!(project.vars["ONEPASSWORD"], EnvValue::Secret(_)));
+        assert!(matches!(project.vars["SCOPED"], EnvValue::Scoped(_)));
+        assert_eq!(
+            project.declared_environments(),
+            ["production".to_string()],
+            "{form:?}"
+        );
     }
     Ok(())
 }
 
 #[test]
-fn policy_form_works_in_an_environment_overlay() -> TestResult {
+fn a_scoped_key_must_be_a_declared_environment_or_context() -> TestResult {
     let fixture = environment_fixture(
         ProjectForm::FileLevel,
-        "\tenvironment: staging: TOKEN: {value: \"x\", policies: [{allowTasks: [\"deploy\"], allowInfrastructure: [\"plan\"]}]}",
+        "\tenvironments: production: {}\n\tvars: URL: schema.#Scoped & {default: \"d\", prodution: \"p\"}",
     )?;
-    let project = fixture.project()?;
-    let overlays = project
-        .env
-        .ok_or("env missing")?
-        .environment
-        .ok_or("overlay missing")?;
-    assert!(matches!(
-        overlays["staging"]["TOKEN"],
-        EnvValue::WithPolicies(_)
-    ));
+    let message = match fixture.project() {
+        Ok(_) => return Err("a misspelled key must be rejected".into()),
+        Err(error) => error.to_string(),
+    };
+    assert!(message.contains("prodution"), "{message}");
     Ok(())
 }
 
 #[test]
-fn misspelled_policy_fields_and_actions_are_rejected_by_the_schema() -> TestResult {
-    for (policy, fragment) in [
-        ("allowInfrastucture: [\"plan\"]", "allowInfrastucture"),
-        ("allowInfrastructure: [\"deploy\"]", "allowInfrastructure"),
-        ("allowInfrastructure: [\"Plan\"]", "allowInfrastructure"),
-        ("allowInfrastructure: [\"state\"]", "allowInfrastructure"),
-    ] {
-        let fixture = environment_fixture(
-            ProjectForm::FileLevel,
-            &format!("\tTOKEN: {{value: \"x\", policies: [{{{policy}}}]}}"),
-        )?;
-        let message = match fixture.project() {
-            Ok(_) => return Err(format!("{policy} must be rejected").into()),
-            Err(error) => error.to_string(),
-        };
-        assert!(message.contains(fragment), "{policy}: {message}");
-    }
+fn a_passthrough_in_a_task_env_matches_one_alternative_only() -> TestResult {
+    // `cuenvPassthrough: true` is a value of its own. It must not also unify
+    // with `schema.#Scoped`, whose key pattern skips `cuenv*` keys.
+    let fixture = environment_fixture(
+        ProjectForm::FileLevel,
+        "\ttasks: t: schema.#Task & {command: \"x\", env: {D: cuenvPassthrough: true, E: {cuenvPassthrough: true, name: \"X\"}}}",
+    )?;
+    let project = fixture.project()?;
+    let env = &project.tasks["t"].as_task().ok_or("a task")?.env;
+    assert_eq!(env["D"], serde_json::json!({"cuenvPassthrough": true}));
+    assert_eq!(
+        env["E"],
+        serde_json::json!({"cuenvPassthrough": true, "name": "X"})
+    );
     Ok(())
 }
 
 #[test]
-fn every_infrastructure_action_name_is_accepted() -> TestResult {
-    let names = [
-        "plan",
-        "apply",
-        "destroy",
-        "state-list",
-        "state-remove",
-        "state-recover",
-        "state-adopt",
-        "state-pull",
-        "state-restore",
-        "state-migrate",
-        "state-rename",
-        "unlock",
-    ];
-    let list = names
-        .iter()
-        .map(|name| format!("\"{name}\""))
-        .collect::<Vec<_>>()
-        .join(", ");
+fn the_removed_top_level_env_is_rejected_with_the_rewrite() -> TestResult {
+    let fixture = environment_fixture(ProjectForm::FileLevel, "\tenv: PLAIN: \"value\"")?;
+    let message = match fixture.project() {
+        Ok(_) => return Err("the top-level env must be rejected".into()),
+        Err(error) => error.to_string(),
+    };
+    assert!(message.contains("`env` was removed in 1.0"), "{message}");
+    assert!(message.contains("vars.NPM_TOKEN"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn script_dirs_are_a_map_keyed_by_directory() -> TestResult {
     let fixture = environment_fixture(
         ProjectForm::FileLevel,
-        &format!("\tTOKEN: {{value: \"x\", policies: [{{allowInfrastructure: [{list}]}}]}}"),
+        "\tscriptDirs: \"tools\": {from: \"module\", prefix: \"ci-\"}",
     )?;
-    let project = fixture.project()?;
-    let token = &project.env.ok_or("env missing")?.base["TOKEN"];
-    assert!(token.is_accessible_by_infrastructure(InfrastructurePolicyAction::StateAdopt));
+    fixture.project()?;
+    let list = environment_fixture(
+        ProjectForm::FileLevel,
+        "\tscriptDirs: [{path: \"tools\", from: \"module\"}]",
+    )?;
+    assert!(list.project().is_err());
+    Ok(())
+}
+
+#[test]
+fn the_removed_s3_state_context_is_rejected_with_the_rewrite() -> TestResult {
+    let fixture = environment_fixture(
+        ProjectForm::FileLevel,
+        "\tinfrastructure: state: s3: {bucket: \"bucket-1\", region: \"auto\", accessKeyId: \"a\", secretAccessKey: \"s\", context: apply: accessKeyId: \"x\"}",
+    )?;
+    let message = match fixture.project() {
+        Ok(_) => return Err("state.s3.context must be rejected".into()),
+        Err(error) => error.to_string(),
+    };
+    assert!(message.contains("was removed in 1.0"), "{message}");
+    assert!(message.contains("schema.#Scoped"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn the_removed_policy_form_is_rejected_by_the_schema() -> TestResult {
+    let fixture = environment_fixture(
+        ProjectForm::FileLevel,
+        "\tvars: TOKEN: {value: \"x\", policies: [{allowTasks: [\"deploy\"]}]}",
+    )?;
+    assert!(fixture.project().is_err());
     Ok(())
 }

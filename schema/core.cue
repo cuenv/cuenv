@@ -12,16 +12,17 @@ package schema
 	// Human-readable grouping inherited by projects in this directory tree.
 	group?: string
 	config?: {#Config}
-	env?: {#Env}
+	// Removed in 1.0. Declaring it fails with the rewrite.
+	env?: error("`env` was removed in 1.0: declare `vars` and pull each variable by name in the consumer that needs it, for example `tasks.build.env: NPM_TOKEN: vars.NPM_TOKEN`. `cuenv migrate env` rewrites a project.")
 	// The project's variables. A dictionary: nothing in it reaches a process
 	// until a task, script, service, `exec` command, `shell` or the
 	// infrastructure engine names it in its own `env` (see #Scoped).
-	vars?: [string]: #Var
+	vars?: [=~"^[A-Z_][A-Z0-9_]*$"]: #Var
 	// The environments `-e` may select and a #Scoped value may name.
 	environments?: [!~"^(default|value|policies|resolver|cuenv.*)$"]: {}
 	// Named contexts, selected automatically for each invocation.
-	// `env.context.<name>` overrides variables while the context is active.
-	contexts?: [string]: {#When} | {#TaskFilter}
+	// A #Scoped value may key a value by a context name.
+	contexts?: [string]: {#When}
 	formatters?: {#Formatters}
 	runtime?: #Runtime
 	hooks?: {#Hooks}
@@ -59,7 +60,9 @@ package schema
 	}) | (#TaskSequence & [...({_cuenvProject: name, ...} | [...])])
 	// Directories whose script files become `scripts`, named after each
 	// file. Nothing is scanned unless a directory is listed here.
-	scriptDirs?: [...#ScriptDirectory]
+	// A map keyed by directory, so a base and a project merge their entries.
+	// The list form of earlier releases is rejected; move `path` to the key.
+	scriptDirs?: [#AnchoredPath]: #ScriptDirectory
 	// Scripts found in `scriptDirs`, written by cuenv to `scripts.gen.cue`,
 	// with what the project adds to them by name. Each runs as a task of the
 	// same name.
@@ -89,12 +92,12 @@ package schema
 	// What `cuenv exec -- COMMAND` receives, by the command as typed.
 	exec?: [string]: {env?: [string]: #EnvironmentVariable}
 	// What `cuenv shell` and the shell integration receive.
-	shell?: {env?: [string]: #EnvironmentVariable}
+	shell?: {env?: [=~"^[A-Z_][A-Z0-9_]*$"]: #EnvironmentVariable}
 	// A #Scoped key must name a declared environment or context, so a
 	// misspelling fails `cue export` instead of silently using `default`.
-	vars?: [string]: #Var
+	vars?: [=~"^[A-Z_][A-Z0-9_]*$"]: #Var
 	environments?: [!~"^(default|value|policies|resolver|cuenv.*)$"]: {}
-	contexts?: [string]: {#When} | {#TaskFilter}
+	contexts?: [string]: {#When}
 	_cuenvScopeCheck: {
 		if vars != _|_ {
 			for n, v in vars if (v & {cuenvScopedVar: true, ...}) != _|_ {

@@ -29,9 +29,11 @@ fn test_exec_does_not_run_or_warn_about_unapproved_shell_hooks() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     STATIC_VAR: "static-value"
 }
+
+exec: sh: env: STATIC_VAR: vars.STATIC_VAR
 
 hooks: {
     onEnter: {

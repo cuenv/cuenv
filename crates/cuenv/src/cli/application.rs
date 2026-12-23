@@ -39,7 +39,7 @@ pub struct Cli {
         long = "env",
         short = 'e',
         global = true,
-        help = "Apply environment-specific overrides (e.g., development, production)"
+        help = "Select a declared environment: the value of each scoped variable under its name (e.g., production)"
     )]
     pub environment: Option<String>,
 

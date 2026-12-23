@@ -4,16 +4,15 @@
 //! task/service dependency graph, and delegates to the `ServiceController`
 //! for process supervision.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
 use cuenv_core::OutputCapture;
 use cuenv_core::context::select_scoped;
-use cuenv_core::environment::{Env, EnvValue, Environment, ScopeSelection};
+use cuenv_core::environment::{Environment, ScopeSelection};
 use cuenv_core::manifest::{ContainerImage, Project, Service};
 use cuenv_core::tasks::output_refs::OutputRefDep;
 use cuenv_core::tasks::{Task, TaskNode, Tasks};
@@ -108,22 +107,6 @@ pub async fn execute_up(options: &UpOptions, executor: &CommandExecutor) -> cuen
 
         include_service_dependencies(&mut filtered_services, &project.services);
 
-        // Propagate the project-level environment (selected by `-e` if set)
-        // into each service's env map so secrets, interpolation, and policy
-        // filtering all apply in `process::ServiceProcess::spawn`. Per-service
-        // env entries take precedence over the project env.
-        if let Some(env) = &project.env {
-            let project_env_vars = match options.environment.as_deref() {
-                Some(name) => env.for_environment(name),
-                None => env.base.clone(),
-            };
-            if !project_env_vars.is_empty() {
-                for service in filtered_services.values_mut() {
-                    merge_project_env_into_service(&project_env_vars, &mut service.env);
-                }
-            }
-        }
-
         if let Some(environment) = options.environment.as_deref() {
             project
                 .check_environment(environment)
@@ -174,7 +157,7 @@ pub async fn execute_up(options: &UpOptions, executor: &CommandExecutor) -> cuen
         executor,
     };
     execute_service_dependencies(&dependency_plan, &task_context).await?;
-    let rebuilder = ServiceRebuilds::prepare(&filtered_services, &task_context).await?;
+    let rebuilder = ServiceRebuilds::prepare(&filtered_services, &task_context)?;
 
     // Set up shutdown signal
     let shutdown = CancellationToken::new();
@@ -244,19 +227,6 @@ fn select_service_values(
         })?;
     }
     Ok(())
-}
-
-/// Merge project-level environment variables into a service's env map.
-/// Service-level entries win over project-level entries.
-fn merge_project_env_into_service(
-    project_env: &HashMap<String, EnvValue>,
-    service_env: &mut HashMap<String, EnvValue>,
-) {
-    for (key, value) in project_env {
-        service_env
-            .entry(key.clone())
-            .or_insert_with(|| value.clone());
-    }
 }
 
 #[derive(Debug, Default)]
@@ -476,7 +446,7 @@ async fn execute_service_task_dependencies(
     task_roots: &[String],
     context: &ServiceTaskContext<'_>,
 ) -> cuenv_core::Result<()> {
-    let Some(run) = PreparedTaskRun::prepare(task_roots, context).await? else {
+    let Some(run) = PreparedTaskRun::prepare(task_roots, context)? else {
         return Ok(());
     };
 
@@ -497,7 +467,7 @@ struct PreparedTaskRun {
 impl PreparedTaskRun {
     /// Prepare a run of `task_roots` and their dependencies, or `None` when
     /// that is no task at all.
-    async fn prepare(
+    fn prepare(
         task_roots: &[String],
         context: &ServiceTaskContext<'_>,
     ) -> cuenv_core::Result<Option<Self>> {
@@ -505,7 +475,7 @@ impl PreparedTaskRun {
         if graph.task_count() == 0 {
             return Ok(None);
         }
-        let config = service_executor_config(&scope, context).await?;
+        let config = service_executor_config(&scope, context);
         Ok(Some(Self { graph, config }))
     }
 
@@ -530,7 +500,7 @@ impl ServiceRebuilds {
     ///
     /// Fails when a rebuild task does not exist, so a misnamed task is
     /// reported before the services start rather than on the first change.
-    async fn prepare(
+    fn prepare(
         services: &HashMap<String, Service>,
         context: &ServiceTaskContext<'_>,
     ) -> cuenv_core::Result<Option<Self>> {
@@ -545,14 +515,12 @@ impl ServiceRebuilds {
             if roots.is_empty() {
                 continue;
             }
-            let run = PreparedTaskRun::prepare(&roots, context)
-                .await?
-                .ok_or_else(|| {
-                    cuenv_core::Error::configuration(format!(
-                        "cuenv up: service '{name}' watch.rebuild names no task: {}",
-                        roots.join(", ")
-                    ))
-                })?;
+            let run = PreparedTaskRun::prepare(&roots, context)?.ok_or_else(|| {
+                cuenv_core::Error::configuration(format!(
+                    "cuenv up: service '{name}' watch.rebuild names no task: {}",
+                    roots.join(", ")
+                ))
+            })?;
             by_service.insert(name.clone(), run);
         }
         Ok((!by_service.is_empty()).then_some(Self { by_service }))
@@ -574,17 +542,13 @@ impl Rebuilder for ServiceRebuilds {
 }
 
 /// How the tasks of `scope` run for `cuenv up`.
-async fn service_executor_config(
-    scope: &TaskScope,
-    context: &ServiceTaskContext<'_>,
-) -> cuenv_core::Result<ExecutorConfig> {
+fn service_executor_config(scope: &TaskScope, context: &ServiceTaskContext<'_>) -> ExecutorConfig {
     let environments = DependencyEnvironments::new(scope, context.environment);
-    Ok(ExecutorConfig {
+    ExecutorConfig {
         capture_output: OutputCapture::Capture,
         max_parallel: 0,
         continue_on_error: false,
-        environment: task_dependency_environment(context.project.env.as_ref(), context.environment)
-            .await?,
+        environment: task_dependency_environment(context.environment),
         task_environments: (!environments.external.is_empty())
             .then(|| Arc::new(environments) as Arc<dyn TaskEnvironments>),
         working_dir: None,
@@ -608,7 +572,7 @@ async fn service_executor_config(
                 )
             })
             .collect(),
-    })
+    }
 }
 
 /// The environment of a dependency task that belongs to another project:
@@ -617,7 +581,8 @@ async fn service_executor_config(
 #[derive(Debug)]
 struct DependencyEnvironments {
     environment: Option<String>,
-    external: BTreeMap<String, (ScopeProject, OnceCell<Environment>)>,
+    /// The projects the run reaches, by what their tasks are qualified with.
+    external: BTreeSet<String>,
 }
 
 impl DependencyEnvironments {
@@ -626,7 +591,7 @@ impl DependencyEnvironments {
             environment: environment.map(str::to_string),
             external: scope
                 .external_projects()
-                .map(|(key, project)| (key.to_string(), (project.clone(), OnceCell::new())))
+                .map(|(key, _)| key.to_string())
                 .collect(),
         }
     }
@@ -638,44 +603,29 @@ impl TaskEnvironments for DependencyEnvironments {
             let Some(external) = ExternalTaskName::parse(name) else {
                 return Ok(None);
             };
-            let Some((project, environment)) = self.external.get(external.project) else {
+            if !self.external.contains(external.project) {
                 return Err(cuenv_core::Error::configuration(format!(
                     "Task '{name}' belongs to project '{}', which this run has not loaded",
                     external.project
                 )));
-            };
-            let environment = environment
-                .get_or_try_init(|| {
-                    task_dependency_environment(
-                        project.manifest.env.as_ref(),
-                        self.environment.as_deref(),
-                    )
-                })
-                .await?;
-            Ok(Some(environment.clone()))
+            }
+            Ok(Some(task_dependency_environment(
+                self.environment.as_deref(),
+            )))
         })
     }
 }
 
-async fn task_dependency_environment(
-    project_env: Option<&Env>,
-    environment: Option<&str>,
-) -> cuenv_core::Result<Environment> {
+/// The environment a dependency task of a service starts from: nothing but
+/// the selected environment, which the scoped values the task pulls are
+/// selected with. A service takes no contexts.
+fn task_dependency_environment(environment: Option<&str>) -> Environment {
     let mut runtime_env = Environment::new();
-    let Some(env) = project_env else {
-        return Ok(runtime_env);
-    };
-
-    let env_vars = environment.map_or_else(|| env.base.clone(), |name| env.for_environment(name));
-    let (resolved, secrets) =
-        Environment::resolve_for_task_with_secrets("service dependencies", &env_vars).await?;
-    cuenv_events::register_secrets(secrets);
-
-    for (key, value) in resolved {
-        runtime_env.set(key, value);
-    }
-
-    Ok(runtime_env)
+    runtime_env.set_scope(ScopeSelection {
+        environment: environment.map(str::to_string),
+        contexts: Vec::new(),
+    });
+    runtime_env
 }
 
 fn include_service_dependencies(
@@ -769,28 +719,6 @@ mod tests {
         assert_eq!(options.services, [] as [String; 0]);
         assert_eq!(options.labels, [] as [String; 0]);
         assert!(options.environment.is_none());
-    }
-
-    #[test]
-    fn test_merge_project_env_into_service_preserves_service_values() {
-        let mut project_env = HashMap::new();
-        project_env.insert("A".to_string(), EnvValue::String("project-a".to_string()));
-        project_env.insert("B".to_string(), EnvValue::String("project-b".to_string()));
-
-        let mut service_env = HashMap::new();
-        service_env.insert("B".to_string(), EnvValue::String("service-b".to_string()));
-
-        merge_project_env_into_service(&project_env, &mut service_env);
-
-        assert_eq!(
-            service_env.get("A"),
-            Some(&EnvValue::String("project-a".to_string()))
-        );
-        // Service value wins over project value.
-        assert_eq!(
-            service_env.get("B"),
-            Some(&EnvValue::String("service-b".to_string()))
-        );
     }
 
     #[test]
@@ -938,8 +866,9 @@ mod tests {
     const APP: &str = r#"package cuenv
 import content "test.example/up/content:cuenv"
 name: "app"
-env: APP_VALUE: "app-own"
+vars: APP_VALUE: "app-own"
 tasks: prepare: {
+	env: APP_VALUE: vars.APP_VALUE
 	command: "sh"
 	args: ["-c", "IFS= read -r line < ../content/rendered.md && printf '%s\\n' \"$line\" > seen.md && printf '%s|%s' \"${APP_VALUE:-unset}\" \"${CONTENT_VALUE:-unset}\" > env.txt"]
 	inputs: [{cuenvOutputFilesRef: true, cuenvProject: content.name, cuenvTask: "articles"}]
@@ -950,8 +879,9 @@ tasks: prepare: {
     /// `content`: renders an article and records the variables it could see.
     const CONTENT: &str = r#"package cuenv
 name: "content"
-env: CONTENT_VALUE: "content-own"
+vars: CONTENT_VALUE: "content-own"
 tasks: articles: {
+	env: CONTENT_VALUE: vars.CONTENT_VALUE
 	command: "sh"
 	args: ["-c", "IFS= read -r line < articles/one.md && printf '%s\\n' \"$line\" > rendered.md && printf '%s|%s' \"${CONTENT_VALUE:-unset}\" \"${APP_VALUE:-unset}\" > rendered-env.txt"]
 	inputs: ["articles/**"]
@@ -1066,9 +996,7 @@ tasks: articles: {
             ("db".to_string(), Service::default()),
         ]);
 
-        let rebuilds = ServiceRebuilds::prepare(&services, &context)
-            .await?
-            .ok_or("web has a rebuild")?;
+        let rebuilds = ServiceRebuilds::prepare(&services, &context)?.ok_or("web has a rebuild")?;
         assert!(rebuilds.by_service.contains_key("web"));
         assert!(!rebuilds.by_service.contains_key("db"));
 
@@ -1086,7 +1014,7 @@ tasks: articles: {
 
         // A misnamed rebuild task is refused before any service starts.
         let misnamed = HashMap::from([("web".to_string(), service_rebuilding("missing"))]);
-        assert!(ServiceRebuilds::prepare(&misnamed, &context).await.is_err());
+        assert!(ServiceRebuilds::prepare(&misnamed, &context).is_err());
         Ok(())
     }
 }

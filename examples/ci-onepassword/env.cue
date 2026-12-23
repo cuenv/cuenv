@@ -11,13 +11,14 @@ let _t = tasks
 
 name: "ci-onepassword"
 
-// Environment with 1Password secret references
-// This triggers the OnePasswordContributor to inject setup steps
-env: {
-	environment: production: {
-		API_TOKEN: schema.#OnePasswordRef & {ref: "op://vault/api/token"}
-		DEPLOY_KEY: schema.#OnePasswordRef & {ref: "op://vault/deploy/key"}
-	}
+// 1Password secret references that exist only in production.
+// A task that pulls them triggers the OnePasswordContributor to inject
+// setup steps.
+environments: production: {}
+
+vars: {
+	API_TOKEN: schema.#Scoped & {production: schema.#OnePasswordRef & {ref: "op://vault/api/token"}}
+	DEPLOY_KEY: schema.#Scoped & {production: schema.#OnePasswordRef & {ref: "op://vault/deploy/key"}}
 }
 
 tasks: {
@@ -25,6 +26,10 @@ tasks: {
 		command: "echo"
 		args: ["Deploying with secrets from 1Password"]
 		inputs: ["env.cue"]
+		env: {
+			API_TOKEN:  vars.API_TOKEN
+			DEPLOY_KEY: vars.DEPLOY_KEY
+		}
 	}
 }
 
