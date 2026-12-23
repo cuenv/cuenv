@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TasksOutput",
+  "description": "What `cuenv query tasks` prints.",
+  "type": "object",
+  "properties": {
+    "tasks": {
+      "description": "Matching tasks, ordered by project and then task name.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TaskEntry"
+      }
+    },
+    "version": {
+      "description": "The contract version, [`QUERY_VERSION`].",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "version",
+    "tasks"
+  ],
+  "$defs": {
+    "CacheMode": {
+      "description": "How a task uses the result cache.",
+      "oneOf": [
+        {
+          "description": "Never read or write the cache.",
+          "type": "string",
+          "const": "never"
+        },
+        {
+          "description": "Read only.",
+          "type": "string",
+          "const": "read"
+        },
+        {
+          "description": "Write only.",
+          "type": "string",
+          "const": "write"
+        },
+        {
+          "description": "Read and write.",
+          "type": "string",
+          "const": "read-write"
+        }
+      ]
+    },
+    "InputEntry": {
+      "description": "One input of a task.",
+      "oneOf": [
+        {
+          "description": "A file or glob of the task's own project.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "path"
+            },
+            "path": {
+              "description": "The path or glob, as written.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ]
+        },
+        {
+          "description": "Files of another project, or of the module.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "files"
+            },
+            "paths": {
+              "description": "Paths and globs below that anchor.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "project": {
+              "description": "The project the paths start from, or `null` for the module root.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "paths"
+          ]
+        },
+        {
+          "description": "The declared outputs of another task.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "taskOutput"
+            },
+            "task": {
+              "description": "The task: a name of this project, or `#project:task`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task"
+          ]
+        },
+        {
+          "description": "Outputs of another task, placed at another path.",
+          "type": "object",
+          "properties": {
+            "destination": {
+              "description": "Where it is placed, relative to the module root.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "mapped"
+            },
+            "source": {
+              "description": "The path or glob that task produced, relative to the module root.",
+              "type": "string"
+            },
+            "task": {
+              "description": "The task that produced it, when there is one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "source",
+            "destination"
+          ]
+        }
+      ]
+    },
+    "TaskEntry": {
+      "description": "One task, group or sequence of a project.",
+      "type": "object",
+      "properties": {
+        "cacheMode": {
+          "description": "How the task uses the result cache, or `null` for a group or a\nsequence.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dependsOn": {
+          "description": "What the task waits for, by name (`#project:task` for a task of\nanother project).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "description": "The task's `description`, if it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hermetic": {
+          "description": "Whether the task runs hermetically, or `null` for a group or a\nsequence.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "inputs": {
+          "description": "What the task reads; empty for a group or a sequence.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InputEntry"
+          }
+        },
+        "kind": {
+          "description": "What the entry is.",
+          "$ref": "#/$defs/TaskKind"
+        },
+        "labels": {
+          "description": "The task's `labels`; empty for a group or a sequence.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "description": "The task's name within the project: `build`, or `checks.lint` for a\nmember of a group.",
+          "type": "string"
+        },
+        "outputs": {
+          "description": "The paths the task declares as outputs.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "path": {
+          "description": "The project's directory, relative to the module root.",
+          "type": "string"
+        },
+        "project": {
+          "description": "The `name` of the project the task belongs to.",
+          "type": "string"
+        },
+        "requiresArguments": {
+          "description": "Whether the task cannot run without arguments (a parameter is\nrequired and has no default).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "project",
+        "name",
+        "path",
+        "kind",
+        "labels",
+        "dependsOn",
+        "inputs",
+        "outputs",
+        "requiresArguments"
+      ]
+    },
+    "TaskKind": {
+      "description": "What a task entry is.",
+      "oneOf": [
+        {
+          "description": "A command or an inline script.",
+          "type": "string",
+          "const": "task"
+        },
+        {
+          "description": "A set of tasks that run together.",
+          "type": "string",
+          "const": "group"
+        },
+        {
+          "description": "Tasks that run one after another.",
+          "type": "string",
+          "const": "sequence"
+        },
+        {
+          "description": "A script file cuenv discovered in a script directory.",
+          "type": "string",
+          "const": "script"
+        }
+      ]
+    }
+  }
+}

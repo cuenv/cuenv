@@ -287,6 +287,7 @@ const fn requires_async_runtime(cli: &cli::Cli) -> bool {
             | cli::Commands::Ps { .. }
             | cli::Commands::Restart { .. }
             | cli::Commands::Infrastructure { .. }
+            | cli::Commands::Query { .. }
             | cli::Commands::Cache { .. } => true,
             // Tools commands - download/activate need async, list is sync
             cli::Commands::Tools { subcommand } => match subcommand {
@@ -404,6 +405,7 @@ fn should_precheck_schema_cli_mismatch(command: &Command) -> bool {
 fn cue_module_command_path(command: &Command) -> Option<&str> {
     match command {
         Command::Info { path, .. } | Command::Audit { path, .. } => path.as_deref().or(Some(".")),
+        Command::Query(request) => Some(request.path.as_str()),
         Command::Version { .. }
         | Command::EnvRecover { .. }
         | Command::EnvPrint { .. }

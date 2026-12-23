@@ -106,6 +106,7 @@ impl CommandExecutor {
             Command::Completions { .. }
             | Command::Info { .. }
             | Command::Audit { .. }
+            | Command::Query(_)
             | Command::Fmt { .. }
             | Command::MigrateEnv { .. }
             | Command::ChangesetAdd { .. }

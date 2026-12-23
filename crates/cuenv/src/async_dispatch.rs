@@ -231,6 +231,7 @@ async fn execute_output_command(
             },
             json_format,
         )),
+        Command::Query(request) => Some(execute_query_command(request.clone()).await),
         command @ (Command::ChangesetAdd { .. }
         | Command::ChangesetStatus { .. }
         | Command::ChangesetFromCommits { .. }) => {
@@ -247,6 +248,20 @@ async fn execute_output_command(
             Some(execute_release_command(command, json_format).await)
         }
         _ => None,
+    }
+}
+
+/// Print what `cuenv query` found. The output is JSON whatever the format.
+async fn execute_query_command(request: commands::query::QueryRequest) -> Result<(), CliError> {
+    match commands::query::execute_query(request).await {
+        Ok(output) => {
+            cuenv_events::print_redacted(&output);
+            Ok(())
+        }
+        Err(error) => Err(CliError::eval_with_help(
+            format!("Query failed: {error}"),
+            "Check that you are in a CUE module with valid env.cue files",
+        )),
     }
 }
 

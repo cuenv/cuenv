@@ -1494,3 +1494,81 @@ impl MigrateCommands {
         }
     }
 }
+
+/// What `cuenv query` lists. The output is always JSON.
+#[derive(Subcommand, Debug, Clone)]
+pub enum QueryCommands {
+    /// List the projects of the module.
+    #[command(about = "List the projects of the module as JSON")]
+    Projects {
+        /// Path to a directory inside the module.
+        #[arg(
+            long,
+            short = 'p',
+            help = "Path to a directory inside the module",
+            default_value = "."
+        )]
+        path: String,
+        /// Name of the CUE package to evaluate.
+        #[arg(
+            long,
+            help = "Name of the CUE package to evaluate",
+            default_value = "cuenv"
+        )]
+        package: String,
+        /// Keep projects whose name matches this glob.
+        #[arg(long, help = "Keep projects whose name matches this glob")]
+        name: Option<String>,
+        /// Keep projects with a task the changed files affect.
+        #[arg(long, help = "Keep projects with a task the changed files affect")]
+        affected: bool,
+        /// Compare against this git ref (merge base with HEAD) instead of HEAD.
+        #[arg(
+            long,
+            requires = "affected",
+            help = "Compare against this git ref instead of uncommitted changes"
+        )]
+        from: Option<String>,
+    },
+    /// List the tasks of the module's projects.
+    #[command(about = "List the tasks of the module's projects as JSON")]
+    Tasks {
+        /// Path to a directory inside the module.
+        #[arg(
+            long,
+            short = 'p',
+            help = "Path to a directory inside the module",
+            default_value = "."
+        )]
+        path: String,
+        /// Name of the CUE package to evaluate.
+        #[arg(
+            long,
+            help = "Name of the CUE package to evaluate",
+            default_value = "cuenv"
+        )]
+        package: String,
+        /// Keep tasks of projects whose name matches this glob.
+        #[arg(long, help = "Keep tasks of projects whose name matches this glob")]
+        project: Option<String>,
+        /// Keep tasks with this label; repeat to require several.
+        #[arg(
+            long = "label",
+            help = "Keep tasks with this label; repeat to require several"
+        )]
+        labels: Vec<String>,
+        /// Keep tasks whose name matches this glob.
+        #[arg(long, help = "Keep tasks whose name matches this glob")]
+        name: Option<String>,
+        /// Keep tasks the changed files affect.
+        #[arg(long, help = "Keep tasks the changed files affect")]
+        affected: bool,
+        /// Compare against this git ref (merge base with HEAD) instead of HEAD.
+        #[arg(
+            long,
+            requires = "affected",
+            help = "Compare against this git ref instead of uncommitted changes"
+        )]
+        from: Option<String>,
+    },
+}
