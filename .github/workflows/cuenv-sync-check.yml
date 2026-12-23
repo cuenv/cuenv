@@ -61,6 +61,10 @@ on:
     - docs/design/specs/schema-coverage-matrix.md/**
     - docs/package.json
     - docs/package.json/**
+    - docs/public/schemas/query-projects.v1.schema.json
+    - docs/public/schemas/query-projects.v1.schema.json/**
+    - docs/public/schemas/query-tasks.v1.schema.json
+    - docs/public/schemas/query-tasks.v1.schema.json/**
     - docs/src/content/docs/agents/**
     - docs/src/content/docs/decisions/adrs/adr-0006-library-first-provider-system.mdx
     - docs/src/content/docs/decisions/adrs/adr-0006-library-first-provider-system.mdx/**
@@ -205,6 +209,10 @@ on:
     - docs/design/specs/schema-coverage-matrix.md/**
     - docs/package.json
     - docs/package.json/**
+    - docs/public/schemas/query-projects.v1.schema.json
+    - docs/public/schemas/query-projects.v1.schema.json/**
+    - docs/public/schemas/query-tasks.v1.schema.json
+    - docs/public/schemas/query-tasks.v1.schema.json/**
     - docs/src/content/docs/agents/**
     - docs/src/content/docs/decisions/adrs/adr-0006-library-first-provider-system.mdx
     - docs/src/content/docs/decisions/adrs/adr-0006-library-first-provider-system.mdx/**
