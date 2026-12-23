@@ -143,12 +143,24 @@ pub async fn execute_release_binaries(opts: ReleaseBinariesOptions) -> cuenv_cor
     let report = run_release_binaries(config, backends, phase).await?;
     ensure_publish_ran(phase, &report, prebuilt.as_deref())?;
 
-    Ok(format_release_binaries_output(&ReleaseBinariesOutput {
+    let output = format_release_binaries_output(&ReleaseBinariesOutput {
         dry_run,
         binary_name: &binary_name,
         release_version: &release_version,
         report: &report,
-    }))
+    });
+    succeeded(&report, output)
+}
+
+/// The report's summary when every backend published; an error carrying it
+/// when one did not, so the pipeline stage that ran the command fails and
+/// the stages that depend on it never start.
+fn succeeded(report: &ReleaseReport, output: String) -> cuenv_core::Result<String> {
+    if report.success {
+        Ok(output)
+    } else {
+        Err(cuenv_core::Error::configuration(output))
+    }
 }
 
 /// Where the bare binaries to publish are: `--dist`, else `dist` when the
@@ -571,6 +583,32 @@ mod tests {
         assert!(message.contains("dist/<target>/<binary>"), "{message}");
         // Other phases legitimately report no backend results.
         assert!(ensure_publish_ran(ReleasePhase::Package, &empty, None).is_ok());
+    }
+
+    #[test]
+    fn a_backend_that_failed_is_an_error_that_names_it() {
+        let mut report = ReleaseReport {
+            phase: ReleasePhase::Publish,
+            artifacts: Vec::new(),
+            backend_results: vec![cuenv_release::PublishResult::failure(
+                "github",
+                "upload refused",
+            )],
+            success: false,
+        };
+        let summary = format_release_binaries_output(&ReleaseBinariesOutput {
+            dry_run: cuenv_core::DryRun::No,
+            binary_name: "cuenv",
+            release_version: "1.2.3",
+            report: &report,
+        });
+        let error = succeeded(&report, summary).expect_err("a failed backend fails the command");
+        let message = error.to_string();
+        assert!(message.contains("github: upload refused"), "{message}");
+        assert!(message.contains("completed with errors"), "{message}");
+
+        report.success = true;
+        assert!(succeeded(&report, "ok".to_string()).is_ok());
     }
 
     #[test]
