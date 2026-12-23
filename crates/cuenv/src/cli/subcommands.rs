@@ -832,6 +832,29 @@ pub enum EnvCommands {
             default_value_t = OutputFormat::Env
         )]
         output_format: OutputFormat,
+        /// Print what this task receives.
+        #[arg(
+            long,
+            value_name = "TASK",
+            conflicts_with_all = ["exec", "shell"],
+            help = "Print the variables this task receives"
+        )]
+        task: Option<String>,
+        /// Print what this `cuenv exec` command receives.
+        #[arg(
+            long,
+            value_name = "COMMAND",
+            conflicts_with_all = ["task", "shell"],
+            help = "Print the variables `cuenv exec COMMAND` receives"
+        )]
+        exec: Option<String>,
+        /// Print what the shell receives.
+        #[arg(
+            long,
+            conflicts_with_all = ["task", "exec"],
+            help = "Print the variables the shell receives"
+        )]
+        shell: bool,
     },
     /// Load environment and execute hooks in background.
     #[command(about = "Load environment and execute hooks in background")]
