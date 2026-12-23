@@ -870,8 +870,8 @@ fn warn_about_unmatchable_inputs(changed: ChangedInputs<'_>, task_name: &str, no
                     "`..` inputs cannot be matched against changes, so this task always runs; \
                      they will be rejected once CUE-native cross-project task references ship \
                      (#611). Read the files through a file reference instead: {rewrite} (run \
-                     `cue mod get github.com/cuenv/cuenv` first if the pinned schema has no \
-                     `#Files`)"
+                     `cue mod get github.com/cuenv/cuenv@v1` first if the pinned schema has no \
+                     `#Files`, and delete the old `github.com/cuenv/cuenv@v0` line from `deps`)"
                 )
             }
             UnmatchablePattern::Absolute => "absolute inputs cannot be matched against changes, \

@@ -11,7 +11,7 @@ Commands that operate on a CUE module read the module's cuenv schema dependency
 from `cue.mod/module.cue` when one is present:
 
 ```cue
-deps: "github.com/cuenv/cuenv@v0": v: "v0.51.3"
+deps: "github.com/cuenv/cuenv@v1": v: "v1.0.0"
 ```
 
 If that schema dependency version differs from the running CLI version, cuenv
@@ -1164,7 +1164,9 @@ cuenv sync [OPTIONS] [SUBCOMMAND]
 
 `cuenv sync` does not update CUE module dependencies. Use `cue mod get
 github.com/cuenv/cuenv@<version>` when you want to change the schema dependency
-recorded in `cue.mod/module.cue`. The warning that the schema dependency and the CLI differ prints once per module and process, however many sync operations evaluate it. When the module cannot be evaluated, the first failure is kept for the rest of the run, and sync operations that fail the same way are reported once together (`[vcs, lock, codegen, ci, git-hooks] Error: ...`) instead of evaluating the module again for each.
+recorded in `cue.mod/module.cue`. Moving from the 0.x schema to 1.0 also means
+deleting the old `github.com/cuenv/cuenv@v0` entry (see
+[Schema Compatibility](/how-to/configure-a-project/#schema-compatibility)). The warning that the schema dependency and the CLI differ prints once per module and process, however many sync operations evaluate it. When the module cannot be evaluated, the first failure is kept for the rest of the run, and sync operations that fail the same way are reported once together (`[vcs, lock, codegen, ci, git-hooks] Error: ...`) instead of evaluating the module again for each.
 
 **Options:**
 
@@ -1527,6 +1529,14 @@ a workspace crate (the root one and each `apps/*/Cargo.lock`), and a draft of
 `docs/releases/X.Y.Z.md` grouped from the commits, with pull request links. Edit
 the draft before merging. `cuenv release check` verifies the result.
 
+A project that keeps `tests/schema-compat/testdata/stable/` (cuenv does; see
+[Stability](/reference/stability/)) gets two more edits in the release commit:
+the sections of `docs/releases/unreleased.md` (notes for adopters and the
+"Deprecations" entries, "None." when there are none) are added to the notes and
+the file is removed. When `docs/releases/X.Y.Z.md` already exists, `prepare` does not rewrite it: it adds the draft's blocks that the notes lack to the section of the same name (a missing section goes before "Deprecations"), leaves hand-written text alone, and adds a block only once, so running it again repeats nothing, and `tests/schema-compat/testdata/released/` is replaced by a copy of
+the stable fixtures named for the new version. `cuenv release check` fails when
+that copy is for another version or `unreleased.md` still exists.
+
 **Example:**
 
 ```bash
@@ -1632,6 +1642,8 @@ non-zero when any check fails:
 - the version in `[workspace.package]`, every internal `[workspace.dependencies]`
   entry, `Cargo.lock` and each `apps/*/Cargo.lock` agrees;
 - `docs/releases/<version>.md` exists, for projects that keep release notes there;
+- the CUE module path carries the release's major version (`@v1` for 1.x; no
+  suffix means v0), for projects that configure `release.backends.cue`;
 - `HEAD` is the tip of `origin/<default branch>` and the tag does not exist locally;
 - every workflow in `release.requiredWorkflows` has passed on the commit. GitHub
   is asked for the runs of `HEAD`, using `GITHUB_TOKEN` or `GH_TOKEN` when set.

@@ -66,6 +66,7 @@ const nimbusConfig = defineNimbusConfig({
           { label: "CUE schema", link: "/reference/cue-schema/" },
           { label: "Feature status", link: "/reference/features/" },
           { label: "Schema status", link: "/reference/schema/status/" },
+          { label: "Stability", link: "/reference/stability/" },
           { label: "Rust API", link: "/reference/rust-api/" },
           { label: "Examples", link: "/reference/examples/" },
         ],
