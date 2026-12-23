@@ -14,17 +14,26 @@ mod render;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use cuengine::ModuleEvalOptions;
 use cuenv_core::Result;
 use cuenv_core::lockfile::{LOCKFILE_NAME, Lockfile};
-use cuenv_core::module::TASK_FIELD;
 use cuenv_infrastructure::registry::ProviderSource;
-use cuenv_manifest::manifest::Project;
 
 use crate::commands::env_file;
 use crate::commands::infrastructure::types::{ImportScope, Module, import_status};
+use crate::commands::module_evaluation::{PathEvaluation, evaluate_path};
 
 use model::{AuditReport, NotEvaluated, ProjectAudit, ProviderEntry};
+
+/// The rendered report and whether any project in scope was not evaluated,
+/// so a caller can exit non-zero without parsing the report back out.
+#[derive(Debug, Clone)]
+pub struct AuditOutcome {
+    /// The rendered text or JSON, ready to print.
+    pub output: String,
+    /// Whether `not_evaluated` is non-empty: a partial result should never
+    /// be read as a clean one.
+    pub any_not_evaluated: bool,
+}
 
 /// Options for executing the audit command.
 #[derive(Clone, Copy, Debug)]
@@ -43,7 +52,7 @@ pub struct AuditOptions<'options> {
 ///
 /// Returns an error when `path` does not resolve to a directory inside a CUE
 /// module, or when no project evaluates at all.
-pub fn execute_audit(options: AuditOptions<'_>) -> Result<String> {
+pub fn execute_audit(options: AuditOptions<'_>) -> Result<AuditOutcome> {
     let effective_path = options.path.unwrap_or(".");
     let start_path = Path::new(effective_path).canonicalize().map_err(|e| {
         cuenv_core::Error::io_with_path(
@@ -97,15 +106,16 @@ pub fn execute_audit(options: AuditOptions<'_>) -> Result<String> {
             continue;
         }
 
-        let eval_options = ModuleEvalOptions {
-            recursive: false,
-            target_dir: Some(dir.to_string_lossy().to_string()),
-            task_field: Some(TASK_FIELD.to_string()),
-            ..Default::default()
-        };
-        let Ok(raw) = cuengine::evaluate_module(&module_root, options.package, Some(&eval_options))
-            .map_err(crate::commands::convert_engine_error)
-        else {
+        // Go through the same evaluation pipeline every other command uses:
+        // it enriches `dependsOn` entries with the `_name` that `Project`
+        // deserialization needs (among other enrichments), which a bare
+        // `cuengine::evaluate_module` call does not add.
+        let Ok(module_eval) = evaluate_path(PathEvaluation {
+            target_path: &dir,
+            package: options.package,
+            concrete_paths: Vec::new(),
+            export_paths: Vec::new(),
+        }) else {
             report.not_evaluated.push(NotEvaluated {
                 path: dir_rel,
                 reason: "failed to evaluate".to_string(),
@@ -114,14 +124,15 @@ pub fn execute_audit(options: AuditOptions<'_>) -> Result<String> {
             continue;
         };
 
-        let Some(instance) = raw
-            .instances
-            .get(".")
-            .or_else(|| raw.instances.values().next())
-        else {
+        let Some(instance) = module_eval.get(Path::new(&dir_rel)) else {
             continue;
         };
-        let Ok(project) = serde_json::from_value::<Project>(instance.clone()) else {
+        // A Base instance (no project `name`) holds config for projects
+        // beneath it to inherit; it is never itself something to run.
+        if instance.kind == cuenv_core::module::InstanceKind::Base {
+            continue;
+        }
+        let Ok(project) = instance.to_project() else {
             report.not_evaluated.push(NotEvaluated {
                 path: dir_rel,
                 reason: "evaluated, but its shape does not match cuenv's project schema"
@@ -135,7 +146,9 @@ pub fn execute_audit(options: AuditOptions<'_>) -> Result<String> {
         let mut runnable = collect::collect_runnable(&project, &lockfile_providers);
         runnable.hooks_approved =
             super::autosync::block_on(collect::hooks_approved(&dir, project.hooks.as_ref()))??;
-        let automatic = collect::collect_automatic(&project, instance);
+        runnable.scripts = collect::collect_scripts(&dir, &instance.value);
+        let automatic = collect::collect_automatic(&project, &instance.value);
+        let not_modeled = collect::not_modeled(&project);
 
         report.evaluated.push(ProjectAudit {
             path: dir_rel,
@@ -143,15 +156,22 @@ pub fn execute_audit(options: AuditOptions<'_>) -> Result<String> {
             vars,
             runnable,
             automatic,
+            not_modeled,
         });
     }
 
-    if options.json_output {
-        serde_json::to_string_pretty(&report)
-            .map_err(|e| cuenv_core::Error::configuration(format!("Failed to serialize JSON: {e}")))
+    let any_not_evaluated = !report.not_evaluated.is_empty();
+    let output = if options.json_output {
+        serde_json::to_string_pretty(&report).map_err(|e| {
+            cuenv_core::Error::configuration(format!("Failed to serialize JSON: {e}"))
+        })?
     } else {
-        Ok(render::render_text(&report))
-    }
+        render::render_text(&report)
+    };
+    Ok(AuditOutcome {
+        output,
+        any_not_evaluated,
+    })
 }
 
 fn provider_entry(source: &ProviderSource, lockfile: &Lockfile) -> ProviderEntry {
