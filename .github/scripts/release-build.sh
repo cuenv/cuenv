@@ -3,11 +3,7 @@ set -euo pipefail
 
 repo_root="$(pwd -P)"
 case "${CUENV_ARCH:-}:$(uname -s):$(uname -m)" in
-	linux-x64:Linux:x86_64)
-		interpreter="/lib64/ld-linux-x86-64.so.2"
-		;;
-	linux-arm64:Linux:x86_64 | linux-arm64:Linux:aarch64)
-		interpreter="/lib/ld-linux-aarch64.so.1"
+	linux-x64:Linux:x86_64 | linux-arm64:Linux:x86_64 | linux-arm64:Linux:aarch64)
 		;;
 	darwin-arm64:Darwin:arm64)
 		;;
@@ -23,7 +19,7 @@ if [[ -e "$output" || -L "$output" ]]; then
 	exit 1
 fi
 
-# The flake builds every release binary: zig against glibc 2.17 for Linux, a macOS 11
+# The flake builds every release binary: static musl for Linux, a macOS 11
 # build re-linked against the system libiconv for macOS, with the
 # dependencies in their own derivations so Cachix serves them across releases.
 # Each output's install check already ran `cuenv release verify`; the checks
@@ -33,35 +29,25 @@ binary="$out/bin/cuenv"
 
 if [[ "$CUENV_ARCH" == linux-* ]]; then
 	headers="$(readelf --wide --program-headers "$binary")"
-	dynamic="$(readelf --wide --dynamic "$binary")"
-	if [[ "$headers" != *"[Requesting program interpreter: $interpreter]"* ]]; then
-		echo "Release binary does not use the expected system interpreter: $interpreter" >&2
+	dynamic="$(readelf --wide --dynamic "$binary" 2>/dev/null || true)"
+	# A static musl executable asks for no loader and no shared library.
+	if [[ "$headers" == *"Requesting program interpreter"* ]]; then
+		echo "Release binary requests a program interpreter; it must be static" >&2
+		exit 1
+	fi
+	if [[ "$dynamic" == *"(NEEDED)"* ]]; then
+		echo "Release binary needs shared libraries; it must be static" >&2
 		exit 1
 	fi
 	if [[ "$headers$dynamic" == *"/nix/store/"* ]]; then
 		echo "Release binary references a Nix store runtime dependency" >&2
 		exit 1
 	fi
-	versions="$(readelf --wide --version-info "$binary" | grep -oE 'GLIBC_[[:alnum:]_.]+' | sort -u)"
-	if [[ -z "$versions" ]]; then
-		echo "Could not determine the release binary's glibc requirements" >&2
-		exit 1
-	fi
-	while IFS= read -r version; do
-		if [[ ! "$version" =~ ^GLIBC_([0-9]+\.[0-9]+(\.[0-9]+)*)$ ]]; then
-			echo "Unexpected glibc requirement: $version" >&2
-			exit 1
-		fi
-		if [[ "$(printf '%s\n' "${BASH_REMATCH[1]}" 2.17 | sort -V | tail -n 1)" != 2.17 ]]; then
-			echo "Release binary requires $version, above glibc 2.17" >&2
-			exit 1
-		fi
-	done <<< "$versions"
 	if [[ "$CUENV_ARCH:$(uname -m)" == linux-arm64:x86_64 ]]; then
 		# A cross-compiled binary can't run on this host, so emulate it.
-		runner=(qemu-aarch64 "${CUENV_RELEASE_ARM64_LOADER:?Missing Nix ARM glibc loader}" --library-path "${CUENV_RELEASE_ARM64_GLIBC_LIB:?Missing Nix ARM glibc library path}")
+		runner=(qemu-aarch64)
 	else
-		runner=("${CUENV_RELEASE_LOADER:?Missing Nix glibc loader}" --library-path "${CUENV_RELEASE_GLIBC_LIB:?Missing Nix glibc library path}")
+		runner=()
 	fi
 else
 	# otool prints the file's own path first; only its contents matter.

@@ -302,6 +302,11 @@ subprocess. Without it the root is `cuenv` under your platform's cache
 directory (`~/.cache` on Linux, `~/Library/Caches` on macOS). Only a platform
 with no cache directory falls back to `<project>/.cuenv-cache`.
 
+The cache grows until it is trimmed. `CUENV_CACHE_MAX_SIZE` and
+`CUENV_CACHE_MAX_AGE` make `cuenv task` and `cuenv ci` trim it themselves, at most
+once a day; see [Keep the local cache within a size and an
+age](/how-to/remote-cache/#keep-the-local-cache-within-a-size-and-an-age).
+
 ## Dependencies & Parallelism
 
 A `Makefile` makes you spell out ordering by hand, re-runs everything every time, and runs serially unless you remember `-j`:

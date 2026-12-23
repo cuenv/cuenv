@@ -7,28 +7,42 @@ The official cuenv VSCode extension adds IDE integration for managing environmen
 
 ## Status
 
-The extension lives in the repository at [`integrations/vscode`](https://github.com/cuenv/cuenv/tree/main/integrations/vscode) at version `0.0.0-dev`. It is in development and has no release: no GitHub release carries a `.vsix` file.
+The extension lives in the repository at [`integrations/vscode`](https://github.com/cuenv/cuenv/tree/main/integrations/vscode). Each cuenv release publishes it to the VS Code Marketplace as `cuenv.cuenv-vscode`, at the release's version, from the `vscode.publish` task of the `release` pipeline in `env.cue`. No `.vsix` file is attached to the GitHub release.
 
-A listing named `cuenv.cuenv-vscode` exists on the VS Code Marketplace, but it was last updated in December 2025 (version 0.15.7). It is not built from the current source and has not been checked against current cuenv releases, so do not rely on it. Whether it will be updated or withdrawn has not been decided.
+The Marketplace listing is still at 0.15.7, from December 2025, because publishing stopped when the release workflow was regenerated in that month. It resumes with the first release after 0.94.0. Until then, install the extension from source.
 
-The features below describe the in-repo source. For editing `env.cue` today, use CUE language support, as [Editor setup](/how-to/editor-setup/) describes.
+The extension reads `cuenv task --output json`, `cuenv env list --output json` and `cuenv env print --output json`. Completion of task references offers the tasks of the current project only: cuenv has no workspace-wide task listing.
 
 ## Installation
+
+### From the VS Code Marketplace
+
+Once a release has published it, search for "Cuenv" in the Extensions panel, or:
+
+```bash
+code --install-extension cuenv.cuenv-vscode
+```
+
+### From source
 
 Build and install it from a clone of the repository:
 
 ```bash
 git clone https://github.com/cuenv/cuenv.git
-cd cuenv/integrations/vscode
+cd cuenv
 
-# Install dev dependencies, bundle, and package a local .vsix
+# Install dependencies, then test, bundle and package a local .vsix
 bun install
+cd integrations/vscode
+bun run test
 bun run bundle
 bun run package
 
 # Install the locally built extension
 code --install-extension cuenv-vscode-0.0.0-dev.vsix
 ```
+
+`cuenv task vscode.package` does the same from the repository root, at the workspace version, and writes `dist/vscode/cuenv-vscode-<version>.vsix`. Every pull request and the release dry run run it, so a broken extension build fails before a release.
 
 ## Requirements
 

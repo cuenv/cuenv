@@ -140,9 +140,8 @@ export function activate(context: vscode.ExtensionContext) {
         })
     );
 
-    // Refresh Action (also invalidates task completion cache)
+    // Refresh Action
     const refreshAction = () => {
-        client.invalidateTaskCache();
         taskProvider.refresh();
         envProvider.refresh();
         variableProvider.refresh();

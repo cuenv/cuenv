@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { CuenvClient } from '../client';
+import { taskDescription } from '../taskModel';
 import { CuenvTask } from '../types';
 
 interface TaskNode {
@@ -96,7 +97,7 @@ export class TaskTreeItem extends vscode.TreeItem {
         this.contextValue = node.task ? 'task' : 'group';
         
         if (node.task) {
-            const desc = node.task.definition?.description || node.task.description;
+            const desc = taskDescription(node.task);
             this.description = desc;
             this.tooltip = `${node.fullPath}${desc ? ': ' + desc : ''}`;
             

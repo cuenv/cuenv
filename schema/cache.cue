@@ -18,8 +18,20 @@ package schema
 
 // Local on-disk cache settings.
 #LocalCache: {
-	// Default maximum size for `cuenv cache gc` (e.g., "20GiB", "5GB").
+	// Largest the local cache may grow (e.g., "20GiB", "5GB"). Default size
+	// limit for `cuenv cache gc`, and the size limit of the automatic cleanup
+	// that `cuenv task` and `cuenv ci` run once a day.
+	//
+	// The automatic cleanup applies this only when $CUENV_CACHE_DIR names a
+	// cache that belongs to the project; the per-user cache is shared by every
+	// project, so there the limit comes from $CUENV_CACHE_MAX_SIZE.
 	maxSize?: string
+
+	// Longest an entry stays in the local cache without being used (e.g.,
+	// "30d", "12h", "2w"). Default age limit for `cuenv cache gc`, and the age
+	// limit of the automatic cleanup, under the same rule as `maxSize`
+	// ($CUENV_CACHE_MAX_AGE for the per-user cache).
+	maxAge?: string
 }
 
 // Transport protocol spoken by a remote cache server.

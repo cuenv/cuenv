@@ -1,9 +1,11 @@
 // -*- mode: Bluespec; -*-
 //
 // Local cache maintenance against concurrent task use: `cuenv cache gc`,
-// `prune` and `verify --repair` (crates/cas/src/maintenance.rs) while tasks
-// look up, materialize, write blobs and commit action-cache entries
-// (crates/task-exec/src/executor.rs, crates/cas/src/{cas,action_cache}.rs).
+// `prune` and `verify --repair` (crates/cas/src/maintenance.rs), and the
+// automatic pass the same gc makes after `cuenv task` and `cuenv ci`
+// (crates/cas/src/budget.rs), while tasks look up, materialize, write blobs
+// and commit action-cache entries (crates/task-exec/src/executor.rs,
+// crates/cas/src/{cas,action_cache}.rs).
 //
 // The protocol under test is one advisory lock file, `.maintenance.lock`:
 //   - a task takes it SHARED for a whole cache transaction (lookup plus
@@ -11,8 +13,14 @@
 //     background publish that reads the blobs again), without waiting;
 //   - maintenance takes it EXCLUSIVE without waiting, and fails with "local
 //     cache is busy" when any shared holder exists;
-//   - maintenance deletes the blobs no surviving action entry references,
-//     except blobs written inside the grace window.
+//   - maintenance deletes action entries first, one at a time, and then the
+//     blobs no entry still on disk references, except blobs written inside
+//     the grace window. That order is what makes a pass safe to cut off
+//     anywhere: by a crash, by `kill`, or by the automatic pass's time limit
+//     (it stops deleting at 5 s and leaves the rest for the next pass);
+//   - an age limit counts from the entry's last use: a local hit sets the
+//     entry's modification time (best effort, when it is over an hour stale),
+//     inside the shared-lock transaction of the lookup.
 //
 // Two action entries share blob 1 (entry 1 names {1}, entry 2 names {1, 2}),
 // so reference counting after an eviction is exercised.
@@ -25,7 +33,20 @@
 // - A transaction that cannot get the shared lock (maintenance running)
 //   does not touch the cache: the executor logs "cache transaction
 //   unavailable" and runs the task uncached.
-// - Evictions (max age, size budget) are an arbitrary subset of entries.
+// - A size-budget eviction is an arbitrary subset of entries. An age
+//   eviction is an arbitrary subset of the entries whose modification time is
+//   older than the limit (`stale`): maintenance skips the others, and may
+//   skip stale ones (the grace window, the time limit).
+// - `age_tick` is time passing: every entry on disk is now older than the age
+//   limit by its modification time. `recent` is the truth the code cannot see
+//   directly: the entries that were used (hit or written) since the last
+//   tick. A pass must never age-evict one of those.
+// - Stopping early (the time limit) and dying (a crash) both end a pass
+//   between two of its deletions and release the lock; the model has the
+//   crash anywhere, and the time limit's one extra move (stop deleting
+//   entries but still sweep blobs).
+// - Two passes may start at once: the second finds the lock held and does
+//   nothing, so passes never overlap.
 //
 // Check (about 1 s):
 //   quint verify cache_maintenance.qnt --backend=tlc --tlc-config=tlc.json --invariants safety
@@ -35,8 +56,15 @@
 //   blob write and around the commit, not across the transaction. GC runs
 //   between the blob writes and the commit, deletes the unreferenced blobs
 //   once the grace window ends, and the commit then names deleted blobs.
-// - GC_LOCKED = false: maintenance runs without the exclusive lock.
+// - GC_LOCKED = false: maintenance runs without the exclusive lock (two
+//   passes overlap: `onePassAtATime`; one overlaps a task: `lockExcludes`).
 // - READ_LOCKED = false: a hit is materialized without the shared lock.
+// - TOUCH_ON_HIT = false: a hit does not refresh the entry's modification
+//   time (the bug fixed in #894). An entry used after the last tick is still
+//   stale, so an age pass evicts it: `ageSparesRecentUse` fails.
+// - ENTRIES_FIRST = false: blobs are swept before the entries that name them
+//   are deleted. A pass cut off between the two leaves entries naming
+//   missing blobs: `noDanglingEntry` fails.
 //
 // Model checking of a finite instance, not a proof for all sizes.
 module cache_maintenance {
@@ -49,7 +77,10 @@ module cache_maintenance {
   pure val LOCK_SCOPE = "transaction"
   pure val GC_LOCKED = true
   pure val READ_LOCKED = true
-  pure val GC_RUNS = 2
+  pure val TOUCH_ON_HIT = true
+  pure val ENTRIES_FIRST = true
+  pure val GC_RUNS = 1          // passes per maintenance process
+  pure val GC_IDS = Set(1, 2)
 
   type Task = {
     kind: str,            // "writer" | "reader"
@@ -60,9 +91,10 @@ module cache_maintenance {
   }
 
   type Gc = {
-    pc: str,              // "idle" | "locked" | "snapshot" | "sweep" | "done"
+    pc: str,              // "idle" | "snapshot" | "evict" | "sweep"
     runs: int,
-    kept: Set[int],       // blobs the snapshot says survive
+    planned: Set[int],    // entries still to delete
+    ageVictims: Set[int], // entries this pass chose to evict by age
     victims: Set[int],    // blobs still to delete
   }
 
@@ -72,10 +104,24 @@ module cache_maintenance {
   var shared: int                     // shared lock holders
   var exclusive: bool
   var tasks: int -> Task
-  var gc: Gc
+  var gcs: int -> Gc
   var missedRead: bool                // a reader found a blob it had checked gone
+  var stale: Set[int]                 // entries whose mtime is older than the age limit
+  var recent: Set[int]                // entries used since the last age_tick (ground truth)
 
   pure val TASK_IDS = Set(1, 2, 3)
+
+  // One no-change action per variable: a step names the ones it leaves alone.
+  action keep_blobs = blobs' = blobs
+  action keep_fresh = fresh' = fresh
+  action keep_entries = entries' = entries
+  action keep_shared = shared' = shared
+  action keep_exclusive = exclusive' = exclusive
+  action keep_tasks = tasks' = tasks
+  action keep_gcs = gcs' = gcs
+  action keep_missedRead = missedRead' = missedRead
+  action keep_stale = stale' = stale
+  action keep_recent = recent' = recent
 
   action init = all {
     blobs' = Set(), fresh' = Set(), entries' = Set(),
@@ -85,8 +131,9 @@ module cache_maintenance {
       2 -> { kind: "writer", act: 1, pc: "idle", todo: refs(1), toRead: Set() },
       3 -> { kind: "reader", act: 2, pc: "idle", todo: Set(), toRead: Set() },
     ),
-    gc' = { pc: "idle", runs: 0, kept: Set(), victims: Set() },
+    gcs' = GC_IDS.mapBy(_ => { pc: "idle", runs: 0, planned: Set(), ageVictims: Set(), victims: Set() }),
     missedRead' = false,
+    stale' = Set(), recent' = Set(),
   }
 
   pure def canShare(ex: bool): bool = not(ex)
@@ -99,9 +146,9 @@ module cache_maintenance {
     any {
       // Writer: take the shared lock (once, or per operation).
       all { k.kind == "writer", k.pc == "idle", canShare(exclusive),
-        shared' = shared + 1, exclusive' = exclusive,
+        shared' = shared + 1,
         tasks' = tasks.set(t, { ...k, pc: "writing" }),
-        blobs' = blobs, fresh' = fresh, entries' = entries, gc' = gc, missedRead' = missedRead },
+        keep_blobs, keep_fresh, keep_entries, keep_exclusive, keep_gcs, keep_missedRead, keep_stale, keep_recent },
 
       // Writer: put one blob (LocalCas::put_*), still holding the lock.
       all { k.kind == "writer", k.pc == "writing", k.todo != Set(),
@@ -112,42 +159,48 @@ module cache_maintenance {
           shared' = if (per) shared - 1 else shared,
           tasks' = tasks.set(t, { ...k, todo: k.todo.exclude(Set(b)),
                                   pc: if (per) "between" else "writing" }),
-          exclusive' = exclusive, entries' = entries, gc' = gc, missedRead' = missedRead,
+          keep_entries, keep_exclusive, keep_gcs, keep_missedRead, keep_stale, keep_recent,
         } },
 
       // per_op: re-take the lock for the next call.
       all { k.kind == "writer", k.pc == "between", canShare(exclusive),
-        shared' = shared + 1, exclusive' = exclusive,
+        shared' = shared + 1,
         tasks' = tasks.set(t, { ...k, pc: "writing" }),
-        blobs' = blobs, fresh' = fresh, entries' = entries, gc' = gc, missedRead' = missedRead },
+        keep_blobs, keep_fresh, keep_entries, keep_exclusive, keep_gcs, keep_missedRead, keep_stale, keep_recent },
 
-      // Writer: LocalActionCache::update commits the entry, then releases.
+      // Writer: LocalActionCache::update commits the entry (a fresh
+      // modification time: it is in use now), then releases.
       all { k.kind == "writer", k.pc == "writing", k.todo == Set(),
         entries' = entries.union(Set(k.act)),
+        stale' = stale.exclude(Set(k.act)),
+        recent' = recent.union(Set(k.act)),
         shared' = if (per) shared else shared - 1,
         tasks' = tasks.set(t, { ...k, pc: if (per) "commit_locked" else "done" }),
-        blobs' = blobs, fresh' = fresh, exclusive' = exclusive, gc' = gc, missedRead' = missedRead },
+        keep_blobs, keep_fresh, keep_exclusive, keep_gcs, keep_missedRead },
       all { k.kind == "writer", k.pc == "commit_locked",
         shared' = shared - 1,
         tasks' = tasks.set(t, { ...k, pc: "done" }),
-        blobs' = blobs, fresh' = fresh, entries' = entries, exclusive' = exclusive,
-        gc' = gc, missedRead' = missedRead },
+        keep_blobs, keep_fresh, keep_entries, keep_exclusive, keep_gcs, keep_missedRead, keep_stale, keep_recent },
 
       // Reader: shared lock, then lookup. A miss ends the transaction.
       all { k.kind == "reader", k.pc == "idle",
         or { not(READ_LOCKED), canShare(exclusive) },
-        shared' = if (READ_LOCKED) shared + 1 else shared, exclusive' = exclusive,
+        shared' = if (READ_LOCKED) shared + 1 else shared,
         tasks' = tasks.set(t, { ...k, pc: "lookup" }),
-        blobs' = blobs, fresh' = fresh, entries' = entries, gc' = gc, missedRead' = missedRead },
+        keep_blobs, keep_fresh, keep_entries, keep_exclusive, keep_gcs, keep_missedRead, keep_stale, keep_recent },
       all { k.kind == "reader", k.pc == "lookup",
         val hit = entries.contains(k.act)
         // missing_blobs: a hit whose blobs are not all present is a miss.
         val complete = refs(k.act).forall(b => blobs.contains(b))
+        val served = hit and complete
         all {
-          tasks' = tasks.set(t, if (hit and complete) { ...k, pc: "reading", toRead: refs(k.act) }
+          tasks' = tasks.set(t, if (served) { ...k, pc: "reading", toRead: refs(k.act) }
                                 else { ...k, pc: "release" }),
-          shared' = shared, exclusive' = exclusive, blobs' = blobs, fresh' = fresh,
-          entries' = entries, gc' = gc, missedRead' = missedRead,
+          // A served hit marks the entry as used (LocalActionCache::lookup),
+          // inside this transaction. The mark is what the age limit reads.
+          recent' = if (served) recent.union(Set(k.act)) else recent,
+          stale' = if (served and TOUCH_ON_HIT) stale.exclude(Set(k.act)) else stale,
+          keep_blobs, keep_fresh, keep_entries, keep_shared, keep_exclusive, keep_gcs, keep_missedRead,
         } },
       // materialize_outputs: read each blob; one that vanished is a failure.
       all { k.kind == "reader", k.pc == "reading", k.toRead != Set(),
@@ -155,78 +208,124 @@ module cache_maintenance {
         all {
           tasks' = tasks.set(t, { ...k, toRead: k.toRead.exclude(Set(b)) }),
           missedRead' = (missedRead or not(blobs.contains(b))),
-          shared' = shared, exclusive' = exclusive, blobs' = blobs, fresh' = fresh,
-          entries' = entries, gc' = gc,
+          keep_blobs, keep_fresh, keep_entries, keep_shared, keep_exclusive, keep_gcs, keep_stale, keep_recent,
         } },
       all { k.kind == "reader", k.pc == "reading", k.toRead == Set(),
         tasks' = tasks.set(t, { ...k, pc: "release" }),
-        shared' = shared, exclusive' = exclusive, blobs' = blobs, fresh' = fresh,
-        entries' = entries, gc' = gc, missedRead' = missedRead },
+        keep_blobs, keep_fresh, keep_entries, keep_shared, keep_exclusive, keep_gcs, keep_missedRead, keep_stale, keep_recent },
       all { k.kind == "reader", k.pc == "release",
         shared' = if (READ_LOCKED) shared - 1 else shared,
         tasks' = tasks.set(t, { ...k, pc: "done" }),
-        exclusive' = exclusive, blobs' = blobs, fresh' = fresh, entries' = entries,
-        gc' = gc, missedRead' = missedRead },
+        keep_blobs, keep_fresh, keep_entries, keep_exclusive, keep_gcs, keep_missedRead, keep_stale, keep_recent },
     }
   }
 
   // ---- maintenance ---------------------------------------------------------
 
-  action gc_step: bool = any {
-    // try_lock_cache_exclusively: no waiting; a holder makes it fail.
-    all { gc.pc == "idle", gc.runs < GC_RUNS,
-      or { not(GC_LOCKED), and { shared == 0, not(exclusive) } },
-      exclusive' = if (GC_LOCKED) true else exclusive, shared' = shared,
-      gc' = { ...gc, pc: "snapshot", runs: gc.runs + 1 },
-      blobs' = blobs, fresh' = fresh, entries' = entries, tasks' = tasks, missedRead' = missedRead },
-
-    // Index entries, evict an arbitrary subset, resolve what survives.
-    all { gc.pc == "snapshot",
-      nondet evicted = entries.powerset().oneOf()
-      val surviving = entries.exclude(evicted)
-      val kept = surviving.fold(Set(), (acc, a) => acc.union(refs(a)))
-      all {
-        entries' = surviving,
-        gc' = { ...gc, pc: "sweep", kept: kept,
-                victims: blobs.filter(b => not(kept.contains(b)) and not(fresh.contains(b))) },
-        blobs' = blobs, fresh' = fresh, shared' = shared, exclusive' = exclusive,
-        tasks' = tasks, missedRead' = missedRead,
-      } },
-
-    // Sweep: delete one victim at a time, from the snapshot.
-    all { gc.pc == "sweep", gc.victims != Set(),
-      nondet b = gc.victims.oneOf()
-      all {
-        blobs' = blobs.exclude(Set(b)),
-        gc' = { ...gc, victims: gc.victims.exclude(Set(b)) },
-        fresh' = fresh, entries' = entries, shared' = shared, exclusive' = exclusive,
-        tasks' = tasks, missedRead' = missedRead,
-      } },
-    all { gc.pc == "sweep", gc.victims == Set(),
-      gc' = { ...gc, pc: "idle" },
-      exclusive' = if (GC_LOCKED) false else exclusive,
-      blobs' = blobs, fresh' = fresh, entries' = entries, shared' = shared,
-      tasks' = tasks, missedRead' = missedRead },
+  // The blobs no entry that stays on disk names, outside the grace window.
+  pure def sweepable(entriesLeft: Set[int], onDisk: Set[int], fresh: Set[int]): Set[int] = {
+    val named = entriesLeft.fold(Set(), (acc, a) => acc.union(refs(a)))
+    onDisk.filter(b => not(named.contains(b)) and not(fresh.contains(b)))
   }
 
-  // The grace window ends for every blob.
+  action gc_step(g: int): bool = {
+    val m = gcs.get(g)
+    any {
+      // try_lock_cache_exclusively: no waiting; a holder makes it fail.
+      all { m.pc == "idle", m.runs < GC_RUNS,
+        or { not(GC_LOCKED), and { shared == 0, not(exclusive) } },
+        exclusive' = if (GC_LOCKED) true else exclusive,
+        gcs' = gcs.set(g, { ...m, pc: "snapshot", runs: m.runs + 1 }),
+        keep_blobs, keep_fresh, keep_entries, keep_shared, keep_tasks, keep_missedRead, keep_stale, keep_recent },
+
+      // Index entries and blobs; choose what to evict. Size: any subset.
+      // Age: a subset of the stale entries. Then the first phase begins: the
+      // entries (the code) or the blobs (the ENTRIES_FIRST = false mutation).
+      all { m.pc == "snapshot",
+        nondet bySize = entries.powerset().oneOf()
+        nondet byAge = stale.intersect(entries).powerset().oneOf()
+        val planned = bySize.union(byAge)
+        all {
+          gcs' = gcs.set(g, { ...m, planned: planned, ageVictims: byAge,
+                              pc: if (ENTRIES_FIRST) "evict" else "sweep",
+                              victims: if (ENTRIES_FIRST) Set()
+                                       else sweepable(entries.exclude(planned), blobs, fresh) }),
+          keep_blobs, keep_fresh, keep_entries, keep_shared, keep_exclusive, keep_tasks, keep_missedRead, keep_stale, keep_recent,
+        } },
+
+      // Delete one planned entry (remove_file on ac/...).
+      all { m.pc == "evict", m.planned != Set(),
+        nondet a = m.planned.oneOf()
+        all {
+          entries' = entries.exclude(Set(a)),
+          gcs' = gcs.set(g, { ...m, planned: m.planned.exclude(Set(a)) }),
+          keep_blobs, keep_fresh, keep_shared, keep_exclusive, keep_tasks, keep_missedRead, keep_stale, keep_recent,
+        } },
+      // The entries are gone (or, blobs first, this is the second phase):
+      // the blob sweep begins from what is on disk now.
+      all { m.pc == "evict", m.planned == Set(), ENTRIES_FIRST,
+        gcs' = gcs.set(g, { ...m, pc: "sweep",
+                            victims: sweepable(entries, blobs, fresh) }),
+        keep_blobs, keep_fresh, keep_entries, keep_shared, keep_exclusive, keep_tasks, keep_missedRead, keep_stale, keep_recent },
+      // The time limit reached the entry phase: the entries not yet deleted
+      // stay, and so do the blobs they name. The sweep goes on without them.
+      all { m.pc == "evict", m.planned != Set(), ENTRIES_FIRST,
+        gcs' = gcs.set(g, { ...m, planned: Set(), pc: "sweep",
+                            victims: sweepable(entries, blobs, fresh) }),
+        keep_blobs, keep_fresh, keep_entries, keep_shared, keep_exclusive, keep_tasks, keep_missedRead, keep_stale, keep_recent },
+
+      // Sweep: delete one victim at a time, from the snapshot.
+      all { m.pc == "sweep", m.victims != Set(),
+        nondet b = m.victims.oneOf()
+        all {
+          blobs' = blobs.exclude(Set(b)),
+          gcs' = gcs.set(g, { ...m, victims: m.victims.exclude(Set(b)) }),
+          keep_fresh, keep_entries, keep_shared, keep_exclusive, keep_tasks, keep_missedRead, keep_stale, keep_recent,
+        } },
+      // Blobs first (mutation): then the entries.
+      all { m.pc == "sweep", m.victims == Set(), not(ENTRIES_FIRST),
+        gcs' = gcs.set(g, { ...m, pc: "evict" }),
+        keep_blobs, keep_fresh, keep_entries, keep_shared, keep_exclusive, keep_tasks, keep_missedRead, keep_stale, keep_recent },
+      // Done: release the lock.
+      all { m.pc == "sweep", m.victims == Set(), ENTRIES_FIRST,
+        gcs' = gcs.set(g, { ...m, pc: "idle", planned: Set(), ageVictims: Set() }),
+        exclusive' = if (GC_LOCKED) false else exclusive,
+        keep_blobs, keep_fresh, keep_entries, keep_shared, keep_tasks, keep_missedRead, keep_stale, keep_recent },
+      all { m.pc == "evict", m.planned == Set(), not(ENTRIES_FIRST),
+        gcs' = gcs.set(g, { ...m, pc: "idle", planned: Set(), ageVictims: Set() }),
+        exclusive' = if (GC_LOCKED) false else exclusive,
+        keep_blobs, keep_fresh, keep_entries, keep_shared, keep_tasks, keep_missedRead, keep_stale, keep_recent },
+
+      // The process dies, or the time limit ends the pass, between any two
+      // steps: the operating system drops the lock, the rest is not done.
+      all { m.pc != "idle",
+        gcs' = gcs.set(g, { ...m, pc: "idle", planned: Set(), ageVictims: Set(), victims: Set() }),
+        exclusive' = if (GC_LOCKED) false else exclusive,
+        keep_blobs, keep_fresh, keep_entries, keep_shared, keep_tasks, keep_missedRead, keep_stale, keep_recent },
+    }
+  }
+
+  // Time passes: every entry on disk is now older than the age limit by its
+  // modification time, and none has been used since. The grace window of
+  // every blob ends.
   action tick = all {
     fresh' = Set(),
-    blobs' = blobs, entries' = entries, shared' = shared, exclusive' = exclusive,
-    tasks' = tasks, gc' = gc, missedRead' = missedRead,
+    stale' = entries,
+    recent' = Set(),
+    keep_blobs, keep_entries, keep_shared, keep_exclusive, keep_tasks, keep_gcs, keep_missedRead,
   }
 
   action quiescent = all {
     TASK_IDS.forall(t => tasks.get(t).pc == "done"),
-    gc.runs == GC_RUNS, gc.pc == "idle",
-    blobs' = blobs, fresh' = fresh, entries' = entries, shared' = shared,
-    exclusive' = exclusive, tasks' = tasks, gc' = gc, missedRead' = missedRead,
+    GC_IDS.forall(g => gcs.get(g).runs == GC_RUNS and gcs.get(g).pc == "idle"),
+    keep_blobs, keep_fresh, keep_entries, keep_shared, keep_exclusive, keep_tasks, keep_gcs, keep_missedRead, keep_stale, keep_recent,
   }
 
   action step = any {
     nondet t = TASK_IDS.oneOf()
     task_step(t),
-    gc_step,
+    nondet g = GC_IDS.oneOf()
+    gc_step(g),
     tick,
     quiescent,
   }
@@ -234,7 +333,8 @@ module cache_maintenance {
   // ---- properties ----------------------------------------------------------
 
   // A committed action entry names only blobs on disk: a later hit never
-  // finds the cache holding less than the entry promises.
+  // finds the cache holding less than the entry promises. This holds between
+  // any two deletions of a pass, so a pass may stop anywhere.
   val noDanglingEntry = entries.forall(a => refs(a).forall(b => blobs.contains(b)))
 
   // A hit that passed missing_blobs never fails mid-materialization.
@@ -243,11 +343,24 @@ module cache_maintenance {
   // The lock is exclusive: never a shared holder beside maintenance.
   val lockExcludes = not(exclusive and shared > 0)
 
-  val safety = and { noDanglingEntry, noMissedRead, lockExcludes }
+  // Two maintenance passes never run at once: at most one is past its start.
+  val onePassAtATime =
+    GC_IDS.filter(g => gcs.get(g).pc != "idle").size() <= 1
+
+  // An age pass never evicts an entry that was used since the age limit last
+  // elapsed: the pass reads the entry's modification time, so a hit must have
+  // refreshed it.
+  val ageSparesRecentUse =
+    GC_IDS.forall(g => gcs.get(g).ageVictims.intersect(recent) == Set())
+
+  val safety = and { noDanglingEntry, noMissedRead, lockExcludes, onePassAtATime,
+                     ageSparesRecentUse }
 
   // ---- witnesses (each expected to be VIOLATED) ----------------------------
 
-  // Non-vacuity: a reader can get a hit, and GC can delete a blob.
+  // Non-vacuity: a reader can get a hit, GC can delete a blob, an age pass can
+  // choose a victim, and a pass can be cut off with entries left to delete.
   val neverHit = TASK_IDS.forall(t => tasks.get(t).pc != "reading")
-  val neverSweeps = not(gc.pc == "sweep" and gc.victims != Set())
+  val neverSweeps = GC_IDS.forall(g => not(gcs.get(g).pc == "sweep" and gcs.get(g).victims != Set()))
+  val neverAgeEvicts = GC_IDS.forall(g => gcs.get(g).ageVictims == Set())
 }

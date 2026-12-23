@@ -642,6 +642,11 @@ async fn real_main(events: Option<TaskEvents>) -> Result<(), CliError> {
     ))
     .await;
 
+    // The command's output is printed and its verdict is decided. If it used
+    // the cache and a size or age limit is set, trim the cache now, within a
+    // few seconds. Nothing in here can change either.
+    cuenv_task_exec::cache_budget::run_noted().await;
+
     // Signal renderers to finish processing and exit gracefully
     cuenv_events::emit_shutdown!();
 

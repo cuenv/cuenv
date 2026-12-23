@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { CuenvClient } from '../client';
+import { taskDependencies } from '../taskModel';
 import { CuenvTask } from '../types';
 
 export class GraphWebview {
@@ -58,12 +59,10 @@ export class GraphWebview {
             // Add click event
             nodes.push(`click ${id} callTask`);
 
-            if (task.definition.dependsOn) {
-                task.definition.dependsOn.forEach(dep => {
-                    const depId = dep.replace(/\./g, '_').replace(/:/g, '_');
-                    edges.push(`${depId} --> ${id}`);
-                });
-            }
+            taskDependencies(task).forEach(dep => {
+                const depId = dep.replace(/\./g, '_').replace(/:/g, '_');
+                edges.push(`${depId} --> ${id}`);
+            });
         });
 
         const mermaidDef = `
