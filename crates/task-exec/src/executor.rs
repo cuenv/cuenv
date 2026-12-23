@@ -679,12 +679,11 @@ impl TaskExecutor {
         }
         // A policy on one of them names the task as its own project does.
         let own_name = ExternalTaskName::parse(name).map_or(name, |external| external.task);
-        let (task_env, secrets) = super::env::resolve_task_env_withheld(
-            own_name,
-            &task.env,
-            environment.withheld_names(),
-        )
-        .await?;
+        // A scoped value is selected with what the task's own variables were.
+        let pulled = super::env::select_scoped(own_name, &task.env, environment.scope())?;
+        let (task_env, secrets) =
+            super::env::resolve_task_env_withheld(own_name, &pulled, environment.withheld_names())
+                .await?;
         let carries_secret = |value: &str| {
             secrets
                 .iter()
