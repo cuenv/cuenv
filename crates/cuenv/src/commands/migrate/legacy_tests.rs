@@ -143,13 +143,28 @@ fn resolve_picks_the_environment_over_the_base() {
         tasks: &[],
     };
     let who = consumer(ConsumerKind::Shell, "");
-    assert_eq!(scope.resolve(&who, None, None)["A"], json!("base"));
     assert_eq!(
-        scope.resolve(&who, Some("production"), None)["A"],
+        scope.resolve(&who, &Selection::default())["A"],
+        json!("base")
+    );
+    assert_eq!(
+        scope.resolve(
+            &who,
+            &Selection {
+                environment: Some("production"),
+                ..Selection::default()
+            }
+        )["A"],
         json!("prod")
     );
     assert_eq!(
-        scope.resolve(&who, Some("staging"), None)["A"],
+        scope.resolve(
+            &who,
+            &Selection {
+                environment: Some("staging"),
+                ..Selection::default()
+            }
+        )["A"],
         json!("base")
     );
 }
@@ -196,4 +211,32 @@ fn leaf_tasks_walk_groups_and_sequences() {
     );
     assert_eq!(found[0].own_env, vec!["A".to_string()]);
     assert_eq!(found[0].labels, vec!["ci".to_string()]);
+}
+
+#[test]
+fn a_when_context_cell_is_set_only_while_context_and_environment_both_hold() {
+    let env = json!({
+        "context": {"workload": {"environment": {"production": {"TOKEN": "prod-token"}}}},
+    });
+    let contexts = parse_contexts(Some(&json!({"workload": {"infrastructure": null}})));
+    let legacy = LegacyEnv::parse(&env).expect("the env parses");
+    let scope = Scope {
+        env: &legacy,
+        contexts: &contexts,
+        tasks: &[],
+    };
+    let who = consumer(ConsumerKind::Shell, "");
+    assert_eq!(scope.when_contexts(ConsumerKind::Shell), vec!["workload"]);
+    let both = Selection {
+        environment: Some("production"),
+        context: Some("workload"),
+        ..Selection::default()
+    };
+    assert_eq!(scope.resolve(&who, &both)["TOKEN"], json!("prod-token"));
+    let context_only = Selection {
+        environment: Some("staging"),
+        context: Some("workload"),
+        ..Selection::default()
+    };
+    assert!(!scope.resolve(&who, &context_only).contains_key("TOKEN"));
 }

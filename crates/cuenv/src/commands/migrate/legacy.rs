@@ -7,7 +7,7 @@
 
 use regex::Regex;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a value of the old `env` sits.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -350,7 +350,21 @@ pub(super) struct WhenReach {
     infrastructure: Option<String>,
 }
 
+/// What a consumer is checked under: the selected environment, for the
+/// infrastructure engine the action, and a `#When` context taken as active.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Selection<'a> {
+    pub(super) environment: Option<&'a str>,
+    pub(super) action: Option<&'a str>,
+    pub(super) context: Option<&'a str>,
+}
+
 impl WhenReach {
+    /// Whether the context can be active for a consumer.
+    fn reaches(&self, kind: ConsumerKind) -> bool {
+        self.kinds.contains(&kind) && kind != ConsumerKind::Service
+    }
+
     /// Whether the context is active for an infrastructure action.
     fn active_for_action(&self, action: &str) -> bool {
         self.infrastructure
@@ -668,9 +682,13 @@ impl Scope<'_> {
     pub(super) fn resolve(
         &self,
         consumer: &Consumer,
-        environment: Option<&str>,
-        action: Option<&str>,
+        selection: &Selection,
     ) -> BTreeMap<String, Value> {
+        let Selection {
+            environment,
+            action,
+            context: active,
+        } = *selection;
         let task = (consumer.kind == ConsumerKind::Task)
             .then(|| self.tasks.iter().find(|t| t.name == consumer.name))
             .flatten();
@@ -694,7 +712,9 @@ impl Scope<'_> {
                             }
                         }
                         (Some(Context::When(reach)), _)
-                            if action.is_some_and(|action| reach.active_for_action(action)) =>
+                            if action.is_some_and(|action| reach.active_for_action(action))
+                                || (active == Some(context.as_str())
+                                    && reach.reaches(consumer.kind)) =>
                         {
                             match cell {
                                 None => Some(2),
@@ -721,13 +741,28 @@ impl Scope<'_> {
         found
     }
 
+    /// The `#When` contexts that set a variable and can be active for a kind
+    /// of consumer.
+    pub(super) fn when_contexts(&self, kind: ConsumerKind) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for name in self.env.names() {
+            for entry in self.env.arms(&name) {
+                if let Arm::Context { name: context, .. } = &entry.arm
+                    && let Some(Context::When(reach)) = self.contexts.get(context)
+                    && reach.reaches(kind)
+                {
+                    names.insert(context.clone());
+                }
+            }
+        }
+        names.into_iter().collect()
+    }
+
     fn arm_applies(&self, entry: &Entry, consumer: &Consumer, task: Option<&TaskInfo>) -> bool {
         match &entry.arm {
             Arm::Base | Arm::Environment(_) => true,
             Arm::Context { name, .. } => match self.contexts.get(name) {
-                Some(Context::When(reach)) => {
-                    reach.kinds.contains(&consumer.kind) && consumer.kind != ConsumerKind::Service
-                }
+                Some(Context::When(reach)) => reach.reaches(consumer.kind),
                 Some(Context::TaskFilter(filter)) => task.is_some_and(|task| filter.matches(task)),
                 None => false,
             },
