@@ -367,3 +367,28 @@ fn an_environment_definition_becomes_an_open_struct_and_removed_ones_are_reporte
         outcome.report
     );
 }
+
+#[test]
+fn a_module_that_lists_both_majors_is_migrated_and_repaired() {
+    let dir = module(&[("env.cue", OLD_PROJECT)]);
+    let module_file = "module: \"example.com/migrate\"\nlanguage: version: \"v0.18.0\"\ndeps: {\n\t\"github.com/cuenv/cuenv@v0\": {\n\t\tv: \"v0.94.0\"\n\t}\n\t\"github.com/cuenv/cuenv@v1\": {\n\t\tv: \"v1.0.0\"\n\t}\n}\n";
+    std::fs::write(dir.path().join("cue.mod/module.cue"), module_file).expect("module.cue");
+    let dry = run(&dir, DryRun::Yes);
+    assert!(!dry.incomplete, "{}", dry.report);
+    assert!(
+        dry.report.contains("-\t\"github.com/cuenv/cuenv@v0\": {"),
+        "{}",
+        dry.report
+    );
+    assert!(dry.report.contains("+vars: {"), "{}", dry.report);
+    // A dry run writes nothing.
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("cue.mod/module.cue")).expect("readable"),
+        module_file
+    );
+    let written = run(&dir, DryRun::No);
+    assert!(!written.incomplete, "{}", written.report);
+    let text = std::fs::read_to_string(dir.path().join("cue.mod/module.cue")).expect("readable");
+    assert!(!text.contains("@v0"), "{text}");
+    assert!(text.contains("@v1"), "{text}");
+}

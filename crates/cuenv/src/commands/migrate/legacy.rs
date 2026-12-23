@@ -510,66 +510,76 @@ pub(super) struct TaskInfo {
 
 /// Every task of the project, as the graph names them.
 pub(super) fn leaf_tasks(tasks: Option<&Value>) -> Vec<TaskInfo> {
-    let mut found = Vec::new();
+    let mut collector = TaskCollector { found: Vec::new() };
     if let Some(object) = tasks.and_then(Value::as_object) {
         for (name, node) in object {
-            collect_task(name, &[Segment::Key(name.clone())], node, &mut found);
+            collector.collect(name, &[Segment::Key(name.clone())], node);
         }
     }
+    let mut found = collector.found;
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found
 }
 
-fn collect_task(name: &str, path: &[Segment], node: &Value, found: &mut Vec<TaskInfo>) {
-    match node {
-        Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                let mut next = path.to_vec();
-                next.push(Segment::Index {
-                    index,
-                    len: items.len(),
-                });
-                collect_task(&format!("{name}[{index}]"), &next, item, found);
-            }
-        }
-        Value::Object(fields) if fields.get("type").and_then(Value::as_str) == Some("group") => {
-            for (child, value) in fields {
-                if matches!(value, Value::Object(_) | Value::Array(_))
-                    && child != "cuenvRef"
-                    && child != "dependsOn"
-                {
+/// Walks the exported tasks and collects the leaves.
+struct TaskCollector {
+    found: Vec<TaskInfo>,
+}
+
+impl TaskCollector {
+    fn collect(&mut self, name: &str, path: &[Segment], node: &Value) {
+        match node {
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
                     let mut next = path.to_vec();
-                    next.push(Segment::Key(child.clone()));
-                    collect_task(&format!("{name}.{child}"), &next, value, found);
+                    next.push(Segment::Index {
+                        index,
+                        len: items.len(),
+                    });
+                    self.collect(&format!("{name}[{index}]"), &next, item);
                 }
             }
+            Value::Object(fields)
+                if fields.get("type").and_then(Value::as_str) == Some("group") =>
+            {
+                for (child, value) in fields {
+                    if matches!(value, Value::Object(_) | Value::Array(_))
+                        && child != "cuenvRef"
+                        && child != "dependsOn"
+                    {
+                        let mut next = path.to_vec();
+                        next.push(Segment::Key(child.clone()));
+                        self.collect(&format!("{name}.{child}"), &next, value);
+                    }
+                }
+            }
+            Value::Object(fields) => self.found.push(TaskInfo {
+                path: path.to_vec(),
+                name: name.to_string(),
+                command: fields
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                labels: fields
+                    .get("labels")
+                    .and_then(Value::as_array)
+                    .map_or_default(|l| {
+                        l.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    }),
+                own_env: fields
+                    .get("env")
+                    .and_then(Value::as_object)
+                    .map_or_default(|env| env.keys().cloned().collect()),
+                env: fields
+                    .get("env")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default(),
+            }),
+            _ => {}
         }
-        Value::Object(fields) => found.push(TaskInfo {
-            path: path.to_vec(),
-            name: name.to_string(),
-            command: fields
-                .get("command")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            labels: fields
-                .get("labels")
-                .and_then(Value::as_array)
-                .map_or_default(|l| {
-                    l.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                }),
-            own_env: fields
-                .get("env")
-                .and_then(Value::as_object)
-                .map_or_default(|env| env.keys().cloned().collect()),
-            env: fields
-                .get("env")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default(),
-        }),
-        _ => {}
     }
 }
 

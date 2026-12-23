@@ -113,7 +113,12 @@ pub fn execute_sync_command(command: Command, json_format: OutputFormat) -> Resu
             package,
             dry_run,
             schema,
-        } => execute_migrate_env_command(&path, package, dry_run, schema),
+        } => execute_migrate_env_command(&commands::migrate::MigrateEnvOptions {
+            path: path.as_str().into(),
+            package,
+            dry_run,
+            schema: schema.map(Into::into),
+        }),
         Command::Fmt {
             path,
             package,
@@ -143,18 +148,9 @@ pub fn execute_sync_command(command: Command, json_format: OutputFormat) -> Resu
 }
 
 fn execute_migrate_env_command(
-    path: &str,
-    package: String,
-    dry_run: cuenv_core::DryRun,
-    schema: Option<String>,
+    options: &commands::migrate::MigrateEnvOptions,
 ) -> Result<(), CliError> {
-    let options = commands::migrate::MigrateEnvOptions {
-        path: path.into(),
-        package,
-        dry_run,
-        schema: schema.map(Into::into),
-    };
-    let outcome = commands::migrate::execute_migrate_env(&options).map_err(CliError::from)?;
+    let outcome = commands::migrate::execute_migrate_env(options).map_err(CliError::from)?;
     cuenv_events::println_redacted(&outcome.report);
     if outcome.incomplete {
         return Err(CliError::other(
