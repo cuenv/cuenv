@@ -13,6 +13,7 @@
 
 mod cache_policy;
 mod capture_types;
+mod changed_files;
 mod dependency;
 mod group;
 mod hermetic;
@@ -29,6 +30,7 @@ mod task;
 
 pub use cache_policy::{TaskCacheMode, TaskCachePolicy};
 pub use capture_types::{CaptureSource, TaskCapture, TaskCaptureRef};
+pub use changed_files::{CHANGED_FILES_PREFIX, ChangedFilesArg, has_changed_files};
 pub use dependency::TaskDependency;
 pub use group::TaskGroup;
 pub use hermetic::{Hermetic, HermeticOptions, Sandbox};

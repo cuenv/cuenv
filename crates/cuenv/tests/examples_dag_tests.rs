@@ -166,6 +166,12 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
             has_env: false,
         },
         ExampleExpectations {
+            name: "ci-jobs",
+            min_task_count: 3, // fmt and lint share a job, test waits for it
+            has_hooks: false,
+            has_env: false,
+        },
+        ExampleExpectations {
             name: "ci-inline-task",
             min_task_count: 1, // build; the pipeline's inline task is not a project task
             has_hooks: false,
@@ -294,6 +300,12 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
         ExampleExpectations {
             name: "task-captures",
             min_task_count: 2, // build, report
+            has_hooks: false,
+            has_env: false,
+        },
+        ExampleExpectations {
+            name: "task-changed-files",
+            min_task_count: 1, // check
             has_hooks: false,
             has_env: false,
         },

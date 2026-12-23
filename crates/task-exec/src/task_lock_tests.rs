@@ -1,16 +1,11 @@
 use super::{LockRequest, acquire, lock_path, read_holder};
-use crate::cache::TaskCacheConfig;
-use crate::{ExecutorConfig, Task, TaskExecutor};
-use cuenv_cas::{LocalActionCache, LocalCas};
+use crate::test_utils::{cached_executor as shared_cached_executor, host_path_environment};
+use crate::{ChangeScope, ExecutorConfig, Task, TaskExecutor};
 use cuenv_core::OutputCapture;
-use cuenv_core::environment::Environment;
 use cuenv_manifest::tasks::{
     Hermetic, HermeticOptions, Input, Sandbox, TaskCacheMode, TaskCachePolicy, TaskLock,
 };
-use cuenv_vcs::WalkHasher;
-use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -167,15 +162,6 @@ fn logging_task(log: &Path, lock: Option<TaskLock>) -> Task {
     }
 }
 
-fn host_path_environment() -> Environment {
-    let mut environment = Environment::new();
-    environment.set(
-        "PATH".to_string(),
-        std::env::var("PATH").unwrap_or_default(),
-    );
-    environment
-}
-
 fn executor_in(workspace: &Path) -> TaskExecutor {
     TaskExecutor::new(ExecutorConfig {
         environment: host_path_environment(),
@@ -241,27 +227,7 @@ async fn without_a_lock_the_same_tasks_overlap() {
 }
 
 fn cached_executor(workspace: &Path, cache_root: &Path) -> TaskExecutor {
-    let cache = TaskCacheConfig {
-        cas: Arc::new(LocalCas::open(cache_root).unwrap()),
-        action_cache: Arc::new(LocalActionCache::open(cache_root).unwrap()),
-        vcs_hasher: Arc::new(WalkHasher::new(workspace)),
-        vcs_hasher_root: workspace.to_path_buf(),
-        action_semantics_version: 1,
-        runtime_identity_properties: BTreeMap::new(),
-        cache_disabled_reason: None,
-        secret_salt: Some("test-salt".to_string()),
-        mode_override: None,
-        cache_root: cache_root.to_path_buf(),
-        publisher: None,
-    };
-    TaskExecutor::new(ExecutorConfig {
-        environment: host_path_environment(),
-        capture_output: OutputCapture::Capture,
-        project_root: workspace.to_path_buf(),
-        cue_module_root: Some(workspace.to_path_buf()),
-        cache: Some(cache),
-        ..ExecutorConfig::default()
-    })
+    shared_cached_executor(workspace, cache_root, ChangeScope::Unknown)
 }
 
 fn cacheable_task(counter: &Path, lock: Option<TaskLock>) -> Task {
