@@ -100,12 +100,28 @@ rewrite was not verified; check a few consumers with
   `#InfrastructureAction` is reported as `NOT MIGRATED` at its file and line, in
   any package of the module.
 - **A `#When` context cell with an environment** (`context: workload:
-  environment: production: NAME: ...`) is `NOT MIGRATED`. The old form set the
-  variable only while context `workload` was active and environment
-  `production` was selected. `#When` has no `environment` fact, so a `workload`
-  key would set it in every environment, and a token meant for production
-  would reach every run. The file is left alone, with its line reported;
-  scope the variable by hand.
+  environment: production: NAME: ...`). The old form set the variable only
+  while context `workload` was active and environment `production` was
+  selected. `#When` has no `environment` fact, so a `workload` key would set it
+  in every environment, and a token meant for production would reach every
+  run. The command keeps one shape, because it is exact: a context whose only
+  fact is `infrastructure: null` (every consumer except the infrastructure
+  engine), on a variable whose other arms are contexts that name an
+  infrastructure action (`plan: NAME: ...`). The cells move to a second
+  variable, `NAME_WORKLOAD` (the context's name, upper-cased; a numeric suffix
+  is added if the name is taken), declared as a scoped value with only the
+  environment keys. Every consumer except the infrastructure engine pulls it as
+  `NAME: vars.NAME_WORKLOAD`; the infrastructure engine keeps `vars.NAME`. Any
+  other context-by-environment combination is `NOT MIGRATED` at its file and
+  line. The file is left alone, and you scope the variable by hand.
+- **A task written inline in a pipeline** (an entry of `ci.pipelines.<p>.tasks`
+  that is a task struct, such as `tasks: [_t.deploy]` evaluated inside a
+  definition) is a copy of the task, so the pulls written on the project's own
+  `tasks.deploy` do not reach it. When the old `env` delivered variables to
+  such a task, the command reports `NOT MIGRATED` at the file and line of the
+  `pipelines` declaration, including one in a definition the project imports.
+  Name the project's task in the pipeline instead, or pull the variables in the
+  inline task's own `env`.
 - `NOT MIGRATED: file:line: reason` lines are what it will not guess: an `env`
   that is a reference rather than a struct written out, `env` inside a `let`,
   embedding or comprehension, a label that is not a plain name, a use of the whole

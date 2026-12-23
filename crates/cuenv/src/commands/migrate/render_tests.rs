@@ -15,6 +15,7 @@ fn render(text: &str, scoped: &[&str]) -> Result<Rendered, Vec<Problem>> {
             scoped: &scoped,
             contexts: &contexts,
             infra: &BTreeMap::new(),
+            splits: &BTreeMap::new(),
         },
     )
 }
@@ -89,6 +90,7 @@ fn needing_scoped_without_the_schema_import_is_a_problem() {
             scoped: &scoped,
             contexts: &contexts,
             infra: &BTreeMap::new(),
+            splits: &BTreeMap::new(),
         },
     );
     let Err(problems) = result else {

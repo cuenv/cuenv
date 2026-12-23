@@ -25,7 +25,7 @@ mod verify;
 use crate::commands::{convert_engine_error, env_file};
 use cuengine::{InstanceFailures, ModuleEvalOptions};
 use cuenv_core::{DryRun, Error, Result};
-use legacy::{Context, LegacyEnv};
+use legacy::{Context, LegacyEnv, Scope, parse_contexts};
 use regex::Regex;
 use serde_json::Value;
 use source::{Problem, SourceFile};
@@ -456,6 +456,7 @@ impl<'module> Run<'module> {
         let scoped = self.scoped_names();
         self.convert_env_decls(&scoped);
         self.check_coverage();
+        self.check_inline_pipeline_tasks();
         self.add_pulls();
         state::rewrite_all(self);
         self.add_schema_imports();
@@ -554,9 +555,18 @@ impl<'module> Run<'module> {
             let (infra, regexes) = own_dirs
                 .get(dir_of(&file))
                 .map_or_default(|index| infrastructure_plans(&self.instances[*index].json));
+            let splits = own_dirs.get(dir_of(&file)).map_or_default(|index| {
+                let json = &self.instances[*index].json;
+                json.get("env")
+                    .and_then(|env| LegacyEnv::parse(env).ok())
+                    .map_or_default(|legacy| {
+                        legacy.splits(&legacy::parse_contexts(json.get("contexts")))
+                    })
+            });
             let state = &self.files[&file];
             let schema = state.findings.schema_alias.clone();
             let render = render::Render {
+                splits: &splits,
                 schema: schema.as_deref(),
                 scoped: names,
                 contexts: &contexts,
@@ -701,6 +711,135 @@ impl<'module> Run<'module> {
                 });
             }
         }
+    }
+
+    /// A task written inline in a pipeline is a copy that the pulls on the
+    /// project's own tasks do not reach. When the old `env` delivered a
+    /// variable to it, say where, and leave the files alone.
+    fn check_inline_pipeline_tasks(&mut self) {
+        let mut module: Option<Vec<(String, usize)>> = None;
+        for index in 0..self.instances.len() {
+            let instance = &self.instances[index];
+            let Some(env) = instance.json.get("env") else {
+                continue;
+            };
+            let Ok(legacy) = LegacyEnv::parse(env) else {
+                continue;
+            };
+            let contexts = parse_contexts(instance.json.get("contexts"));
+            let inline = legacy::inline_pipeline_tasks(&instance.json);
+            let infos: Vec<legacy::TaskInfo> =
+                inline.iter().map(|task| task.info.clone()).collect();
+            let scope = Scope {
+                env: &legacy,
+                contexts: &contexts,
+                tasks: &infos,
+            };
+            let mut reports: Vec<String> = Vec::new();
+            for task in &inline {
+                let consumer = legacy::Consumer {
+                    kind: legacy::ConsumerKind::Task,
+                    name: task.info.name.clone(),
+                };
+                let selection = legacy::Selection {
+                    environment: task.environment.as_deref(),
+                    ..legacy::Selection::default()
+                };
+                let missing: Vec<String> = scope
+                    .resolve(&consumer, &selection)
+                    .into_keys()
+                    .filter(|name| !task.info.env.contains_key(name))
+                    .collect();
+                if !missing.is_empty() {
+                    reports.push(format!(
+                        "`{}` would no longer receive {}",
+                        task.info.name,
+                        missing.join(", ")
+                    ));
+                }
+            }
+            if reports.is_empty() {
+                continue;
+            }
+            let (file, line) = self.pipelines_declaration(index, &mut module);
+            self.problems.entry(file).or_default().push(Problem {
+                line,
+                message: format!(
+                    "the project in `{}` writes tasks inline in its pipelines, and an inline task is a copy that the pulls on the project's own tasks do not reach: {}. Name the project's task in the pipeline (an entry that is a task name) so that it gets the pulls, or pull the variables in the inline task's own `env` with `NAME: vars.NAME`",
+                    instance.dir,
+                    reports.join("; ")
+                ),
+            });
+        }
+    }
+
+    /// Where the inline tasks of an instance are written: the first file of
+    /// the instance, else of the module, whose `pipelines` declaration has an
+    /// entry of `tasks` that is not a quoted name. A definition imported from
+    /// another package is found in the module even when it is not one of the
+    /// instance's files, but a directory that is another project's own is
+    /// not searched.
+    fn pipelines_declaration(
+        &self,
+        index: usize,
+        module: &mut Option<Vec<(String, usize)>>,
+    ) -> (String, usize) {
+        let instance = &self.instances[index];
+        for file in &instance.files {
+            if let Some(line) = source::inline_pipeline_task_line(self.files[file].source.text()) {
+                return (file.clone(), line);
+            }
+        }
+        let other_projects: BTreeSet<&str> = self
+            .instances
+            .iter()
+            .filter(|other| other.dir != instance.dir && other.is_project())
+            .map(|other| other.dir.as_str())
+            .collect();
+        let found = module.get_or_insert_with(|| self.module_inline_pipeline_lines());
+        for (file, line) in found.iter() {
+            if !other_projects.contains(dir_of(file)) {
+                return (file.clone(), *line);
+            }
+        }
+        (instance.files.first().cloned().unwrap_or_default(), 0)
+    }
+
+    /// Every `.cue` file of the module with an inline pipeline task, and the
+    /// line, in path order.
+    fn module_inline_pipeline_lines(&self) -> Vec<(String, usize)> {
+        let mut found = Vec::new();
+        let walker = walkdir::WalkDir::new(self.module_root)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_entry(|entry| {
+                entry.depth() == 0
+                    || ![
+                        ".git",
+                        "node_modules",
+                        "target",
+                        "cue.mod",
+                        ".direnv",
+                        "result",
+                    ]
+                    .contains(&entry.file_name().to_string_lossy().as_ref())
+            });
+        for entry in walker.filter_map(std::result::Result::ok) {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "cue") {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(self.module_root) else {
+                continue;
+            };
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            if let Some(line) = source::inline_pipeline_task_line(&text) {
+                found.push((relative.to_string_lossy().replace('\\', "/"), line));
+            }
+        }
+        found
     }
 
     fn add_pulls(&mut self) {

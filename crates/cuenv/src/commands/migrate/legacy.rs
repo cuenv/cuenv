@@ -35,6 +35,11 @@ pub(super) struct Access {
 }
 
 impl Access {
+    /// Whether no policy limits who receives the variable.
+    fn is_open(&self) -> bool {
+        !self.restricted
+    }
+
     fn from_policies(policies: Option<&Value>) -> Self {
         let Some(list) = policies.and_then(Value::as_array).filter(|l| !l.is_empty()) else {
             return Self::default();
@@ -233,6 +238,76 @@ impl LegacyEnv {
         self.entries.iter().filter(move |entry| entry.name == name)
     }
 
+    /// The variables a context that is active for every consumer but the
+    /// infrastructure engine sets in some environments only, which a scoped
+    /// value cannot say for a context. Each becomes a second variable that
+    /// holds those environments, pulled by every other consumer under the
+    /// first's name, while the infrastructure engine keeps the first.
+    pub(super) fn splits(&self, contexts: &BTreeMap<String, Context>) -> BTreeMap<String, Split> {
+        let taken: BTreeSet<String> = self.names().into_iter().collect();
+        let mut found: BTreeMap<String, Split> = BTreeMap::new();
+        for name in self.names() {
+            if !matches!(self.infrastructure_limit(&name), InfrastructureLimit::Open) {
+                continue;
+            }
+            let mut cells: BTreeSet<&str> = BTreeSet::new();
+            let mut fits = true;
+            for entry in self.arms(&name) {
+                match &entry.arm {
+                    Arm::Context {
+                        name: context,
+                        environment: Some(_),
+                    } if entry.access.is_open()
+                        && matches!(
+                            contexts.get(context),
+                            Some(Context::When(reach)) if reach.outside_infrastructure
+                        ) =>
+                    {
+                        cells.insert(context);
+                    }
+                    Arm::Context {
+                        name: context,
+                        environment: None,
+                    } if matches!(
+                        contexts.get(context),
+                        Some(Context::When(reach)) if reach.infrastructure.is_some()
+                    ) => {}
+                    _ => fits = false,
+                }
+            }
+            let (true, Some(context)) = (fits, cells.iter().next()) else {
+                continue;
+            };
+            if cells.len() != 1 {
+                continue;
+            }
+            let base: String = format!("{name}_{context}")
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' {
+                        c.to_ascii_uppercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let mut alias = base.clone();
+            let mut count = 1;
+            while taken.contains(&alias) || found.values().any(|split| split.alias == alias) {
+                count += 1;
+                alias = format!("{base}_{count}");
+            }
+            found.insert(
+                name.clone(),
+                Split {
+                    context: (*context).to_string(),
+                    alias,
+                },
+            );
+        }
+        found
+    }
+
     /// How the infrastructure engine receives `name`.
     pub(super) fn infrastructure_limit(&self, name: &str) -> InfrastructureLimit {
         let arms: Vec<&Entry> = self.arms(name).collect();
@@ -348,6 +423,18 @@ pub(super) struct WhenReach {
     /// reads besides `consumer`; then the context is active exactly for the
     /// infrastructure actions it matches.
     infrastructure: Option<String>,
+    /// The only fact is `infrastructure: null`: the context is active for
+    /// every consumer except the infrastructure engine.
+    outside_infrastructure: bool,
+}
+
+/// A variable that is split in two; see `LegacyEnv::splits`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Split {
+    /// The context whose environments move to the second variable.
+    pub(super) context: String,
+    /// The second variable.
+    pub(super) alias: String,
 }
 
 /// What a consumer is checked under: the selected environment, for the
@@ -357,12 +444,20 @@ pub(super) struct Selection<'a> {
     pub(super) environment: Option<&'a str>,
     pub(super) action: Option<&'a str>,
     pub(super) context: Option<&'a str>,
+    /// The contexts that are active whatever else is selected.
+    pub(super) always: &'a [String],
 }
 
 impl WhenReach {
     /// Whether the context can be active for a consumer.
     fn reaches(&self, kind: ConsumerKind) -> bool {
         self.kinds.contains(&kind) && kind != ConsumerKind::Service
+    }
+
+    /// Whether the context is active for every consumer that is not the
+    /// infrastructure engine, whatever else is selected.
+    fn always_outside_infrastructure(&self, kind: ConsumerKind) -> bool {
+        self.outside_infrastructure && self.reaches(kind) && kind != ConsumerKind::Infrastructure
     }
 
     /// Whether the context is active for an infrastructure action.
@@ -456,9 +551,12 @@ fn when_reach(fields: &serde_json::Map<String, Value>) -> WhenReach {
         .and_then(Value::as_str)
         .filter(|_| only_infrastructure)
         .map(str::to_string);
+    let outside_infrastructure =
+        fields.len() == 1 && matches!(fields.get("infrastructure"), Some(Value::Null));
     WhenReach {
         kinds,
         infrastructure,
+        outside_infrastructure,
     }
 }
 
@@ -532,6 +630,61 @@ pub(super) fn leaf_tasks(tasks: Option<&Value>) -> Vec<TaskInfo> {
     }
     let mut found = collector.found;
     found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
+/// A task written inline in a pipeline (`ci.pipelines.<p>.tasks`), which is a
+/// copy of the task and does not see what the project's own tasks pull.
+#[derive(Debug, Clone)]
+pub(super) struct InlineTask {
+    /// The environment the pipeline selects.
+    pub(super) environment: Option<String>,
+    /// Where it is in the exported project, as a JSON pointer.
+    pub(super) pointer: String,
+    /// What the task is, for the scope to match contexts against.
+    pub(super) info: TaskInfo,
+}
+
+/// The tasks written inline in the pipelines of an exported project: entries
+/// of `ci.pipelines.<p>.tasks` that are task structs and not references to a
+/// task of the project.
+pub(super) fn inline_pipeline_tasks(project: &Value) -> Vec<InlineTask> {
+    let mut found = Vec::new();
+    let Some(pipelines) = project.pointer("/ci/pipelines").and_then(Value::as_object) else {
+        return found;
+    };
+    for (pipeline, body) in pipelines {
+        let environment = body
+            .get("environment")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let Some(entries) = body.get("tasks").and_then(Value::as_array) else {
+            continue;
+        };
+        for (index, node) in entries.iter().enumerate() {
+            let Some(fields) = node.as_object() else {
+                continue;
+            };
+            let referenced = fields
+                .get("cuenvRef")
+                .and_then(|reference| reference.get("name"))
+                .and_then(Value::as_str)
+                .is_some_and(|name| !name.is_empty());
+            if referenced || fields.get("type").and_then(Value::as_str) == Some("group") {
+                continue;
+            }
+            let label = format!("ci.pipelines.{pipeline}.tasks[{index}]");
+            let mut collector = TaskCollector { found: Vec::new() };
+            collector.collect(&label, &[], node);
+            if let Some(info) = collector.found.pop() {
+                found.push(InlineTask {
+                    environment: environment.clone(),
+                    pointer: format!("/ci/pipelines/{pipeline}/tasks/{index}"),
+                    info,
+                });
+            }
+        }
+    }
     found
 }
 
@@ -688,6 +841,7 @@ impl Scope<'_> {
             environment,
             action,
             context: active,
+            ..
         } = *selection;
         let task = (consumer.kind == ConsumerKind::Task)
             .then(|| self.tasks.iter().find(|t| t.name == consumer.name))
@@ -713,6 +867,7 @@ impl Scope<'_> {
                         }
                         (Some(Context::When(reach)), _)
                             if action.is_some_and(|action| reach.active_for_action(action))
+                                || reach.always_outside_infrastructure(consumer.kind)
                                 || (active == Some(context.as_str())
                                     && reach.reaches(consumer.kind)) =>
                         {
@@ -741,15 +896,32 @@ impl Scope<'_> {
         found
     }
 
+    /// The contexts that are active for every consumer of a kind.
+    pub(super) fn always_active(&self, kind: ConsumerKind) -> Vec<String> {
+        self.contexts
+            .iter()
+            .filter(|(_, context)| {
+                matches!(context, Context::When(reach) if reach.always_outside_infrastructure(kind))
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// The `#When` contexts that set a variable and can be active for a kind
     /// of consumer.
     pub(super) fn when_contexts(&self, kind: ConsumerKind) -> Vec<String> {
         let mut names = BTreeSet::new();
+        // The action decides which contexts are active for the infrastructure
+        // engine; it is not combined with others.
+        if kind == ConsumerKind::Infrastructure {
+            return Vec::new();
+        }
         for name in self.env.names() {
             for entry in self.env.arms(&name) {
                 if let Arm::Context { name: context, .. } = &entry.arm
                     && let Some(Context::When(reach)) = self.contexts.get(context)
                     && reach.reaches(kind)
+                    && !reach.always_outside_infrastructure(kind)
                 {
                     names.insert(context.clone());
                 }
