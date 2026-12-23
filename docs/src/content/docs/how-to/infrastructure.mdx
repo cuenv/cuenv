@@ -645,7 +645,7 @@ infrastructure: state: s3: {
 	region:          "auto"
 	endpoint:        "https://acme.r2.cloudflarestorage.com"
 	accessKeyId:     schema.#Scoped & {default: "read-id", apply: "write-id"}
-	secretAccessKey: schema.#ScopedStateToken & {
+	secretAccessKey: schema.#Scoped & {
 		default: schema.#EnvPassthrough & {name: "STATE_READ_KEY"}
 		apply:   schema.#EnvPassthrough & {name: "STATE_WRITE_KEY"}
 	}
@@ -654,7 +654,7 @@ infrastructure: state: s3: {
 
 - A key must name a declared environment or context; a misspelled one fails `cue export`.
 - The bucket follows the environment only through `-e`; the credentials also follow the contexts, so `plan` can hold a key that cannot write. State recorded for an environment lives under that environment's key inside whichever bucket it selects.
-- Use `schema.#ScopedStateToken` when an arm is a host passthrough. Every passthrough variable named in any arm is withheld from provider processes, whichever arm is chosen.
+- An arm can be a host passthrough (`schema.#EnvPassthrough`); `vars` rejects one. Every passthrough variable named in any arm is withheld from provider processes, whichever arm is chosen.
 - Recovery files record the backend they were saved for (host, bucket and root), so a file saved while one bucket was selected is refused when another is selected, unless the backend override is given.
 - This replaces `infrastructure.environments.NAME.state`, which was never built, and supersedes `state.s3.context` once the old forms are removed.
 

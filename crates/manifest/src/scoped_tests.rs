@@ -149,6 +149,17 @@ fn scoped_arms_are_simple_values() {
     assert_eq!(value.default, Some(EnvValueSimple::Int(3)));
 }
 
+#[test]
+fn a_variable_cannot_have_a_host_passthrough_arm() {
+    let error = serde_json::from_value::<EnvValue>(json!({
+        "cuenvScopedVar": true,
+        "default": {"cuenvPassthrough": true, "name": "HOST_TOKEN"},
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("EnvPassthrough"), "{error}");
+}
+
 mod in_json {
     use super::super::{contains_scoped, passthrough_names, select_in_json};
     use crate::environment::EnvSelection;

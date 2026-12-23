@@ -468,21 +468,7 @@ import "strings"
 #InfrastructureStateToken: string | #Secret | #InterpolatedEnv | close({
 	cuenvPassthrough: true
 	name!:            string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
-}) | #ScopedStateToken
-
-// A state token with a value per environment or context (see #Scoped): the
-// read-only credential as `default` and the read-write one under `apply`.
-// A host passthrough is allowed in an arm.
-#ScopedStateToken: {
-	cuenvScopedVar: true
-	default?:       #InfrastructureStateTokenValue
-	[!~"^(default|value|policies|resolver|cuenv.*)$"]: #InfrastructureStateTokenValue
-}
-
-#InfrastructureStateTokenValue: string | #Secret | #InterpolatedEnv | close({
-	cuenvPassthrough: true
-	name!:            string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
-})
+}) | #Scoped
 
 // Building blocks of the Turso URL contract. The Rust state store parses the
 // URL independently. The schema accepts a subset of what the store accepts and
