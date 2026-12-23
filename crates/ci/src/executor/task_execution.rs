@@ -405,11 +405,18 @@ async fn execute_task_with_deps(
     )
     .await?;
 
+    if summary.interrupted {
+        return Err(ExecutorError::Interrupted);
+    }
+    // The first failure, which a failing cleanup after it does not replace.
+    let first_failure = summary
+        .outcomes
+        .iter()
+        .find(|(_, output)| !output.success)
+        .map(|(_, output)| output.clone());
     let mut outputs: HashMap<String, TaskOutput> = summary.outcomes.into_iter().collect();
 
-    if summary.failed > 0
-        && let Some(failed) = outputs.values().find(|o| !o.success).cloned()
-    {
+    if let Some(failed) = first_failure {
         return Ok(failed);
     }
 

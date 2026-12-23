@@ -45,6 +45,11 @@ impl TaskRefContext<'_> {
         if let Some(Value::Array(dependencies)) = obj.get_mut("dependsOn") {
             self.enrich_task_ref_array(dependencies, &child_path(field_path, "dependsOn"));
         }
+        if is_task(obj)
+            && let Some(Value::Array(cleanups)) = obj.get_mut("cleanup")
+        {
+            self.enrich_task_ref_array(cleanups, &child_path(field_path, "cleanup"));
+        }
 
         if is_ci_matrix_task_object(field_path, obj)
             && let Some(task) = obj.get_mut("task")
@@ -54,8 +59,9 @@ impl TaskRefContext<'_> {
     }
 
     fn enrich_children(&self, obj: &mut Map<String, Value>, field_path: &str) {
+        let is_task = is_task(obj);
         for (key, child) in obj.iter_mut() {
-            if key == "dependsOn" || key == "task" {
+            if key == "dependsOn" || key == "task" || (is_task && key == "cleanup") {
                 continue;
             }
 
@@ -112,6 +118,11 @@ impl TaskRefContext<'_> {
             .get(&format!("{}/{}", self.instance_path, field_path))
             .map(|reference| strip_dependency_prefix(reference).to_string())
     }
+}
+
+/// Whether `obj` is a task: a group's children may be called `cleanup`.
+fn is_task(obj: &Map<String, Value>) -> bool {
+    obj.contains_key("command") || obj.contains_key("script")
 }
 
 fn child_path(parent: &str, child: &str) -> String {

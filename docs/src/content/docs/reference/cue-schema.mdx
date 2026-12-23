@@ -558,6 +558,7 @@ schema.#Project & {
 | `retry`          | `{ attempts: int \| *3, delay?: string }`         | No       | Retry policy: `attempts` defaults to 3, optional `delay` (e.g., "5s")† |
 | `continueOnError`| `bool`                                            | No       | Continue on failure (default: false)†    |
 | `lock`           | `#TaskLock`                                       | No       | Never run at the same time as another task naming the same lock; see [Lock a task across terminals](/how-to/run-tasks/#lock-a-task-across-terminals) |
+| `cleanup`        | `[...(#Task \| #ProjectScript)]`                  | No       | Tasks that run once after this one has ended, whether it passed, failed or was interrupted; see [Clean up after a task](/how-to/run-tasks/#clean-up-after-a-task) |
 | `captures`       | `{[string]: #TaskCapture}`                        | No       | Named regex captures extracted from stdout/stderr after execution (Partial; see [#TaskCapture](#taskcapture)) |
 | `stdout`         | `#TaskOutputRef`                                  | Auto     | Reference to this task's stdout          |
 | `stderr`         | `#TaskOutputRef`                                  | Auto     | Reference to this task's stderr          |

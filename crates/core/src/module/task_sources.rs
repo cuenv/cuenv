@@ -14,6 +14,7 @@ const AUTHORED_TASK_SOURCE_FIELDS: &[&str] = &[
     "args",
     "env",
     "dependsOn",
+    "cleanup",
     "inputs",
     "outputs",
     "cache",

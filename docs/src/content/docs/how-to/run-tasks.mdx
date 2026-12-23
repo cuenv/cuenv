@@ -1289,6 +1289,56 @@ daemon or container that task started can outlive both and keep using the
 resource after the lock is gone. And a file system that does not honour `flock`, as some NFS
 setups do not, cannot enforce the lock.
 
+## Clean up after a task
+
+A task that starts something needs something to stop it, and the stopping must
+happen when the task fails too. Name it as a `cleanup`:
+
+```cue
+tasks: {
+    dbUp:   schema.#Task & {command: "db-up"}
+    dbDown: schema.#Task & {command: "db-down"}
+    test: schema.#Task & {
+        command:   "test"
+        dependsOn: [tasks.dbUp]
+        cleanup:   [tasks.dbDown]
+    }
+}
+```
+
+`cuenv task test` runs `dbUp`, `test`, then `dbDown`. If `test` fails, times
+out or is stopped with Ctrl-C, `dbDown` still runs. Try it with
+`examples/task-cleanup`.
+
+- **A cleanup is a task, and not a dependency.** It has no place in the order
+  that `--dry-run` prints; the export lists it apart, under `cleanups`, with
+  the tasks it follows and the level after which it runs.
+- **It runs once, after the last task that names it.** Several tasks may name
+  one cleanup: it runs after the level that holds the last of them, so a
+  shared database lives as long as its users do. Tasks that depend on a user
+  start after the cleanup has run, so a task that needs the resource gone, a
+  restore for example, can depend on the task that uses it.
+- **It runs when anything it follows started.** A run that stops before any
+  of the tasks that name the cleanup, or the tasks they depend on, has
+  started, runs no cleanup: there is nothing to clean up. A task that is
+  skipped because a dependency failed still has its cleanup run when another
+  of its dependencies, `dbUp` above, had already started.
+- **It ignores fail-fast and `continueOnError`.** A failed task never cancels
+  its cleanup. A cleanup that fails fails the run, but it is never the
+  failure the run reports first: the cause that came before it stays first.
+- **Ctrl-C runs it.** The first interrupt stops the running tasks, then runs
+  the cleanups that are due, each for at most five seconds. A second interrupt
+  skips them and exits at once. A cleanup that was cut short is named in a
+  warning.
+- **A cleanup is a plain task.** It cannot have its own `dependsOn` or
+  `cleanup`, and no task may depend on it: name what it needs in its own
+  command. cuenv refuses a graph where a task that does not name the cleanup
+  depends on one that does and would start before the cleanup is due.
+- **Not in a workflow with a job per task.** Each job ends when its steps do,
+  so no job can run a cleanup after the job that names it. `cuenv sync ci`
+  refuses a pipeline that reaches such a task, and tells you to run it with
+  `cuenv ci` or remove the cleanup. `cuenv ci` itself runs cleanups.
+
 ## Try it / See also
 
 :::tip[Run the real fixtures]

@@ -399,6 +399,34 @@ package schema
 	// Dependencies - reference other tasks, scripts or images for compile-time validation
 	dependsOn?: [...(#TaskNode | #ContainerImage | #ProjectScript)]
 
+	// Tasks that run after this one, whether it passed, failed, timed out or
+	// was interrupted:
+	//
+	//   dbUp:   #Task & {command: "docker", args: ["compose", "up", "-d", "db"]}
+	//   dbDown: #Task & {command: "docker", args: ["compose", "down"]}
+	//   test: #Task & {
+	//       command:   "go"
+	//       args:      ["test", "./..."]
+	//       dependsOn: [tasks.dbUp]
+	//       cleanup:   [tasks.dbDown]
+	//   }
+	//
+	// A cleanup runs once, after every task that names it has ended, and
+	// before anything that depends on one of those tasks starts. It runs
+	// when one of those tasks, or anything they depend on, started: `test`
+	// skipped because a sibling dependency failed still tears down the
+	// `dbUp` that did run, and a run that stopped before reaching any of
+	// them has nothing to clean up. A cleanup that fails fails the run, and
+	// the failure that came first is reported first.
+	//
+	// The first interrupt (Ctrl-C, SIGTERM, SIGHUP) stops the running tasks
+	// and then runs the cleanups that are due, each for at most five seconds;
+	// a second interrupt skips them. A cleanup is a task of its own: it must
+	// not depend on other tasks or be one of them, and it is not a group.
+	// Generated CI workflows with a job per task cannot run a cleanup in the
+	// job of the task that names it, and refuse it; `cuenv ci` runs it.
+	cleanup?: [...(#Task | #ProjectScript)]
+
 	// Labels for task discovery via #TaskMatcher
 	labels?: [...string]
 

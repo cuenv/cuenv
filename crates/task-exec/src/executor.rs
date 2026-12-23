@@ -1581,6 +1581,12 @@ impl TaskExecutor {
         graph_executor.flush_remote_uploads().await;
 
         let summary = summary_result?;
+        for cleanup in &summary.cut_short {
+            tracing::warn!(cleanup = %cleanup, "the interrupt cut the cleanup short");
+        }
+        if summary.interrupted {
+            return Err(Error::execution("the run was interrupted"));
+        }
 
         let mut all_results: Vec<TaskResult> = summary
             .outcomes
