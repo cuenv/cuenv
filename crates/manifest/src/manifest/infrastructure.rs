@@ -1,5 +1,5 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::environment::EnvValue;
 
@@ -54,6 +54,12 @@ pub struct Infrastructure {
     /// reach nothing but write-only arguments and other ephemeral resources.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ephemeral: BTreeMap<String, EphemeralResourceDeclaration>,
+
+    /// The variables of `vars` that providers receive, pulled by name. A
+    /// scoped value is selected with the selected environment and the
+    /// contexts active for the infrastructure action.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub env: HashMap<String, EnvValue>,
 
     /// What provider processes inherit from the cuenv process environment.
     #[serde(default, rename = "providerEnvironment")]
@@ -356,6 +362,7 @@ impl Infrastructure {
         self.environments.get(name).map(|configuration| Self {
             state: self.state.clone(),
             migrate_state_to: self.migrate_state_to.clone(),
+            env: self.env.clone(),
             providers: configuration.providers.clone(),
             resources: configuration.resources.clone(),
             data: configuration.data.clone(),

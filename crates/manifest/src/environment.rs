@@ -108,7 +108,7 @@ pub enum EnvValue {
     Interpolated(Vec<EnvPart>),
     /// A value with a `default` and one value per environment or context
     /// (`schema.#Scoped`). Select it with [`EnvValue::flatten`] before use.
-    Scoped(ScopedValue),
+    Scoped(Box<ScopedValue>),
     /// A simple string value
     String(String),
     /// An integer value
@@ -136,7 +136,8 @@ impl EnvValue {
                     return Err(PASSTHROUGH_UNSUPPORTED.to_string());
                 }
                 if fields.contains_key(SCOPED_MARKER) {
-                    return ScopedValue::from_fields(fields).map(Self::Scoped);
+                    return ScopedValue::from_fields(fields)
+                        .map(|scoped| Self::Scoped(Box::new(scoped)));
                 }
                 if fields.get("value").is_some_and(Value::is_null) {
                     return Err(NULL_VALUE.to_string());

@@ -633,7 +633,14 @@ async fn real_main(events: Option<TaskEvents>) -> Result<(), CliError> {
     } else {
         OutputFormat::Text
     };
-    let result = async_dispatch::execute_command_safe(command, json_format, &executor).await;
+    // The command future holds every command's state, and grows with the
+    // manifest types the commands carry; it is built once per process.
+    let result = Box::pin(async_dispatch::execute_command_safe(
+        command,
+        json_format,
+        &executor,
+    ))
+    .await;
 
     // Signal renderers to finish processing and exit gracefully
     cuenv_events::emit_shutdown!();

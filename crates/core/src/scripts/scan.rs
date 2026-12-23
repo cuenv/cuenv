@@ -51,9 +51,10 @@ pub struct ScriptDirectory {
     /// Where each script runs, as written in CUE (`schema.#TaskDir`).
     #[serde(default)]
     pub dir: Option<Value>,
-    /// Environment of each script.
+    /// Environment of each script, as written in CUE: a value, a secret, or a
+    /// scoped value (`schema.#Scoped`), which the task selects when it runs.
     #[serde(default)]
-    pub env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, Value>,
 }
 
 /// What a script's first line or extension says runs it.
