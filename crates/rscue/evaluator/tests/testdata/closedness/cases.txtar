@@ -5606,3 +5606,3026 @@ package t
 
 #Meta: {meta: {a: 1}}
 v: {#Meta}.meta & {extra: 1}
+-- incomplete_interp_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_interp_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_interp_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_interp_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_interp_index_concat_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_interp_index_concat_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_interp_index_concat_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_interp_index_concat_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_interp_len_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: len(_c)
+}
+-- incomplete_interp_len_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_interp_len_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: len(_c)
+}
+-- incomplete_interp_len_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_interp_first_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0]
+}
+-- incomplete_interp_first_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_interp_first_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0]
+}
+-- incomplete_interp_first_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_interp_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_interp_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_interp_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_interp_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_interp_interp_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_interp_interp_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_interp_interp_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_interp_interp_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_interp_only_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_interp_only_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_index_concat_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_interp_only_index_concat_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_index_concat_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_interp_only_index_concat_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_len_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: len(_c)
+}
+-- incomplete_interp_only_len_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_len_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: len(_c)
+}
+-- incomplete_interp_only_len_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_first_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0]
+}
+-- incomplete_interp_only_first_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_first_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0]
+}
+-- incomplete_interp_only_first_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_interp_only_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_interp_only_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_interp_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_interp_only_interp_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_interp_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_interp_only_interp_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_call_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_call_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_call_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_call_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_call_index_concat_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0] + "x"
+}
+-- incomplete_call_index_concat_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_call_index_concat_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0] + "x"
+}
+-- incomplete_call_index_concat_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_call_len_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: len(_c)
+}
+-- incomplete_call_len_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_call_len_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: len(_c)
+}
+-- incomplete_call_len_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_call_first_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0]
+}
+-- incomplete_call_first_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_call_first_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0]
+}
+-- incomplete_call_first_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_call_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_call_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_call_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_call_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_call_interp_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: "x \(_c[0])"
+}
+-- incomplete_call_interp_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_call_interp_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: "x \(_c[0])"
+}
+-- incomplete_call_interp_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_marshal_join_def --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_marshal_join_def_filled --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_join_regular --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_marshal_join_regular_filled --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_marshal_index_concat_def --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0] + "x"
+}
+-- incomplete_marshal_index_concat_def_filled --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_index_concat_regular --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0] + "x"
+}
+-- incomplete_marshal_index_concat_regular_filled --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_marshal_len_def --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: len(_c)
+}
+-- incomplete_marshal_len_def_filled --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_len_regular --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: len(_c)
+}
+-- incomplete_marshal_len_regular_filled --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_marshal_first_def --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0]
+}
+-- incomplete_marshal_first_def_filled --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_first_regular --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0]
+}
+-- incomplete_marshal_first_regular_filled --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_marshal_replace_def --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_marshal_replace_def_filled --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_replace_regular --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_marshal_replace_regular_filled --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_marshal_interp_def --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: "x \(_c[0])"
+}
+-- incomplete_marshal_interp_def_filled --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_interp_regular --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: "x \(_c[0])"
+}
+-- incomplete_marshal_interp_regular_filled --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_ref_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_ref_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_ref_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_ref_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_ref_index_concat_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0] + "x"
+}
+-- incomplete_ref_index_concat_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_ref_index_concat_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0] + "x"
+}
+-- incomplete_ref_index_concat_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_ref_len_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: len(_c)
+}
+-- incomplete_ref_len_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_ref_len_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: len(_c)
+}
+-- incomplete_ref_len_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_ref_first_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0]
+}
+-- incomplete_ref_first_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_ref_first_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0]
+}
+-- incomplete_ref_first_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_ref_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_ref_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_ref_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_ref_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_ref_interp_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: "x \(_c[0])"
+}
+-- incomplete_ref_interp_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_ref_interp_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: "x \(_c[0])"
+}
+-- incomplete_ref_interp_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_concat_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_concat_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_concat_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_concat_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_concat_index_concat_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0] + "x"
+}
+-- incomplete_concat_index_concat_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_concat_index_concat_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0] + "x"
+}
+-- incomplete_concat_index_concat_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_concat_len_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: len(_c)
+}
+-- incomplete_concat_len_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_concat_len_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: len(_c)
+}
+-- incomplete_concat_len_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_concat_first_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0]
+}
+-- incomplete_concat_first_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_concat_first_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0]
+}
+-- incomplete_concat_first_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_concat_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_concat_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_concat_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_concat_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_concat_interp_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_concat_interp_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_concat_interp_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_concat_interp_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_plain_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_plain_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_plain_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_plain_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_plain_index_concat_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_plain_index_concat_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_plain_index_concat_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_plain_index_concat_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_plain_len_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: len(_c)
+}
+-- incomplete_plain_len_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_plain_len_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: len(_c)
+}
+-- incomplete_plain_len_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_plain_first_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0]
+}
+-- incomplete_plain_first_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_plain_first_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0]
+}
+-- incomplete_plain_first_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_plain_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_plain_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_plain_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_plain_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_plain_interp_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_plain_interp_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_plain_interp_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_plain_interp_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- scalar_str_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c + "x"
+}
+s: #S
+-- scalar_str_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{"c"}]
+	out: _c[0] + "x"
+}
+s: #S
+-- scalar_str_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {"c"}, out: c + "x"}
+}
+s: #S
+-- scalar_str_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {"c"}
+	out: _c + "x"
+})
+s: #S
+-- scalar_str_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c + "x"
+	...
+}
+s: #S & {extra: 1}
+-- scalar_str_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c + "x"
+}
+s: #S & {}
+-- scalar_str_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {"c"}
+	out: c + "x"
+}
+s: #S
+-- scalar_str_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c + "x"
+}
+s: S
+-- scalar_int_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c + 1
+}
+s: #S
+-- scalar_int_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{3}]
+	out: _c[0] + 1
+}
+s: #S
+-- scalar_int_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {3}, out: c + 1}
+}
+s: #S
+-- scalar_int_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {3}
+	out: _c + 1
+})
+s: #S
+-- scalar_int_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c + 1
+	...
+}
+s: #S & {extra: 1}
+-- scalar_int_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c + 1
+}
+s: #S & {}
+-- scalar_int_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {3}
+	out: c + 1
+}
+s: #S
+-- scalar_int_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {3}
+	out: _c + 1
+}
+s: S
+-- scalar_float_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {1.5}
+	out: _c * 2.0
+}
+s: #S
+-- scalar_float_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{1.5}]
+	out: _c[0] * 2.0
+}
+s: #S
+-- scalar_float_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {1.5}, out: c * 2.0}
+}
+s: #S
+-- scalar_float_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {1.5}
+	out: _c * 2.0
+})
+s: #S
+-- scalar_float_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {1.5}
+	out: _c * 2.0
+	...
+}
+s: #S & {extra: 1}
+-- scalar_float_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {1.5}
+	out: _c * 2.0
+}
+s: #S & {}
+-- scalar_float_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {1.5}
+	out: c * 2.0
+}
+s: #S
+-- scalar_float_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {1.5}
+	out: _c * 2.0
+}
+s: S
+-- scalar_bool_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {true}
+	out: _c && true
+}
+s: #S
+-- scalar_bool_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{true}]
+	out: _c[0] && true
+}
+s: #S
+-- scalar_bool_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {true}, out: c && true}
+}
+s: #S
+-- scalar_bool_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {true}
+	out: _c && true
+})
+s: #S
+-- scalar_bool_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {true}
+	out: _c && true
+	...
+}
+s: #S & {extra: 1}
+-- scalar_bool_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {true}
+	out: _c && true
+}
+s: #S & {}
+-- scalar_bool_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {true}
+	out: c && true
+}
+s: #S
+-- scalar_bool_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {true}
+	out: _c && true
+}
+s: S
+-- scalar_cmp_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c < 4
+}
+s: #S
+-- scalar_cmp_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{3}]
+	out: _c[0] < 4
+}
+s: #S
+-- scalar_cmp_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {3}, out: c < 4}
+}
+s: #S
+-- scalar_cmp_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {3}
+	out: _c < 4
+})
+s: #S
+-- scalar_cmp_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c < 4
+	...
+}
+s: #S & {extra: 1}
+-- scalar_cmp_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c < 4
+}
+s: #S & {}
+-- scalar_cmp_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {3}
+	out: c < 4
+}
+s: #S
+-- scalar_cmp_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {3}
+	out: _c < 4
+}
+s: S
+-- scalar_eq_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c == "c"
+}
+s: #S
+-- scalar_eq_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{"c"}]
+	out: _c[0] == "c"
+}
+s: #S
+-- scalar_eq_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {"c"}, out: c == "c"}
+}
+s: #S
+-- scalar_eq_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {"c"}
+	out: _c == "c"
+})
+s: #S
+-- scalar_eq_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c == "c"
+	...
+}
+s: #S & {extra: 1}
+-- scalar_eq_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c == "c"
+}
+s: #S & {}
+-- scalar_eq_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {"c"}
+	out: c == "c"
+}
+s: #S
+-- scalar_eq_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c == "c"
+}
+s: S
+-- scalar_neg_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c - 1
+}
+s: #S
+-- scalar_neg_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{3}]
+	out: _c[0] - 1
+}
+s: #S
+-- scalar_neg_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {3}, out: c - 1}
+}
+s: #S
+-- scalar_neg_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {3}
+	out: _c - 1
+})
+s: #S
+-- scalar_neg_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c - 1
+	...
+}
+s: #S & {extra: 1}
+-- scalar_neg_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c - 1
+}
+s: #S & {}
+-- scalar_neg_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {3}
+	out: c - 1
+}
+s: #S
+-- scalar_neg_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {3}
+	out: _c - 1
+}
+s: S
+-- scalar_bound_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {>3 & 5}
+	out: _c + 1
+}
+s: #S
+-- scalar_bound_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{>3 & 5}]
+	out: _c[0] + 1
+}
+s: #S
+-- scalar_bound_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {>3 & 5}, out: c + 1}
+}
+s: #S
+-- scalar_bound_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {>3 & 5}
+	out: _c + 1
+})
+s: #S
+-- scalar_bound_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {>3 & 5}
+	out: _c + 1
+	...
+}
+s: #S & {extra: 1}
+-- scalar_bound_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {>3 & 5}
+	out: _c + 1
+}
+s: #S & {}
+-- scalar_bound_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {>3 & 5}
+	out: c + 1
+}
+s: #S
+-- scalar_bound_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {>3 & 5}
+	out: _c + 1
+}
+s: S
+-- scalar_default_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {*"a" | "b"}
+	out: _c + "x"
+}
+s: #S
+-- scalar_default_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{*"a" | "b"}]
+	out: _c[0] + "x"
+}
+s: #S
+-- scalar_default_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {*"a" | "b"}, out: c + "x"}
+}
+s: #S
+-- scalar_default_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {*"a" | "b"}
+	out: _c + "x"
+})
+s: #S
+-- scalar_default_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {*"a" | "b"}
+	out: _c + "x"
+	...
+}
+s: #S & {extra: 1}
+-- scalar_default_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {*"a" | "b"}
+	out: _c + "x"
+}
+s: #S & {}
+-- scalar_default_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {*"a" | "b"}
+	out: c + "x"
+}
+s: #S
+-- scalar_default_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {*"a" | "b"}
+	out: _c + "x"
+}
+s: S
+-- scalar_twice_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {{"c"}}
+	out: _c + "x"
+}
+s: #S
+-- scalar_twice_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{{"c"}}]
+	out: _c[0] + "x"
+}
+s: #S
+-- scalar_twice_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {{"c"}}, out: c + "x"}
+}
+s: #S
+-- scalar_twice_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {{"c"}}
+	out: _c + "x"
+})
+s: #S
+-- scalar_twice_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {{"c"}}
+	out: _c + "x"
+	...
+}
+s: #S & {extra: 1}
+-- scalar_twice_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {{"c"}}
+	out: _c + "x"
+}
+s: #S & {}
+-- scalar_twice_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {{"c"}}
+	out: c + "x"
+}
+s: #S
+-- scalar_twice_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {{"c"}}
+	out: _c + "x"
+}
+s: S
+-- scalar_from_ref_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {_v}
+	out: _c + "x"
+}
+s: #S
+-- scalar_from_ref_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{_v}]
+	out: _c[0] + "x"
+}
+s: #S
+-- scalar_from_ref_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {_v}, out: c + "x"}
+}
+s: #S
+-- scalar_from_ref_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {_v}
+	out: _c + "x"
+})
+s: #S
+-- scalar_from_ref_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {_v}
+	out: _c + "x"
+	...
+}
+s: #S & {extra: 1}
+-- scalar_from_ref_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {_v}
+	out: _c + "x"
+}
+s: #S & {}
+-- scalar_from_ref_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {_v}
+	out: c + "x"
+}
+s: #S
+-- scalar_from_ref_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {_v}
+	out: _c + "x"
+}
+s: S
+-- closedef_inline_top_extra --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {z: 1}
+-- closedef_inline_top_ok --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {t: 2}
+-- closedef_inline_nested_extra --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {s: {z: 1}}
+-- closedef_inline_nested_ok --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {s: {a: 1}}
+-- closedef_inline_deep_extra --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {s: {u: {z: 1}}}
+-- closedef_inline_list_extra --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P) & {l: [{z: 1}]}
+-- closedef_inline_after --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P)
+y: x & {s: {z: 1}}
+-- closedef_inline_after_top --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P)
+y: x & {z: 1}
+-- closedef_inline_def_wrap --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#W: close(#P)
+y: #W & {s: {z: 1}}
+-- closedef_inline_def_wrap_top --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#W: close(#P)
+y: #W & {z: 1}
+-- closedef_inline_open_wrapper --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#G: {...}
+x: #G & {v: close(#P)}
+y: x.v & {s: {z: 1}}
+-- closedef_inline_twice --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(close(#P)) & {s: {z: 1}}
+-- closedef_inline_and_def --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & #Q
+-- closedef_inline_and_def_ok --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#Q: {s: {a: 1, z: 1}}
+x: close(#P) & #Q
+-- closedef_inline_and_close --
+package t
+
+#P: {s: {a: 1}, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & close(#Q)
+-- closedef_inline_inside --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close(#P & {s: {z: 1}})
+-- closedef_inline_embed_in --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close({#P, w: 1})
+-- closedef_inline_embed_in_nested --
+package t
+
+#P: {s: {a: 1}, t: 2}
+x: close({#P, w: 1}) & {s: {z: 1}}
+-- closedef_ref_top_extra --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {z: 1}
+-- closedef_ref_top_ok --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {t: 2}
+-- closedef_ref_nested_extra --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {s: {z: 1}}
+-- closedef_ref_nested_ok --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {s: {a: 1}}
+-- closedef_ref_deep_extra --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {s: {u: {z: 1}}}
+-- closedef_ref_list_extra --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P) & {l: [{z: 1}]}
+-- closedef_ref_after --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P)
+y: x & {s: {z: 1}}
+-- closedef_ref_after_top --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P)
+y: x & {z: 1}
+-- closedef_ref_def_wrap --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#W: close(#P)
+y: #W & {s: {z: 1}}
+-- closedef_ref_def_wrap_top --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#W: close(#P)
+y: #W & {z: 1}
+-- closedef_ref_open_wrapper --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#G: {...}
+x: #G & {v: close(#P)}
+y: x.v & {s: {z: 1}}
+-- closedef_ref_twice --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(close(#P)) & {s: {z: 1}}
+-- closedef_ref_and_def --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & #Q
+-- closedef_ref_and_def_ok --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#Q: {s: {a: 1, z: 1}}
+x: close(#P) & #Q
+-- closedef_ref_and_close --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & close(#Q)
+-- closedef_ref_inside --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close(#P & {s: {z: 1}})
+-- closedef_ref_embed_in --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close({#P, w: 1})
+-- closedef_ref_embed_in_nested --
+package t
+
+#B: {a: 1}
+#P: {s: #B, t: 2}
+x: close({#P, w: 1}) & {s: {z: 1}}
+-- closedef_deep_top_extra --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {z: 1}
+-- closedef_deep_top_ok --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {t: 2}
+-- closedef_deep_nested_extra --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {s: {z: 1}}
+-- closedef_deep_nested_ok --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {s: {a: 1}}
+-- closedef_deep_deep_extra --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {s: {u: {z: 1}}}
+-- closedef_deep_list_extra --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P) & {l: [{z: 1}]}
+-- closedef_deep_after --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P)
+y: x & {s: {z: 1}}
+-- closedef_deep_after_top --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P)
+y: x & {z: 1}
+-- closedef_deep_def_wrap --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#W: close(#P)
+y: #W & {s: {z: 1}}
+-- closedef_deep_def_wrap_top --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#W: close(#P)
+y: #W & {z: 1}
+-- closedef_deep_open_wrapper --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#G: {...}
+x: #G & {v: close(#P)}
+y: x.v & {s: {z: 1}}
+-- closedef_deep_twice --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(close(#P)) & {s: {z: 1}}
+-- closedef_deep_and_def --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & #Q
+-- closedef_deep_and_def_ok --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#Q: {s: {a: 1, z: 1}}
+x: close(#P) & #Q
+-- closedef_deep_and_close --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & close(#Q)
+-- closedef_deep_inside --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close(#P & {s: {z: 1}})
+-- closedef_deep_embed_in --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close({#P, w: 1})
+-- closedef_deep_embed_in_nested --
+package t
+
+#P: {s: {u: {a: 1}}, t: 2}
+x: close({#P, w: 1}) & {s: {z: 1}}
+-- closedef_list_top_extra --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {z: 1}
+-- closedef_list_top_ok --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {t: 2}
+-- closedef_list_nested_extra --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {s: {z: 1}}
+-- closedef_list_nested_ok --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {s: {a: 1}}
+-- closedef_list_deep_extra --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {s: {u: {z: 1}}}
+-- closedef_list_list_extra --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P) & {l: [{z: 1}]}
+-- closedef_list_after --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P)
+y: x & {s: {z: 1}}
+-- closedef_list_after_top --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P)
+y: x & {z: 1}
+-- closedef_list_def_wrap --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#W: close(#P)
+y: #W & {s: {z: 1}}
+-- closedef_list_def_wrap_top --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#W: close(#P)
+y: #W & {z: 1}
+-- closedef_list_open_wrapper --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#G: {...}
+x: #G & {v: close(#P)}
+y: x.v & {s: {z: 1}}
+-- closedef_list_twice --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(close(#P)) & {s: {z: 1}}
+-- closedef_list_and_def --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & #Q
+-- closedef_list_and_def_ok --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#Q: {s: {a: 1, z: 1}}
+x: close(#P) & #Q
+-- closedef_list_and_close --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & close(#Q)
+-- closedef_list_inside --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close(#P & {s: {z: 1}})
+-- closedef_list_embed_in --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close({#P, w: 1})
+-- closedef_list_embed_in_nested --
+package t
+
+#P: {l: [{a: 1}], t: 2}
+x: close({#P, w: 1}) & {s: {z: 1}}
+-- closedef_embed_top_extra --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {z: 1}
+-- closedef_embed_top_ok --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {t: 2}
+-- closedef_embed_nested_extra --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {s: {z: 1}}
+-- closedef_embed_nested_ok --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {s: {a: 1}}
+-- closedef_embed_deep_extra --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {s: {u: {z: 1}}}
+-- closedef_embed_list_extra --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P) & {l: [{z: 1}]}
+-- closedef_embed_after --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P)
+y: x & {s: {z: 1}}
+-- closedef_embed_after_top --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P)
+y: x & {z: 1}
+-- closedef_embed_def_wrap --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#W: close(#P)
+y: #W & {s: {z: 1}}
+-- closedef_embed_def_wrap_top --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#W: close(#P)
+y: #W & {z: 1}
+-- closedef_embed_open_wrapper --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#G: {...}
+x: #G & {v: close(#P)}
+y: x.v & {s: {z: 1}}
+-- closedef_embed_twice --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(close(#P)) & {s: {z: 1}}
+-- closedef_embed_and_def --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & #Q
+-- closedef_embed_and_def_ok --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#Q: {s: {a: 1, z: 1}}
+x: close(#P) & #Q
+-- closedef_embed_and_close --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+#Q: {s: {z: 1}}
+x: close(#P) & close(#Q)
+-- closedef_embed_inside --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close(#P & {s: {z: 1}})
+-- closedef_embed_embed_in --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close({#P, w: 1})
+-- closedef_embed_embed_in_nested --
+package t
+
+#B: {s: {a: 1}}
+#P: {#B, t: 2}
+x: close({#P, w: 1}) & {s: {z: 1}}
