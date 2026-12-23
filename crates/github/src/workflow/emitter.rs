@@ -46,6 +46,10 @@ pub struct CommandWorkflow<'workflow> {
     pub job_environment: Option<&'workflow str>,
     /// What the main job's `GITHUB_TOKEN` may do.
     pub token_scope: TokenScope,
+    /// Whether the main step's environment carries `GITHUB_TOKEN`.
+    /// [`GitHubTokenPolicy::Withhold`] leaves it out whatever the pipeline's
+    /// `token` setting says; [`GitHubTokenPolicy::Pass`] defers to the pipeline.
+    pub github_token: GitHubTokenPolicy,
     /// A job that runs after the main job, with its own permissions and
     /// without the main job's secrets.
     pub follow_up_job: Option<&'workflow FollowUpJob<'workflow>>,
@@ -1063,6 +1067,9 @@ impl GitHubActionsEmitter {
             main_step = main_step.with_id(id);
         }
         self.add_github_context_env_for(&mut main_step, None);
+        if command.github_token == GitHubTokenPolicy::Withhold {
+            Self::remove_default_github_token(&mut main_step);
+        }
 
         if let Some(env) = &ir.pipeline.environment {
             main_step = main_step.with_env("CUENV_ENVIRONMENT", env.clone());
@@ -2198,6 +2205,7 @@ impl Emitter for GitHubActionsEmitter {
                 follow_up_steps: &[],
                 job_environment: None,
                 token_scope: TokenScope::Workflow,
+                github_token: GitHubTokenPolicy::Pass,
                 follow_up_job: None,
                 leading_steps: &[],
                 additional_permissions: &[],

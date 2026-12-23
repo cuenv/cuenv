@@ -286,6 +286,12 @@ cuenv cache prune                       # Sweep unreferenced CAS blobs and stale
 Garbage collection defaults to the selected project’s `cache.local.maxSize`.
 Pass `--package` to select the CUE package or `--max-size` to override its limit.
 
+`gc` ranks entries by last use. A local cache hit refreshes the entry's
+modification time when it is more than an hour old, so `--max-size` evicts the
+entry nobody has used for longest and `--max-age` counts from the last hit, not
+from when the task was first recorded. A cache that cannot be written, such as a
+read-only shared one, still serves hits and is never refreshed.
+
 All `cuenv cache` commands accept `--output json` for scripting. `gc` and
 `prune` traverse transitive `Tree` references for every surviving `ActionCache`
 entry and protect recently written blobs with a 10-minute grace window.

@@ -42,6 +42,7 @@
 pub mod __macro_helpers;
 pub mod activity;
 pub mod bus;
+pub mod color;
 mod console;
 pub mod event;
 mod event_redaction;
@@ -58,6 +59,7 @@ pub use bus::{
     EventBus, EventReceiver, EventSender, SendError, clear_global_sender, emit, emit_with_source,
     global_sender, set_global_sender,
 };
+pub use color::{ColorOutput, forced_color_vars, strip_color_codes};
 pub use console::{eprint_redacted, eprintln_redacted, print_redacted, println_redacted};
 pub use event::{
     ActivityEvent, ActivityOutcome, CacheEvent, CacheSkipReason, CiEvent, CommandEvent, CuenvEvent,

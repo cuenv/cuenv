@@ -113,7 +113,7 @@ impl CliRenderer {
         let event = event.redacted();
         match &event.category {
             EventCategory::Task(task_event) => self.render_task(task_event),
-            EventCategory::Service(service_event) => Self::render_service(service_event),
+            EventCategory::Service(service_event) => self.render_service(service_event),
             EventCategory::Ci(ci_event) => Self::render_ci(ci_event),
             EventCategory::Command(cmd_event) => self.render_command(cmd_event),
             EventCategory::Interactive(interactive_event) => {

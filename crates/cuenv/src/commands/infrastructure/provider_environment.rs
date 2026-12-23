@@ -4,8 +4,9 @@
 //! ambient environment, so a provider that authenticates through the host's
 //! cloud credentials keeps working, but they never receive the keys to
 //! cuenv's own secret stores (see [`cuenv_secrets::RESOLVER_ENVIRONMENT_VARIABLES`]) or the
-//! credentials a project's remote cache is configured with, unless the project
-//! passes a variable of that name itself, and never the variable a state
+//! credentials a project's remote cache is configured with, nor the runner's
+//! `GITHUB_TOKEN`, unless the project passes a variable of that name itself,
+//! and never the variable a state
 //! token's passthrough reads.
 //! The opt-in `isolated` mode starts from an empty environment (see
 //! [`ISOLATED_INHERITED_ENVIRONMENT_VARIABLES`]) and adds only what the
@@ -24,6 +25,11 @@ use std::ffi::OsString;
 
 use cuenv_infrastructure::plugin::ISOLATED_INHERITED_ENVIRONMENT_VARIABLES;
 use cuenv_manifest::manifest::ProviderEnvironment;
+
+/// Continuous integration tokens that `inherit` mode withholds from
+/// providers, because a runner sets them for the workflow, not for the
+/// provider. A project passes one in its `env` to give it to the providers.
+const CI_TOKEN_VARIABLES: &[&str] = &["GITHUB_TOKEN"];
 
 /// What decides which host variables a provider must not inherit.
 #[derive(Debug)]
@@ -70,6 +76,7 @@ pub(super) fn withheld_environment_variables(
             cuenv_secrets::resolver_environment_variable_names(inputs.ambient.iter().cloned())
                 .into_iter()
                 .chain(inputs.configured_credentials.iter().cloned())
+                .chain(CI_TOKEN_VARIABLES.iter().map(|name| (*name).to_string()))
                 .filter(|name| !inputs.provided.contains(name)),
         ),
         ProviderEnvironment::Isolated => {
@@ -203,6 +210,17 @@ mod tests {
                 .iter()
                 .any(|name| name == "OP_SERVICE_ACCOUNT_TOKEN")
         );
+    }
+
+    #[test]
+    fn inherit_withholds_the_runners_github_token_unless_the_project_passes_it() {
+        let withheld =
+            withheld_environment_variables(&inputs(ProviderEnvironment::Inherit, &[], &[]));
+        assert!(withheld.iter().any(|name| name == "GITHUB_TOKEN"));
+        let provided = names(&["GITHUB_TOKEN"]);
+        let withheld =
+            withheld_environment_variables(&inputs(ProviderEnvironment::Inherit, &provided, &[]));
+        assert!(!withheld.iter().any(|name| name == "GITHUB_TOKEN"));
     }
 
     #[test]
