@@ -7,11 +7,21 @@
 //! Evaluation has side effects (AutoSync writes `scripts.gen.cue` and updates
 //! `.gitignore`), so this copies the module into its own directory rather
 //! than running in the real repo checkout: another test evaluating the same
-//! `examples/` tree concurrently (`examples_dag_tests`'s `autosync_scripts_only`)
-//! made this flaky under full nextest parallelism when both wrote to the same
-//! shared files.
+//! `examples/` tree concurrently (`examples_dag_tests`) made this flaky under
+//! full nextest parallelism when both wrote to the same shared files.
+//!
+//! `execute_audit` itself never runs AutoSync (by design: an audit must not
+//! write anything), so `examples/scripts`'s `scripts.gen.cue` needs
+//! generating up front in the isolated copy. Whether a fresh checkout ever
+//! gets one at all used to depend on luck: `ensure_infrastructure_types_current`
+//! and the scripts sync both tracked "already handled once this process" in
+//! the same claimed-paths set, keyed by the bare project directory, so
+//! whichever ran first for a directory silently skipped the other. Fixed in
+//! `crates/cuenv/src/commands/autosync.rs`.
 
+use cuenv::commands::CommandExecutor;
 use cuenv::commands::audit::{AuditOptions, execute_audit};
+use cuenv_core::cue::discovery::discover_env_cue_directories;
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -61,9 +71,25 @@ fn isolated_examples_module() -> TestResult<tempfile::TempDir> {
     Ok(directory)
 }
 
+/// Generate every project's `scripts.gen.cue` in the isolated copy, the same
+/// way a first-time evaluation of the real checkout would: `execute_audit`
+/// never runs AutoSync itself, so a project with `scriptDirs`
+/// (`examples/scripts`) only evaluates cleanly once this has run.
+fn generate_scripts(module_root: &Path) {
+    let executor = CommandExecutor::new("examples".to_string());
+    executor.autosync_scripts_only();
+    for dir in discover_env_cue_directories(module_root, "examples") {
+        // Only here to generate scripts.gen.cue; a project that fails for an
+        // unrelated reason (e.g. one needing synced infrastructure provider
+        // types this copy doesn't have) is `execute_audit`'s own concern.
+        let _ = executor.module(&dir);
+    }
+}
+
 #[test]
 fn every_example_project_is_evaluated() -> TestResult {
     let directory = isolated_examples_module()?;
+    generate_scripts(directory.path());
     let original_dir = std::env::current_dir()?;
     std::env::set_current_dir(directory.path())?;
 

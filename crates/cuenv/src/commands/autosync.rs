@@ -209,8 +209,14 @@ impl CommandExecutor {
         module_root: &Path,
         scope: super::infrastructure::types::ImportScope<'_>,
     ) -> Result<()> {
+        // Namespaced so this never collides with `autosync()`'s own claim of
+        // the same directory for `scripts.gen.cue`: the two track unrelated
+        // once-per-process operations, and sharing a plain directory path as
+        // the claim key let whichever ran first silently skip the other.
         let claim_key = match scope {
-            super::infrastructure::types::ImportScope::Directory(dir) => dir.to_path_buf(),
+            super::infrastructure::types::ImportScope::Directory(dir) => {
+                dir.join(".infrastructure-import-check")
+            }
             super::infrastructure::types::ImportScope::Module => module_root
                 .join("cue.mod")
                 .join("gen")
