@@ -49,6 +49,8 @@ pub enum Command {
         format: String,
         /// Optional environment name to select.
         environment: Option<String>,
+        /// The one consumer to print the variables of.
+        consumer: Option<super::env::PrintConsumer>,
     },
     /// Load environment variables into the current shell.
     EnvLoad {

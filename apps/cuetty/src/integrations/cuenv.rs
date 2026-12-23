@@ -351,7 +351,7 @@ pub struct EnvVariable {
     pub value: EnvVariableValue,
 }
 
-/// A named set of overrides from `env.environment`, applied by `--env`.
+/// The variables a declared environment gives their own value, applied by `--env`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NamedEnvironment {
     pub name: String,
@@ -939,18 +939,21 @@ fn parse_tasks(value: &serde_json::Value) -> Result<Vec<CuenvTask>, String> {
 
 /// Reads what the sidebar shows. It only informs, so a part in an unexpected shape is
 /// left out rather than failing the tasks evaluated alongside it.
+///
+/// `vars` declares the variables. A scoped value (`cuenvScopedVar`) is shown with its
+/// `default`, and under each declared environment that has a value of its own.
 fn parse_overview(value: &serde_json::Value) -> ProjectOverview {
-    let env = value.get("env").and_then(serde_json::Value::as_object);
-    let mut environments: Vec<NamedEnvironment> = env
-        .and_then(|env| env.get("environment"))
+    let vars = value.get("vars").and_then(serde_json::Value::as_object);
+    let mut environments: Vec<NamedEnvironment> = value
+        .get("environments")
         .and_then(serde_json::Value::as_object)
         .into_iter()
         .flatten()
-        .filter_map(|(name, overrides)| {
-            overrides.as_object().map(|overrides| NamedEnvironment {
-                name: name.clone(),
-                variables: parse_variables(overrides),
-            })
+        .map(|(name, _)| NamedEnvironment {
+            name: name.clone(),
+            variables: vars
+                .map(|vars| parse_environment_variables(vars, name))
+                .unwrap_or_default(),
         })
         .collect();
     environments.sort_by(|left, right| left.name.cmp(&right.name));
@@ -963,19 +966,52 @@ fn parse_overview(value: &serde_json::Value) -> ProjectOverview {
             .pointer("/runtime/type")
             .and_then(serde_json::Value::as_str)
             .map(String::from),
-        variables: env.map(parse_variables).unwrap_or_default(),
+        variables: vars.map(parse_variables).unwrap_or_default(),
         environments,
     }
 }
 
-/// The variables of an `env` block or of one environment's overrides, in name order.
+/// Whether a value of `vars` is a scoped value.
+fn is_scoped(value: &serde_json::Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|fields| fields.contains_key("cuenvScopedVar"))
+}
+
+/// The variables of `vars` in name order. A scoped value shows its `default`; one without
+/// a default exists only under an environment or context, so it is not a base variable.
 fn parse_variables(block: &serde_json::Map<String, serde_json::Value>) -> Vec<EnvVariable> {
     let mut variables: Vec<EnvVariable> = block
         .iter()
-        .filter(|(name, _)| name.as_str() != "environment")
-        .map(|(name, value)| EnvVariable {
-            name: name.clone(),
-            value: parse_variable_value(name, value),
+        .filter_map(|(name, value)| {
+            let shown = if is_scoped(value) {
+                value.get("default")?
+            } else {
+                value
+            };
+            Some(EnvVariable {
+                name: name.clone(),
+                value: parse_variable_value(name, shown),
+            })
+        })
+        .collect();
+    variables.sort_by(|left, right| left.name.cmp(&right.name));
+    variables
+}
+
+/// The scoped values of `vars` that have a value of their own under `environment`.
+fn parse_environment_variables(
+    block: &serde_json::Map<String, serde_json::Value>,
+    environment: &str,
+) -> Vec<EnvVariable> {
+    let mut variables: Vec<EnvVariable> = block
+        .iter()
+        .filter(|(_, value)| is_scoped(value))
+        .filter_map(|(name, value)| {
+            Some(EnvVariable {
+                name: name.clone(),
+                value: parse_variable_value(name, value.get(environment)?),
+            })
         })
         .collect();
     variables.sort_by(|left, right| left.name.cmp(&right.name));
@@ -2590,12 +2626,12 @@ mod tests {
     #[test]
     fn a_secret_keeps_only_the_name_of_its_resolver() {
         let overview = parse_overview(&serde_json::json!({
-            "env": {
+            "vars": {
                 "TOKEN": {"resolver": "onepassword", "ref": "op://vault/item/field"},
                 "RUN": {"resolver": "exec", "command": "secret-tool", "args": ["hunter2"]},
                 "GUARDED": {
-                    "value": {"resolver": "vault", "path": "kv/app"},
-                    "policies": [],
+                    "cuenvScopedVar": true,
+                    "default": {"resolver": "vault", "path": "kv/app"},
                 },
                 "URL": ["postgres://app:", {"resolver": "aws", "name": "db-password"}, "@db"],
             },
@@ -2625,11 +2661,11 @@ mod tests {
             "PORT": 8080,
             "DEBUG": true,
             "JOINED": ["a", "b"],
-            "GUARDED": {"value": "open", "policies": []},
+            "GUARDED": {"cuenvScopedVar": true, "default": "open", "production": "closed"},
+            "ONLY_PRODUCTION": {"cuenvScopedVar": true, "production": "closed"},
             "REF": {"cuenvPassthrough": true, "name": "GITHUB_REF_NAME"},
             "HOST": {"cuenvPassthrough": true},
             "ODD": {"password": "hunter2"},
-            "environment": {"production": {"NAME": "prod"}},
         });
         let variables = parse_variables(block.as_object().unwrap());
         let summaries: Vec<(&str, String)> = variables
@@ -2652,23 +2688,27 @@ mod tests {
     }
 
     #[test]
-    fn named_environments_hold_their_own_overrides_in_name_order() {
+    fn named_environments_hold_their_own_values_in_name_order() {
         let overview = parse_overview(&serde_json::json!({
-            "env": {
-                "NAME": "app",
-                "environment": {
-                    "staging": {"NAME": "stage"},
-                    "production": {"NAME": "prod"},
+            "environments": {"staging": {}, "production": {}},
+            "vars": {
+                "NAME": {
+                    "cuenvScopedVar": true,
+                    "default": "app",
+                    "staging": "stage",
+                    "production": "prod",
                 },
+                "PLAIN": "same everywhere",
             },
         }));
-        assert_eq!(overview.variables.len(), 1);
+        assert_eq!(overview.variables.len(), 2);
         let names: Vec<&str> = overview
             .environments
             .iter()
             .map(|environment| environment.name.as_str())
             .collect();
         assert_eq!(names, ["production", "staging"]);
+        assert_eq!(overview.environments[0].variables.len(), 1);
         assert_eq!(
             overview.environments[0].variables[0].value,
             EnvVariableValue::Literal("prod".into())
@@ -2686,7 +2726,7 @@ mod tests {
     #[test]
     fn a_project_with_nothing_declared_has_nothing_to_show() {
         assert!(parse_overview(&serde_json::json!({})).is_empty());
-        assert!(parse_overview(&serde_json::json!({"env": "broken"})).is_empty());
+        assert!(parse_overview(&serde_json::json!({"vars": "broken"})).is_empty());
     }
 
     #[test]

@@ -1736,7 +1736,6 @@ dependencies = [
  "miette",
  "proptest",
  "regex",
- "regex-automata",
  "rustix",
  "rustls",
  "serde",

@@ -103,7 +103,7 @@ schema.#Project & {
   runtime: schema.#NixRuntime
 }
 
-env: {
+vars: {
     NODE_ENV: "development"
     DATABASE_URL: "postgresql://localhost/myapp_dev"
 }
@@ -119,6 +119,10 @@ tasks: {
     dev: schema.#Task & {
         command: "pnpm"
         args: ["run", "dev"]
+        env: {
+            NODE_ENV:     vars.NODE_ENV
+            DATABASE_URL: vars.DATABASE_URL
+        }
     }
 }
 ```
@@ -224,10 +228,11 @@ schema.#Project & {
   runtime: schema.#NixRuntime
 }
 
-// Environment variables (typed by CUE)
-env: {
+// Environment variables (typed by CUE). Tasks, `cuenv exec` commands and the
+// shell pull the ones they need with `env: NAME: vars.NAME`.
+vars: {
     // App configuration
-    NODE_ENV: "development" | "production" | *"development"
+    NODE_ENV: "development"
     PORT:     3000
 
     // Database (Nix provides the postgres binary)
@@ -305,13 +310,20 @@ schema.#Project & {
 }
 
 // Don't load Nix via cuenv if direnv handles it
-env: {
+vars: {
     APP_NAME: "my-app"
     LOG_LEVEL: "debug"
 }
 
 tasks: {
-    dev: schema.#Task & {command: "bun", args: ["run", "dev"]}
+    dev: schema.#Task & {
+        command: "bun"
+        args: ["run", "dev"]
+        env: {
+            APP_NAME:  vars.APP_NAME
+            LOG_LEVEL: vars.LOG_LEVEL
+        }
+    }
 }
 ```
 

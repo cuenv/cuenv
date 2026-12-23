@@ -29,8 +29,6 @@ ci: {
 	}
 }
 
-env: {}
-
 tasks: {
 	version: schema.#Task & {
 		command: "bun"

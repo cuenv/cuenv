@@ -134,6 +134,8 @@ pub async fn execute_release_check(
 
     let mut findings = check_versions(&root, &version)?;
     findings.extend(check_release_notes(&root, &version));
+    findings.extend(check_stability_baseline(&root, &version));
+    findings.extend(check_cue_module(&root, &release, &version));
     findings.extend(check_git(&root, &release, &version));
     if opts.ci == CiCheck::Run {
         findings.extend(check_workflows(&root, &release).await);
@@ -310,6 +312,19 @@ fn read_toml(path: &Path) -> cuenv_core::Result<toml::Value> {
     })
 }
 
+/// A project that publishes its CUE module needs a module path whose major
+/// version is the release's: the registry refuses the publish otherwise.
+fn check_cue_module(root: &Path, release: &ReleaseConfig, version: &str) -> Option<Finding> {
+    release.backends.as_ref()?.cue.as_ref()?;
+    let subject = "CUE module major version";
+    Some(
+        match cuenv_release::CueRegistryBackend::check_module_major(root, version) {
+            Ok(()) => Finding::pass(subject),
+            Err(error) => Finding::fail(subject, error.to_string()),
+        },
+    )
+}
+
 /// A project that keeps release notes in `docs/releases/` needs notes for the
 /// version it is about to tag.
 fn check_release_notes(root: &Path, version: &str) -> Option<Finding> {
@@ -326,6 +341,35 @@ fn check_release_notes(root: &Path, version: &str) -> Option<Finding> {
             "release notes are missing",
         )
     })
+}
+
+/// A project that promises stable fixtures needs the baseline of the version it
+/// is about to tag, and its deprecations in that version's notes.
+fn check_stability_baseline(root: &Path, version: &str) -> Vec<Finding> {
+    if !super::stability::tracks_stability(root) {
+        return Vec::new();
+    }
+    let mut findings = Vec::new();
+    findings.push(match super::stability::baseline_version(root) {
+        Some(found) if found == version => {
+            Finding::pass(format!("stable fixtures baseline is {version}"))
+        }
+        Some(found) => Finding::fail(
+            "stable fixtures baseline",
+            format!("is {found}, expected {version}: `cuenv release prepare` refreshes it"),
+        ),
+        None => Finding::fail(
+            "stable fixtures baseline",
+            "there is not exactly one baseline under tests/schema-compat/testdata/released",
+        ),
+    });
+    if super::stability::unreleased_notes(root).exists() {
+        findings.push(Finding::fail(
+            "docs/releases/unreleased.md",
+            "deprecations were not moved into the release notes: `cuenv release prepare` does that",
+        ));
+    }
+    findings
 }
 
 /// Checks that HEAD is the tip of the default branch and the tag is free.
@@ -590,6 +634,45 @@ mod tests {
     }
 
     #[test]
+    fn the_cue_module_must_carry_the_major_version_of_the_release() {
+        let temp = TempDir::new().unwrap();
+        fs::create_dir_all(temp.path().join("cue.mod")).unwrap();
+        let module = |text: &str| fs::write(temp.path().join("cue.mod/module.cue"), text).unwrap();
+        let release = |text: &str| -> ReleaseConfig {
+            serde_json::from_value(serde_json::json!({
+                "backends": {"cue": {}},
+                "binary": text
+            }))
+            .unwrap()
+        };
+        let release = release("m");
+
+        module("module: \"example.com/m\"\n");
+        assert!(
+            check_cue_module(temp.path(), &release, "0.95.0")
+                .unwrap()
+                .problem
+                .is_none()
+        );
+        let wrong = check_cue_module(temp.path(), &release, "1.0.0").unwrap();
+        assert!(wrong.problem.unwrap().contains("needs `@v1`"));
+
+        module("module: \"example.com/m@v1\"\n");
+        assert!(
+            check_cue_module(temp.path(), &release, "1.2.3")
+                .unwrap()
+                .problem
+                .is_none()
+        );
+        assert!(
+            check_cue_module(temp.path(), &release, "0.95.0")
+                .unwrap()
+                .problem
+                .is_some()
+        );
+    }
+
+    #[test]
     fn release_notes_are_required_only_where_a_project_keeps_them() {
         let temp = TempDir::new().unwrap();
         assert!(check_release_notes(temp.path(), "1.0.0").is_none());
@@ -605,6 +688,40 @@ mod tests {
                 .problem
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_stable_fixtures_baseline_must_be_the_release_being_tagged() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        assert_eq!(check_stability_baseline(root, "1.0.0").len(), 0);
+
+        fs::create_dir_all(root.join("tests/schema-compat/testdata/stable/tasks")).unwrap();
+        assert!(
+            check_stability_baseline(root, "1.0.0")[0].problem.is_some(),
+            "no baseline"
+        );
+
+        fs::create_dir_all(root.join("tests/schema-compat/testdata/released/0.9.0")).unwrap();
+        let stale = check_stability_baseline(root, "1.0.0");
+        assert!(stale[0].problem.as_deref().unwrap().contains("is 0.9.0"));
+
+        fs::rename(
+            root.join("tests/schema-compat/testdata/released/0.9.0"),
+            root.join("tests/schema-compat/testdata/released/1.0.0"),
+        )
+        .unwrap();
+        assert!(check_stability_baseline(root, "1.0.0")[0].problem.is_none());
+
+        fs::create_dir_all(root.join("docs/releases")).unwrap();
+        fs::write(
+            root.join("docs/releases/unreleased.md"),
+            "## Deprecations\n",
+        )
+        .unwrap();
+        let findings = check_stability_baseline(root, "1.0.0");
+        assert_eq!(findings.len(), 2);
+        assert!(findings[1].problem.is_some());
     }
 
     #[test]

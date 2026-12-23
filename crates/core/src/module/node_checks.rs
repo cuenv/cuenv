@@ -443,7 +443,8 @@ impl InputChecks<'_> {
             "`{input}` leaves the project directory, and `..` inputs are no longer read: \
              {rewrite}. Built files of another project are read through \
              `<pkg>.tasks.<name>.outputFiles`. On a schema that does not offer these \
-             references yet, run `cue mod get github.com/cuenv/cuenv@latest` first"
+             references yet, run `cue mod get github.com/cuenv/cuenv@v1` first and delete the old \
+             `github.com/cuenv/cuenv@v0` line from `deps` in cue.mod/module.cue"
         )
     }
 
@@ -602,8 +603,9 @@ fn removed_project_reference(object: &Map<String, Value>) -> String {
         "is a `{{project: \"{}\", task: \"{}\", map: [...]}}` reference, which cuenv no \
          longer reads: import the project and read `<pkg>.tasks.{}.outputFiles` (it also \
          depends on that task), or `<pkg>.#Files & {{paths: [...]}}` for files no task builds. \
-         Run `cue mod get github.com/cuenv/cuenv@latest` first if your schema does not offer \
-         them",
+         Run `cue mod get github.com/cuenv/cuenv@v1` first if your schema does not offer \
+         them, and delete the old `github.com/cuenv/cuenv@v0` line from `deps` in \
+         cue.mod/module.cue",
         text("project"),
         text("task"),
         text("task")
@@ -623,7 +625,8 @@ fn removed_shorthand(input: &str) -> Option<String> {
         "is the `{input}` shorthand, which cuenv no longer reads: import project '{project}' \
          and read `<pkg>.tasks.{task}.outputFiles` (it also depends on that task), or \
          `<pkg>.#Files & {{paths: [...]}}` for files no task builds. Run `cue mod get \
-         github.com/cuenv/cuenv@latest` first if your schema does not offer them"
+         github.com/cuenv/cuenv@v1` first if your schema does not offer them, and delete the \
+         old `github.com/cuenv/cuenv@v0` line from `deps` in cue.mod/module.cue"
     ))
 }
 

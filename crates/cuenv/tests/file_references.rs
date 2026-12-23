@@ -11,6 +11,9 @@
 #[path = "../src/test_git.rs"]
 mod test_git;
 
+#[path = "search_path/mod.rs"]
+mod search_path;
+
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -205,11 +208,7 @@ fn write(root: &Path, relative: &str, content: &str) -> TestResult {
     }
     let declares_a_project = relative.ends_with("env.cue") && content.contains("\nname:");
     let content = if declares_a_project {
-        let search_path = std::env::var("PATH").unwrap_or_default();
-        format!(
-            "{content}\nenv: PATH: {}\n",
-            serde_json::to_string(&search_path)?
-        )
+        search_path::declare_search_path(content)?
     } else {
         content.to_string()
     };
@@ -548,7 +547,7 @@ fn an_unrelated_directory_that_does_not_evaluate_does_not_fail_the_reader() -> T
 
 /// `content/drafts` holds no project of its own: it inherits `content`'s
 /// `name` from the directory above.
-const DRAFTS: &str = "package cuenv\n\nenv: DRAFTS: \"true\"\n";
+const DRAFTS: &str = "package cuenv\n\nvars: DRAFTS: \"true\"\n";
 
 #[test]
 fn a_reference_through_a_directory_that_only_inherits_the_name_is_rejected() -> TestResult {

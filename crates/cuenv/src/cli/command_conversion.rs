@@ -3,6 +3,7 @@ use super::{
     ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands, SyncCommands, ToolsCommands,
 };
 use crate::commands::Command;
+use crate::commands::env::PrintConsumer;
 use crate::commands::sync::{FormatMode, SyncMode, SyncScope};
 
 impl Commands {
@@ -350,11 +351,20 @@ fn env_command(subcommand: EnvCommands, environment: Option<String>) -> Command 
             path,
             package,
             output_format,
+            task,
+            exec,
+            shell,
         } => Command::EnvPrint {
             path,
             package,
             format: output_format.to_string(),
             environment,
+            consumer: match (task, exec, shell) {
+                (Some(task), _, _) => Some(PrintConsumer::Task(task)),
+                (_, Some(command), _) => Some(PrintConsumer::Exec(command)),
+                (_, _, true) => Some(PrintConsumer::Shell),
+                _ => None,
+            },
         },
         EnvCommands::Load { path, package } => Command::EnvLoad { path, package },
         EnvCommands::Status {

@@ -32,7 +32,7 @@ pub fn generated_path(project_dir: &Path) -> PathBuf {
 #[must_use]
 pub fn directories(project: &Value) -> Option<Vec<ScriptDirectory>> {
     let declared = project.get("scriptDirs")?;
-    match serde_json::from_value(declared.clone()) {
+    match ScriptDirectory::declared(declared) {
         Ok(directories) => Some(directories),
         Err(error) => {
             tracing::warn!(%error, "scriptDirs could not be read");
@@ -176,7 +176,7 @@ struct ScriptEntry {
     #[serde(default)]
     dir: Option<Value>,
     #[serde(default)]
-    env: BTreeMap<String, String>,
+    env: BTreeMap<String, Value>,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
@@ -215,7 +215,7 @@ pub(crate) fn into_tasks(
     };
     let directories: Vec<ScriptDirectory> = root
         .get("scriptDirs")
-        .and_then(|declared| serde_json::from_value(declared.clone()).ok())
+        .and_then(|declared| ScriptDirectory::declared(declared).ok())
         .unwrap_or_default();
     let converted: Vec<(String, Converted)> = scripts
         .iter()
@@ -492,9 +492,9 @@ fn task_value(name: &str, entry: &ScriptEntry, origin: &Origin<'_>) -> Map<Strin
 
 /// A directory's values, then a script's over them.
 fn merged(
-    directory: &BTreeMap<String, String>,
-    script: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
+    directory: &BTreeMap<String, Value>,
+    script: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
     directory
         .iter()
         .chain(script)

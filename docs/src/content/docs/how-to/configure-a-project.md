@@ -26,7 +26,7 @@ Common organization patterns include:
 cuenv projects use the normal CUE module dependency entry for the cuenv schema:
 
 ```cue
-deps: "github.com/cuenv/cuenv@v0": v: "v0.51.3"
+deps: "github.com/cuenv/cuenv@v1": v: "v1.0.0"
 ```
 
 `language.version` remains the CUE language version and should not be used for
@@ -37,6 +37,29 @@ dependency if present. If the schema dependency version differs from the running
 CLI version, cuenv prints a warning and continues. `cuenv sync` never updates
 `cue.mod/module.cue`; use `cue mod get github.com/cuenv/cuenv@<version>` to
 change the schema dependency.
+
+#### Moving from the 0.x schema to 1.0
+
+The cuenv module is published as `github.com/cuenv/cuenv@v1` from 1.0 on, and
+as `github.com/cuenv/cuenv@v0` before that: CUE ties a module's major version to
+its path, so 1.0.0 cannot be published under the old path. Your imports do not
+change (`import "github.com/cuenv/cuenv/schema"` resolves through `deps`). Edit
+one line in `cue.mod/module.cue`:
+
+```cue
+// before
+deps: "github.com/cuenv/cuenv@v0": v: "v0.94.0"
+// after
+deps: "github.com/cuenv/cuenv@v1": v: "v1.0.0"
+```
+
+`cue mod get github.com/cuenv/cuenv@v1` adds the `@v1` entry **next to** the
+`@v0` one instead of replacing it. With two majors and no default, plain
+`cue export` then fails with "cannot find module providing package". Delete the
+`@v0` line, or mark the `@v1` entry `default: true` while you move packages over
+one at a time. `cue mod tidy` does not remove it for you. The 0.x versions stay
+in the registry, so a repository that has not moved keeps working; cuenv prints
+its schema-version warning until it does.
 
 ### CUE Releases and Language Versions
 
@@ -64,9 +87,10 @@ schema.#Project & {
   name: "my-project"
 }
 
-// Environment variables
-env: {
-    NODE_ENV:  "development" | "production" | *"development"
+// Environment variables: declared once, delivered only to the consumers
+// that name them.
+vars: {
+    NODE_ENV:  "development"
     PORT:      8080
     LOG_LEVEL: "info"
 }
@@ -84,52 +108,65 @@ tasks: {
         command:     "bun"
         args:        ["run", "build"]
         dependsOn:   [install]
+        env: {
+            NODE_ENV:  vars.NODE_ENV
+            LOG_LEVEL: vars.LOG_LEVEL
+        }
     }
 }
 ```
 
 ## Environment Configuration
 
-### Basic Environments
+### Declaring Variables
 
-Define environment variables with type constraints:
-
-Every value needs a concrete result — a literal, or a constraint paired with a
-`*default` to fall back to.
+Declare variables in `vars`, then pull each into the consumers that need it
+(see [Environment variables](/how-to/typed-environments/)). Every value must be
+concrete, because plain `cue export` has to work: a regular field never holds a
+constraint, so put the constraint in a definition and unify it with the value.
 
 ```cue
-env: {
-    // Enumerated values with a default.
-    NODE_ENV:     "development" | "staging" | "production" | *"development"
-    SERVICE_NAME: string & =~"^[a-zA-Z][a-zA-Z0-9-]*$" | *"my-service"
+#Port: int & >=1 & <=65535
 
-    // Environment variables are strings, so validate the string form.
-    PORT:         string & =~"^[0-9]+$" | *"8080"
-    WORKER_COUNT: string | *"4"
-
-    // Booleans as strings.
-    DEBUG:          "true" | "false" | *"false"
-    ENABLE_METRICS: "true" | "false" | *"true"
+vars: {
+    NODE_ENV:     "development"
+    SERVICE_NAME: "my-service"
+    PORT:         #Port & 8080
+    WORKER_COUNT: "4"
+    DEBUG:        true
 }
 ```
 
-### Environment Composition
+### Different Values per Environment
 
-Compose environments from multiple sources:
+A variable that differs by environment is a `schema.#Scoped` value with a
+`default` and a value for each declared environment:
 
 ```cue
-// Base environment
-#BaseEnv: {
-    LOG_LEVEL: "info" | "debug" | "warn" | "error"
+environments: {staging: {}, production: {}}
+
+vars: DATABASE_URL: schema.#Scoped & {
+    default:    "postgresql://localhost/myapp_dev"
+    staging:    "postgresql://staging.internal/myapp"
+    production: "postgresql://prod.internal/myapp"
+}
+```
+
+Select one with `-e`: `cuenv -e production task deploy`.
+
+### Composition
+
+Compose variables from shared definitions:
+
+```cue
+#BaseVars: {
+    LOG_LEVEL:    "info" | "debug" | "warn" | "error"
     SERVICE_NAME: string
 }
 
-// Development environment
-// In cuenv, you typically use a single `env` block with conditional logic or unified types
-// But you can define specialized structs:
-development: #BaseEnv & {
-    LOG_LEVEL: "debug"
-    DEBUG: "true"
+vars: #BaseVars & {
+    LOG_LEVEL:    "debug"
+    SERVICE_NAME: "my-service"
     DATABASE_URL: "postgresql://localhost/myapp_dev"
 }
 ```
@@ -169,6 +206,7 @@ tasks: {
         command: "cargo"
         args: ["test"]
         env: {
+            // A value of the task's own; it is not in `vars`.
             RUST_LOG: "debug"
         }
     }
@@ -315,7 +353,7 @@ schema.#Project & {
   name: "my-project"
 }
 
-env: {
+vars: {
     // 1Password secret reference
     DATABASE_PASSWORD: schema.#OnePasswordRef & {
         ref: "op://vault-name/item-name/password"
@@ -331,6 +369,12 @@ env: {
     AWS_API_TOKEN: schema.#AwsSecret & {
         secretId: "prod/api-token"
     }
+}
+
+// A secret is resolved only for a consumer that pulls it.
+tasks: deploy: schema.#Task & {
+    command: "./deploy.sh"
+    env: DATABASE_PASSWORD: vars.DATABASE_PASSWORD
 }
 ```
 
@@ -407,11 +451,14 @@ config: {
 cuenv automatically validates configuration against schemas when tasks are run.
 
 ```bash
-# Evaluate and print the environment
+# List the declared variables and who pulls them
 cuenv env print
+
+# Print what one task receives
+cuenv env print --task deploy
 ```
 
-`env print` resolves secrets and redacts registered secret values in its
+`env print --task` resolves secrets and redacts registered secret values in its
 output. Treat the remaining environment values as sensitive too.
 
 ### CUE Constraints
@@ -420,7 +467,7 @@ Express value checks as CUE constraints:
 
 ```cue
 #ServerPort: int & >=1 & <=65535
-env: PORT: #ServerPort & 8080
+vars: PORT: #ServerPort & 8080
 ```
 
 These constraints validate configuration values. To check network

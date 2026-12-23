@@ -33,7 +33,7 @@ they appear.
 
 All examples share one header convention. They declare the package, import the
 schema, anchor the file to `schema.#Project`, then set top-level fields like
-`name` and `env`:
+`name` and `vars`:
 
 ```cue
 package examples
@@ -44,7 +44,7 @@ schema.#Project
 
 name: "env-basic"
 
-env: {
+vars: {
 	DATABASE_URL: "postgres://localhost/mydb"
 }
 ```
@@ -53,18 +53,18 @@ env: {
 fields. (Some examples nest everything inside `schema.#Project & { ... }` — both
 forms are valid, but the top-level form is what most examples use.)
 
-:::caution[Environment values are strings]
-Every value under `env:` must be a string. Write `PORT: "3000"`, not
-`PORT: 3000`, and `DEBUG: "true"`, not `DEBUG: true`. cuenv exports environment
-variables, and environment variables are strings. See
-[Typed environments](/how-to/typed-environments/) for type-safe constraints like
-`PORT: string & =~"^[0-9]+$"`.
+:::note[Declaring is not delivering]
+`vars` declares variables; nothing in it reaches a process by itself. A task,
+`cuenv exec` command, service or the shell names what it needs in its own `env`:
+`DATABASE_URL: vars.DATABASE_URL`. A number or boolean is exported as its
+string form. See [Environment variables](/how-to/typed-environments/).
 :::
 
 ## Environments and secrets
 
 [`examples/env-basic`](https://github.com/cuenv/cuenv/tree/main/examples/env-basic)
-shows plain values plus CUE string interpolation.
+shows plain values plus CUE string interpolation, and the consumers that pull
+them.
 
 ```cue
 package examples
@@ -75,20 +75,32 @@ schema.#Project
 
 name: "env-basic"
 
-env: {
+vars: {
 	DATABASE_URL: "postgres://localhost/mydb"
-	DEBUG:        "true"
-	PORT:         "3000"
+	DEBUG:        true
+	PORT:         3000
 
 	// Interpolation references another key
 	BASE_URL:     "https://api.example.com"
 	API_ENDPOINT: "\(BASE_URL)/v1"
 }
+
+// `cuenv exec -- psql` receives these two.
+exec: psql: env: {
+	DATABASE_URL: vars.DATABASE_URL
+	PORT:         vars.PORT
+}
+
+// The interactive shell receives what `shell.env` names.
+shell: env: DEBUG: vars.DEBUG
 ```
 
 ```bash
+# the declared variables and who pulls them
 cuenv env print --path examples/env-basic --package examples
-cuenv env print --path examples/env-basic --package examples --output json
+# what one consumer receives
+cuenv env print --path examples/env-basic --package examples --exec psql
+cuenv env print --path examples/env-basic --package examples --exec psql --output json
 ```
 
 Secrets are resolved at runtime, never stored on disk. For a custom command-based
@@ -96,7 +108,7 @@ secret, use `schema.#ExecSecret` — not the `schema.#Secret & {command, args}`
 shape:
 
 ```cue
-env: {
+vars: {
 	DB_PASSWORD: schema.#ExecSecret & {
 		command: "vault"
 		args: ["kv", "get", "-field=password", "secret/db"]
@@ -123,7 +135,7 @@ schema.#Project
 
 name: "task-basic"
 
-env: {
+vars: {
 	NAME: "Jack O'Neill"
 }
 
@@ -131,13 +143,13 @@ tasks: {
 	// A single command with arguments
 	interpolate: schema.#Task & {
 		command: "echo"
-		args: ["Hello ", env.NAME, "!"]
+		args: ["Hello ", vars.NAME, "!"]
 	}
 
 	// Steps run in order
 	greetAll: schema.#TaskSequence & [
-		schema.#Task & {command: "echo", args: ["Hello 1 ", env.NAME, "!"]},
-		schema.#Task & {command: "echo", args: ["Hello 2 ", env.NAME, "!"]},
+		schema.#Task & {command: "echo", args: ["Hello 1 ", vars.NAME, "!"]},
+		schema.#Task & {command: "echo", args: ["Hello 2 ", vars.NAME, "!"]},
 	]
 
 	// Children run in parallel
@@ -303,9 +315,15 @@ schema.#Project
 
 name: "hook"
 
-env: {
+vars: {
 	CUENV_TEST:   "loaded_successfully"
 	API_ENDPOINT: "http://localhost:8080/api"
+}
+
+// The shell receives what `shell.env` names after the hooks complete.
+shell: env: {
+	CUENV_TEST:   vars.CUENV_TEST
+	API_ENDPOINT: vars.API_ENDPOINT
 }
 
 // onEnter hooks are keyed maps of named entries
@@ -315,6 +333,7 @@ tasks: {
 	verify_env: schema.#Task & {
 		command: "sh"
 		args: ["-c", "echo CUENV_TEST=$CUENV_TEST"]
+		env: CUENV_TEST: vars.CUENV_TEST
 	}
 }
 ```

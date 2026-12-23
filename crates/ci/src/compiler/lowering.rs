@@ -6,6 +6,7 @@ use crate::ir::{
     SecretConfig, Task as IrTask,
 };
 use cuenv_core::ci::PipelineTask;
+use cuenv_core::environment::ScopeSelection;
 use cuenv_core::tasks::{InputPattern, Task, TaskGroup, TaskNode};
 use cuenv_task_exec::TaskCommandExt as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -354,8 +355,21 @@ impl Compiler {
         }
 
         // Convert environment variables (filter out complex JSON values)
-        let env: BTreeMap<String, String> = task
-            .env
+        // A scoped value takes the pipeline's environment, else its default;
+        // a context cannot be known when the workflow is written.
+        let scope = ScopeSelection {
+            environment: self
+                .options
+                .pipeline
+                .as_ref()
+                .and_then(|pipeline| pipeline.environment.clone()),
+            contexts: Vec::new(),
+        };
+        let selected =
+            cuenv_task_exec::env::select_scoped(id, &task.env, &scope).map_err(|error| {
+                CompilerError::InvalidTaskStructure(format!("Task '{id}': {error}"))
+            })?;
+        let env: BTreeMap<String, String> = selected
             .iter()
             .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
             .collect();

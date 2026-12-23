@@ -6,4 +6,4 @@ import "github.com/cuenv/cuenv/schema"
 // the package, and every project below would fail on its `name`.
 schema.#Base...
 
-env: SHARED: "root"
+vars: SHARED: "root"
