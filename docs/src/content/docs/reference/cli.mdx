@@ -1529,6 +1529,14 @@ a workspace crate (the root one and each `apps/*/Cargo.lock`), and a draft of
 `docs/releases/X.Y.Z.md` grouped from the commits, with pull request links. Edit
 the draft before merging. `cuenv release check` verifies the result.
 
+A project that keeps `tests/schema-compat/testdata/stable/` (cuenv does; see
+[Stability](/reference/stability/)) gets two more edits in the release commit:
+the sections of `docs/releases/unreleased.md` (notes for adopters and the
+"Deprecations" entries, "None." when there are none) are added to the notes and
+the file is removed. When `docs/releases/X.Y.Z.md` already exists, `prepare` does not rewrite it: it adds the draft's blocks that the notes lack to the section of the same name (a missing section goes before "Deprecations"), leaves hand-written text alone, and adds a block only once, so running it again repeats nothing, and `tests/schema-compat/testdata/released/` is replaced by a copy of
+the stable fixtures named for the new version. `cuenv release check` fails when
+that copy is for another version or `unreleased.md` still exists.
+
 **Example:**
 
 ```bash
