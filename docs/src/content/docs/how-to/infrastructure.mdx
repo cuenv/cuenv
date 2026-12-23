@@ -632,6 +632,32 @@ Turso and D1 take one `token`; S3 takes `accessKeyId`, `secretAccessKey` and an 
 - S3 credentials can differ by [named context](/how-to/contexts/#state-credentials): `infrastructure.state.s3.context.<name>` replaces `accessKeyId`, `secretAccessKey` and `sessionToken` while that context is active, so `plan` can hold a key that cannot write. Passthrough variables named by any context are withheld from provider processes, whichever is active. `migrateStateTo.s3` takes no `context`.
 - The token is resolved before anything else (state commands resolve nothing else), redacted from all output, never written to state and never passed to a provider. Integers, booleans and policies are rejected.
 
+### Per environment and per context
+
+Every S3 field (`bucket`, `region`, `endpoint`, `accessKeyId`, `secretAccessKey`, `sessionToken`) and the Turso and D1 `token` takes a scoped value, the same `schema.#Scoped` that `vars` use: a `default`, plus a key for each declared environment or context. The first match wins, in this order: an active context's key, then the key of the environment chosen with `-e`, then `default`. Two active contexts that both have a key are an error. A required field with no value for a command fails that command, so give it a `default`.
+
+```cue
+environments: production: {}
+contexts: apply: schema.#When & {infrastructure: "apply"}
+
+infrastructure: state: s3: {
+	bucket:          schema.#Scoped & {default: "acme-state-dev", production: "acme-state-prod"}
+	region:          "auto"
+	endpoint:        "https://acme.r2.cloudflarestorage.com"
+	accessKeyId:     schema.#Scoped & {default: "read-id", apply: "write-id"}
+	secretAccessKey: schema.#ScopedStateToken & {
+		default: schema.#EnvPassthrough & {name: "STATE_READ_KEY"}
+		apply:   schema.#EnvPassthrough & {name: "STATE_WRITE_KEY"}
+	}
+}
+```
+
+- A key must name a declared environment or context; a misspelled one fails `cue export`.
+- The bucket follows the environment only through `-e`; the credentials also follow the contexts, so `plan` can hold a key that cannot write. State recorded for an environment lives under that environment's key inside whichever bucket it selects.
+- Use `schema.#ScopedStateToken` when an arm is a host passthrough. Every passthrough variable named in any arm is withheld from provider processes, whichever arm is chosen.
+- Recovery files record the backend they were saved for (host, bucket and root), so a file saved while one bucket was selected is refused when another is selected, unless the backend override is given.
+- This replaces `infrastructure.environments.NAME.state`, which was never built, and supersedes `state.s3.context` once the old forms are removed.
+
 ### Turso
 
 ```cue

@@ -357,18 +357,18 @@ import "strings"
 #S3State: {
 	// Bucket name: 3 to 63 lowercase letters, digits, dots and hyphens. A
 	// name with a dot needs path addressing.
-	bucket!: string & =~"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+	bucket!: (string & =~"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$") | #Scoped
 
 	// Signing region, such as "eu-west-2". Cloudflare R2 uses "auto", and
 	// then `endpoint` is required.
-	region!: string & =~"^[a-z0-9-]+$"
+	region!: (string & =~"^[a-z0-9-]+$") | #Scoped
 
 	// Endpoint URL: https:// with a host name or address and an optional
 	// port, or http:// only for a loopback host (localhost, 127.x.y.z,
 	// [::1]), since state holds provider secrets. No path, credentials,
 	// query or fragment. Defaults to https://s3.<region>.amazonaws.com. For
 	// R2: https://<ACCOUNT_ID>.r2.cloudflarestorage.com.
-	endpoint?: string & (=~_s3EncryptedEndpoint | =~_s3LoopbackEndpoint)
+	endpoint?: (string & (=~_s3EncryptedEndpoint | =~_s3LoopbackEndpoint)) | #Scoped
 
 	// Key prefix for every object of this configuration, so several
 	// configurations can share a bucket: lowercase segments separated by
@@ -405,7 +405,7 @@ import "strings"
 	// `cuenv infrastructure state restore`.
 	history: *10 | int & >=0 & <=1000
 
-	if addressing == "virtual-hosted" if bucket =~ "\\." {
+	if addressing == "virtual-hosted" if (bucket & string) != _|_ if bucket =~ "\\." {
 		_unresolved: addressing: error("a bucket name with a dot needs `addressing: \"path\"` (or \"auto\")")
 	}
 	if region == "auto" if endpoint == _|_ {
@@ -466,6 +466,20 @@ import "strings"
 // The passthrough arm is an inline struct, not a definition, so it is closed
 // explicitly. An open arm would accept extra fields.
 #InfrastructureStateToken: string | #Secret | #InterpolatedEnv | close({
+	cuenvPassthrough: true
+	name!:            string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
+}) | #ScopedStateToken
+
+// A state token with a value per environment or context (see #Scoped): the
+// read-only credential as `default` and the read-write one under `apply`.
+// A host passthrough is allowed in an arm.
+#ScopedStateToken: {
+	cuenvScopedVar: true
+	default?:       #InfrastructureStateTokenValue
+	[!~"^(default|value|policies|resolver|cuenv.*)$"]: #InfrastructureStateTokenValue
+}
+
+#InfrastructureStateTokenValue: string | #Secret | #InterpolatedEnv | close({
 	cuenvPassthrough: true
 	name!:            string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
 })

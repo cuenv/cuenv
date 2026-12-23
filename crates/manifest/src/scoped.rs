@@ -62,6 +62,127 @@ impl ScopeSelection {
     }
 }
 
+/// The key of a scoped value that a selection picks: the active context's,
+/// else the selected environment's. `None` means `default` is the value.
+fn chosen_key<'selection>(
+    selection: EnvSelection<'selection>,
+    has: impl Fn(&str) -> bool,
+) -> Result<Option<&'selection str>, ScopedConflict> {
+    let mut active: Vec<&'selection str> = selection
+        .contexts
+        .iter()
+        .map(String::as_str)
+        .filter(|name| has(name))
+        .collect();
+    active.sort_unstable();
+    active.dedup();
+    match active.as_slice() {
+        [] => {}
+        [only] => return Ok(Some(only)),
+        several => {
+            return Err(ScopedConflict {
+                contexts: several.iter().map(ToString::to_string).collect(),
+            });
+        }
+    }
+    Ok(selection.environment.filter(|name| has(name)))
+}
+
+/// Replace every scoped value in `value`, at any depth, with the one the
+/// selection picks, or remove the field when it has none.
+///
+/// The value is read as exported, before it is decoded: a state backend's
+/// fields can hold kinds of value that are not environment values (a host
+/// passthrough).
+///
+/// # Errors
+///
+/// Returns [`ScopedConflict`] when two active contexts both have a key.
+pub fn select_in_json(
+    value: &mut serde_json::Value,
+    selection: EnvSelection<'_>,
+) -> Result<(), ScopedConflict> {
+    match value {
+        serde_json::Value::Object(fields) => {
+            let names: Vec<String> = fields.keys().cloned().collect();
+            for name in names {
+                let Some(field) = fields.get_mut(&name) else {
+                    continue;
+                };
+                let is_scoped = field
+                    .as_object()
+                    .is_some_and(|object| object.contains_key(SCOPED_MARKER));
+                if !is_scoped {
+                    select_in_json(field, selection)?;
+                    continue;
+                }
+                let picked = match field.as_object_mut() {
+                    Some(object) => {
+                        let key = chosen_key(selection, |key| {
+                            key != SCOPED_MARKER && key != DEFAULT_KEY && object.contains_key(key)
+                        })?
+                        .unwrap_or(DEFAULT_KEY)
+                        .to_string();
+                        object.remove(&key)
+                    }
+                    None => None,
+                };
+                match picked {
+                    Some(mut picked) => {
+                        select_in_json(&mut picked, selection)?;
+                        fields.insert(name, picked);
+                    }
+                    None => {
+                        fields.remove(&name);
+                    }
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                select_in_json(item, selection)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Whether `value` holds a scoped value at any depth.
+#[must_use]
+pub fn contains_scoped(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(fields) => {
+            fields.contains_key(SCOPED_MARKER) || fields.values().any(contains_scoped)
+        }
+        serde_json::Value::Array(items) => items.iter().any(contains_scoped),
+        _ => false,
+    }
+}
+
+/// The names of the host variables that `value` reads with a passthrough, in
+/// every arm of every scoped value.
+pub fn passthrough_names(value: &serde_json::Value, into: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            if fields.get("cuenvPassthrough") == Some(&serde_json::Value::Bool(true))
+                && let Some(name) = fields.get("name").and_then(serde_json::Value::as_str)
+            {
+                into.push(name.to_string());
+            }
+            for field in fields.values() {
+                passthrough_names(field, into);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                passthrough_names(item, into);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A value with a `default` and a specific value per environment or context.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScopedValue {
@@ -113,26 +234,12 @@ impl ScopedValue {
         &self,
         selection: EnvSelection<'_>,
     ) -> Result<Option<&EnvValueSimple>, ScopedConflict> {
-        let mut active: Vec<&String> = selection
-            .contexts
-            .iter()
-            .filter(|name| self.keys.contains_key(name.as_str()))
-            .collect();
-        active.sort();
-        active.dedup();
-        match active.as_slice() {
-            [] => {}
-            [only] => return Ok(self.keys.get(only.as_str())),
-            several => {
-                return Err(ScopedConflict {
-                    contexts: several.iter().map(|name| (*name).clone()).collect(),
-                });
-            }
-        }
-        let by_environment = selection
-            .environment
-            .and_then(|environment| self.keys.get(environment));
-        Ok(by_environment.or(self.default.as_ref()))
+        Ok(
+            match chosen_key(selection, |key| self.keys.contains_key(key))? {
+                Some(key) => self.keys.get(key),
+                None => self.default.as_ref(),
+            },
+        )
     }
 
     /// Every value the variable can take, in key order after the default.
