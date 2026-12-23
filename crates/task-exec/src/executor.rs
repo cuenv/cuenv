@@ -634,6 +634,7 @@ impl TaskExecutor {
                 workdir: &handle.workdir,
                 resolved: &resolved_outputs,
                 existing: &existing_outputs,
+                cache_root: &handle.cache.cache_root,
             })?;
             ledger.record(&handle.workdir, &task.outputs, &resolved_outputs);
         }
