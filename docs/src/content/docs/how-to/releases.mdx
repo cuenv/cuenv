@@ -468,6 +468,9 @@ release: backends: github: {repo: "acme/mytool", assets: "binary"}
 cuenv release binaries --publish-only --backend github --dry-run
 ```
 
+A publish-only run that finds no binaries, or reaches no backend, fails with
+`Nothing was published` instead of reporting success.
+
 `assets` is `"archive"` (or `true`, the default), `"binary"`, or `false` for no
 upload. No `CHECKSUMS.txt` is uploaded for bare binaries. Each binary is
 instead uploaded with a `<binary>-<target>.sha256` file beside it, in the format
