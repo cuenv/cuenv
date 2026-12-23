@@ -123,7 +123,7 @@ fn test_task_list_with_shorthand() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     TEST_VAR: "test_value"
 }
 
@@ -159,7 +159,7 @@ fn test_task_execution() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     GREETING: "Hello"
     NAME: "World"
 }
@@ -305,7 +305,7 @@ fn test_task_with_environment_propagation() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     TEST_ENV_VAR: "propagated_value"
 }
 
@@ -313,6 +313,7 @@ tasks: {
     check_env: {
         command: "printenv"
         args: ["TEST_ENV_VAR"]
+        env: TEST_ENV_VAR: vars.TEST_ENV_VAR
     }
 }"#;
 
@@ -345,7 +346,7 @@ fn test_task_does_not_run_or_warn_about_unapproved_shell_hooks() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     STATIC_VAR: "static-value"
 }
 
@@ -364,6 +365,7 @@ tasks: {
         command: "sh"
         args: ["-c", "printf '%s:%s\n' \"$STATIC_VAR\" \"__HOOK_VAR_EXPR__\""]
         hermetic: false
+        env: STATIC_VAR: vars.STATIC_VAR
     }
 }"#
     .replace("__HOOK_VAR_EXPR__", &hook_var_expr);
@@ -406,9 +408,11 @@ fn test_exec_command_with_shorthand() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     EXEC_TEST: "exec_value"
-}"#;
+}
+
+exec: printenv: env: EXEC_TEST: vars.EXEC_TEST"#;
 
     write_env(&temp_dir, cue_content)?;
 
@@ -439,7 +443,7 @@ fn test_exec_with_arguments() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     PREFIX: "Test"
 }"#;
 
@@ -474,7 +478,7 @@ fn test_task_sequential_list() -> TestResult {
 
 name: "test"
 
-env: {
+vars: {
     COUNTER: "0"
 }
 
@@ -530,7 +534,7 @@ fn test_task_nested_groups() -> TestResult {
 
 name: "test"
 
-env: {}
+vars: {}
 
 tasks: {
     nested: {
@@ -574,7 +578,7 @@ fn test_nested_task_paths_and_aliases() -> TestResult {
 
 name: "test"
 
-env: {}
+vars: {}
 
 let _t = tasks
 
@@ -661,7 +665,7 @@ fn test_nonexistent_task_error() -> TestResult {
 
 name: "test"
 
-env: {}
+vars: {}
 
 tasks: {
     existing: {
@@ -696,7 +700,7 @@ fn test_exec_command_exit_code() -> TestResult {
     super::init_cue_module(temp_dir.path())?;
     let cue_content = r"package test
 
-env: {}";
+vars: {}";
 
     write_env(&temp_dir, cue_content)?;
 

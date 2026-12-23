@@ -10,12 +10,22 @@ Feature: Environment command behaviors
   Background:
     Given cuenv is installed and available
 
-  Scenario: Environment print shows variables
+  Scenario: Environment print lists the variables and who pulls them
     Given a project with environment variables:
       | name        | value              |
       | API_URL     | https://api.test   |
       | DEBUG       | true               |
     When I run "cuenv env print"
+    Then the output should contain "API_URL"
+    And the output should contain "task show"
+    And the exit code should be 0
+
+  Scenario: Environment print for a task shows what the task receives
+    Given a project with environment variables:
+      | name        | value              |
+      | API_URL     | https://api.test   |
+      | DEBUG       | true               |
+    When I run "cuenv env print --task show"
     Then the output should contain "API_URL"
     And the output should contain "https://api.test"
     And the exit code should be 0
@@ -29,10 +39,10 @@ Feature: Environment command behaviors
     And the output should be valid JSON
     And the exit code should be 0
 
-  Scenario: Environment variables are inherited from base
+  Scenario: A scoped variable takes the value of the selected environment
     Given a project with base environment "MY_BASE=base_value"
     And a derived environment "dev" with "DEV_VAR=dev_value"
-    When I run "cuenv env print --env dev"
+    When I run "cuenv env print --env dev --task show"
     Then the output should contain "MY_BASE"
     And the output should contain "DEV_VAR"
     And the exit code should be 0

@@ -113,7 +113,7 @@ schema.#Project & {
 
 	// The CI shell scripts run as tasks named `ci-<file>` (`ci-cache-hit-check`);
 	// what a script adds beyond its file is declared under `scripts`.
-	scriptDirs: [{path: "scripts/ci", prefix: "ci-"}]
+	scriptDirs: "scripts/ci": prefix: "ci-"
 
 	scripts: "ci-cache-hit-check": {
 		description: "Fails when a second identical run of a cached task is not a hit"
@@ -159,21 +159,20 @@ schema.#Project & {
 	// Environment Variables
 	// ============================================================================
 
-	env: {
+	// A variable reaches the tasks that name it in their own `env`, and no
+	// others. The production secrets exist only in the production environment.
+	environments: production: {}
+
+	vars: {
 		CLOUDFLARE_ACCOUNT_ID: "0aeb879de8e3cdde5fb3d413025222ce"
 
-		environment: production: {
-			// Only the docs deploy and preview tasks use the Cloudflare token.
-			CLOUDFLARE_API_TOKEN: {
-				value: schema.#OnePasswordRef & {ref: "op://cuenv-github/cloudflare/password"}
-				policies: [{allowTasks: ["docs.deploy", "docs.preview"]}]
-			}
-			CODECOV_TOKEN: schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
-			// Publishes the VS Code extension; only `vscode.publish` sees it.
-			VSCE_PAT: {
-				value: schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
-				policies: [{allowTasks: ["vscode.publish"]}]
-			}
+		// Only the docs deploy and preview tasks pull the Cloudflare token.
+		CLOUDFLARE_API_TOKEN: schema.#Scoped & {
+			production: schema.#OnePasswordRef & {ref: "op://cuenv-github/cloudflare/password"}
+		}
+		// Publishes the VS Code extension; only `vscode.publish` pulls it.
+		VSCE_PAT: schema.#Scoped & {
+			production: schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
 		}
 	}
 
@@ -748,6 +747,10 @@ schema.#Project & {
 
 			deploy: #host & #cuenvRelease & {
 				// The task output carries docs/dist; this adds Wrangler's config.
+				env: {
+					CLOUDFLARE_ACCOUNT_ID: vars.CLOUDFLARE_ACCOUNT_ID
+					CLOUDFLARE_API_TOKEN:  vars.CLOUDFLARE_API_TOKEN
+				}
 				command: "bash"
 				args: ["-c", """
 					set -euo pipefail
@@ -762,7 +765,11 @@ schema.#Project & {
 			preview: #host & {
 				// Uploads docs/dist as the `pr-<number>` Preview of the Worker and
 				// prints its URL for the `url` capture. Requires wrangler 4.135+.
-				env: REF: schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
+				env: {
+					REF:                   schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
+					CLOUDFLARE_ACCOUNT_ID: vars.CLOUDFLARE_ACCOUNT_ID
+					CLOUDFLARE_API_TOKEN:  vars.CLOUDFLARE_API_TOKEN
+				}
 				captures: url: pattern: "(?m)^Docs preview: (https://\\S+)$"
 				command:   "bash"
 				args:      ["scripts/ci/docs-preview.sh"]
@@ -950,6 +957,7 @@ schema.#Project & {
 				dependsOn: [_t.vscode.package]
 				// vsce reads the token from VSCE_PAT, which the production
 				// environment hands to this task only.
+				env: VSCE_PAT: vars.VSCE_PAT
 				command: "bash"
 				args: ["-c", """
 					set -euo pipefail

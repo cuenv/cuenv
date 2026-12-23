@@ -36,7 +36,7 @@ impl Fixture {
         }
         fs::write(
             project.join("env.cue"),
-            "package cuenv\nname: \"a\"\nenv: {KEEP: \"overlay\", REMOVE: \"project\", PATH: \"/cuenv-unavailable-on-this-path\"}\n",
+            "package cuenv\nname: \"a\"\nshell: env: {KEEP: \"overlay\", REMOVE: \"project\", PATH: \"/cuenv-unavailable-on-this-path\"}\n",
         )?;
         fs::write(
             other.join("env.cue"),
@@ -188,10 +188,10 @@ else
 fi
 PATH="$ORIGINAL_PATH" "$TEST_SHELL" -c 'cd "$TEST_OTHER"; source <("$TEST_CUENV" shell init "$TEST_KIND") || :; cuenv shell refresh || :; [ "$KEEP" = overlay ] && [ "$PATH" = "$ORIGINAL_PATH" ]' || exit 20
 [ "$KEEP" = overlay ] && [ "$PATH" = /cuenv-unavailable-on-this-path ] || exit 21
-printf '%s\n' 'package cuenv' 'name: "a"' 'env: {KEEP: "broken", LOCKED: "changed"}' > "$TEST_PROJECT/env.cue"
+printf '%s\n' 'package cuenv' 'name: "a"' 'shell: env: {KEEP: "broken", LOCKED: "changed"}' > "$TEST_PROJECT/env.cue"
 if cuenv shell refresh; then exit 13; fi
 [ "$KEEP" = overlay ] && [ "$REMOVE" = project ] || exit 14
-printf '%s\n' 'package cuenv' 'name: "a"' 'env: {KEEP: "next", PATH: "/cuenv-unavailable-on-this-path"}' > "$TEST_PROJECT/env.cue"
+printf '%s\n' 'package cuenv' 'name: "a"' 'shell: env: {KEEP: "next", PATH: "/cuenv-unavailable-on-this-path"}' > "$TEST_PROJECT/env.cue"
 set -x
 cuenv shell refresh || exit 15
 case $- in *x*) ;; *) exit 22 ;; esac
@@ -226,7 +226,7 @@ set -l old_session (cuenv shell session --current)
 "$TEST_CUENV" shell init fish | source; or exit 22
 test (cuenv shell session --current) = "$old_session"; or exit 23
 cuenv exec -- "$TEST_SHELL" -c 'not set -q -x CUENV_HOOK_SESSION'; or exit 24
-printf '%s\n' 'package cuenv' 'name: "a"' 'env: {KEEP: "next", PATH: "/cuenv-unavailable-on-this-path"}' > "$TEST_PROJECT/env.cue"
+printf '%s\n' 'package cuenv' 'name: "a"' 'shell: env: {KEEP: "next", PATH: "/cuenv-unavailable-on-this-path"}' > "$TEST_PROJECT/env.cue"
 set -g fish_trace 1
 cuenv shell refresh; or exit 12
 test "$fish_trace" = 1; or exit 20
@@ -321,7 +321,7 @@ caller || exit 3
 [ "$KEEP" = overlay ] || exit 4
 if [ "$TEST_KIND" = bash ]; then declare -u CASED=original; else typeset -L CASED=original; fi
 export CASED
-printf '%s\n' 'package cuenv' 'name: "a"' 'env: {CASED: "changed"}' > "$TEST_PROJECT/env.cue"
+printf '%s\n' 'package cuenv' 'name: "a"' 'shell: env: {CASED: "changed"}' > "$TEST_PROJECT/env.cue"
 if cuenv shell refresh; then exit 5; fi
 [ "$KEEP" = overlay ] && [ -n "$CUENV_MANAGED_VARS" ] || exit 6
 function source {
@@ -479,7 +479,7 @@ path=("$TEST_ROOT/bin" /bin)
 typeset -T BDD_TIED bdd_tied
 bdd_tied=('a:b' c)
 export BDD_TIED
-printf '%s\n' 'package cuenv' 'name: "a"' 'env: {BDD_TIED: "overlay"}' > "$TEST_PROJECT/env.cue"
+printf '%s\n' 'package cuenv' 'name: "a"' 'shell: env: {BDD_TIED: "overlay"}' > "$TEST_PROJECT/env.cue"
 if cuenv shell refresh; then exit 6; fi
 [ "$#bdd_tied" = 2 ] && [ "$bdd_tied[1]" = 'a:b' ] && [ "$bdd_tied[2]" = c ] || exit 7
 "#;
@@ -493,7 +493,7 @@ fn fish_preserves_universal_updates_and_refuses_function_local_shadows() -> Test
     let fixture = Fixture::new()?;
     fs::write(
         fixture.project.join("env.cue"),
-        "package cuenv\nname: \"a\"\nenv: {CUENV_SCOPE_PROBE: \"overlay\"}\n",
+        "package cuenv\nname: \"a\"\nshell: env: {CUENV_SCOPE_PROBE: \"overlay\"}\n",
     )?;
     let script = r#"
 if set -q -g CUENV_SCOPE_PROBE; set -e -g CUENV_SCOPE_PROBE; end

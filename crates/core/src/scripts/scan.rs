@@ -25,7 +25,8 @@ pub struct ScriptDirectory {
     /// project.
     #[serde(default)]
     pub from: Option<String>,
-    /// The directory, relative to `from`.
+    /// The directory, relative to `from`: the key it is declared under.
+    #[serde(skip)]
     pub path: String,
     /// Prepended to each file stem to name its script.
     #[serde(default)]
@@ -55,6 +56,33 @@ pub struct ScriptDirectory {
     /// scoped value (`schema.#Scoped`), which the task selects when it runs.
     #[serde(default)]
     pub env: BTreeMap<String, Value>,
+}
+
+impl ScriptDirectory {
+    /// The directories of an evaluated `scriptDirs`, a map keyed by the
+    /// directory, in the order of their keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is wrong with `scriptDirs`: a list (the form before 1.0)
+    /// or an entry that is not a script directory.
+    pub fn declared(scripts_dirs: &Value) -> Result<Vec<Self>, String> {
+        let Some(entries) = scripts_dirs.as_object() else {
+            return Err("`scriptDirs` is a map keyed by directory since 1.0: write \
+                 `scriptDirs: \"tools\": {from: \"module\"}` instead of \
+                 `scriptDirs: [{path: \"tools\", from: \"module\"}]`"
+                .to_string());
+        };
+        let mut directories = Vec::with_capacity(entries.len());
+        for (path, entry) in entries {
+            let mut directory: Self = serde_json::from_value(entry.clone())
+                .map_err(|error| format!("`scriptDirs` entry `{path}` is invalid: {error}"))?;
+            directory.path.clone_from(path);
+            directories.push(directory);
+        }
+        directories.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(directories)
+    }
 }
 
 /// What a script's first line or extension says runs it.

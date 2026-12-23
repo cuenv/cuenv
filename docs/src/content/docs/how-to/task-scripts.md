@@ -7,7 +7,9 @@ Use inline `script` for short task-local glue. Move longer scripts into files
 and embed them with CUE's native `@embed` attribute.
 
 When a project already keeps a directory of scripts, list it in `scriptDirs`
-and every script in it runs as a task, with no CUE per script.
+and every script in it runs as a task, with no CUE per script. `scriptDirs` is a
+map keyed by directory; the list form of earlier releases was removed in 1.0,
+so move each entry's `path` to its key.
 
 ## Turn a Directory of Scripts into Tasks
 
@@ -15,10 +17,9 @@ and every script in it runs as a task, with no CUE per script.
 schema.#Project & {
     name: "my-project"
 
-    scriptDirs: [{
-        path:    "scripts"
+    scriptDirs: "scripts": {
         exclude: ["*.lib.sh"] // helpers sourced by other scripts
-    }]
+    }
 }
 ```
 
@@ -92,12 +93,11 @@ How a file becomes a script:
   that needs; the script itself is always an input:
 
 ```cue
-scriptDirs: [{
-    path:     "codegen"
+scriptDirs: "codegen": {
     hermetic: true
     inputs:   ["schema/**"]
     outputs:  ["generated/**"]
-}]
+}
 ```
 
 The interpreter must be on `PATH` or provided by the project runtime. When it
@@ -111,14 +111,18 @@ which wins (`env` merges by name). `dir` is a task `dir`:
 `{from: "module", path: "."}` runs from the module root.
 
 ```cue
-scriptDirs: [{
+scriptDirs: "tools/workflows/release": {
     from:   "module"
-    path:   "tools/workflows/release"
     prefix: "release-"
     dir:    {from: "module"}
-    env:    {RELEASE_CHANNEL: "stable"}
-}]
+    env:    RELEASE_CHANNEL: vars.RELEASE_CHANNEL
+}
+
+vars: RELEASE_CHANNEL: "stable"
 ```
+
+A script receives only the variables its directory or its own entry names, like
+any other consumer.
 
 A script that must not run everywhere checks for itself, for example with
 `[[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "runs only in GitHub Actions" >&2; exit 1; }`

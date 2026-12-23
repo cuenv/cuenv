@@ -8,11 +8,13 @@ package schema
 // - Vault: schema only; no resolver is registered yet
 // - Infisical: Universal Auth, OIDC Auth (identity ID + JWT) or INFISICAL_TOKEN → HTTP
 //
-// `value` and `policies` are reserved for #EnvironmentVariableWithPolicies,
-// `cuenvPassthrough` for #EnvPassthrough and `cuenvScopedVar` for #Scoped. Forbidding them here keeps
-// `{value: ..., policies: [...]}` and `{cuenvPassthrough: true}` from also
-// matching this open type, which would make the #EnvironmentVariable
-// disjunction ambiguous and leave the variable unresolved.
+// `cuenvPassthrough` is reserved for #EnvPassthrough and `cuenvScopedVar` for
+// #Scoped. Forbidding them here keeps `{cuenvPassthrough: true}` and a scoped
+// value from also matching this open type, which would make the
+// #EnvironmentVariable disjunction ambiguous and leave the variable
+// unresolved. `value` and `policies` belonged to the policy form removed in
+// 1.0 and stay forbidden, so that form is rejected rather than read as a
+// secret.
 #Secret: {
 	resolver: "aws" | "gcp" | "onepassword" | "vault" | "infisical" | "exec"
 	value?:            _|_

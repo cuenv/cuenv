@@ -1,6 +1,6 @@
 ---
 name: cuenv-project-env-secrets-hooks
-description: Use for cuenv project configuration, env blocks, environment policies, runtime secret references, passthrough variables, hooks, shell command shapes, and approval behavior. Covers schema/core.cue, schema/config.cue, schema/env.cue, schema/policy.cue, schema/secrets.cue, provider secret schemas, schema/hooks.cue, and schema/shell.cue.
+description: Use for cuenv project configuration, `vars` and the consumers that pull them, scoped values, contexts, runtime secret references, passthrough variables, hooks, shell command shapes, and approval behavior. Covers schema/core.cue, schema/config.cue, schema/env.cue, schema/scoped.cue, schema/context.cue, schema/secrets.cue, provider secret schemas, schema/hooks.cue, and schema/shell.cue.
 ---
 
 # Project, Env, Secrets, Hooks
@@ -8,11 +8,11 @@ description: Use for cuenv project configuration, env blocks, environment polici
 Start with `docs/design/specs/schema-coverage-matrix.md`, then read the relevant schema files:
 
 - `schema/core.cue` and `schema/config.cue` for project and command defaults.
-- `schema/context.cue` for named contexts (`contexts.<name>` as `schema.#When & {...}` or `schema.#TaskFilter & {...}`), which select `env.context.<name>`; `crates/core/src/context.rs` decides which are active and `crates/manifest/src/context.rs` holds the DTOs.
-- `schema/env.cue` and `schema/policy.cue` for env values, policies, interpolation, and passthrough. Environment map keys start with an uppercase ASCII letter or underscore and contain only uppercase ASCII letters, digits, and underscores; shell export also validates names captured from hooks.
+- `schema/context.cue` for named contexts (`contexts.<name>` as `schema.#When & {...}`; `#TaskFilter` and `#Policy` were removed in 1.0), which a `schema.#Scoped` value keys by name; `crates/core/src/context.rs` decides which are active and `crates/manifest/src/context.rs` holds the DTOs.
+- `schema/env.cue` and `schema/scoped.cue` for env values, `#Scoped`, interpolation, and passthrough. `vars` and `shell.env` keys match `^[A-Z_][A-Z0-9_]*$`; shell export also validates names captured from hooks.
 - `schema/secrets.cue`, `schema/onepassword.cue`, `schema/infisical.cue`, `schema/aws.cue`, `schema/gcp.cue`, and `schema/vault.cue` for secret shapes.
 - `schema/hooks.cue` and `schema/shell.cue` for hooks and shell command variants.
-- `crates/core/src/environment/values.rs` for env value shapes, policy checks, interpolation, and secret-aware value resolution; `crates/core/src/environment.rs` for runtime environment merging, PATH lookup, and filtered env construction.
+- `crates/manifest/src/environment.rs` and `crates/manifest/src/scoped.rs` for env value shapes (`EnvValue`, `ScopedValue`), interpolation, and selection; `crates/core/src/context/pulled.rs` (`Pulled`, `select_scoped`) for what one consumer receives; `crates/core/src/environment.rs` for runtime environment merging, PATH lookup, and secret-aware value resolution.
 - `crates/core/src/secrets/mod.rs` owns the default secret registry. Keep its fallible `Result` API stable for optional resolver initialization while avoiding local lint suppressions.
 - `crates/secrets/src/batch.rs` and `crates/secrets/src/resolved.rs` own runtime batch convenience APIs. Keep caller-facing secret maps generic over the caller's `BuildHasher`; the object-safe `SecretResolver` trait keeps the internal concrete map boundary for provider implementations. Batch env resolver tests should scope fixtures with `temp_env` instead of unsafe process-wide environment mutation.
 - `crates/secrets/src/resolvers/exec.rs` owns the private JSON shape for `schema.#ExecSecret`; do not add public constructors for test-only setup.
@@ -33,25 +33,28 @@ Generation rules:
 - Use `schema.#ExecSecret` for custom command secrets.
 - Use `schema.#OnePasswordRef` for 1Password references.
 - Use `schema.#InfisicalSecret` for Infisical REST API references. Auth comes from Universal Auth (`INFISICAL_CLIENT_ID` + `INFISICAL_CLIENT_SECRET`), OIDC Auth (`INFISICAL_MACHINE_IDENTITY_ID` + `INFISICAL_AUTH_JWT`) or `INFISICAL_TOKEN`; two complete logins, or half of one, is an error. In a Tartan job, set `identityId` on the secret instead: cuenv gets a signed token from the forge and needs no variables.
-- For GitHub Actions OIDC, add `contributors.#InfisicalOidc` (cuenv resolves the references) rather than storing Infisical credentials. Use `contributors.#InfisicalSecretsAction` with task-level `schema.#EnvPassthrough` only when the project wants Infisical's action to export secrets; cuenv then cannot scope, apply policies to, or redact them.
+- For GitHub Actions OIDC, add `contributors.#InfisicalOidc` (cuenv resolves the references) rather than storing Infisical credentials. Use `contributors.#InfisicalSecretsAction` with task-level `schema.#EnvPassthrough` only when the project wants Infisical's action to export secrets; cuenv then cannot scope or redact them.
 - Use `schema.#AwsSecret` for AWS Secrets Manager references.
 - Use `schema.#GcpSecret` for Google Cloud Secret Manager references.
 - Treat `schema.#VaultSecret` as schema-only unless the current matrix changes.
 - Do not generate `schema.#Secret & { command: ... }`, `schema.#AWSSecretRef`, or `schema.#VaultRef`.
 - Do not confuse task `#ScriptShell` with shell command schemas in `schema/shell.cue`.
 
+Variable rules (the 1.0 model):
+
+- `vars` is a dictionary and delivers nothing. A consumer pulls by name, `NAME: vars.NAME`: `tasks.<n>.env`, `scripts.<n>.env`, `scriptDirs."<dir>".env`, `services.<n>.env`, `exec.<command-as-typed>.env`, `shell.env`, `infrastructure.env`. Never generate a top-level `env`, `env.environment`, `env.context`, `{value, policies}`, `allowTasks`/`allowExec`/`allowInfrastructure`, `#TaskFilter` or a list-form `scriptDirs`; they were removed and fail with the rewrite. `cuenv migrate env` rewrites a project.
+- A value that differs per environment or context is `schema.#Scoped & {default?: ..., <environment or context>: ...}`. A key must be a declared `environments` entry or a `contexts` entry. The value is the active context's key, else the selected environment's key, else `default`, else not delivered; two active contexts that both have a key are an error. `-e NAME` must be declared in `environments`. Services select by environment only.
+- Every regular field must stay concrete for plain `cue export`: never put a constraint in `vars`; keep constraints in definitions.
+- `schema.#EnvPassthrough` is valid only inside a task's `env` (and a scoped arm of infrastructure state); `vars` rejects it with an explicit message. A passthrough in a task `env` carries `cuenvScopedVar?: _|_` so it never also matches `#Scoped`.
+- `cuenv env print` lists declared variables and who pulls each, without values; `--task`, `--exec` and `--shell` print what that consumer receives (secrets redacted).
+- Hermetic tasks start empty: a task that needs `PATH` pulls it.
+
 Context rules:
 
 - A context filter is plain data and must survive `cue export`. A string is a regular expression that must match the whole value (`"bun"` matches only `bun`; `"deploy.*"` is a prefix). Never generate CUE constraint operators (`=~`, `!=`, `"a" | "b"`) inside a filter.
-- `#When` filters facts (`consumer`, `exec`, `infrastructure`, `ci`, `user`, `host`, `vcs`); `#TaskFilter` filters each task by `name`, `command` and `labels` and is active only for tasks. There is no `task` or `command` fact.
-- A variable under `env.context.<name>` must not also be set in the base `env` or an environment, and two contexts that set the same variable must be provably exclusive. Two filter strings are exclusive when no value matches both (`"release-1"` / `"release-2"`, `"a.*"` / `"b.*"`), which cuenv decides from the expressions themselves.
+- `#When` filters facts (`consumer`, `exec`, `infrastructure`, `ci`, `user`, `host`, `vcs`). There is no `task` or `command` fact, and an empty filter is an error.
+- Two contexts that are both keys of one scoped value must be provably exclusive. Two filter strings are exclusive when no value matches both (`"release-1"` / `"release-2"`, `"a.*"` / `"b.*"`), which cuenv decides from the expressions themselves.
 - Contexts choose a value and never grant access; facts are self-reported.
-
-Policy rules:
-
-- A variable with a non-empty `policies` list is available only to the consumers some policy lists: `allowTasks` for tasks, `allowExec` for `cuenv exec`, `allowInfrastructure` for `cuenv infrastructure`. This holds for plain values as well as secrets. The shell integration (`cuenv export`) is named by no policy, so such a variable is never exported to the shell. No policy list (or an empty one) means available everywhere. `extract_static_env_vars` in `crates/cuenv/src/commands/export.rs` takes the consumer (`StaticEnvConsumer`) for this reason, and `shell_env_vars` is what the shell integration uses: it adds the variables of the contexts active for the `shell` consumer.
-- `allowTasks` is checked for each task that runs (`cuenv task` and `cuenv ci`), not for the task that was asked for, so a dependency receives exactly the variables that name it. A group or sequence name covers the tasks under it (`deploy` covers `deploy.staging` and `deploy[0]`). `TaskSelection` in `crates/core/src/context/task_selection.rs` is the one place that decides a task's contexts and allowed variables; use it rather than combining `active_contexts`, `Env::select` and `is_accessible_by_task` again.
-- `schema.#EnvPassthrough` is valid only inside a task's `env`; the project `env` rejects it with an explicit message.
 
 Adversarial prompts:
 

@@ -12,17 +12,15 @@ use super::sync::{SyncMode, SyncOptions};
 
 use super::CommandExecutor;
 use cuenv_core::Result;
-use cuenv_core::context::{Consumer, Pulled, Selection};
+use cuenv_core::context::{Consumer, Pulled};
 use cuenv_core::environment::Environment;
 use cuenv_core::lockfile::{LOCKFILE_NAME, Lockfile};
 use cuenv_core::manifest::{Base, Project, Runtime, ToolSpec};
 
 use cuenv_tool_runtime::ResolvedToolActivationStep;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::export;
-use super::export::StaticEnvConsumer;
 use tracing::instrument;
 
 /// Represents the type of manifest found at a path.
@@ -91,7 +89,7 @@ pub struct ProjectEnvironmentRequest<'request> {
 /// Loading it evaluates the manifest, resolves the runtime environment,
 /// keeps the lockfile in sync, and downloads activated tools once. The
 /// command-scoped environment, whose CUE variables are filtered by
-/// `allowExec` policies, comes from [`ProjectEnvironment::for_command`].
+/// the `exec.<command>.env` it pulls, comes from [`ProjectEnvironment::for_command`].
 ///
 /// When the directory has no CUE module, or the project configures neither
 /// a runtime nor tools, the environment adds nothing to `PATH`, so commands
@@ -225,9 +223,9 @@ impl ProjectEnvironment {
 
     /// Build the environment `command` runs in.
     ///
-    /// CUE environment variables are filtered by their `allowExec` policies
-    /// for `command`, secrets are resolved and registered for redaction, and
-    /// tool activation is applied last.
+    /// The variables `exec.<command>.env` pulls are selected and resolved,
+    /// secrets are registered for redaction, and tool activation is applied
+    /// last.
     ///
     /// # Errors
     ///
@@ -235,47 +233,6 @@ impl ProjectEnvironment {
     pub async fn for_command(&self, command: &str) -> Result<CommandEnvironment> {
         let mut environment = self.runtime_env.clone();
         let mut secrets_for_redaction: Vec<String> = Vec::new();
-
-        let no_contexts = HashMap::new();
-        let mut definitions = &no_contexts;
-        let env_config = match &self.manifest_kind {
-            ManifestKind::Project(project) => {
-                definitions = &project.contexts;
-                let base_env_vars =
-                    export::extract_static_env_vars(project, StaticEnvConsumer::Exec(command));
-                tracing::debug!("Base environment variables for exec: {:?}", base_env_vars);
-                for (key, value) in base_env_vars {
-                    environment.set(key, value);
-                }
-                project.env.as_ref()
-            }
-            ManifestKind::Base(base) => {
-                definitions = &base.contexts;
-                base.env.as_ref()
-            }
-            ManifestKind::None => None,
-        };
-
-        if let Some(env) = env_config {
-            let env_vars = Selection {
-                env,
-                definitions,
-                environment: self.environment_override.as_deref(),
-                consumer: Consumer::Exec(command),
-                directory: &self.project_directory,
-            }
-            .variables()?;
-
-            let (exec_env_vars, secrets) =
-                Environment::resolve_for_exec_with_secrets(command, &env_vars).await?;
-            secrets_for_redaction = secrets;
-
-            cuenv_events::register_secrets(secrets_for_redaction.iter().cloned());
-
-            for (key, value) in exec_env_vars {
-                environment.set(key, value);
-            }
-        }
 
         if let ManifestKind::Project(project) = &self.manifest_kind
             && let Some(pulled) = project.exec.get(command)
@@ -554,9 +511,8 @@ mod tests {
         create_test_module(temp_dir.path());
         let cue_content = r#"package test
 name: "test"
-env: {
-    TEST_VAR: "test_value"
-}"#;
+vars: TEST_VAR: "test_value"
+exec: sh: env: TEST_VAR: vars.TEST_VAR"#;
         fs::write(temp_dir.path().join("env.cue"), cue_content).unwrap();
 
         let executor = create_test_executor("test");
@@ -581,9 +537,8 @@ env: {
         create_test_module(temp_dir.path());
         let cue_content = r#"package test
 name: "test"
-env: {
-    NAME: "World"
-}"#;
+vars: NAME: "World"
+exec: sh: env: NAME: vars.NAME"#;
         fs::write(temp_dir.path().join("env.cue"), cue_content).unwrap();
 
         let executor = create_test_executor("test");
