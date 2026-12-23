@@ -138,6 +138,13 @@ fn build_execution_graph(
         let mut task_graph = TaskGraph::new();
         if let Some(TaskNode::Task(task)) = resolution.scope.local().get(root) {
             task_graph.add_task(root, (**task).clone())?;
+            // What the task cleans up after is its own business, not a
+            // dependency an orchestrator ran: the run still ends with it.
+            for cleanup in task.cleanup_names() {
+                if let Some(TaskNode::Task(cleanup_task)) = resolution.scope.node(cleanup) {
+                    task_graph.add_task(cleanup, (**cleanup_task).clone())?;
+                }
+            }
         }
         task_graph.add_output_ref_deps(resolution.scope.output_ref_deps(), &resolution.scope)?;
         task_graph

@@ -472,6 +472,12 @@ pub struct Task {
     /// workflow that runs this task alone (`--skip-dependencies`) cannot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_dependencies: Vec<String>,
+
+    /// Tasks this task names as `cleanup`: they run once the task has ended,
+    /// whatever became of it. `cuenv ci` runs them; a workflow that runs this
+    /// task alone in a job of its own has nowhere to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleanup: Vec<String>,
 }
 
 impl Task {
@@ -532,6 +538,7 @@ impl Task {
             github_job: None,
             provider_hints: None,
             external_dependencies: Vec::new(),
+            cleanup: Vec::new(),
         }
     }
 
@@ -572,6 +579,7 @@ impl Task {
             github_job: None,
             provider_hints: None,
             external_dependencies: Vec::new(),
+            cleanup: Vec::new(),
         }
     }
 }

@@ -1315,10 +1315,17 @@ out or is stopped with Ctrl-C, `dbDown` still runs. Try it with
   `cleanup`, and no task may depend on it: name what it needs in its own
   command. cuenv refuses a graph where a task that does not name the cleanup
   depends on one that does and would start before the cleanup is due.
-- **Not in a workflow with a job per task.** Each job ends when its steps do,
-  so no job can run a cleanup after the job that names it. `cuenv sync ci`
-  refuses a pipeline that reaches such a task, and tells you to run it with
-  `cuenv ci` or remove the cleanup. `cuenv ci` itself runs cleanups.
+- **`cuenv ci` runs it; a job per task cannot.** A thin pipeline (the default)
+  has one job that runs `cuenv ci`, so the cleanup runs after the task in that
+  job. An expanded, matrix or release workflow runs each task in a job of its
+  own, and a job ends when its steps do, so no job can run the cleanup in the
+  job that holds what it must clean up. `cuenv sync ci` refuses such a
+  pipeline, naming the task and the cleanup, and tells you to set
+  `mode: "thin"` or remove the cleanup. The `jobs` that batch tasks into one
+  job belong to expanded pipelines, so they are refused too.
+- **`--skip-dependencies` still runs it.** The flag skips what the task
+  depends on, which an orchestrator ran; the cleanup is the task's own, so it
+  runs after the task as usual.
 
 ## Try it / See also
 
