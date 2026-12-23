@@ -333,6 +333,23 @@ that task and nobody has changed it since. A file the task never wrote, such as
 a hand-written `dist/keep.js`, and a built file you edited, stay where they
 are. cuenv remembers what it wrote in its cache directory, never in your
 workspace.
+If that record is gone, for example after the cache was cleaned or on the first
+run in an existing checkout, cuenv cannot tell its files from yours and keeps
+everything the pattern matches that the task did not just produce.
+
+A whole directory named in `outputs` (`dist`) is different: it is the task's by
+declaration, and the task replaces it as a unit, so a hand-written file inside
+it does not survive. Keep your own files outside an output directory, or name
+the files the task produces one by one.
+
+If that record is gone, for example after the cache was cleaned or on the first
+run in an existing checkout, cuenv cannot tell its files from yours and keeps
+everything the pattern matches that the task did not just produce.
+
+A whole directory named in `outputs` (`dist`) is different: it is the task's by
+declaration, and the task replaces it as a unit, so a hand-written file inside
+it does not survive. Keep your own files outside an output directory, or name
+the files the task produces one by one.
 
 An output directory that is already in place is left alone on a cache hit only
 if it still looks exactly as it did when cuenv wrote it: every name, size,

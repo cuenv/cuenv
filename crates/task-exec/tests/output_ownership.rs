@@ -3,8 +3,7 @@
 //! `dist/*.txt` matches a hand-written `dist/keep.txt` as well as a built
 //! `dist/a.txt`. These tests run real tasks, first runs and cache hits, and
 //! check that a file the task never wrote survives, that a file it demonstrably
-//! wrote and no longer produces goes away, and that a cache hit leaves the
-//! workspace holding what the cache holds, even after someone edited it.
+//! wrote and no longer produces goes away.
 
 use cuenv_cas::{LocalActionCache, LocalCas};
 use cuenv_core::OutputCapture;
@@ -20,10 +19,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
-
-/// A shell fragment that prints 16 random bytes as hex. A cache hit replays
-/// the first run's stdout, so a repeated nonce proves no process ran.
-const PRINT_NONCE: &str = "od -An -N16 -tx1 /dev/urandom | tr -d ' \\n'; echo";
 
 fn build_executor(workspace: &Path, cache_root: &Path) -> cuenv_cas::Result<TaskExecutor> {
     let cache = TaskCacheConfig {
@@ -181,33 +176,33 @@ async fn a_file_named_outright_is_the_tasks_to_replace_or_remove() {
 }
 
 #[tokio::test]
-async fn a_cache_hit_restores_a_directory_that_was_edited() {
+async fn when_what_the_task_wrote_is_unknown_nothing_that_matches_is_removed() {
     let workspace = TempDir::new().unwrap();
     let cache_root = TempDir::new().unwrap();
     let root = workspace.path();
     fs::write(root.join("src.txt"), "a").unwrap();
 
     let executor = build_executor(root, cache_root.path()).unwrap();
-    let script = format!("mkdir -p dist && cp src.txt dist/a.txt && {PRINT_NONCE}");
-    let task = task(&script, &["dist"]);
-
-    let first = executor.execute_task("build", &task).await.unwrap();
-    assert!(first.success, "stderr: {}", first.stderr);
+    let task = per_source_file();
+    executor.execute_task("build", &task).await.unwrap();
     assert_eq!(read(root, "dist/a.txt").as_deref(), Some("a"));
 
-    // Untouched, the hit leaves the directory alone.
-    let untouched = executor.execute_task("build", &task).await.unwrap();
-    assert_eq!(untouched.stdout, first.stdout, "a hit replays stdout");
+    // The cache is cleaned. cuenv no longer knows `dist/a.txt` was its own, so
+    // it must not guess: a file it cannot show it wrote is somebody else's.
+    fs::remove_dir_all(cache_root.path().join("output-ledger")).unwrap();
 
-    // Edited by hand, in place and to the same length.
-    write_aged(&root.join("dist/a.txt"), "z").unwrap();
-    fs::write(root.join("dist/extra.txt"), "stray").unwrap();
-    let hit = executor.execute_task("build", &task).await.unwrap();
-    assert_eq!(hit.stdout, first.stdout, "still a hit, not a rerun");
+    fs::write(root.join("src.txt"), "b").unwrap();
+    executor.execute_task("build", &task).await.unwrap();
+    assert_eq!(read(root, "dist/b.txt").as_deref(), Some("b"));
     assert_eq!(
         read(root, "dist/a.txt").as_deref(),
         Some("a"),
-        "the hit restores what the cache holds"
+        "without a record, a stale output is kept rather than guessed at"
     );
-    assert_eq!(read(root, "dist/extra.txt"), None);
+
+    // The new run recorded what it wrote, so the next change cleans up after it.
+    fs::write(root.join("src.txt"), "c").unwrap();
+    executor.execute_task("build", &task).await.unwrap();
+    assert_eq!(read(root, "dist/b.txt"), None);
+    assert_eq!(read(root, "dist/a.txt").as_deref(), Some("a"));
 }

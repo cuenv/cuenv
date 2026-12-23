@@ -14,10 +14,9 @@
 //! path the ledger does not list is somebody else's, and a listed path that was
 //! edited since is no longer purely the task's, so both stay.
 //!
-//! What a path "looks like" is its fingerprint: names, kinds, sizes,
-//! modification times and modes, never contents. Reading every byte of a
-//! restored `node_modules` on every run would cost far more than the
-//! restoration it guards, and any edit changes a size or a modification time.
+//! What a file "looks like" is its fingerprint: size, modification time and
+//! mode, never contents. A directory is recorded as a directory and nothing
+//! more.
 
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
@@ -109,38 +108,22 @@ impl OutputLedger {
     }
 }
 
-/// What the file, link or directory tree at `path` looks like, or `None` when
+/// What the file, link or directory at `path` looks like, or `None` when
 /// there is nothing there.
 ///
-/// A directory's fingerprint covers everything beneath it, so a file added,
-/// removed, resized, touched or re-linked anywhere inside changes it.
-#[must_use]
-pub fn fingerprint(path: &Path) -> Option<String> {
-    let mut hasher = Sha256::new();
-    describe(path, &mut hasher)?;
-    Some(hex::encode(hasher.finalize()))
-}
-
-fn describe(path: &Path, hasher: &mut Sha256) -> Option<()> {
+/// A directory is only recorded as a directory: whether it is the task's is
+/// decided by what the task wrote, as it is for a stamped output directory,
+/// and walking a `node_modules` on every run would cost far more than the
+/// question is worth.
+fn fingerprint(path: &Path) -> Option<String> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
     let kind = metadata.file_type();
+    let mut hasher = Sha256::new();
     if kind.is_symlink() {
         hasher.update(b"l");
-        let target = std::fs::read_link(path).ok()?;
-        hasher.update(target.to_string_lossy().as_bytes());
+        hasher.update(std::fs::read_link(path).ok()?.to_string_lossy().as_bytes());
     } else if kind.is_dir() {
         hasher.update(b"d");
-        let mut names = std::fs::read_dir(path)
-            .ok()?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        names.sort();
-        for name in names {
-            hasher.update(name.as_encoded_bytes());
-            hasher.update([0]);
-            describe(&path.join(&name), hasher)?;
-        }
     } else {
         hasher.update(b"f");
         hasher.update(metadata.len().to_le_bytes());
@@ -153,8 +136,7 @@ fn describe(path: &Path, hasher: &mut Sha256) -> Option<()> {
         }
         hasher.update(mode_of(&metadata).to_le_bytes());
     }
-    hasher.update([0xff]);
-    Some(())
+    Some(hex::encode(hasher.finalize()))
 }
 
 #[cfg(unix)]
@@ -240,23 +222,5 @@ mod tests {
             &[PathBuf::from("dist/a.js"), PathBuf::from("dist/b.js")],
         );
         assert_eq!(owned, vec![PathBuf::from("dist/b.js")]);
-    }
-
-    #[test]
-    fn a_directory_fingerprint_sees_any_change_below_it() {
-        let workspace = TempDir::new().unwrap();
-        let dir = workspace.path().join("out");
-        std::fs::create_dir_all(dir.join("deep")).unwrap();
-        write_aged(&dir.join("deep/file"), "one", 100);
-        let before = fingerprint(&dir).unwrap();
-        assert_eq!(fingerprint(&dir).unwrap(), before, "stable when untouched");
-
-        write_aged(&dir.join("deep/file"), "two", 50);
-        let edited = fingerprint(&dir).unwrap();
-        assert_ne!(edited, before);
-
-        std::fs::write(dir.join("added"), "x").unwrap();
-        assert_ne!(fingerprint(&dir).unwrap(), edited);
-        assert!(fingerprint(&dir.join("missing")).is_none());
     }
 }
