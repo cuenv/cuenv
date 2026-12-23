@@ -486,7 +486,7 @@ conditions to the generated workflow. Review the diff before you commit it.
 None of these needs a change to a 1.0 project, and each is described in the
 [1.0.0 release notes](https://github.com/cuenv/cuenv/blob/main/docs/releases/1.0.0.md):
 task locks, changed files as arguments, a cache size and age limit, CI jobs
-that batch several tasks, cleanup tasks, output styles, and publishing the CUE
+that batch several tasks, cleanup tasks, output styles, `cuenv task NAME --graph`, and publishing the CUE
 module in process.
 
 After the migration, [`cuenv audit`](/how-to/audit/) lists every variable, who
