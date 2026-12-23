@@ -746,7 +746,7 @@ fn report(result: Result<()>) {
 
 /// Run a future to completion from synchronous code, inside or outside a
 /// Tokio runtime, on a thread of its own.
-fn block_on<F>(future: F) -> Result<F::Output>
+pub fn block_on<F>(future: F) -> Result<F::Output>
 where
     F: Future + Send,
     F::Output: Send,
