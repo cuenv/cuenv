@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::io::IsTerminal;
 use std::pin::Pin;
+use std::time::Duration;
 
 use cuenv_infrastructure::PlanMode;
 
@@ -54,6 +55,14 @@ pub(super) fn refuse_unconfirmable(
     Ok(())
 }
 
+/// How long the confirmation prompt waits for an answer.
+///
+/// The prompt is shown while the state lock is held, so an abandoned terminal
+/// would block every other run, CI applies included, until someone unlocks
+/// the state by hand. After this long the plan expires, the lock is released
+/// and the run ends as if the answer had been no.
+pub(super) const PROMPT_TIMEOUT: Duration = Duration::from_mins(10);
+
 /// A line read at the confirmation prompt: `None` at the end of input.
 pub(super) type AnswerFuture<'answers> =
     Pin<Box<dyn Future<Output = std::io::Result<Option<String>>> + Send + 'answers>>;
@@ -65,6 +74,11 @@ pub(super) trait Answers: Send + Sync {
 
     /// Read one answer without blocking the runtime.
     fn read(&self) -> AnswerFuture<'_>;
+
+    /// How long to wait for an answer before the plan expires.
+    fn timeout(&self) -> Duration {
+        PROMPT_TIMEOUT
+    }
 }
 
 /// Answers typed on the terminal.
@@ -135,10 +149,20 @@ pub(super) async fn confirm_operation(
     question: &str,
 ) -> Result<(), CliError> {
     cuenv_events::emit_prompt_requested!(PROMPT_IDENTIFIER, question, Vec::<String>::new());
+    let timeout = context.answers.timeout();
     let answer = context
         .interrupts
-        .until_interrupted(context.answers.read())
+        .until_interrupted(tokio::time::timeout(timeout, context.answers.read()))
         .await?;
+    let Ok(answer) = answer else {
+        return Err(cancelled_operation(
+            operation,
+            &format!(
+                "no answer within {}, so the plan expired and the state lock was released",
+                describe_duration(timeout)
+            ),
+        ));
+    };
     match answer {
         Ok(Some(line)) => {
             let answer = cuenv_infrastructure::strip_control_characters(line.trim());
@@ -157,5 +181,18 @@ pub(super) async fn confirm_operation(
             operation,
             &format!("the answer could not be read ({error})"),
         )),
+    }
+}
+
+/// A duration in the largest whole unit that holds it exactly, for messages.
+pub(super) fn describe_duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds >= 60 && seconds.is_multiple_of(60) {
+        let minutes = seconds / 60;
+        format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
+    } else if duration.subsec_nanos() == 0 {
+        format!("{seconds} second{}", if seconds == 1 { "" } else { "s" })
+    } else {
+        format!("{} ms", duration.as_millis())
     }
 }
