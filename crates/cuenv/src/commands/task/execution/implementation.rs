@@ -166,7 +166,6 @@ async fn prepare_task_runtime(
     context: &TaskExecutionContext,
     resolution: &TaskResolution,
 ) -> Result<PreparedTaskRuntime> {
-    let requested = resolution.display_name.as_str();
     let withheld_env: BTreeSet<String> = std::iter::once(&context.manifest)
         .chain(
             resolution
@@ -197,18 +196,11 @@ async fn prepare_task_runtime(
         withheld_env: &withheld_env,
     })
     .await?;
-    let requested_env = match &resolution.node {
-        TaskNode::Task(task) => own.task_env(requested, task)?,
-        _ => own.group_env(requested)?,
-    };
-    let mut env = own.environment(requested_env.as_ref()).await?;
+    let mut env = own.environment();
     env.withhold(withheld_env.iter().cloned());
 
     let environments = RunTaskEnvironments::new(RunEnvironments {
         own,
-        shared: requested_env
-            .as_ref()
-            .map_or_default(|env| env.key().clone()),
         scope: &resolution.scope,
         environment: input.environment,
     });

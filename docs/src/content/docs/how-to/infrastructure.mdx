@@ -42,7 +42,7 @@ Schema version 1 databases migrate in place to version 2. Incompatible earlier d
 
 ## Separate infrastructure package
 
-Keep the project and its `env` in `env.cue`, and select a separate package with `.infrastructure.cue` in the project directory:
+Keep the project and its `vars` in `env.cue`, and select a separate package with `.infrastructure.cue` in the project directory:
 
 ```cue
 package cuenv
@@ -68,7 +68,7 @@ infrastructure: schema.#Infrastructure & {
 }
 ```
 
-The directory is relative to the project and must be in the same CUE module. Use a package name distinct from the project package. The locator belongs to the `cuenv` project package by default; set `projectPackage` to the owning package when using another one. Infrastructure commands load the project's selected environment, policies and cache credential protections, then evaluate this package. The state identity remains tied to the owning project and its package. Existing inline infrastructure remains supported, but a project cannot use both forms at once. The generated provider types are restored automatically before the first evaluation after a clone or a cuenv upgrade (see [Automatic sync](/reference/cli/#automatic-sync)); in CI, where automatic sync is off, run `cuenv infra init` or `cuenv sync` first, including before `cuenv sync ci`. A local provider `path` remains relative to the project directory.
+The directory is relative to the project and must be in the same CUE module. Use a package name distinct from the project package. The locator belongs to the `cuenv` project package by default; set `projectPackage` to the owning package when using another one. Infrastructure commands load the project's selected environment, policies and cache credential protections, then evaluate this package. The state identity remains tied to the owning project and its package. Existing inline infrastructure remains supported, but a project cannot use both forms at once. The generated provider types are restored automatically before the first evaluation of `cuenv infrastructure` after a clone or a cuenv upgrade (see [Automatic sync](/reference/cli/#automatic-sync)); an ordinary command only checks them and names `cuenv sync` instead. In CI, where automatic restoring is off everywhere, run `cuenv infra init` or `cuenv sync` first, including before `cuenv sync ci`. A local provider `path` remains relative to the project directory.
 
 ## Import and connect resources
 
@@ -289,7 +289,7 @@ set has no order. Write-only attributes cannot be referenced.
 
 ## Dev and Staging environments
 
-`--env` selects a case-sensitive name in `infrastructure.environments` and, when present, the matching `env.environment` overlay. The infrastructure entry must contain the complete provider, resource and data source configuration for that environment. The common `infrastructure.state` backend stays outside the selector. cuenv does not merge top-level providers, resources or data sources into a named configuration.
+`--env` selects a case-sensitive name in `infrastructure.environments` and the `schema.#Scoped` values keyed by that name. The infrastructure entry must contain the complete provider, resource and data source configuration for that environment. The common `infrastructure.state` backend stays outside the selector. cuenv does not merge top-level providers, resources or data sources into a named configuration.
 
 ```cue
 package cuenv
@@ -323,18 +323,25 @@ infrastructure: {
 	}
 }
 
-env: {
+environments: {Dev: {}, Staging: {}}
+
+vars: {
 	AWS_REGION: "eu-west-2"
-	environment: {
-		Dev: {
-			AWS_PROFILE: "platform-dev"
-			DEPLOY_TOKEN: schema.#OnePasswordRef & {ref: "op://Development/platform/deploy-token"}
-		}
-		Staging: {
-			AWS_PROFILE: "platform-staging"
-			DEPLOY_TOKEN: schema.#OnePasswordRef & {ref: "op://Staging/platform/deploy-token"}
-		}
+	AWS_PROFILE: schema.#Scoped & {
+		Dev:     "platform-dev"
+		Staging: "platform-staging"
 	}
+	DEPLOY_TOKEN: schema.#Scoped & {
+		Dev:     schema.#OnePasswordRef & {ref: "op://Development/platform/deploy-token"}
+		Staging: schema.#OnePasswordRef & {ref: "op://Staging/platform/deploy-token"}
+	}
+}
+
+// What the providers receive. Nothing else of `vars` reaches them.
+infrastructure: env: {
+	AWS_REGION:   vars.AWS_REGION
+	AWS_PROFILE:  vars.AWS_PROFILE
+	DEPLOY_TOKEN: vars.DEPLOY_TOKEN
 }
 ```
 
@@ -343,7 +350,7 @@ cuenv i plan --env Dev -p . --package cuenv
 cuenv i apply --env Staging -p . --package cuenv --yes
 ```
 
-Without `--env`, cuenv uses the top-level `infrastructure.providers`, `infrastructure.resources` and `infrastructure.data` configuration and the base `env` values. An unknown name fails before connecting to the state backend or starting a provider, and the error lists the declared environments. Names are case-sensitive, and an infrastructure environment name is a letter followed by letters, digits, `_` or `-` (`env.environment` overlays accept any name, but only names of that form can also be infrastructure environments).
+Without `--env`, cuenv uses the top-level `infrastructure.providers`, `infrastructure.resources` and `infrastructure.data` configuration and the `default` (or unkeyed) values of the variables `infrastructure.env` pulls. An unknown name fails before connecting to the state backend or starting a provider, and the error lists the declared environments. Names are case-sensitive, and an infrastructure environment name is a letter followed by letters, digits, `_` or `-` (`env.environment` overlays accept any name, but only names of that form can also be infrastructure environments).
 
 Each named environment has its own state identity, lock, last writer and recovery records, even though every environment uses the one `infrastructure.state` backend. This keeps `Dev` and `Staging` from planning or deleting one another's resources. Explicit `--env default` is a named identity, separate from the no-flag identity.
 
@@ -359,22 +366,29 @@ State is not moved automatically. The identity without `--env` and each named en
 
 Renaming an environment, or removing it from the configuration, strands its state: `--env OLD` can no longer select a configuration, so `plan`, `apply` and `destroy` cannot act on it (their error says that `state remove` forgets the records without touching the real objects, and that restoring the environment's configuration lets `destroy` run). **Destroy an environment's resources before renaming or removing it.** The state commands (`state list`, `state pull`, `state remove`, `state recover`, `state restore` and `unlock`) still work for an environment that is no longer declared: they need only `infrastructure.state`, print a warning, and use the state recorded under that name. A mistyped name is told apart from a removed environment by the state itself: when the state backend holds no records, lock, last writer or saved unrecorded change for the name, the command refuses (exit code `2`) and lists the declared environments instead of reporting an empty result. Without `--env`, `state list`, `unlock` and `state recover` also mention the declared environments (resources recorded for each, held locks, unrecorded changes) as notes on standard error and, with `--json`, in the result as `otherEnvironments`. If a declared environment has an invalid identity, or its state, locks or recovery directory cannot be read when needed, the command fails instead of reporting an incomplete result. Without `--env`, `state recover` checks the other declared environments before changing the no-flag state. Every command cuenv suggests in an error carries the `--env`, `-p` and `--package` of the run that failed.
 
-## Project environment values and secrets
+## Project variables and secrets
 
-Plan, apply and destroy resolve the selected project environment through cuenv's normal runtime secret resolvers. Existing `#OnePasswordRef`, `#InfisicalSecret`, `#AwsSecret`, `#GcpSecret` and `#ExecSecret` values can be placed in `env` or a named overlay, and the resolved values are passed to provider processes as environment variables. State-only commands (`state list`, `state pull`, `state remove`, `state recover`, `state restore`, `state rename` and `unlock`) resolve only the configured backend credentials, so an unavailable provider credential does not prevent listing, recovery or unlocking state.
+Plan, apply and destroy resolve the variables `infrastructure.env` pulls from `vars`, for the selected environment, through cuenv's normal runtime secret resolvers. Existing `#OnePasswordRef`, `#InfisicalSecret`, `#AwsSecret`, `#GcpSecret` and `#ExecSecret` values can be declared in `vars` (scoped per environment or context when they differ), and the resolved values are passed to provider processes as environment variables. State-only commands (`state list`, `state pull`, `state remove`, `state recover`, `state restore`, `state rename` and `unlock`) resolve only the configured backend credentials, so an unavailable provider credential does not prevent listing, recovery or unlocking state.
 
-Use `allowInfrastructure` to restrict a value to the actions that may use it:
+A variable reaches the providers only when `infrastructure.env` names it. To give an action its own value, key a scoped value by a [context](/how-to/contexts/) that matches the action:
 
 ```cue
-DEPLOY_TOKEN: {
-	value: schema.#OnePasswordRef & {ref: "op://Development/platform/deploy-token"}
-	policies: [{allowInfrastructure: ["plan", "apply"]}]
+contexts: {
+	plan:  schema.#When & {infrastructure: "plan"}
+	apply: schema.#When & {infrastructure: "apply"}
 }
+
+vars: DEPLOY_TOKEN: schema.#Scoped & {
+	plan:  schema.#OnePasswordRef & {ref: "op://Development/platform/read-token"}
+	apply: schema.#OnePasswordRef & {ref: "op://Development/platform/deploy-token"}
+}
+
+infrastructure: env: DEPLOY_TOKEN: vars.DEPLOY_TOKEN
 ```
 
-- The names are `plan`, `apply`, `import`, `destroy`, `state-list`, `state-remove`, `state-recover`, `state-pull`, `state-restore`, `state-migrate`, `state-rename`, `unlock` and the retired `state-adopt` (`#InfrastructureAction`). Any other name fails evaluation, and so does a misspelled field such as `allowInfrastucture`.
-- A variable that has policies is available to an infrastructure action only when some policy lists that action. `allowTasks` and `allowExec` do not grant it: a variable that was reachable from infrastructure commands before it carried only `allowTasks` is now withheld from them.
-- Policy filtering happens before any secret is retrieved. A variable the policy denies is also removed from the environment the provider inherits, so a same-named host variable cannot bypass the policy.
+- The action names are `plan`, `apply`, `import`, `destroy`, `state-list`, `state-remove`, `state-recover`, `state-pull`, `state-restore`, `state-migrate`, `state-rename`, `unlock` and the retired `state-adopt` (`#InfrastructureAction`). A filter that names any other action fails evaluation.
+- Selection happens before any secret is retrieved: a secret under a key that is not selected is never resolved.
+- `allowInfrastructure` and the rest of the `{value, policies}` form were removed in 1.0. A variable `infrastructure.env` does not name is never resolved for the providers; the ambient environment they inherit follows `providerEnvironment`.
 - A secret that cannot be resolved fails the command with an error that names the variable. The error never quotes the secret command's own error output, because a failing command can print the secret or the credentials it was given.
 
 ### Secrets in output
@@ -397,10 +411,10 @@ infrastructure: {
 
 | Value                 | What the provider receives                                                                                                                                                                                                                                         |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `"inherit"` (default) | The ambient environment, **minus the credentials of cuenv's own secret resolvers, the state token and the runner's `GITHUB_TOKEN`**, plus the project values the action's policy allows                                                                                                         |
-| `"isolated"`          | Only `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` and their lowercase forms) and the TLS variables (`SSL_CERT_FILE`, `SSL_CERT_DIR`), plus the project values the action's policy allows |
+| `"inherit"` (default) | The ambient environment, **minus the credentials of cuenv's own secret resolvers, the state token and the runner's `GITHUB_TOKEN`**, plus the variables `infrastructure.env` pulls                                                                                                         |
+| `"isolated"`          | Only `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` and their lowercase forms) and the TLS variables (`SSL_CERT_FILE`, `SSL_CERT_DIR`), plus the variables `infrastructure.env` pulls |
 
-In both modes cuenv sets its own plugin handshake variables and a private `TMPDIR`, and the state authentication token is withheld. Variables whose names are not valid unicode are never passed. In `isolated` mode the environment is built from nothing, so only the listed variables and the project values exist; a proxy URL that carries credentials (`http://user:password@proxy:3128`) is passed without them, because the credentials were not given to the provider on purpose (cuenv logs a warning naming the variable). To use an authenticated proxy, pass the full URL explicitly in the project's `env` under the same name.
+In both modes cuenv sets its own plugin handshake variables and a private `TMPDIR`, and the state authentication token is withheld. Variables whose names are not valid unicode are never passed. In `isolated` mode the environment is built from nothing, so only the listed variables and the pulled values exist; a proxy URL that carries credentials (`http://user:password@proxy:3128`) is passed without them, because the credentials were not given to the provider on purpose (cuenv logs a warning naming the variable). To use an authenticated proxy, pass the full URL explicitly in the project's `env` under the same name.
 
 The withheld resolver variables are `OP_SERVICE_ACCOUNT_TOKEN`, `OP_CONNECT_TOKEN`, every `OP_SESSION_*` (the 1Password CLI's session tokens), `OP_CONNECT_HOST` (not a secret, so it is withheld but not redacted), `INFISICAL_TOKEN`, `INFISICAL_CLIENT_ID`, `INFISICAL_CLIENT_SECRET`, `INFISICAL_MACHINE_IDENTITY_ID`, `INFISICAL_AUTH_JWT`, `VAULT_TOKEN`, `CUENV_SECRET_SALT`, `CUENV_SECRET_SALT_PREV`, and the variables the project's `cache.remote.auth` names (`bearerTokenEnv` and `header.valueEnv`). `GITHUB_TOKEN` is withheld too: a runner sets it for the workflow, not for a provider. To give a provider one of them, pass it explicitly in the project's `env` under the same name (subject to its policy); the GitHub provider, for example, takes `GITHUB_TOKEN: {value: schema.#ExecSecret & {command: "gh", args: ["auth", "token"]}}` or a token from a secret provider.
 
@@ -408,7 +422,7 @@ The withheld resolver variables are `OP_SERVICE_ACCOUNT_TOKEN`, `OP_CONNECT_TOKE
 Withholding variables and `isolated` mode keep secrets out of a provider's environment by accident; they do not stop a provider that wants them.
 
 - A provider runs as you. In `isolated` mode `HOME` is still passed, so a provider can read `~/.aws`, `~/.vault-token`, `~/.config/op`, `~/.terraformrc` and `credentials.tfrc.json`, and anything else your user can read.
-- Every provider receives every project variable the action's policy allows. There is no per-provider scoping: a secret you pass for one provider reaches all the others in the same run. Policies (`allowInfrastructure`) choose which actions may use a variable, not which provider.
+- Every provider receives every variable `infrastructure.env` pulls. There is no per-provider scoping: a secret you pass for one provider reaches all the others in the same run. Contexts choose which actions get a value, not which provider.
 - On Linux, cuenv marks its own process non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`) as soon as it starts, so a provider cannot read cuenv's `/proc/<pid>/environ` or memory, which would otherwise hold every ambient variable that was withheld from it. This does not exist on macOS, where a process of the same user may be able to read another's environment. A side effect is that a same-user debugger cannot attach to cuenv and cuenv writes no core dump.
 - Credentials that providers legitimately read are not withheld in `inherit` mode: the `AWS_*` variables, `GOOGLE_APPLICATION_CREDENTIALS` and similar cloud credentials stay, because the AWS and Google providers need them. A continuous integration runner's own tokens (an OIDC request token) and anything else in the environment, except the names withheld above, are visible to every provider too. The generated workflows add no `GITHUB_TOKEN` to the plan and apply steps, so a provider never sees the workflow's token there.
 
@@ -482,7 +496,7 @@ cue.mod/gen/registry.terraform.io/hashicorp/random/
 
 Nothing is published or fetched from a CUE registry, and `cue.mod/module.cue` is untouched: CUE resolves imports from `cue.mod/gen` on its own. Your CUE files are not changed either; the command prints the imports to add.
 
-Commit `cuenv.lock`, not the generated types. Like managed [codegen](/how-to/codegen/) files, the provider directories are listed in the module's `.gitignore` (see [Ignore Files](/how-to/ignore-files/#what-cuenv-adds-to-gitignore)). cuenv restores them automatically before the first evaluation when they are missing or when `cuenv.lock`, a generated provider file or the cuenv version changed, so a clone or an upgrade needs no manual step outside CI. `cuenv infrastructure` itself (`plan`, `apply`, `import`, `destroy`, `state`, `unlock`) does the same before it evaluates, so a fresh clone or a new branch needs no manual step; generation reads the lock and the import declarations only and starts the pinned, hash-verified providers with an isolated environment, so no project variable reaches them (`allowInfrastructure` governs what providers receive during a run, not this). Run `cuenv infra init` to do it by hand, and in CI or with `CUENV_AUTOSYNC=0`, where automatic sync is off: there a command whose project imports a pinned provider with no generated types stops with "the generated types of these infrastructure providers are missing" naming `cuenv sync infrastructure`, which generated CI workflows should run before infrastructure steps. If one pinned provider cannot be generated (not published for the platform, archive mismatch), `cuenv sync infrastructure` still generates the others, reports each failure naming its provider, and `cuenv sync` groups the failures of the other sync steps that follow from the missing types under that one error instead of repeating them. It reads the lockfile without evaluating project CUE and does not access state. It changes a pin only to re-pin a schema digest that cuenv itself now computes differently (see below). Where nothing has regenerated them — CI, `CUENV_AUTOSYNC=0`, the shell hook, plain `cue` and the CUE language server — a project importing the missing types fails with `cannot find package "registry.terraform.io/..."`. Init downloads each pinned provider (or takes it from the plugin cache) to read its schema.
+Commit `cuenv.lock`, not the generated types. Like managed [codegen](/how-to/codegen/) files, the provider directories are listed in the module's `.gitignore` (see [Ignore Files](/how-to/ignore-files/#what-cuenv-adds-to-gitignore)). An ordinary command never downloads or starts a provider to restore them: before the first evaluation it checks the imports your CUE files declare against `cuenv.lock` and the files already in `cue.mod/gen`, and stops naming `cuenv sync` when one is missing or does not match the pin, instead of failing later with `cannot find package`. `cuenv infrastructure` itself (`plan`, `apply`, `import`, `destroy`, `state`, `unlock`) restores them before it evaluates, the same way `cuenv infra init` does, so a fresh clone or a new branch needs no manual step there; generation reads the lock and the import declarations only and starts the pinned, hash-verified providers with an isolated environment, so no project variable reaches them (`allowInfrastructure` governs what providers receive during a run, not this). Run `cuenv infra init` or `cuenv sync` to do it by hand everywhere else, and in CI or with `CUENV_AUTOSYNC=0`, where automatic restoring is off even for `cuenv infrastructure`: there a command whose project imports a pinned provider with no generated types stops with "the generated types of these infrastructure providers are missing" naming `cuenv sync infrastructure`, which generated CI workflows should run before infrastructure steps. If one pinned provider cannot be generated (not published for the platform, archive mismatch), `cuenv sync infrastructure` still generates the others, reports each failure naming its provider, and `cuenv sync` groups the failures of the other sync steps that follow from the missing types under that one error instead of repeating them. It reads the lockfile without evaluating project CUE and does not access state. It changes a pin only to re-pin a schema digest that cuenv itself now computes differently (see below). Where nothing checks or restores them at all — the shell hook, plain `cue` and the CUE language server — a project importing the missing types fails with `cannot find package "registry.terraform.io/..."`. Init downloads each pinned provider (or takes it from the plugin cache) to read its schema.
 
 `<source>` is `namespace/type` or `hostname/namespace/type` (a hostname with a port cannot be an import path and is refused); `<version>` is an exact version. `--path` selects a directory inside the CUE module when you are not in it.
 
@@ -538,7 +552,7 @@ The generated files, the lock and the provider binary are tied together by the s
 
 - `cuenv i plan`, `apply` and `destroy` compute the digest of the provider they launch and refuse it when it differs from `schemaDigest` (set by `#Provider`) or from the digest `cuenv.lock` pins.
 - When `cuenv.lock` pins a provider, its `version` must match the configuration, and installation and cache reuse require the archive SHA-256 the lock records for the current platform. `provider add` records every platform the release is published for, so a lock made on Linux works on macOS.
-- `cuenv sync infrastructure` regenerates every pinned provider's types and the `.gitignore` entries from `cuenv.lock`; `--check` fails when files are missing or differ, and `--dry-run` reports what would change. It reads `cuenv.lock` and the import declarations of your CUE files, never an evaluation, so it can restore packages your project imports but that are missing. A provider your CUE imports but `cuenv.lock` does not pin is pinned for you: `cuenv sync` and `cuenv infrastructure init` pin its newest stable release (never a prerelease), write its types and print the version they chose and the file that imports it, so you can review the change and commit `cuenv.lock`. `--dry-run` says what would be pinned, and `--check` fails naming the provider. Automatic sync before other commands never reaches the registry: it fails naming the provider instead. To pin another version, run `cuenv infrastructure provider add <source>@<version>`. Plain `cuenv sync` includes it; in CI, run `cuenv sync` before anything that evaluates the project.
+- `cuenv sync infrastructure` regenerates every pinned provider's types and the `.gitignore` entries from `cuenv.lock`; `--check` fails when files are missing or differ, and `--dry-run` reports what would change. It reads `cuenv.lock` and the import declarations of your CUE files, never an evaluation, so it can restore packages your project imports but that are missing. A provider your CUE imports but `cuenv.lock` does not pin is pinned for you: `cuenv sync` and `cuenv infrastructure init` pin its newest stable release (never a prerelease), write its types and print the version they chose and the file that imports it, so you can review the change and commit `cuenv.lock`. `--dry-run` says what would be pinned, and `--check` fails naming the provider. An ordinary command never reaches the registry, or the provider, at all: it fails naming `cuenv sync` instead. To pin another version, run `cuenv infrastructure provider add <source>@<version>`. Plain `cuenv sync` includes it; in CI, run `cuenv sync` before anything that evaluates the project.
 - To upgrade, run `provider add` with the new version: the types are regenerated and the pin moves. Fix whatever CUE now reports.
 - `cuenv infrastructure provider remove hashicorp/random` deletes the generated directory, its `.gitignore` entry and the pin.
 
@@ -546,7 +560,7 @@ cuenv only replaces or removes a `cue.mod/gen` directory whose `provider.cue` st
 
 Generated resource and data source configuration accepts scalar arguments, including supported nested arguments, as either their normal value or an output reference. Data source packages are generated under `data/<type>/data_source.cue`. Provider functions and ephemeral resources are not generated. Managed write-only string arguments use the [write-only refinement](#keep-a-value-out-of-state-with-writeonly); data source and provider arguments do not support it. Local `path` providers cannot be added yet, so they stay untyped. A module holds one version of each provider source. Very large providers generate one package per resource or data source type, so evaluation only pays for the packages you import, but the generated directory is large and `cuenv sync` writes all of it.
 
-The schema digest is cuenv's own digest of the schema its pinned archive produces, and it changes when cuenv starts to include more in it. Data source schemas, managed write-only attributes and ephemeral resources each did so for the providers that have them (a provider without them keeps its previous digest). The archive is pinned and verified, so a different digest after a cuenv upgrade means cuenv digests the schema differently, never that the provider changed. `cuenv sync` and `cuenv infrastructure init` therefore re-pin the `schema_digest` in `cuenv.lock`, leaving versions and archive hashes alone, and print each change (`schema digest <old> -> <new> (re-pinned in cuenv.lock; review and commit it)`); `--dry-run` reports it as `Would re-pin` and `--check` fails naming it. Commit the updated `cuenv.lock`. Automatic sync before other commands never rewrites the lock: it stops and names `cuenv sync infrastructure`, as does `plan` or `apply` when a pin's digest differs from the installed provider's (both print the same message; neither suggests `provider add`, which would pin whatever the running cuenv computes).
+The schema digest is cuenv's own digest of the schema its pinned archive produces, and it changes when cuenv starts to include more in it. Data source schemas, managed write-only attributes and ephemeral resources each did so for the providers that have them (a provider without them keeps its previous digest). The archive is pinned and verified, so a different digest after a cuenv upgrade means cuenv digests the schema differently, never that the provider changed. `cuenv sync` and `cuenv infrastructure init` therefore re-pin the `schema_digest` in `cuenv.lock`, leaving versions and archive hashes alone, and print each change (`schema digest <old> -> <new> (re-pinned in cuenv.lock; review and commit it)`); `--dry-run` reports it as `Would re-pin` and `--check` fails naming it. Commit the updated `cuenv.lock`. An ordinary command never installs a provider to compare digests, or rewrites the lock: a generated `provider.cue` whose recorded digest no longer matches the pin reads the same as types that are missing, and the command stops and names `cuenv sync`. `plan` or `apply` still name `cuenv sync infrastructure` when a pin's digest differs from the installed provider's (neither suggests `provider add`, which would pin whatever the running cuenv computes).
 
 #### Mixed cuenv versions
 
@@ -629,8 +643,8 @@ cuenv exec -- cargo test -p cuenv-infrastructure --lib -- --ignored lifecycle_ag
 Turso and D1 take one `token`; S3 takes `accessKeyId`, `secretAccessKey` and an optional `sessionToken`. Each is written like a project environment variable: any `#Secret`, a literal, or an interpolation of both. One backend serves the top level and every environment, so credentials do not change with `--env`. Nothing is read from the environment unless the configuration names it: S3 reads no ambient AWS credential chain (no `AWS_*` variables, no `~/.aws`, no instance metadata).
 
 - In CI, where the token arrives as an environment variable, name it explicitly: `token: schema.#EnvPassthrough & {name: "CLOUDFLARE_D1_API_TOKEN"}`. The variable is withheld from provider processes. Do not pass through `CLOUDFLARE_API_TOKEN` if the Cloudflare provider needs it, because the provider would lose its credential.
-- S3 credentials can differ by [named context](/how-to/contexts/#state-credentials): `infrastructure.state.s3.context.<name>` replaces `accessKeyId`, `secretAccessKey` and `sessionToken` while that context is active, so `plan` can hold a key that cannot write. Passthrough variables named by any context are withheld from provider processes, whichever is active. `migrateStateTo.s3` takes no `context`.
-- The token is resolved before anything else (state commands resolve nothing else), redacted from all output, never written to state and never passed to a provider. Integers, booleans and policies are rejected.
+- S3 credentials can differ by [named context](/how-to/contexts/#state-credentials): make `accessKeyId`, `secretAccessKey` and `sessionToken` `schema.#Scoped` values with a key per context (see below), so `plan` can hold a key that cannot write. `infrastructure.state.s3.context` was removed in 1.0.
+- The token is resolved before anything else (state commands resolve nothing else), redacted from all output, never written to state and never passed to a provider. Integers and booleans are rejected.
 
 ### Per environment and per context
 
@@ -656,7 +670,7 @@ infrastructure: state: s3: {
 - The bucket follows the environment only through `-e`; the credentials also follow the contexts, so `plan` can hold a key that cannot write. State recorded for an environment lives under that environment's key inside whichever bucket it selects.
 - An arm can be a host passthrough (`schema.#EnvPassthrough`); `vars` rejects one. Every passthrough variable named in any arm is withheld from provider processes, whichever arm is chosen.
 - Recovery files record the backend they were saved for (host, bucket and root), so a file saved while one bucket was selected is refused when another is selected, unless the backend override is given.
-- This replaces `infrastructure.environments.NAME.state`, which was never built, and supersedes `state.s3.context` once the old forms are removed.
+- This replaces `infrastructure.environments.NAME.state`, which was never built, and `state.s3.context`, which was removed in 1.0.
 
 ### Turso
 
@@ -928,7 +942,7 @@ infrastructure: resources: ci_cloudflare_token: infisical_secret.#Resource & {
 - **CUE never sees the value.** cuenv replaces the secret after evaluation, so a CUE constraint, interpolation or builtin cannot read or transform it: `"Bearer \(token)"` does not work with a `#Secret`.
 - **What is shown.** The argument holding the secret is masked as `(sensitive)` in plans, a changed secret plans an update (or the replacement the provider asks for) without printing either value, and the value is registered for redaction before any provider receives it.
 - **Failures.** A secret that cannot be resolved fails the command with an error that names the resource, the argument and the resolver, never the resolver's own message (exit code `3`).
-- **No policy gate.** `allowInfrastructure` restricts the project's shared variables; a secret written in the infrastructure configuration is available to the commands that need it. The configuration can already run any provider binary, so an `#ExecSecret` there grants nothing new. Resolver credentials are still withheld from providers.
+- **No policy gate.** `infrastructure.env` chooses which of the project's variables the providers receive; a secret written in the infrastructure configuration is available to the commands that need it. The configuration can already run any provider binary, so an `#ExecSecret` there grants nothing new. Resolver credentials are still withheld from providers.
 
 :::caution[The value is stored in state]
 Terraform providers return the arguments they were given, so the resolved value is written to the resource's state record in plaintext, as Terraform does, and marked sensitive there. Anyone who can read the state backend can read the secret, including through `state pull`, and so can anyone who can read a saved unrecorded-change file (written `0600` under your user state directory). Treat state access as secret access. Use a supported write-only argument below when the secret must stay out of state.

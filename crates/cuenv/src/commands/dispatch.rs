@@ -296,6 +296,10 @@ impl CommandExecutor {
                     self.autosync.disable();
                 } else {
                     self.autosync.scripts_only();
+                    // Sync restores a project's own infrastructure types
+                    // itself; the ordinary-command check that only ever
+                    // refuses must not block one of its own steps first.
+                    self.autosync.skip_infrastructure_check();
                 }
                 self.run_command(handler::SyncHandler {
                     subcommand,

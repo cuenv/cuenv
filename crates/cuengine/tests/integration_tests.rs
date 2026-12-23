@@ -218,7 +218,7 @@ fn test_cleanup_on_errors() -> TestResult {
 
     // This lenient evaluator exports unresolved cycles as nulls.
     let circular = temp_dir.path().join("circular.cue");
-    fs::write(&circular, "package cuenv\nenv: {A: env.B, B: env.A}")?;
+    fs::write(&circular, "package cuenv\nvars: {A: vars.B, B: vars.A}")?;
     let json = cuengine::evaluate_cue_package(temp_dir.path(), "cuenv")?;
     let value: serde_json::Value = serde_json::from_str(&json)?;
     assert!(value["env"]["A"].is_null());

@@ -8,6 +8,9 @@
 #[path = "../src/test_git.rs"]
 mod test_git;
 
+#[path = "search_path/mod.rs"]
+mod search_path;
+
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -194,11 +197,7 @@ fn write(root: &Path, relative: &str, content: &str) -> TestResult {
     }
     let declares_a_project = relative.ends_with("env.cue") && content.contains("\nname:");
     let content = if declares_a_project {
-        let search_path = std::env::var("PATH").unwrap_or_default();
-        format!(
-            "{content}\nenv: PATH: {}\n",
-            serde_json::to_string(&search_path)?
-        )
+        search_path::declare_search_path(content)?
     } else {
         content.to_string()
     };
@@ -376,7 +375,7 @@ fn cuenv_task_runs_the_same_dependency() -> TestResult {
 /// it could see of them, and of `app`'s.
 const CONTENT_WITH_HOOK: &str = r#"package cuenv
 name: "content"
-env: CONTENT_VALUE: "content-own"
+vars: CONTENT_VALUE: "content-own"
 hooks: onEnter: mark: {
 	command: "sh"
 	args: ["-c", "echo 'export CONTENT_HOOK=from-content-hook'"]
@@ -385,6 +384,7 @@ hooks: onEnter: mark: {
 let _tasks = tasks
 ci: pipelines: default: tasks: [_tasks.articles]
 tasks: articles: {
+	env: CONTENT_VALUE: vars.CONTENT_VALUE
 	command: "sh"
 	args: ["-c", "mkdir -p out && cp articles/one.md out/one.md && printf '%s|%s|%s|%s' \"${CONTENT_VALUE:-unset}\" \"${CONTENT_HOOK:-unset}\" \"${APP_SECRET:-unset}\" \"${APP_HOOK:-unset}\" > out/env.txt"]
 	inputs: ["articles/**"]
@@ -396,7 +396,7 @@ tasks: articles: {
 const APP_WITH_HOOK: &str = r#"package cuenv
 import content "test.example/monorepo/content:cuenv"
 name: "app"
-env: APP_SECRET: {resolver: "exec", command: "echo", args: ["app-only"]}
+vars: APP_SECRET: {resolver: "exec", command: "echo", args: ["app-only"]}
 hooks: onEnter: mark: {
 	command: "sh"
 	args: ["-c", "echo 'export APP_HOOK=from-app-hook'"]
@@ -405,6 +405,7 @@ hooks: onEnter: mark: {
 let _tasks = tasks
 ci: pipelines: default: tasks: [_tasks.build]
 tasks: build: {
+	env: APP_SECRET: vars.APP_SECRET
 	command: "sh"
 	args: ["-c", "cp ../content/out/one.md seen.md && printf '%s|%s|%s|%s' \"${APP_SECRET:-unset}\" \"${APP_HOOK:-unset}\" \"${CONTENT_VALUE:-unset}\" \"${CONTENT_HOOK:-unset}\" > env.txt"]
 	inputs: ["src/**", {cuenvOutputFilesRef: true, cuenvProject: content.name, cuenvTask: "articles"}]
@@ -861,7 +862,7 @@ fn monorepo_built_from_shared_cue(changes: &[(&str, &str)]) -> TestResult<Monore
     Monorepo::changing(
         APP_BUILT_FROM_SHARED_CUE,
         &[
-            ("env.cue", "package cuenv\n\nenv: SHARED: \"base\"\n"),
+            ("env.cue", "package cuenv\n\nvars: SHARED: \"base\"\n"),
             ("shared/shared.cue", "package shared\n\nmarker: \"ran\"\n"),
             ("unrelated/notes.cue", "package notes\n\ntext: \"one\"\n"),
         ],
@@ -881,7 +882,7 @@ fn a_change_to_the_cue_a_project_is_built_from_runs_its_tasks() -> TestResult {
         // A file of a directory above it, in the same package.
         (
             "env.cue",
-            "package cuenv\n\nenv: SHARED: \"changed\"\n".to_string(),
+            "package cuenv\n\nvars: SHARED: \"changed\"\n".to_string(),
         ),
         // A package it imports.
         (

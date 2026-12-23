@@ -17,10 +17,8 @@ fn test_parse_task_basic_example() -> TestResult {
         cuengine::evaluate_cue_package(&project_root.join("examples/task-basic"), "examples")?;
     let project: Project = serde_json::from_str(&json)?;
     let mut env = Environment::new();
-    if let Some(env_config) = &project.env {
-        for (key, value) in &env_config.base {
-            env.set(key.clone(), value.to_string_value());
-        }
+    for (key, value) in &project.vars {
+        env.set(key.clone(), value.to_string_value());
     }
 
     assert_eq!(env.get("NAME"), Some("Jack O'Neill"));
@@ -53,7 +51,7 @@ language: version: "v0.18.0"
     // Use simple CUE content without schema (compatible with non-schema evaluation)
     let cue_content = r#"package cuenv
 name: "test"
-env: {
+vars: {
     DATABASE_URL: "postgres://localhost/mydb"
     PORT: 3000
     DEBUG: true
@@ -72,15 +70,12 @@ tasks: {
     let manifest: Project = serde_json::from_str(&json)?;
 
     // Verify environment
-    let env_config = manifest
-        .env
-        .ok_or_else(|| std::io::Error::other("custom CUE manifest should contain env"))?;
     assert_eq!(
-        env_config.base.get("DATABASE_URL"),
+        manifest.vars.get("DATABASE_URL"),
         Some(&EnvValue::String("postgres://localhost/mydb".to_string()))
     );
-    assert_eq!(env_config.base.get("PORT"), Some(&EnvValue::Int(3000)));
-    assert_eq!(env_config.base.get("DEBUG"), Some(&EnvValue::Bool(true)));
+    assert_eq!(manifest.vars.get("PORT"), Some(&EnvValue::Int(3000)));
+    assert_eq!(manifest.vars.get("DEBUG"), Some(&EnvValue::Bool(true)));
 
     // Verify tasks
     assert!(manifest.tasks.contains_key("test"));

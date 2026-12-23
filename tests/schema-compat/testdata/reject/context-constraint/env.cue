@@ -8,4 +8,4 @@ schema.#Project
 name: "reject"
 
 // A filter is data. A CUE constraint is not, and `cue export` refuses it.
-contexts: deploy: schema.#TaskFilter & {name: =~"^deploy"}
+contexts: deploy: schema.#When & {exec: =~"^deploy"}
