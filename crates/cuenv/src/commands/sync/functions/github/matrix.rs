@@ -1,8 +1,7 @@
 //! GitHub Actions matrix workflow emission.
 
-use super::batch;
-use super::implementation;
 use super::implementation::{BootstrapInput, PipelineContext};
+use super::{batch, implementation};
 use cuenv_core::Result;
 use std::collections::{BTreeMap, HashSet};
 
