@@ -15,6 +15,7 @@
 //! safely is left alone and reported with its line.
 
 mod legacy;
+mod module;
 mod pulls;
 mod render;
 mod source;
@@ -162,6 +163,8 @@ struct Run<'module> {
     touched: BTreeSet<String>,
     /// Files with references to the old `env` that are rewritten with it.
     env_ref_files: BTreeSet<String>,
+    /// The infrastructure contexts already written, by file and name.
+    emitted_contexts: BTreeSet<(String, String)>,
 }
 
 #[derive(Default)]
@@ -208,6 +211,7 @@ impl<'module> Run<'module> {
             groups: Groups::default(),
             touched: BTreeSet::new(),
             env_ref_files: BTreeSet::new(),
+            emitted_contexts: BTreeSet::new(),
         };
         run.parse_files()?;
         Ok(run)
@@ -401,12 +405,16 @@ impl<'module> Run<'module> {
             });
             let root = self.groups.find(&file);
             let names = scoped.get(&root).unwrap_or(&none);
+            let (infra, regexes) = own_dirs
+                .get(dir_of(&file))
+                .map_or_default(|index| infrastructure_plans(&self.instances[*index].json));
             let state = &self.files[&file];
             let schema = state.findings.schema_alias.clone();
             let render = render::Render {
                 schema: schema.as_deref(),
                 scoped: names,
                 contexts: &contexts,
+                infra: &infra,
             };
             let mut edits = Vec::new();
             let mut problems = Vec::new();
@@ -414,10 +422,28 @@ impl<'module> Run<'module> {
             for decl in &state.findings.env_decls {
                 match render::vars_block(decl, &render) {
                     Ok(rendered) => {
+                        let mut text = rendered.text;
+                        for context in &rendered.contexts {
+                            let Some((regex, exists)) = regexes.get(context) else {
+                                continue;
+                            };
+                            if !exists
+                                && self
+                                    .emitted_contexts
+                                    .insert((file.clone(), context.clone()))
+                            {
+                                let _ = write!(
+                                    text,
+                                    "\n{}contexts: {context}: {}.#When & {{infrastructure: \"{regex}\"}}",
+                                    decl.indent,
+                                    schema.as_deref().unwrap_or("schema"),
+                                );
+                            }
+                        }
                         edits.push(Edit {
                             start: decl.start,
                             end: decl.end,
-                            text: rendered.text,
+                            text,
                         });
                         notes.extend(rendered.notes);
                     }
@@ -634,6 +660,23 @@ impl<'module> Run<'module> {
             !blocked_groups.contains(&group)
         });
 
+        // The dependency on cuenv moves to the 1.0 module path with the rest.
+        let module_file = "cue.mod/module.cue";
+        let mut module_text = None;
+        if let Ok(old) = std::fs::read_to_string(self.module_root.join(module_file)) {
+            match module::update(&old) {
+                Ok(Some(new)) => module_text = Some((old, new)),
+                Ok(None) => {}
+                Err(message) => {
+                    self.problems
+                        .entry(module_file.to_string())
+                        .or_default()
+                        .push(Problem { line: 0, message });
+                    blocked_groups.insert(self.groups.find(module_file));
+                }
+            }
+        }
+
         let held = !blocked_groups.is_empty();
         let verification = if new_texts.is_empty() {
             verify::Verification::default()
@@ -683,8 +726,25 @@ impl<'module> Run<'module> {
             }
         }
 
-        // The same note in many files is printed once, with the count.
-        let mut seen: Vec<(String, String, usize)> = Vec::new();
+        let mut module_written = 0;
+        if let Some((old, new)) = module_text.filter(|_| !held) {
+            module_written = 1;
+            let _ = writeln!(report, "{module_file}");
+            let diff = similar::TextDiff::from_lines(&old, &new);
+            let _ = write!(
+                report,
+                "{}",
+                diff.unified_diff()
+                    .context_radius(2)
+                    .header(module_file, module_file)
+            );
+            if dry_run == DryRun::No {
+                std::fs::write(self.module_root.join(module_file), new).map_err(|error| {
+                    Error::configuration(format!("cannot write {module_file}: {error}"))
+                })?;
+            }
+        }
+
         for (file, notes) in &self.notes {
             for note in notes {
                 let at = if note.line == 0 {
@@ -692,24 +752,14 @@ impl<'module> Run<'module> {
                 } else {
                     format!(":{}", note.line)
                 };
-                let place = format!("{file}{at}");
-                // The variables differ per project; the advice does not.
-                let key = if note.message.starts_with("exec:") {
-                    "exec".to_string()
+                // What a project loses silently is a warning.
+                let kind = if note.message.starts_with("exec:") {
+                    "warning"
                 } else {
-                    note.message.clone()
+                    "note"
                 };
-                match seen.iter_mut().find(|(known, _, _)| *known == key) {
-                    Some(entry) => entry.2 += 1,
-                    None => seen.push((key, format!("note: {place}: {}", note.message), 0)),
-                }
+                let _ = writeln!(report, "{kind}: {file}{at}: {}", note.message);
             }
-        }
-        for (_, line, more) in seen {
-            let _ = match more {
-                0 => writeln!(report, "{line}"),
-                more => writeln!(report, "{line} [the same applies to {more} more file(s)]"),
-            };
         }
         for (file, problems) in &self.problems {
             incomplete = true;
@@ -736,7 +786,7 @@ impl<'module> Run<'module> {
         let _ = writeln!(
             report,
             "{verb} {} file(s){}",
-            new_texts.len(),
+            new_texts.len() + module_written,
             if incomplete {
                 "; some files could not be migrated, see above"
             } else {
@@ -748,6 +798,62 @@ impl<'module> Run<'module> {
         }
         Ok(MigrateEnvOutcome { report, incomplete })
     }
+}
+
+/// The plan for each limited variable, and each context's `#When` regex with
+/// whether the project already defines it.
+type InfrastructurePlans = (
+    BTreeMap<String, render::InfraPlan>,
+    BTreeMap<String, (String, bool)>,
+);
+
+/// What to do with each variable that the old `env` limited to some
+/// infrastructure actions, and the `#When` regex of each context it uses,
+/// with whether the project already defines that context.
+fn infrastructure_plans(project: &serde_json::Value) -> InfrastructurePlans {
+    let mut plans = BTreeMap::new();
+    let mut regexes = BTreeMap::new();
+    let Some(env) = project.get("env") else {
+        return (plans, regexes);
+    };
+    let Ok(legacy) = LegacyEnv::parse(env) else {
+        return (plans, regexes);
+    };
+    let defined = project
+        .get("contexts")
+        .and_then(serde_json::Value::as_object);
+    for name in legacy.names() {
+        match legacy.infrastructure_limit(&name) {
+            legacy::InfrastructureLimit::Open => {}
+            legacy::InfrastructureLimit::Unsupported(message) => {
+                plans.insert(name, render::InfraPlan::Unsupported(message));
+            }
+            legacy::InfrastructureLimit::Only(actions) => {
+                let regex = actions.join("|");
+                let existing = defined.and_then(|contexts| {
+                    contexts.iter().find_map(|(context, body)| {
+                        let fields = body.as_object()?;
+                        (fields.len() == 1
+                            && fields
+                                .get("infrastructure")
+                                .and_then(serde_json::Value::as_str)
+                                == Some(regex.as_str()))
+                        .then(|| context.clone())
+                    })
+                });
+                let (context, exists) = match existing {
+                    Some(context) => (context, true),
+                    None => (
+                        format!("infra_{}", actions.join("_").replace('-', "_")),
+                        false,
+                    ),
+                };
+                regexes.insert(context.clone(), (regex, exists));
+                plans.insert(name, render::InfraPlan::Context(context));
+            }
+        }
+    }
+    (plans, regexes)
 }
 
 /// Apply edits, which must not overlap.

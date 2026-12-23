@@ -5,10 +5,14 @@
 //! before: the same variables with the same values, with no environment
 //! selected and under each environment the project names.
 
-use super::legacy::{Consumer, ConsumerKind, LegacyEnv, Scope, leaf_tasks, parse_contexts};
-use super::{Instance, load_instances};
+use super::legacy::{
+    ACTIONS, Consumer, ConsumerKind, LegacyEnv, Scope, leaf_tasks, parse_contexts,
+};
+use super::{Instance, load_instances, module};
+use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::Path;
 
 /// What checking found.
@@ -222,20 +226,34 @@ fn differences(old: &Instance, new: &Instance) -> Differences {
         ));
     }
 
+    let new_contexts = new.json.get("contexts").and_then(Value::as_object);
     for (consumer, own, after) in &consumers {
         checked += 1;
-        for selection in &selections {
-            let expected = {
-                let mut expected = scope.resolve(consumer, selection.as_deref());
-                for (name, value) in own {
-                    expected.insert(name.clone(), value.clone());
+        // The infrastructure engine is checked once per action, since a
+        // policy could limit a variable to some actions.
+        let actions: Vec<Option<&str>> = if consumer.kind == ConsumerKind::Infrastructure {
+            ACTIONS.iter().map(|action| Some(*action)).collect()
+        } else {
+            vec![None]
+        };
+        'consumer: for selection in &selections {
+            for action in &actions {
+                let expected = {
+                    let mut expected = scope.resolve(consumer, selection.as_deref(), *action);
+                    for (name, value) in own {
+                        expected.insert(name.clone(), value.clone());
+                    }
+                    expected
+                };
+                let actual = selected(after, selection.as_deref(), *action, new_contexts);
+                if expected != actual {
+                    let mut text = describe(consumer, selection.as_deref(), &expected, &actual);
+                    if let Some(action) = action {
+                        let _ = write!(text, " for `{action}`");
+                    }
+                    found.push(text);
+                    break 'consumer;
                 }
-                expected
-            };
-            let actual = selected(after, selection.as_deref());
-            if expected != actual {
-                found.push(describe(consumer, selection.as_deref(), &expected, &actual));
-                break;
             }
         }
     }
@@ -266,7 +284,12 @@ fn pipeline_environments(project: &Value) -> BTreeSet<String> {
 }
 
 /// A consumer's `env` with its scoped values chosen for `environment`.
-fn selected(env: &Map<String, Value>, environment: Option<&str>) -> BTreeMap<String, Value> {
+fn selected(
+    env: &Map<String, Value>,
+    environment: Option<&str>,
+    action: Option<&str>,
+    contexts: Option<&Map<String, Value>>,
+) -> BTreeMap<String, Value> {
     let mut chosen = BTreeMap::new();
     for (name, value) in env {
         let is_scoped = value
@@ -277,8 +300,23 @@ fn selected(env: &Map<String, Value>, environment: Option<&str>) -> BTreeMap<Str
             continue;
         }
         let fields = value.as_object();
-        let pick = environment
-            .and_then(|e| fields.and_then(|f| f.get(e)))
+        let by_context = action.and_then(|action| {
+            fields?.iter().find_map(|(key, value)| {
+                let body = contexts?.get(key)?.as_object()?;
+                if !body
+                    .keys()
+                    .all(|fact| fact == "infrastructure" || fact == "consumer")
+                {
+                    return None;
+                }
+                let pattern = body.get("infrastructure")?.as_str()?;
+                Regex::new(&format!("^(?:{pattern})$"))
+                    .is_ok_and(|regex| regex.is_match(action))
+                    .then_some(value)
+            })
+        });
+        let pick = by_context
+            .or_else(|| environment.and_then(|e| fields.and_then(|f| f.get(e))))
             .or_else(|| fields.and_then(|f| f.get("default")));
         if let Some(pick) = pick {
             chosen.insert(name.clone(), pick.clone());
@@ -410,7 +448,7 @@ fn copy_module(
         let key = relative.to_string_lossy().replace('\\', "/");
         if schema.is_some() && key == "cue.mod/module.cue" {
             let text = std::fs::read_to_string(entry.path())?;
-            std::fs::write(&target, without_cuenv_dependency(&text))?;
+            std::fs::write(&target, module::without_dependency(&text))?;
             continue;
         }
         match new_texts.get(&key) {
@@ -427,38 +465,6 @@ fn copy_module(
         }
     }
     Ok(())
-}
-
-/// The module file without its dependency on cuenv, so the vendored copy is
-/// the one that is used.
-fn without_cuenv_dependency(text: &str) -> String {
-    let Some(start) = text.find("\"github.com/cuenv/cuenv@") else {
-        return text.to_string();
-    };
-    let Some(open) = text[start..].find('{').map(|at| start + at) else {
-        return text.to_string();
-    };
-    let mut depth = 0usize;
-    let mut end = open;
-    for (at, ch) in text[open..].char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    end = open + at + 1;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let line_start = text[..start].rfind('\n').map_or(0, |at| at + 1);
-    format!(
-        "{}{}",
-        &text[..line_start],
-        text[end..].trim_start_matches(',').trim_start_matches('\n')
-    )
 }
 
 pub(super) fn copy_cue_tree(from: &Path, to: &Path) -> std::io::Result<()> {

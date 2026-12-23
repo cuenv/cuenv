@@ -14,6 +14,7 @@ fn render(text: &str, scoped: &[&str]) -> Result<Rendered, Vec<Problem>> {
             schema: Some("schema"),
             scoped: &scoped,
             contexts: &contexts,
+            infra: &BTreeMap::new(),
         },
     )
 }
@@ -23,7 +24,7 @@ fn plain_variables_become_plain_vars() {
     let rendered =
         render("package cuenv\n\nenv: {\n\tA: \"1\"\n\tB: 2\n}\n", &[]).expect("renders");
     assert_eq!(rendered.text, "vars: {\n\tA: \"1\"\n\tB: 2\n}");
-    assert!(rendered.notes.is_empty());
+    assert_eq!(rendered.notes.len(), 0);
 }
 
 #[test]
@@ -87,6 +88,7 @@ fn needing_scoped_without_the_schema_import_is_a_problem() {
             schema: None,
             scoped: &scoped,
             contexts: &contexts,
+            infra: &BTreeMap::new(),
         },
     );
     let Err(problems) = result else {

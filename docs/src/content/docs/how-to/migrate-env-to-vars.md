@@ -74,19 +74,29 @@ rewrite was not verified; check a few consumers with
 
 ## What it tells you
 
+- `warning:` lines name what a project loses silently. There is one per
+  project for **`cuenv exec -- COMMAND`**, which used to receive every
+  variable. Commands are named in `exec` now, so add
+  `exec: <command>: env: {NAME: vars.NAME}` for each command that needs
+  variables. The warning lists every variable `exec` no longer receives. Look
+  for scripts and workflows that call `cuenv exec`, because they are not in the
+  CUE the command reads.
 - `note:` lines are changes that cannot be exact:
-  - **`cuenv exec -- COMMAND`** used to receive every variable. Commands are
-    named in `exec` now, so add `exec: <command>: env: {...}` for the ones that
-    need variables. The note says how many variables were involved.
-  - **Infrastructure actions.** `allowInfrastructure` limited a variable to some
-    actions; `infrastructure.env` has no per-action form, so every action
-    receives it.
   - **A `#When` context cell with an environment** (`context: workload:
     environment: production: ...`) becomes the context key and no longer
     needs the environment to match.
   - **Pruning.** Everything is kept exact, so a project that inherits a large root
     `env` gets a long pull list. Delete the pulls it does not need; that is the
     point of the new form.
+- **Infrastructure actions.** `allowInfrastructure` limited a variable to some
+  actions. The command never widens that to every action. A variable limited to
+  `plan` and `apply` becomes a scoped value keyed by a context that matches
+  those actions, with no `default`:
+  `TOKEN: schema.#Scoped & {infra_apply_plan: ...}` and
+  `contexts: infra_apply_plan: schema.#When & {infrastructure: "apply|plan"}`.
+  Actions outside the list do not receive it, as before. A limit that cannot be
+  written this way (a variable with several definitions, or one that is also
+  allowed to tasks or `exec`) is reported as `NOT MIGRATED`.
 - `NOT MIGRATED: file:line: reason` lines are what it will not guess: an `env`
   that is a reference rather than a struct written out, `env` inside a `let`,
   embedding or comprehension, a label that is not a plain name, a use of the whole
@@ -96,11 +106,20 @@ rewrite was not verified; check a few consumers with
 Nothing is written while any file is `NOT MIGRATED`, so a module is never left
 half migrated.
 
+## The module dependency
+
+The command also moves `cue.mod/module.cue` from `github.com/cuenv/cuenv@v0`
+to `@v1` at version `v1.0.0`; imports stay as they are. If both majors are
+listed (what `cue mod get ...@latest` leaves behind), it deletes the `@v0`
+entry, because CUE cannot choose between them. `v1.0.0` must be published
+before the migrated module can be loaded.
+
 ## Not covered
 
 - Tasks that contributors inject (`cuenv:contributor:*`) are not in the
   evaluated project the command reads, so they get no pulls. If a contributor's
   tasks relied on the project `env`, add the pulls in the contributor.
+- `cuenv exec` commands named in scripts, workflows or Makefiles.
 - `cue export` and `cue eval` work on the result, but a project that
   imports generated provider packages needs `cuenv sync` first, as before.
 

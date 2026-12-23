@@ -81,6 +81,27 @@ impl Access {
         }
     }
 
+    /// Whether the variable reaches the infrastructure action.
+    pub(super) fn allows_action(&self, action: &str) -> bool {
+        !self.restricted || self.infrastructure.iter().any(|listed| listed == action)
+    }
+
+    /// The actions, when the variable reaches only the infrastructure engine
+    /// and only for these.
+    fn infrastructure_only(&self) -> Option<Vec<String>> {
+        if !self.restricted
+            || !self.tasks.is_empty()
+            || !self.exec.is_empty()
+            || self.infrastructure.is_empty()
+        {
+            return None;
+        }
+        let mut actions = self.infrastructure.clone();
+        actions.sort();
+        actions.dedup();
+        Some(actions)
+    }
+
     /// Whether the variable is limited to some infrastructure actions rather
     /// than all of them.
     pub(super) fn limits_infrastructure_actions(&self) -> bool {
@@ -92,6 +113,34 @@ impl Access {
 
 /// How many actions `allowInfrastructure` can name.
 const INFRASTRUCTURE_ACTIONS: usize = 13;
+
+/// Every infrastructure action `allowInfrastructure` can name.
+pub(super) const ACTIONS: [&str; INFRASTRUCTURE_ACTIONS] = [
+    "plan",
+    "apply",
+    "import",
+    "destroy",
+    "state-list",
+    "state-remove",
+    "state-recover",
+    "state-adopt",
+    "state-pull",
+    "state-restore",
+    "state-migrate",
+    "state-rename",
+    "unlock",
+];
+
+/// How a variable reaches the infrastructure engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum InfrastructureLimit {
+    /// Every action receives it, or none does and no pull is written.
+    Open,
+    /// Only these actions receive it, and nothing else does.
+    Only(Vec<String>),
+    /// A limit that the new form cannot express; the reason.
+    Unsupported(String),
+}
 
 /// Whether a name listed under `allowTasks` covers a task: the task itself,
 /// or a group (`name.child`) or sequence (`name[0]`) it is part of.
@@ -184,6 +233,28 @@ impl LegacyEnv {
         self.entries.iter().filter(move |entry| entry.name == name)
     }
 
+    /// How the infrastructure engine receives `name`.
+    pub(super) fn infrastructure_limit(&self, name: &str) -> InfrastructureLimit {
+        let arms: Vec<&Entry> = self.arms(name).collect();
+        if !arms
+            .iter()
+            .any(|entry| entry.access.limits_infrastructure_actions())
+        {
+            return InfrastructureLimit::Open;
+        }
+        if arms.len() > 1 {
+            return InfrastructureLimit::Unsupported(format!(
+                "`{name}` is limited to some infrastructure actions and also has environment or context values; a scoped value cannot hold both"
+            ));
+        }
+        match arms[0].access.infrastructure_only() {
+            Some(actions) => InfrastructureLimit::Only(actions),
+            None => InfrastructureLimit::Unsupported(format!(
+                "`{name}` is limited to some infrastructure actions and also allowed to tasks or `cuenv exec` commands; a scoped value cannot keep both limits"
+            )),
+        }
+    }
+
     /// Every command a policy names under `allowExec`, sorted.
     pub(super) fn exec_commands(&self) -> Vec<String> {
         let mut commands: Vec<String> = self
@@ -273,6 +344,19 @@ pub(super) enum Context {
 #[derive(Debug, Clone)]
 pub(super) struct WhenReach {
     kinds: Vec<ConsumerKind>,
+    /// The `infrastructure` pattern, when it is the only fact the context
+    /// reads besides `consumer`; then the context is active exactly for the
+    /// infrastructure actions it matches.
+    infrastructure: Option<String>,
+}
+
+impl WhenReach {
+    /// Whether the context is active for an infrastructure action.
+    fn active_for_action(&self, action: &str) -> bool {
+        self.infrastructure
+            .as_deref()
+            .is_some_and(|pattern| matches_whole(pattern, action))
+    }
 }
 
 /// A `#TaskFilter`.
@@ -350,7 +434,18 @@ fn when_reach(fields: &serde_json::Map<String, Value>) -> WhenReach {
         Some(Value::Null) => kinds.retain(|k| *k != Infrastructure),
         _ => {}
     }
-    WhenReach { kinds }
+    let only_infrastructure = fields
+        .keys()
+        .all(|key| key == "infrastructure" || key == "consumer");
+    let infrastructure = fields
+        .get("infrastructure")
+        .and_then(Value::as_str)
+        .filter(|_| only_infrastructure)
+        .map(str::to_string);
+    WhenReach {
+        kinds,
+        infrastructure,
+    }
 }
 
 // =============================================================================
@@ -551,28 +646,20 @@ impl Scope<'_> {
                 }
                 continue;
             }
-            if consumer.kind == ConsumerKind::Infrastructure
-                && self
-                    .env
-                    .arms(&name)
-                    .any(|entry| entry.access.limits_infrastructure_actions())
-            {
-                delivery.notes.push(format!(
-                    "`{name}` was limited to some infrastructure actions; `infrastructure.env` has no per-action form, so every action receives it now"
-                ));
-            }
             delivery.pulls.push(name);
         }
         delivery
     }
 
     /// What the old `env` delivered to `consumer` under `-e environment`, by
-    /// name. A `#When` context is taken as inactive; a `#TaskFilter` context
-    /// is active for the tasks it matches.
+    /// name, and for one infrastructure action when `action` is given. A
+    /// `#When` context is taken as inactive; a `#TaskFilter` context is
+    /// active for the tasks it matches.
     pub(super) fn resolve(
         &self,
         consumer: &Consumer,
         environment: Option<&str>,
+        action: Option<&str>,
     ) -> BTreeMap<String, Value> {
         let task = (consumer.kind == ConsumerKind::Task)
             .then(|| self.tasks.iter().find(|t| t.name == consumer.name))
@@ -596,6 +683,15 @@ impl Scope<'_> {
                                 Some(_) => None,
                             }
                         }
+                        (Some(Context::When(reach)), _)
+                            if action.is_some_and(|action| reach.active_for_action(action)) =>
+                        {
+                            match cell {
+                                None => Some(2),
+                                Some(e) if Some(e.as_str()) == environment => Some(3),
+                                Some(_) => None,
+                            }
+                        }
                         _ => None,
                     },
                 };
@@ -607,6 +703,7 @@ impl Scope<'_> {
             }
             if let Some((_, entry)) = winner
                 && entry.access.allows(consumer)
+                && action.is_none_or(|action| entry.access.allows_action(action))
             {
                 found.insert(name.clone(), entry.value.clone());
             }

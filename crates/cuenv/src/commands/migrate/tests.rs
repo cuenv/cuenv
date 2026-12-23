@@ -115,6 +115,65 @@ fn writing_rewrites_the_project_and_keeps_who_receives_what() {
     assert!(!text.contains("policies"), "{text}");
 }
 
+const INFRASTRUCTURE_LIMITED: &str = r#"package cuenv
+
+name: "infra"
+
+env: {
+	CLOUDFLARE_ACCOUNT_ID: "abc"
+	APPLY_TOKEN: {
+		value: "secret"
+		policies: [{allowInfrastructure: ["plan", "apply"]}]
+	}
+}
+
+tasks: build: {command: "make"}
+"#;
+
+#[test]
+fn an_infrastructure_limit_becomes_a_context_key_without_a_default() {
+    let dir = module(&[("env.cue", INFRASTRUCTURE_LIMITED)]);
+    let outcome = run(&dir, DryRun::No);
+    assert!(!outcome.incomplete, "{}", outcome.report);
+    assert!(
+        outcome
+            .report
+            .contains("receive the same variables with the same values as before"),
+        "{}",
+        outcome.report
+    );
+    let text = std::fs::read_to_string(dir.path().join("env.cue")).expect("readable");
+    assert!(text.contains("APPLY_TOKEN: schema.#Scoped & {"), "{text}");
+    assert!(text.contains("infra_apply_plan: \"secret\""), "{text}");
+    assert!(!text.contains("default: \"secret\""), "{text}");
+    assert!(
+        text.contains(
+            "contexts: infra_apply_plan: schema.#When & {infrastructure: \"apply|plan\"}"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_infrastructure_limit_that_cannot_be_kept_is_not_migrated() {
+    let source = "package cuenv\n\nname: \"infra\"\n\nenv: TOKEN: {\n\tvalue: \"secret\"\n\tpolicies: [{allowInfrastructure: [\"plan\"], allowTasks: [\"build\"]}]\n}\n\ntasks: build: {command: \"make\"}\n";
+    let dir = module(&[("env.cue", source)]);
+    let outcome = run(&dir, DryRun::No);
+    assert!(outcome.incomplete);
+    assert!(
+        outcome.report.contains("NOT MIGRATED: env.cue:5:"),
+        "{}",
+        outcome.report
+    );
+    assert!(
+        outcome
+            .report
+            .contains("limited to some infrastructure actions"),
+        "{}",
+        outcome.report
+    );
+}
+
 #[test]
 fn a_second_run_has_nothing_to_do() {
     let dir = module(&[("env.cue", OLD_PROJECT)]);
@@ -226,4 +285,35 @@ fn edits_apply_in_order_of_position() {
         apply_edits("0123456789", &edits).expect("applies"),
         ">012345X789"
     );
+}
+
+#[test]
+fn the_dependency_on_cuenv_moves_to_the_1_0_module_path() {
+    let dir = module(&[("env.cue", OLD_PROJECT)]);
+    std::fs::write(
+        dir.path().join("cue.mod/module.cue"),
+        "module: \"example.com/migrate\"\nlanguage: version: \"v0.18.0\"\ndeps: \"github.com/cuenv/cuenv@v0\": v: \"v0.94.0\"\n",
+    )
+    .expect("module.cue");
+    let dry = run(&dir, DryRun::Yes);
+    assert!(
+        dry.report.contains("would rewrite 2 file(s)"),
+        "{}",
+        dry.report
+    );
+    assert!(
+        dry.report
+            .contains("+deps: \"github.com/cuenv/cuenv@v1\": v: \"v1.0.0\""),
+        "{}",
+        dry.report
+    );
+    let written = run(&dir, DryRun::No);
+    assert!(!written.incomplete, "{}", written.report);
+    let module_text =
+        std::fs::read_to_string(dir.path().join("cue.mod/module.cue")).expect("readable");
+    assert!(
+        module_text.contains("deps: \"github.com/cuenv/cuenv@v1\": v: \"v1.0.0\""),
+        "{module_text}"
+    );
+    assert!(!module_text.contains("@v0"), "{module_text}");
 }

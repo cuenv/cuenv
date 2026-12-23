@@ -65,9 +65,18 @@ fn allow_tasks_covers_the_task_its_children_and_sequence_items() {
             "{name} is allowed"
         );
     }
-    assert!(pulls(&env, &tasks, &consumer(ConsumerKind::Task, "build")).is_empty());
-    assert!(pulls(&env, &tasks, &consumer(ConsumerKind::Shell, "")).is_empty());
-    assert!(pulls(&env, &tasks, &consumer(ConsumerKind::Service, "api")).is_empty());
+    assert_eq!(
+        pulls(&env, &tasks, &consumer(ConsumerKind::Task, "build")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        pulls(&env, &tasks, &consumer(ConsumerKind::Shell, "")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        pulls(&env, &tasks, &consumer(ConsumerKind::Service, "api")),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -79,26 +88,31 @@ fn allow_exec_names_the_commands_that_receive_the_variable() {
         pulls(&env, &[], &consumer(ConsumerKind::Exec, "terraform")),
         vec!["TOKEN".to_string()]
     );
-    assert!(pulls(&env, &[], &consumer(ConsumerKind::Exec, "ls")).is_empty());
-    assert!(pulls(&env, &[], &consumer(ConsumerKind::Task, "build")).is_empty());
+    assert_eq!(
+        pulls(&env, &[], &consumer(ConsumerKind::Exec, "ls")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        pulls(&env, &[], &consumer(ConsumerKind::Task, "build")),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
-fn infrastructure_actions_are_reported_when_a_policy_limits_them() {
+fn a_policy_that_lists_infrastructure_actions_is_a_limit() {
     let env = json!({
-        "TOKEN": {"value": "secret", "policies": [{"allowInfrastructure": ["plan"]}]},
+        "TOKEN": {"value": "secret", "policies": [{"allowInfrastructure": ["plan", "apply"]}]},
+        "OPEN": "x",
     });
     let legacy = LegacyEnv::parse(&env).expect("the env parses");
-    let contexts = BTreeMap::new();
-    let delivery = Scope {
-        env: &legacy,
-        contexts: &contexts,
-        tasks: &[],
-    }
-    .delivery(&consumer(ConsumerKind::Infrastructure, ""));
-    assert_eq!(delivery.pulls, vec!["TOKEN".to_string()]);
-    assert_eq!(delivery.notes.len(), 1);
-    assert!(delivery.notes[0].contains("limited to some infrastructure actions"));
+    assert_eq!(
+        legacy.infrastructure_limit("TOKEN"),
+        InfrastructureLimit::Only(vec!["apply".to_string(), "plan".to_string()])
+    );
+    assert_eq!(
+        legacy.infrastructure_limit("OPEN"),
+        InfrastructureLimit::Open
+    );
 }
 
 #[test]
@@ -129,9 +143,15 @@ fn resolve_picks_the_environment_over_the_base() {
         tasks: &[],
     };
     let who = consumer(ConsumerKind::Shell, "");
-    assert_eq!(scope.resolve(&who, None)["A"], json!("base"));
-    assert_eq!(scope.resolve(&who, Some("production"))["A"], json!("prod"));
-    assert_eq!(scope.resolve(&who, Some("staging"))["A"], json!("base"));
+    assert_eq!(scope.resolve(&who, None, None)["A"], json!("base"));
+    assert_eq!(
+        scope.resolve(&who, Some("production"), None)["A"],
+        json!("prod")
+    );
+    assert_eq!(
+        scope.resolve(&who, Some("staging"), None)["A"],
+        json!("base")
+    );
 }
 
 #[test]
@@ -155,11 +175,9 @@ fn a_task_filter_context_applies_to_the_tasks_it_matches() {
             .pulls,
         vec!["HOME_DIR".to_string()]
     );
-    assert!(
-        scope
-            .delivery(&consumer(ConsumerKind::Task, "build"))
-            .pulls
-            .is_empty()
+    assert_eq!(
+        scope.delivery(&consumer(ConsumerKind::Task, "build")).pulls,
+        Vec::<String>::new()
     );
 }
 

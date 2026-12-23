@@ -194,9 +194,9 @@ pub(super) fn plan(instance: &Instance, ancestors: &[String], emitted: &mut Emit
         note(
             "exec",
             format!(
-                "`cuenv exec -- COMMAND` gave {} variable(s) ({}) to every command; commands are named in `exec` now, so add `exec: <command>: env: {{...}}` for the ones that need them",
+                "`cuenv exec -- COMMAND` no longer receives {} variable(s) it used to get: {}. Commands are named in `exec` now; add `exec: <command>: env: {{NAME: vars.NAME}}` for each command that needs them",
                 any_exec.pulls.len(),
-                preview(&any_exec.pulls)
+                any_exec.pulls.join(", ")
             ),
         );
     }
@@ -302,19 +302,4 @@ pub(super) fn insertion(plan: &Plan, environments: &[String], anchor: &Anchor) -
         text.push('\n');
     }
     text
-}
-
-/// The first few names, then how many more.
-fn preview(names: &[String]) -> String {
-    const SHOWN: usize = 3;
-    let shown = names
-        .iter()
-        .take(SHOWN)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    match names.len().saturating_sub(SHOWN) {
-        0 => shown,
-        more => format!("{shown} and {more} more"),
-    }
 }

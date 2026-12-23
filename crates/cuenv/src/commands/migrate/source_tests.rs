@@ -38,7 +38,7 @@ env: {
 "#,
     );
     assert_eq!(findings.env_decls.len(), 1);
-    assert!(findings.env_decls[0].problems.is_empty());
+    assert_eq!(findings.env_decls[0].problems.len(), 0);
     let found = variables(&findings);
     assert_eq!(
         found,

@@ -29,6 +29,18 @@ pub(super) struct Render<'run> {
     pub(super) scoped: &'run BTreeSet<String>,
     /// The contexts of the project.
     pub(super) contexts: &'run BTreeMap<String, Context>,
+    /// What to do with a variable limited to infrastructure actions.
+    pub(super) infra: &'run BTreeMap<String, InfraPlan>,
+}
+
+/// How a variable limited to some infrastructure actions is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum InfraPlan {
+    /// A scoped value with only this context's key, so that it is delivered
+    /// only while the context (the actions) is active.
+    Context(String),
+    /// It cannot be written; the reason.
+    Unsupported(String),
 }
 
 /// The key of a `#Scoped` that holds an arm, or `None` for `default`.
@@ -68,6 +80,8 @@ pub(super) struct Rendered {
     pub(super) text: String,
     /// Things the new form cannot keep exactly.
     pub(super) notes: Vec<Problem>,
+    /// The contexts the scoped values use for infrastructure actions.
+    pub(super) contexts: BTreeSet<String>,
 }
 
 /// The `vars` and `environments` declarations for one `env` declaration.
@@ -83,11 +97,20 @@ pub(super) fn vars_block(decl: &EnvDecl, render: &Render<'_>) -> Result<Rendered
     let mut by_name: BTreeMap<String, Arms<'_>> = BTreeMap::new();
     let mut environments: BTreeSet<String> = BTreeSet::new();
     let mut whole: Vec<String> = Vec::new();
+    let mut used_contexts: BTreeSet<String> = BTreeSet::new();
     for leaf in &decl.leaves {
         match leaf {
             Leaf::Variable { arm, name, line, .. } => {
-                match key_of(arm, render.contexts) {
+                let key = match (render.infra.get(name), arm) {
+                    (Some(InfraPlan::Context(context)), Arm::Base) => Ok(Some(context.clone())),
+                    (Some(InfraPlan::Unsupported(message)), _) => Err(message.clone()),
+                    _ => key_of(arm, render.contexts),
+                };
+                match key {
                     Ok(key) => {
+                        if let Some(InfraPlan::Context(context)) = render.infra.get(name) {
+                            used_contexts.insert(context.clone());
+                        }
                         if let Some(key) = &key
                             && matches!(arm, Arm::Environment(_)) {
                                 environments.insert(key.clone());
@@ -203,6 +226,7 @@ pub(super) fn vars_block(decl: &EnvDecl, render: &Render<'_>) -> Result<Rendered
     Ok(Rendered {
         text: lines.join(&format!("\n{}", decl.indent)),
         notes,
+        contexts: used_contexts,
     })
 }
 
