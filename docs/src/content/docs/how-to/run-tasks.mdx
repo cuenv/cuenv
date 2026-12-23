@@ -450,6 +450,11 @@ A group or a sequence runs its own children, in parallel or in order. Whatever
 those children depend on outside it, in the same project or another, runs
 first.
 
+The children of a group start together, except that a child that depends on a
+sibling through `dependsOn` waits for it, as `--dry-run` and `--graph` show. A
+child whose sibling failed is skipped (with `--continue-on-error`, the rest keep
+running), and children that depend on each other in a cycle are an error.
+
 ### Colour in task output
 
 cuenv captures a task's output, so a program would normally drop its colour.
