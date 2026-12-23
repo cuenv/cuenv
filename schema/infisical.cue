@@ -17,4 +17,10 @@ package schema
 	// Optional Infisical API base URL. Defaults to INFISICAL_API_URL or
 	// https://us.infisical.com at runtime.
 	apiUrl?: string
+
+	// Machine identity a Tartan job logs in as. The forge signs a token that
+	// names the job (repository, ref, project, pipeline), with the API URL as
+	// its audience, and Infisical decides from its claims. Ignored outside a
+	// Tartan job.
+	identityId?: string
 }

@@ -289,6 +289,7 @@ impl ProjectEnvironment {
             "INFISICAL_TOKEN",
             "INFISICAL_CLIENT_SECRET",
             "INFISICAL_AUTH_JWT",
+            "TARTAN_ID_TOKEN_SECRET",
         ] {
             if let Ok(token) = std::env::var(name)
                 && !token.is_empty()

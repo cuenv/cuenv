@@ -87,6 +87,9 @@ pub const RESOLVER_ENVIRONMENT_VARIABLES: &[ResolverVariable] = &[
     // Terraform provider marks it sensitive), the JWT is a bearer credential.
     credential(NamePattern::Exact("INFISICAL_MACHINE_IDENTITY_ID")),
     credential(NamePattern::Exact("INFISICAL_AUTH_JWT")),
+    // What a Tartan job presents to the forge for a signed identity token.
+    credential(NamePattern::Exact("TARTAN_ID_TOKEN_SECRET")),
+    endpoint(NamePattern::Exact("TARTAN_ID_TOKEN_URL")),
     credential(NamePattern::Exact("VAULT_TOKEN")),
     credential(NamePattern::Exact("CUENV_SECRET_SALT")),
     credential(NamePattern::Exact("CUENV_SECRET_SALT_PREV")),

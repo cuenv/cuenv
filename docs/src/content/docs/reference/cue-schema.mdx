@@ -2002,6 +2002,7 @@ env: {
 | `expandSecretReferences` | `bool`                | true        | Expand Infisical secret references |
 | `includeImports`         | `bool`                | true        | Include imported secrets           |
 | `apiUrl`                 | `string`              | env/default | Infisical API base URL             |
+| `identityId`             | `string`              | none        | Machine identity for [Tartan jobs](/how-to/secrets/#infisical-in-tartan-jobs) |
 
 cuenv authenticates with Universal Auth (`INFISICAL_CLIENT_ID` and
 `INFISICAL_CLIENT_SECRET`), OIDC Auth (`INFISICAL_MACHINE_IDENTITY_ID` and

@@ -144,9 +144,10 @@ cuenv reads three kinds of Infisical credentials from its environment:
 
 `INFISICAL_ORGANIZATION_SLUG` is optional and is sent with either login.
 `INFISICAL_AUTH_JWT` is the variable the Infisical Terraform provider reads by
-default too. cuenv never fetches the JWT itself: something outside cuenv (the
+default too. cuenv never fetches that JWT itself: something outside cuenv (the
 `#InfisicalOidc` contributor on GitHub Actions, or your own script on another
-CI system) puts it in the environment.
+CI system) puts it in the environment. A [Tartan job](#infisical-in-tartan-jobs)
+needs none of these variables.
 
 cuenv chooses the method like this:
 
@@ -172,6 +173,33 @@ and registered for redaction. `INFISICAL_CLIENT_ID`, `INFISICAL_CLIENT_SECRET`,
 `INFISICAL_MACHINE_IDENTITY_ID`, `INFISICAL_AUTH_JWT` and `INFISICAL_TOKEN` are
 redacted from cuenv output and withheld from infrastructure provider processes
 unless the project passes them explicitly.
+
+### Infisical in Tartan jobs
+
+In a job that Tartan runs, set `identityId` on the secret and store nothing:
+
+```cue
+env: API_KEY: schema.#InfisicalSecret & {
+	projectId:   "00000000-0000-0000-0000-000000000000"
+	environment: "prod"
+	secretName:  "API_KEY"
+	identityId:  "11111111-1111-1111-1111-111111111111"
+}
+```
+
+cuenv asks the forge for a five-minute token that says which job this is, logs
+in to Infisical's OIDC Auth with it, and asks for a new one when a later login
+needs it. The token's audience is the secret's Infisical API URL
+(`https://us.infisical.com` unless `apiUrl` or `INFISICAL_API_URL` says
+otherwise).
+
+Configure the machine identity's OIDC Auth with the forge's address as issuer
+and discovery URL, that audience, and bound claims for `repository_id` and
+`ref`. Without `ref`, a job on any branch can log in.
+
+This applies only when the forge set `TARTAN_ID_TOKEN_URL` and
+`TARTAN_ID_TOKEN_SECRET`, and comes before the variables above. Elsewhere
+`identityId` is ignored.
 
 ### Infisical in GitHub Actions with OIDC
 

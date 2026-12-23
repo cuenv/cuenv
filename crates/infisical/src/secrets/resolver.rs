@@ -55,6 +55,11 @@ pub struct InfisicalConfig {
     /// Optional API base URL. Falls back to `INFISICAL_API_URL`, then Infisical US cloud.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_url: Option<String>,
+
+    /// Machine identity a Tartan job logs in as, with the token the forge
+    /// signs for it. Ignored outside a Tartan job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_id: Option<String>,
 }
 
 impl InfisicalConfig {
@@ -75,6 +80,7 @@ impl InfisicalConfig {
             expand_secret_references: true,
             include_imports: true,
             api_url: None,
+            identity_id: None,
         }
     }
 
@@ -163,7 +169,7 @@ impl InfisicalResolver {
             AuthMode::Login(credentials) => {
                 let access_token = self.login_access_token(name, &credentials).await?;
                 let on_unauthorized = match credentials.method {
-                    LoginMethod::Universal { .. } => {
+                    LoginMethod::Universal { .. } | LoginMethod::Tartan { .. } => {
                         OnUnauthorized::LogInAgain(credentials.cache_key())
                     }
                     LoginMethod::Oidc { .. } => OnUnauthorized::ReportOidcExpiry,
@@ -227,6 +233,13 @@ impl InfisicalResolver {
         name: &str,
         credentials: &LoginCredentials,
     ) -> Result<LoginResponse, SecretError> {
+        let tartan_jwt = match &credentials.method {
+            LoginMethod::Tartan { endpoint, .. } => Some(
+                self.tartan_token(name, endpoint, &credentials.api_url)
+                    .await?,
+            ),
+            LoginMethod::Universal { .. } | LoginMethod::Oidc { .. } => None,
+        };
         let (path, request, method) = match &credentials.method {
             LoginMethod::Universal {
                 client_id,
@@ -245,6 +258,15 @@ impl InfisicalResolver {
                 LoginRequest::Oidc {
                     identity_id,
                     jwt,
+                    organization_slug: credentials.organization_slug.as_deref(),
+                },
+                "OIDC Auth",
+            ),
+            LoginMethod::Tartan { identity_id, .. } => (
+                "/api/v1/auth/oidc-auth/login",
+                LoginRequest::Oidc {
+                    identity_id,
+                    jwt: tartan_jwt.as_deref().unwrap_or_default(),
                     organization_slug: credentials.organization_slug.as_deref(),
                 },
                 "OIDC Auth",
@@ -270,6 +292,10 @@ impl InfisicalResolver {
                     " (check that INFISICAL_AUTH_JWT has not expired and that its issuer, \
                      subject and audience match the identity's OIDC Auth configuration)"
                 }
+                LoginMethod::Tartan { .. } => {
+                    " (check that the identity trusts this forge's issuer, this repository and \
+                     ref, and the Infisical API URL as audience)"
+                }
             };
             return Err(SecretError::resolution_failed(
                 name,
@@ -283,6 +309,43 @@ impl InfisicalResolver {
                 format!("Failed to parse Infisical auth response: {e}"),
             )
         })
+    }
+
+    /// Ask the forge for a token that says which job this is, for `audience`.
+    async fn tartan_token(
+        &self,
+        name: &str,
+        endpoint: &TartanTokenEndpoint,
+        audience: &str,
+    ) -> Result<String, SecretError> {
+        let failed = |reason: String| {
+            SecretError::resolution_failed(
+                name,
+                format!("the forge signed no identity token for this job: {reason}"),
+            )
+        };
+        let response = self
+            .client
+            .post(&endpoint.url)
+            .bearer_auth(&endpoint.secret)
+            .json(&serde_json::json!({ "audience": audience }))
+            .send()
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        let status = response.status();
+        if !status.is_success() {
+            let reason = response
+                .json::<TartanRefusal>()
+                .await
+                .map_or_else(|_| format!("HTTP {status}"), |refusal| refusal.error);
+            return Err(failed(reason));
+        }
+        let signed = response
+            .json::<TartanToken>()
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        cuenv_events::register_secret(signed.token.clone());
+        Ok(signed.token)
     }
 
     async fn forget_cached_token(&self, key: &TokenCacheKey) {
@@ -371,7 +434,9 @@ impl SecretResolver for InfisicalResolver {
     /// (or not at all) whenever needed, so they, like an auth configuration
     /// error, are left to resolution.
     async fn prepare(&self, specs: &[SecretSpec]) -> Result<(), SecretError> {
-        if InfisicalAuthMethod::from_process_env() != Ok(InfisicalAuthMethod::Oidc) {
+        if TartanTokenEndpoint::from_env().is_some()
+            || InfisicalAuthMethod::from_process_env() != Ok(InfisicalAuthMethod::Oidc)
+        {
             return Ok(());
         }
         let mut logins = HashSet::new();
@@ -435,9 +500,21 @@ enum AuthMode {
 
 impl AuthMode {
     fn from_env(name: &str, config: &InfisicalConfig) -> Result<Self, SecretError> {
+        let organization_slug = cuenv_secrets::http::env_var("INFISICAL_ORGANIZATION_SLUG");
+        if let Some(endpoint) = TartanTokenEndpoint::from_env()
+            && let Some(identity_id) = config.identity_id.clone()
+        {
+            return Ok(Self::Login(LoginCredentials {
+                api_url: config.api_url(),
+                method: LoginMethod::Tartan {
+                    identity_id,
+                    endpoint,
+                },
+                organization_slug,
+            }));
+        }
         let method = InfisicalAuthMethod::detect(cuenv_secrets::http::env_var)
             .map_err(|e| SecretError::resolution_failed(name, e.to_string()))?;
-        let organization_slug = cuenv_secrets::http::env_var("INFISICAL_ORGANIZATION_SLUG");
         let login = |method| {
             Self::Login(LoginCredentials {
                 api_url: config.api_url(),
@@ -479,8 +556,10 @@ fn required_env(name: &str) -> String {
 /// 4. Otherwise `INFISICAL_TOKEN` is used as the access token.
 /// 5. With none of these set, resolution fails.
 ///
-/// The resolver never fetches the JWT itself: whatever runs cuenv (a CI
-/// contributor, a script) puts it in `INFISICAL_AUTH_JWT`.
+/// For these methods the resolver never fetches the JWT itself: whatever runs
+/// cuenv (a CI contributor, a script) puts it in `INFISICAL_AUTH_JWT`. In a
+/// Tartan job, a secret with an `identityId` takes none of them: the resolver
+/// asks the forge for a token instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InfisicalAuthMethod {
     /// Universal Auth: `INFISICAL_CLIENT_ID` and `INFISICAL_CLIENT_SECRET`.
@@ -534,7 +613,7 @@ impl std::fmt::Display for InfisicalAuthConfigError {
             Self::Missing => f.write_str(
                 "Set INFISICAL_CLIENT_ID and INFISICAL_CLIENT_SECRET (Universal Auth), \
                  INFISICAL_MACHINE_IDENTITY_ID and INFISICAL_AUTH_JWT (OIDC Auth), \
-                 or INFISICAL_TOKEN",
+                 or INFISICAL_TOKEN; in a Tartan job, set identityId on the secret",
             ),
         }
     }
@@ -603,6 +682,38 @@ enum LoginMethod {
         identity_id: String,
         jwt: String,
     },
+    /// A Tartan job: the forge signs a fresh JWT for each login.
+    Tartan {
+        identity_id: String,
+        endpoint: TartanTokenEndpoint,
+    },
+}
+
+/// Where a Tartan job gets a signed token that says which job it is.
+struct TartanTokenEndpoint {
+    url: String,
+    secret: String,
+}
+
+impl TartanTokenEndpoint {
+    /// The endpoint the forge gave this job, or `None` outside a Tartan job.
+    fn from_env() -> Option<Self> {
+        Some(Self {
+            url: cuenv_secrets::http::env_var("TARTAN_ID_TOKEN_URL")?,
+            secret: cuenv_secrets::http::env_var("TARTAN_ID_TOKEN_SECRET")?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct TartanToken {
+    token: String,
+}
+
+/// Why the forge signed no token.
+#[derive(Deserialize)]
+struct TartanRefusal {
+    error: String,
 }
 
 impl LoginCredentials {
@@ -611,7 +722,9 @@ impl LoginCredentials {
             LoginMethod::Universal { client_id, .. } => {
                 TokenPrincipal::Universal(client_id.clone())
             }
-            LoginMethod::Oidc { identity_id, .. } => TokenPrincipal::Oidc(identity_id.clone()),
+            LoginMethod::Oidc { identity_id, .. } | LoginMethod::Tartan { identity_id, .. } => {
+                TokenPrincipal::Oidc(identity_id.clone())
+            }
         };
         TokenCacheKey {
             api_url: self.api_url.clone(),
@@ -905,11 +1018,13 @@ mod tests {
 
     /// Every variable `InfisicalAuthMethod::detect` reads, unset; tests
     /// override the ones they need so the host environment cannot leak in.
-    const AUTH_VARS: [&str; 6] = [
+    const AUTH_VARS: [&str; 8] = [
         "INFISICAL_CLIENT_ID",
         "INFISICAL_CLIENT_SECRET",
         "INFISICAL_MACHINE_IDENTITY_ID",
         "INFISICAL_AUTH_JWT",
+        "TARTAN_ID_TOKEN_URL",
+        "TARTAN_ID_TOKEN_SECRET",
         "INFISICAL_TOKEN",
         "INFISICAL_ORGANIZATION_SLUG",
     ];
@@ -1165,6 +1280,86 @@ mod tests {
         assert!(!message.contains("expired.id.token"), "{message}");
 
         server.await??;
+        Ok(())
+    }
+
+    fn tartan_spec(api_url: &str) -> Result<SecretSpec, Box<dyn Error>> {
+        let mut config = InfisicalConfig::new("project", "prod", "API_KEY");
+        config.api_url = Some(api_url.to_string());
+        config.identity_id = Some("tartan-identity".to_string());
+        Ok(SecretSpec::new(serde_json::to_string(&config)?))
+    }
+
+    #[tokio::test]
+    async fn a_tartan_job_logs_in_with_the_token_the_forge_signs() -> Result<(), Box<dyn Error>> {
+        let _guard = TEST_ENV_LOCK.lock().await;
+        let (forge, forge_server) = spawn_server(vec![MockResponse {
+            expected: "Bearer job-secret",
+            status: 200,
+            body: r#"{"token":"forge.signed.token","expires_at_ms":1}"#,
+        }])
+        .await?;
+        let (api_url, server) = spawn_server(vec![
+            MockResponse {
+                expected: r#"{"identityId":"tartan-identity","jwt":"forge.signed.token"}"#,
+                status: 200,
+                body: r#"{"accessToken":"job-token","expiresIn":7200,"accessTokenMaxTTL":7200,"tokenType":"Bearer"}"#,
+            },
+            MockResponse {
+                expected: "Bearer job-token",
+                status: 200,
+                body: r#"{"secret":{"secretValue":"job-secret-value"}}"#,
+            },
+        ])
+        .await?;
+
+        let value = temp_env::async_with_vars(
+            auth_env(&[
+                ("TARTAN_ID_TOKEN_URL", forge.as_str()),
+                ("TARTAN_ID_TOKEN_SECRET", "job-secret"),
+            ]),
+            async {
+                let resolver = InfisicalResolver::try_new()?;
+                let spec = tartan_spec(&api_url)?;
+                resolver.prepare(std::slice::from_ref(&spec)).await?;
+                Ok::<_, Box<dyn Error>>(resolver.resolve("API_KEY", &spec).await?)
+            },
+        )
+        .await?;
+        assert_eq!(value, "job-secret-value");
+
+        forge_server.await??;
+        server.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_tartan_job_reports_why_the_forge_refused() -> Result<(), Box<dyn Error>> {
+        let _guard = TEST_ENV_LOCK.lock().await;
+        let (forge, forge_server) = spawn_server(vec![MockResponse {
+            expected: "POST /",
+            status: 403,
+            body: r#"{"error":"a run of untrusted work gets no identity"}"#,
+        }])
+        .await?;
+
+        let result = temp_env::async_with_vars(
+            auth_env(&[
+                ("TARTAN_ID_TOKEN_URL", forge.as_str()),
+                ("TARTAN_ID_TOKEN_SECRET", "job-secret"),
+            ]),
+            async {
+                let resolver = InfisicalResolver::try_new()?;
+                let spec = tartan_spec("https://infisical.invalid")?;
+                Ok::<_, Box<dyn Error>>(resolver.resolve("API_KEY", &spec).await?)
+            },
+        )
+        .await;
+        let message = result.err().map_or_default(|e| e.to_string());
+        assert!(message.contains("untrusted work"), "{message}");
+        assert!(!message.contains("job-secret"), "{message}");
+
+        forge_server.await??;
         Ok(())
     }
 
