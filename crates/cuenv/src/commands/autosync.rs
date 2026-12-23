@@ -79,6 +79,7 @@ pub struct AutoSync {
     mode: Mutex<AutoSyncMode>,
     synced: Mutex<HashSet<PathBuf>>,
     rules_synced: Mutex<bool>,
+    infra_check_active: Mutex<bool>,
 }
 
 impl Default for AutoSync {
@@ -93,6 +94,7 @@ impl Default for AutoSync {
             }),
             synced: Mutex::new(HashSet::new()),
             rules_synced: Mutex::new(false),
+            infra_check_active: Mutex::new(true),
         }
     }
 }
@@ -115,8 +117,24 @@ impl AutoSync {
         }
     }
 
+    /// Skip the ordinary-command infrastructure-types check for the rest of
+    /// the process. `cuenv sync` restores a project's own types itself, in
+    /// whichever of its steps runs the regeneration; the read-only check,
+    /// which only ever refuses and never restores anything, must not block
+    /// an earlier step (reading CI config, say) that runs first in the same
+    /// invocation and would otherwise see the types as still missing.
+    pub fn skip_infrastructure_check(&self) {
+        if let Ok(mut active) = self.infra_check_active.lock() {
+            *active = false;
+        }
+    }
+
     fn mode(&self) -> AutoSyncMode {
         self.mode.lock().map_or(AutoSyncMode::Off, |mode| *mode)
+    }
+
+    fn infrastructure_check_active(&self) -> bool {
+        self.infra_check_active.lock().is_ok_and(|active| *active)
     }
 
     /// True the first time `path` is claimed in this process, unless off.
@@ -199,6 +217,7 @@ impl CommandExecutor {
                 .join(".infrastructure-import-check"),
         };
         if self.autosync.mode() == AutoSyncMode::Off
+            || !self.autosync.infrastructure_check_active()
             || !module_root.join(LOCKFILE_NAME).is_file()
             || !self.autosync.claim(&claim_key)
         {

@@ -229,6 +229,26 @@ fn ordinary_evaluation_refuses_instead_of_fetching_missing_types() {
     );
 }
 
+/// `cuenv sync` restores a project's own types itself; the read-only check,
+/// which never restores anything, must not refuse one of its own steps
+/// (such as reading CI config) just because that step runs before the
+/// restoring step in the same invocation.
+#[test]
+fn skip_infrastructure_check_lets_cuenv_sync_run_before_restoring() {
+    let digest = "a".repeat(64);
+    let root = module_pinning("3.9.1", &digest);
+    let executor = executor_in_write_mode();
+    executor.autosync.skip_infrastructure_check();
+
+    executor
+        .ensure_infrastructure_types_current(root.path(), ImportScope::Directory(root.path()))
+        .unwrap();
+    assert!(
+        !root.path().join("cue.mod/gen").exists(),
+        "skipping the check must not itself write anything"
+    );
+}
+
 /// Generated types that already match the lock's pinned version and schema
 /// digest need no `cuenv sync`.
 #[test]
