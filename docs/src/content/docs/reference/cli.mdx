@@ -100,6 +100,39 @@ cuenv info examples/env-basic
 cuenv info --meta --json
 ```
 
+### `cuenv audit`
+
+Read-only inventory of what a project can run: its `vars` and who receives
+each one, its tasks, services, hooks, secret resolvers that run a program,
+infrastructure providers pinned in `cuenv.lock`, its runtime, and what cuenv
+does by itself. Never resolves a secret, never evaluates or fetches anything
+`cuenv sync` would otherwise be needed for — a project whose imported
+provider types are missing or stale is reported as not evaluated, not
+evaluated anyway. See [Audit a project](/how-to/audit/).
+
+```bash
+cuenv audit [PATH] [OPTIONS]
+```
+
+**Arguments:**
+
+- `[PATH]`: Directory to audit. If omitted, audits every project the module declares.
+
+**Options:**
+
+- `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
+- `-o, --output <FORMAT>` (global flag, or `--json`): Emit JSON instead of text.
+
+**Examples:**
+
+```bash
+# Audit the whole module
+cuenv audit
+
+# Audit one project, as JSON
+cuenv --json audit services/api
+```
+
 ### `cuenv env`
 
 Environment variable operations. Subcommands are listed in source order.
@@ -1154,6 +1187,38 @@ cuenv ci --from main
 ```
 
 For generating committed workflow files (rather than running or exporting on the fly), use [`cuenv sync ci`](#cuenv-sync) below.
+
+### `cuenv migrate env`
+
+Rewrite a 0.x module's `env` to the 1.0 `vars` form: the project `env`,
+`env.environment`, `env.context`, `{value, policies}` values and
+`infrastructure.state.s3.context` become `vars`, `environments`,
+`schema.#Scoped` values and the pulls (`NAME: vars.NAME`) that keep every
+task, service, shell and infrastructure run receiving what it received before.
+See [Migrate `env` to `vars`](/how-to/migrate-env-to-vars/).
+
+```bash
+cuenv migrate env [OPTIONS]
+```
+
+The command evaluates the whole module that contains `--path`, because a
+package file in a parent directory applies to every project below it. Without
+`--write` it prints a unified diff of every file it would change and writes
+nothing.
+
+**Options:**
+
+- `-p, --path <PATH>`: A directory of the CUE module. Default: `.`
+- `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
+- `--write`: Write the changes. Nothing is written while any file is reported as `NOT MIGRATED`.
+- `--schema <DIR>`: A cuenv checkout (or release) whose `schema` and `contrib` directories check the rewritten module, for a module whose schema dependency still predates `vars`.
+
+**Output:**
+
+- A diff per rewritten file (including `cue.mod/module.cue`, whose `github.com/cuenv/cuenv@v0` dependency moves to `@v1` at `v1.0.0`), then `warning:` lines (one per project) naming the variables `cuenv exec` no longer receives, `note:` lines for what the new form cannot keep exactly, and `NOT MIGRATED: file:line: reason` for what the command will not guess, such as an `allowInfrastructure` limit it cannot express.
+- A last line says whether the rewrite was verified: the rewritten module is evaluated and each task, service, shell and infrastructure run is compared with the old module, with no environment selected and under each environment, for the variables it receives and their values.
+
+**Exit status:** non-zero when any file is `NOT MIGRATED` or the rewrite does not verify.
 
 ### `cuenv sync`
 

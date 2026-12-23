@@ -1,6 +1,7 @@
 use super::{
-    CacheCommands, ChangesetCommands, Commands, EnvCommands, InfrastructureCommands, OciCommands,
-    ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands, SyncCommands, ToolsCommands,
+    CacheCommands, ChangesetCommands, Commands, EnvCommands, InfrastructureCommands,
+    MigrateCommands, OciCommands, ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands,
+    SyncCommands, ToolsCommands,
 };
 use crate::commands::Command;
 use crate::commands::env::PrintConsumer;
@@ -15,6 +16,7 @@ impl Commands {
         match self {
             command @ (Self::Version { .. }
             | Self::Info { .. }
+            | Self::Audit { .. }
             | Self::Exec { .. }
             | Self::Fmt { .. }
             | Self::Allow { .. }
@@ -27,6 +29,7 @@ impl Commands {
             | Self::Shell { .. }
             | Self::Changeset { .. }
             | Self::Release { .. }
+            | Self::Migrate { .. }
             | Self::Sync { .. }
             | Self::Secrets { .. }
             | Self::Infrastructure { .. }
@@ -56,6 +59,7 @@ impl Commands {
                 package,
                 meta,
             },
+            Self::Audit { path, package } => Command::Audit { path, package },
             Self::Exec {
                 command,
                 args,
@@ -166,6 +170,23 @@ impl Commands {
             },
             Self::Changeset { subcommand } => changeset_command(subcommand),
             Self::Release { subcommand } => release_command(subcommand),
+            Self::Migrate { subcommand } => match subcommand {
+                MigrateCommands::Env {
+                    path,
+                    package,
+                    write,
+                    schema,
+                } => Command::MigrateEnv {
+                    path,
+                    package,
+                    schema,
+                    dry_run: if write {
+                        cuenv_core::DryRun::No
+                    } else {
+                        cuenv_core::DryRun::Yes
+                    },
+                },
+            },
             Self::Sync {
                 subcommand,
                 path,

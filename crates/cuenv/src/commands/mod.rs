@@ -1,3 +1,5 @@
+/// Read-only inventory of what a repository can run and which secrets reach it.
+pub mod audit;
 /// Build container images defined in CUE configuration.
 mod autosync;
 pub mod build;
@@ -35,12 +37,15 @@ pub mod info;
 pub mod infrastructure;
 /// View service logs.
 pub mod logs;
+/// Rewrite 0.x configuration for the current schema.
+pub mod migrate;
 mod module_evaluation;
 mod module_utils;
 /// List running services and their status.
 pub mod ps;
 /// Release management commands (prepare, version, publish, binaries).
 pub mod release;
+mod removed_forms;
 /// Restart one or more services.
 pub mod restart;
 /// CUE schema dependency compatibility warnings.
