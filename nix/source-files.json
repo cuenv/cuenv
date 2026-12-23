@@ -23,7 +23,6 @@
     ".agents/skills",
     "contrib",
     "crates",
-    "docs/public/schemas",
     "examples"
   ],
   "fmtFiles": [
