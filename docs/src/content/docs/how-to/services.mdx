@@ -294,6 +294,10 @@ logs: {
 }
 ```
 
+#### Colour in service output
+
+cuenv captures a service's output, so a program would normally drop its colour. When cuenv's own output is a terminal it sets `FORCE_COLOR=1` and `CLICOLOR_FORCE=1` for the service, unless the service's `env` or your environment already sets them. When cuenv's output is redirected, or `NO_COLOR` is set, it sets neither, and cuenv removes any colour codes a service prints anyway, so a log or a pipe never holds raw escapes. The persisted log file and `log` readiness probes always see the text without colour codes. Programs that only colour a real terminal and ignore these variables still print plain text.
+
 ## dependsOn semantics
 
 `dependsOn` mixes three kinds of dependency, and each behaves differently. Be precise here, because the third is a known gap.

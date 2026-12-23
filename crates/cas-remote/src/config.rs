@@ -152,12 +152,41 @@ pub struct RemoteConfig {
     pub tls: TlsConfig,
     /// Per-request deadline.
     pub timeout: Duration,
+    /// HTTP/2 liveness pings for gRPC endpoints.
+    pub keepalive: KeepAlive,
     /// Retry policy for transient RPC failures.
     pub retry: RetryPolicy,
     /// Whether this client may write. A build that cannot be trusted to have
     /// produced sound results — a fork's pull request, say — should read the
     /// shared cache without being able to poison it.
     pub writable: bool,
+}
+
+/// HTTP/2 liveness pings for a gRPC connection.
+///
+/// A cache server that disappears without closing the connection (a dropped
+/// route, a load balancer that lost its backend, a suspended VM) leaves the
+/// TCP socket open, so a request in flight waits for the whole request
+/// deadline. While a request is in flight the client pings the server after
+/// `interval` without traffic and fails the connection, and with it the
+/// request, when no answer arrives within `timeout`. An idle connection is not
+/// pinged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeepAlive {
+    /// How long a connection with a request in flight may stay silent before
+    /// the client pings the server.
+    pub interval: Duration,
+    /// How long the client waits for the answer to a ping.
+    pub timeout: Duration,
+}
+
+impl Default for KeepAlive {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(15),
+            timeout: Duration::from_secs(10),
+        }
+    }
 }
 
 impl Default for RemoteConfig {
@@ -169,6 +198,7 @@ impl Default for RemoteConfig {
             credentials: Credentials::None,
             tls: TlsConfig::default(),
             timeout: Duration::from_secs(60),
+            keepalive: KeepAlive::default(),
             retry: RetryPolicy::default(),
             writable: false,
         }
@@ -224,6 +254,13 @@ impl RemoteConfig {
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Set the HTTP/2 liveness pings of a gRPC endpoint.
+    #[must_use]
+    pub fn with_keepalive(mut self, keepalive: KeepAlive) -> Self {
+        self.keepalive = keepalive;
         self
     }
 

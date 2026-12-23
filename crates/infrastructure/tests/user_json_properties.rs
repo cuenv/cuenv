@@ -30,9 +30,9 @@ fn scalar() -> impl Strategy<Value = Value> {
         any::<bool>().prop_map(Value::Bool),
         any::<i64>().prop_map(Value::from),
         any::<u64>().prop_map(Value::from),
-        // serde_json without `float_roundtrip` can parse a double one unit
-        // off; state only ever holds the ones its own parser reads back
-        // exactly, and refuses the rest.
+        // State only ever holds doubles its own parser reads back exactly.
+        // The workspace builds serde_json with `float_roundtrip`, so that is
+        // every finite double.
         any::<f64>()
             .prop_filter_map("finite", JsonNumber::from_f64)
             .prop_filter("read back exactly", |number| {
@@ -218,4 +218,15 @@ fn state_written_by_an_older_cuenv_still_loads() {
         decoded.extra["futureField"],
         serde_json::json!({"kept": true})
     );
+}
+
+/// Found by the nightly fuzzer: without `float_roundtrip`, `serde_json` parsed
+/// the text it wrote for `2150E30` one unit off, so a document that read once
+/// no longer read after being written.
+#[test]
+fn an_exponent_number_reads_again_after_it_is_written() {
+    let value = parse_json_preserving_numbers("2150E30", &[]).expect("the number reads");
+    let written = serde_json::to_string(&value).expect("a value serialises");
+    let again = parse_json_preserving_numbers(&written, &[]).expect("written text reads again");
+    assert_eq!(again, value);
 }

@@ -1,15 +1,20 @@
 import { assert, test } from 'orca/testing'
 import { parseTasks, taskCommand } from './cuenv'
 
-test('reads groups, descriptions and required parameters', () => {
-  const task = (name: string, node: object, is_group = false) => ({ name, node, is_group })
+test('reads groups, descriptions and whether cuenv says a task needs arguments', () => {
+  const task = (name: string, node: object, is_group = false, needs_arguments = false) => ({
+    name,
+    node,
+    is_group,
+    needs_arguments
+  })
   const parsed = parseTasks(
     JSON.stringify([
-      task('checks', { type: 'group', params: { required: true } }, true),
+      task('checks', { type: 'group', params: { required: true } }, true, true),
       task('build', { description: 'Compile', params: null }),
-      task('greet', { params: { positional: [{ required: true }] } }),
-      task('named', { params: { positional: [], to: { required: true } } }),
-      task('optional', { params: { positional: [{ required: false }], to: { required: false } } })
+      task('greet', { params: { positional: [{ required: true }] } }, false, true),
+      // cuenv uses the default first, so this one runs without arguments.
+      task('defaulted', { params: { env: { required: true, default: 'dev' } } })
     ])
   )
   assert.deepEqual(
@@ -18,8 +23,7 @@ test('reads groups, descriptions and required parameters', () => {
       ['checks', true, false],
       ['build', false, false],
       ['greet', false, true],
-      ['named', false, true],
-      ['optional', false, false]
+      ['defaulted', false, false]
     ]
   )
   assert.equal(parsed[1]?.description, 'Compile')

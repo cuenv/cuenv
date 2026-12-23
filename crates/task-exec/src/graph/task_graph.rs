@@ -92,6 +92,16 @@ impl TaskGraph {
             .map_err(|e| cuenv_core::Error::configuration(e.to_string()))
     }
 
+    /// Every ordering edge, as `(task that runs first, task that waits)`.
+    ///
+    /// These are the edges the executor walks: a task's own `dependsOn`
+    /// (groups expanded to their tasks), the order of a sequence's steps,
+    /// and the edges output references add. A task's `dependsOn` alone holds
+    /// only some of them.
+    pub fn dependency_edges(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.inner.dependency_edges()
+    }
+
     /// Get the number of tasks in the graph.
     #[must_use]
     pub fn task_count(&self) -> usize {

@@ -8,7 +8,7 @@ cuenv configuration is just [CUE](https://cuelang.org/). Everything you author â
 The good news: CUE language support is genuinely available today across the major editors, and it is what you actually want when writing `env.cue`. Set it up once and a typo in a field name or a wrong type is flagged before you ever run `cuenv`.
 
 :::note
-There is an in-repo VS Code extension specific to cuenv (Task Explorer, environment switcher, dependency graph). It is **in development and not yet published** to any marketplace. This page covers what is shipping today; see [Where things stand](#cuenv-specific-vs-code-extension-in-development) below for the honest status.
+There is an in-repo VS Code extension specific to cuenv (Task Explorer, environment switcher, dependency graph). It is **in development and has no release**. A stale `cuenv.cuenv-vscode` listing exists on the Marketplace (see below). This page covers what is shipping today; see [Where things stand](#cuenv-specific-vs-code-extension-in-development) below for the honest status.
 :::
 
 ## Visual Studio Code
@@ -54,7 +54,7 @@ Misspell a field or assign the wrong type and the language server underlines it 
 
 ### cuenv-specific VS Code extension (in development)
 
-You may have seen references to a dedicated "Cuenv" VS Code extension with a Task Explorer, environment switcher, Variables view, and a dependency-graph webview. **That extension is not published.** It lives in the repository at [`integrations/vscode`](https://github.com/cuenv/cuenv/tree/main/integrations/vscode) at version `0.0.0-dev`, it is **not on the VS Code Marketplace**, and there is no `.vsix` release to install. Treat its features as planned, not shipped â€” do not rely on them.
+You may have seen references to a dedicated "Cuenv" VS Code extension with a Task Explorer, environment switcher, Variables view, and a dependency-graph webview. **That extension has no release.** It lives in the repository at [`integrations/vscode`](https://github.com/cuenv/cuenv/tree/main/integrations/vscode) at version `0.0.0-dev`, and no GitHub release carries a `.vsix` file. A listing named `cuenv.cuenv-vscode` exists on the VS Code Marketplace, but it was last updated in December 2025 (version 0.15.7), is not built from the current source, and has not been checked against current cuenv releases. Do not rely on it. Whether it will be updated or withdrawn has not been decided. Treat the extension's features as in development, not shipped.
 
 If you want to experiment with the work-in-progress, you can build and install it locally from a clone of the repo:
 

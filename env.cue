@@ -182,7 +182,11 @@ schema.#Project & {
 		// whole `release: X.Y.Z` commit.
 		packages: strategy: "fixed"
 		backends: {
-			github: repo: "cuenv/cuenv"
+			github: {
+				repo: "cuenv/cuenv"
+				// Publish the CI-built binaries as they are, as cuenv-<target>.
+				assets: "binary"
+			}
 			cue: module: "github.com/cuenv/cuenv"
 			homebrew: {
 				tap:      "cuenv/homebrew-tap"
@@ -354,6 +358,14 @@ schema.#Project & {
 					},
 					{
 						task: _t.publish.verify
+						artifacts: [{
+							from:   "cargo.build"
+							to:     "dist"
+							filter: ""
+						}]
+					},
+					{
+						task: _t.publish."github-dry-run"
 						artifacts: [{
 							from:   "cargo.build"
 							to:     "dist"
@@ -822,18 +834,35 @@ schema.#Project & {
 				inputs: ["dist/*/cuenv"]
 			}
 
-			github: #host & {
+			// Uploads each verified binary as `cuenv-<target>` with its `.sha256`
+			// through the GitHub release backend (`assets: "binary"`), the same
+			// code `github-dry-run` rehearses. `scripts/ci/publish-github.sh` stays
+			// until one real release has gone through this task.
+			github: schema.#Task & {
 				ci: github: permissions: contents: "write"
+				// Reads dist/ and release.backends.github, and calls the GitHub API.
+				hermetic:  false
 				dependsOn: [_t.publish.verify]
-				// Stage CI-downloaded binaries and explicitly pass release context.
 				env: {
-					TAG:      schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
-					GH_TOKEN: schema.#EnvPassthrough & {name: "GITHUB_TOKEN"}
+					TAG:          schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
+					GITHUB_TOKEN: schema.#EnvPassthrough & {name: "GITHUB_TOKEN"}
 				}
-				command: "bash"
-				args:    ["scripts/ci/publish-github.sh"]
-				inputs:  ["dist/*/cuenv", "scripts/ci/publish-github.sh"]
-				outputs: ["dist/cuenv-*"]
+				script: """
+					#!/usr/bin/env bash
+					set -euo pipefail
+					cuenv release binaries --publish-only --backend github --version "$TAG"
+					"""
+				inputs: ["dist/*/cuenv"]
+			}
+
+			// Everything `github` does except the upload, with no token: lists the
+			// assets it would upload for a release that does not exist.
+			"github-dry-run": schema.#Task & {
+				hermetic:  false
+				dependsOn: [_t.publish.verify]
+				command:   "cuenv"
+				args: ["release", "binaries", "--publish-only", "--backend", "github", "--dry-run", "--version", "0.99.99"]
+				inputs: ["dist/*/cuenv"]
 			}
 
 			cue: schema.#Task & {

@@ -197,6 +197,24 @@ impl GitHubReleaseBackend {
     }
 }
 
+/// The asset name of an artifact's checksum file.
+fn checksum_asset_name(artifact: &PackagedArtifact) -> String {
+    format!("{}.sha256", artifact.archive_name)
+}
+
+/// Every asset a publish uploads: each artifact, then its checksum file when
+/// there is one. The dry run lists these, so it proves what the real run does.
+fn asset_names(artifacts: &[PackagedArtifact]) -> Vec<String> {
+    let mut names = Vec::new();
+    for artifact in artifacts {
+        names.push(artifact.archive_name.clone());
+        if artifact.checksum_path.is_file() {
+            names.push(checksum_asset_name(artifact));
+        }
+    }
+    names
+}
+
 struct ReleaseAsset<'asset> {
     path: &'asset Path,
     name: &'asset str,
@@ -223,11 +241,13 @@ impl ReleaseBackend for GitHubReleaseBackend {
                     artifact_count = artifacts.len(),
                     "Would upload artifacts to GitHub release"
                 );
+                let names = asset_names(artifacts);
                 return Ok(PublishResult::dry_run(
                     "GitHub Releases",
                     format!(
-                        "Would upload {} artifacts to {}/{} release {}",
-                        artifacts.len(),
+                        "Would upload {} assets ({}) to {}/{} release {}",
+                        names.len(),
+                        names.join(", "),
                         self.config.owner,
                         self.config.repo,
                         tag
@@ -267,6 +287,19 @@ impl ReleaseBackend for GitHubReleaseBackend {
                     .await?;
 
                 uploaded.push(url);
+
+                // The digest beside the artifact, for `sha256sum -c`.
+                if artifact.checksum_path.is_file() {
+                    self.upload_asset(
+                        &client,
+                        release_id,
+                        &ReleaseAsset {
+                            path: &artifact.checksum_path,
+                            name: &checksum_asset_name(artifact),
+                        },
+                    )
+                    .await?;
+                }
             }
 
             // Upload checksums file if present
@@ -309,6 +342,38 @@ impl ReleaseBackend for GitHubReleaseBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cuenv_release::artifact::Target;
+
+    fn artifact(name: &str, checksum: std::path::PathBuf) -> PackagedArtifact {
+        PackagedArtifact {
+            target: Target::LinuxX64,
+            archive_path: std::path::PathBuf::from(name),
+            checksum_path: checksum,
+            archive_name: name.to_string(),
+            sha256: "0".repeat(64),
+        }
+    }
+
+    #[test]
+    fn the_dry_run_lists_each_checksum_file_that_will_be_uploaded() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let present = dir.path().join("cuenv-linux-x64.sha256");
+        std::fs::write(&present, "digest  cuenv-linux-x64\n").expect("write");
+        let artifacts = [
+            artifact("cuenv-linux-x64", present),
+            artifact("cuenv-darwin-arm64", dir.path().join("missing.sha256")),
+        ];
+
+        assert_eq!(
+            asset_names(&artifacts),
+            [
+                "cuenv-linux-x64",
+                "cuenv-linux-x64.sha256",
+                "cuenv-darwin-arm64"
+            ]
+        );
+    }
+
     #[test]
     fn test_parse_github_remote_ssh() {
         let result = parse_github_remote("git@github.com:cuenv/cuenv.git");

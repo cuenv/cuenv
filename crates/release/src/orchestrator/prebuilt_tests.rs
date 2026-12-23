@@ -15,6 +15,7 @@ fn orchestrator(dir: &Path) -> ReleaseOrchestrator {
     ReleaseOrchestrator::new(
         OrchestratorConfig::new("cuenv", "1.2.3")
             .with_targets(ALL.to_vec())
+            .with_output_dir(dir.join("out"))
             .with_prebuilt_dir(dir),
     )
 }
@@ -42,6 +43,53 @@ fn each_prebuilt_binary_is_published_as_binary_dash_target() {
     assert_eq!(
         artifacts[0].archive_path,
         dist.path().join("linux-x64").join("cuenv")
+    );
+}
+
+#[test]
+fn each_prebuilt_binary_gets_a_checksum_file_sha256sum_can_check() {
+    let dist = TempDir::new().expect("tempdir");
+    let binary = elf(None, &[], None);
+    place(dist.path(), Target::LinuxArm64, &binary);
+
+    let artifacts = orchestrator(dist.path())
+        .load_existing_artifacts()
+        .expect("load");
+
+    assert_eq!(
+        artifacts[0].checksum_path,
+        dist.path().join("out").join("cuenv-linux-arm64.sha256")
+    );
+    assert_eq!(
+        fs::read_to_string(&artifacts[0].checksum_path).expect("checksum file"),
+        format!(
+            "{}  cuenv-linux-arm64\n",
+            hex::encode(Sha256::digest(&binary))
+        )
+    );
+}
+
+#[test]
+fn a_dry_run_writes_the_checksum_files_too_so_it_can_list_them() {
+    let dist = TempDir::new().expect("tempdir");
+    place(dist.path(), Target::LinuxX64, &elf(None, &[], None));
+    let orchestrator = ReleaseOrchestrator::new(
+        OrchestratorConfig::new("cuenv", "1.2.3")
+            .with_targets(ALL.to_vec())
+            .with_output_dir(dist.path().join("out"))
+            .with_prebuilt_dir(dist.path())
+            .with_dry_run(cuenv_core::DryRun::Yes),
+    );
+
+    let artifacts = orchestrator.load_existing_artifacts().expect("load");
+
+    assert!(artifacts[0].checksum_path.is_file());
+    assert!(
+        !dist
+            .path()
+            .join("linux-x64")
+            .join("cuenv-linux-x64.sha256")
+            .exists()
     );
 }
 

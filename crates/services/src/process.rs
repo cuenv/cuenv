@@ -161,6 +161,16 @@ impl<'service_process> ServiceProcess<'service_process> {
         if !secrets.is_empty() {
             cuenv_events::register_secrets(secrets);
         }
+        // The service's stdout is a pipe, so it would drop colour even while
+        // cuenv shows its output on a terminal. Ask for colour only then, and
+        // never over a variable the service or the host already sets.
+        for (name, value) in
+            cuenv_events::forced_color_vars(cuenv_events::ColorOutput::detect(), |name| {
+                resolved_env.contains_key(name) || std::env::var_os(name).is_some()
+            })
+        {
+            command.env(name, value);
+        }
         for (key, value) in resolved_env {
             command.env(key, value);
         }
