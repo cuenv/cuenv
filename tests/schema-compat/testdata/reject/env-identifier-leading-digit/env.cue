@@ -1,4 +1,4 @@
-// want: env."1FOO": field not allowed
+// want: vars."1FOO": field not allowed
 package compat
 
 import "github.com/cuenv/cuenv/schema"
@@ -7,4 +7,4 @@ schema.#Project
 
 name: "reject"
 
-env: "1FOO": "value"
+vars: "1FOO": "value"

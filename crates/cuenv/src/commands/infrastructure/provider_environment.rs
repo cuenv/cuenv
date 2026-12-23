@@ -40,8 +40,6 @@ pub(super) struct ProviderEnvironmentInputs<'inputs> {
     pub(super) ambient: Vec<OsString>,
     /// Names of the project variables resolved and passed to providers.
     pub(super) provided: &'inputs [String],
-    /// Names of project variables the running action's policy forbids.
-    pub(super) policy_withheld: &'inputs [String],
     /// Names of variables the project's configuration designates as
     /// credentials (the remote cache's token and header variables).
     pub(super) configured_credentials: &'inputs [String],
@@ -61,15 +59,9 @@ pub(super) fn withheld_environment_variables(
     inputs: &ProviderEnvironmentInputs<'_>,
 ) -> Vec<String> {
     let mut withheld: Vec<String> = inputs
-        .policy_withheld
+        .token_variables
         .iter()
-        .cloned()
-        .chain(
-            inputs
-                .token_variables
-                .iter()
-                .map(|name| (*name).to_string()),
-        )
+        .map(|name| (*name).to_string())
         .collect();
     match inputs.mode {
         ProviderEnvironment::Inherit => withheld.extend(
@@ -155,11 +147,7 @@ mod tests {
         names.iter().map(|name| (*name).to_string()).collect()
     }
 
-    fn inputs<'inputs>(
-        mode: ProviderEnvironment,
-        provided: &'inputs [String],
-        policy_withheld: &'inputs [String],
-    ) -> ProviderEnvironmentInputs<'inputs> {
+    fn inputs(mode: ProviderEnvironment, provided: &[String]) -> ProviderEnvironmentInputs<'_> {
         ProviderEnvironmentInputs {
             mode,
             ambient: [
@@ -171,17 +159,14 @@ mod tests {
             .map(OsString::from)
             .to_vec(),
             provided,
-            policy_withheld,
             configured_credentials: &[],
             token_variables: &["TURSO_AUTH_TOKEN"],
         }
     }
 
     #[test]
-    fn inherit_withholds_resolver_credentials_the_token_and_policy_names() {
-        let policy = names(&["DENIED"]);
-        let withheld =
-            withheld_environment_variables(&inputs(ProviderEnvironment::Inherit, &[], &policy));
+    fn inherit_withholds_resolver_credentials_and_the_token() {
+        let withheld = withheld_environment_variables(&inputs(ProviderEnvironment::Inherit, &[]));
         for name in [
             "OP_SERVICE_ACCOUNT_TOKEN",
             "INFISICAL_TOKEN",
@@ -191,7 +176,6 @@ mod tests {
             "INFISICAL_AUTH_JWT",
             "VAULT_TOKEN",
             "TURSO_AUTH_TOKEN",
-            "DENIED",
         ] {
             assert!(withheld.iter().any(|withheld| withheld == name), "{name}");
         }
@@ -203,7 +187,7 @@ mod tests {
     fn inherit_keeps_a_resolver_credential_the_project_passes_explicitly() {
         let provided = names(&["VAULT_TOKEN"]);
         let withheld =
-            withheld_environment_variables(&inputs(ProviderEnvironment::Inherit, &provided, &[]));
+            withheld_environment_variables(&inputs(ProviderEnvironment::Inherit, &provided));
         assert!(!withheld.iter().any(|name| name == "VAULT_TOKEN"));
         assert!(
             withheld
@@ -214,28 +198,19 @@ mod tests {
 
     #[test]
     fn inherit_withholds_the_runners_github_token_unless_the_project_passes_it() {
-        let withheld =
-            withheld_environment_variables(&inputs(ProviderEnvironment::Inherit, &[], &[]));
+        let withheld = withheld_environment_variables(&inputs(ProviderEnvironment::Inherit, &[]));
         assert!(withheld.iter().any(|name| name == "GITHUB_TOKEN"));
         let provided = names(&["GITHUB_TOKEN"]);
         let withheld =
-            withheld_environment_variables(&inputs(ProviderEnvironment::Inherit, &provided, &[]));
+            withheld_environment_variables(&inputs(ProviderEnvironment::Inherit, &provided));
         assert!(!withheld.iter().any(|name| name == "GITHUB_TOKEN"));
-    }
-
-    #[test]
-    fn a_forbidden_project_variable_stays_withheld_even_if_it_is_a_resolver_credential() {
-        let policy = names(&["VAULT_TOKEN"]);
-        let withheld =
-            withheld_environment_variables(&inputs(ProviderEnvironment::Inherit, &[], &policy));
-        assert!(withheld.iter().any(|name| name == "VAULT_TOKEN"));
     }
 
     #[test]
     fn isolated_withholds_every_ambient_name_outside_the_allowlist() {
         let provided = names(&["AWS_SECRET_ACCESS_KEY"]);
         let withheld =
-            withheld_environment_variables(&inputs(ProviderEnvironment::Isolated, &provided, &[]));
+            withheld_environment_variables(&inputs(ProviderEnvironment::Isolated, &provided));
         assert!(
             withheld
                 .iter()
@@ -254,7 +229,7 @@ mod tests {
         // Built at run time: a literal near-miss would be found by the test
         // that scans the sources for credential names.
         let near_miss = format!("OP_{}", "SESSIONS");
-        let mut with_sessions = inputs(ProviderEnvironment::Inherit, &[], &[]);
+        let mut with_sessions = inputs(ProviderEnvironment::Inherit, &[]);
         with_sessions.ambient.extend(
             [
                 "OP_SESSION_acme",
@@ -287,7 +262,7 @@ mod tests {
     #[test]
     fn an_explicitly_passed_session_variable_is_kept() {
         let provided = names(&["OP_SESSION_acme"]);
-        let mut with_session = inputs(ProviderEnvironment::Inherit, &provided, &[]);
+        let mut with_session = inputs(ProviderEnvironment::Inherit, &provided);
         with_session.ambient.push(OsString::from("OP_SESSION_acme"));
         let withheld = withheld_environment_variables(&with_session);
         assert!(!withheld.iter().any(|name| name == "OP_SESSION_acme"));
@@ -296,7 +271,7 @@ mod tests {
     #[test]
     fn inherit_withholds_the_variables_the_remote_cache_is_configured_with() {
         let configured = names(&["CACHE_TOKEN", "CACHE_HEADER_VALUE"]);
-        let mut inputs = inputs(ProviderEnvironment::Inherit, &[], &[]);
+        let mut inputs = inputs(ProviderEnvironment::Inherit, &[]);
         inputs.configured_credentials = &configured;
         let withheld = withheld_environment_variables(&inputs);
         assert!(withheld.iter().any(|name| name == "CACHE_TOKEN"));

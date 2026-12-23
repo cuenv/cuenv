@@ -641,13 +641,13 @@ mod tests {
     }
 
     #[test]
-    fn test_instance_deserialize_error_includes_field_path_and_env_hint() {
+    fn test_instance_deserialize_error_includes_field_path_and_vars_hint() {
         let instance = Instance {
             path: PathBuf::from("projects/klustered.dev"),
             kind: InstanceKind::Project,
             value: json!({
                 "name": "klustered.dev",
-                "env": {
+                "vars": {
                     "BROKEN": {
                         "unexpected": "shape"
                     }
@@ -661,12 +661,12 @@ mod tests {
 
         let msg = result.unwrap_err().to_string();
         assert!(
-            msg.contains("at `env") && msg.contains("BROKEN"),
+            msg.contains("at `vars") && msg.contains("BROKEN"),
             "Error should include field path to invalid env key: {}",
             msg
         );
         assert!(
-            msg.contains("Hint: `env` values must be"),
+            msg.contains("Hint: `vars` values must be"),
             "Error should include env value hint: {}",
             msg
         );

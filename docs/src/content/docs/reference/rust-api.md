@@ -220,7 +220,7 @@ let manifest: Project = cuengine::evaluate_cue_package_typed(Path::new("."), "cu
 | Field        | Type                     | Description             |
 | ------------ | ------------------------ | ----------------------- |
 | `config`     | `Option<Config>`         | Global configuration    |
-| `env`        | `Option<Env>`            | Environment variables   |
+| `vars`       | `BTreeMap<String, EnvValue>` | Declared variables; consumers pull them |
 | `hooks`      | `Option<Hooks>`          | Shell hooks             |
 | `tasks`      | `HashMap<String, TaskNode>` | Task definitions     |
 | `runtime`    | `Option<Runtime>`           | Runtime configuration |
@@ -328,19 +328,19 @@ Parallel execution group - all child tasks run concurrently.
 
 ### Environment
 
-#### Env
+#### EnvValue
 
-Environment variable definitions.
+One value of a project's `vars`, or of a consumer's `env`.
 
 ```rust
-use cuenv_core::environment::Env;
+use cuenv_core::environment::EnvValue;
 ```
 
-Environment values can be:
+An `EnvValue` can be:
 
-- Simple values (strings, numbers, booleans)
-- Structured values with policies
-- Secret references
+- A simple value (string, number or boolean) or an interpolated array
+- A secret reference
+- A scoped value (`EnvValue::Scoped`): a `default` and a value per environment or context
 
 ## cuenv-hooks
 

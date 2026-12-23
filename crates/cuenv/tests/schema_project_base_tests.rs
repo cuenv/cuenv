@@ -215,23 +215,25 @@ fn write_fake_op(directory: &Path) -> TestResult {
     Ok(())
 }
 
-const POLICY_ENV: &str = r#"
-  PLAIN: "visible-value"
-  GUARDED_PLAIN: {value: "guarded-value", policies: [{allowInfrastructure: ["plan"], allowTasks: ["build"]}]}
-  EXEC: {resolver: "exec", command: "echo", args: ["exec-secret"]}
-  GUARDED_EXEC: {value: {resolver: "exec", command: "echo", args: ["guarded-exec-secret"]}, policies: [{allowInfrastructure: ["apply"]}]}
-  OP: {resolver: "onepassword", ref: "op://vault/item/field"}
-  GUARDED_OP: {value: {resolver: "onepassword", ref: "op://vault/item/guarded"}, policies: [{allowExec: ["env"], allowInfrastructure: ["plan"]}]}
+const VARS: &str = r#"
+  vars: {
+    PLAIN: "visible-value"
+    EXEC: {resolver: "exec", command: "echo", args: ["exec-secret"]}
+    OP: {resolver: "onepassword", ref: "op://vault/item/field"}
+  }
+  exec: show: env: {
+    PLAIN: vars.PLAIN
+    EXEC: vars.EXEC
+    OP: vars.OP
+  }
 "#;
 
 #[cfg(unix)]
 #[test]
-fn documented_policy_form_evaluates_and_resolves_in_the_binary() -> TestResult {
-    // `{value: …, policies: […]}` next to plain values, exec secrets and a
-    // 1Password reference, with `schema.#Project` embedded at file level and
-    // unified with `&`. Before the schema forbade `value` and `policies` in
-    // the open `#Secret`, the policy form matched two alternatives of
-    // `#EnvironmentVariable` and the project failed to deserialize.
+fn documented_var_forms_evaluate_and_resolve_in_the_binary() -> TestResult {
+    // Plain values, exec secrets and a 1Password reference pulled by an
+    // `exec` command, with `schema.#Project` embedded at file level and
+    // unified with `&`.
     let bin_directory = create_test_dir()?;
     write_fake_op(bin_directory.path())?;
     let path = format!(
@@ -241,10 +243,10 @@ fn documented_policy_form_evaluates_and_resolves_in_the_binary() -> TestResult {
     );
     let sources = [
         format!(
-            "package cuenv\n\nimport \"github.com/cuenv/cuenv/schema\"\n\nschema.#Project\n\nname: \"policy-form\"\n\nenv: {{{POLICY_ENV}}}\n"
+            "package cuenv\n\nimport \"github.com/cuenv/cuenv/schema\"\n\nschema.#Project\n\nname: \"var-forms\"\n{VARS}\n"
         ),
         format!(
-            "package cuenv\n\nimport \"github.com/cuenv/cuenv/schema\"\n\nschema.#Project & {{\n  name: \"policy-form\"\n  env: {{{POLICY_ENV}}}\n}}\n"
+            "package cuenv\n\nimport \"github.com/cuenv/cuenv/schema\"\n\nschema.#Project & {{\n  name: \"var-forms\"\n{VARS}\n}}\n"
         ),
     ];
     for source in sources {
@@ -254,14 +256,14 @@ fn documented_policy_form_evaluates_and_resolves_in_the_binary() -> TestResult {
         fs::write(root.join("env.cue"), source)?;
 
         let project = evaluate_cue_package_typed::<Project>(root, "cuenv")?;
-        let env = project.env.ok_or("env missing")?;
-        assert_eq!(env.base.len(), 6);
+        assert_eq!(project.vars.len(), 3);
+        assert_eq!(project.exec["show"].env.len(), 3);
 
         let output = clean_environment_command(env!("CARGO_BIN_EXE_cuenv"))
             .env("PATH", &path)
             .args(["env", "print", "--path"])
             .arg(root)
-            .args(["--package", "cuenv", "--output", "json"])
+            .args(["--exec", "show", "--package", "cuenv", "--output", "json"])
             .output()?;
         assert!(
             output.status.success(),
@@ -270,17 +272,12 @@ fn documented_policy_form_evaluates_and_resolves_in_the_binary() -> TestResult {
         );
         let printed: serde_json::Value = serde_json::from_slice(&output.stdout)?;
         assert_eq!(printed["PLAIN"], "visible-value");
-        assert_eq!(printed["GUARDED_PLAIN"], "guarded-value");
         // Resolved secrets are redacted in output, but every variable is there.
-        for name in ["EXEC", "GUARDED_EXEC", "OP", "GUARDED_OP"] {
+        for name in ["EXEC", "OP"] {
             assert!(printed.get(name).is_some(), "{name} missing: {printed}");
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
-        for secret in [
-            "exec-secret",
-            "guarded-exec-secret",
-            "fake-onepassword-secret",
-        ] {
+        for secret in ["exec-secret", "fake-onepassword-secret"] {
             assert!(!stdout.contains(secret), "{secret} leaked: {stdout}");
         }
     }
@@ -288,7 +285,7 @@ fn documented_policy_form_evaluates_and_resolves_in_the_binary() -> TestResult {
 }
 
 #[test]
-fn misspelled_policy_field_fails_in_the_binary() -> TestResult {
+fn the_removed_policy_form_fails_in_the_binary() -> TestResult {
     let tmp = create_test_dir()?;
     let root = tmp.path();
     write_local_cuenv_module(root)?;
@@ -302,7 +299,7 @@ schema.#Project
 
 name: "typo"
 
-env: TOKEN: {value: "x", policies: [{allowInfrastucture: ["plan"]}]}
+vars: TOKEN: {value: "x", policies: [{allowInfrastructure: ["plan"]}]}
 "#,
     )?;
     let output = clean_environment_command(env!("CARGO_BIN_EXE_cuenv"))
@@ -310,9 +307,7 @@ env: TOKEN: {value: "x", policies: [{allowInfrastucture: ["plan"]}]}
         .arg(root)
         .args(["--package", "cuenv"])
         .output()?;
-    assert!(!output.status.success(), "the typo must be rejected");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("allowInfrastucture"), "{stderr}");
+    assert!(!output.status.success(), "the policy form must be rejected");
     Ok(())
 }
 
@@ -334,7 +329,7 @@ schema.#Project
 
 name: "checks"
 
-env: PLAIN: "value"
+vars: PLAIN: "value"
 
 infrastructure: {
   state: turso: url: "http://127.0.0.1:1"
@@ -1179,7 +1174,7 @@ fn base_can_be_composed_standalone() -> TestResult {
 import "github.com/cuenv/cuenv/schema"
 
 schema.#Base & {
-  env: {
+  vars: {
     HELLO: "world"
   }
 }
@@ -1187,7 +1182,7 @@ schema.#Base & {
     )?;
 
     let base = evaluate_cue_package_typed::<Base>(root, "cuenv")?;
-    assert!(base.env.is_some());
+    assert!(base.vars.contains_key("HELLO"));
     Ok(())
 }
 
@@ -1204,7 +1199,7 @@ fn task_command_with_base_schema_shows_helpful_error() -> TestResult {
 import "github.com/cuenv/cuenv/schema"
 
 schema.#Base & {
-  env: {
+  vars: {
     HELLO: "world"
   }
 }

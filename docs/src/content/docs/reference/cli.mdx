@@ -32,7 +32,7 @@ These flags are accepted by every subcommand (they are `global = true` in the pa
 | -------------------- | -------------------------------------------------------------------------------------------------------- | ------- |
 | `-L, --level`        | Set logging level (trace, debug, info, warn, error)                                                      | warn    |
 | `--json`             | Emit JSON envelope regardless of the command's format                                                    | false   |
-| `-e, --env`          | Apply environment-specific overrides (e.g. production)                                                   | none    |
+| `-e, --env`          | Select a declared environment (`environments`): the value of each scoped variable under that name        | none    |
 | `--show-diagnostics` | Print the CUE errors `cuenv infrastructure` withholds because they can hold private configuration values | false   |
 | `--llms`             | Print LLM context information (`llms.txt`) and exit                                                      | false   |
 
@@ -106,17 +106,26 @@ Environment variable operations. Subcommands are listed in source order.
 
 #### `cuenv env print`
 
-Print environment variables from a CUE package.
+Show the variables a project declares, or what one consumer receives.
 
 ```bash
 cuenv env print [OPTIONS]
 ```
+
+With no consumer flag it lists every entry of `vars`: its name, its kind
+(`plain`, `secret`, `scoped`) and the consumers that pull it, or `not pulled`.
+It prints no value and resolves no secret. With one of `--task`, `--exec` or
+`--shell` it prints the variables that consumer receives, resolved for the
+selected environment and the contexts active for it, with secrets redacted.
 
 **Options:**
 
 - `-p, --path <PATH>`: Path to directory containing CUE files. Default: `.`
 - `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
 - `-o, --output <FORMAT>`: Output format (env, json, text). Default: `env`
+- `--task <TASK>`: Print the variables this task receives.
+- `--exec <COMMAND>`: Print the variables `cuenv exec -- COMMAND` receives; the command as typed, the key of `exec`.
+- `--shell`: Print the variables the shell integration receives (`shell.env`).
 
 #### `cuenv env load`
 
@@ -217,7 +226,7 @@ cuenv env check [OPTIONS]
 
 #### `cuenv env list`
 
-List available environments defined in your configuration.
+List the environments declared in `environments`.
 
 ```bash
 cuenv env list [OPTIONS]
@@ -328,12 +337,12 @@ cuenv task --interactive
 ```
 
 :::tip
-Use the global `-e` flag to apply environment-specific overrides: `cuenv -e production task build`.
+Use the global `-e` flag to select a declared environment: `cuenv -e production task build`. The name must be a key of `environments`.
 :::
 
 ### `cuenv exec`
 
-Execute a command with CUE environment variables. Aliased as `cuenv x`.
+Execute a command with the variables its `exec.<command>.env` pulls from `vars`. Aliased as `cuenv x`.
 
 ```bash
 cuenv exec [OPTIONS] -- <COMMAND> [ARGS]...
@@ -347,14 +356,14 @@ cuenv exec [OPTIONS] -- <COMMAND> [ARGS]...
 Once the command has started, `cuenv exec` exits with its status, or 128 plus the signal that killed it, and prints no error of its own.
 
 :::tip
-Use the global `-e` flag to apply environment-specific overrides: `cuenv -e production exec -- npm start`.
+Use the global `-e` flag to select a declared environment: `cuenv -e production exec -- npm start`. The name must be a key of `environments`.
 :::
 
 `cuenv exec` does not inherit the caller's `HOME`. It uses a private, writable
 home under cuenv's cache directory when that location is writable, and falls
 back to a per-user directory under the system temporary directory in sandboxed
 builds. Its default XDG config, cache, data, and state directories are placed
-beneath that home. Values declared in the project environment take precedence.
+beneath that home. Values the command pulls in `exec.<command>.env` take precedence.
 
 ### `cuenv fmt`
 
@@ -399,10 +408,11 @@ cuenv fmt --fix -p ./packages/my-app
 
 Formatters run in the project's resolved environment, the same one
 [`cuenv exec`](#cuenv-exec) builds: the project's runtime (Nix or devenv),
-lockfile tool activation, and the `env` block. `rustfmt`, `nixfmt`/`alejandra`,
+lockfile tool activation, and the variables `exec.<formatter>.env` pulls from
+`vars`. `rustfmt`, `nixfmt`/`alejandra`,
 `gofmt`, and `cue` are resolved against that environment's `PATH`, so `cuenv fmt`
 uses the toolchain the project declares instead of whatever is on the caller's
-`PATH`. The global `-e/--env` flag selects an environment overlay. When the
+`PATH`. The global `-e/--env` flag selects a declared environment. When the
 project configures no runtime or tools, formatters resolve against the
 inherited `PATH`.
 
@@ -483,7 +493,7 @@ image builds still fail fast until image execution backends exist.
 
 On Linux, `cuenv up` promotes itself to a subreaper (`PR_SET_CHILD_SUBREAPER`) and installs `PR_SET_PDEATHSIG=SIGKILL` on each service so orphaned descendants are either reaped by cuenv or killed when cuenv exits. On macOS, services are spawned through a hidden `cuenv __supervise` wrapper that watches the parent via `kqueue`/`NOTE_EXIT` and forwards signals to the service's process group.
 
-Secrets referenced by a service's `env` (including values inherited from the project-level environment) are resolved in parallel before the service starts and registered with the event system for redaction.
+Secrets referenced by a service's `env` (the variables it pulls from `vars`) are resolved in parallel before the service starts and registered with the event system for redaction. A service selects scoped values by environment (`-e`) only; it does not read contexts.
 
 **Examples:**
 
@@ -734,8 +744,7 @@ interrupt. `destroy`, `import` and state commands never open one.
 - `-p, --path <PATH>`: Path to directory containing CUE files. Default: `.`
   (for `state`, accepted before or after its subcommand).
 - `-e, --env <NAME>` _(global)_: Select the complete configuration at
-  `infrastructure.environments.NAME` and the project values at
-  `env.environment.NAME`. It replaces the top-level configuration entirely;
+  `infrastructure.environments.NAME` and the scoped values under `NAME`. It replaces the top-level configuration entirely;
   nothing is merged or inherited. Without it the run uses the top-level
   `providers`, `resources` and `providerEnvironment`. Each name, and the run
   without `--env`, is a separate state identity (resources, lock, owner and
@@ -851,9 +860,9 @@ the state token, unless the
 project passes a variable of that name. `providerEnvironment: "isolated"`
 (top level or per environment) starts from an empty environment instead; when
 the top level sets it, a selected `--env` that does not is refused (exit code
-`2`). The project's variables that the action's `allowInfrastructure` policy
-allows are added in both modes. Both are hygiene, not a sandbox: `HOME` is
-passed even when isolated and every provider receives every allowed variable.
+`2`). The variables `infrastructure.env` pulls from `vars` are added in both
+modes. Both are hygiene, not a sandbox: `HOME` is passed even when isolated and
+every provider receives every pulled variable.
 On Linux cuenv also makes itself non-dumpable at startup so a provider cannot
 read its `/proc/<pid>/environ`. See
 [Manage infrastructure](/how-to/infrastructure/#provider-environment).

@@ -644,7 +644,6 @@ async fn prepare_secret_providers(
                 project_path,
                 config,
                 task_names: &plan.tasks_to_run,
-                environment: plan.environment.as_deref(),
                 projects: all_projects,
             });
         for (index, value) in values.into_iter().enumerate() {

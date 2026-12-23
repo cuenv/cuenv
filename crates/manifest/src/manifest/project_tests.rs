@@ -47,13 +47,3 @@ fn a_project_without_environments_or_vars_accepts_any_name() {
     let project = project(json!({"name": "web"}));
     assert!(project.check_environment("production").is_ok());
 }
-
-#[test]
-fn the_environments_of_env_environment_count_as_declared() {
-    let project = project(json!({
-        "name": "web",
-        "env": {"A": "a", "environment": {"production": {"A": "b"}}},
-    }));
-    assert!(project.check_environment("production").is_ok());
-    assert!(project.check_environment("staging").is_err());
-}
