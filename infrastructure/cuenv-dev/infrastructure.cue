@@ -18,9 +18,15 @@ import (
 //     -p infrastructure/cuenv-dev
 //
 // (`cuenv i plan` then reports no changes.)
-_account: env.CLOUDFLARE_ACCOUNT_ID
+_account: vars.CLOUDFLARE_ACCOUNT_ID
 
 infrastructure: {
+	// What the providers and state commands receive from `vars`.
+	env: {
+		CLOUDFLARE_ACCOUNT_ID: vars.CLOUDFLARE_ACCOUNT_ID
+		CLOUDFLARE_API_TOKEN:  vars.CLOUDFLARE_API_TOKEN
+	}
+
 	// The cuenv-state R2 bucket, shared with Rawkode Academy. State is keyed
 	// by this CUE module and project, so it lives under
 	// github.com/cuenv/cuenv/.

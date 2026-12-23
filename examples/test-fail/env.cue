@@ -6,9 +6,9 @@ schema.#Project
 
 name: "test-fail"
 
-env: {
-    SHOULD_NOT_LOAD: "this_should_not_be_set"
-}
+vars: SHOULD_NOT_LOAD: "this_should_not_be_set"
+
+shell: env: SHOULD_NOT_LOAD: vars.SHOULD_NOT_LOAD
 
 hooks: {
     onEnter: fail: {

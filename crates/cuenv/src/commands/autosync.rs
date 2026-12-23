@@ -79,6 +79,7 @@ pub struct AutoSync {
     mode: Mutex<AutoSyncMode>,
     synced: Mutex<HashSet<PathBuf>>,
     rules_synced: Mutex<bool>,
+    infra_check_active: Mutex<bool>,
 }
 
 impl Default for AutoSync {
@@ -93,6 +94,7 @@ impl Default for AutoSync {
             }),
             synced: Mutex::new(HashSet::new()),
             rules_synced: Mutex::new(false),
+            infra_check_active: Mutex::new(true),
         }
     }
 }
@@ -115,8 +117,24 @@ impl AutoSync {
         }
     }
 
+    /// Skip the ordinary-command infrastructure-types check for the rest of
+    /// the process. `cuenv sync` restores a project's own types itself, in
+    /// whichever of its steps runs the regeneration; the read-only check,
+    /// which only ever refuses and never restores anything, must not block
+    /// an earlier step (reading CI config, say) that runs first in the same
+    /// invocation and would otherwise see the types as still missing.
+    pub fn skip_infrastructure_check(&self) {
+        if let Ok(mut active) = self.infra_check_active.lock() {
+            *active = false;
+        }
+    }
+
     fn mode(&self) -> AutoSyncMode {
         self.mode.lock().map_or(AutoSyncMode::Off, |mode| *mode)
+    }
+
+    fn infrastructure_check_active(&self) -> bool {
+        self.infra_check_active.lock().is_ok_and(|active| *active)
     }
 
     /// True the first time `path` is claimed in this process, unless off.
@@ -168,6 +186,58 @@ impl CommandExecutor {
             return;
         }
         report(self.sync_infrastructure(module_root));
+    }
+
+    /// Refuse to evaluate `scope` of the module at `module_root` when an
+    /// imported provider has no pin in `cuenv.lock`, or a pinned, imported
+    /// provider's generated types are missing or were generated from a
+    /// different version or schema, instead of downloading and running a
+    /// provider to fix it: an ordinary command never reaches the network on
+    /// its own. Only `cuenv sync`, `cuenv infrastructure init` and other
+    /// `cuenv infrastructure` commands do that.
+    ///
+    /// Once per process per `scope`. Reads the lock and the files on disk
+    /// only, so a module that imports nothing, or whose types are current,
+    /// costs a few `stat`/read calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the imports to pin or regenerate, and
+    /// `cuenv sync`.
+    pub(super) fn ensure_infrastructure_types_current(
+        &self,
+        module_root: &Path,
+        scope: super::infrastructure::types::ImportScope<'_>,
+    ) -> Result<()> {
+        let claim_key = match scope {
+            super::infrastructure::types::ImportScope::Directory(dir) => dir.to_path_buf(),
+            super::infrastructure::types::ImportScope::Module => module_root
+                .join("cue.mod")
+                .join("gen")
+                .join(".infrastructure-import-check"),
+        };
+        if self.autosync.mode() == AutoSyncMode::Off
+            || !self.autosync.infrastructure_check_active()
+            || !module_root.join(LOCKFILE_NAME).is_file()
+            || !self.autosync.claim(&claim_key)
+        {
+            return Ok(());
+        }
+        let lockfile = Lockfile::load(&module_root.join(LOCKFILE_NAME))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if lockfile.infrastructure_providers.is_empty() {
+            return Ok(());
+        }
+        let module = super::infrastructure::types::Module {
+            root: module_root.to_path_buf(),
+        };
+        let status = super::infrastructure::types::import_status(&module, scope, &lockfile);
+        if status.is_current() {
+            return Ok(());
+        }
+        Err(out_of_date_error(&status))
     }
 
     fn sync_infrastructure(&self, module_root: &Path) -> Result<()> {
@@ -592,6 +662,78 @@ fn report_ok(result: Result<()>) -> bool {
     let ok = result.is_ok();
     report(result);
     ok
+}
+
+/// The error naming what `import_status` found, and the command to fix it.
+fn out_of_date_error(status: &super::infrastructure::types::ImportStatus) -> cuenv_core::Error {
+    let mut lines = Vec::new();
+    for provider in &status.unpinned {
+        lines.push(format!(
+            "  {} (imported by {}): not pinned in cuenv.lock",
+            provider.source,
+            provider.imported_by.display()
+        ));
+    }
+    for provider in &status.out_of_date {
+        lines.push(format!(
+            "  {} (imported by {}): generated types are missing or out of date",
+            provider.source,
+            provider.imported_by.display()
+        ));
+    }
+    cuenv_core::Error::configuration(format!(
+        "Infrastructure provider types need `cuenv sync`:\n{}\nRun `cuenv sync` to pin or \
+         regenerate them from cuenv.lock; cuenv no longer downloads or runs a provider on an \
+         ordinary command.",
+        lines.join("\n")
+    ))
+}
+
+/// When `error` is CUE failing to find a provider's generated package, say
+/// to run `cuenv sync` instead of CUE's own "cannot find package": catches
+/// an import `ensure_infrastructure_types_current`'s own-project scan
+/// cannot see, indirect through a shared local package. Any other error is
+/// returned unchanged; reads the lock only when the message names a
+/// provider's import path, so a success or an unrelated failure costs
+/// nothing extra.
+pub(super) fn friendlier_missing_provider_error(
+    module_root: Option<&Path>,
+    error: cuenv_core::Error,
+) -> cuenv_core::Error {
+    let Some(module_root) = module_root else {
+        return error;
+    };
+    let Some(path) = missing_package_path(&error.to_string()) else {
+        return error;
+    };
+    let Some(source) = cuenv_infrastructure::cue_imports::provider_of(&path) else {
+        return error;
+    };
+    let lockfile = Lockfile::load(&module_root.join(LOCKFILE_NAME))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let pinned = lockfile
+        .infrastructure_providers
+        .keys()
+        .filter_map(|key| ProviderSource::parse(key).ok())
+        .any(|pinned_source| pinned_source == source);
+    let reason = if pinned {
+        "generated types are missing or out of date"
+    } else {
+        "not pinned in cuenv.lock"
+    };
+    cuenv_core::Error::configuration(format!(
+        "Infrastructure provider types need `cuenv sync`:\n  {source}: {reason}\nRun `cuenv \
+         sync` to pin or regenerate them from cuenv.lock; cuenv no longer downloads or runs a \
+         provider on an ordinary command."
+    ))
+}
+
+/// The import path CUE names in a "cannot find package" error, if any.
+fn missing_package_path(message: &str) -> Option<String> {
+    let after = message.split_once("cannot find package \"")?.1;
+    after.split_once('"').map(|(path, _)| path.to_string())
 }
 
 fn report(result: Result<()>) {

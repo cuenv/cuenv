@@ -325,13 +325,6 @@ import "strings"
 
 #InfrastructureName: string & =~"^[a-zA-Z][a-zA-Z0-9_-]*$"
 
-// The credentials of an S3 state bucket for one named context.
-#S3StateCredentials: {
-	accessKeyId!:     #InfrastructureStateToken
-	secretAccessKey!: #InfrastructureStateToken
-	sessionToken?:    #InfrastructureStateToken
-}
-
 // Exactly one state backend. Turso and D1 keep the same tables, so a
 // database written through one is never read through the other by accident:
 // each backend names its own database. `s3` keeps one object per project and
@@ -387,12 +380,10 @@ import "strings"
 	secretAccessKey!: #InfrastructureStateToken
 	sessionToken?:    #InfrastructureStateToken
 
-	// Credentials for named contexts (see `contexts`): while the context is
-	// active its credentials replace the three above, session token
-	// included. Two contexts that can be active together cannot both be
-	// named here. The credentials above still apply when none is active,
-	// so make them the least privileged.
-	context?: [string]: #S3StateCredentials
+	// Removed in 1.0: give `accessKeyId`, `secretAccessKey` and
+	// `sessionToken` a #Scoped value with a key per context, for example
+	// `accessKeyId: schema.#Scoped & {default: ..., apply: ...}`.
+	context?: error("`infrastructure.state.s3.context` was removed in 1.0: make `accessKeyId`, `secretAccessKey` and `sessionToken` schema.#Scoped values with a key per context, for example `accessKeyId: schema.#Scoped & {default: <read-only key>, apply: <read-write key>}`. `cuenv migrate env` rewrites it.")
 
 	// Least time between two writes of one project's state, such as "1s"
 	// or "250ms". Defaults to "1s" for R2, which accepts about one write

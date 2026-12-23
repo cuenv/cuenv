@@ -1,4 +1,4 @@
-// want: comand: field not allowed
+// want: shell.env."9BAR": field not allowed
 package compat
 
 import "github.com/cuenv/cuenv/schema"
@@ -7,4 +7,4 @@ schema.#Project
 
 name: "reject"
 
-contexts: bun: schema.#TaskFilter & {comand: "bun"}
+shell: env: "9BAR": "value"

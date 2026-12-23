@@ -34,6 +34,7 @@ mod result;
 pub mod sandbox;
 pub mod scope;
 mod shell;
+pub mod task_lock;
 mod workspace;
 
 #[cfg(test)]

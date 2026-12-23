@@ -1,5 +1,5 @@
-use super::{EnvironmentDifference, StaticEnvConsumer};
-use cuenv_core::environment::{Env, EnvValue, EnvValueSimple, EnvVarWithPolicies, Policy};
+use super::EnvironmentDifference;
+use cuenv_core::environment::EnvValue;
 use cuenv_core::manifest::Project;
 use cuenv_core::shell::Shell;
 use cuenv_manifest::secrets::Secret;
@@ -207,165 +207,66 @@ fn test_format_env_diff_with_unset() {
     assert!(out_pwsh.lines().any(|l| l == "Remove-Item Env:REMOVED"));
 }
 
-#[test]
-fn test_extract_static_env_vars_skips_secrets() {
-    // Build Project with one normal var and one secret
-    let mut base = HashMap::new();
-    base.insert("PLAIN".to_string(), EnvValue::String("value".to_string()));
-    let secret = Secret::new("cmd".to_string(), vec!["arg".to_string()]);
-    base.insert("SECRET".to_string(), EnvValue::Secret(secret));
-
-    let env_cfg = Env {
-        base,
-        environment: None,
-        context: None,
-    };
-    let cfg = Project {
-        env: Some(env_cfg),
-        name: "test".to_string(),
-        ..Project::default()
-    };
-
-    let vars = super::extract_static_env_vars(&cfg, StaticEnvConsumer::Shell);
-    assert_eq!(vars.get("PLAIN"), Some(&"value".to_string()));
-    assert!(!vars.contains_key("SECRET"));
-}
-
-fn project_with_env(base: HashMap<String, EnvValue>) -> Project {
+fn project_with_shell(shell: serde_json::Value) -> Project {
     Project {
-        env: Some(Env {
-            base,
-            environment: None,
-            context: None,
-        }),
+        shell: Some(serde_json::from_value(shell).unwrap()),
         name: "test".to_string(),
         ..Project::default()
     }
 }
 
-fn plain_value_with_policies(value: &str, policies: Vec<Policy>) -> EnvValue {
-    EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::String(value.to_string()),
-        policies: Some(policies),
-    })
-}
-
-fn policy_allowing_tasks(tasks: &[&str]) -> Policy {
-    Policy {
-        allow_tasks: Some(tasks.iter().map(ToString::to_string).collect()),
-        allow_exec: None,
-        allow_infrastructure: None,
-    }
-}
-
-fn policy_allowing_exec(commands: &[&str]) -> Policy {
-    Policy {
-        allow_tasks: None,
-        allow_exec: Some(commands.iter().map(ToString::to_string).collect()),
-        allow_infrastructure: None,
-    }
-}
-
 #[test]
-fn static_env_honours_task_policies() {
-    let cfg = project_with_env(HashMap::from([
-        ("OPEN".to_string(), EnvValue::String("a".to_string())),
-        (
-            "ALLOWED".to_string(),
-            plain_value_with_policies("b", vec![policy_allowing_tasks(&["show"])]),
-        ),
-        (
-            "DENIED".to_string(),
-            plain_value_with_policies("c", vec![policy_allowing_tasks(&["other"])]),
-        ),
-        (
-            "EXEC_ONLY".to_string(),
-            plain_value_with_policies("d", vec![policy_allowing_exec(&["make"])]),
-        ),
-    ]));
-
-    let vars = super::extract_static_env_vars(&cfg, StaticEnvConsumer::Task("show"));
-    assert_eq!(vars.get("OPEN"), Some(&"a".to_string()));
-    assert_eq!(vars.get("ALLOWED"), Some(&"b".to_string()));
-    assert!(!vars.contains_key("DENIED"), "{vars:?}");
-    assert!(!vars.contains_key("EXEC_ONLY"), "{vars:?}");
-}
-
-#[test]
-fn static_env_honours_exec_policies() {
-    let cfg = project_with_env(HashMap::from([
-        ("OPEN".to_string(), EnvValue::String("a".to_string())),
-        (
-            "ALLOWED".to_string(),
-            plain_value_with_policies("b", vec![policy_allowing_exec(&["make"])]),
-        ),
-        (
-            "DENIED".to_string(),
-            plain_value_with_policies("c", vec![policy_allowing_exec(&["other"])]),
-        ),
-        (
-            "TASK_ONLY".to_string(),
-            plain_value_with_policies("d", vec![policy_allowing_tasks(&["make"])]),
-        ),
-    ]));
-
-    let vars = super::extract_static_env_vars(&cfg, StaticEnvConsumer::Exec("make"));
-    assert_eq!(vars.get("OPEN"), Some(&"a".to_string()));
-    assert_eq!(vars.get("ALLOWED"), Some(&"b".to_string()));
-    assert!(!vars.contains_key("DENIED"), "{vars:?}");
-    assert!(!vars.contains_key("TASK_ONLY"), "{vars:?}");
-}
-
-#[test]
-fn shell_export_omits_every_value_with_a_policy_list() {
-    let cfg = project_with_env(HashMap::from([
-        ("OPEN".to_string(), EnvValue::String("a".to_string())),
-        (
-            "NO_RESTRICTION".to_string(),
-            EnvValue::WithPolicies(EnvVarWithPolicies {
-                value: EnvValueSimple::String("b".to_string()),
-                policies: None,
-            }),
-        ),
-        (
-            "TASKS".to_string(),
-            plain_value_with_policies("c", vec![policy_allowing_tasks(&["show"])]),
-        ),
-        (
-            "EXEC".to_string(),
-            plain_value_with_policies("d", vec![policy_allowing_exec(&["make"])]),
-        ),
-    ]));
-
-    let merged = super::collect_all_env_vars(&cfg, Path::new("."), &HashMap::new()).unwrap();
-    assert_eq!(merged.get("OPEN"), Some(&"a".to_string()));
-    assert_eq!(merged.get("NO_RESTRICTION"), Some(&"b".to_string()));
-    assert!(!merged.contains_key("TASKS"), "{merged:?}");
-    assert!(!merged.contains_key("EXEC"), "{merged:?}");
-}
-
-#[test]
-fn test_collect_all_env_vars_override() {
-    let mut base = HashMap::new();
-    base.insert("OVERRIDE".to_string(), EnvValue::String("base".to_string()));
-    base.insert(
-        "BASE_ONLY".to_string(),
-        EnvValue::WithPolicies(EnvVarWithPolicies {
-            value: EnvValueSimple::String("plain".to_string()),
-            policies: None,
-        }),
+fn the_shell_receives_only_the_variables_it_pulls() {
+    let mut cfg = project_with_shell(serde_json::json!({"env": {"PLAIN": "value"}}));
+    cfg.vars.insert(
+        "NOT_PULLED".to_string(),
+        EnvValue::String("hidden".to_string()),
     );
+    let directory = tempfile::tempdir().unwrap();
 
+    let vars = super::shell_env_vars(&cfg, directory.path()).unwrap();
+
+    assert_eq!(vars.get("PLAIN"), Some(&"value".to_string()));
+    assert!(!vars.contains_key("NOT_PULLED"), "{vars:?}");
+}
+
+#[test]
+fn the_shell_never_receives_secrets() {
+    let secret = Secret::new("cmd".to_string(), vec!["arg".to_string()]);
+    let mut cfg = project_with_shell(serde_json::json!({"env": {"PLAIN": "value"}}));
+    cfg.shell
+        .as_mut()
+        .unwrap()
+        .env
+        .insert("SECRET".to_string(), EnvValue::Secret(secret));
+    let directory = tempfile::tempdir().unwrap();
+
+    let vars = super::shell_env_vars(&cfg, directory.path()).unwrap();
+
+    assert_eq!(vars.get("PLAIN"), Some(&"value".to_string()));
+    assert!(!vars.contains_key("SECRET"), "{vars:?}");
+}
+
+#[test]
+fn a_project_without_a_shell_exports_no_variables() {
     let cfg = Project {
-        env: Some(Env {
-            base,
-            environment: None,
-            context: None,
-        }),
         name: "test".to_string(),
         ..Project::default()
     };
+    let directory = tempfile::tempdir().unwrap();
 
+    assert!(
+        super::shell_env_vars(&cfg, directory.path())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn hook_variables_override_the_shell_variables() {
+    let cfg = project_with_shell(serde_json::json!({
+        "env": {"OVERRIDE": "base", "BASE_ONLY": "plain"},
+    }));
     let hook_env = HashMap::from([
         ("OVERRIDE".to_string(), "hook".to_string()),
         ("HOOK_ONLY".to_string(), "x".to_string()),
@@ -378,21 +279,13 @@ fn test_collect_all_env_vars_override() {
 }
 
 #[test]
-fn the_shell_receives_the_variables_of_its_active_contexts() {
-    let mut cfg = project_with_env(HashMap::new());
-    cfg.env = Some(
-        serde_json::from_value(serde_json::json!({
-            "BASE": "b",
-            "context": {
-                "interactive": {
-                    "EDITOR_HINT": "hx",
-                    "GUARDED": {"value": "g", "policies": [{"allowTasks": ["build"]}]},
-                },
-                "tasks": {"TASK_ONLY": "t"},
-            },
-        }))
-        .unwrap(),
-    );
+fn the_shell_receives_the_scoped_values_of_its_active_contexts() {
+    let mut cfg = project_with_shell(serde_json::json!({
+        "env": {
+            "EDITOR_HINT": {"cuenvScopedVar": true, "default": "vi", "interactive": "hx"},
+            "TASKS_ONLY": {"cuenvScopedVar": true, "tasks": "t"},
+        },
+    }));
     cfg.contexts = serde_json::from_value(serde_json::json!({
         "interactive": {"consumer": "shell"},
         "tasks": {"consumer": "task"},
@@ -402,8 +295,6 @@ fn the_shell_receives_the_variables_of_its_active_contexts() {
 
     let vars = super::shell_env_vars(&cfg, directory.path()).unwrap();
 
-    assert_eq!(vars.get("BASE"), Some(&"b".to_string()));
     assert_eq!(vars.get("EDITOR_HINT"), Some(&"hx".to_string()));
-    assert!(!vars.contains_key("TASK_ONLY"), "{vars:?}");
-    assert!(!vars.contains_key("GUARDED"), "{vars:?}");
+    assert!(!vars.contains_key("TASKS_ONLY"), "{vars:?}");
 }
