@@ -1152,7 +1152,14 @@ impl<'module> Run<'module> {
             }
         );
         if !verification.checked.is_empty() {
-            let _ = writeln!(report, "{}", verification.checked);
+            let _ = write!(report, "{}", verification.checked);
+            if unfinished {
+                let _ = write!(
+                    report,
+                    ", except the inline pipeline tasks reported INCOMPLETE"
+                );
+            }
+            let _ = writeln!(report);
         }
         Ok(MigrateEnvOutcome { report, incomplete })
     }
