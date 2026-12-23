@@ -125,7 +125,67 @@ pub struct Project {
     pub diagnostics: NodeDiagnostics,
 }
 
+/// The selected environment (`-e`) is not one the project declares.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "environment '{requested}' is not declared in project '{project}'; {}",
+    declared_list(.declared)
+)]
+pub struct UndeclaredEnvironment {
+    /// The project the environment was selected for.
+    pub project: String,
+    /// The name given with `-e`.
+    pub requested: String,
+    /// The environments the project declares, sorted.
+    pub declared: Vec<String>,
+}
+
+fn declared_list(declared: &[String]) -> String {
+    if declared.is_empty() {
+        "declare it under `environments`".to_string()
+    } else {
+        format!("declared environments: {}", declared.join(", "))
+    }
+}
+
 impl Project {
+    /// The environments the project declares: `environments`, and the names
+    /// `env.environment` has values for, sorted.
+    #[must_use]
+    pub fn declared_environments(&self) -> Vec<String> {
+        let legacy = self
+            .env
+            .iter()
+            .flat_map(|env| env.environment.iter().flatten())
+            .map(|(name, _)| name);
+        let mut declared: Vec<String> = self.environments.keys().chain(legacy).cloned().collect();
+        declared.sort();
+        declared.dedup();
+        declared
+    }
+
+    /// Check that `name`, given with `-e`, is an environment the project
+    /// declares. A project that declares none and pulls no `vars` has nothing
+    /// an environment could select, and accepts any name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UndeclaredEnvironment`] naming the declared environments.
+    pub fn check_environment(&self, name: &str) -> Result<(), UndeclaredEnvironment> {
+        let declared = self.declared_environments();
+        if declared.iter().any(|known| known == name) {
+            return Ok(());
+        }
+        if declared.is_empty() && self.vars.is_empty() {
+            return Ok(());
+        }
+        Err(UndeclaredEnvironment {
+            project: self.name.clone(),
+            requested: name.to_string(),
+            declared,
+        })
+    }
+
     /// Create a new Project configuration with a required name.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -474,3 +534,7 @@ fn normalize_relative(path: &Path) -> Option<PathBuf> {
 fn path_to_forward_slashes(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
+
+#[cfg(test)]
+#[path = "project_tests.rs"]
+mod tests;

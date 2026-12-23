@@ -184,6 +184,12 @@ async fn prepare_task_runtime(
             .iter()
             .filter_map(|name| std::env::var(name).ok()),
     );
+    if let Some(environment) = input.environment {
+        context
+            .manifest
+            .check_environment(environment)
+            .map_err(|error| cuenv_core::Error::configuration(error.to_string()))?;
+    }
     let own = ProjectTaskEnvironments::prepare(ProjectEnvironmentSpec {
         manifest: &context.manifest,
         project_root: &context.project_root,
