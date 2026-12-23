@@ -8,12 +8,14 @@
 //! stored tree. A hit that finds a stamp for the tree it is about to restore,
 //! and the directory still in place, leaves it alone.
 //!
-//! This trusts that nobody edited the directory by hand since. That is the
-//! same trust a package manager places in its own lockfile, and the one tools
-//! that hash only a lockfile place in `node_modules`: the lockfile decides what
-//! the directory holds. Removing the directory, or running whatever writes it,
-//! is noticed; editing a file inside it is not.
+//! A stamp also records the directory's fingerprint, taken right after it was
+//! written: every name, kind, size, modification time and mode beneath it. A
+//! directory that was edited, added to or pruned since no longer matches, so
+//! the hit restores it and the workspace agrees with what downstream tasks are
+//! told the directory holds. The check reads metadata only, never contents, so
+//! it stays cheap for a directory the size of `node_modules`.
 
+use super::output_ledger::fingerprint;
 use cuenv_cas::{ActionResult, Digest};
 use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
@@ -33,22 +35,35 @@ impl OutputStamps {
         }
     }
 
-    /// Whether `place`, a directory, is stamped as written from `tree`.
+    /// Whether `place`, a directory, is stamped as written from `tree` and
+    /// still looks exactly as it did when it was written.
     #[must_use]
     pub fn is_current(&self, place: &Path, tree: &Digest) -> bool {
         let is_directory = std::fs::symlink_metadata(place).is_ok_and(|metadata| metadata.is_dir());
-        is_directory
-            && std::fs::read_to_string(self.file_for(place))
-                .is_ok_and(|stamped| stamped.trim() == tree.hash)
+        if !is_directory {
+            return false;
+        }
+        let Ok(stamped) = std::fs::read_to_string(self.file_for(place)) else {
+            return false;
+        };
+        let mut lines = stamped.lines();
+        lines.next() == Some(tree.hash.as_str())
+            && lines
+                .next()
+                .is_some_and(|recorded| fingerprint(place).as_deref() == Some(recorded))
     }
 
     /// Record that `place` was written from `tree`. A stamp that cannot be
     /// written only means the directory is restored again next time.
     pub fn record(&self, place: &Path, tree: &Digest) {
+        let Some(print) = fingerprint(place) else {
+            self.forget(place);
+            return;
+        };
         let file = self.file_for(place);
         let written = std::fs::create_dir_all(&self.directory).and_then(|()| {
             let staging = file.with_extension(format!("{}.tmp", std::process::id()));
-            std::fs::write(&staging, &tree.hash)?;
+            std::fs::write(&staging, format!("{}\n{print}\n", tree.hash))?;
             std::fs::rename(&staging, &file)
         });
         if let Err(error) = written {
@@ -122,5 +137,26 @@ mod tests {
         stamps.record(&place, &tree);
         stamps.forget(&place);
         assert!(!stamps.is_current(&place, &tree));
+    }
+
+    #[test]
+    fn editing_inside_a_stamped_directory_makes_the_stamp_stale() {
+        let cache = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        let place = workspace.path().join("dist");
+        std::fs::create_dir(&place).unwrap();
+        std::fs::write(place.join("app.js"), "one").unwrap();
+        let stamps = OutputStamps::new(cache.path());
+        let tree = Digest::of_bytes(b"tree");
+        stamps.record(&place, &tree);
+        assert!(stamps.is_current(&place, &tree));
+
+        std::fs::write(place.join("added.js"), "x").unwrap();
+        assert!(!stamps.is_current(&place, &tree), "an added file");
+        stamps.record(&place, &tree);
+        assert!(stamps.is_current(&place, &tree));
+
+        std::fs::write(place.join("app.js"), "much longer than before").unwrap();
+        assert!(!stamps.is_current(&place, &tree), "an edited file");
     }
 }

@@ -1171,7 +1171,8 @@ async fn materialize_outputs(cache: &TaskCacheConfig, input: MaterializeOutputs<
         return Ok(());
     }
 
-    let mut existing = collect_outputs(workdir, &task.outputs)?;
+    let ledger = super::output_ledger::OutputLedger::new(&cache.cache_root);
+    let mut existing = owned_outputs(&ledger, workdir, task)?;
     let staging = super::exec_root::ScratchDir::create(workdir)?;
     let mut resolved =
         Vec::with_capacity(result.output_files.len() + result.output_directories.len());
@@ -1238,6 +1239,8 @@ async fn materialize_outputs(cache: &TaskCacheConfig, input: MaterializeOutputs<
             &output_directory.tree_digest,
         );
     }
+    resolved.extend(in_place);
+    ledger.record(workdir, &task.outputs, &resolved);
     Ok(())
 }
 
@@ -1794,6 +1797,35 @@ impl<'action> ActionFrame<'action> {
             })
             .collect()
     }
+}
+
+/// The paths in `workdir` that a task's output declarations match and that the
+/// task may remove when it no longer produces them.
+///
+/// A path named outright (`dist/app.js`) is the task's by declaration. A path
+/// that only matches a pattern (`dist/*.js`) is the task's only if the output
+/// ledger shows that the task wrote it and nobody changed it since: a file the
+/// task never produced is somebody else's, however well it matches.
+pub(crate) fn owned_outputs(
+    ledger: &super::output_ledger::OutputLedger,
+    workdir: &Path,
+    task: &Task,
+) -> Result<Vec<PathBuf>> {
+    let matched = collect_outputs(workdir, &task.outputs)?;
+    let named: Vec<PathBuf> = task
+        .outputs
+        .iter()
+        .map(|pattern| pattern.trim())
+        .filter(|pattern| !pattern.is_empty() && !looks_like_glob(pattern))
+        .map(safe_output_path)
+        .collect::<Result<_>>()?;
+    let (by_name, by_pattern): (Vec<PathBuf>, Vec<PathBuf>) = matched
+        .into_iter()
+        .partition(|relative| named.contains(relative));
+    let mut owned = by_name;
+    owned.extend(ledger.unchanged_among(workdir, &task.outputs, &by_pattern));
+    owned.sort();
+    Ok(owned)
 }
 
 pub(crate) fn collect_outputs(workdir: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {

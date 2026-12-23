@@ -627,13 +627,15 @@ impl TaskExecutor {
             && handle.exec_root.is_some()
             && result.success
         {
-            let existing_outputs = super::cache::collect_outputs(&handle.workdir, &task.outputs)?;
+            let ledger = super::output_ledger::OutputLedger::new(&handle.cache.cache_root);
+            let existing_outputs = super::cache::owned_outputs(&ledger, &handle.workdir, task)?;
             super::exec_root::project_outputs(super::exec_root::ProjectOutputs {
                 exec_root: &handle.run_workdir,
                 workdir: &handle.workdir,
                 resolved: &resolved_outputs,
                 existing: &existing_outputs,
             })?;
+            ledger.record(&handle.workdir, &task.outputs, &resolved_outputs);
         }
 
         // Persist on successful miss. Cache writes are best-effort: a write

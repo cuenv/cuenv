@@ -326,6 +326,21 @@ transactional: all files are staged and validated before previous owned paths
 are replaced, and declared outputs omitted by the new result are removed
 instead of leaving stale artifacts behind.
 
+A path you name outright in `outputs` (`dist/app.js`) belongs to the task, so
+the task replaces or removes it. A path that only matches a pattern
+(`dist/*.js`) is removed as stale only when cuenv wrote it on an earlier run of
+that task and nobody has changed it since. A file the task never wrote, such as
+a hand-written `dist/keep.js`, and a built file you edited, stay where they
+are. cuenv remembers what it wrote in its cache directory, never in your
+workspace.
+
+An output directory that is already in place is left alone on a cache hit only
+if it still looks exactly as it did when cuenv wrote it: every name, size,
+modification time and mode beneath it. If you edited a file in it or added one,
+the hit restores the directory to what the cache holds, so the workspace and
+the tasks that read it agree. cuenv compares metadata, never file contents, so
+the check stays cheap for a directory the size of `node_modules`.
+
 REAPI represents every path component as UTF-8. cuenv rejects declared input or
 output trees containing non-UTF-8 names instead of replacing bytes and risking
 two distinct filesystem names collapsing to one cache entry.

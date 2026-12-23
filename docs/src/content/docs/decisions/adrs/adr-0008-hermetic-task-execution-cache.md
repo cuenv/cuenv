@@ -88,7 +88,10 @@ Tasks must execute deterministically from a set of explicitly declared inputs an
   pattern selected directories only; an output glob does not descend into a
   directory it selected, and selecting a link itself is an error. A cache hit
   leaves an output directory alone when a stamp, written when the directory
-  was last captured or restored, still names the tree the hit would restore,
+  was last captured or restored, still names the tree the hit would restore
+  and the directory still has the fingerprint (names, kinds, sizes,
+  modification times and modes, never contents) it had then; a directory
+  edited or added to since is restored,
   and a hit checks only the blobs that name each stored directory, not every
   file below it; a file the store has lost is found when the directory is
   restored or staged, and is stored again from the workspace if the workspace
