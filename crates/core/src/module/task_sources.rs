@@ -23,6 +23,7 @@ const AUTHORED_TASK_SOURCE_FIELDS: &[&str] = &[
     "timeout",
     "retry",
     "continueOnError",
+    "outputStyle",
     "captures",
     "runtime",
 ];

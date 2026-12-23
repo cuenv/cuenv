@@ -317,6 +317,12 @@ impl TaskExecutor {
             ));
         }
 
+        // How the terminal prints this task's output is decided before the
+        // task prints anything.
+        if let Some(style) = task.output_style {
+            cuenv_events::set_task_output_style(name, output_style(style));
+        }
+
         // The project that owns the task decides where it runs and what it
         // is keyed on. A task of another project never borrows this run's.
         let frame = self.frame_for(name, task)?;
@@ -1997,6 +2003,16 @@ fn acquire_cache_use(
             tracing::warn!(task, %error, "cache transaction unavailable");
             None
         }
+    }
+}
+
+/// The renderer's name for a task's `outputStyle`.
+const fn output_style(style: cuenv_manifest::tasks::OutputStyle) -> cuenv_events::OutputStyle {
+    match style {
+        cuenv_manifest::tasks::OutputStyle::Stream => cuenv_events::OutputStyle::Stream,
+        cuenv_manifest::tasks::OutputStyle::Buffer => cuenv_events::OutputStyle::Buffer,
+        cuenv_manifest::tasks::OutputStyle::OnFailure => cuenv_events::OutputStyle::OnFailure,
+        cuenv_manifest::tasks::OutputStyle::None => cuenv_events::OutputStyle::None,
     }
 }
 

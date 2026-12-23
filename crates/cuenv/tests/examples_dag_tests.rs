@@ -109,6 +109,12 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
             has_env: true,
         },
         ExampleExpectations {
+            name: "task-output-style",
+            min_task_count: 3, // build, lint, test
+            has_hooks: false,
+            has_env: false,
+        },
+        ExampleExpectations {
             name: "imported-task-dirs",
             min_task_count: 5, // definition, caller, definitionSubdir, callerSubdir, moduleRelative
             has_hooks: false,

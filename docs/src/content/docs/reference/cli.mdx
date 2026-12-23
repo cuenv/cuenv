@@ -252,6 +252,7 @@ cuenv task [NAME] [OPTIONS] [-- TASK_ARGS...]
 - `-i, --interactive`: Interactive task picker — select a task to run.
 - `-S, --skip-dependencies`: Skip executing task dependencies (for CI orchestrators that handle deps externally).
 - `--continue-on-error`: Don't abort on first failure; dependents of the failing task are emitted as `task.skipped` and unrelated siblings keep running.
+- `--output-style <STYLE>`: How to print the output of every task of the run: `stream` (each line as written), `buffer` (a task's output together when it ends), `onFailure` (buffered, printed only if the task fails) or `none`. Wins over a task's `outputStyle`. `--json` is unaffected.
 - `-n, --dry-run`: Export the task dependency graph as JSON without executing tasks.
 - `--affected`: Only execute tasks affected by changed files (uncommitted changes vs `HEAD`, or since `--from <REF>`).
 - `--from <REF>`: Base git ref for `--affected` comparison (implies `--affected`).
@@ -1119,6 +1120,7 @@ cuenv ci [OPTIONS]
 - `--events-fd <FD>` (Unix only): Write the run's events, one JSON object per line, to an inherited file descriptor `<FD>` (`>= 3`) until the run ends. The stream carries the CI context, the projects found and skipped, each pipeline's planned task graph (`PipelinePlanned`: every task, dependencies of other projects included, with what each waits for), every task's lifecycle (queued, started, cache hit, miss or skip, retried, skipped, completed with exit code and duration), task output lines, each pipeline's end (`PipelineFinished`) and a final `RunFinished`. Hardened like `--report-fd` before anything runs, so tasks never see it. A launcher reads it to show a run as it happens. Conflicts with `--export` and `--dry-run`.
 - `--all`: Run every named task in the selected project/pipeline scope, regardless of changed inputs. Keeps the real provider event, environment, hooks, dependencies and CI executor. Rejects empty/missing scope, unresolved task references, inline/matrix pipeline entries, and combination with `--export`.
 - `--shard <INDEX>/<TOTAL>`: Run a deterministic 1-indexed shard of the planned tasks (for example `1/4`). Conflicts with `--export`.
+- `--output-style <STYLE>`: How to print the output of every task of the run: `stream`, `buffer`, `onFailure` or `none`, as for `cuenv task`. Wins over a task's `outputStyle`. Typical for CI: `--output-style onFailure`.
 - `--dry-run`: Show what would be executed without running it.
 - `-e, --environment <NAME>`: Environment for secrets resolution.
 
