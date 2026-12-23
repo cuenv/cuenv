@@ -348,7 +348,7 @@ fn test_cachix_contributor_active_with_config() -> Result<(), String> {
 
     assert_eq!(
         github_action_uses(setup_cachix)?,
-        "cachix/cachix-action@v17"
+        "cachix/cachix-action@v18"
     );
     assert!(
         inputs.get("name").and_then(|value| value.as_str()) == Some("my-project-cache"),
@@ -392,14 +392,14 @@ fn test_namespace_cache_contributor_active_with_config() -> Result<(), String> {
                     .and_then(|hints| hints.get("github_action"))
                     .and_then(|action| action.get("uses"))
                     .and_then(|uses| uses.as_str())
-                    != Some("cachix/install-nix-action@v31")
+                    != Some("cachix/install-nix-action@v32")
             }),
         "Namespace cache contributor must not install Nix"
     );
     let install = phase_task(&bootstrap_tasks, "cuenv:contributor:nix.install")?;
     assert_eq!(
         github_action_uses(install)?,
-        "cachix/install-nix-action@v31"
+        "cachix/install-nix-action@v32"
     );
 
     let setup_namespace_cache =

@@ -1216,3 +1216,42 @@ fn test_infrastructure_workflows_log_in_for_a_context_they_can_have() {
     let compiler = infrastructure_compiler(project);
     assert!(compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
 }
+
+#[test]
+fn test_a_job_needs_a_login_only_for_the_tasks_its_pipeline_runs() {
+    let mut project = Project::new("test");
+    for (name, env) in [
+        ("lint", serde_json::json!({"MODE": "strict"})),
+        (
+            "publish",
+            serde_json::json!({"TOKEN": "op://vault/item/field"}),
+        ),
+    ] {
+        project.tasks.insert(
+            name.to_string(),
+            TaskNode::Task(Box::new(Task {
+                command: "true".to_string(),
+                env: serde_json::from_value(env).unwrap(),
+                ..Default::default()
+            })),
+        );
+    }
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    let pipeline_running = |task: &str| {
+        let compiler = Compiler::with_options(
+            project.clone(),
+            CompilerOptions {
+                pipeline: Some(cuenv_core::ci::Pipeline::default()),
+                ..Default::default()
+            },
+        );
+        let mut ir = super::test_ir();
+        ir.tasks = Compiler::new(project.clone()).compile().unwrap().tasks;
+        ir.pipeline.pipeline_tasks = vec![task.to_string()];
+        compiler.cue_contributor_is_active(&contributor, &ir)
+    };
+    // The IR holds every task of the project, but a pipeline that runs only
+    // `lint` never resolves the token `publish` pulls.
+    assert!(!pipeline_running("lint"));
+    assert!(pipeline_running("publish"));
+}
