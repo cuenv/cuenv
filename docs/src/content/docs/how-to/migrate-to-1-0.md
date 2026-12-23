@@ -63,8 +63,8 @@ commit both changes together.
 ### 3. Check the schema dependency
 
 The CUE module is `github.com/cuenv/cuenv@v1` from 1.0. `cuenv migrate env
---write` makes the change below. Make it by hand if you do not use the command,
-or if the module lists both majors, which the command cannot load. In
+--write` makes the change below, and removes the `@v0` entry when the module
+lists both majors. Make it by hand if you do not use the command. In
 `cue.mod/module.cue`, replace the `@v0` entry:
 
 ```cue
@@ -94,8 +94,9 @@ With two majors and no default, plain `cue export` then fails:
 example.com/shop@v0: import failed: cannot find package "github.com/cuenv/cuenv/schema": cannot find module providing package github.com/cuenv/cuenv/schema:
 ```
 
-`cue mod tidy` does not repair it, and `cuenv migrate env` cannot load a module
-in this state. Delete the `@v0` line, or mark the `@v1` entry `default: true`. Starting from a module with no cuenv dependency,
+`cue mod tidy` does not repair it. `cuenv migrate env --write` removes the
+`@v0` line; by hand, delete it, or mark the `@v1` entry `default: true`.
+Starting from a module with no cuenv dependency,
 `cue mod get github.com/cuenv/cuenv@v1` writes the right entry.
 
 A project that imports generated infrastructure provider types also needs
