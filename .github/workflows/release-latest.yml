@@ -1,0 +1,42 @@
+# Keeps "Latest" on the newest cuenv release. rscue is released from this
+# repository too, and GitHub marks any new release as latest by default, which
+# points `releases/latest/download/cuenv-*` (scripts/install.sh, the install docs
+# and generated CI) at a release that has no cuenv binaries.
+name: release-latest
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-latest
+
+jobs:
+  restore:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/rscue/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Mark the newest cuenv release as latest
+        run: |
+          set -euo pipefail
+          tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '
+            .[]
+            | select((.draft or .prerelease) | not)
+            | .tag_name
+            | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))')"
+          tag="$(sort -V <<<"$tags" | tail -n 1)"
+          if [ -z "$tag" ]; then
+            echo "no cuenv release found" >&2
+            exit 1
+          fi
+          gh release edit "$tag" --latest
+          echo "Latest release: $tag"
