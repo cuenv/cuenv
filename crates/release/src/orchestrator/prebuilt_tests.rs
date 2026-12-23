@@ -70,7 +70,7 @@ fn each_prebuilt_binary_gets_a_checksum_file_sha256sum_can_check() {
 }
 
 #[test]
-fn a_dry_run_writes_no_checksum_file() {
+fn a_dry_run_writes_the_checksum_files_too_so_it_can_list_them() {
     let dist = TempDir::new().expect("tempdir");
     place(dist.path(), Target::LinuxX64, &elf(None, &[], None));
     let orchestrator = ReleaseOrchestrator::new(
@@ -81,9 +81,16 @@ fn a_dry_run_writes_no_checksum_file() {
             .with_dry_run(cuenv_core::DryRun::Yes),
     );
 
-    orchestrator.load_existing_artifacts().expect("load");
+    let artifacts = orchestrator.load_existing_artifacts().expect("load");
 
-    assert!(!dist.path().join("out").exists());
+    assert!(artifacts[0].checksum_path.is_file());
+    assert!(
+        !dist
+            .path()
+            .join("linux-x64")
+            .join("cuenv-linux-x64.sha256")
+            .exists()
+    );
 }
 
 #[test]
