@@ -74,9 +74,7 @@ pub(super) fn explain_removed_forms(module_root: Option<&Path>, error: Error) ->
     };
     let evidence = Evidence {
         message: &message,
-        sources: module_root
-            .map(|root| named_sources(root, &message))
-            .unwrap_or_default(),
+        sources: module_root.map_or_else(Vec::new, |root| named_sources(root, &message)),
     };
     let rewrites = REMOVED_FORMS
         .iter()

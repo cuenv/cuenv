@@ -189,6 +189,7 @@ mod tests {
             github_job: None,
             provider_hints: None,
             external_dependencies: Vec::new(),
+            cleanup: Vec::new(),
         }
     }
 

@@ -468,6 +468,7 @@ impl Compiler {
                 .filter(|dependency| is_external(dependency))
                 .map(str::to_string)
                 .collect(),
+            cleanup: task.cleanup_names().map(str::to_string).collect(),
             cache_policy,
             deployment,
             manual_approval: false, // Would come from task metadata

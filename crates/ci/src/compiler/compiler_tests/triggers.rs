@@ -450,54 +450,6 @@ fn a_file_reference_need_not_match_a_file_to_compile() {
 }
 
 #[test]
-fn a_workflow_with_a_job_per_task_refuses_a_reached_cleanup_and_ignores_an_unreached_one() {
-    use cuenv_core::ci::{CI, Pipeline, PipelineTask, TaskRef};
-    use std::collections::BTreeMap;
-
-    let mut project = Project::new("app");
-    for (name, cleanup) in [
-        ("test", vec!["down"]),
-        ("down", vec![]),
-        ("other", vec!["down"]),
-    ] {
-        let task: Task = serde_json::from_value(serde_json::json!({
-            "command": "true",
-            "cleanup": cleanup,
-        }))
-        .unwrap();
-        project
-            .tasks
-            .insert(name.to_string(), TaskNode::Task(Box::new(task)));
-    }
-    let compile = |reached: &str| {
-        let mut project = project.clone();
-        let pipeline = Pipeline {
-            tasks: vec![PipelineTask::Simple(TaskRef::from_name(reached))],
-            ..Default::default()
-        };
-        project.ci = Some(CI {
-            pipelines: BTreeMap::from([("default".to_string(), pipeline.clone())]),
-            ..Default::default()
-        });
-        Compiler::with_options(
-            project,
-            CompilerOptions {
-                pipeline_name: Some("default".to_string()),
-                pipeline: Some(pipeline),
-                ..Default::default()
-            },
-        )
-        .compile()
-    };
-
-    let error = compile("test").expect_err("a reached cleanup").to_string();
-    assert!(error.contains("names cleanup 'down'"), "{error}");
-    assert!(error.contains("cuenv ci"), "{error}");
-    // `other` names one too, but the pipeline never reaches it.
-    assert!(compile("down").is_ok());
-}
-
-#[test]
 fn a_problem_recorded_against_a_reached_node_fails_compilation() {
     use cuenv_core::ci::{CI, Pipeline, PipelineTask, TaskRef};
     use std::collections::BTreeMap;

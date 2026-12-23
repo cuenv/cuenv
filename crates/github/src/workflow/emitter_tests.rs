@@ -77,6 +77,7 @@ fn make_phase_task(id: &str, command: &[&str], phase: TaskPhase) -> Task {
         github_job: None,
         provider_hints: None,
         external_dependencies: Vec::new(),
+        cleanup: Vec::new(),
     }
 }
 
@@ -111,6 +112,7 @@ fn make_task(id: &str, command: &[&str]) -> Task {
         github_job: None,
         provider_hints: None,
         external_dependencies: Vec::new(),
+        cleanup: Vec::new(),
     }
 }
 

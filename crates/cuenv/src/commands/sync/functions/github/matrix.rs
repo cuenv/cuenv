@@ -469,5 +469,6 @@ pub(super) fn synthetic_task_base(task_name: &str) -> cuenv_ci::ir::Task {
         github_job: None,
         provider_hints: None,
         external_dependencies: Vec::new(),
+        cleanup: Vec::new(),
     }
 }

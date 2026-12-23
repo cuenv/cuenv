@@ -542,6 +542,7 @@ mod tests {
                 }
             })),
             external_dependencies: Vec::new(),
+            cleanup: Vec::new(),
         }
     }
 
