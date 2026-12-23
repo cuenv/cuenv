@@ -8,7 +8,7 @@ cuenv configuration is just [CUE](https://cuelang.org/). Everything you author â
 The good news: CUE language support is genuinely available today across the major editors, and it is what you actually want when writing `env.cue`. Set it up once and a typo in a field name or a wrong type is flagged before you ever run `cuenv`.
 
 :::note
-There is an in-repo VS Code extension specific to cuenv (Task Explorer, environment switcher, dependency graph). It is **in development and has no release**. A stale `cuenv.cuenv-vscode` listing exists on the Marketplace (see below). This page covers what is shipping today; see [Where things stand](#cuenv-specific-vs-code-extension-in-development) below for the honest status.
+There is a VS Code extension specific to cuenv (Task Explorer, environment switcher, dependency graph) in the repository. Each cuenv release publishes it to the Marketplace as `cuenv.cuenv-vscode`, starting with the first release after 0.94.0; the current listing is a stale December 2025 build. See [VSCode Extension](/how-to/vscode-extension/) for its status and how to install it from source. This page covers CUE language support, which is what you need to write `env.cue`.
 :::
 
 ## Visual Studio Code
@@ -52,26 +52,9 @@ schema.#Project & {
 
 Misspell a field or assign the wrong type and the language server underlines it in place â€” you catch it before running [`cuenv env print`](/reference/cli/).
 
-### cuenv-specific VS Code extension (in development)
+### cuenv-specific VS Code extension
 
-You may have seen references to a dedicated "Cuenv" VS Code extension with a Task Explorer, environment switcher, Variables view, and a dependency-graph webview. **That extension has no release.** It lives in the repository at [`integrations/vscode`](https://github.com/cuenv/cuenv/tree/main/integrations/vscode) at version `0.0.0-dev`, and no GitHub release carries a `.vsix` file. A listing named `cuenv.cuenv-vscode` exists on the VS Code Marketplace, but it was last updated in December 2025 (version 0.15.7), is not built from the current source, and has not been checked against current cuenv releases. Do not rely on it. Whether it will be updated or withdrawn has not been decided. Treat the extension's features as in development, not shipped.
-
-If you want to experiment with the work-in-progress, you can build and install it locally from a clone of the repo:
-
-```bash
-git clone https://github.com/cuenv/cuenv.git
-cd cuenv/integrations/vscode
-
-# Install dev dependencies, bundle, and package a local .vsix
-bun install
-bun run bundle
-bun run package
-
-# Install the locally built extension
-code --install-extension cuenv-vscode-0.0.0-dev.vsix
-```
-
-This is for adventurous users only. The extension is unfinished, its behavior may change without notice, and nothing here is guaranteed to work. The reliable, supported editor experience today is plain CUE language support plus the [`cuenv` CLI](/reference/cli/) in your terminal.
+The extension adds a Task Explorer, an environment switcher, a Variables view and a dependency-graph webview. It complements CUE language support and does not replace it. The [VSCode Extension](/how-to/vscode-extension/) page has its status and install steps.
 
 ## Neovim / Vim
 
