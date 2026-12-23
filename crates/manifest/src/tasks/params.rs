@@ -17,6 +17,21 @@ pub struct TaskParams {
     pub named: HashMap<String, ParamDef>,
 }
 
+impl TaskParams {
+    /// Whether a task with these parameters cannot run without arguments.
+    ///
+    /// This is the rule argument resolution applies: a parameter's `default`
+    /// is used before `required` is checked, so only a required parameter
+    /// without a default needs a value.
+    #[must_use]
+    pub fn needs_arguments(&self) -> bool {
+        self.positional
+            .iter()
+            .chain(self.named.values())
+            .any(|param| param.required && param.default.is_none())
+    }
+}
+
 /// Parameter type for validation
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -93,5 +108,66 @@ impl ResolvedArgs {
     #[must_use]
     pub fn interpolate_args(&self, args: &[String]) -> Vec<String> {
         args.iter().map(|arg| self.interpolate(arg)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn optional() -> ParamDef {
+        ParamDef::default()
+    }
+
+    fn required(default: Option<&str>) -> ParamDef {
+        ParamDef {
+            required: true,
+            default: default.map(str::to_string),
+            ..ParamDef::default()
+        }
+    }
+
+    fn positional(param: ParamDef) -> TaskParams {
+        TaskParams {
+            positional: vec![param],
+            named: HashMap::new(),
+        }
+    }
+
+    fn named(param: ParamDef) -> TaskParams {
+        TaskParams {
+            positional: Vec::new(),
+            named: HashMap::from([("env".to_string(), param)]),
+        }
+    }
+
+    #[test]
+    fn no_parameters_need_no_arguments() {
+        assert!(!TaskParams::default().needs_arguments());
+    }
+
+    #[test]
+    fn optional_parameters_need_no_arguments() {
+        assert!(!positional(optional()).needs_arguments());
+        assert!(!named(optional()).needs_arguments());
+    }
+
+    #[test]
+    fn required_parameters_need_arguments() {
+        assert!(positional(required(None)).needs_arguments());
+        assert!(named(required(None)).needs_arguments());
+    }
+
+    #[test]
+    fn a_default_wins_over_required() {
+        assert!(!positional(required(Some("dev"))).needs_arguments());
+        assert!(!named(required(Some("dev"))).needs_arguments());
+    }
+
+    #[test]
+    fn one_required_parameter_among_others_is_enough() {
+        let mut params = positional(required(Some("dev")));
+        params.named.insert("tag".to_string(), required(None));
+        assert!(params.needs_arguments());
     }
 }

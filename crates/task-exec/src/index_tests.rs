@@ -707,3 +707,42 @@ fn a_step_of_a_sequence_resolves_by_its_position() {
     let listed: Vec<&str> = index.list().iter().map(|task| task.name.as_str()).collect();
     assert_eq!(listed, ["release"]);
 }
+
+#[test]
+fn indexed_task_reports_whether_it_needs_arguments() {
+    use cuenv_core::tasks::{ParamDef, TaskParams};
+
+    let entry = |node: TaskNode, is_group: bool| IndexedTask {
+        name: "deploy".to_string(),
+        original_name: "deploy".to_string(),
+        node,
+        is_group,
+        source_file: None,
+    };
+    let with_params = |required: bool, default: Option<&str>| {
+        let task = Task {
+            params: Some(TaskParams {
+                positional: vec![ParamDef {
+                    required,
+                    default: default.map(str::to_string),
+                    ..ParamDef::default()
+                }],
+                named: HashMap::default(),
+            }),
+            ..Task::default()
+        };
+        entry(TaskNode::Task(Box::new(task)), false)
+    };
+
+    assert!(!entry(TaskNode::Task(Box::default()), false).needs_arguments());
+    assert!(!with_params(false, None).needs_arguments());
+    assert!(with_params(true, None).needs_arguments());
+    assert!(!with_params(true, Some("dev")).needs_arguments());
+    assert!(!entry(TaskNode::Sequence(Vec::new()), true).needs_arguments());
+
+    let json = serde_json::to_value(with_params(true, None)).unwrap();
+    assert_eq!(json["needs_arguments"], true);
+    let json = serde_json::to_value(with_params(true, Some("dev"))).unwrap();
+    assert_eq!(json["needs_arguments"], false);
+    assert_eq!(json["name"], "deploy");
+}

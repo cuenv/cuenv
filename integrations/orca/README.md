@@ -20,6 +20,7 @@ Orca prints what the plugin may do and the `--approve` command that loads it. Th
 ## Behaviour to know about
 
 - The worker runs `cuenv task --output json` in the workspace's root folder when you focus a workspace, when a `.cue` file directly in that folder changes, and when you refresh. Like any cuenv command, this can update generated files such as `scripts.gen.cue`. Refresh after changing CUE files in other folders.
+- Whether a task needs arguments comes from the `needs_arguments` field of that listing, which cuenv releases after 0.94.0 report. With an older cuenv, every task is treated as runnable without arguments.
 - Only `package cuenv` in the root folder is read, not nested projects.
 - SSH, WSL and paired-machine workspaces are not supported: plugin workers run only on the desktop machine.
 - Runs are forgotten when the worker restarts, such as when the plugin is updated. The tasks themselves keep running.

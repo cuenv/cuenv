@@ -66,19 +66,9 @@ function parseTask(entry: unknown): Task {
     name: entry.name,
     description: description && description.slice(0, MAX_DESCRIPTION),
     group,
-    // A group's other keys are its children, so one named `params` is a task.
-    needsArguments: !group && needsArguments(node.params)
+    // cuenv decides this with the rule that resolves a task's arguments.
+    needsArguments: !group && entry.needs_arguments === true
   }
-}
-
-/** `positional` is a list of parameters; every other key is one named parameter. */
-function needsArguments(params: unknown): boolean {
-  if (!isObject(params)) {
-    return false
-  }
-  return Object.values(params)
-    .flat()
-    .some((param) => isObject(param) && param.required === true)
 }
 
 /** The error in cuenv's JSON envelope, or null when it failed before it could print one. */
