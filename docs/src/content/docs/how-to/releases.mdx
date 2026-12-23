@@ -469,7 +469,20 @@ cuenv release binaries --publish-only --backend github --dry-run
 ```
 
 `assets` is `"archive"` (or `true`, the default), `"binary"`, or `false` for no
-upload. No `CHECKSUMS.txt` is uploaded for bare binaries.
+upload. No `CHECKSUMS.txt` is uploaded for bare binaries. Each binary is
+instead uploaded with a `<binary>-<target>.sha256` file beside it, in the format
+`sha256sum -c` and `shasum -a 256 -c` read, so an installer can verify a
+download:
+
+```bash
+curl -fsSLO https://github.com/acme/mytool/releases/download/1.2.3/mytool-linux-x64
+curl -fsSLO https://github.com/acme/mytool/releases/download/1.2.3/mytool-linux-x64.sha256
+sha256sum -c mytool-linux-x64.sha256   # macOS: shasum -a 256 -c
+```
+
+The `.sha256` file comes from the same release as the binary, so it catches a
+corrupt or truncated download, not a release that was replaced wholesale. Pin a
+digest you recorded elsewhere to guard against that.
 
 ### Publish the Homebrew formula for uploaded binaries
 
