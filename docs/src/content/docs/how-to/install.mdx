@@ -25,18 +25,21 @@ Every release attaches prebuilt binaries to the [GitHub releases page](https://g
 #   cuenv-linux-arm64    (Linux, aarch64)
 ASSET=cuenv-linux-x64
 
-curl -fsSL -o cuenv \
-  "https://github.com/cuenv/cuenv/releases/latest/download/${ASSET}"
+curl -fsSLO "https://github.com/cuenv/cuenv/releases/latest/download/${ASSET}"
+curl -fsSLO "https://github.com/cuenv/cuenv/releases/latest/download/${ASSET}.sha256"
 
-chmod +x cuenv
-sudo mv cuenv /usr/local/bin/cuenv
+# Verify the download (macOS: shasum -a 256 -c)
+sha256sum -c "${ASSET}.sha256"
+
+chmod +x "${ASSET}"
+sudo mv "${ASSET}" /usr/local/bin/cuenv
 ```
 
 No `sudo`? Drop the binary somewhere already on your `PATH`, such as `~/.local/bin`:
 
 ```bash
 mkdir -p ~/.local/bin
-mv cuenv ~/.local/bin/cuenv
+mv "${ASSET}" ~/.local/bin/cuenv
 # Make sure ~/.local/bin is on your PATH (add to your shell rc file if not):
 export PATH="$HOME/.local/bin:$PATH"
 ```

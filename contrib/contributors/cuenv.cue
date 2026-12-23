@@ -44,7 +44,20 @@ import "github.com/cuenv/cuenv/schema"
 			else
 			  cuenv_url="https://github.com/cuenv/cuenv/releases/download/${cuenv_version}/${cuenv_asset}"
 			fi
-			curl -fsSL -o /usr/local/bin/cuenv "$cuenv_url" && chmod +x /usr/local/bin/cuenv && /usr/local/bin/cuenv sync ci
+			cuenv_tmp="$(mktemp -d)"
+			curl -fsSL -o "$cuenv_tmp/$cuenv_asset" "$cuenv_url" || exit 1
+			if ! curl -fsSL -o "$cuenv_tmp/$cuenv_asset.sha256" "$cuenv_url.sha256"; then
+			  echo "No checksum is published for $cuenv_asset ($cuenv_version); cuenv will not install an unverified binary. Use a release that publishes $cuenv_asset.sha256." >&2
+			  exit 1
+			fi
+			if command -v sha256sum >/dev/null 2>&1; then
+			  (cd "$cuenv_tmp" && sha256sum -c "$cuenv_asset.sha256") || exit 1
+			else
+			  (cd "$cuenv_tmp" && shasum -a 256 -c "$cuenv_asset.sha256") || exit 1
+			fi
+			install -m 0755 "$cuenv_tmp/$cuenv_asset" /usr/local/bin/cuenv || exit 1
+			rm -rf "$cuenv_tmp"
+			/usr/local/bin/cuenv sync ci
 			"""
 	}]
 }
@@ -76,7 +89,20 @@ import "github.com/cuenv/cuenv/schema"
 			else
 			  cuenv_url="https://github.com/cuenv/cuenv/releases/download/${cuenv_version}/${cuenv_asset}"
 			fi
-			curl -fsSL -o /usr/local/bin/cuenv "$cuenv_url" && chmod +x /usr/local/bin/cuenv && /usr/local/bin/cuenv sync -A
+			cuenv_tmp="$(mktemp -d)"
+			curl -fsSL -o "$cuenv_tmp/$cuenv_asset" "$cuenv_url" || exit 1
+			if ! curl -fsSL -o "$cuenv_tmp/$cuenv_asset.sha256" "$cuenv_url.sha256"; then
+			  echo "No checksum is published for $cuenv_asset ($cuenv_version); cuenv will not install an unverified binary. Use a release that publishes $cuenv_asset.sha256." >&2
+			  exit 1
+			fi
+			if command -v sha256sum >/dev/null 2>&1; then
+			  (cd "$cuenv_tmp" && sha256sum -c "$cuenv_asset.sha256") || exit 1
+			else
+			  (cd "$cuenv_tmp" && shasum -a 256 -c "$cuenv_asset.sha256") || exit 1
+			fi
+			install -m 0755 "$cuenv_tmp/$cuenv_asset" /usr/local/bin/cuenv || exit 1
+			rm -rf "$cuenv_tmp"
+			/usr/local/bin/cuenv sync -A
 			"""
 	}]
 }
