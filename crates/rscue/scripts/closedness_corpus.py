@@ -235,6 +235,103 @@ GAPS = {
 }
 for n,b in GAPS.items(): add(n, b)
 
+# An incomplete value embedded in a struct (here the body of a comprehension yield) makes
+# that struct incomplete, so consumers inside a definition stay incomplete, not an error.
+PRODUCERS = {
+    "interp": '"c \\(m) \\(w)"',
+    "interp_only": '"\\(w)"',
+    "call": "strings.ToUpper(w)",
+    "marshal": "json.Marshal({worker: w})",
+    "ref": "w",
+    "concat": 'w + "x"',
+    "plain": '"c \\(m)"',
+}
+CONSUMERS = {
+    "join": 'out: strings.Join(_c, ",")',
+    "index_concat": 'out: _c[0] + "x"',
+    "len": "out: len(_c)",
+    "first": "out: _c[0]",
+    "replace": 'out: strings.Replace(_c[0], "a", "b", -1)',
+    "interp": 'out: "x \\(_c[0])"',
+}
+INCOMPLETE_HOSTS = {
+    "def": '#S: {{\n\tw: string\n\t_c: [for m in ["a"] {{{p}}}]\n\t{c}\n}}',
+    "def_filled": '#S: {{\n\tw: string\n\t_c: [for m in ["a"] {{{p}}}]\n\t{c}\n}}\ns: #S & {{w: "k"}}',
+    "regular": 's: {{\n\tw: string\n\t_c: [for m in ["a"] {{{p}}}]\n\t{c}\n}}',
+    "regular_filled": 's: {{\n\tw: string\n\t_c: [for m in ["a"] {{{p}}}]\n\t{c}\n}}\nt: s & {{w: "k"}}',
+}
+
+
+def imports_for(text):
+    names = [pkg for pkg in ("strings", "encoding/json") if pkg.split("/")[-1] + "." in text]
+    return "import (\n" + "".join(f'\t"{n}"\n' for n in names) + ")\n" if names else ""
+
+for (pn, pv), (cn, cv), (hn, hv) in itertools.product(
+    PRODUCERS.items(), CONSUMERS.items(), INCOMPLETE_HOSTS.items()
+):
+    host = hv.format(p=pv, c=cv)
+    add(f"incomplete_{pn}_{cn}_{hn}", imports_for(host) + host)
+
+# A struct that only embeds a scalar is that scalar, also inside a definition that makes
+# the struct closed.
+SCALARS = {
+    "str": ('{"c"}', "+ \"x\""),
+    "int": ("{3}", "+ 1"),
+    "float": ("{1.5}", "* 2.0"),
+    "bool": ("{true}", "&& true"),
+    "cmp": ("{3}", "< 4"),
+    "eq": ('{"c"}', '== "c"'),
+    "neg": ("{3}", "- 1"),
+    "bound": ("{>3 & 5}", "+ 1"),
+    "default": ('{*"a" | "b"}', '+ "x"'),
+    "twice": ('{{"c"}}', '+ "x"'),
+    "from_ref": ("{_v}", '+ "x"'),
+}
+SCALAR_HOSTS = {
+    "def": '#S: {{\n\t_v: "q"\n\t_c: {s}\n\tout: _c {op}\n}}\ns: #S',
+    "def_list": '#S: {{\n\t_v: "q"\n\t_c: [{s}]\n\tout: _c[0] {op}\n}}\ns: #S',
+    "def_nested": '#S: {{\n\t_v: "q"\n\tn: {{c: {s}, out: c {op}}}\n}}\ns: #S',
+    "def_close": '#S: close({{\n\t_v: "q"\n\t_c: {s}\n\tout: _c {op}\n}})\ns: #S',
+    "def_open": '#S: {{\n\t_v: "q"\n\t_c: {s}\n\tout: _c {op}\n\t...\n}}\ns: #S & {{extra: 1}}',
+    "def_unified": '#S: {{\n\t_v: "q"\n\t_c: {s}\n\tout: _c {op}\n}}\ns: #S & {{}}',
+    "def_visible": '#S: {{\n\t_v: "q"\n\tc: {s}\n\tout: c {op}\n}}\ns: #S',
+    "plain": 'S: {{\n\t_v: "q"\n\t_c: {s}\n\tout: _c {op}\n}}\ns: S',
+}
+for (sn, (sv, op)), (hn, hv) in itertools.product(SCALARS.items(), SCALAR_HOSTS.items()):
+    add(f"scalar_{sn}_{hn}", hv.format(s=sv, op=op))
+
+# close(#Def) closes the outermost struct only; the structs the definition declares inline
+# are as open as in CUE, and definitions it references stay closed.
+CLOSE_DEF_DECLS = {
+    "inline": "#P: {s: {a: 1}, t: 2}",
+    "ref": "#B: {a: 1}\n#P: {s: #B, t: 2}",
+    "deep": "#P: {s: {u: {a: 1}}, t: 2}",
+    "list": "#P: {l: [{a: 1}], t: 2}",
+    "embed": "#B: {s: {a: 1}}\n#P: {#B, t: 2}",
+}
+CLOSE_DEF_USES = {
+    "top_extra": "x: close(#P) & {z: 1}",
+    "top_ok": "x: close(#P) & {t: 2}",
+    "nested_extra": "x: close(#P) & {s: {z: 1}}",
+    "nested_ok": "x: close(#P) & {s: {a: 1}}",
+    "deep_extra": "x: close(#P) & {s: {u: {z: 1}}}",
+    "list_extra": "x: close(#P) & {l: [{z: 1}]}",
+    "after": "x: close(#P)\ny: x & {s: {z: 1}}",
+    "after_top": "x: close(#P)\ny: x & {z: 1}",
+    "def_wrap": "#W: close(#P)\ny: #W & {s: {z: 1}}",
+    "def_wrap_top": "#W: close(#P)\ny: #W & {z: 1}",
+    "open_wrapper": "#G: {...}\nx: #G & {v: close(#P)}\ny: x.v & {s: {z: 1}}",
+    "twice": "x: close(close(#P)) & {s: {z: 1}}",
+    "and_def": "#Q: {s: {z: 1}}\nx: close(#P) & #Q",
+    "and_def_ok": "#Q: {s: {a: 1, z: 1}}\nx: close(#P) & #Q",
+    "and_close": "#Q: {s: {z: 1}}\nx: close(#P) & close(#Q)",
+    "inside": "x: close(#P & {s: {z: 1}})",
+    "embed_in": "x: close({#P, w: 1})",
+    "embed_in_nested": "x: close({#P, w: 1}) & {s: {z: 1}}",
+}
+for (dn, dv), (un, uv) in itertools.product(CLOSE_DEF_DECLS.items(), CLOSE_DEF_USES.items()):
+    add(f"closedef_{dn}_{un}", dv + "\n" + uv)
+
 
 def case_names_unique():
     seen = set()

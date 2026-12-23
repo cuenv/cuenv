@@ -22,7 +22,17 @@ const KNOWN_GAPS: &[&str] = &[
     "gap_embedded_def_in_struct",
     "gap_embedded_def_via_def",
     "gap_embedded_def_literal",
+    // `#W: close(#P)` inside a definition keeps the nested structs closed (issue 945).
+    "closedef_inline_def_wrap",
+    "closedef_deep_def_wrap",
 ];
+
+/// Whether `name` is a case where rscue differs from stock CUE for a reason other than closedness.
+/// The test fails when one starts to agree.
+fn is_known_gap(name: &str) -> bool {
+    // A disjunction of scalars embedded in a struct conflicts with the struct (issue 941).
+    KNOWN_GAPS.contains(&name) || name.starts_with("scalar_default_")
+}
 
 #[derive(Debug, PartialEq)]
 enum Outcome {
@@ -89,7 +99,7 @@ fn stock_outcome(entry: &Value) -> Outcome {
 fn corpus_and_expectations_cover_the_same_cases() {
     let names: Vec<String> = cases().into_iter().map(|(name, _)| name).collect();
     let expected = expected();
-    assert!(names.len() > 500, "corpus shrank to {} cases", names.len());
+    assert!(names.len() > 900, "corpus shrank to {} cases", names.len());
     assert_eq!(names.len(), expected.len());
     for name in &names {
         assert!(expected.contains_key(name), "{name} has no expectation");
@@ -104,7 +114,7 @@ fn rscue_agrees_with_stock_cue_on_closedness() {
     let expected = expected();
     let mut disagreements = Vec::new();
     for (name, source) in cases() {
-        if KNOWN_GAPS.contains(&name.as_str()) {
+        if is_known_gap(&name) {
             continue;
         }
         let want = stock_outcome(&expected[&name]);
@@ -125,14 +135,14 @@ fn rscue_agrees_with_stock_cue_on_closedness() {
 fn known_closedness_gaps_still_differ() {
     let expected = expected();
     for (name, source) in cases() {
-        if !KNOWN_GAPS.contains(&name.as_str()) {
+        if !is_known_gap(&name) {
             continue;
         }
         let want = stock_outcome(&expected[&name]);
         assert_ne!(
             rscue_outcome(&source),
             want,
-            "{name} now agrees with stock cue: remove it from KNOWN_GAPS and from AGENTS.md"
+            "{name} now agrees with stock cue: remove it from the known gaps (and from AGENTS.md)"
         );
     }
 }
