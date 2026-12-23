@@ -1,7 +1,7 @@
 //! GitHub Actions matrix workflow emission.
 
-use super::implementation;
 use super::implementation::{BootstrapInput, PipelineContext};
+use super::{batch, implementation};
 use cuenv_core::Result;
 use std::collections::{BTreeMap, HashSet};
 
@@ -69,6 +69,7 @@ pub(super) fn emit_matrix_workflow(
         cuenv_setup,
     })?;
     let mut jobs = built_jobs.jobs;
+    batch::redirect_needs(pipeline_name, &mut jobs, &ctx.batches)?;
     implementation::inject_cuenv_bootstrap_jobs(
         &mut jobs,
         BootstrapInput {
@@ -94,7 +95,7 @@ pub(super) fn emit_matrix_workflow(
         jobs,
     };
     emitter
-        .apply_pipeline_changes(&ir, &mut workflow)
+        .apply_pipeline_changes_with_members(&ir, &mut workflow, &batch::member_jobs(&ctx.batches))
         .map_err(|e| cuenv_core::Error::configuration(e.to_string()))?;
     emitter
         .apply_pipeline_gate(&ir, &mut workflow)
@@ -130,12 +131,23 @@ fn build_pipeline_jobs(request: &PipelineJobsRequest<'_>) -> Result<BuiltPipelin
         cuenv_setup,
     };
 
+    let batch_input = batch::BatchJobInput {
+        ctx: request.ctx,
+        ir: request.ir,
+        emitter: request.emitter,
+        cuenv_setup,
+    };
     for pipeline_task in request.expanded_tasks {
         let task_name = pipeline_task.task_name();
         processed_task_names.insert(task_name.to_string());
+        if batch_input.insert(&mut jobs, &mut bootstrap_consumers, task_name) {
+            continue;
+        }
         let job_id = task_name.replace(['.', ' '], "-");
 
         match pipeline_task {
+            // The context holds the tasks of each job, not the job.
+            cuenv_core::ci::PipelineTask::Job(_) => {}
             cuenv_core::ci::PipelineTask::Simple(_) | cuenv_core::ci::PipelineTask::Node(_) => {
                 if let Some(ir_task) = request.ctx.tasks.iter().find(|t| t.id == task_name) {
                     let execution = implementation::simple_job_execution(request.ctx, ir_task);
@@ -424,7 +436,7 @@ fn create_synthetic_matrix_task(
     task
 }
 
-fn synthetic_task_base(task_name: &str) -> cuenv_ci::ir::Task {
+pub(super) fn synthetic_task_base(task_name: &str) -> cuenv_ci::ir::Task {
     use cuenv_ci::ir::{CachePolicy, Task};
 
     Task {
