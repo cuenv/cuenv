@@ -41,6 +41,7 @@ mod module_utils;
 pub mod ps;
 /// Release management commands (prepare, version, publish, binaries).
 pub mod release;
+mod removed_forms;
 /// Restart one or more services.
 pub mod restart;
 /// CUE schema dependency compatibility warnings.
