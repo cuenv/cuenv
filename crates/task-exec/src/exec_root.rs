@@ -355,6 +355,8 @@ pub struct ProjectOutputs<'project> {
     pub resolved: &'project [PathBuf],
     /// Paths currently owned by the declarations in the live workspace.
     pub existing: &'project [PathBuf],
+    /// Cache root, where the lock that serialises writers of one workspace lives.
+    pub cache_root: &'project Path,
 }
 
 /// Copy the task's declared outputs out of the exec root and into `workdir`.
@@ -379,6 +381,7 @@ pub fn project_outputs(input: ProjectOutputs<'_>) -> Result<()> {
         workdir,
         resolved,
         existing,
+        cache_root,
     } = input;
     reject_symlink_base(workdir)?;
     reject_overlapping_paths(resolved)?;
@@ -398,7 +401,15 @@ pub fn project_outputs(input: ProjectOutputs<'_>) -> Result<()> {
         project_entry(&source, &destination, relative)?;
     }
 
-    commit_staged_outputs(staging.path(), workdir, OutputPaths { resolved, existing })
+    commit_staged_outputs(
+        staging.path(),
+        workdir,
+        OutputPaths {
+            resolved,
+            existing,
+            cache_root,
+        },
+    )
 }
 
 /// Copy one output, recursing into directories.
@@ -506,6 +517,7 @@ fn create_projected_link(_target: &str, destination: &Path) -> Result<()> {
 pub(crate) struct OutputPaths<'output> {
     pub(crate) resolved: &'output [PathBuf],
     pub(crate) existing: &'output [PathBuf],
+    pub(crate) cache_root: &'output Path,
 }
 
 /// Install a complete staged output set and remove stale owned paths.
@@ -513,45 +525,45 @@ pub(crate) struct OutputPaths<'output> {
 /// Existing outputs move to a same-filesystem backup before the new set is
 /// installed. Any installation failure restores that backup, so a cache hit
 /// or successful task cannot leave a half-updated workspace.
+///
+/// Writers of one workspace take turns: two cuenv processes, or two tasks of
+/// one run, that declare overlapping outputs each replace the set whole, in
+/// order, and the later one wins. A process that dies part-way leaves a
+/// journal beside its backup; the next writer rolls that replacement back
+/// before it starts (see [`super::output_transaction`]).
 pub(crate) fn commit_staged_outputs(
     staging: &Path,
     workdir: &Path,
     paths: OutputPaths<'_>,
 ) -> Result<()> {
-    let OutputPaths { resolved, existing } = paths;
+    let OutputPaths {
+        resolved,
+        existing,
+        cache_root,
+    } = paths;
     reject_symlink_base(workdir)?;
     reject_overlapping_paths(resolved)?;
 
-    let backup = ScratchDir::create(workdir)?;
-    let owned_roots = collapse_owned_roots(existing, resolved);
-    let mut backed_up = Vec::new();
+    let _turn = super::output_transaction::OutputLock::acquire(cache_root, workdir)?;
+    super::output_transaction::recover_interrupted(workdir);
 
-    for relative in &owned_roots {
-        match backup_owned_output(backup.path(), workdir, relative) {
-            Ok(Some(paths)) => backed_up.push(paths),
-            Ok(None) => {}
-            Err(error) => {
-                rollback_outputs(&[], &backed_up);
-                return Err(error);
-            }
+    let mut transaction = super::output_transaction::Transaction::begin(workdir)?;
+    for relative in &collapse_owned_roots(existing, resolved) {
+        if let Err(error) = transaction.back_up(workdir, relative) {
+            transaction.roll_back();
+            return Err(error);
         }
     }
-
-    let mut installed = Vec::new();
     for relative in resolved {
-        match install_staged_output(staging, workdir, relative) {
-            Ok(destination) => installed.push(destination),
-            Err(error) => {
-                rollback_outputs(&installed, &backed_up);
-                return Err(error);
-            }
+        if let Err(error) = transaction.install(staging, workdir, relative) {
+            transaction.roll_back();
+            return Err(error);
         }
     }
-
-    Ok(())
+    transaction.complete()
 }
 
-fn backup_owned_output(
+pub(crate) fn backup_owned_output(
     backup: &Path,
     workdir: &Path,
     relative: &Path,
@@ -579,7 +591,11 @@ fn backup_owned_output(
     Ok(Some((saved, destination)))
 }
 
-fn install_staged_output(staging: &Path, workdir: &Path, relative: &Path) -> Result<PathBuf> {
+pub(crate) fn install_staged_output(
+    staging: &Path,
+    workdir: &Path,
+    relative: &Path,
+) -> Result<PathBuf> {
     let source = safe_join(staging, relative)?;
     let destination = secure_destination(workdir, relative)?;
     if let Some(parent) = destination.parent() {
@@ -611,7 +627,7 @@ fn collapse_owned_roots(existing: &[PathBuf], resolved: &[PathBuf]) -> Vec<PathB
     })
 }
 
-fn rollback_outputs(installed: &[PathBuf], backed_up: &[(PathBuf, PathBuf)]) {
+pub(crate) fn rollback_outputs(installed: &[PathBuf], backed_up: &[(PathBuf, PathBuf)]) {
     for path in installed.iter().rev() {
         if let Err(error) = remove_existing(path) {
             tracing::error!(path = %path.display(), %error, "could not remove partially installed output");
@@ -657,7 +673,7 @@ fn reject_overlapping_paths(paths: &[PathBuf]) -> Result<()> {
 ///
 /// `..` in a declared input or output would write outside the sandbox, which
 /// would defeat the entire point of having one.
-fn safe_join(base: &Path, relative: &Path) -> Result<PathBuf> {
+pub(crate) fn safe_join(base: &Path, relative: &Path) -> Result<PathBuf> {
     let mut joined = base.to_path_buf();
     for component in relative.components() {
         match component {
@@ -674,7 +690,7 @@ fn safe_join(base: &Path, relative: &Path) -> Result<PathBuf> {
     Ok(joined)
 }
 
-fn secure_destination(base: &Path, relative: &Path) -> Result<PathBuf> {
+pub(crate) fn secure_destination(base: &Path, relative: &Path) -> Result<PathBuf> {
     reject_symlink_base(base)?;
     let destination = safe_join(base, relative)?;
     reject_symlink_parents(base, relative, "project output")?;
@@ -729,7 +745,7 @@ fn reject_symlink_parents(base: &Path, relative: &Path, operation: &str) -> Resu
     Ok(())
 }
 
-fn remove_existing(path: &Path) -> Result<()> {
+pub(crate) fn remove_existing(path: &Path) -> Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
             std::fs::remove_dir_all(path)
@@ -1043,6 +1059,7 @@ mod tests {
             workdir: &workdir,
             resolved: &[PathBuf::from("target/app")],
             existing: &[],
+            cache_root: tmp.path(),
         })
         .unwrap();
 
@@ -1069,6 +1086,7 @@ mod tests {
             workdir: &workdir,
             resolved: &[],
             existing: &[],
+            cache_root: tmp.path(),
         })
         .unwrap();
         assert!(!workdir.join("target/app").exists());
@@ -1093,6 +1111,7 @@ mod tests {
             workdir: &workdir,
             resolved: &[PathBuf::from("dist")],
             existing: &[PathBuf::from("dist")],
+            cache_root: tmp.path(),
         })
         .unwrap();
 
@@ -1123,6 +1142,7 @@ mod tests {
             workdir: &workdir,
             resolved: &[PathBuf::from("dist")],
             existing: &[PathBuf::from("dist")],
+            cache_root: tmp.path(),
         })
         .unwrap();
         assert_eq!(
@@ -1146,6 +1166,7 @@ mod tests {
             workdir: &workdir,
             resolved: &[PathBuf::from("out")],
             existing: &[PathBuf::from("out")],
+            cache_root: tmp.path(),
         })
         .unwrap();
         assert_eq!(fs::read_to_string(workdir.join("out")).unwrap(), "fresh");
@@ -1165,6 +1186,7 @@ mod tests {
             workdir: &workdir,
             resolved: &[],
             existing: &[PathBuf::from("stale.txt")],
+            cache_root: tmp.path(),
         })
         .unwrap();
 
@@ -1249,6 +1271,7 @@ mod tests {
     #[cfg(unix)]
     fn projected(exec_root: &Path, target: &str) -> Result<()> {
         let workdir = TempDir::new().unwrap();
+        let cache = TempDir::new().unwrap();
         fs::create_dir_all(exec_root.join("out/inner")).unwrap();
         std::os::unix::fs::symlink(target, exec_root.join("out/inner/link")).unwrap();
         project_outputs(ProjectOutputs {
@@ -1256,6 +1279,7 @@ mod tests {
             workdir: workdir.path(),
             resolved: &[PathBuf::from("out")],
             existing: &[],
+            cache_root: cache.path(),
         })?;
         assert_eq!(
             fs::read_link(workdir.path().join("out/inner/link")).unwrap(),
