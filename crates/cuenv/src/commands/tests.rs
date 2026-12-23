@@ -20,6 +20,7 @@ async fn test_execute_env_print_fails_on_invalid_path() {
             package: "test-package".to_string(),
             format: "json".to_string(),
             environment: None,
+            consumer: None,
         })
         .await;
 
@@ -39,6 +40,7 @@ async fn test_command_enum_variants() {
         package: "test-pkg".to_string(),
         format: "yaml".to_string(),
         environment: Some("production".to_string()),
+        consumer: None,
     };
 
     if let Command::EnvPrint {
@@ -46,6 +48,7 @@ async fn test_command_enum_variants() {
         package,
         format,
         environment,
+        ..
     } = env_cmd
     {
         assert_eq!(path, "/test/path");
@@ -70,6 +73,7 @@ async fn test_command_debug_trait() {
         package: "pkg".to_string(),
         format: "json".to_string(),
         environment: None,
+        consumer: None,
     };
     let debug_str = format!("{cmd:?}");
     assert!(debug_str.contains("EnvPrint"));
@@ -91,6 +95,7 @@ async fn test_command_clone_trait() {
         package: "test".to_string(),
         format: "toml".to_string(),
         environment: Some("dev".to_string()),
+        consumer: None,
     };
     let cloned = original.clone();
 
@@ -99,6 +104,7 @@ async fn test_command_clone_trait() {
         package,
         format,
         environment,
+        ..
     } = cloned
     {
         assert_eq!(path, "/test");

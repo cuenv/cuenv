@@ -48,6 +48,7 @@ pub use cuenv_manifest::lockfile;
 pub mod manifest;
 pub mod module;
 pub mod paths;
+pub mod pulls;
 pub mod rules;
 pub mod runtime;
 pub mod scripts;

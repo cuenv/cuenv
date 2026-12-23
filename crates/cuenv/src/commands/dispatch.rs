@@ -158,12 +158,14 @@ impl CommandExecutor {
                 package,
                 format,
                 environment,
+                consumer,
             } => {
                 self.run_command(handler::EnvPrintHandler {
                     path,
                     package,
                     format,
                     environment,
+                    consumer,
                 })
                 .await
             }

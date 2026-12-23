@@ -42,6 +42,7 @@ async fn async_env_print_and_list_emit_their_results() -> Result<(), Box<dyn Err
             package: "cuenv".to_string(),
             format: "env".to_string(),
             environment: None,
+            consumer: None,
         })
         .await?;
     executor
