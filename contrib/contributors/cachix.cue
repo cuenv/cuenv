@@ -27,7 +27,7 @@ import "github.com/cuenv/cuenv/schema"
 		priority:  9
 		dependsOn: ["nix.install"]
 		provider: github: {
-			uses: "cachix/cachix-action@v17"
+			uses: "cachix/cachix-action@v18"
 			with: {
 				name:      "${CACHIX_CACHE_NAME}"
 				authToken: "${CACHIX_AUTH_TOKEN}"

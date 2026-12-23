@@ -53,9 +53,9 @@ on:
     - schema/infisical.cue
     - schema/infrastructure.cue
     - schema/onepassword.cue
-    - schema/policy.cue
     - schema/release.cue
     - schema/runtime.cue
+    - schema/scoped.cue
     - schema/secrets.cue
     - schema/services.cue
     - schema/shell.cue

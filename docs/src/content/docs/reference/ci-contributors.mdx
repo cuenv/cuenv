@@ -190,7 +190,7 @@ of these sets; add them next to the set you use.
 - **CUE id:** `nix` (task `nix.install`) · **Compiled IR id:** `cuenv:contributor:nix.install`
 - **Stage:** Bootstrap (priority **2**)
 - **Activates when:** it is included in `ci.contributors`, regardless of runtime
-- **GitHub Action:** `cachix/install-nix-action@v31`, installing upstream Nix 2.31.2
+- **GitHub Action:** `cachix/install-nix-action@v32`, installing upstream Nix 2.31.2
 - **Token permissions:** no OIDC requirement
 
 ```cue
@@ -263,7 +263,7 @@ and [`examples/ci-cuenv-homebrew`](https://github.com/cuenv/cuenv/tree/main/exam
 - **Stage:** Bootstrap (priority **9**)
 - **Activates when:** `ci.provider.github.cachix` is configured (`providerConfig: ["github.cachix"]`)
 - **Dependencies:** `nix.install`
-- **GitHub Action:** `cachix/cachix-action@v17`
+- **GitHub Action:** `cachix/cachix-action@v18`
 
 Configure the cache under `ci.provider.github.cachix` exactly as in the example:
 
@@ -733,13 +733,17 @@ project's services; script-only services have no primary program. Set
 `hasService` to `true` to require at least one service or `false` to require
 none. Setting `always` to `false` disables the contributor; `true` leaves
 any other conditions in effect.
-`secretsProvider` reads the pipeline environment's variables and those of the
-contexts that can be active for the run: a project pipeline runs tasks, so a
-context whose `#When` sets `infrastructure` to an action never counts, while an
-infrastructure plan or apply workflow counts only contexts that can serve an
-infrastructure action, plus the project's `infrastructure` configuration (its
-state credentials). A project whose `infrastructure.cue` reads Infisical
-therefore logs in to Infisical only in its plan and apply workflows.
+`secretsProvider` reads what the job can receive. A project pipeline reads the
+`env` of the tasks it runs (and what they depend on, not the project's other
+tasks); an infrastructure plan or apply workflow reads the project's
+`infrastructure` configuration (its `env` and state credentials). A
+`schema.#Scoped` value counts through its `default`, the key of the pipeline's
+`environment`, and the keys of contexts that can be active for that consumer: a
+context whose `#When` sets `infrastructure` to an action never counts for a
+task, and one that needs `infrastructure: null` never counts for an
+infrastructure workflow. A pull request job therefore never logs in for a
+secret only an apply can read, and a project whose `infrastructure.cue` reads
+Infisical logs in to Infisical only in its plan and apply workflows.
 
 ## Writing a custom contributor
 
