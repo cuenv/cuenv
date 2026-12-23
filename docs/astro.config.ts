@@ -32,6 +32,7 @@ const nimbusConfig = defineNimbusConfig({
           { label: "Install cuenv", link: "/how-to/install/" },
           { label: "Editor setup", link: "/how-to/editor-setup/" },
           { label: "Configure a project", link: "/how-to/configure-a-project/" },
+          { label: "Migrate to 1.0", link: "/how-to/migrate-to-1-0/" },
           { label: "Run tasks", link: "/how-to/run-tasks/" },
           { label: "Run services", link: "/how-to/services/" },
           { label: "Manage infrastructure", link: "/how-to/infrastructure/" },
