@@ -175,6 +175,28 @@ fn an_infrastructure_limit_that_cannot_be_kept_is_not_migrated() {
 }
 
 #[test]
+fn a_context_cell_limited_to_an_environment_is_not_migrated() {
+    let source = "package cuenv\n\nname: \"app\"\n\ncontexts: workload: {infrastructure: null}\n\nenv: {\n\tcontext: workload: environment: production: CLOUDFLARE_API_TOKEN: \"op://vault/token\"\n}\n\ntasks: build: {command: \"make\"}\n";
+    let dir = module(&[("env.cue", source)]);
+    let outcome = run(&dir, DryRun::No);
+    assert!(outcome.incomplete);
+    assert!(
+        outcome.report.contains("NOT MIGRATED: env.cue:8:"),
+        "{}",
+        outcome.report
+    );
+    assert!(
+        outcome.report.contains("`#When` has no `environment` fact"),
+        "{}",
+        outcome.report
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("env.cue")).expect("env.cue"),
+        source
+    );
+}
+
+#[test]
 fn a_second_run_has_nothing_to_do() {
     let dir = module(&[("env.cue", OLD_PROJECT)]);
     run(&dir, DryRun::No);
