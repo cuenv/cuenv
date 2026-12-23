@@ -172,8 +172,7 @@ file from the workspace when the key still matches; a task reading an install's
 real Bun isolated install). A directory staged from the store shares the store's read-only blobs by hard
 link, with a post-run check that evicts a blob a task wrote through. A link in a walked input whose destination is not an input is now an error for
 a task in an execution root. Linux stages by reflink first where the file system supports it (the hand-written `reflink` workflow
-loop-mounts xfs with reflink support and runs the store's clone test there). Not yet done: clonefile on macOS and a
-hermetic built-in Bun install.
+loop-mounts xfs with reflink support and runs the store's clone test there). macOS clones with `clonefile` (compiled and linted for darwin, not yet run on APFS). Measured on a loop-mounted xfs with reflinks: restoring 8 files of 256 MiB takes about 3 s copied and 0.25 ms cloned, and 20,000 files of 16 KiB take about 2 s copied and 0.55 s cloned; on ext4 a clone-enabled restore costs the same as a copy because the store remembers which device pairs refused. Not yet done: a hermetic built-in Bun install.
 **F15** *[fixed in phase 0]* — Neither the `Action` nor the `Command` blob was
 stored, so a cache miss could not be explained or diffed against the
 previous run.

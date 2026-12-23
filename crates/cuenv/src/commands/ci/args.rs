@@ -40,6 +40,15 @@ pub struct CiArgs {
     #[arg(long, value_name = "REF")]
     pub from: Option<String>,
 
+    /// How task output is printed, for every task of the run.
+    ///
+    /// `stream` prints each line as the task writes it, `buffer` prints a
+    /// task's output together when it ends, `onFailure` does that only for
+    /// a task that failed, and `none` prints nothing. It wins over a task's
+    /// own `outputStyle`.
+    #[arg(long = "output-style", value_name = "STYLE", value_parser = clap::value_parser!(cuenv_events::OutputStyle))]
+    pub output_style: Option<cuenv_events::OutputStyle>,
+
     /// Show what would be executed without running.
     #[arg(long)]
     pub dry_run: bool,
@@ -307,6 +316,7 @@ mod tests {
             output: None,
             jobs: 0,
             from: None,
+            output_style: None,
             dry_run: false,
             plan_format: None,
             environment: None,

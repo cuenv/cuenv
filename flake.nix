@@ -507,6 +507,8 @@
             --invariants safety
           quint verify service_session.qnt --backend=tlc --tlc-config=tlc.json \
             --invariants safety
+          quint verify task_cleanup.qnt --backend=tlc --tlc-config=tlc.json \
+            --invariants safety
           quint verify task_locks.qnt --backend=tlc --tlc-config=tlc.json \
             --invariants safety
           quint verify vcs_sync.qnt --backend=tlc --tlc-config=tlc.json \
