@@ -35,6 +35,7 @@ impl<'task_handler> TaskHandler<'task_handler> {
             dry_run,
             affected,
             from,
+            graph,
             task_args,
         } = command
         else {
@@ -89,6 +90,9 @@ impl<'task_handler> TaskHandler<'task_handler> {
         }
         if affected || from.is_some() {
             request = request.with_affected(from);
+        }
+        if let Some(options) = graph {
+            request = request.with_graph(options);
         }
 
         Ok(Self { request })
