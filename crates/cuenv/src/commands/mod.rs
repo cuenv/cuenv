@@ -35,6 +35,8 @@ pub mod info;
 pub mod infrastructure;
 /// View service logs.
 pub mod logs;
+/// Rewrite 0.x configuration for the current schema.
+pub mod migrate;
 mod module_evaluation;
 mod module_utils;
 /// List running services and their status.
