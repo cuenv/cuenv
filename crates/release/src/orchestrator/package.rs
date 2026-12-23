@@ -110,7 +110,8 @@ impl ReleaseOrchestrator {
     /// Each binary also gets a `<name>-<target>.sha256` file in the output
     /// directory (`<digest>  <name>-<target>`, the format `sha256sum -c` and
     /// `shasum -a 256 -c` read), which the GitHub backend uploads beside it.
-    /// A dry run writes nothing.
+    /// They are written in a dry run too, so the dry run lists what the real
+    /// run uploads; they are build output, not a publish.
     pub(super) fn load_prebuilt_artifacts(&self, dir: &Path) -> Result<Vec<PackagedArtifact>> {
         let mut artifacts = Vec::new();
         for target in &self.config.targets {
@@ -131,10 +132,13 @@ impl ReleaseOrchestrator {
                 .config
                 .output_dir
                 .join(format!("{archive_name}.sha256"));
-            if !self.config.dry_run.is_dry_run() {
-                self.ensure_output_dir()?;
-                ArtifactBuilder::write_checksum_file(&checksum_path, &sha256, &archive_name)?;
-            }
+            std::fs::create_dir_all(&self.config.output_dir).map_err(|e| {
+                Error::artifact(
+                    format!("Failed to create output directory: {e}"),
+                    Some(self.config.output_dir.clone()),
+                )
+            })?;
+            ArtifactBuilder::write_checksum_file(&checksum_path, &sha256, &archive_name)?;
             artifacts.push(PackagedArtifact {
                 target: *target,
                 checksum_path,
