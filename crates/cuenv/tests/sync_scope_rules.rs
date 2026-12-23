@@ -420,11 +420,13 @@ fn assert_cuenv_download_is_verified(workflow: &str) {
         workflow.contains(r#"shasum -a 256 -c "$cuenv_asset.sha256""#),
         "{workflow}"
     );
-    let verify = workflow.find("sha256sum -c").expect("verification step");
-    let install = workflow
-        .find(r#"install -m 0755 "$cuenv_tmp/$cuenv_asset" /usr/local/bin/cuenv"#)
-        .expect("install step");
-    assert!(verify < install, "installs before verifying: {workflow}");
+    let verify = workflow.find("sha256sum -c");
+    let install =
+        workflow.find(r#"install -m 0755 "$cuenv_tmp/$cuenv_asset" /usr/local/bin/cuenv"#);
+    assert!(
+        matches!((verify, install), (Some(verified), Some(installed)) if verified < installed),
+        "the binary must be verified before it is installed: {workflow}"
+    );
 }
 
 #[test]
