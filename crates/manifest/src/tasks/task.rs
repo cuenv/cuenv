@@ -9,6 +9,7 @@ use super::capture_types::TaskCapture;
 use super::dependency::TaskDependency;
 use super::hermetic::{Hermetic, Sandbox};
 use super::inputs::{Input, InputPattern, SourceLocation, TaskDirectory, TaskOutput};
+use super::output_style::OutputStyle;
 use super::params::TaskParams;
 use super::retry::RetryConfig;
 use super::script_file::ScriptFile;
@@ -130,6 +131,14 @@ pub struct Task {
     #[serde(default)]
     pub description: Option<String>,
 
+    /// How the CLI prints this task's output; `--output-style` overrides it.
+    #[serde(
+        default,
+        rename = "outputStyle",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub output_style: Option<OutputStyle>,
+
     /// Task parameter definitions for CLI arguments
     #[serde(default)]
     pub params: Option<TaskParams>,
@@ -229,6 +238,8 @@ impl<'de> serde::Deserialize<'de> for Task {
             cache: Option<TaskCachePolicy>,
             #[serde(default)]
             description: Option<String>,
+            #[serde(default, rename = "outputStyle")]
+            output_style: Option<OutputStyle>,
             #[serde(default)]
             params: Option<TaskParams>,
             #[serde(default)]
@@ -289,6 +300,7 @@ impl<'de> serde::Deserialize<'de> for Task {
             outputs: helper.outputs,
             cache: helper.cache,
             description: helper.description,
+            output_style: helper.output_style,
             params: helper.params,
             labels: helper.labels,
             timeout: helper.timeout,
@@ -322,6 +334,7 @@ impl Default for Task {
             outputs: vec![],
             cache: None,
             description: None,
+            output_style: None,
             params: None,
             labels: vec![],
             timeout: None,

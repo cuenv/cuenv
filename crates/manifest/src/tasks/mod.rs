@@ -18,6 +18,7 @@ mod group;
 mod hermetic;
 mod inputs;
 mod node;
+mod output_style;
 mod params;
 mod resolver;
 mod retry;
@@ -35,6 +36,7 @@ pub use inputs::{
     TaskDirectory, TaskDirectoryBase, TaskOutput, anchored_path_problem, literal_path_prefix,
 };
 pub use node::{TaskNode, Tasks};
+pub use output_style::OutputStyle;
 pub use params::{ParamDef, ParamType, ResolvedArgs, TaskParams};
 pub use retry::RetryConfig;
 pub use script_file::ScriptFile;

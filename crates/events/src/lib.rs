@@ -49,6 +49,7 @@ mod event_redaction;
 pub mod layer;
 mod macros;
 pub mod metadata;
+pub mod output_style;
 pub mod redacting_writer;
 pub mod redaction;
 pub mod renderers;
@@ -68,6 +69,10 @@ pub use event::{
 };
 pub use layer::CuenvEventLayer;
 pub use metadata::{MetadataContext, correlation_id, set_correlation_id};
+pub use output_style::{
+    OutputBlock, OutputBuffers, OutputLine, OutputStyle, OutputStyles, TaskOutcome,
+    enable_output_styles, force_output_style, set_task_output_style,
+};
 pub use redacting_writer::{LogFormat, RedactingStderr, RedactingWriter};
 pub use redaction::{
     REDACTED_PLACEHOLDER, redact, redact_cow, redact_free_form_json_text, redact_json_text,
@@ -75,6 +80,7 @@ pub use redaction::{
 };
 #[cfg(feature = "spinner")]
 pub use renderers::SpinnerRenderer;
+pub use renderers::cli::wait_for_cli_renderer;
 pub use renderers::{CliRenderer, JsonRenderer};
 
 #[cfg(test)]

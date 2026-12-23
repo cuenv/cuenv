@@ -471,6 +471,11 @@ async fn run(policy: RunPolicy, events: Option<TaskEvents>) -> i32 {
                 let registry = cuenv_task_exec::global_registry();
                 registry.terminate_all(std::time::Duration::from_secs(5)).await;
 
+                // Output the renderer holds until its task ends is printed
+                // now: an interrupted run must not lose it.
+                cuenv_events::emit_shutdown!();
+                cuenv_events::wait_for_cli_renderer(std::time::Duration::from_secs(2)).await;
+
                 // Clean up terminal state to prevent escape sequence garbage
                 cleanup_terminal();
                 return EXIT_INTERRUPTED;
@@ -737,7 +742,12 @@ async fn initialize_cli_and_tracing() -> Result<InitResult, CliError> {
         drop(receiver);
         None
     } else {
-        // CLI mode: pretty-print events to terminal
+        // CLI mode: pretty-print events to terminal. Only here do tasks
+        // choose how their output is printed.
+        cuenv_events::enable_output_styles();
+        if let Some(style) = requested_output_style(&cli) {
+            cuenv_events::force_output_style(style);
+        }
         let renderer = CliRenderer::new();
         Some(tokio::spawn(async move {
             renderer.run(receiver).await;
@@ -748,6 +758,15 @@ async fn initialize_cli_and_tracing() -> Result<InitResult, CliError> {
         cli,
         renderer_handle,
     })
+}
+
+/// The `--output-style` of the command, if it has the flag and it was given.
+const fn requested_output_style(cli: &cli::Cli) -> Option<cuenv_events::OutputStyle> {
+    match &cli.command {
+        Some(cli::Commands::Task { output_style, .. }) => *output_style,
+        Some(cli::Commands::Ci(args)) => args.output_style,
+        _ => None,
+    }
 }
 
 /// Where JSON events go in `--json` mode.
