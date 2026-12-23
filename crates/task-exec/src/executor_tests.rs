@@ -851,6 +851,132 @@ async fn test_execute_group_respects_max_concurrency() {
     assert!(!tmp.path().join("violation").exists());
 }
 
+fn shell_task(script: &str, depends_on: &[&str]) -> TaskNode {
+    TaskNode::Task(Box::new(Task {
+        command: "sh".to_string(),
+        args: vec!["-c".to_string(), script.to_string()],
+        depends_on: depends_on
+            .iter()
+            .map(|name| TaskDependency::from_name(*name))
+            .collect(),
+        // The children share the project directory, so a file one writes is
+        // there for the next.
+        hermetic: Hermetic::Enabled(false),
+        ..Default::default()
+    }))
+}
+
+fn group_of(children: Vec<(&str, TaskNode)>) -> TaskNode {
+    TaskNode::Group(TaskGroup {
+        type_: "group".to_string(),
+        depends_on: Vec::new(),
+        max_concurrency: None,
+        description: None,
+        children: children
+            .into_iter()
+            .map(|(name, node)| (name.to_string(), node))
+            .collect(),
+    })
+}
+
+fn group_executor(root: &Path) -> TaskExecutor {
+    group_executor_with(root, ExecutorConfig::default())
+}
+
+fn group_executor_continuing(root: &Path) -> TaskExecutor {
+    group_executor_with(
+        root,
+        ExecutorConfig {
+            continue_on_error: true,
+            ..ExecutorConfig::default()
+        },
+    )
+}
+
+fn group_executor_with(root: &Path, base: ExecutorConfig) -> TaskExecutor {
+    TaskExecutor::new(ExecutorConfig {
+        environment: host_path_environment(),
+        capture_output: OutputCapture::Capture,
+        project_root: root.to_path_buf(),
+        ..base
+    })
+}
+
+#[tokio::test]
+async fn a_group_child_waits_for_the_sibling_it_depends_on() {
+    let tmp = TempDir::new().unwrap();
+    let group = group_of(vec![
+        ("slow", shell_task("sleep 0.3; echo built > marker", &[])),
+        ("after", shell_task("cat marker", &["g.slow"])),
+    ]);
+
+    let results = group_executor(tmp.path())
+        .execute_node("g", &group, &Tasks::new())
+        .await
+        .expect("`after` runs once `slow` has written the marker");
+
+    assert_eq!(results.len(), 2);
+    let after = results.iter().find(|r| r.name == "g.after").unwrap();
+    assert_eq!(after.stdout.trim(), "built");
+}
+
+#[tokio::test]
+async fn a_group_child_that_depends_on_a_sibling_inside_a_sibling_group_waits_too() {
+    let tmp = TempDir::new().unwrap();
+    let group = group_of(vec![
+        (
+            "build",
+            group_of(vec![(
+                "slow",
+                shell_task("sleep 0.3; echo built > marker", &[]),
+            )]),
+        ),
+        ("after", shell_task("cat marker", &["g.build.slow"])),
+    ]);
+
+    group_executor(tmp.path())
+        .execute_node("g", &group, &Tasks::new())
+        .await
+        .expect("`after` waits for a task inside the sibling group");
+}
+
+#[tokio::test]
+async fn a_group_child_is_skipped_when_the_sibling_it_depends_on_failed() {
+    let tmp = TempDir::new().unwrap();
+    let group = group_of(vec![
+        ("broken", shell_task("exit 3", &[])),
+        ("after", shell_task("touch ran", &["g.broken"])),
+        ("independent", shell_task("echo fine", &[])),
+    ]);
+
+    let results = group_executor_continuing(tmp.path())
+        .execute_node("g", &group, &Tasks::new())
+        .await
+        .expect("continue-on-error returns the results");
+
+    assert!(!tmp.path().join("ran").exists(), "a dependent never runs");
+    let names: Vec<&str> = results.iter().map(|r| r.name.as_str()).collect();
+    assert!(names.contains(&"g.broken") && names.contains(&"g.independent"));
+    assert!(!names.contains(&"g.after"));
+    assert!(results.iter().any(|r| !r.success && r.name == "g.broken"));
+}
+
+#[tokio::test]
+async fn a_group_whose_children_depend_on_each_other_in_a_cycle_is_an_error() {
+    let tmp = TempDir::new().unwrap();
+    let group = group_of(vec![
+        ("a", shell_task("true", &["g.b"])),
+        ("b", shell_task("true", &["g.a"])),
+    ]);
+
+    let error = group_executor(tmp.path())
+        .execute_node("g", &group, &Tasks::new())
+        .await
+        .expect_err("a cycle can never start");
+
+    assert!(error.to_string().contains("cycle"), "{error}");
+}
+
 #[tokio::test]
 async fn execute_graph_continue_on_error_skips_dependents() {
     let tmp = TempDir::new().unwrap();
