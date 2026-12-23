@@ -1146,3 +1146,73 @@ fn test_contributor_secrets_provider_counts_a_pulled_scoped_secret_for_its_envir
     staging.pipeline.environment = Some("staging".to_string());
     assert!(!compiler.cue_contributor_is_active(&contributor, &staging));
 }
+
+fn context_when(fact: &str, value: serde_json::Value) -> cuenv_core::context::When {
+    cuenv_core::context::When(serde_json::Map::from_iter([(fact.to_string(), value)]))
+}
+
+#[test]
+fn test_a_pull_request_job_needs_no_login_for_an_apply_only_secret() {
+    // `apply` is a context of infrastructure applies: a task never sees it, so
+    // a pull request job has no reason to log in to 1Password for it.
+    let (mut project, ir) = project_pulling(serde_json::json!({
+        "TOKEN": {
+            "cuenvScopedVar": true,
+            "default": "read-only",
+            "apply": {"resolver": "onepassword", "ref": "op://vault/item/field"},
+        },
+    }));
+    project.contexts.insert(
+        "apply".to_string(),
+        context_when("infrastructure", serde_json::json!("apply")),
+    );
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    assert!(!Compiler::new(project).cue_contributor_is_active(&contributor, &ir));
+}
+
+fn project_with_scoped_infrastructure_token() -> Project {
+    let mut project = Project::new("test");
+    project.contexts.insert(
+        "workload".to_string(),
+        context_when("infrastructure", serde_json::Value::Null),
+    );
+    project.contexts.insert(
+        "apply".to_string(),
+        context_when("infrastructure", serde_json::json!("apply")),
+    );
+    project.infrastructure = Some(serde_json::json!({
+        "env": {
+            "TOKEN": {
+                "cuenvScopedVar": true,
+                "workload": {"resolver": "onepassword", "ref": "op://vault/workload/token"},
+                "default": "plain",
+            },
+        },
+    }));
+    project
+}
+
+#[test]
+fn test_infrastructure_workflows_skip_a_secret_only_a_context_that_cannot_apply_holds() {
+    // `workload` needs `infrastructure: null`, which an infrastructure action
+    // never has, so the workflow cannot receive that arm.
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    let compiler = infrastructure_compiler(project_with_scoped_infrastructure_token());
+    assert!(!compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
+}
+
+#[test]
+fn test_infrastructure_workflows_log_in_for_a_context_they_can_have() {
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    let mut project = project_with_scoped_infrastructure_token();
+    project.infrastructure = Some(serde_json::json!({
+        "env": {
+            "TOKEN": {
+                "cuenvScopedVar": true,
+                "apply": {"resolver": "onepassword", "ref": "op://vault/apply/token"},
+            },
+        },
+    }));
+    let compiler = infrastructure_compiler(project);
+    assert!(compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
+}

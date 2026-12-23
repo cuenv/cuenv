@@ -17,6 +17,11 @@ struct InfoSyncRequest {
     meta: bool,
 }
 
+struct AuditSyncRequest {
+    path: Option<String>,
+    package: String,
+}
+
 struct EnvStatusSyncRequest {
     path: String,
     package: String,
@@ -71,6 +76,9 @@ pub fn execute_sync_command(command: Command, json_format: OutputFormat) -> Resu
             },
             json_format,
         ),
+        Command::Audit { path, package } => {
+            execute_audit_command(AuditSyncRequest { path, package }, json_format)
+        }
         Command::ShellInit { shell } => execute_shell_init_command(shell, json_format),
         Command::ShellSession { current } => print_enveloped_or_text(
             JsonEnvelopeField::Result,
@@ -100,6 +108,12 @@ pub fn execute_sync_command(command: Command, json_format: OutputFormat) -> Resu
         }
         Command::SecretsSetup { provider } => commands::secrets::execute_secrets_setup(provider),
         Command::ToolsList => commands::tools::execute_tools_list(),
+        Command::MigrateEnv {
+            path,
+            package,
+            dry_run,
+            schema,
+        } => execute_migrate_env_command(&path, package, dry_run, schema),
         Command::Fmt {
             path,
             package,
@@ -126,6 +140,28 @@ pub fn execute_sync_command(command: Command, json_format: OutputFormat) -> Resu
             "Internal error: async command reached sync path",
         )),
     }
+}
+
+fn execute_migrate_env_command(
+    path: &str,
+    package: String,
+    dry_run: cuenv_core::DryRun,
+    schema: Option<String>,
+) -> Result<(), CliError> {
+    let options = commands::migrate::MigrateEnvOptions {
+        path: path.into(),
+        package,
+        dry_run,
+        schema: schema.map(Into::into),
+    };
+    let outcome = commands::migrate::execute_migrate_env(&options).map_err(CliError::from)?;
+    cuenv_events::println_redacted(&outcome.report);
+    if outcome.incomplete {
+        return Err(CliError::other(
+            "some files could not be migrated; see the report above",
+        ));
+    }
+    Ok(())
 }
 
 fn execute_version_command() {
@@ -156,6 +192,29 @@ fn execute_info_command(
         }
         Err(e) => Err(CliError::eval_with_help(
             format!("Info command failed: {e}"),
+            "Check that you are in a CUE module with valid env.cue files",
+        )),
+    }
+}
+
+fn execute_audit_command(
+    request: AuditSyncRequest,
+    json_format: OutputFormat,
+) -> Result<(), CliError> {
+    let AuditSyncRequest { path, package } = request;
+    let options = commands::audit::AuditOptions {
+        path: path.as_deref(),
+        package: &package,
+        json_output: json_format.is_json(),
+    };
+
+    match commands::audit::execute_audit(options) {
+        Ok(output) => {
+            cuenv_events::print_redacted(&output);
+            Ok(())
+        }
+        Err(e) => Err(CliError::eval_with_help(
+            format!("Audit command failed: {e}"),
             "Check that you are in a CUE module with valid env.cue files",
         )),
     }

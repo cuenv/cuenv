@@ -239,10 +239,12 @@ const fn requires_async_runtime(cli: &cli::Cli) -> bool {
             // (shell prompt integration requires sub-10ms response time)
             cli::Commands::Version { .. }
             | cli::Commands::Info { .. }
+            | cli::Commands::Audit { .. }
             | cli::Commands::Completions { .. }
             | cli::Commands::Changeset { .. }
             | cli::Commands::Secrets { .. }
             | cli::Commands::Export { .. }
+            | cli::Commands::Migrate { .. }
             | cli::Commands::Fmt { .. } => false,
             cli::Commands::Shell { subcommand } => match subcommand {
                 cli::ShellCommands::Init { .. }
@@ -396,12 +398,12 @@ pub fn warn_for_schema_cli_mismatch(command: &Command) -> Result<(), CliError> {
 }
 
 fn should_precheck_schema_cli_mismatch(command: &Command) -> bool {
-    matches!(command, Command::Info { .. })
+    matches!(command, Command::Info { .. } | Command::Audit { .. })
 }
 
 fn cue_module_command_path(command: &Command) -> Option<&str> {
     match command {
-        Command::Info { path, .. } => path.as_deref().or(Some(".")),
+        Command::Info { path, .. } | Command::Audit { path, .. } => path.as_deref().or(Some(".")),
         Command::Version { .. }
         | Command::EnvRecover { .. }
         | Command::EnvPrint { .. }
@@ -417,6 +419,7 @@ fn cue_module_command_path(command: &Command) -> Option<&str> {
         | Command::Task { .. }
         | Command::Sync { .. }
         | Command::Fmt { .. }
+        | Command::MigrateEnv { .. }
         | Command::Build { .. }
         | Command::Up { .. }
         | Command::Down { .. }

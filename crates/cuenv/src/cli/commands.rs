@@ -1,6 +1,7 @@
 use super::{
-    CacheCommands, ChangesetCommands, EnvCommands, InfrastructureCommands, OutputFormat,
-    ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands, SyncCommands, ToolsCommands,
+    CacheCommands, ChangesetCommands, EnvCommands, InfrastructureCommands, MigrateCommands,
+    OutputFormat, ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands, SyncCommands,
+    ToolsCommands,
 };
 use crate::completions::task_completer;
 use clap::Subcommand;
@@ -42,6 +43,22 @@ pub enum Commands {
             help = "Include _meta source location for all values (JSON output)"
         )]
         meta: bool,
+    },
+    /// Read-only inventory of what a project can run: vars and who receives
+    /// them, tasks/services/hooks/secret resolvers/providers, and what
+    /// cuenv does by itself.
+    #[command(about = "Read-only inventory of what a project can run")]
+    Audit {
+        /// Path to a specific project to audit. If omitted, audits every project the module declares.
+        #[arg(value_name = "PATH")]
+        path: Option<String>,
+        /// Name of the CUE package to evaluate.
+        #[arg(
+            long,
+            help = "Name of the CUE package to evaluate",
+            default_value = "cuenv"
+        )]
+        package: String,
     },
     /// Environment variable operations.
     #[command(about = "Environment variable operations")]
@@ -345,6 +362,13 @@ pub enum Commands {
         #[command(subcommand)]
         subcommand: ChangesetCommands,
     },
+    /// Rewrite 0.x configuration for the current schema.
+    #[command(about = "Rewrite 0.x configuration for the current schema")]
+    Migrate {
+        /// Migration to run.
+        #[command(subcommand)]
+        subcommand: MigrateCommands,
+    },
     /// Release management operations.
     #[command(about = "Release management operations")]
     Release {
@@ -615,6 +639,7 @@ impl Commands {
         match self {
             // Commands with explicit --package parameter
             Self::Info { package, .. }
+            | Self::Audit { package, .. }
             | Self::Task { package, .. }
             | Self::Exec { package, .. }
             | Self::Fmt { package, .. }
@@ -668,6 +693,7 @@ impl Commands {
             },
 
             Self::Infrastructure { subcommand } => subcommand.package(),
+            Self::Migrate { subcommand } => subcommand.package(),
 
             // Commands that don't use CUE evaluation or have no package param
             Self::Version { .. }
