@@ -62,6 +62,11 @@ cargo test -p rscue-conformance --release --test milestone_a -j 1 -- --nocapture
 cargo test -p rscue-conformance --release --test milestone_b -j 1 -- --nocapture
 cargo test -p rscue-conformance --release --test cue_issues_perf -j 1 -- --nocapture --test-threads=1
 
+# Closedness differential corpus (812 cases, expectations from stock `cue` v0.18.0; the Rust test needs no `cue`)
+cargo test -p rscue-evaluator --test closedness_differential -j 1
+python3 -I scripts/closedness_corpus.py check --cue /path/to/cue   # re-verifies the committed expectations against stock cue
+python3 -I scripts/closedness_corpus.py generate --cue /path/to/cue # after adding cases to the script
+
 # Criterion benchmark suites (smoke check with `-- --test`, full run with `-- --noplot`)
 cargo bench -p rscue-conformance --bench cue_baseline -j 1 -- --test
 cargo bench -p rscue-conformance --bench cue_issues_perf -j 1 -- --test
@@ -90,7 +95,7 @@ All conformance baselines compare against `/go/bin/cue` (`v0.18.0`) using fixtur
 - **Remaining 4 non-legacy export diffs**: `closedness_or_optional_set` (3 pre-`v0.18` embedding-sibling cases in standalone files: `export/023`, `definitions/files`, `definitions/issue370`) and `incomplete_or_disjunction` (1 cyclic mutual disjunction fixed point: `cycle/050_resolved_self-reference_cycles_with_disjunctions`).
 - **Known closedness gap (embedded definitions)**: Go `v0.18.0` leaves the nested structs of `#Def & {…}` open after the unification (`(#A & {}).t & #G`); rscue does the same (`Vertex::open_after_eval`). Go also accepts `m: {#Meta}, v: m.meta & {extra: 1}`, `#D: {#Meta}, d: #D & {}, v: d.meta & {extra: 1}` and `{#Meta}.meta & {extra: 1}`, which rscue still rejects; nothing in cuenv's schema or in Rawkode Academy or Waddle needs them.
 - **Known closedness gap (combined definitions)**: `#P: {s: {a: 1, b: 2}}, #Q: {s: {a: 1}}, x: #P & #Q` is an error in Go `v0.18.0` (`x.s.b: field not allowed`); rscue accepts it, because both operands of `&` share one closed group.
-  - The same gap is reachable through a disjunction, not just a plain `&`, once an open definition is unified in: `#Closed: close({a: true, b!: string}); #Scoped: {c: true, [!~"^(a|c)$"]: string}; #T: #Closed | #Scoped; #Good: {...}; y: #Good & {v: #T & {a: true, b: "x"}}; check: y.v & {c: true, ...}`. Go `v0.18.0` rejects `check` (`check.a: field not allowed; check.c: field not allowed`, an empty disjunction); rscue picks the `#Closed` branch and merges both disjuncts' fields into `check`. Without the `#Good`-style open-definition wrapper around `y`, rscue already agrees with Go and rejects it; the wrapper is what lets the closed group escape. This is what `schema.#InfrastructureStateToken`'s passthrough arm hit in practice (fixed in `schema/infrastructure.cue` by giving that arm the same `cuenvScopedVar?: _|_` reservation `#Secret`/`#EnvPassthrough` already carry, so the "is this scoped" test no longer depends on closedness surviving the disjunction); the underlying engine gap is still open.
+- **Closedness after `#Def & {…}`** (fixed): once a definition is unified with a struct literal, the nested structs the definition declares inline lose the closedness they inherited from it (`(#A & {}).t & {extra: 1}` with `#A: {t: {x: 1}}`), as in Go `v0.18.0`. Closedness a field owns stays: a `close(...)` call, or a reference to a definition (`#A: {t: close({x: 1})}`, `#C: close({x: 1}), #A: {t: #C}`, `#Good: {...}, y: #Good & {v: #C}`). `Vertex::open_after_eval` used to drop every closed set, so a `close(...)` value reached through an open definition accepted fields Go rejects (the repro in issue 929, where a `#Closed | #Scoped` disjunction arm lost its closedness). It now drops only the sets with `from_enclosing_def`. The disjunction was incidental, and this has nothing to do with the combined-definitions gap above. Covered by `evaluator/tests/closedness_differential.rs`.
 
 ### Detailed Benchmark Reference (`--release` vs `/go/bin/cue v0.18.0`)
 

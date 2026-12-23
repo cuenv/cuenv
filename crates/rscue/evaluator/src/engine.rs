@@ -3040,9 +3040,11 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
         && let VertexValue::Struct(ref mut st_arc) = state.arena.vertex_mut(id).value
         && (st_arc.is_closed || !st_arc.closed_sets.is_empty())
     {
+        // Only what the definition passed down is dropped. A `close(...)` call and a
+        // reference to a definition close this struct themselves, and CUE keeps that.
         let st = Arc::make_mut(st_arc);
-        st.is_closed = false;
-        st.closed_sets.clear();
+        st.closed_sets.retain(|cs| !cs.from_enclosing_def);
+        st.is_closed = !st.closed_sets.is_empty();
     }
     if state.eval_depth > 0
         && matches!(
