@@ -217,15 +217,20 @@ fn apply_task_arguments(
         return Ok(());
     }
 
-    if input.task_args.is_empty() {
-        return Ok(());
-    }
-
     let TaskNode::Task(task) = node else {
+        if input.task_args.is_empty() {
+            return Ok(());
+        }
         return Err(cuenv_core::Error::configuration(
             "Task arguments are not supported for task groups or lists".to_string(),
         ));
     };
+
+    // A task with `params` is resolved even when nothing was supplied: that is
+    // when a required argument is missing and a default has to apply.
+    if input.task_args.is_empty() && task.params.is_none() {
+        return Ok(());
+    }
 
     let resolved_args =
         crate::commands::task::arguments::resolve_task_args(task.params.as_ref(), input.task_args)?;
