@@ -370,6 +370,22 @@ tasks: {
 
 You don't construct these manually — CUE generates them when you reference a task's `stdout`, `stderr`, or `exitCode` field. See [Task Output References](/how-to/run-tasks/#task-output-references) for usage. A reference to a task of another project (through an import) is an error for the task that holds it: output references do not cross projects yet.
 
+### #ChangedFiles
+
+A task argument that becomes the files a run changed, one argument per file. See [Hand a task the files that changed](/how-to/run-tasks/#hand-a-task-the-files-that-changed).
+
+```cue
+args: ["--max-warnings=0", schema.#ChangedFiles & {filter: ["src/**/*.ts"]}]
+// exports as {cuenvChangedFiles: true, filter: ["src/**/*.ts"]}
+```
+
+**Fields:**
+
+| Field               | Type        | Required | Description                                                             |
+| ------------------- | ----------- | -------- | ----------------------------------------------------------------------- |
+| `cuenvChangedFiles` | `true`      | Yes      | Discriminator (always true)                                             |
+| `filter`            | `[...string]` | No     | Patterns, relative to the project; none means every input of the task   |
+
 ### #Input
 
 One input of a task or image: what its cache key and affected detection read.
@@ -526,7 +542,7 @@ schema.#Project & {
 | Field            | Type                                              | Required | Description                              |
 | ---------------- | ------------------------------------------------- | -------- | ---------------------------------------- |
 | `command`        | `string`                                          | No*      | Command to execute                       |
-| `args`           | `[...(string \| #TaskOutputRef)]`                 | No       | Command arguments                        |
+| `args`           | `[...(string \| #TaskOutputRef \| #ChangedFiles)]` | No       | Command arguments                        |
 | `script`         | `string`                                          | No*      | Multi-line script (alternative to cmd)   |
 | `scriptShell`    | `#ScriptShell`                                    | No       | Shell for script execution (default: bash) |
 | `shellOptions`   | `#ShellOptions`                                   | No       | POSIX shell options for `bash`/`zsh`, or `sh` with `pipefail: false` |

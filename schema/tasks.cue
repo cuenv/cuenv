@@ -52,6 +52,42 @@ package schema
 }
 
 // =============================================================================
+// Changed Files
+// =============================================================================
+
+// A task argument that becomes the files a run changed, one argument per file,
+// so a formatter or linter touches three files instead of three thousand.
+//
+//   tasks: lint: #Task & {
+//       command: "eslint"
+//       inputs:  ["src/**/*.ts"]
+//       args:    ["--max-warnings=0", #ChangedFiles & {filter: ["src/**/*.ts"]}]
+//   }
+//
+// `cuenv task lint --affected --from origin/main` runs
+// `eslint --max-warnings=0 src/a.ts src/b.ts`, and `cuenv ci` runs the same
+// argument list for the files that run changed. Without `--affected`, or when a
+// run has no base to compare with, the argument is every file the filter
+// matches among the task's inputs, so one definition works with and without
+// the flag.
+//
+// The files are those among the task's own path `inputs` that changed and
+// match `filter` (patterns relative to the task's project; none means every
+// input), as paths relative to the task's working directory, sorted. A
+// deleted file is not an input, so it is not listed. When nothing qualifies,
+// the task is skipped rather than run with no files, which most tools take to
+// mean "everything".
+//
+// The list is part of the task's arguments and so of its cache key: a cache
+// hit needs the same list. Use it for tools that judge one file at a time. A
+// type-checker or test runner given only the changed files can pass while a
+// file that imports them is broken.
+#ChangedFiles: {
+	cuenvChangedFiles: true
+	filter?: [...string]
+}
+
+// =============================================================================
 // Script Shell Configuration
 // =============================================================================
 
@@ -301,7 +337,7 @@ package schema
 
 	// Command-based execution
 	command?: string
-	args?: [...(string | #TaskOutputRef)]
+	args?: [...(string | #TaskOutputRef | #ChangedFiles)]
 
 	// Script-based execution (mutually exclusive with command)
 	script?:       string

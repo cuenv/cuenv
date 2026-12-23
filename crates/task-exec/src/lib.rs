@@ -14,6 +14,7 @@ pub mod cache;
 pub mod cache_budget;
 pub mod cache_setup;
 pub mod captures;
+pub mod changed_files;
 mod command;
 mod command_ext;
 pub mod env;
@@ -47,6 +48,7 @@ pub use cuenv_manifest::tasks::*;
 // The task-domain error stays in cuenv-core (core::Error composes it).
 pub use cuenv_core::TaskError;
 
+pub use changed_files::ChangeScope;
 pub use command_ext::TaskCommandExt;
 pub use executor::*;
 pub use graph::*;

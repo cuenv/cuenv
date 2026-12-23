@@ -12,8 +12,8 @@ pub use super::result::{TASK_FAILURE_SNIPPET_LINES, TaskResult, summarize_task_f
 use super::result::{format_failure_streams, summarize_stream};
 
 use super::{
-    ExternalTaskName, Input, Task, TaskDirectory, TaskDirectoryBase, TaskGraph, TaskGroup,
-    TaskNode, Tasks,
+    ChangeScope, ExternalTaskName, Input, Task, TaskDirectory, TaskDirectoryBase, TaskGraph,
+    TaskGroup, TaskNode, Tasks,
 };
 use async_recursion::async_recursion;
 use cuenv_core::environment::Environment;
@@ -153,6 +153,9 @@ pub struct ExecutorConfig {
     /// a task runs and what it is keyed with; `task_environments` has to
     /// supply its environment, or it runs with `environment`.
     pub external_projects: BTreeMap<String, ProjectExecution>,
+    /// The files this run changed, for tasks whose arguments take them
+    /// (`schema.#ChangedFiles`).
+    pub changed_files: ChangeScope,
 }
 
 impl Default for ExecutorConfig {
@@ -169,6 +172,7 @@ impl Default for ExecutorConfig {
             cache: None,
             sandbox_hasher_root: None,
             external_projects: BTreeMap::new(),
+            changed_files: ChangeScope::Unknown,
         }
     }
 }
@@ -318,6 +322,35 @@ impl TaskExecutor {
         let frame = self.frame_for(name, task)?;
         reject_unbound_file_references(name, task)?;
         reject_unmaterialized_mapping(name, task)?;
+
+        // A changed-files argument becomes the files themselves before
+        // anything else reads the arguments, the action key included.
+        let expanded;
+        let task = if cuenv_manifest::tasks::has_changed_files(&task.args) {
+            match self.expand_changed_files(name, task, &frame).await? {
+                super::changed_files::Expansion::Task(task) => {
+                    expanded = *task;
+                    &expanded
+                }
+                super::changed_files::Expansion::NothingChanged => {
+                    cuenv_events::emit_task_skipped!(
+                        name,
+                        cuenv_events::SkipReason::NoChangedFiles
+                    );
+                    return Ok(TaskResult {
+                        name: name.to_string(),
+                        exit_code: Some(0),
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        success: true,
+                        from_cache: false,
+                        cache_source: None,
+                    });
+                }
+            }
+        } else {
+            task
+        };
 
         // Load the base task environment before probing strict sandboxing so a
         // locked Nix runtime can derive its verified `/nix/store` closure.
@@ -647,6 +680,36 @@ impl TaskExecutor {
 
         drop(held_lock);
         Ok(result)
+    }
+
+    /// Replaces the changed-files arguments of `task` with the files.
+    async fn expand_changed_files(
+        &self,
+        name: &str,
+        task: &Task,
+        frame: &TaskFrame<'_>,
+    ) -> Result<super::changed_files::Expansion> {
+        let walker;
+        let hasher = if let Some(cache) = frame.cache {
+            super::cache::HasherRoot::of(cache)
+        } else {
+            walker = cuenv_vcs::WalkHasher::new(frame.project_root);
+            super::cache::HasherRoot {
+                hasher: &walker,
+                root: frame.project_root,
+            }
+        };
+        super::changed_files::expand(
+            &self.config.changed_files,
+            super::changed_files::ExpandRequest {
+                task_name: name,
+                task,
+                project_root: frame.project_root,
+                workdir: &Self::workdir_in(*frame, task)?,
+                hasher,
+            },
+        )
+        .await
     }
 
     /// Takes the task's lock, if it declares one, waiting for its holder.

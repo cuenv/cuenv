@@ -988,7 +988,6 @@ async fn execute_project_pipeline(
     let environment = request.environment;
     let context = request.context;
     let changes = request.changes;
-    let changed_files = changes.files();
     let provider = request.provider;
     let project_configs = request.project_configs;
     let max_parallel = request.max_parallel;
@@ -1062,7 +1061,7 @@ async fn execute_project_pipeline(
         config,
         task_names: tasks_to_run,
         environment,
-        changed_files,
+        changes,
         task_index: &task_index,
         cache_policy_override,
         hook_env: &hook_env,

@@ -292,6 +292,12 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
             has_env: false,
         },
         ExampleExpectations {
+            name: "task-changed-files",
+            min_task_count: 1, // check
+            has_hooks: false,
+            has_env: false,
+        },
+        ExampleExpectations {
             name: "task-locks",
             min_task_count: 1, // refresh
             has_hooks: false,
