@@ -7,11 +7,11 @@ import (
 	github_repository_deploy_key "registry.terraform.io/integrations/github/resources/github_repository_deploy_key"
 )
 
-// GitHub's side of cuenv/cuenv, now that Tartan (https://code.rawkode.dev) is
-// where the repository lives. GitHub keeps a read-only copy: Tartan's Mirrors
-// extension pushes main and its tags there with the deploy key below, GitHub
-// Actions still builds and releases from that copy, and nothing else may
-// change it: no issues, no pull requests.
+// GitHub's side of cuenv/cuenv, now that Tartan is where the repository lives.
+// GitHub keeps a read-only copy: Tartan's Mirrors extension pushes main and its
+// tags there with the deploy key below, GitHub Actions still builds and
+// releases from that copy, and nothing else may change it: no issues, no pull
+// requests.
 //
 // Pull requests cannot be turned off here, because the GitHub provider has no
 // argument for it yet. `cuenv task pulls.disable` does that one thing.
@@ -22,15 +22,40 @@ import (
 //   cuenv i import repository cuenv -p infrastructure/github
 //
 // The plan then shows only what this file changes: issues off and the deploy
-// key. Do not apply it before the key is the real one (see `_tartanMirrorKey`).
+// key. Before it can run, put the mirror's public key in the environment (see
+// `_tartanMirrorKey`).
 _repository: "cuenv"
 
-// The public half of the key Tartan's Mirrors extension pushes with, the one
-// named "github" in the repository's Settings on Tartan. NOT FILLED IN: the
-// Tartan project has to supply it (its mirror status shows the deploy key).
-// With this placeholder GitHub refuses the key, so the deploy key fails and
-// the repository (which waits for it) is left alone.
-_tartanMirrorKey: "REPLACE-WITH-THE-PUBLIC-KEY-OF-TARTANS-GITHUB-MIRROR"
+// Where the repository lives on Tartan, in one place: Tartan's renames and
+// moves have no redirects at first, so a move means changing this line (and
+// `cuenv sync` for anything generated from it). It only names the deploy key.
+_tartanRepository: "cuenv/cuenv"
+_tartanHost:       "code.rawkode.dev"
+
+// The public key Tartan's Mirrors extension pushes with: the mirror named
+// "github", shown in the repository's Settings on Tartan. Tartan keeps the key
+// through a rename or move of the repository, but deleting and recreating the
+// repository, uninstalling Mirrors or renaming the mirror makes a new key, and
+// then the deploy key here has to change with it. There is no URL to read it
+// from yet, so it is passed in:
+//
+//   TARTAN_MIRROR_PUBLIC_KEY='ssh-ed25519 AAAA...' cuenv i plan -p infrastructure/github
+//
+// It is a secret of the command kind so that nothing runs without it: if the
+// variable is empty, unset or not an SSH public key, resolving it fails and the
+// command stops. cuenv shows only the exit status; the check is in the command.
+// (Verified here as a shell script. Not yet run through the engine, which also
+// needs `op` for the state credentials.)
+_tartanMirrorKey: schema.#ExecSecret & {
+	command: "sh"
+	args: ["-c", """
+		key="${TARTAN_MIRROR_PUBLIC_KEY:-}"
+		case "$key" in
+		ssh-* | ecdsa-* | sk-*) printf '%s' "$key" ;;
+		*) echo 'TARTAN_MIRROR_PUBLIC_KEY must be the public key of the Tartan mirror named github' >&2; exit 1 ;;
+		esac
+		"""]
+}
 
 infrastructure: {
 	// The cuenv-state R2 bucket, shared with cuenv.dev and Rawkode Academy.
@@ -88,7 +113,7 @@ infrastructure: {
 		mirror_key: github_repository_deploy_key.#Resource & {
 			configuration: {
 				repository: _repository
-				title:      "Tartan mirror (github)"
+				title:      "Tartan mirror of \(_tartanHost)/\(_tartanRepository)"
 				key:        _tartanMirrorKey
 				read_only:  false
 			}

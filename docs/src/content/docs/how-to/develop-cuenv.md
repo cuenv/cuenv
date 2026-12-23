@@ -138,11 +138,14 @@ How `env.cue` is organised:
   from it. The project turns issues off, adds the mirror's deploy key and pins every other
   repository setting to its current value, with `archive_on_destroy` so a destroy archives
   the repository instead of deleting it. State is in the same `cuenv-state` bucket, and the
-  provider token is your own `gh auth token`. Do not apply it until all of these hold:
-  the deploy key in `infrastructure.cue` is the real public key of Tartan's `github` mirror
-  (the file carries a placeholder, which GitHub refuses, and the repository change waits for
-  the key), Tartan's `main` has caught up with GitHub's `main` so the fast-forward mirror can
-  push, and the open pull requests and issues on GitHub have moved. Adopt the repository once
+  provider token is your own `gh auth token`. The mirror's public key comes from Tartan
+  (the mirror named `github`, in the repository's Settings there) through
+  `TARTAN_MIRROR_PUBLIC_KEY`, read by a command that fails when it is
+  empty or not an SSH public key, so the secret cannot resolve. A deleted and recreated repository, an uninstalled
+  Mirrors extension or a renamed mirror makes a new key. The Tartan repository path is
+  one line in `infrastructure.cue`. Do not apply it until the key is the real one, Tartan's
+  `main` has caught up with GitHub's `main` so the fast-forward mirror can push, and the
+  open pull requests and issues on GitHub have moved. Adopt the repository once
   with `cuenv i import repository cuenv -p infrastructure/github`, read the plan, then apply.
   The GitHub provider cannot turn pull requests off yet
   (integrations/terraform-provider-github#3198), so `cuenv task pulls.disable` does that
