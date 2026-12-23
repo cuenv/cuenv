@@ -1,4 +1,4 @@
-module: "github.com/cuenv/cuenv"
+module: "github.com/cuenv/cuenv@v1"
 language: {
 	version: "v0.18.0"
 }

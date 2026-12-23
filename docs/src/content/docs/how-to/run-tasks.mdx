@@ -580,7 +580,8 @@ task that does not use it.
 The `{project, task, map}` input and the `#project:task:path` shorthand were
 removed. An older pinned schema still lets them through; cuenv refuses the task
 that holds one and says what to write instead. Run `cue mod get
-github.com/cuenv/cuenv@latest` to get `outputFiles`.
+github.com/cuenv/cuenv@v1` to get `outputFiles`, and delete the old
+`github.com/cuenv/cuenv@v0` line from `deps` in `cue.mod/module.cue`.
 
 Outputs referenced through `tasks.<name>.stdout` and the like stay within their
 project: a task of `content` that reads another of its tasks' output reads

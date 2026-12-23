@@ -115,6 +115,29 @@ impl CueRegistryBackend {
         format!("v{}", version.trim_start_matches('v'))
     }
 
+    /// Checks, without a registry, that `version` is of the major version the
+    /// module path declares (`@v1`, or v0 when the path has no suffix): the
+    /// publish is refused otherwise, which a release should learn before it
+    /// is tagged.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `cue.mod/module.cue` cannot be read or the
+    /// version is of another major.
+    pub fn check_module_major(root: &Path, version: &str) -> Result<()> {
+        let declared = declared_module(&root.join("cue.mod/module.cue"))?;
+        let declared_major = declared.split_once("@v").map_or("0", |(_, major)| major);
+        let release = semver::Version::parse(version.trim_start_matches('v'))
+            .map_err(|e| backend_error(format!("`{version}` is not a semantic version: {e}")))?;
+        if release.major.to_string() == declared_major {
+            return Ok(());
+        }
+        Err(backend_error(format!(
+            "release {version} cannot be published as module `{declared}`: a module path without `@vN` is major version v0, so a {}.x release needs `@v{}` in cue.mod/module.cue",
+            release.major, release.major
+        )))
+    }
+
     fn publish_blocking(&self, ctx: &BackendContext) -> Result<PublishResult> {
         let module_cue = self.config.root.join("cue.mod/module.cue");
         let declared = declared_module(&module_cue)?;

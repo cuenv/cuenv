@@ -26,7 +26,7 @@ Common organization patterns include:
 cuenv projects use the normal CUE module dependency entry for the cuenv schema:
 
 ```cue
-deps: "github.com/cuenv/cuenv@v0": v: "v0.51.3"
+deps: "github.com/cuenv/cuenv@v1": v: "v1.0.0"
 ```
 
 `language.version` remains the CUE language version and should not be used for
@@ -37,6 +37,29 @@ dependency if present. If the schema dependency version differs from the running
 CLI version, cuenv prints a warning and continues. `cuenv sync` never updates
 `cue.mod/module.cue`; use `cue mod get github.com/cuenv/cuenv@<version>` to
 change the schema dependency.
+
+#### Moving from the 0.x schema to 1.0
+
+The cuenv module is published as `github.com/cuenv/cuenv@v1` from 1.0 on, and
+as `github.com/cuenv/cuenv@v0` before that: CUE ties a module's major version to
+its path, so 1.0.0 cannot be published under the old path. Your imports do not
+change (`import "github.com/cuenv/cuenv/schema"` resolves through `deps`). Edit
+one line in `cue.mod/module.cue`:
+
+```cue
+// before
+deps: "github.com/cuenv/cuenv@v0": v: "v0.94.0"
+// after
+deps: "github.com/cuenv/cuenv@v1": v: "v1.0.0"
+```
+
+`cue mod get github.com/cuenv/cuenv@v1` adds the `@v1` entry **next to** the
+`@v0` one instead of replacing it. With two majors and no default, plain
+`cue export` then fails with "cannot find module providing package". Delete the
+`@v0` line, or mark the `@v1` entry `default: true` while you move packages over
+one at a time. `cue mod tidy` does not remove it for you. The 0.x versions stay
+in the registry, so a repository that has not moved keeps working; cuenv prints
+its schema-version warning until it does.
 
 ### CUE Releases and Language Versions
 

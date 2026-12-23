@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn a_name_binds_to_the_imported_project_that_declares_it() {
         let schema = ImportRecord {
-            module: "github.com/cuenv/cuenv@v0".to_string(),
+            module: "github.com/cuenv/cuenv@v1".to_string(),
             package: "schema".to_string(),
             ..record("github.com/cuenv/cuenv/schema", "/cache/schema", None)
         };
