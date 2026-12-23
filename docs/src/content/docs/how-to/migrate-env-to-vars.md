@@ -117,11 +117,16 @@ rewrite was not verified; check a few consumers with
 - **A task written inline in a pipeline** (an entry of `ci.pipelines.<p>.tasks`
   that is a task struct, such as `tasks: [_t.deploy]` evaluated inside a
   definition) is a copy of the task, so the pulls written on the project's own
-  `tasks.deploy` do not reach it. When the old `env` delivered variables to
-  such a task, the command reports `NOT MIGRATED` at the file and line of the
-  `pipelines` declaration, including one in a definition the project imports.
-  Name the project's task in the pipeline instead, or pull the variables in the
-  inline task's own `env`.
+  `tasks.deploy` do not reach it. The command writes everything else, then
+  reports each such task as `INCOMPLETE: file:line: ... still needs NAME, ...`
+  at the file and line of the `pipelines` declaration (including one in a
+  definition the project imports) and exits non-zero, so a deploy is never left
+  without its token unnoticed. Finish it by hand: pull the variables in the
+  inline task's own `env` with `NAME: vars.NAME` (a shared definition can take
+  the pulls as a parameter), or name the project's task in the pipeline. Run the
+  command again: it compares each inline task with the project task it copies
+  (same `command` and `args`) and exits zero once the inline task pulls
+  everything that task does.
 - `NOT MIGRATED: file:line: reason` lines are what it will not guess: an `env`
   that is a reference rather than a struct written out, `env` inside a `let`,
   embedding or comprehension, a label that is not a plain name, a use of the whole

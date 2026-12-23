@@ -271,7 +271,14 @@ fn differences(old: &Instance, new: &Instance) -> Differences {
                         expected
                     };
                     let actual = selected(after, &chosen, new_contexts);
-                    if expected != actual {
+                    // A variable an inline pipeline task lacks is reported as
+                    // INCOMPLETE when the files are planned; a wrong value is
+                    // a failure.
+                    let lacks_only = consumer.name.starts_with("ci.pipelines.")
+                        && actual
+                            .iter()
+                            .all(|(name, value)| expected.get(name) == Some(value));
+                    if expected != actual && !lacks_only {
                         let mut text = describe(
                             consumer,
                             selection.as_deref(),

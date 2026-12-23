@@ -8,6 +8,7 @@ fn task(name: &str, command: &str) -> TaskInfo {
         path: vec![Segment::Key(name.to_string())],
         name: name.to_string(),
         command: Some(command.to_string()),
+        args: Value::Null,
         labels: Vec::new(),
         own_env: Vec::new(),
         env: serde_json::Map::new(),
