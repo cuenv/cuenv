@@ -115,9 +115,13 @@ impl ResolvedArgs {
 mod tests {
     use super::*;
 
-    fn param(required: bool, default: Option<&str>) -> ParamDef {
+    fn optional() -> ParamDef {
+        ParamDef::default()
+    }
+
+    fn required(default: Option<&str>) -> ParamDef {
         ParamDef {
-            required,
+            required: true,
             default: default.map(str::to_string),
             ..ParamDef::default()
         }
@@ -144,26 +148,26 @@ mod tests {
 
     #[test]
     fn optional_parameters_need_no_arguments() {
-        assert!(!positional(param(false, None)).needs_arguments());
-        assert!(!named(param(false, None)).needs_arguments());
+        assert!(!positional(optional()).needs_arguments());
+        assert!(!named(optional()).needs_arguments());
     }
 
     #[test]
     fn required_parameters_need_arguments() {
-        assert!(positional(param(true, None)).needs_arguments());
-        assert!(named(param(true, None)).needs_arguments());
+        assert!(positional(required(None)).needs_arguments());
+        assert!(named(required(None)).needs_arguments());
     }
 
     #[test]
     fn a_default_wins_over_required() {
-        assert!(!positional(param(true, Some("dev"))).needs_arguments());
-        assert!(!named(param(true, Some("dev"))).needs_arguments());
+        assert!(!positional(required(Some("dev"))).needs_arguments());
+        assert!(!named(required(Some("dev"))).needs_arguments());
     }
 
     #[test]
     fn one_required_parameter_among_others_is_enough() {
-        let mut params = positional(param(true, Some("dev")));
-        params.named.insert("tag".to_string(), param(true, None));
+        let mut params = positional(required(Some("dev")));
+        params.named.insert("tag".to_string(), required(None));
         assert!(params.needs_arguments());
     }
 }
