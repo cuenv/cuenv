@@ -182,14 +182,16 @@ cuenv task build --dry-run
 ```json
 {
   "tasks": [
-    { "name": "lint", "command": "cargo", "dependsOn": [] },
-    { "name": "test", "command": "cargo", "dependsOn": [] },
-    { "name": "build", "command": "cargo", "dependsOn": ["lint", "test"] }
-  ]
+    { "name": "lint", "dependencies": [], "command": "cargo" },
+    { "name": "test", "dependencies": [], "command": "cargo" },
+    { "name": "build", "dependencies": ["lint", "test"], "command": "cargo" }
+  ],
+  "execution_order": ["lint", "test", "build"],
+  "parallel_groups": [["lint", "test"], ["build"]]
 }
 ```
 
-(Sample trimmed for brevity; the real envelope includes more fields.)
+`dependencies` and `parallel_groups` come from the same edges the executor walks: a task's `dependsOn` (a group expands to the tasks in it), the order of a sequence's steps, and the edges that output references add. `parallel_groups` are the levels a run goes through; tasks in one level run together.
 
 ### Run by label
 
