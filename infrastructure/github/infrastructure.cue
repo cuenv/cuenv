@@ -13,8 +13,11 @@ import (
 // releases from that copy, and nothing else may change it: no issues, no pull
 // requests.
 //
-// Pull requests cannot be turned off here, because the GitHub provider has no
-// argument for it yet. `cuenv task pulls.disable` does that one thing.
+// Order: import the issues to Tartan, apply this project (the deploy key first,
+// then the repository), let Tartan push a commit to GitHub, and only then turn
+// pull requests off. The provider has no argument for pull requests yet, so
+// `cuenv task pulls.disable` does that one thing, and refuses until it is given
+// a commit that has reached GitHub's main.
 //
 // The repository and its settings exist already. Adopt the repository once,
 // before the first plan (the identifier is the repository's name):
@@ -75,13 +78,16 @@ infrastructure: {
 
 	resources: {
 		// Every setting is the one the repository has today, read from the
-		// GitHub API on 2026-12-23, except `has_issues`. Issues are off
-		// because Tartan has no issue tracker: file them nowhere on GitHub.
+		// GitHub API on 2026-12-23, except two. `has_issues` is off: issues live
+		// on Tartan (its Issues extension, with the GitHub issues imported
+		// first, so import them before applying this). `description` is new, so
+		// that anyone who lands on GitHub learns where the code lives.
 		repository: github_repository.#Resource & {
 			// Lock down only once the mirror can push.
 			dependsOn: ["mirror_key"]
 			configuration: {
 				name:         _repository
+				description:  "Read-only copy of \(_tartanHost)/\(_tartanRepository). Issues and pull requests are on Tartan."
 				homepage_url: "https://cuenv.dev"
 				visibility:   "public"
 
@@ -104,7 +110,9 @@ infrastructure: {
 				squash_merge_commit_message: "PR_BODY"
 				web_commit_signoff_required: false
 
-				// `cuenv i destroy` must never delete the repository: archive it.
+				// If destroy ever does reach this resource, archive the repository
+				// rather than delete it. Without this the provider deletes it;
+				// GitHub's API cannot unarchive, so this is the lesser harm.
 				archive_on_destroy: true
 			}
 		}
