@@ -8,6 +8,8 @@ mod package;
 #[cfg(test)]
 mod prebuilt_tests;
 mod publish;
+#[cfg(test)]
+mod publish_failure_tests;
 mod release_orchestrator;
 
 pub use model::{OrchestratorConfig, ReleasePhase, ReleaseReport};

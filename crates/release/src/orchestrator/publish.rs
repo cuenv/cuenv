@@ -52,9 +52,24 @@ impl ReleaseOrchestrator {
             "Publishing to backends"
         );
 
-        let mut results = Vec::new();
+        let mut results: Vec<PublishResult> = Vec::new();
 
+        // Backends run in the order they were added, and a later one builds
+        // on an earlier one (the Homebrew formula points at the assets the
+        // GitHub backend uploads), so the first failure stops the rest.
         for backend in &self.backends {
+            if let Some(failed) = results.iter().find(|result| !result.success) {
+                warn!(
+                    backend = backend.name(),
+                    after = %failed.backend,
+                    "Skipping backend after an earlier backend failed"
+                );
+                results.push(PublishResult::failure(
+                    backend.name(),
+                    format!("skipped: the {} backend failed first", failed.backend),
+                ));
+                continue;
+            }
             results.push(
                 Self::publish_backend(BackendPublishRequest {
                     backend: backend.as_ref(),
