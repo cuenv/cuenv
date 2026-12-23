@@ -361,8 +361,8 @@ value pull it.
 
 **A task written inline in a pipeline.** An entry of `ci.pipelines.<p>.tasks`
 that is a task struct is a copy, so the pulls the command writes on the
-project's own `tasks` do not reach it. When the old `env` delivered variables to
-such a task, the command stops:
+project's own `tasks` do not reach it. Take a project whose old `env` delivered
+`DEPLOY_TOKEN` to an inline `deploy` task:
 
 ```cue
 package cuenv
@@ -399,16 +399,23 @@ ci: {
 }
 ```
 
+The command writes everything else, including the `vars` and the pulls on the
+project's own tasks. It reports each such task as `INCOMPLETE`, one line per
+inline task, and exits with code 3, the same code as `NOT MIGRATED`, so a deploy
+is never left without its token unnoticed:
+
 ```
-NOT MIGRATED: env.cue:20: the project in `` writes tasks inline in its pipelines, and an inline task is a copy that the pulls on the project's own tasks do not reach: `ci.pipelines.release.tasks[1]` would no longer receive DEPLOY_TOKEN. Name the project's task in the pipeline (an entry that is a task name) so that it gets the pulls, or pull the variables in the inline task's own `env` with `NAME: vars.NAME`
+INCOMPLETE: env.cue:20: in ``: `ci.pipelines.release.tasks[1]` still needs DEPLOY_TOKEN. An inline task in a pipeline is a copy that the pulls on the project's own tasks do not reach: pull the variables in its own `env` with `NAME: vars.NAME`, or name the project's task in the pipeline
+rewrote 1 file(s); some inline pipeline tasks are still INCOMPLETE, see above
+verified: 3 consumers of 1 projects receive the same variables with the same values as before, except the inline pipeline tasks reported INCOMPLETE
 ```
 
-The cleaner fix is to name the project's task in the pipeline. Move the inline
-task into `tasks` and put `_t.deploy` in the pipeline, then run the command
-again. It writes the pull on `tasks.deploy`, and the pipeline gets it:
+Finish it by hand. The usual fix is to pull the variable in the inline task's
+own `env`:
 
 ```cue
 package cuenv
+
 import "github.com/cuenv/cuenv/schema"
 
 schema.#Project
@@ -421,16 +428,9 @@ vars: {
 	DEPLOY_TOKEN: schema.#OnePasswordRef & {ref: "op://eng/deploy/token"}
 }
 
-tasks: {
-	build: schema.#Task & {
-		command: "bun"
-		args:    ["run", "build"]
-	}
-	deploy: schema.#Task & {
-		command:   "wrangler"
-		args:      ["deploy"]
-		dependsOn: [build]
-	}
+tasks: build: schema.#Task & {
+	command: "bun"
+	args:    ["run", "build"]
 }
 
 ci: {
@@ -439,7 +439,13 @@ ci: {
 		when: branch: "main"
 		tasks: [
 			_t.build,
-			_t.deploy,
+			schema.#Task & {
+				description: "deploy"
+				command:     "wrangler"
+				args:        ["deploy"]
+				env: DEPLOY_TOKEN: vars.DEPLOY_TOKEN
+				dependsOn: [_t.build]
+			},
 		]
 	}
 }
@@ -447,9 +453,6 @@ ci: {
 // Written by `cuenv migrate env`: what the old `env` delivered, now pulled by name.
 tasks: {
 	build: env: {
-		DEPLOY_TOKEN: vars.DEPLOY_TOKEN
-	}
-	deploy: env: {
 		DEPLOY_TOKEN: vars.DEPLOY_TOKEN
 	}
 }
@@ -460,16 +463,19 @@ shell: {
 }
 ```
 
-The other fix is to keep the task inline and give it the variable in its own
-`env`. In the 0.x file that means repeating the value, as the command checks
-the old file before it rewrites it:
+The new line is the `env` in the `deploy` task. Run the command
+again. The old `env` is gone, so it compares each inline task with the project
+task it copies (same `command` and `args`), and it reports `INCOMPLETE` again,
+naming the twin task that pulls the variable, while the inline task lacks one.
+When the inline task pulls what its twin does, it exits 0 with `rewrote 0
+file(s)`.
 
-```cue
-env: DEPLOY_TOKEN: schema.#OnePasswordRef & {ref: "op://eng/deploy/token"}
-```
-
-After the migration, replace the repeated value in the inline task with
-`env: DEPLOY_TOKEN: vars.DEPLOY_TOKEN`, so the secret is written once.
+The other fix is to name the project's task in the pipeline: move the inline task
+into `tasks` and put `_t.deploy` in `pipelines`. Do that in the 0.x file before
+you run the command and the pull is written on `tasks.deploy`; after the run, add
+the pull by hand. A task that comes from a definition the project imports cannot
+see `vars`, so pass the pulls in as a parameter of the definition,
+`taskEnv: {NAME: vars.NAME}`, filled from the project's own pulls.
 
 ### What the old forms look like now
 
