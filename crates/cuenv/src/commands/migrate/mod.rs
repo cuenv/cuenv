@@ -26,6 +26,7 @@ use crate::commands::{convert_engine_error, env_file};
 use cuengine::{InstanceFailures, ModuleEvalOptions};
 use cuenv_core::{DryRun, Error, Result};
 use legacy::{Context, LegacyEnv};
+use regex::Regex;
 use serde_json::Value;
 use source::{Problem, SourceFile};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -214,6 +215,7 @@ impl<'module> Run<'module> {
             emitted_contexts: BTreeSet::new(),
         };
         run.parse_files()?;
+        run.scan_removed_definitions();
         Ok(run)
     }
 
@@ -270,6 +272,125 @@ impl<'module> Run<'module> {
             instance.files.retain(|file| self.files.contains_key(file));
         }
         Ok(())
+    }
+
+    /// Definitions the 1.0 schema no longer has, used in any file of the
+    /// module. `#Environment` was a map of variables, so a struct written
+    /// without it means the same; the others have no replacement and are
+    /// reported where they are used.
+    fn scan_removed_definitions(&mut self) {
+        let Ok(import) = Regex::new(
+            r#"(?m)^[ \t]*(?:import[ \t]+)?(?:(\w+)[ \t]+)?"github\.com/cuenv/cuenv/schema""#,
+        ) else {
+            return;
+        };
+        let walker = walkdir::WalkDir::new(self.module_root)
+            .into_iter()
+            .filter_entry(|entry| {
+                entry.depth() == 0
+                    || ![
+                        ".git",
+                        "node_modules",
+                        "target",
+                        "cue.mod",
+                        ".direnv",
+                        "result",
+                    ]
+                    .contains(&entry.file_name().to_string_lossy().as_ref())
+            });
+        for entry in walker.filter_map(std::result::Result::ok) {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "cue")
+                || path.to_string_lossy().ends_with(".gen.cue")
+            {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(self.module_root) else {
+                continue;
+            };
+            let file = relative.to_string_lossy().replace('\\', "/");
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let Some(alias) = import
+                .captures(&text)
+                .map(|captures| captures.get(1).map_or("schema", |m| m.as_str()).to_string())
+            else {
+                continue;
+            };
+            let Ok(uses) = Regex::new(&format!(
+                r"\b{}\.#(Environment|EnvironmentVariableWithPolicies|Env|Policy|InfrastructureAction)\b(\s*&\s*)?",
+                regex::escape(&alias)
+            )) else {
+                continue;
+            };
+            let mut edits = Vec::new();
+            let mut problems = Vec::new();
+            for found in uses.captures_iter(&text) {
+                let Some(whole) = found.get(0) else {
+                    continue;
+                };
+                let line_start = text[..whole.start()].rfind('\n').map_or(0, |at| at + 1);
+                if text[line_start..whole.start()].contains("//") {
+                    continue;
+                }
+                let name = &found[1];
+                let followed_by_struct =
+                    found.get(2).is_some() && text[whole.end()..].trim_start().starts_with('{');
+                if name == "Environment" && followed_by_struct {
+                    // The definition stays open, as `#Environment` was: a
+                    // closed one would close `vars` wherever it is embedded.
+                    let open = whole.end() + text[whole.end()..].find('{').unwrap_or(0) + 1;
+                    edits.push(Edit {
+                        start: whole.start(),
+                        end: whole.end(),
+                        text: String::new(),
+                    });
+                    edits.push(Edit {
+                        start: open,
+                        end: open,
+                        text: "\n\t...\n".to_string(),
+                    });
+                } else {
+                    problems.push(Problem {
+                        line: source::line_of(&text, whole.start()),
+                        message: format!(
+                            "`{alias}.#{name}` is not in the 1.0 schema{}",
+                            match name {
+                                "Environment" =>
+                                    ": write the variables as a plain struct (or `[string]: schema.#EnvironmentVariable`)",
+                                "Policy" | "EnvironmentVariableWithPolicies" | "InfrastructureAction" =>
+                                    ": policies are gone; pull the variable only in the consumers that were allowed it",
+                                _ => ": use `vars` and pulls",
+                            }
+                        ),
+                    });
+                }
+            }
+            if edits.is_empty() && problems.is_empty() {
+                continue;
+            }
+            if !self.files.contains_key(&file) {
+                let Ok(source) = SourceFile::parse(text) else {
+                    continue;
+                };
+                let findings = source.find(&[]);
+                self.files.insert(
+                    file.clone(),
+                    FileState {
+                        source,
+                        findings,
+                        edits: Vec::new(),
+                    },
+                );
+            }
+            if let Some(state) = self.files.get_mut(&file) {
+                state.edits.extend(edits);
+            }
+            if !problems.is_empty() {
+                self.problems.entry(file).or_default().extend(problems);
+            }
+        }
     }
 
     /// Work out every edit.

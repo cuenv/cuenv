@@ -317,3 +317,53 @@ fn the_dependency_on_cuenv_moves_to_the_1_0_module_path() {
     );
     assert!(!module_text.contains("@v0"), "{module_text}");
 }
+
+#[test]
+fn an_environment_definition_becomes_an_open_struct_and_removed_ones_are_reported() {
+    let dir = module(&[
+        (
+            "env.cue",
+            "package cuenv\n\nname: \"app\"\n\ntasks: build: {command: \"make\"}\n",
+        ),
+        (
+            "ci/shared.cue",
+            "package shared\n\nimport \"github.com/cuenv/cuenv/schema\"\n\n#Scratch: schema.#Environment & {\n\tTMP: \"/tmp\"\n}\n\n#Gone: schema.#Policy & {allowTasks: [\"x\"]}\n",
+        ),
+    ]);
+    let outcome = run(&dir, DryRun::Yes);
+    assert!(outcome.incomplete, "{}", outcome.report);
+    assert!(
+        outcome
+            .report
+            .contains("NOT MIGRATED: ci/shared.cue:9: `schema.#Policy` is not in the 1.0 schema"),
+        "{}",
+        outcome.report
+    );
+    assert!(
+        outcome.report.contains("nothing was written")
+            || outcome.report.contains("would rewrite 0"),
+        "{}",
+        outcome.report
+    );
+
+    let dir = module(&[
+        (
+            "env.cue",
+            "package cuenv\n\nname: \"app\"\n\ntasks: build: {command: \"make\"}\n",
+        ),
+        (
+            "ci/shared.cue",
+            "package shared\n\nimport \"github.com/cuenv/cuenv/schema\"\n\n#Scratch: schema.#Environment & {\n\tTMP: \"/tmp\"\n}\n",
+        ),
+    ]);
+    let outcome = run(&dir, DryRun::Yes);
+    assert!(!outcome.incomplete, "{}", outcome.report);
+    assert!(
+        outcome
+            .report
+            .contains("-#Scratch: schema.#Environment & {")
+            && outcome.report.contains("+#Scratch: {\n+\t...\n"),
+        "{}",
+        outcome.report
+    );
+}

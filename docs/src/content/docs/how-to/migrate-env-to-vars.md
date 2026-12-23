@@ -97,6 +97,11 @@ rewrite was not verified; check a few consumers with
   Actions outside the list do not receive it, as before. A limit that cannot be
   written this way (a variable with several definitions, or one that is also
   allowed to tasks or `exec`) is reported as `NOT MIGRATED`.
+- **Definitions the 1.0 schema no longer has.** `schema.#Environment & {...}`
+  becomes an open struct, because it was only a map of variables. A reference to
+  `schema.#Policy`, `#EnvironmentVariableWithPolicies`, `#Env` or
+  `#InfrastructureAction` is reported as `NOT MIGRATED` at its file and line, in
+  any package of the module.
 - `NOT MIGRATED: file:line: reason` lines are what it will not guess: an `env`
   that is a reference rather than a struct written out, `env` inside a `let`,
   embedding or comprehension, a label that is not a plain name, a use of the whole
