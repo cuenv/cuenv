@@ -262,14 +262,17 @@ impl InfisicalResolver {
                 },
                 "OIDC Auth",
             ),
+            // JWT Auth rather than OIDC Auth: an identity holds one configuration
+            // of each, so the one GitHub Actions uses over OIDC Auth can trust a
+            // forge as well.
             LoginMethod::Tartan { identity_id, .. } => (
-                "/api/v1/auth/oidc-auth/login",
+                "/api/v1/auth/jwt-auth/login",
                 LoginRequest::Oidc {
                     identity_id,
                     jwt: tartan_jwt.as_deref().unwrap_or_default(),
                     organization_slug: credentials.organization_slug.as_deref(),
                 },
-                "OIDC Auth",
+                "JWT Auth",
             ),
         };
         let url = endpoint_url(&credentials.api_url, path, name)?;
@@ -1327,6 +1330,46 @@ mod tests {
         )
         .await?;
         assert_eq!(value, "job-secret-value");
+
+        forge_server.await??;
+        server.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_tartan_job_reports_a_refused_login() -> Result<(), Box<dyn Error>> {
+        let _guard = TEST_ENV_LOCK.lock().await;
+        let (forge, forge_server) = spawn_server(vec![MockResponse {
+            expected: "Bearer job-secret",
+            status: 200,
+            body: r#"{"token":"forge.signed.token","expires_at_ms":1}"#,
+        }])
+        .await?;
+        let (api_url, server) = spawn_server(vec![MockResponse {
+            expected: "POST /api/v1/auth/jwt-auth/login",
+            status: 401,
+            body: r#"{"message":"Access denied: claims do not match"}"#,
+        }])
+        .await?;
+
+        let result = temp_env::async_with_vars(
+            auth_env(&[
+                ("TARTAN_ID_TOKEN_URL", forge.as_str()),
+                ("TARTAN_ID_TOKEN_SECRET", "job-secret"),
+            ]),
+            async {
+                let resolver = InfisicalResolver::try_new()?;
+                let spec = tartan_spec(&api_url)?;
+                Ok::<_, Box<dyn Error>>(resolver.resolve("API_KEY", &spec).await)
+            },
+        )
+        .await?;
+        let message = result.err().map_or_default(|e| e.to_string());
+        assert!(
+            message.contains("JWT Auth login failed with HTTP 401"),
+            "{message}"
+        );
+        assert!(!message.contains("forge.signed.token"), "{message}");
 
         forge_server.await??;
         server.await??;

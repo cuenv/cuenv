@@ -188,14 +188,17 @@ env: API_KEY: schema.#InfisicalSecret & {
 ```
 
 cuenv asks the forge for a five-minute token that says which job this is, logs
-in to Infisical's OIDC Auth with it, and asks for a new one when a later login
+in to Infisical's JWT Auth with it, and asks for a new one when a later login
 needs it. The token's audience is the secret's Infisical API URL
 (`https://us.infisical.com` unless `apiUrl` or `INFISICAL_API_URL` says
 otherwise).
 
-Configure the machine identity's OIDC Auth with the forge's address as issuer
-and discovery URL, that audience, and bound claims for `repository_id` and
-`ref`. Without `ref`, a job on any branch can log in.
+Give the machine identity
+[JWT Auth](https://infisical.com/docs/documentation/platform/identities/jwt-auth)
+of the JWKS kind, with the forge's address as issuer, the `jwks_uri` from its
+`/.well-known/openid-configuration` as JWKS URL, that audience, and bound claims
+for `repository_id` and `ref`. Without `ref`, a job on any branch can log in. An
+identity that GitHub Actions already uses over OIDC Auth can have both.
 
 This applies only when the forge set `TARTAN_ID_TOKEN_URL` and
 `TARTAN_ID_TOKEN_SECRET`, and comes before the variables above. Elsewhere
