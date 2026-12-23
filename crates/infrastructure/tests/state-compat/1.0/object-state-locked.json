@@ -1,0 +1,95 @@
+{
+  "format": {
+    "read": 1,
+    "write": 2
+  },
+  "futureField": {
+    "added": "by a later cuenv"
+  },
+  "lastReleased": "11111111-2222-4333-8444-555555555555",
+  "lastWriter": {
+    "at": "2026-12-23T09:59:00+00:00",
+    "instance": "/work/shop:cuenv"
+  },
+  "lock": {
+    "acquiredAt": "2026-12-23T10:00:00+00:00",
+    "cuenvLockKind": "ordinary",
+    "cuenvVersion": "0.94.0",
+    "holder": "ci@runner",
+    "lockIdentifier": "8c1f2a40-5b7e-4c0a-9d3e-1a2b3c4d5e6f"
+  },
+  "origin": {
+    "id": "m-1",
+    "kind": "migration",
+    "source": "turso"
+  },
+  "records": {
+    "cloudflare_dns_record.www": {
+      "address": {
+        "name": "www",
+        "resource_type": "cloudflare_dns_record"
+      },
+      "dependencies": [
+        "random_pet.mascot"
+      ],
+      "generation": "a7d2b0a4-2c11-4d51-8a0e-6a1e3d5e9b77",
+      "identity": {
+        "record_id": "r1",
+        "zone_id": "z1"
+      },
+      "private": "",
+      "provider": "cloudflare",
+      "provider_source": "registry.terraform.io/cloudflare/cloudflare",
+      "schema_version": 1,
+      "sensitive_attributes": [
+        "token"
+      ],
+      "serial": 1,
+      "state": {
+        "content": "192.0.2.1",
+        "id": "abc123",
+        "name": "www.example.com",
+        "proxied": true,
+        "tags": [
+          "a",
+          "b"
+        ],
+        "token": "s3cret",
+        "ttl": 300
+      },
+      "tainted": true
+    },
+    "random_pet.mascot": {
+      "address": {
+        "name": "mascot",
+        "resource_type": "random_pet"
+      },
+      "dependencies": [],
+      "generation": "5f0c5d3e-8f1a-4c53-9a3c-0d6f7f7c2b11",
+      "identity": null,
+      "private": "b3BhcXVlIHByaXZhdGUgYnl0ZXM=",
+      "provider": "random",
+      "provider_source": "registry.terraform.io/hashicorp/random",
+      "schema_version": 0,
+      "sensitive_attributes": [],
+      "serial": 3,
+      "state": {
+        "id": "gentle-otter",
+        "length": 2,
+        "prefix": null,
+        "separator": "-"
+      },
+      "tainted": false
+    }
+  },
+  "serial": 12,
+  "tenant": {
+    "environment": "production",
+    "modulePath": "example.com/shop",
+    "package": "cuenv",
+    "project": "shop"
+  },
+  "tombstone": null,
+  "writer": "0f9a1c2e-0000-4000-8000-000000000001",
+  "writtenBy": "cuenv 0.94.0"
+}

@@ -11,6 +11,8 @@ A project that evaluates and runs on 1.x keeps doing so on every later 1.y. A st
 
 `experimental` definitions may change in any release, with an entry in the release notes. Infrastructure is among them. The `internal` stability marks helper types that are not meant to be written by hand.
 
+Infrastructure is experimental at 1.0, so its CUE syntax can change in any 1.x release. What is stored is promised separately: **every 1.x release reads the state files an earlier 1.x release wrote**, whichever backend holds them. A change may add fields and migrate a database forward, but a state an earlier 1.x release wrote never becomes unreadable. A later 1.x release can make infrastructure stable.
+
 `stable` is a promise about the definition and the fields listed below. A stable definition can have a field whose type is experimental, such as the object form of `hermetic` or `ci` on a task. That field stays experimental, and the list says so.
 
 ## Stable schema
@@ -40,6 +42,8 @@ CI evaluates the stable fixtures of the last release against the schema of the c
 - `tests/schema-compat/testdata/stable/NAME/` holds the stable fixtures: small projects that use only stable definitions and fields. Add one, or extend one, when a stable definition gains a field.
 - `tests/schema-compat/testdata/released/VERSION/NAME/` is a copy of those fixtures as release `VERSION` shipped them. `ci.schema-compat` (`scripts/check-schema-compat.sh`) evaluates every fixture in it with plain `cue export` and `cue eval -c`, and fails when one no longer does.
 - `cuenv release prepare` takes a new copy for the release it prepares. `cuenv release check` refuses a tag whose copy is for another version.
+
+The state promise has its own fixtures. `crates/infrastructure/tests/state-compat/1.0/` holds the files the 1.0 writers produce: the object-storage state document (S3 and R2), once as written and once with a held lock, a last writer, an origin and a field a later release added, and the recovery file of an unrecorded change. `cargo test -p cuenv-infrastructure --test state_compatibility` loads each with the current readers and checks every record. A release that stops one loading fails it; add the files a new format writes next to these and keep the old ones. The Turso and D1 backends keep the promise through their numbered schema migrations, which the migration tests in `state::turso` and `state::d1` run against databases of earlier versions.
 
 Before 1.0 ships, the copy is the 1.0 candidate. It can be rewritten with the change that needs it, in the same pull request.
 
