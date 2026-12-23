@@ -459,6 +459,9 @@ import "strings"
 #InfrastructureStateToken: string | #Secret | #InterpolatedEnv | close({
 	cuenvPassthrough: true
 	name!:            string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
+	// A passthrough is not a scoped value: without this, adding the marker
+	// of #Scoped would let it unify with both (same as #EnvPassthrough).
+	cuenvScopedVar?: _|_
 }) | #Scoped
 
 // Building blocks of the Turso URL contract. The Rust state store parses the
