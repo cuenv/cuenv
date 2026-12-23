@@ -82,11 +82,37 @@ fn render_project(out: &mut String, project: &ProjectAudit) {
     if !runnable.secret_resolvers.is_empty() {
         let _ = writeln!(out, "  secret resolvers that run a program:");
         for run in &runnable.secret_resolvers {
+            let detail = run.launch.as_ref().map_or_else(
+                || format!("{} ({})", run.reference, run.resolver),
+                describe_launch,
+            );
+            let _ = writeln!(out, "    {}: {detail}", run.location);
+        }
+    }
+    if !runnable.direct_secrets.is_empty() {
+        let _ = writeln!(
+            out,
+            "  secrets set directly on a consumer's own env (not tied to vars):"
+        );
+        for direct in &runnable.direct_secrets {
             let _ = writeln!(
                 out,
-                "    {}: {}",
-                run.for_variable,
-                describe_launch(&run.launch)
+                "    {} {} env.{}: {} secret: {}",
+                direct.consumer.kind,
+                direct.consumer.name,
+                direct.variable,
+                direct.resolver,
+                direct.reference
+            );
+        }
+    }
+    if !runnable.infrastructure_secrets.is_empty() {
+        let _ = writeln!(out, "  secrets inside infrastructure:");
+        for secret in &runnable.infrastructure_secrets {
+            let _ = writeln!(
+                out,
+                "    {}: {} secret: {}",
+                secret.location, secret.resolver, secret.reference
             );
         }
     }
@@ -99,10 +125,38 @@ fn render_project(out: &mut String, project: &ProjectAudit) {
     if let Some(runtime) = &runnable.runtime {
         let _ = writeln!(out, "  runtime: {runtime}");
     }
+    if let Some(remote_cache) = &runnable.remote_cache {
+        let program = if remote_cache.runs_a_program {
+            ", runs a program"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "  remote cache: {} via {} {}{program}",
+            remote_cache.endpoint, remote_cache.kind, remote_cache.detail
+        );
+    }
+    if !runnable.scripts.is_empty() {
+        let _ = writeln!(out, "  scriptDirs files:");
+        for script in &runnable.scripts {
+            let _ = writeln!(
+                out,
+                "    {} ({}) {}",
+                script.name, script.file, script.sha256
+            );
+        }
+    }
     if !project.automatic.is_empty() {
         let _ = writeln!(out, "  cuenv does automatically:");
         for action in &project.automatic {
             let _ = writeln!(out, "    {action}");
+        }
+    }
+    if !project.not_modeled.is_empty() {
+        let _ = writeln!(out, "  cuenv audit cannot show:");
+        for item in &project.not_modeled {
+            let _ = writeln!(out, "    {item}");
         }
     }
     out.push('\n');
