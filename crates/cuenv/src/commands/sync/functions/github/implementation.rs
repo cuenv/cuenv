@@ -48,7 +48,47 @@ pub(in crate::commands::sync::functions) async fn execute_sync_github(
         ));
     }
 
-    // Generate workflows per-project, per-pipeline
+    let Generated {
+        workflows: all_workflows,
+        stale: stale_workflows,
+    } = generate_workflows(&WorkflowsRequest {
+        projects,
+        other_projects,
+        package,
+    })?;
+    let stale_workflows: Vec<&str> = stale_workflows.iter().map(String::as_str).collect();
+
+    let workflows_dir = repo_root.join(".github/workflows");
+    sync_github_workflow_files(GithubWorkflowFilesSyncRequest {
+        workflows_dir: &workflows_dir,
+        workflows: &all_workflows,
+        stale_workflows: &stale_workflows,
+        options,
+    })
+}
+
+/// What a sync reads to decide which workflows exist.
+pub(in crate::commands::sync::functions) struct WorkflowsRequest<'request> {
+    pub(in crate::commands::sync::functions) projects: &'request [ProjectInfo],
+    pub(in crate::commands::sync::functions) other_projects: &'request [ProjectInfo],
+    pub(in crate::commands::sync::functions) package: &'request str,
+}
+
+/// The workflow files the projects generate, and those that are stale.
+pub(in crate::commands::sync::functions) struct Generated {
+    pub(in crate::commands::sync::functions) workflows: Vec<(String, String)>,
+    pub(in crate::commands::sync::functions) stale: Vec<String>,
+}
+
+/// Generates every GitHub workflow of `projects`, per project and pipeline.
+pub(in crate::commands::sync::functions) fn generate_workflows(
+    request: &WorkflowsRequest<'_>,
+) -> Result<Generated> {
+    let WorkflowsRequest {
+        projects,
+        other_projects,
+        package,
+    } = *request;
     // Each project with CI config gets its own workflow files
     let mut all_workflows: Vec<(String, String)> = Vec::new();
     let mut hestia_enabled = false;
@@ -113,15 +153,59 @@ pub(in crate::commands::sync::functions) async fn execute_sync_github(
         stale_workflows.push(cuenv_github::workflow::HESTIA_GC_WORKFLOW_FILENAME.to_string());
     }
     reject_duplicate_workflow_files(&all_workflows)?;
-    let stale_workflows: Vec<&str> = stale_workflows.iter().map(String::as_str).collect();
-
-    let workflows_dir = repo_root.join(".github/workflows");
-    sync_github_workflow_files(GithubWorkflowFilesSyncRequest {
-        workflows_dir: &workflows_dir,
-        workflows: &all_workflows,
-        stale_workflows: &stale_workflows,
-        options,
+    Ok(Generated {
+        workflows: all_workflows,
+        stale: stale_workflows,
     })
+}
+
+/// Workflow files cuenv wrote that no pipeline generates any more, such as
+/// the file of a pipeline that was renamed or removed. A file counts only
+/// when it starts with the header cuenv writes, so one a person wrote is
+/// never named. Nothing is deleted.
+///
+/// `request` must cover every project of the module: a workflow of a project
+/// left out would look like a leftover.
+pub(in crate::commands::sync::functions) fn leftover_workflows(
+    repo_root: &Path,
+    request: &WorkflowsRequest<'_>,
+) -> Result<Vec<String>> {
+    let Generated { workflows, stale } = generate_workflows(request)?;
+    let known: HashSet<&str> = workflows
+        .iter()
+        .map(|(filename, _)| filename.as_str())
+        .chain(stale.iter().map(String::as_str))
+        .collect();
+    let workflows_dir = repo_root.join(".github/workflows");
+    let Ok(entries) = std::fs::read_dir(&workflows_dir) else {
+        return Ok(Vec::new());
+    };
+    let mut leftovers = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            cuenv_core::Error::io_with_path(
+                "read workflows directory",
+                workflows_dir.clone(),
+                error,
+            )
+        })?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_workflow = Path::new(&name)
+            .extension()
+            .is_some_and(|extension| extension == "yml" || extension == "yaml");
+        if !is_workflow || known.contains(name.as_str()) {
+            continue;
+        }
+        // A file that cannot be read as text was not written by cuenv.
+        let Ok(content) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        if content.starts_with(cuenv_github::workflow::GENERATED_HEADER) {
+            leftovers.push(name);
+        }
+    }
+    leftovers.sort();
+    Ok(leftovers)
 }
 
 /// A configured workflow file is a stem or a `.yml` name: no path, no other characters.
