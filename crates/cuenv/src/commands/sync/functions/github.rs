@@ -7,4 +7,6 @@ mod matrix;
 
 #[cfg(test)]
 pub(super) use implementation::has_matrix_tasks;
-pub(super) use implementation::{GithubSyncRequest, execute_sync_github};
+pub(super) use implementation::{
+    GithubSyncRequest, WorkflowsRequest, execute_sync_github, leftover_workflows,
+};
