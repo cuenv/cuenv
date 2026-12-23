@@ -441,6 +441,17 @@ impl Compiler {
         }
         match node {
             TaskNode::Task(task) => {
+                // A workflow with a job per task has nowhere to run a cleanup:
+                // the job of the task that names it ends when its steps do,
+                // and a job of its own would run on another runner, after the
+                // state it must remove has gone. `cuenv ci` runs it.
+                if let Some(cleanup) = task.cleanup_names().next() {
+                    inputs.problems.push(owner.worded(&format!(
+                        "task '{name}' names cleanup '{cleanup}', which a workflow with a job \
+                         per task cannot run in the job of the task that names it; run the \
+                         pipeline with `cuenv ci`, or remove the cleanup"
+                    )));
+                }
                 self.collect_task_patterns(WalkedTask { owner, name, task }, inputs);
             }
             TaskNode::Group(group) => {

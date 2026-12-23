@@ -8,6 +8,13 @@ pub trait TaskNodeData: Clone {
     /// Returns an iterator over the names of tasks this task depends on.
     fn dependency_names(&self) -> impl Iterator<Item = &str>;
 
+    /// Returns an iterator over the names of tasks that clean up after this
+    /// one: they run once every task that names them has ended, whatever
+    /// happened to it, and are not dependencies of anything.
+    fn cleanup_names(&self) -> impl Iterator<Item = &str> {
+        std::iter::empty()
+    }
+
     /// Returns true if this task has a dependency on the given task name.
     fn has_dependency(&self, name: &str) -> bool {
         self.dependency_names().any(|n| n == name)

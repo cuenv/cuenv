@@ -25,6 +25,7 @@ pub mod graph_walk;
 mod hermetic_home;
 /// Task lookup and resolution across workspaces
 pub mod index;
+pub mod interrupt;
 pub mod output_refs;
 pub mod output_roots;
 pub mod output_stamps;
