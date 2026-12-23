@@ -238,6 +238,7 @@ together with field source positions and reference provenance.
 1. **Plain CUE stays the contract**: every cuenv project must evaluate with plain `cue export` and `cue eval`. The `cue` CLI is only a test oracle.
 2. **Positions and references**: consumers read definition positions through `FieldMeta`; `rscue-evaluator` computes them in `graph.rs` (`annotate_origins`).
 3. **Differential checks**: compare `cuenv task --path <dir> --package examples` output against `cue export` when touching evaluation.
+   Closedness has a committed corpus of stock-CUE expectations: add cases to `crates/rscue/scripts/closedness_corpus.py`, regenerate with `--cue` pointing at a stock `cue` v0.18.0, and run `cargo test -p rscue-evaluator --test closedness_differential`.
 
 ### Changing the evaluator
 
