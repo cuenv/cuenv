@@ -4,8 +4,9 @@
 //! - path sync evaluates only local scope
 //! - workspace sync (`-A`) evaluates workspace scope in one recursive module evaluation
 //!
-//! Note: These tests run against the actual cuenv repository since setting up
-//! a proper CUE environment with schema imports in a temp directory is complex.
+//! Note: These tests run against a copy of the cuenv repository,
+//! since setting up a proper CUE environment with schema imports in a temp
+//! directory is complex, and never against the checkout itself.
 
 use std::error::Error;
 use std::ffi::OsStr;
@@ -14,31 +15,76 @@ use std::process::Command;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-/// Create a Command with a clean environment (no CI vars leaking).
-fn clean_environment_command(bin: impl AsRef<OsStr>) -> Command {
+/// Create a Command with a clean environment (no CI vars leaking), and a home
+/// and cache of its own so the run touches nothing of the machine's.
+fn clean_environment_command(bin: impl AsRef<OsStr>, home: &Path) -> Command {
     let mut cmd = Command::new(bin);
     cmd.env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .env("HOME", home)
+        .env("CUENV_CACHE_DIR", home.join("cache"))
         .env("USER", std::env::var("USER").unwrap_or_default());
     cmd
 }
 
-/// Run cuenv with debug logging from the project root and count module evaluations.
+/// Directories of the checkout that hold no project.
+const SKIPPED: [&str; 6] = [
+    ".git",
+    "target",
+    "node_modules",
+    ".cuenv",
+    ".direnv",
+    "result",
+];
+
+/// Copy the files of the checkout `src` into `dst`, without its build output
+/// and history: what `cuenv sync` reads, without the checkout it would write
+/// to. Projects embed scripts and data, so every file is copied, not only the
+/// CUE ones.
+fn copy_checkout(src: &Path, dst: &Path) -> TestResult {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if entry.file_type()?.is_dir() {
+            if !SKIPPED.iter().any(|skipped| name == *skipped) {
+                copy_checkout(&entry.path(), &dst.join(&name))?;
+            }
+        } else if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), dst.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Run cuenv with debug logging in a copy of this repository
+/// and count module evaluations. The copy is the test's own: `cuenv sync`
+/// writes generated files, and tests that run it in the real checkout change
+/// it and race each other.
 fn count_evaluate_module_calls_in_repo(args: &[&str]) -> TestResult<usize> {
-    let project_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent() // crates
         .and_then(|p| p.parent()) // project root
         .ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "failed to find project root")
         })?;
+    let scratch = tempfile::tempdir()?;
+    let project_root = scratch.path().join("checkout");
+    copy_checkout(repository, &project_root)?;
+    gix::init(&project_root)?;
+    let home = scratch.path().join("home");
+    std::fs::create_dir_all(&home)?;
 
-    let mut cmd = clean_environment_command(env!("CARGO_BIN_EXE_cuenv"));
+    let mut cmd = clean_environment_command(env!("CARGO_BIN_EXE_cuenv"), &home);
     cmd.arg("-L").arg("debug");
-    cmd.args(args).current_dir(project_root);
+    cmd.args(args).current_dir(&project_root);
 
     let output = cmd.output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "cuenv {args:?} failed, so its evaluations say nothing: {stderr}"
+    );
 
     // Count occurrences of the module evaluation log message
     // This message is logged at INFO level in cuengine::evaluate_module
