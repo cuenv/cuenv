@@ -352,3 +352,66 @@ fn ordinary_evaluation_of_one_project_ignores_a_siblings_import() {
         .unwrap_err();
     assert!(error.to_string().contains("cuenv sync"), "{error}");
 }
+
+/// An import reached only through a shared local package, which a single
+/// project's own-directory scan cannot see, still fails evaluation with
+/// `cuenv sync`: CUE's own "cannot find package" for a pinned, generated
+/// provider is reworded instead of left as a raw import error.
+#[test]
+fn a_missing_package_error_for_a_pinned_provider_is_reworded() {
+    let root = module_pinning("3.9.1", &"a".repeat(64));
+    let raw = cuenv_core::Error::configuration(format!(
+        "CUE evaluation failed: import failed: cannot find package \"{SOURCE}/resources/random_id\": cannot find module providing package {SOURCE}/resources/random_id"
+    ));
+
+    let reworded = super::friendlier_missing_provider_error(Some(root.path()), raw);
+
+    assert!(reworded.to_string().contains("cuenv sync"), "{reworded}");
+    assert!(reworded.to_string().contains(SOURCE), "{reworded}");
+}
+
+/// The same "cannot find package" error for a provider `cuenv.lock` does not
+/// pin at all still names `cuenv sync`, rather than suggesting a version to
+/// pick.
+#[test]
+fn a_missing_package_error_for_an_unpinned_provider_is_reworded() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("cue.mod")).unwrap();
+    std::fs::write(
+        root.path().join("cue.mod/module.cue"),
+        "module: \"example.test/mod\"\nlanguage: version: \"v0.18.0\"\n",
+    )
+    .unwrap();
+    let raw = cuenv_core::Error::configuration(format!(
+        "CUE evaluation failed: import failed: cannot find package \"{SOURCE}/resources/random_id\""
+    ));
+
+    let reworded = super::friendlier_missing_provider_error(Some(root.path()), raw);
+
+    assert!(reworded.to_string().contains("cuenv sync"), "{reworded}");
+    assert!(reworded.to_string().contains("not pinned"), "{reworded}");
+}
+
+/// An error unrelated to a generated provider package, and one with no
+/// module root at all, are returned unchanged.
+#[test]
+fn an_unrelated_error_is_left_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let message = "No 'env' field found in CUE package";
+
+    let unchanged = super::friendlier_missing_provider_error(
+        Some(root.path()),
+        cuenv_core::Error::configuration(message),
+    );
+    assert_eq!(
+        unchanged.to_string(),
+        cuenv_core::Error::configuration(message).to_string()
+    );
+
+    let also_unchanged =
+        super::friendlier_missing_provider_error(None, cuenv_core::Error::configuration(message));
+    assert_eq!(
+        also_unchanged.to_string(),
+        cuenv_core::Error::configuration(message).to_string()
+    );
+}

@@ -84,9 +84,10 @@ impl CommandExecutor {
             cuenv_core::Error::io_with_path("canonicalize path", path.to_path_buf(), e)
         })?;
 
-        if let Some(module_root) = env_file::find_cue_module_root(&target_path) {
+        let module_root = env_file::find_cue_module_root(&target_path);
+        if let Some(module_root) = &module_root {
             self.ensure_infrastructure_types_current(
-                &module_root,
+                module_root,
                 super::infrastructure::types::ImportScope::Directory(&target_path),
             )?;
         }
@@ -99,9 +100,19 @@ impl CommandExecutor {
                 if self.recover_scripts(super::autosync::RecoveryScope::Project(&target_path)) =>
             {
                 tracing::debug!(%error, "evaluating again after updating scripts.gen.cue");
-                self.load_local_module(&target_path)?
+                self.load_local_module(&target_path).map_err(|error| {
+                    super::autosync::friendlier_missing_provider_error(
+                        module_root.as_deref(),
+                        error,
+                    )
+                })?
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                return Err(super::autosync::friendlier_missing_provider_error(
+                    module_root.as_deref(),
+                    error,
+                ));
+            }
         };
         // Syncing reads the project through this method, so it runs with
         // the cache unlocked.
@@ -239,10 +250,11 @@ impl CommandExecutor {
         })?;
 
         let module_root = env_file::require_cue_module_root(&target_path)?;
-        self.ensure_infrastructure_types_current(
-            &module_root,
-            super::infrastructure::types::ImportScope::Module,
-        )?;
+        // Not an eager, module-wide check: discovery already evaluates (and
+        // fails closed over) every project, so a project that does not
+        // import anything must not be refused over an unrelated sibling's
+        // import. Whatever error that sibling's own evaluation produces is
+        // translated below instead.
         let projects = match self.load_workspace_module(&module_root) {
             Ok(projects) => projects,
             Err(error)
@@ -250,9 +262,16 @@ impl CommandExecutor {
             {
                 tracing::debug!(%error, "evaluating again after updating scripts.gen.cue");
                 self.forget_workspace_failures();
-                self.load_workspace_module(&module_root)?
+                self.load_workspace_module(&module_root).map_err(|error| {
+                    super::autosync::friendlier_missing_provider_error(Some(&module_root), error)
+                })?
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                return Err(super::autosync::friendlier_missing_provider_error(
+                    Some(&module_root),
+                    error,
+                ));
+            }
         };
         let mut stale = false;
         for (project, value) in &projects {

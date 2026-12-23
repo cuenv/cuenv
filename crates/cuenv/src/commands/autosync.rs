@@ -670,6 +670,53 @@ fn out_of_date_error(status: &super::infrastructure::types::ImportStatus) -> cue
     ))
 }
 
+/// When `error` is CUE failing to find a provider's generated package, say
+/// to run `cuenv sync` instead of CUE's own "cannot find package": catches
+/// an import `ensure_infrastructure_types_current`'s own-project scan
+/// cannot see, indirect through a shared local package. Any other error is
+/// returned unchanged; reads the lock only when the message names a
+/// provider's import path, so a success or an unrelated failure costs
+/// nothing extra.
+pub(super) fn friendlier_missing_provider_error(
+    module_root: Option<&Path>,
+    error: cuenv_core::Error,
+) -> cuenv_core::Error {
+    let Some(module_root) = module_root else {
+        return error;
+    };
+    let Some(path) = missing_package_path(&error.to_string()) else {
+        return error;
+    };
+    let Some(source) = cuenv_infrastructure::cue_imports::provider_of(&path) else {
+        return error;
+    };
+    let lockfile = Lockfile::load(&module_root.join(LOCKFILE_NAME))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let pinned = lockfile
+        .infrastructure_providers
+        .keys()
+        .filter_map(|key| ProviderSource::parse(key).ok())
+        .any(|pinned_source| pinned_source == source);
+    let reason = if pinned {
+        "generated types are missing or out of date"
+    } else {
+        "not pinned in cuenv.lock"
+    };
+    cuenv_core::Error::configuration(format!(
+        "Infrastructure provider types need `cuenv sync`:\n  {source}: {reason}\nRun `cuenv \
+         sync` to pin or regenerate them from cuenv.lock; cuenv no longer downloads or runs a \
+         provider on an ordinary command."
+    ))
+}
+
+/// The import path CUE names in a "cannot find package" error, if any.
+fn missing_package_path(message: &str) -> Option<String> {
+    let after = message.split_once("cannot find package \"")?.1;
+    after.split_once('"').map(|(path, _)| path.to_string())
+}
+
 fn report(result: Result<()>) {
     if let Err(error) = result {
         cuenv_events::emit_stderr!(format!(
