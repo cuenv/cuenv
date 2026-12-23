@@ -466,7 +466,7 @@ async fn run(policy: RunPolicy, events: Option<TaskEvents>) -> i32 {
         InterruptPolicy::Process => tokio::select! {
             biased;
 
-            _ = tokio::signal::ctrl_c() => {
+            () = stop_requested() => {
                 // Terminate all child processes gracefully before exiting
                 let registry = cuenv_task_exec::global_registry();
                 registry.terminate_all(std::time::Duration::from_secs(5)).await;
@@ -485,6 +485,41 @@ async fn run(policy: RunPolicy, events: Option<TaskEvents>) -> i32 {
             cuenv::cli::exit_code_for(&err)
         }
     }
+}
+
+/// Resolves when the process is asked to stop: Ctrl-C everywhere, and on Unix
+/// also SIGTERM (a supervisor or `kill`) and SIGHUP (the terminal closed).
+///
+/// Tasks run in process groups of their own, so a signal that kills cuenv
+/// outright leaves their processes behind. Handling every stop request the
+/// same way lets the interrupt path terminate them first.
+async fn stop_requested() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        match (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        ) {
+            (Ok(mut terminate), Ok(mut hang_up)) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                    _ = hang_up.recv() => {}
+                }
+                return;
+            }
+            (terminate, hang_up) => {
+                ::tracing::warn!(
+                    terminate_error = ?terminate.err(),
+                    hang_up_error = ?hang_up.err(),
+                    "cannot install the SIGTERM and SIGHUP handlers; only Ctrl-C stops tasks cleanly"
+                );
+            }
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// Clean up terminal state on interrupt.

@@ -746,7 +746,10 @@ of ADR-0005. `InfrastructureFailureKind` (`Locked`, `Cancelled`,
 `Interrupted`, `Failed`) selects between them. `cuenv infrastructure` itself
 exits with 3 only for CUE evaluation errors (`eval`). `EXIT_INTERRUPTED` is
 the single constant for 130: other commands interrupted by Ctrl-C exit with
-it too, without an envelope.
+it too, without an envelope. On Unix, SIGTERM and SIGHUP stop those commands the
+same way: the processes their tasks started (each task runs in a process group
+of its own) are sent SIGTERM, then SIGKILL after five seconds, before cuenv
+exits with 130.
 
 ## See Also
 
