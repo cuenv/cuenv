@@ -8,14 +8,18 @@ let _t = tasks
 
 name: "ci-aws-secrets"
 
-// Environment with AWS Secrets Manager references.
+// AWS Secrets Manager references that exist only in production.
 // The runtime resolver uses the AWS CLI's standard credential chain.
-env: {
-	environment: production: {
-		API_TOKEN: schema.#AwsSecret & {
+environments: production: {}
+
+vars: {
+	API_TOKEN: schema.#Scoped & {
+		production: schema.#AwsSecret & {
 			secretId: "prod/api-token"
 		}
-		DATABASE_PASSWORD: schema.#AwsSecret & {
+	}
+	DATABASE_PASSWORD: schema.#Scoped & {
+		production: schema.#AwsSecret & {
 			secretId: "prod/database"
 			jsonKey:  "password"
 		}
@@ -26,6 +30,10 @@ tasks: deploy: schema.#Task & {
 	command: "echo"
 	args:    ["Deploying with secrets from AWS Secrets Manager"]
 	inputs:  ["env.cue"]
+	env: {
+		API_TOKEN:         vars.API_TOKEN
+		DATABASE_PASSWORD: vars.DATABASE_PASSWORD
+	}
 }
 
 ci: pipelines: deploy: {

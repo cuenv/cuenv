@@ -134,6 +134,7 @@ pub async fn execute_release_check(
 
     let mut findings = check_versions(&root, &version)?;
     findings.extend(check_release_notes(&root, &version));
+    findings.extend(check_cue_module(&root, &release, &version));
     findings.extend(check_git(&root, &release, &version));
     if opts.ci == CiCheck::Run {
         findings.extend(check_workflows(&root, &release).await);
@@ -308,6 +309,19 @@ fn read_toml(path: &Path) -> cuenv_core::Result<toml::Value> {
     toml::from_str::<toml::Value>(&text).map_err(|e| {
         cuenv_core::Error::configuration(format!("Failed to parse {}: {e}", path.display()))
     })
+}
+
+/// A project that publishes its CUE module needs a module path whose major
+/// version is the release's: the registry refuses the publish otherwise.
+fn check_cue_module(root: &Path, release: &ReleaseConfig, version: &str) -> Option<Finding> {
+    release.backends.as_ref()?.cue.as_ref()?;
+    let subject = "CUE module major version";
+    Some(
+        match cuenv_release::CueRegistryBackend::check_module_major(root, version) {
+            Ok(()) => Finding::pass(subject),
+            Err(error) => Finding::fail(subject, error.to_string()),
+        },
+    )
 }
 
 /// A project that keeps release notes in `docs/releases/` needs notes for the
@@ -586,6 +600,45 @@ mod tests {
         assert_eq!(
             failures(&findings)[0].subject,
             "[workspace.dependencies] foo"
+        );
+    }
+
+    #[test]
+    fn the_cue_module_must_carry_the_major_version_of_the_release() {
+        let temp = TempDir::new().unwrap();
+        fs::create_dir_all(temp.path().join("cue.mod")).unwrap();
+        let module = |text: &str| fs::write(temp.path().join("cue.mod/module.cue"), text).unwrap();
+        let release = |text: &str| -> ReleaseConfig {
+            serde_json::from_value(serde_json::json!({
+                "backends": {"cue": {}},
+                "binary": text
+            }))
+            .unwrap()
+        };
+        let release = release("m");
+
+        module("module: \"example.com/m\"\n");
+        assert!(
+            check_cue_module(temp.path(), &release, "0.95.0")
+                .unwrap()
+                .problem
+                .is_none()
+        );
+        let wrong = check_cue_module(temp.path(), &release, "1.0.0").unwrap();
+        assert!(wrong.problem.unwrap().contains("needs `@v1`"));
+
+        module("module: \"example.com/m@v1\"\n");
+        assert!(
+            check_cue_module(temp.path(), &release, "1.2.3")
+                .unwrap()
+                .problem
+                .is_none()
+        );
+        assert!(
+            check_cue_module(temp.path(), &release, "0.95.0")
+                .unwrap()
+                .problem
+                .is_some()
         );
     }
 

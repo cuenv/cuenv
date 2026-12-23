@@ -81,6 +81,10 @@ import "strings"
 // names stay exactly as the provider declares them; these values stay null in
 // all states and require manual companion-version bumps.
 #Infrastructure: {
+	// What provider processes and the state commands receive from the project:
+	// the variables of `vars` named here, `CLOUDFLARE_API_TOKEN: vars.CLOUDFLARE_API_TOKEN`.
+	env?: [string]: #EnvironmentVariable
+
 	// Where managed resource state lives. One state backend serves the
 	// top-level configuration and every named environment; each has its own
 	// identity inside it (module path, project name and environment, and
@@ -321,13 +325,6 @@ import "strings"
 
 #InfrastructureName: string & =~"^[a-zA-Z][a-zA-Z0-9_-]*$"
 
-// The credentials of an S3 state bucket for one named context.
-#S3StateCredentials: {
-	accessKeyId!:     #InfrastructureStateToken
-	secretAccessKey!: #InfrastructureStateToken
-	sessionToken?:    #InfrastructureStateToken
-}
-
 // Exactly one state backend. Turso and D1 keep the same tables, so a
 // database written through one is never read through the other by accident:
 // each backend names its own database. `s3` keeps one object per project and
@@ -353,18 +350,18 @@ import "strings"
 #S3State: {
 	// Bucket name: 3 to 63 lowercase letters, digits, dots and hyphens. A
 	// name with a dot needs path addressing.
-	bucket!: string & =~"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+	bucket!: (string & =~"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$") | #Scoped
 
 	// Signing region, such as "eu-west-2". Cloudflare R2 uses "auto", and
 	// then `endpoint` is required.
-	region!: string & =~"^[a-z0-9-]+$"
+	region!: (string & =~"^[a-z0-9-]+$") | #Scoped
 
 	// Endpoint URL: https:// with a host name or address and an optional
 	// port, or http:// only for a loopback host (localhost, 127.x.y.z,
 	// [::1]), since state holds provider secrets. No path, credentials,
 	// query or fragment. Defaults to https://s3.<region>.amazonaws.com. For
 	// R2: https://<ACCOUNT_ID>.r2.cloudflarestorage.com.
-	endpoint?: string & (=~_s3EncryptedEndpoint | =~_s3LoopbackEndpoint)
+	endpoint?: (string & (=~_s3EncryptedEndpoint | =~_s3LoopbackEndpoint)) | #Scoped
 
 	// Key prefix for every object of this configuration, so several
 	// configurations can share a bucket: lowercase segments separated by
@@ -383,12 +380,10 @@ import "strings"
 	secretAccessKey!: #InfrastructureStateToken
 	sessionToken?:    #InfrastructureStateToken
 
-	// Credentials for named contexts (see `contexts`): while the context is
-	// active its credentials replace the three above, session token
-	// included. Two contexts that can be active together cannot both be
-	// named here. The credentials above still apply when none is active,
-	// so make them the least privileged.
-	context?: [string]: #S3StateCredentials
+	// Removed in 1.0: give `accessKeyId`, `secretAccessKey` and
+	// `sessionToken` a #Scoped value with a key per context, for example
+	// `accessKeyId: schema.#Scoped & {default: ..., apply: ...}`.
+	context?: error("`infrastructure.state.s3.context` was removed in 1.0: make `accessKeyId`, `secretAccessKey` and `sessionToken` schema.#Scoped values with a key per context, for example `accessKeyId: schema.#Scoped & {default: <read-only key>, apply: <read-write key>}`. `cuenv migrate env` rewrites it.")
 
 	// Least time between two writes of one project's state, such as "1s"
 	// or "250ms". Defaults to "1s" for R2, which accepts about one write
@@ -401,7 +396,7 @@ import "strings"
 	// `cuenv infrastructure state restore`.
 	history: *10 | int & >=0 & <=1000
 
-	if addressing == "virtual-hosted" if bucket =~ "\\." {
+	if addressing == "virtual-hosted" if (bucket & string) != _|_ if bucket =~ "\\." {
 		_unresolved: addressing: error("a bucket name with a dot needs `addressing: \"path\"` (or \"auto\")")
 	}
 	if region == "auto" if endpoint == _|_ {
@@ -464,7 +459,7 @@ import "strings"
 #InfrastructureStateToken: string | #Secret | #InterpolatedEnv | close({
 	cuenvPassthrough: true
 	name!:            string & =~"^[A-Za-z_][A-Za-z0-9_]*$"
-})
+}) | #Scoped
 
 // Building blocks of the Turso URL contract. The Rust state store parses the
 // URL independently. The schema accepts a subset of what the store accepts and

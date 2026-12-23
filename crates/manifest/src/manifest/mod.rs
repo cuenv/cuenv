@@ -32,7 +32,7 @@ pub use infrastructure::{
     InfrastructureWorkflows, ManagedResourceDeclaration, ProviderEnvironment, S3Addressing,
     S3State, StateCredentialField, StateToken, TursoState,
 };
-pub use project::Project;
+pub use project::{Project, UndeclaredEnvironment};
 pub use rules::*;
 pub use runtime::*;
 pub use services::*;

@@ -151,7 +151,7 @@ fn converted(project: Value) -> (Value, BTreeMap<String, Vec<String>>) {
 fn each_script_runs_as_a_task_from_the_project() {
     let (value, problems) = converted(json!({
         "name": "web",
-        "scriptDirs": [{"path": "scripts", "hermetic": true, "inputs": ["schema/**"], "outputs": ["gen/**"]}],
+        "scriptDirs": {"scripts": {"hermetic": true, "inputs": ["schema/**"], "outputs": ["gen/**"]}},
         "scripts": {
             "release": {
                 "file": "scripts/release.sh",
@@ -190,6 +190,29 @@ fn each_script_runs_as_a_task_from_the_project() {
     readable.as_object_mut().unwrap().remove("dependsOn");
     let task: crate::tasks::Task = serde_json::from_value(readable).unwrap();
     assert_eq!(task.script_file.unwrap().interpreter, "bash");
+}
+
+#[test]
+fn a_script_keeps_a_scoped_value_and_a_secret_in_its_env() {
+    let scoped = json!({"cuenvScopedVar": true, "default": "local", "production": "prod"});
+    let secret = json!({"resolver": "exec", "command": "echo", "args": ["token"]});
+    let (value, problems) = converted(json!({
+        "name": "web",
+        "scriptDirs": {"scripts": {"env": {"API_URL": scoped, "LEVEL": "info"}}},
+        "scripts": {
+            "release": {
+                "file": "scripts/release.sh",
+                "interpreter": "bash",
+                "env": {"TOKEN": secret, "LEVEL": "debug"},
+            },
+        },
+    }));
+    assert!(problems.is_empty(), "{problems:?}");
+    let env = &value["tasks"]["release"]["env"];
+    assert_eq!(env["API_URL"], scoped);
+    assert_eq!(env["TOKEN"], secret);
+    // A script's own value replaces its directory's.
+    assert_eq!(env["LEVEL"], "debug");
 }
 
 #[test]
@@ -282,12 +305,11 @@ fn a_directory_outside_the_project_is_read_inside_the_module_only() {
 fn a_script_runs_where_it_says_with_its_env() {
     let (value, problems) = converted(json!({
         "name": "ci",
-        "scriptDirs": [{
+        "scriptDirs": {"tools/ci": {
             "from": "module",
-            "path": "tools/ci",
             "dir": {"from": "module", "path": "."},
             "env": {"FORCE_COLOR": "0"},
-        }],
+        }},
         "scripts": {
             "plan": {"file": "../../tools/ci/plan.sh", "interpreter": "bash"},
             "deploy": {
@@ -321,7 +343,7 @@ fn a_script_in_a_sequence_or_group_is_the_task_generated_for_it() {
     let script = json!({"file": "scripts/lint.sh", "cuenvRef": {"kind": "task", "project": "web", "name": "lint"}});
     let (value, problems) = converted(json!({
         "name": "web",
-        "scriptDirs": [{"path": "scripts"}],
+        "scriptDirs": {"scripts": {}},
         "scripts": {"lint": {"file": "scripts/lint.sh", "interpreter": "bash"}},
         "tasks": {
             "check": [{"command": "make"}, script.clone()],
@@ -431,7 +453,7 @@ fn a_script_outside_the_project_is_written_without_its_interpreter_and_read_on_l
     // Loaded, the file is read for what runs it, and named from the project.
     let mut value = json!({
         "name": "ci",
-        "scriptDirs": [{"from": "module", "path": "tools/ci", "prefix": "ci-"}],
+        "scriptDirs": {"tools/ci": {"from": "module", "prefix": "ci-"}},
         "scripts": {
             "ci-plan": {"file": "../tools/ci/plan.sh"},
             "ci-serve": {"file": "../tools/ci/serve.js"},
@@ -452,4 +474,22 @@ fn a_script_outside_the_project_is_written_without_its_interpreter_and_read_on_l
         problems["ci-loose"][0].contains("ambiguous"),
         "{problems:?}"
     );
+}
+
+#[test]
+fn the_list_form_of_script_dirs_names_its_rewrite() {
+    let error = ScriptDirectory::declared(&json!([{"path": "tools"}])).unwrap_err();
+    assert!(error.contains("map keyed by directory"), "{error}");
+
+    let declared = ScriptDirectory::declared(&json!({
+        "tools/ci": {"from": "module", "prefix": "ci-"},
+        "scripts": {},
+    }))
+    .unwrap();
+    let paths: Vec<_> = declared
+        .iter()
+        .map(|directory| directory.path.as_str())
+        .collect();
+    assert_eq!(paths, ["scripts", "tools/ci"]);
+    assert_eq!(declared[1].from.as_deref(), Some("module"));
 }

@@ -142,10 +142,10 @@ fn an_empty_generated_file_is_seeded_only_where_scriptdirs_is_declared() {
     let module = tempfile::tempdir().unwrap();
     let root = module.path();
     for (dir, text) in [
-        ("ci", "package ci\nscriptDirs: [{path: \"s\"}]\n"),
+        ("ci", "package ci\nscriptDirs: \"s\": {}\n"),
         ("other", "package ci\nname: \"x\"\n"),
-        ("foreign", "package app\nscriptDirs: [{path: \"s\"}]\n"),
-        ("done", "package ci\nscriptDirs: [{path: \"s\"}]\n"),
+        ("foreign", "package app\nscriptDirs: \"s\": {}\n"),
+        ("done", "package ci\nscriptDirs: \"s\": {}\n"),
     ] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
         std::fs::write(root.join(dir).join("env.cue"), text).unwrap();

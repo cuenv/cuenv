@@ -312,8 +312,8 @@ that task before the task that needs it, whether or not the other project is
 under `--path`, and runs it **in its own project**:
 
 - in that project's directory, with that project's configuration;
-- with the environment that project's own hooks and `env` provide, selected by
-  its own contexts and policies. Its hooks run once per run. It receives none of
+- with the environment that project's own hooks and the variables its task
+  pulls from `vars` provide, selected by its own contexts. Its hooks run once per run. It receives none of
   the variables or secrets of the project whose pipeline needs it, and that
   project's tasks receive none of its;
 - with the run's environment (`-e`/`--env`, `CUENV_ENVIRONMENT`, or the
@@ -499,7 +499,7 @@ run is stopped with its whole process group, and the child environment follows
 `hermetic`:
 
 - `hermetic: false` tasks inherit the runner's environment, minus the
-  credentials cuenv withholds from tasks, and see the project's `env` on top.
+  credentials cuenv withholds from tasks, and see the variables the task pulls on top.
 - Hermetic tasks (the default) see only what the project and the task declare,
   plus the host variables named in `hermetic: {passthrough: [...]}`. `HOME` is
   a fixed home for the task, not the runner's.
@@ -1066,12 +1066,19 @@ ci: {
 <TabItem label="1Password">
 
 [`examples/ci-onepassword`](https://github.com/cuenv/cuenv/tree/main/examples/ci-onepassword)
-— `op://` refs in an environment activate the 1Password contributor.
+— `op://` refs in a variable a task pulls activate the 1Password contributor.
 
 ```cue
-env: environment: production: {
-	API_TOKEN:  schema.#OnePasswordRef & {ref: "op://vault/api/token"}
-	DEPLOY_KEY: schema.#OnePasswordRef & {ref: "op://vault/deploy/key"}
+environments: production: {}
+
+vars: {
+	API_TOKEN:  schema.#Scoped & {production: schema.#OnePasswordRef & {ref: "op://vault/api/token"}}
+	DEPLOY_KEY: schema.#Scoped & {production: schema.#OnePasswordRef & {ref: "op://vault/deploy/key"}}
+}
+
+tasks: deploy: env: {
+	API_TOKEN:  vars.API_TOKEN
+	DEPLOY_KEY: vars.DEPLOY_KEY
 }
 
 ci: pipelines: deploy: {

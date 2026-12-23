@@ -615,12 +615,12 @@ you had asked for it there:
 
 - **Directory.** It runs where its own project would run it, reads its inputs
   relative to its own project and leaves its declared outputs there.
-- **Environment.** It receives its own project's `env`, selected by its own
-  project's contexts and policies (which match the task by its name within that
-  project), its own runtime and its own tools. It never receives the variables
-  or secrets of the project you ran the command in, and that project's tasks
-  never receive its. `-e <environment>` applies to every project of the run; a
-  project that does not define the environment uses its base variables.
+- **Environment.** It receives the variables its own `env` pulls from its own
+  project's `vars`, selected by its own project's contexts, its own runtime and
+  its own tools. It never receives the variables or secrets of the project you
+  ran the command in, and that project's tasks never receive its.
+  `-e <environment>` applies to every project of the run; a project that does
+  not declare the environment uses the `default` of its scoped values.
 - **Cache identity.** Its results are keyed with its own project's runtime, so
   they are shared with runs started in that project.
 - **Graph only.** It runs as a dependency and nothing else. It is not listed by
@@ -635,7 +635,8 @@ task that does not use it.
 The `{project, task, map}` input and the `#project:task:path` shorthand were
 removed. An older pinned schema still lets them through; cuenv refuses the task
 that holds one and says what to write instead. Run `cue mod get
-github.com/cuenv/cuenv@latest` to get `outputFiles`.
+github.com/cuenv/cuenv@v1` to get `outputFiles`, and delete the old
+`github.com/cuenv/cuenv@v0` line from `deps` in `cue.mod/module.cue`.
 
 Outputs referenced through `tasks.<name>.stdout` and the like stay within their
 project: a task of `content` that reads another of its tasks' output reads
@@ -937,7 +938,7 @@ See the [runnable example](https://github.com/cuenv/cuenv/tree/main/examples/tas
 
 ## Environment Injection
 
-Tasks inherit the environment variables defined in your `env` block. You can also define task-specific environment variables:
+A task receives only the variables its own `env` names; a variable of `vars` reaches it as `NAME: vars.NAME`. You can also define variables of the task's own:
 
 ```cue
 import "github.com/cuenv/cuenv/schema"
@@ -947,7 +948,7 @@ tasks: {
         command: "bun"
         args: ["test"]
         env: {
-            // Override or add specific variables
+            // A value of the task's own, not in `vars`
             CI: "true"
             LOG_LEVEL: "debug"
         }

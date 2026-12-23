@@ -19,7 +19,7 @@ schema.#Project
 name: "my-project"
 
 // Your configuration here
-env: {...}
+vars: {...}
 tasks: {...}
 ```
 
@@ -32,12 +32,16 @@ in the `tasks`, `services` and `images` maps.
 | Field        | Type                          | Required | Description                          |
 | ------------ | ----------------------------- | -------- | ------------------------------------ |
 | `config`     | `#Config`                     | No       | Global configuration options         |
-| `env`        | `#Env`                        | No       | Environment variable definitions     |
+| `vars`       | `{[NAME]: #Var}`              | No       | Environment variable declarations; consumers pull them by name |
+| `environments` | `{[string]: {}}`            | No       | Environments `-e` may select; keys of `#Scoped` values |
+| `contexts`   | `{[string]: #When}`           | No       | Named filters over an invocation; keys of `#Scoped` values |
+| `exec`       | `{[command]: {env}}`          | No       | What `cuenv exec -- COMMAND` receives |
+| `shell`      | `{env}`                       | No       | What the interactive shell receives  |
 | `formatters` | `#Formatters`                 | No       | Formatters run by `cuenv fmt`        |
 | `hooks`      | `#Hooks`                      | No       | Shell hooks for onEnter/onExit       |
 | `name`       | `string`                      | Yes      | Project name (what references name)  |
 | `tasks`      | `{[string]: #Task}`           | No       | Task definitions                     |
-| `scriptDirs` | `[...#ScriptDirectory]`       | No       | Directories whose scripts run as tasks |
+| `scriptDirs` | `{[dir]: #ScriptDirectory}`   | No       | Directories whose scripts run as tasks, keyed by directory |
 | `scripts`    | `{[string]: #ProjectScript}`  | No       | Scripts found in `scriptDirs`, written to `scripts.gen.cue` by cuenv |
 | `services`   | `{[string]: #Service}`        | No       | Long-running supervised processes    |
 | `images`     | `{[string]: #ContainerImage}` | No       | Container image build definitions    |
@@ -57,7 +61,7 @@ import "github.com/cuenv/cuenv/schema"
 
 schema.#Base...
 
-env: {...}
+vars: {...}
 hooks: {...}
 ```
 
@@ -93,66 +97,96 @@ config: {
 
 ## Environment
 
-### #Env
+### vars and environments
 
-Environment variable definitions with optional environment-specific overrides.
+`vars` is the project's dictionary of variables. Nothing in it reaches a process
+by itself: a task, script, service, `cuenv exec` command, `shell` or
+`infrastructure` names what it needs in its own `env`, `NAME: vars.NAME`. See
+[Environment variables](/how-to/typed-environments/) for the model.
 
 ```cue
-env: {
-    NODE_ENV: "development"
-    PORT: "3000"
-    DEBUG: "true"
+environments: production: {}
 
-    // Environment-specific overrides
-    environment: {
-        production: {
-            NODE_ENV: "production"
-            DEBUG: "false"
-        }
+vars: {
+    NODE_ENV: "development"
+    PORT:     3000
+    DEBUG:    true
+
+    // A different value per environment or context
+    API_URL: schema.#Scoped & {
+        default:    "http://localhost:3000"
+        production: "https://api.example.com"
+    }
+}
+
+tasks: serve: schema.#Task & {
+    command: "node"
+    env: {
+        PORT:    vars.PORT
+        API_URL: vars.API_URL
     }
 }
 ```
 
-Environment values are strings. The schema also accepts `int` and `bool` (they
-are converted to strings when exported), but this site standardizes on quoted
-strings so values look the same in CUE as they do in the process environment.
-Variable names use uppercase letters, digits and underscores, and must start
-with a letter or underscore. These names are valid shell identifiers.
+Keys of `vars` match `^[A-Z_][A-Z0-9_]*$`: uppercase ASCII letters, digits and
+underscores, not starting with a digit. The same holds for the keys of
+`shell.env`. A number or boolean is exported as its string form.
+
+`environments` declares the names `-e` accepts and the keys a `#Scoped` value
+may use besides `default` and a context name. It is a map of empty structs;
+`-e NAME` must name one of them.
+
+The top-level `env`, `env.environment`, `env.context`, and the
+`{value, policies}` form were removed in 1.0. Declaring `env` fails evaluation
+with the rewrite to make. `cuenv migrate env` rewrites a project.
+
+### #Scoped
+
+A value that differs by environment or context: `default` and a value for each
+key that differs. A key names a declared environment (`environments`) or a
+context (`contexts`); any other key fails evaluation. A value is a string,
+number, boolean, interpolated array or secret, and `#Scoped` does not nest.
+
+```cue
+vars: DB_URL: schema.#Scoped & {
+    default:    "postgres://localhost/app"
+    production: schema.#OnePasswordRef & {ref: "op://vault/db/url"}
+    plan:       "postgres://readonly.internal/app" // a context
+}
+```
+
+The value a consumer receives is the one under the key of the active context,
+else the one under the selected environment's key, else `default`; with none
+of them the variable is not delivered. Two active contexts that both have a key
+are an error. The keys `default`, `value`, `policies`, `resolver` and any name
+starting with `cuenv` are reserved. The marker field `cuenvScopedVar` is set
+by the type.
 
 ### #EnvironmentVariable
 
-A single environment variable value. Can be:
+What a consumer's `env` entry may hold: a value of its own or any value
+`vars` can hold. Most entries pull a variable, `NAME: vars.NAME`.
 
 ```cue
-env: {
-    // Simple string
-    NAME: "value"
+tasks: deploy: schema.#Task & {
+    command: "deploy"
+    env: {
+        // Pull a variable of `vars`
+        PORT: vars.PORT
 
-    // Numeric value as a string
-    PORT: "3000"
+        // A literal of the task's own
+        LOG_LEVEL: "debug"
 
-    // Boolean value as a string
-    DEBUG: "true"
-
-    // Secret reference (named resolver)
-    API_KEY: schema.#OnePasswordRef & {
-        ref: "op://vault/item/field"
-    }
-
-    // Custom command secret (#ExecSecret)
-    SESSION_TOKEN: schema.#ExecSecret & {
-        command: "vault-helper"
-        args: ["read", "session/token"]
-    }
-
-    // Value with access policies
-    DB_PASSWORD: {
-        value: schema.#OnePasswordRef & {
-            ref: "op://vault/db/password"
+        // Secret reference (named resolver)
+        API_KEY: schema.#OnePasswordRef & {
+            ref: "op://vault/item/field"
         }
-        policies: [{
-            allowTasks: ["migrate"]
-        }]
+
+        // Custom command secret (#ExecSecret)
+        SESSION_TOKEN: schema.#ExecSecret & {
+            command: "vault-helper"
+            args: ["read", "session/token"]
+        }
     }
 }
 ```
@@ -166,8 +200,8 @@ the [schema-first workflow](/agents/schema-first/) for the full rationale.
 :::
 
 `#EnvPassthrough` forwards a variable from the process running cuenv into a task's environment, so
-it is valid only in a task's `env` (`tasks: build: env: GITHUB_ACTOR: schema.#EnvPassthrough`); the
-project-level `env` rejects it with an error that says so. Use it for CI-provided context such as
+it is valid only in a task's `env` (`tasks: build: env: GITHUB_ACTOR: schema.#EnvPassthrough`);
+`vars` rejects it with an error that says so. Use it for CI-provided context such as
 GitHub Actions actor and ref values. When `name` is omitted, cuenv reads the host variable with the
 same name as the env key:
 
@@ -181,7 +215,7 @@ tasks: release: schema.#Task & {
 }
 ```
 
-Task-level `env` accepts the same value forms, including secret refs. For GitHub Actions tasks that
+For GitHub Actions tasks that
 need to write outside the current repository, prefer a task-local `GH_TOKEN` secret because the
 GitHub CLI reads `GH_TOKEN` before the repository-scoped `GITHUB_TOKEN`:
 
@@ -195,35 +229,54 @@ tasks: publish: schema.#Task & {
 }
 ```
 
-Task-level environment entries are resolved before the task's cache key is
-built, so a task with task-local `env` is cached and keyed on the values its
+A task's `env` is resolved before the task's cache key is
+built, so a task is cached and keyed on the values its
 process receives: literals and host passthroughs as they resolve, output
 references as their upstream produced them, and secrets (or values built
 around one) as salted fingerprints, which need `CUENV_SECRET_SALT`. A host
 passthrough the host does not set leaves the task uncached.
-### #When and #TaskFilter
 
-`contexts.<name>` is a filter: `#When` over the facts of one invocation, or
-`#TaskFilter` over each task cuenv runs. `env.context.<name>` sets variables
-that exist only while the context is active. A filter is data: a field left
-out matches anything, and a string is a regular expression that must match the
-whole value. See [Contexts](/how-to/contexts/) for the rules and the security
-model.
+### Consumers: exec, shell and infrastructure
+
+```cue
+// What `cuenv exec -- psql` receives; the key is the command as typed.
+exec: psql: env: DATABASE_URL: vars.DATABASE_URL
+
+// What the interactive shell integration receives.
+shell: env: DEBUG: vars.DEBUG
+
+// What the infrastructure engine receives.
+infrastructure: env: CLOUDFLARE_API_TOKEN: vars.CLOUDFLARE_API_TOKEN
+```
+
+Services (`services.<name>.env`) and scripts (`scripts.<name>.env`,
+`scriptDirs."<dir>".env`) pull the same way. A command with no `exec` entry
+receives only the runtime environment. Services select scoped values by
+environment only, not by context.
+
+### #When
+
+`contexts.<name>` is a filter, `#When`, over the facts of one invocation. A
+`#Scoped` value keys a value by a context name, and the value exists only
+while the context is active. A filter is data: a field left out matches
+anything, and a string is a regular expression that must match the whole
+value. See [Contexts](/how-to/contexts/) for the rules and the security model.
+`#TaskFilter`, which matched each task cuenv runs, was removed in 1.0: a task
+that needs its own value pulls a variable of its own.
 
 ```cue
 contexts: {
-    plan:   schema.#When & {infrastructure: "plan"}
-    apply:  schema.#When & {infrastructure: "apply|import|destroy"}
-    deploy: schema.#TaskFilter & {name: "deploy.*"}
+    plan:  schema.#When & {infrastructure: "plan"}
+    apply: schema.#When & {infrastructure: "apply|import|destroy"}
 }
 
-env: context: {
-    plan: API_TOKEN:  "read-only"
-    apply: API_TOKEN: "read-write"
+vars: API_TOKEN: schema.#Scoped & {
+    plan:  "read-only"
+    apply: "read-write"
 }
 ```
 
-Every field is optional.
+Every field is optional, and a filter must name at least one.
 
 | Field of `#When` | Type                                                           | Fact                                                |
 | ---------------- | -------------------------------------------------------------- | --------------------------------------------------- |
@@ -234,28 +287,6 @@ Every field is optional.
 | `user`           | `{name, email: string \| null}`                                | The git identity                                    |
 | `host`           | `{os: string, arch: string, name: string \| null}`             | The machine                                         |
 | `vcs`            | `{branch: string \| null}`                                     | The checked-out branch                              |
-
-| Field of `#TaskFilter` | Type          | Matches                                         |
-| ---------------------- | ------------- | ----------------------------------------------- |
-| `name`                 | `string`      | The task's full name                            |
-| `command`              | `string`      | The program the task runs                       |
-| `labels`               | `[...string]` | Each entry must match one of the task's labels  |
-
-### #Environment
-
-Environment variable names must match `^[A-Z0-9_]*$` — uppercase ASCII letters,
-digits, and underscores. There is no leading-letter requirement, so a key may
-start with a digit or underscore.
-
-```cue
-env: {
-    VALID_NAME: "ok"      // Valid
-    PORT_8080:  "ok"      // Valid - digits allowed
-    _PRIVATE:   "ok"      // Valid - leading underscore allowed
-    valid_name: "error"   // Invalid - lowercase not permitted
-    "with-dash": "error"  // Invalid - hyphen not permitted
-}
-```
 
 ## Tasks
 
@@ -766,14 +797,15 @@ runtime output references resolve against that name.
 
 ### #ScriptDirectory
 
-A directory whose script files become `scripts` of the project, listed in
-`scriptDirs` on `#Project`. Nothing is scanned unless a directory is listed.
-cuenv writes what it finds to `scripts.gen.cue` beside the project.
+A directory whose script files become `scripts` of the project, an entry of
+`scriptDirs` on `#Project`, keyed by the directory. Nothing is scanned unless a
+directory is listed. cuenv writes what it finds to `scripts.gen.cue` beside the
+project. The list form of earlier releases was removed in 1.0; its `path`
+is now the key.
 
 ```cue
-scriptDirs: [{
-    from:     "project"                   // optional: "module" anchors path at the module root
-    path:     "scripts"                   // relative to from
+scriptDirs: "scripts": {                   // relative to `from`
+    from:     "project"                   // optional: "module" anchors the key at the module root
     prefix:   "s-"                        // optional, prepended to each name
     exclude:  ["*.lib.sh"]                // file-name globs that are never scripts
     rename:   {"make.ts": "makeTs"}       // names by file name
@@ -781,8 +813,8 @@ scriptDirs: [{
     inputs:   []                          // added to the script itself
     outputs:  []
     dir:      {from: "module"}            // where each script runs; default the project
-    env:      {RELEASE_CHANNEL: "stable"} // environment of each script
-}]
+    env:      RELEASE_CHANNEL: vars.RELEASE_CHANNEL // variables each script receives
+}
 ```
 
 Only files directly in the directory are read. The interpreter is the shebang,
@@ -1288,18 +1320,16 @@ also covers projects that do not unify with this schema.
 
 #### Environment names
 
-`--env NAME` selects an entry of `infrastructure.environments` and, when
-present, the entry of the same name in `env.environment`. The two maps do not
-share a key rule:
+`--env NAME` selects an entry of `infrastructure.environments` and the
+`#Scoped` values keyed by `NAME`. The two maps do not share a key rule:
 
 - `infrastructure.environments` keys are `#InfrastructureName`: a letter, then
   letters, digits, `_` or `-`.
-- `env.environment` keys are any string.
+- The top-level `environments` keys are any string that is not reserved.
 
 A name that is not a valid `#InfrastructureName` (one that starts with a digit
-or contains a dot, for example) can be an `env.environment` overlay for other
-commands but cannot be an infrastructure environment. Names are
-case-sensitive. An unknown name fails before the state backend is contacted
+or contains a dot, for example) can select scoped values for other commands but
+cannot be an infrastructure environment. Names are case-sensitive. An unknown name fails before the state backend is contacted
 and the error lists the declared environments.
 
 ### #InfrastructureConfiguration
@@ -1328,14 +1358,13 @@ formerly managed resources omitted from the configuration. The common state
 backend is still required.
 
 `providerEnvironment` controls the environment of every provider process; the
-project's own `env` variables that the running action's policy allows (see
-[`allowInfrastructure`](#policy)) are added in both modes:
+variables `infrastructure.env` pulls from `vars` are added in both modes:
 
 - `"inherit"` (default): the ambient environment of the cuenv process, minus
   the credentials of cuenv's own secret resolvers (for example
   `OP_SERVICE_ACCOUNT_TOKEN`, every `OP_SESSION_*`, `INFISICAL_TOKEN`,
   `VAULT_TOKEN`, `CUENV_SECRET_SALT`), unless the project passes them
-  explicitly in `env`.
+  explicitly in `infrastructure.env`.
 - `"isolated"`: an empty environment except `PATH`, `HOME`, proxy and TLS
   variables (proxy URLs are passed without their `user:password@`).
 
@@ -1926,10 +1955,10 @@ instead: [`#OnePasswordRef`](#onepasswordref), [`#GcpSecret`](#gcpsecret),
 }
 ```
 
-`value` and `policies` are forbidden in a secret: they belong to the
-`{value: …, policies: […]}` form of an environment variable. Without that, the
-documented form `{value: "x", policies: [...]}` also matched the open
-`#Secret` and the variable did not resolve to a single alternative.
+`value` and `policies` are forbidden in a secret: they belonged to the
+`{value: …, policies: […]}` form of an environment variable, which was removed
+in 1.0. A struct that still has them fails evaluation instead of matching the
+open `#Secret`.
 
 Each provider decides how it authenticates from the environment. 1Password
 always runs the `op` CLI, which reads `OP_SERVICE_ACCOUNT_TOKEN` itself in CI.
@@ -1940,7 +1969,7 @@ Resolves a secret by running a custom command. This is the supported shape for
 arbitrary credential helpers (replacing the legacy bare-`#Secret` exec form).
 
 ```cue
-env: {
+vars: {
     SESSION_TOKEN: schema.#ExecSecret & {
         command: "vault-helper"
         args: ["read", "session/token"]
@@ -1961,7 +1990,7 @@ env: {
 1Password secret reference.
 
 ```cue
-env: {
+vars: {
     API_KEY: schema.#OnePasswordRef & {
         ref: "op://vault/item/field"
     }
@@ -1979,7 +2008,7 @@ env: {
 Infisical REST API secret reference.
 
 ```cue
-env: {
+vars: {
     API_KEY: schema.#InfisicalSecret & {
         projectId:   "00000000-0000-0000-0000-000000000000"
         environment: "prod"
@@ -2014,7 +2043,7 @@ precedence rules and the GitHub Actions OIDC contributors.
 Google Cloud Secret Manager reference.
 
 ```cue
-env: {
+vars: {
     DB_PASSWORD: schema.#GcpSecret & {
         project: "my-project"
         secret: "db-password"
@@ -2031,63 +2060,12 @@ env: {
 | `secret`  | `string` | required | Secret name    |
 | `version` | `string` | "latest" | Secret version |
 
-## Policies
-
-### #Policy
-
-Access control policy for environment variables.
-
-```cue
-env: {
-    SENSITIVE_KEY: {
-        value: schema.#OnePasswordRef & {
-            ref: "op://vault/deploy-key/credential"
-        }
-        policies: [{
-            allowTasks: ["deploy", "release"]
-            allowExec: ["kubectl", "helm"]
-        }]
-    }
-}
-```
-
-**Fields:**
-
-| Field                 | Type                       | Description                                      |
-| --------------------- | -------------------------- | ------------------------------------------------ |
-| `allowTasks`          | `[...string]`              | Tasks that can access this variable; a group or sequence name covers the tasks under it |
-| `allowExec`           | `[...string]`              | Exec commands that can access                    |
-| `allowInfrastructure` | `[...#InfrastructureAction]` | `cuenv infrastructure` actions that can access it |
-
-`#Policy` is closed: a misspelled field such as `allowInfrastucture` fails
-evaluation, and so does deserialization in cuenv's Rust types.
-
-A variable that has policies is available to a consumer only when some policy
-lists it. `allowTasks` grants tasks, `allowExec` grants `cuenv exec`
-commands, and `allowInfrastructure` grants `cuenv infrastructure` actions; one
-does not grant another. A variable with no policies (or an empty `policies: []`)
-is available everywhere.
-
-`allowTasks` is checked for each task that runs, not for the task that was
-asked for: with `allowTasks: ["build"]`, `build` receives the variable when it
-runs as a dependency of `deploy`, and `deploy` does not. Naming a group or a
-sequence (`"deploy"`) covers the tasks under it (`deploy.staging`,
-`deploy[0]`).
-
-Policies apply to every value, secret or not. A plain value that carries a
-policy list, such as `{value: "y", policies: [{allowTasks: ["other"]}]}`, is
-left out of the environment of a task that no policy lists, left out of the
-environment of a `cuenv exec` command that no policy lists, and never exported
-to the interactive shell by `cuenv export` (no policy names the shell, so a
-variable with a non-empty policy list is not exported there). Before this
-rule, plain values with policies still reached tasks, `cuenv exec` and the
-shell regardless of the list, and only secrets honoured it. A project that
-relied on that must add the consumer to the policy or drop the policy.
+## Infrastructure actions
 
 ### #InfrastructureAction
 
-The names accepted by `allowInfrastructure`, one per `cuenv infrastructure`
-command:
+The names of the `cuenv infrastructure` actions, one per command. They are the
+values of the `infrastructure` fact that a `#When` filter matches:
 
 ```cue
 #InfrastructureAction: "plan" | "apply" | "import" | "destroy" |
@@ -2096,23 +2074,17 @@ command:
 ```
 
 The `state-` names are the `state` subcommands. `state-adopt` names the
-retired `state adopt`, which does nothing, and stays accepted so existing
-policies keep evaluating. Any other name fails evaluation
-(`allowInfrastructure: ["deploy"]`) and deserialization (`unknown variant`).
-Plan, apply and destroy resolve the project's variables and pass the allowed
-ones to provider processes; a denied variable is also removed from the
-inherited environment, so a same-named host variable cannot bypass the policy.
-The state commands resolve none of the project's variables: the state token
-is configured in `infrastructure.state` (see #InfrastructureStateToken), not in
-`env`.
+retired `state adopt`, which does nothing, and stays accepted. A filter that
+names any other action (`infrastructure: "deploy"`) fails evaluation.
+Plan, apply and destroy resolve the variables `infrastructure.env` pulls and
+pass them to provider processes. The state commands resolve none of the
+project's variables: the state token is configured in `infrastructure.state`
+(see #InfrastructureStateToken), not in `vars`.
 
 ```cue
-env: {
-    CLOUDFLARE_API_TOKEN: {
-        value: schema.#OnePasswordRef & {ref: "op://vault/cloudflare/token"}
-        policies: [{allowInfrastructure: ["plan", "apply", "destroy"]}]
-    }
-}
+vars: CLOUDFLARE_API_TOKEN: schema.#OnePasswordRef & {ref: "op://vault/cloudflare/token"}
+
+infrastructure: env: CLOUDFLARE_API_TOKEN: vars.CLOUDFLARE_API_TOKEN
 
 infrastructure: state: turso: {
     url:   "libsql://platform-acme.turso.io"

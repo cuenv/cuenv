@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 
 use super::{
@@ -7,8 +7,8 @@ use super::{
 };
 use crate::ci::CI;
 use crate::config::Config;
-use crate::context::ContextDefinition;
-use crate::environment::Env;
+use crate::context::When;
+use crate::environment::{ConsumerEnv, EnvValue};
 use crate::hook::{Hook, Hooks};
 use crate::tasks::{
     Input, MappedInput, SourceLocation, Task, TaskDirectoryBase, TaskNode, TaskOutput,
@@ -43,13 +43,26 @@ pub struct Project {
     #[serde(rename = "displayName", skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
 
-    /// Environment variables configuration
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub env: Option<Env>,
+    /// The project's variables: a dictionary that reaches no process until a
+    /// consumer names an entry in its own `env`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vars: BTreeMap<String, EnvValue>,
+
+    /// The environments `-e` may select, and a scoped value may name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub environments: BTreeMap<String, serde_json::Value>,
 
     /// Named contexts, selected from the facts of an invocation
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub contexts: HashMap<String, ContextDefinition>,
+    pub contexts: HashMap<String, When>,
+
+    /// What `cuenv exec -- COMMAND` receives, by the command as typed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exec: BTreeMap<String, ConsumerEnv>,
+
+    /// What `cuenv shell` and the shell integration receive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ConsumerEnv>,
 
     /// Hooks configuration
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,7 +121,58 @@ pub struct Project {
     pub diagnostics: NodeDiagnostics,
 }
 
+/// The selected environment (`-e`) is not one the project declares.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "environment '{requested}' is not declared in project '{project}'; {}",
+    declared_list(.declared)
+)]
+pub struct UndeclaredEnvironment {
+    /// The project the environment was selected for.
+    pub project: String,
+    /// The name given with `-e`.
+    pub requested: String,
+    /// The environments the project declares, sorted.
+    pub declared: Vec<String>,
+}
+
+fn declared_list(declared: &[String]) -> String {
+    if declared.is_empty() {
+        "declare it under `environments`".to_string()
+    } else {
+        format!("declared environments: {}", declared.join(", "))
+    }
+}
+
 impl Project {
+    /// The environments the project declares in `environments`, sorted.
+    #[must_use]
+    pub fn declared_environments(&self) -> Vec<String> {
+        self.environments.keys().cloned().collect()
+    }
+
+    /// Check that `name`, given with `-e`, is an environment the project
+    /// declares. A project that declares none and pulls no `vars` has nothing
+    /// an environment could select, and accepts any name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UndeclaredEnvironment`] naming the declared environments.
+    pub fn check_environment(&self, name: &str) -> Result<(), UndeclaredEnvironment> {
+        let declared = self.declared_environments();
+        if declared.iter().any(|known| known == name) {
+            return Ok(());
+        }
+        if declared.is_empty() && self.vars.is_empty() {
+            return Ok(());
+        }
+        Err(UndeclaredEnvironment {
+            project: self.name.clone(),
+            requested: name.to_string(),
+            declared,
+        })
+    }
+
     /// Create a new Project configuration with a required name.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -457,3 +521,7 @@ fn normalize_relative(path: &Path) -> Option<PathBuf> {
 fn path_to_forward_slashes(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
+
+#[cfg(test)]
+#[path = "project_tests.rs"]
+mod tests;

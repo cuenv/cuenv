@@ -28,6 +28,7 @@ struct EnvPrintSyncRequest {
     package: String,
     format: String,
     environment: Option<String>,
+    consumer: Option<commands::env::PrintConsumer>,
 }
 
 struct EnvListSyncRequest {
@@ -190,11 +191,13 @@ fn execute_env_command(command: Command, json_format: OutputFormat) -> Result<()
             package,
             format,
             environment,
+            consumer,
         } => execute_env_print_command(EnvPrintSyncRequest {
             path,
             package,
             format,
             environment,
+            consumer,
         }),
         Command::EnvList {
             path,
@@ -233,6 +236,7 @@ fn execute_env_print_command(request: EnvPrintSyncRequest) -> Result<(), CliErro
         package,
         format,
         environment,
+        consumer,
     } = request;
     current_thread_runtime()?.block_on(async {
         let executor = app::create_executor(&package);
@@ -241,6 +245,7 @@ fn execute_env_print_command(request: EnvPrintSyncRequest) -> Result<(), CliErro
             commands::env::EnvPrintOptions {
                 format: &format,
                 environment: environment.as_deref(),
+                consumer: consumer.as_ref(),
             },
             &executor,
         )
