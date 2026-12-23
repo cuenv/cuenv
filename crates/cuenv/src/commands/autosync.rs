@@ -746,23 +746,29 @@ fn report(result: Result<()>) {
 
 /// Run a future to completion from synchronous code, inside or outside a
 /// Tokio runtime, on a thread of its own.
+///
+/// Spawns via `Builder::spawn_scoped` rather than the panicking
+/// `Scope::spawn`: under heavy system load the OS can transiently refuse a
+/// new thread, and a caller resolving several futures in a row (each its own
+/// call) must see that as an ordinary error, not an aborted process.
 pub fn block_on<F>(future: F) -> Result<F::Output>
 where
     F: Future + Send,
     F::Output: Send,
 {
     std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
+        std::thread::Builder::new()
+            .spawn_scoped(scope, || {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map(|runtime| runtime.block_on(future))
             })
+            .map_err(|error| cuenv_core::Error::io("spawn autosync thread", error))?
             .join()
+            .map_err(|_| cuenv_core::Error::configuration("autosync thread panicked"))?
+            .map_err(|error| cuenv_core::Error::io("start autosync runtime", error))
     })
-    .map_err(|_| cuenv_core::Error::configuration("autosync thread panicked"))?
-    .map_err(|error| cuenv_core::Error::io("start autosync runtime", error))
 }
 
 #[cfg(test)]
