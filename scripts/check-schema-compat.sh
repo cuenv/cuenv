@@ -121,7 +121,7 @@ done < <(find . -name '*.cue' \
 	-not -path './cue.mod/*' -not -path './.git/*' -not -path './tests/*' \
 	-not -path './target/*' -not -path '*/node_modules/*' | sed 's|^\./||')
 sed 's/kind: "git"/kind: "self"/' cue.mod/module.cue >"$module/cue.mod/module.cue"
-(cd "$module" && "${cue[$newest]}" mod publish v0.0.1 >/dev/null)
+(cd "$module" && "${cue[$newest]}" mod publish v1.0.0 >/dev/null)
 
 # --- Fixtures ----------------------------------------------------------------
 
@@ -154,7 +154,7 @@ write_module() {
 	cat >"$1/cue.mod/module.cue" <<EOF
 module: "example.com/consumer"
 language: version: "$module_language"
-deps: "github.com/cuenv/cuenv@v0": v: "v0.0.1"
+deps: "github.com/cuenv/cuenv@v1": v: "v1.0.0"
 EOF
 }
 

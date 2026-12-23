@@ -486,8 +486,8 @@ schema.#Project & {
 				script: #"""
 					#!/usr/bin/env bash
 					set -euo pipefail
-					rscue="$(cuenv release cue --engine rscue --version 0.99.99 --dry-run --files)"
-					cue="$(cuenv release cue --engine cue --version 0.99.99 --dry-run --files)"
+					rscue="$(cuenv release cue --engine rscue --version 1.99.99 --dry-run --files)"
+					cue="$(cuenv release cue --engine cue --version 1.99.99 --dry-run --files)"
 					printf '%s\n' "$rscue" | sed -n 1p
 					diff <(printf '%s\n' "$rscue" | tail -n +2 | sort) <(printf '%s\n' "$cue" | tail -n +2 | sort) \
 						|| { echo "the rscue and cue engines publish different files" >&2; exit 1; }
