@@ -538,7 +538,9 @@ fn sync_ci_cuenv_release_preserves_configured_latest_version() -> TestResult {
     assert!(output.success, "sync ci failed: {}", output.stderr);
 
     let workflow = fs::read_to_string(root.join(".github/workflows/root-build.yml"))?;
-    assert!(workflow.contains("releases/latest/download"), "{workflow}");
+    // GitHub's latest release can be rscue's, so `latest` resolves from the tags.
+    assert!(!workflow.contains("releases/latest"), "{workflow}");
+    assert!(workflow.contains("git ls-remote --tags"), "{workflow}");
     assert!(workflow.contains(r#"cuenv_version="latest""#), "{workflow}");
     assert!(
         workflow.contains(r#"curl -fsSL -o /usr/local/bin/cuenv "$cuenv_url""#),
