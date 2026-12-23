@@ -905,9 +905,12 @@ schema.#Project & {
 		vscode: {
 			type: "group"
 
+			// `bun install` reads every workspace manifest of the root
+			// package.json, the docs one included.
 			let _inputs = [
 				"package.json",
 				"bun.lock",
+				"docs/package.json",
 				"integrations/*/package.json",
 				"integrations/vscode/**",
 				"Cargo.toml",
