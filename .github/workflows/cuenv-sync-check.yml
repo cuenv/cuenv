@@ -29,6 +29,8 @@ on:
     - apps/cuetty/nix.nix/**
     - apps/cuetty/src/**
     - apps/cuetty/tests/**
+    - bun.lock
+    - bun.lock/**
     - clippy.toml
     - clippy.toml/**
     - contrib/**
@@ -74,12 +76,16 @@ on:
     - flake.lock/**
     - flake.nix
     - flake.nix/**
+    - integrations/**
+    - integrations/vscode/**
     - llms.txt
     - llms.txt/**
     - nix/rustfmt.json
     - nix/rustfmt.json/**
     - nix/source-files.json
     - nix/source-files.json/**
+    - package.json
+    - package.json/**
     - prompts/**
     - readme.md
     - readme.md/**
@@ -163,6 +169,8 @@ on:
     - apps/cuetty/nix.nix/**
     - apps/cuetty/src/**
     - apps/cuetty/tests/**
+    - bun.lock
+    - bun.lock/**
     - clippy.toml
     - clippy.toml/**
     - contrib/**
@@ -208,12 +216,16 @@ on:
     - flake.lock/**
     - flake.nix
     - flake.nix/**
+    - integrations/**
+    - integrations/vscode/**
     - llms.txt
     - llms.txt/**
     - nix/rustfmt.json
     - nix/rustfmt.json/**
     - nix/source-files.json
     - nix/source-files.json/**
+    - package.json
+    - package.json/**
     - prompts/**
     - readme.md
     - readme.md/**

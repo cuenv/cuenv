@@ -143,15 +143,16 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "bundle": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node",
-    "package": "vsce package --allow-missing-repository --no-dependencies",
+    "package": "vsce package --allow-missing-repository --no-dependencies --skip-license",
     "test-compile": "tsc -p ./",
-    "test": "bun run test-compile && node --test dist/cuenvArgs.test.js"
+    "test": "bun run test-compile && bun test src"
   },
   "devDependencies": {
     "@types/node": "^18.x",
     "@types/vscode": "^1.85.0",
     "@typescript-eslint/eslint-plugin": "^6.15.0",
     "@typescript-eslint/parser": "^6.15.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
     "eslint": "^8.56.0",
     "typescript": "^5.3.3"
