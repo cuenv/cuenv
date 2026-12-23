@@ -8,6 +8,7 @@
 //! the work happens in `docs/releases/unreleased.md` and moved into the notes
 //! of the release that ships it.
 
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -83,33 +84,56 @@ fn copy_tree(from: &Path, to: &Path) -> cuenv_core::Result<()> {
     Ok(())
 }
 
-/// The deprecations section for the notes of the release being prepared:
-/// what `unreleased.md` collected, or "None.". The draft file is removed, so
-/// that the next release starts from nothing.
+/// The sections `unreleased.md` collected, for the notes of the release being
+/// prepared: every section it holds, then "Deprecations" (the collected entries
+/// or "None."). The draft file is removed, so that the next release starts from
+/// nothing.
 ///
 /// # Errors
 ///
 /// Returns an error when the draft cannot be read or removed.
-pub(super) fn take_deprecations(root: &Path) -> cuenv_core::Result<String> {
+pub(super) fn take_unreleased(root: &Path) -> cuenv_core::Result<String> {
     let path = unreleased_notes(root);
-    let body = match fs::read_to_string(&path) {
-        Ok(text) => section(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+    let sections = match fs::read_to_string(&path) {
+        Ok(text) => sections(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(configuration("read", &path, &e)),
     };
     if path.exists() {
         fs::remove_file(&path).map_err(|e| configuration("remove", &path, &e))?;
     }
-    let body = if body.is_empty() { "None." } else { &body };
-    Ok(format!("\n{HEADING}\n\n{body}\n"))
+    let mut text = String::new();
+    let mut deprecations = String::new();
+    for (heading, body) in sections {
+        if heading == HEADING {
+            deprecations = body;
+        } else if !body.is_empty() {
+            let _ = write!(text, "\n{heading}\n\n{body}\n");
+        }
+    }
+    let deprecations = if deprecations.is_empty() {
+        "None."
+    } else {
+        &deprecations
+    };
+    let _ = write!(text, "\n{HEADING}\n\n{deprecations}\n");
+    Ok(text)
 }
 
-/// The text under the deprecations heading, up to the next heading.
-fn section(text: &str) -> String {
-    let mut lines = text.lines().skip_while(|line| line.trim() != HEADING);
-    lines.next();
-    let kept: Vec<&str> = lines.take_while(|line| !line.starts_with("## ")).collect();
-    kept.join("\n").trim().to_string()
+/// The `## ` sections of a draft, each with its heading line and trimmed body.
+fn sections(text: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, Vec<&str>)> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("## ") {
+            found.push((line.trim_end().to_string(), Vec::new()));
+        } else if let Some((_, body)) = found.last_mut() {
+            body.push(line);
+        }
+    }
+    found
+        .into_iter()
+        .map(|(heading, body)| (heading, body.join("\n").trim().to_string()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -158,24 +182,24 @@ mod tests {
     }
 
     #[test]
-    fn deprecations_move_from_the_draft_into_the_notes() {
+    fn the_draft_moves_into_the_notes() {
         let temp = project();
         let root = temp.path();
         fs::create_dir_all(root.join("docs/releases")).unwrap();
         fs::write(
             unreleased_notes(root),
-            "# Unreleased\n\n## Deprecations\n\n- `tasks` (deprecated in 1.0.0): `timeout` is replaced.\n\n## Other\n\nignored\n",
+            "# Unreleased\n\n## Adopters\n\n- Expect a new job.\n\n## Deprecations\n\n- `tasks` (deprecated in 1.0.0): `timeout` is replaced.\n",
         )
         .unwrap();
 
-        let text = take_deprecations(root).unwrap();
+        let text = take_unreleased(root).unwrap();
         assert_eq!(
             text,
-            "\n## Deprecations\n\n- `tasks` (deprecated in 1.0.0): `timeout` is replaced.\n"
+            "\n## Adopters\n\n- Expect a new job.\n\n## Deprecations\n\n- `tasks` (deprecated in 1.0.0): `timeout` is replaced.\n"
         );
         assert!(!unreleased_notes(root).exists());
         assert_eq!(
-            take_deprecations(root).unwrap(),
+            take_unreleased(root).unwrap(),
             "\n## Deprecations\n\nNone.\n"
         );
     }

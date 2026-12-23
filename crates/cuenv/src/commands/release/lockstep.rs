@@ -293,7 +293,7 @@ fn apply(root: &Path, plan: &LockstepPlan) -> cuenv_core::Result<()> {
             repository_url: plan.repository_url.as_deref(),
         });
         if tracked {
-            text.push_str(&super::stability::take_deprecations(root)?);
+            text.push_str(&super::stability::take_unreleased(root)?);
         }
         std::fs::write(notes, text).map_err(|e| {
             cuenv_core::Error::configuration(format!("Failed to write {}: {e}", notes.display()))
