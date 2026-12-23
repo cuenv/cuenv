@@ -9,7 +9,6 @@ use super::{ExecutorError, tools};
 use crate::affected;
 use crate::affected::ChangedInputs;
 use crate::ir::CachePolicy;
-use crate::provider::ChangedFiles;
 use crate::report::{PipelineStatus, TaskReport, TaskStatus};
 use cuenv_core::context::{TaskEnv, TaskSelection, TaskSelectionOptions, TaskSubject};
 use cuenv_core::environment::Environment;
@@ -22,8 +21,8 @@ use cuenv_task_exec::cache_setup::{
 };
 use cuenv_task_exec::graph_walk::{WalkCallbacks, WalkPolicy};
 use cuenv_task_exec::{
-    ChangeScope, ExecutorConfig, ExternalCachePolicy, ProjectExecution, RootProject, ScopeProject,
-    TaskExecutor, TaskIndex, TaskScope,
+    ExecutorConfig, ExternalCachePolicy, ProjectExecution, RootProject, ScopeProject, TaskExecutor,
+    TaskIndex, TaskScope,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -37,8 +36,7 @@ pub(super) struct PipelineTasksRequest<'request> {
     pub(super) config: &'request Project,
     pub(super) task_names: &'request [String],
     pub(super) environment: Option<&'request str>,
-    /// What the run found when it compared with its base.
-    pub(super) changes: &'request ChangedFiles,
+    pub(super) changed_files: &'request [PathBuf],
     pub(super) task_index: &'request TaskIndex,
     pub(super) cache_policy_override: Option<CachePolicy>,
     pub(super) hook_env: &'request HookEnvironment,
@@ -188,7 +186,7 @@ async fn execute_pipeline_task(request: PipelineTaskRequest<'_>) -> PipelineTask
                 task_name,
                 pipeline.config,
                 ChangedInputs {
-                    files: pipeline.changes.files(),
+                    files: pipeline.changed_files,
                     project_root: &project_root,
                     anchors: pipeline.projects.as_ref(),
                 },
@@ -379,7 +377,6 @@ async fn execute_task_with_deps(
         project_configs: Arc::clone(pipeline.project_configs),
         cache_policy_override: pipeline.cache_policy_override,
         environment: pipeline.environment.map(str::to_string),
-        changes: pipeline.changes.clone(),
     });
 
     let policy = task_walk_policy(WalkPolicy {
@@ -405,18 +402,11 @@ async fn execute_task_with_deps(
     )
     .await?;
 
-    if summary.interrupted {
-        return Err(ExecutorError::Interrupted);
-    }
-    // The first failure, which a failing cleanup after it does not replace.
-    let first_failure = summary
-        .outcomes
-        .iter()
-        .find(|(_, output)| !output.success)
-        .map(|(_, output)| output.clone());
     let mut outputs: HashMap<String, TaskOutput> = summary.outcomes.into_iter().collect();
 
-    if let Some(failed) = first_failure {
+    if summary.failed > 0
+        && let Some(failed) = outputs.values().find(|o| !o.success).cloned()
+    {
         return Ok(failed);
     }
 
@@ -439,8 +429,6 @@ struct PipelineRun {
     /// The environment the run selects. It applies to every project; one
     /// that does not define it uses its base variables.
     environment: Option<String>,
-    /// What the run found when it compared with its base.
-    changes: ChangedFiles,
 }
 
 impl PipelineRun {
@@ -496,7 +484,6 @@ impl PipelineRun {
                 project_key: owner.key,
                 cache,
                 withheld_env: &self.caches.withheld_env,
-                changes: &self.changes,
             },
         })
         .await
@@ -613,8 +600,6 @@ struct Staging<'staging> {
     project_key: Option<&'staging str>,
     cache: &'staging ProjectCache,
     withheld_env: &'staging BTreeSet<String>,
-    /// What the run found when it compared with its base.
-    changes: &'staging ChangedFiles,
 }
 
 struct CiTaskRequest<'request> {
@@ -770,24 +755,6 @@ fn intersect_cache_modes(left: TaskCacheMode, right: TaskCacheMode) -> TaskCache
     }
 }
 
-/// What the run changed, for a task that takes the changed files as arguments;
-/// nothing is read for one that does not.
-///
-/// A run without a base compared nothing, so such an argument lists every
-/// input the filter matches, as it does for `cuenv task` without `--affected`.
-fn change_scope(task: &Task, project_root: &Path, changes: &ChangedFiles) -> ChangeScope {
-    if !cuenv_task_exec::has_changed_files(&task.args) {
-        return ChangeScope::Unknown;
-    }
-    match changes {
-        ChangedFiles::Compared(files) => ChangeScope::compared(
-            affected::CheckoutFrame::around(project_root).root(),
-            files.iter().cloned(),
-        ),
-        ChangedFiles::NoBase(_) => ChangeScope::Unknown,
-    }
-}
-
 struct StagedTask<'staged> {
     task_name: &'staged str,
     task: &'staged Task,
@@ -874,7 +841,6 @@ async fn execute_staged(staged: StagedTask<'_>) -> std::result::Result<TaskOutpu
         cue_module_root: execution.cue_module_root.clone(),
         cache,
         sandbox_hasher_root: Some(staging.workspace_root.to_path_buf()),
-        changed_files: change_scope(task, staging.project_root, staging.changes),
         external_projects: staging
             .project_key
             .map(|key| (key.to_string(), execution))
@@ -926,7 +892,6 @@ mod tests {
                 project_key: None,
                 cache: &OnceCell::new(),
                 withheld_env: &BTreeSet::new(),
-                changes: &ChangedFiles::Compared(Vec::new()),
             },
         })
         .await
@@ -1244,67 +1209,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_task_is_given_the_files_the_run_changed_that_it_declares() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        for name in ["a.ts", "b.ts", "c.md"] {
-            std::fs::write(directory.path().join(name), name).expect("write input");
-        }
-        let lint = cuenv_core::tasks::ChangedFilesArg {
-            filter: vec!["*.ts".to_string()],
-        };
-        let project = project_with_task(
-            "lint",
-            serde_json::json!({
-                "command": "echo",
-                "args": [lint.to_placeholder()],
-                "inputs": ["*.ts", "*.md"],
-                "hermetic": false,
-            }),
-        );
-        let task = project.tasks["lint"].as_task().expect("a task");
-        let run = |changes: ChangedFiles| {
-            let (project, directory) = (&project, directory.path());
-            async move {
-                execute_ci_task(CiTaskRequest {
-                    config: project,
-                    task_name: "lint",
-                    task,
-                    subject: "lint",
-                    project_root: directory,
-                    cache_policy_override: None,
-                    environment: None,
-                    hook_env: &BTreeMap::new(),
-                    staging: Staging {
-                        project_root: directory,
-                        module_root: directory,
-                        workspace_root: directory,
-                        project_key: None,
-                        cache: &OnceCell::new(),
-                        withheld_env: &BTreeSet::new(),
-                        changes: &changes,
-                    },
-                })
-                .await
-                .expect("task runs")
-            }
-        };
-
-        let compared = run(ChangedFiles::Compared(vec![
-            PathBuf::from("b.ts"),
-            PathBuf::from("c.md"),
-        ]))
-        .await;
-        assert_eq!(compared.stdout.trim(), "b.ts");
-
-        // Nothing was compared, so every input the filter matches counts.
-        let no_base = run(ChangedFiles::NoBase(crate::provider::NoBase::new(
-            "tag push",
-        )))
-        .await;
-        assert_eq!(no_base.stdout.trim(), "a.ts b.ts");
-    }
-
-    #[tokio::test]
     async fn a_step_of_a_sequence_runs_under_its_graph_name() {
         // A graph names the steps of a sequence `name[index]`. The step is
         // compiled from the node itself, not looked up by that name.
@@ -1331,7 +1235,6 @@ mod tests {
                 project_key: None,
                 cache: &OnceCell::new(),
                 withheld_env: &BTreeSet::new(),
-                changes: &ChangedFiles::Compared(Vec::new()),
             },
         })
         .await

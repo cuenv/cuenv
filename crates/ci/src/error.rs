@@ -40,10 +40,6 @@ pub enum ExecutorError {
     #[error("Task panicked: {0}")]
     TaskPanic(String),
 
-    /// An interrupt stopped the run after the cleanups that were due had run
-    #[error("The run was interrupted")]
-    Interrupted,
-
     /// Pipeline not found
     #[error("Pipeline '{name}' not found. Available: {available}")]
     PipelineNotFound {
@@ -68,7 +64,6 @@ impl From<ExecutorError> for cuenv_core::Error {
             ExecutorError::PipelineNotFound { name, available } => Self::configuration(format!(
                 "Pipeline '{name}' not found. Available: {available}"
             )),
-            ExecutorError::Interrupted => Self::execution("The run was interrupted"),
             ExecutorError::NoCIConfig => Self::configuration("Project has no CI configuration"),
         }
     }

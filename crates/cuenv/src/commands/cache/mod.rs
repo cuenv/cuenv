@@ -114,122 +114,6 @@ pub async fn execute_status(path: &str, package: &str, format: &str) -> Result<(
     Ok(())
 }
 
-/// The automatic cleanup as `cuenv cache stats` reports it.
-#[derive(Debug, Serialize)]
-struct BudgetReport {
-    /// Size limit in bytes, when one is set.
-    max_size_bytes: Option<u64>,
-    /// Age limit in seconds, when one is set.
-    max_age_seconds: Option<u64>,
-    /// Where the limits come from.
-    source: &'static str,
-    /// When the last automatic pass ran, as seconds since the Unix epoch.
-    last_pass_at: Option<u64>,
-    /// How the last pass ended: `complete`, `scanning` or `deleting`.
-    last_pass_outcome: Option<&'static str>,
-    /// Bytes the last pass freed.
-    last_pass_freed_bytes: Option<u64>,
-    /// Limits that could not be read.
-    problems: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct StatsOutput {
-    #[serde(flatten)]
-    stats: cuenv_cas::CacheStats,
-    budget: BudgetReport,
-}
-
-fn budget_report(root: &Path) -> BudgetReport {
-    use cuenv_task_exec::cache_budget::{BudgetInputs, CacheOwnership, LimitSource, resolve};
-
-    // The project's own `cache.local` limits are not read here: they apply
-    // only to a cache of the project's own, which the environment names.
-    let resolved = resolve(
-        &BudgetInputs::from_environment(None),
-        CacheOwnership::from_environment(),
-    );
-    let last = cuenv_cas::budget::last_pass(root);
-    let epoch_seconds = |at: std::time::SystemTime| {
-        at.duration_since(std::time::UNIX_EPOCH)
-            .map(|since| since.as_secs())
-            .ok()
-    };
-    BudgetReport {
-        max_size_bytes: resolved.budget.max_bytes,
-        max_age_seconds: resolved.budget.max_age.map(|age| age.as_secs()),
-        source: if resolved.budget.is_unset() {
-            "none"
-        } else if resolved.max_size_source == Some(LimitSource::Project)
-            || resolved.max_age_source == Some(LimitSource::Project)
-        {
-            "project"
-        } else {
-            "environment"
-        },
-        last_pass_at: last.and_then(|last| epoch_seconds(last.at)),
-        last_pass_outcome: last.map(|last| match last.stopped {
-            None => "complete",
-            Some(cuenv_cas::GcStop::Scanning) => "scanning",
-            Some(cuenv_cas::GcStop::Deleting) => "deleting",
-        }),
-        last_pass_freed_bytes: last.map(|last| last.bytes_freed),
-        problems: resolved.problems,
-    }
-}
-
-fn budget_lines(budget: &BudgetReport) -> Vec<String> {
-    let limits = match (budget.max_size_bytes, budget.max_age_seconds) {
-        (None, None) => "off (set CUENV_CACHE_MAX_SIZE and/or CUENV_CACHE_MAX_AGE)".to_owned(),
-        (size, age) => [
-            size.map(|bytes| format!("max size {}", format_bytes(bytes))),
-            age.map(|seconds| format!("max age {}", format_age(seconds))),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(", "),
-    };
-    let last = match (budget.last_pass_at, budget.last_pass_outcome) {
-        (Some(at), Some(outcome)) => {
-            let ago = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at))
-                .map_or(0, |since| since.as_secs());
-            let freed = format_bytes(budget.last_pass_freed_bytes.unwrap_or(0));
-            let how = match outcome {
-                "scanning" => {
-                    ", stopped: the cache is too large to read in the time limit; run `cuenv cache gc`"
-                }
-                "deleting" => ", stopped at its time limit and continues within the hour",
-                _ => "",
-            };
-            format!("{} ago, freed {freed}{how}", format_age(ago))
-        }
-        _ => "none yet".to_owned(),
-    };
-    let mut lines = vec![
-        format!("  Automatic cleanup: {limits}"),
-        format!("  Last cleanup:      {last}"),
-    ];
-    lines.extend(
-        budget
-            .problems
-            .iter()
-            .map(|problem| format!("  Ignored limit:     {problem}")),
-    );
-    lines
-}
-
-/// A length of time as the largest whole unit: `45s`, `20m`, `3h`, `12d`.
-fn format_age(seconds: u64) -> String {
-    match seconds {
-        s if s < 60 => format!("{s}s"),
-        s if s < 3600 => format!("{}m", s / 60),
-        s if s < 86_400 => format!("{}h", s / 3600),
-        s => format!("{}d", s / 86_400),
-    }
-}
-
 /// Execute `cuenv cache stats`.
 ///
 /// # Errors
@@ -240,34 +124,26 @@ pub fn execute_stats(path: &str, format: &str) -> Result<()> {
     let local_root = task_cache::resolve_cache_root(&project_dir);
     let stats = cuenv_cas::maintenance::stats(&local_root)
         .map_err(|e| Error::configuration(format!("inspect cache stats: {e}")))?;
-    let budget = budget_report(&local_root);
 
     if format == "json" {
-        let json = serde_json::to_string_pretty(&StatsOutput { stats, budget })
+        let json = serde_json::to_string_pretty(&stats)
             .map_err(|e| Error::configuration(format!("serialize cache stats: {e}")))?;
         cuenv_events::println_redacted(&json);
         return Ok(());
     }
 
-    let mut lines = vec![
-        format!("Cache root: {}", stats.root.display()),
-        format!(
-            "  CAS blobs:      {} ({})",
-            stats.cas_blobs,
-            format_bytes(stats.cas_bytes)
-        ),
-        format!(
-            "  Action entries: {} ({})",
-            stats.action_entries,
-            format_bytes(stats.action_bytes)
-        ),
-        format!("  Temp staging:   {}", format_bytes(stats.temp_bytes)),
-        format!("  Exec roots:     {}", format_bytes(stats.exec_bytes)),
-        format!("  Other:          {}", format_bytes(stats.other_bytes)),
-        format!("  Total:          {}", format_bytes(stats.total_bytes())),
-    ];
-    lines.extend(budget_lines(&budget));
-    cuenv_events::println_redacted(&lines.join("\n"));
+    let text = format!(
+        "Cache root: {}\n  CAS blobs:      {} ({})\n  Action entries: {} ({})\n  Temp staging:   {}\n  Exec roots:     {}\n  Total:          {}",
+        stats.root.display(),
+        stats.cas_blobs,
+        format_bytes(stats.cas_bytes),
+        stats.action_entries,
+        format_bytes(stats.action_bytes),
+        format_bytes(stats.temp_bytes),
+        format_bytes(stats.exec_bytes),
+        format_bytes(stats.total_bytes()),
+    );
+    cuenv_events::println_redacted(&text);
     Ok(())
 }
 
@@ -398,29 +274,14 @@ pub async fn execute_verify(path: &str, format: &str, mode: VerifyMode) -> Resul
 pub async fn execute_gc(args: CacheGcArgs) -> Result<()> {
     let project_dir = resolve_project_dir(&args.path)?;
     let local_root = task_cache::resolve_cache_root(&project_dir);
-    // A flag wins; without one, the project's own limits are the default.
-    let project_limits = (args.max_size.is_none() || args.max_age.is_none())
-        .then(|| load_project_cache_config(&project_dir, &args.package)?.local)
-        .flatten();
-    let max_size = args
-        .max_size
-        .or_else(|| project_limits.as_ref()?.max_size.clone());
-    let max_age = args
-        .max_age
-        .or_else(|| project_limits.as_ref()?.max_age.clone());
-    let max_bytes = max_size
-        .as_deref()
-        .map(cuenv_cas::budget::parse_byte_size)
-        .transpose()
-        .map_err(|e| Error::configuration(e.to_string()))?;
-    let max_age = max_age
-        .as_deref()
-        .map(cuenv_cas::budget::parse_duration)
-        .transpose()
-        .map_err(|e| Error::configuration(e.to_string()))?;
+    let max_size = args.max_size.or_else(|| {
+        load_project_cache_config(&project_dir, &args.package)?
+            .local?
+            .max_size
+    });
+    let max_bytes = max_size.as_deref().map(parse_byte_size).transpose()?;
+    let max_age = args.max_age.as_deref().map(parse_duration).transpose()?;
 
-    // A person asked for this pass, so it runs to completion; the automatic
-    // pass is the one with a time limit.
     let report = cuenv_cas::maintenance::gc(
         &local_root,
         cuenv_cas::GcOptions {
@@ -428,7 +289,6 @@ pub async fn execute_gc(args: CacheGcArgs) -> Result<()> {
             max_age,
             grace_window: cuenv_cas::DEFAULT_GC_GRACE_WINDOW,
             dry_run: args.dry_run,
-            time_limit: None,
         },
     )
     .await
@@ -483,6 +343,62 @@ fn render_gc_report(report: &cuenv_cas::GcReport, format: &str) -> Result<()> {
     );
     cuenv_events::println_redacted(&text);
     Ok(())
+}
+
+fn parse_byte_size(raw: &str) -> Result<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Error::configuration("byte size must not be empty"));
+    }
+    let split = trimmed
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    let (num_str, unit_str) = trimmed.split_at(split);
+    let value: u64 = num_str
+        .parse()
+        .map_err(|_| Error::configuration(format!("invalid byte size '{raw}'")))?;
+    let multiplier: u64 = match unit_str.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1024,
+        "m" | "mb" | "mib" => 1024 * 1024,
+        "g" | "gb" | "gib" => 1024 * 1024 * 1024,
+        "t" | "tb" | "tib" => 1024 * 1024 * 1024 * 1024,
+        _ => {
+            return Err(Error::configuration(format!(
+                "unsupported byte size unit in '{raw}' (expected B, K, M, G, or T)"
+            )));
+        }
+    };
+    value
+        .checked_mul(multiplier)
+        .ok_or_else(|| Error::configuration(format!("byte size '{raw}' overflows u64")))
+}
+
+fn parse_duration(raw: &str) -> Result<std::time::Duration> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Error::configuration("duration must not be empty"));
+    }
+    let split = trimmed
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    let (num_str, unit_str) = trimmed.split_at(split);
+    let value: u64 = num_str
+        .parse()
+        .map_err(|_| Error::configuration(format!("invalid duration '{raw}'")))?;
+    let seconds: u64 = match unit_str.trim().to_ascii_lowercase().as_str() {
+        "s" | "sec" | "secs" => value,
+        "m" | "min" | "mins" => value.saturating_mul(60),
+        "h" | "hr" | "hrs" => value.saturating_mul(60 * 60),
+        "d" | "day" | "days" => value.saturating_mul(24 * 60 * 60),
+        "w" | "week" | "weeks" => value.saturating_mul(7 * 24 * 60 * 60),
+        _ => {
+            return Err(Error::configuration(format!(
+                "unsupported duration unit in '{raw}' (expected s, m, h, d, or w)"
+            )));
+        }
+    };
+    Ok(std::time::Duration::from_secs(seconds))
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -663,55 +579,18 @@ fn append_map_diff(lines: &mut Vec<String>, label: &str, diff: &cuenv_cas::MapDi
 mod tests {
     use super::*;
 
-    fn report() -> BudgetReport {
-        BudgetReport {
-            max_size_bytes: None,
-            max_age_seconds: None,
-            source: "none",
-            last_pass_at: None,
-            last_pass_outcome: None,
-            last_pass_freed_bytes: None,
-            problems: Vec::new(),
-        }
-    }
-
     #[test]
-    fn ages_read_as_the_largest_whole_unit() {
-        assert_eq!(format_age(45), "45s");
-        assert_eq!(format_age(20 * 60), "20m");
-        assert_eq!(format_age(3 * 3600 + 59), "3h");
-        assert_eq!(format_age(12 * 86_400), "12d");
-    }
+    fn parses_byte_sizes_and_durations() {
+        assert_eq!(parse_byte_size("512").unwrap(), 512);
+        assert_eq!(parse_byte_size("2K").unwrap(), 2048);
+        assert_eq!(parse_byte_size("500M").unwrap(), 500 * 1024 * 1024);
+        assert_eq!(parse_byte_size("2GiB").unwrap(), 2 * 1024 * 1024 * 1024);
+        assert!(parse_byte_size("10X").is_err());
 
-    #[test]
-    fn stats_say_cleanup_is_off_until_a_limit_is_set() {
-        let lines = budget_lines(&report());
-        assert!(lines[0].contains("off"), "{lines:?}");
-        assert!(lines[0].contains("CUENV_CACHE_MAX_SIZE"), "{lines:?}");
-        assert!(lines[1].contains("none yet"), "{lines:?}");
-    }
-
-    #[test]
-    fn stats_show_the_limits_and_how_the_last_pass_ended() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let lines = budget_lines(&BudgetReport {
-            max_size_bytes: Some(20 * 1024 * 1024 * 1024),
-            max_age_seconds: Some(30 * 86_400),
-            source: "environment",
-            last_pass_at: Some(now - 2 * 3600),
-            last_pass_outcome: Some("deleting"),
-            last_pass_freed_bytes: Some(1024 * 1024),
-            problems: vec!["invalid byte size 'lots' (from the environment)".to_owned()],
-        });
-        assert!(
-            lines[0].contains("max size 20.00 GiB, max age 30d"),
-            "{lines:?}"
-        );
-        assert!(lines[1].contains("2h ago, freed 1.00 MiB"), "{lines:?}");
-        assert!(lines[1].contains("continues within the hour"), "{lines:?}");
-        assert!(lines[2].contains("invalid byte size 'lots'"), "{lines:?}");
+        assert_eq!(parse_duration("30s").unwrap().as_secs(), 30);
+        assert_eq!(parse_duration("15m").unwrap().as_secs(), 900);
+        assert_eq!(parse_duration("24h").unwrap().as_secs(), 86_400);
+        assert_eq!(parse_duration("7d").unwrap().as_secs(), 7 * 86_400);
+        assert!(parse_duration("7").is_err());
     }
 }

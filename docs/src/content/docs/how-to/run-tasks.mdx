@@ -237,25 +237,6 @@ cuenv task ci --continue-on-error
 
 This mirrors how [CI pipelines](/how-to/ci/) report partial failures: you see every result in one pass instead of fixing one error at a time.
 
-### Quiet logs with `outputStyle`
-
-A CI log with forty passing tasks and one failure should show the failure.
-Set `outputStyle` on a task, or `--output-style` for the whole run:
-
-```cue
-tasks: lint: schema.#Task & {command: "eslint", outputStyle: "onFailure"}
-```
-
-```bash
-cuenv task ci --output-style onFailure   # or: cuenv ci --output-style onFailure
-```
-
-`buffer` prints each task's output together when it ends (parallel tasks no
-longer interleave), `onFailure` does that only for a task that failed, `none`
-prints nothing, and `stream` (the default) prints lines as they arrive. The
-flag wins over the field. Secrets stay redacted, and `--json` output is not
-affected. See [Output style](/reference/cue-schema/#output-style).
-
 ### Skip dependencies for external orchestrators
 
 When a CI system already schedules upstream jobs, `-S/--skip-dependencies` runs only the named task and trusts that its dependencies were satisfied elsewhere:
@@ -320,11 +301,6 @@ directory, so `CUENV_CACHE_DIR=.cache/cuenv` names the same directory in every
 subprocess. Without it the root is `cuenv` under your platform's cache
 directory (`~/.cache` on Linux, `~/Library/Caches` on macOS). Only a platform
 with no cache directory falls back to `<project>/.cuenv-cache`.
-
-The cache grows until it is trimmed. `CUENV_CACHE_MAX_SIZE` and
-`CUENV_CACHE_MAX_AGE` make `cuenv task` and `cuenv ci` trim it themselves, at most
-once a day; see [Keep the local cache within a size and an
-age](/how-to/remote-cache/#keep-the-local-cache-within-a-size-and-an-age).
 
 ## Dependencies & Parallelism
 
@@ -1197,147 +1173,6 @@ exits.
 See [Schema status](/reference/schema/status/) for the current implementation
 limits around task execution policies such as `timeout`, `retry`,
 `continueOnError`, and group `maxConcurrency`.
-
-## Hand a task the files that changed
-
-Some tools judge one file at a time: a formatter, a linter, a license-header
-check. Run on three changed files they take milliseconds; run on three thousand
-they take minutes. Put `#ChangedFiles` in a task's `args` and cuenv replaces it
-with one argument per changed file:
-
-```cue
-tasks: lint: schema.#Task & {
-    command: "eslint"
-    inputs:  ["src/**/*.ts"]
-    args:    ["--max-warnings=0", schema.#ChangedFiles & {filter: ["src/**/*.ts"]}]
-}
-```
-
-```bash
-cuenv task lint --affected --from origin/main
-# runs: eslint --max-warnings=0 src/a.ts src/b.ts
-```
-
-This is for tools that judge one file at a time. A type-checker or a test runner
-given only the changed files can pass while a file that imports them is broken;
-keep those on their normal inputs and let `--affected` decide whether they run.
-
-- **The list is the intersection** of the files the run changed, the files
-  matching `filter` (patterns relative to the project; leave it out for every
-  input), and the task's own path `inputs`. Paths are relative to the task's
-  working directory and sorted. A deleted file is not an input, so it is not
-  listed.
-- **The same definition works everywhere.** `cuenv ci` passes the same arguments
-  for the files that run changed. Without `--affected`, or when a CI run has no
-  base to compare with, the argument lists every input the filter matches, so
-  the task checks everything.
-- **Nothing changed means skipped.** A task whose list is empty is skipped
-  (`no changed files`) and reported as a success, because most tools given no
-  files check everything.
-- **The list is part of the cache key.** A cache hit needs the same list of
-  files, so a different set of changes is a different entry, never a stale
-  result.
-- **At most 256 KiB** of arguments are added. Beyond that the task fails with a
-  message that says so, instead of the kernel's `Argument list too long`.
-- **Jobs that run the command themselves cannot take it.** A GitHub task with
-  `ci.github.execution: "direct"` has no cuenv to list the files, and
-  compiling it is an error.
-
-## Lock a task across terminals
-
-Two tasks that use the same database, port or directory should not run at the
-same time, and "the same time" includes two terminals, or an editor and a git
-hook. Give them a `lock` with the same name:
-
-```cue
-tasks: {
-    migrate: schema.#Task & {
-        command: "migrate"
-        lock:    name: "dev-db"
-    }
-    seed: schema.#Task & {
-        command: "seed"
-        lock:    {name: "dev-db", timeout: "5m"}
-    }
-}
-```
-
-Whichever `cuenv task` run reaches its task first runs it. The other prints
-which task it waits for (`waiting for lock 'dev-db', held by task 'migrate'
-(pid 4242)`) and starts when the holder is done.
-
-- **A cached task never waits.** The lock is taken after the cache misses and
-  released once the task's outputs are recorded. A task that waited then looks
-  the cache up again, because the holder may just have produced the result it
-  needs: two identical runs do the work once.
-- **Nothing goes stale.** The lock is an operating-system file lock on
-  `.cuenv/locks/` at the module root, which cuenv keeps out of version
-  control. The kernel releases it when the holder dies, however it died, so
-  there is no lock file to clean up. It lives with the workspace, not the
-  cache directory, so jobs that use different `CUENV_CACHE_DIR`s still exclude
-  each other.
-- **`timeout` is the waiting task's own limit.** Without it a task waits for as
-  long as the holder runs; press Ctrl-C to stop waiting. With it, the task
-  fails with a message naming the holder.
-- **A task holds one lock.** There is a single `file` kind: a lock excludes
-  every task that names it, in one process or many. Counting locks (N at a
-  time) and several locks per task are not available.
-
-Two limits to know. The lock belongs to the task cuenv started: if cuenv is
-killed with `SIGKILL`, the task's own process stops with it (see above), but a
-daemon or container that task started can outlive both and keep using the
-resource after the lock is gone. And a file system that does not honour `flock`, as some NFS
-setups do not, cannot enforce the lock.
-
-## Clean up after a task
-
-A task that starts something needs something to stop it, and the stopping must
-happen when the task fails too. Name it as a `cleanup`:
-
-```cue
-tasks: {
-    dbUp:   schema.#Task & {command: "db-up"}
-    dbDown: schema.#Task & {command: "db-down"}
-    test: schema.#Task & {
-        command:   "test"
-        dependsOn: [tasks.dbUp]
-        cleanup:   [tasks.dbDown]
-    }
-}
-```
-
-`cuenv task test` runs `dbUp`, `test`, then `dbDown`. If `test` fails, times
-out or is stopped with Ctrl-C, `dbDown` still runs. Try it with
-`examples/task-cleanup`.
-
-- **A cleanup is a task, and not a dependency.** It has no place in the order
-  that `--dry-run` prints; the export lists it apart, under `cleanups`, with
-  the tasks it follows and the level after which it runs.
-- **It runs once, after the last task that names it.** Several tasks may name
-  one cleanup: it runs after the level that holds the last of them, so a
-  shared database lives as long as its users do. Tasks that depend on a user
-  start after the cleanup has run, so a task that needs the resource gone, a
-  restore for example, can depend on the task that uses it.
-- **It runs when anything it follows started.** A run that stops before any
-  of the tasks that name the cleanup, or the tasks they depend on, has
-  started, runs no cleanup: there is nothing to clean up. A task that is
-  skipped because a dependency failed still has its cleanup run when another
-  of its dependencies, `dbUp` above, had already started.
-- **It ignores fail-fast and `continueOnError`.** A failed task never cancels
-  its cleanup. A cleanup that fails fails the run, but it is never the
-  failure the run reports first: the cause that came before it stays first.
-- **Ctrl-C runs it.** The first interrupt stops the running tasks, then runs
-  the cleanups that are due, each for at most five seconds. A second interrupt
-  skips them and exits at once. A cleanup that was cut short is named in a
-  warning.
-- **A cleanup is a plain task.** It cannot have its own `dependsOn` or
-  `cleanup`, and no task may depend on it: name what it needs in its own
-  command. cuenv refuses a graph where a task that does not name the cleanup
-  depends on one that does and would start before the cleanup is due.
-- **Not in a workflow with a job per task.** Each job ends when its steps do,
-  so no job can run a cleanup after the job that names it. `cuenv sync ci`
-  refuses a pipeline that reaches such a task, and tells you to run it with
-  `cuenv ci` or remove the cleanup. `cuenv ci` itself runs cleanups.
 
 ## Try it / See also
 

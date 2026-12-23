@@ -1,8 +1,3 @@
-# Only the bundle ships from dist: `bun run test` also compiles every source and
-# test file there.
-dist/**
-!dist/extension.js
-
 # Source files
 src/**
 **/*.ts
@@ -12,9 +7,9 @@ tsconfig.json
 .vscode-test/**
 .gitignore
 bun.lock
-**/*.map
+*.map
 
-# Dependencies - the bundle holds what it needs
+# Dependencies - vsce will bundle, not include node_modules
 node_modules/**
 
 # Parent directory patterns (workspace root)

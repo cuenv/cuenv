@@ -8,6 +8,13 @@ export function buildTaskListArgs(environment?: string): string[] {
 }
 
 /**
+ * Build args for `cuenv task --all` list in JSON mode.
+ */
+export function buildWorkspaceTaskListArgs(environment?: string): string[] {
+    return withGlobalEnvironment(['task', '--all', '--output', 'json'], environment);
+}
+
+/**
  * Build args for `cuenv env list` in JSON mode.
  */
 export function buildEnvironmentListArgs(): string[] {

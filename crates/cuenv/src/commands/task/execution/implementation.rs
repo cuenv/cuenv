@@ -15,8 +15,7 @@ use cuenv_core::{OutputCapture, Result};
 use cuenv_task_exec::cache::TaskCacheConfig;
 use cuenv_task_exec::executor::TASK_FAILURE_SNIPPET_LINES;
 use cuenv_task_exec::{
-    ChangeScope, ExecutorConfig, ProjectExecution, TaskEnvironments, TaskExecutor, TaskGraph,
-    TaskScope,
+    ExecutorConfig, ProjectExecution, TaskEnvironments, TaskExecutor, TaskGraph, TaskScope,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -285,29 +284,12 @@ struct TaskRunRequest<'execution, 'input> {
     runtime: PreparedTaskRuntime,
 }
 
-/// What the run changed, when a task of the graph takes the changed files as
-/// arguments and the run compares with a base (`--affected`). Nothing is
-/// compared otherwise, so a project without such a task pays nothing.
-async fn changed_files_for(request: &TaskRunRequest<'_, '_>) -> Result<ChangeScope> {
-    let uses_changed_files = request
-        .task_graph
-        .inner()
-        .iter_nodes()
-        .any(|(_, node)| cuenv_task_exec::has_changed_files(&node.task.args));
-    if !uses_changed_files || !request.input.affected.is_affected() {
-        return Ok(ChangeScope::Unknown);
-    }
-    super::affected::changed_scope(request.context, request.input.affected.base_ref()).await
-}
-
 async fn execute_resolved_task(request: TaskRunRequest<'_, '_>) -> Result<String> {
-    let changed_files = changed_files_for(&request).await?;
     let executor_config = task_executor_config(&TaskExecutorConfigSpec {
         input: request.input,
         context: request.context,
         runtime: &request.runtime,
         capture_output: request.input.capture_output,
-        changed_files: &changed_files,
     });
     let executor = TaskExecutor::new(executor_config);
 
@@ -317,7 +299,6 @@ async fn execute_resolved_task(request: TaskRunRequest<'_, '_>) -> Result<String
             context: request.context,
             runtime: &request.runtime,
             capture_output: OutputCapture::Capture,
-            changed_files: &changed_files,
         });
         let tui_executor = TaskExecutor::new(tui_config);
 
@@ -369,7 +350,6 @@ struct TaskExecutorConfigSpec<'execution, 'input> {
     context: &'execution TaskExecutionContext,
     runtime: &'execution PreparedTaskRuntime,
     capture_output: OutputCapture,
-    changed_files: &'execution ChangeScope,
 }
 
 fn task_executor_config(spec: &TaskExecutorConfigSpec<'_, '_>) -> ExecutorConfig {
@@ -385,6 +365,5 @@ fn task_executor_config(spec: &TaskExecutorConfigSpec<'_, '_>) -> ExecutorConfig
         cache: spec.runtime.cache.clone(),
         sandbox_hasher_root: Some(projects::workspace_root(&spec.context.project_root)),
         external_projects: spec.runtime.external_projects.clone(),
-        changed_files: spec.changed_files.clone(),
     }
 }

@@ -132,8 +132,6 @@ CI usually should not hard-code an endpoint in CUE:
 | `CUENV_REMOTE_CACHE_CA_CERT` | Path to a PEM-encoded custom CA certificate bundle. |
 | `CUENV_REMOTE_CACHE_CLIENT_CERT` | Path to a PEM-encoded mTLS client certificate chain (paired with `CUENV_REMOTE_CACHE_CLIENT_KEY`). |
 | `CUENV_REMOTE_CACHE_CLIENT_KEY` | Path to a PEM-encoded mTLS client private key (paired with `CUENV_REMOTE_CACHE_CLIENT_CERT`). |
-| `CUENV_CACHE_MAX_SIZE` | Size limit of the automatic local cache cleanup, such as `20GiB`. See [Keep the local cache within a size and an age](#keep-the-local-cache-within-a-size-and-an-age). |
-| `CUENV_CACHE_MAX_AGE` | Age limit of the automatic local cache cleanup, such as `30d`. |
 | `CUENV_CACHE` | `off`, `read`, `write`, or `read-write` — narrows every task's cache mode for one run. A permission applies only when the task's own mode also grants it. |
 
 ```bash
@@ -285,9 +283,8 @@ cuenv cache gc --max-size 10G --dry-run # Preview LRU/age eviction (preserves ne
 cuenv cache prune                       # Sweep unreferenced CAS blobs and stale tmp/ dirs
 ```
 
-Garbage collection defaults to the selected project’s `cache.local.maxSize` and
-`cache.local.maxAge`. Pass `--package` to select the CUE package, or `--max-size`
-and `--max-age` to override them. A manual `gc` runs to completion.
+Garbage collection defaults to the selected project’s `cache.local.maxSize`.
+Pass `--package` to select the CUE package or `--max-size` to override its limit.
 
 `gc` ranks entries by last use. A local cache hit refreshes the entry's
 modification time when it is more than an hour old, so `--max-size` evicts the
@@ -300,65 +297,6 @@ All `cuenv cache` commands accept `--output json` for scripting. `gc` and
 entry and protect recently written blobs with a 10-minute grace window.
 Destructive maintenance returns a busy error while a cache transaction is active.
 Retry once the active cache work finishes.
-
-## Keep the local cache within a size and an age
-
-Without a limit the local cache grows until someone runs `cuenv cache gc`. Set a
-limit and cuenv trims the cache for you, after `cuenv task` and `cuenv ci`:
-
-```bash
-export CUENV_CACHE_MAX_SIZE=20GiB   # the most the cache may take
-export CUENV_CACHE_MAX_AGE=30d      # the longest an entry stays unused
-```
-
-Both are optional, and with neither set nothing happens and nothing is read:
-upgrading never deletes anyone's cache.
-
-- **When it runs.** At most once a day, after the command has printed its output
-  and decided its exit status. The cost when nothing is due is one `stat` of a
-  stamp file in the cache directory.
-- **What it removes.** The least recently used entries first, exactly as
-  `cuenv cache gc` does, with the same 10-minute protection for new work. An
-  entry's age counts from its last use, so a task you run every day is never
-  removed for being old.
-- **It never fails your command.** An error, a busy cache or a limit it cannot
-  read is logged at `warn` and changes neither the output nor the exit status.
-- **A busy cache waits.** Cleanup needs the cache to itself. If another cuenv
-  process is using it, cleanup skips the run and tries on a later one. While it
-  runs, other cuenv commands that start run uncached rather than wait.
-- **It takes at most about five seconds.** The whole pass, reading the cache
-  included, stops at five seconds and carries on from where it stopped. On a
-  synthetic cache of 100,000 action entries and 300,000 blobs, reading the cache
-  takes about 2.5 seconds and a pass deletes about 10,000 to 25,000 files in the
-  rest of its time. A pass that stops while deleting runs again an hour later
-  rather than a day later, so a cache far over its limit catches up over a few
-  runs. To finish at once, run `cuenv cache gc`. A cache so large that reading it
-  alone takes more than five seconds is not trimmed automatically: cuenv logs a
-  warning once a day and leaves it to `cuenv cache gc`.
-
-### Whose limit it is
-
-The cache directory is per user and shared by every project, so one project must
-not trim it to its own size. The variables above always win. A project sets its
-own limits in CUE, and they apply only when `CUENV_CACHE_DIR` names a directory
-for that project's cache (which is how CI runners keep a cache of their own):
-
-```cue
-cache: local: {
-	maxSize: "20GiB"
-	maxAge:  "30d"
-}
-```
-
-Against the shared per-user cache a project's `maxSize` and `maxAge` are
-ignored by the automatic cleanup; `cuenv cache gc` run by hand still uses them.
-`cache.local.maxAge` is how long an unused entry stays in the cache. It is not
-the per-task `cache.maxAge`, which is how long one task's result stays valid.
-
-`cuenv cache stats` shows the limits in effect, where they come from, and how
-the last automatic pass ended. It also counts the files cleanup does not manage
-(hermetic task homes, downloaded tools) under `Other`, so the total matches the
-disk. A size limit counts only entries and blobs, not `Other`.
 
 ## What happens when the cache is unreachable
 

@@ -3,8 +3,8 @@ use uuid::Uuid;
 
 use super::{
     CacheSkipReason, CiEvent, CommandEvent, CuenvEvent, EventCategory, EventSource,
-    InteractiveEvent, LockHolder, OutputEvent, PlannedTask, RestartReason, ServiceEvent,
-    SkipReason, Stream, SystemEvent, TaskEvent, TaskKind, lock_wait_message,
+    InteractiveEvent, OutputEvent, PlannedTask, RestartReason, ServiceEvent, SkipReason, Stream,
+    SystemEvent, TaskEvent, TaskKind,
 };
 
 #[test]
@@ -132,44 +132,6 @@ fn test_task_event_queued() {
     let json = serde_json::to_string(&event).unwrap();
     assert!(json.contains("Queued"));
     assert!(json.contains("\"queue_position\":3"));
-}
-
-#[test]
-fn test_task_event_waiting_round_trips_with_its_holder() {
-    let event = TaskEvent::Waiting {
-        name: "seed".to_string(),
-        parent_group: None,
-        lock: "dev-db".to_string(),
-        holder: Some(LockHolder {
-            task: "migrate".to_string(),
-            pid: 4242,
-        }),
-    };
-    let json = serde_json::to_string(&event).unwrap();
-    assert!(json.contains("\"lock\":\"dev-db\""));
-    match serde_json::from_str::<TaskEvent>(&json).unwrap() {
-        TaskEvent::Waiting { lock, holder, .. } => {
-            assert_eq!(lock, "dev-db");
-            assert_eq!(holder.unwrap().pid, 4242);
-        }
-        other => panic!("expected Waiting, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_lock_wait_message_names_the_holder_when_known() {
-    let holder = LockHolder {
-        task: "migrate".to_string(),
-        pid: 4242,
-    };
-    assert_eq!(
-        lock_wait_message("dev-db", Some(&holder)),
-        "waiting for lock 'dev-db', held by task 'migrate' (pid 4242)"
-    );
-    assert_eq!(
-        lock_wait_message("dev-db", None),
-        "waiting for lock 'dev-db'"
-    );
 }
 
 #[test]

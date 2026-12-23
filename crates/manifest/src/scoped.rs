@@ -1,0 +1,139 @@
+//! Scoped values: one variable, one value per environment or context.
+//!
+//! The CUE type is `schema.#Scoped` (`schema/scoped.cue`):
+//!
+//! ```cue
+//! vars: API_URL: schema.#Scoped & {
+//!     default:    "http://localhost:3000"
+//!     production: "https://api.example.com"
+//! }
+//! ```
+
+use serde::ser::SerializeMap;
+use serde::{Serialize, Serializer};
+use std::collections::BTreeMap;
+
+use crate::environment::{EnvSelection, EnvValueSimple};
+
+/// The field that marks a scoped value in the exported data.
+pub(crate) const SCOPED_MARKER: &str = "cuenvScopedVar";
+
+/// The field holding the value used when no key matches.
+const DEFAULT_KEY: &str = "default";
+
+/// Two contexts that are active together both have a key.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "contexts {} are active together and a scoped value has a key for each; give the value a key \
+     for only one of them",
+    quoted(.contexts)
+)]
+pub struct ScopedConflict {
+    /// The active contexts that have a key, sorted.
+    pub contexts: Vec<String>,
+}
+
+fn quoted(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+/// A value with a `default` and a specific value per environment or context.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScopedValue {
+    /// The value when no key matches, if there is one.
+    pub default: Option<EnvValueSimple>,
+    /// The value per key: a declared environment or a context.
+    pub keys: BTreeMap<String, EnvValueSimple>,
+}
+
+impl ScopedValue {
+    /// Read the exported form of a `#Scoped`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why a key does not hold a value: an incomplete CUE value is
+    /// exported as `null`.
+    pub fn from_fields(fields: serde_json::Map<String, serde_json::Value>) -> Result<Self, String> {
+        let mut default = None;
+        let mut keys = BTreeMap::new();
+        for (key, value) in fields {
+            if key == SCOPED_MARKER {
+                continue;
+            }
+            if value.is_null() {
+                return Err(format!(
+                    "scoped value `{key}` is null; an incomplete CUE value (for example `string` \
+                     with no value) is exported as null"
+                ));
+            }
+            let arm: EnvValueSimple = serde_json::from_value(value)
+                .map_err(|error| format!("invalid scoped value `{key}`: {error}"))?;
+            if key == DEFAULT_KEY {
+                default = Some(arm);
+            } else {
+                keys.insert(key, arm);
+            }
+        }
+        Ok(Self { default, keys })
+    }
+
+    /// The value for a selection: the key of the active context, else the key
+    /// of the selected environment, else `default`. `None` means the variable
+    /// has no value there and is not delivered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScopedConflict`] when two active contexts both have a key.
+    pub fn select(
+        &self,
+        selection: EnvSelection<'_>,
+    ) -> Result<Option<&EnvValueSimple>, ScopedConflict> {
+        let mut active: Vec<&String> = selection
+            .contexts
+            .iter()
+            .filter(|name| self.keys.contains_key(name.as_str()))
+            .collect();
+        active.sort();
+        active.dedup();
+        match active.as_slice() {
+            [] => {}
+            [only] => return Ok(self.keys.get(only.as_str())),
+            several => {
+                return Err(ScopedConflict {
+                    contexts: several.iter().map(|name| (*name).clone()).collect(),
+                });
+            }
+        }
+        let by_environment = selection
+            .environment
+            .and_then(|environment| self.keys.get(environment));
+        Ok(by_environment.or(self.default.as_ref()))
+    }
+
+    /// Every value the variable can take, in key order after the default.
+    pub fn values(&self) -> impl Iterator<Item = &EnvValueSimple> {
+        self.default.iter().chain(self.keys.values())
+    }
+}
+
+impl Serialize for ScopedValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1 + self.keys.len() + 1))?;
+        map.serialize_entry(SCOPED_MARKER, &true)?;
+        if let Some(default) = &self.default {
+            map.serialize_entry(DEFAULT_KEY, default)?;
+        }
+        for (key, value) in &self.keys {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+#[cfg(test)]
+#[path = "scoped_tests.rs"]
+mod tests;

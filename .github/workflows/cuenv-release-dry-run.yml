@@ -48,7 +48,6 @@ jobs:
       contents: read
     name: cargo.build (darwin-arm64)
     runs-on: namespace-profile-cuenv-macos-arm64
-    if: '!startsWith(github.ref, ''refs/tags/rscue/'')'
     timeout-minutes: 60
     steps:
     - name: Checkout
@@ -96,7 +95,6 @@ jobs:
       contents: read
     name: cargo.build (linux-arm64)
     runs-on: namespace-profile-cuenv-linux-x86
-    if: '!startsWith(github.ref, ''refs/tags/rscue/'')'
     timeout-minutes: 60
     steps:
     - name: Checkout
@@ -144,7 +142,6 @@ jobs:
       contents: read
     name: cargo.build (linux-x64)
     runs-on: namespace-profile-cuenv-linux-x86
-    if: '!startsWith(github.ref, ''refs/tags/rscue/'')'
     timeout-minutes: 60
     steps:
     - name: Checkout
@@ -330,63 +327,3 @@ jobs:
         GITHUB_ACTOR: ${{ github.actor }}
         GITHUB_REF_TYPE: ${{ github.ref_type }}
         GITHUB_REF_NAME: ${{ github.ref_name }}
-  vscode-package:
-    permissions:
-      contents: read
-    name: vscode.package
-    runs-on: namespace-profile-cuenv-linux-x86
-    needs:
-    - build-cuenv
-    if: '!startsWith(github.ref, ''refs/tags/rscue/'')'
-    steps:
-    - name: Checkout
-      uses: actions/checkout@v7
-      with:
-        fetch-depth: 2
-    - name: Setup Namespace Nix Cache
-      if: runner.os == 'Linux'
-      uses: namespacelabs/nscloud-cache-action@v1
-      with:
-        cache: nix
-    - name: Prepare Namespace Nix Cache
-      run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi\nif [ \"$(uname -s)\" = Linux ] && [ ! -e /run/systemd/system ] && [ -d /nix ] && [ ! -w /nix ]; then\n\tsudo chown -R \"$(id -u):$(id -g)\" /nix\nfi"
-    - name: Install Nix
-      uses: cachix/install-nix-action@v32
-      with:
-        extra_nix_config: accept-flake-config = true
-        install_url: https://releases.nixos.org/nix/nix-2.31.2/install
-    - name: Prune legacy Nix receipt
-      run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
-    - name: Setup Cachix
-      uses: cachix/cachix-action@v18
-      with:
-        authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-        installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
-        name: cuenv
-    - name: Add cuenv to PATH
-      run: |-
-        set -euo pipefail
-        if ! command -v nix >/dev/null; then
-        if [ -f /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then
-        . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
-        else
-        . "$HOME/.nix-profile/etc/profile.d/nix.sh"
-        fi
-        fi
-        cuenv_package="$(nix build .#cuenv --no-link --print-out-paths -L --accept-flake-config)"
-        echo "$cuenv_package/bin" >> "$GITHUB_PATH"
-    - name: vscode.package
-      run: cuenv task vscode.package --skip-dependencies
-      working-directory: .
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        GITHUB_ACTOR: ${{ github.actor }}
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v7
-      with:
-        name: vscode-package-artifacts
-        path: dist/vscode
-        if-no-files-found: ignore
-        include-hidden-files: true

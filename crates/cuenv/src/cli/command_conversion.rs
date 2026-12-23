@@ -127,7 +127,6 @@ impl Commands {
                 affected,
                 from,
                 events_socket: _,
-                output_style: _,
                 run_id: _,
                 task_args,
             } => Command::Task {
@@ -507,18 +506,7 @@ fn release_command(subcommand: ReleaseCommands) -> Command {
             path,
             dry_run,
             version,
-            engine,
-            files,
         } => Command::ReleaseCue {
-            engine: match engine {
-                super::subcommands::CueEngineArg::Rscue => cuenv_release::CueEngine::Rscue,
-                super::subcommands::CueEngineArg::Cue => cuenv_release::CueEngine::Cue,
-            },
-            listing: if files {
-                cuenv_release::FileListing::Paths
-            } else {
-                cuenv_release::FileListing::Count
-            },
             path,
             dry_run: if dry_run {
                 cuenv_core::DryRun::Yes

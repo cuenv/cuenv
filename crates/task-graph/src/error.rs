@@ -35,16 +35,6 @@ pub enum Error {
         reason: String,
     },
 
-    /// A task names a cleanup that cannot run as one.
-    InvalidCleanup {
-        /// The first task that names the cleanup.
-        task: String,
-        /// The cleanup it names.
-        cleanup: String,
-        /// Why the cleanup cannot run.
-        reason: String,
-    },
-
     /// A node name is used by different kinds (e.g., task and image both named "api").
     DuplicateNodeName {
         /// The colliding name.
@@ -75,13 +65,6 @@ impl fmt::Display for Error {
             }
             Self::TopologicalSortFailed { reason } => {
                 write!(f, "Failed to sort tasks topologically: {reason}")
-            }
-            Self::InvalidCleanup {
-                task,
-                cleanup,
-                reason,
-            } => {
-                write!(f, "Task '{task}' names cleanup '{cleanup}': {reason}")
             }
             Self::DuplicateNodeName {
                 name,

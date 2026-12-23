@@ -55,7 +55,6 @@ name = "bdd"
 harness = false
 
 [dependencies]
-mimalloc.workspace = true
 cuenv-cas = { workspace = true }
 cuenv-vcs = { workspace = true }
 cuenv-codeowners = { workspace = true }

@@ -81,6 +81,10 @@ import "strings"
 // names stay exactly as the provider declares them; these values stay null in
 // all states and require manual companion-version bumps.
 #Infrastructure: {
+	// What provider processes and the state commands receive from the project:
+	// the variables of `vars` named here, `CLOUDFLARE_API_TOKEN: vars.CLOUDFLARE_API_TOKEN`.
+	env?: [string]: #EnvironmentVariable
+
 	// Where managed resource state lives. One state backend serves the
 	// top-level configuration and every named environment; each has its own
 	// identity inside it (module path, project name and environment, and

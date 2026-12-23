@@ -81,10 +81,6 @@ pub async fn build_task_cache(
     // Stack a remote cache behind the local one when configured. Every
     // failure in here degrades to local-only: a cache is an optimization, so
     // an unreachable server should make a build slower, not broken.
-    let project_limits = match &remote {
-        CacheRemote::Configured(Some(config)) => config.local.clone(),
-        CacheRemote::Configured(None) | CacheRemote::LocalOnly => None,
-    };
     let layers = match remote {
         CacheRemote::Configured(config) if !cache_off => {
             remote_cache::build(config, cas, action_cache).await
@@ -107,9 +103,6 @@ pub async fn build_task_cache(
     // at the checkout). Its contents are never anyone's inputs.
     let vcs_hasher = Arc::new(cuenv_vcs::WalkHasher::new(hasher_root).excluding(&root))
         as Arc<dyn cuenv_vcs::VcsHasher>;
-    // The command that is running cleans this cache up once it has finished,
-    // if a size or age limit is set (`cache_budget::run_noted`).
-    super::cache_budget::note_cache_use(&root, project_limits.as_ref());
     Some(TaskCacheConfig {
         cas: layers.cas,
         action_cache: layers.action_cache,

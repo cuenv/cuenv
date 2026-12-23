@@ -9,8 +9,6 @@ use super::capture_types::TaskCapture;
 use super::dependency::TaskDependency;
 use super::hermetic::{Hermetic, Sandbox};
 use super::inputs::{Input, InputPattern, SourceLocation, TaskDirectory, TaskOutput};
-use super::lock::TaskLock;
-use super::output_style::OutputStyle;
 use super::params::TaskParams;
 use super::retry::RetryConfig;
 use super::script_file::ScriptFile;
@@ -116,12 +114,6 @@ pub struct Task {
     #[serde(default, rename = "dependsOn")]
     pub depends_on: Vec<TaskDependency>,
 
-    /// Tasks that run after this one has finished, whether it passed, failed,
-    /// timed out or was interrupted: `cleanup: [tasks.dbDown]`. Each runs
-    /// once, after every task that names it has ended.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cleanup: Vec<TaskDependency>,
-
     /// Input files/resources
     #[serde(default)]
     pub inputs: Vec<Input>,
@@ -137,14 +129,6 @@ pub struct Task {
     /// Description of the task
     #[serde(default)]
     pub description: Option<String>,
-
-    /// How the CLI prints this task's output; `--output-style` overrides it.
-    #[serde(
-        default,
-        rename = "outputStyle",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub output_style: Option<OutputStyle>,
 
     /// Task parameter definitions for CLI arguments
     #[serde(default)]
@@ -166,10 +150,6 @@ pub struct Task {
     /// Continue execution even if this task fails (default: false)
     #[serde(default, rename = "continueOnError")]
     pub continue_on_error: bool,
-
-    /// Lock held while the task runs, shared by every task that names it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lock: Option<TaskLock>,
 
     /// Named regex captures extracted from task stdout/stderr after execution
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -242,8 +222,6 @@ impl<'de> serde::Deserialize<'de> for Task {
             #[serde(default, rename = "dependsOn")]
             depends_on: Vec<TaskDependency>,
             #[serde(default)]
-            cleanup: Vec<TaskDependency>,
-            #[serde(default)]
             inputs: Vec<Input>,
             #[serde(default)]
             outputs: Vec<String>,
@@ -251,8 +229,6 @@ impl<'de> serde::Deserialize<'de> for Task {
             cache: Option<TaskCachePolicy>,
             #[serde(default)]
             description: Option<String>,
-            #[serde(default, rename = "outputStyle")]
-            output_style: Option<OutputStyle>,
             #[serde(default)]
             params: Option<TaskParams>,
             #[serde(default)]
@@ -263,8 +239,6 @@ impl<'de> serde::Deserialize<'de> for Task {
             retry: Option<RetryConfig>,
             #[serde(default, rename = "continueOnError")]
             continue_on_error: bool,
-            #[serde(default)]
-            lock: Option<TaskLock>,
             #[serde(default)]
             captures: HashMap<String, TaskCapture>,
             #[serde(default)]
@@ -311,18 +285,15 @@ impl<'de> serde::Deserialize<'de> for Task {
             runtime: helper.runtime,
             hermetic: helper.hermetic,
             depends_on: helper.depends_on,
-            cleanup: helper.cleanup,
             inputs: helper.inputs,
             outputs: helper.outputs,
             cache: helper.cache,
             description: helper.description,
-            output_style: helper.output_style,
             params: helper.params,
             labels: helper.labels,
             timeout: helper.timeout,
             retry: helper.retry,
             continue_on_error: helper.continue_on_error,
-            lock: helper.lock,
             captures: helper.captures,
             project_root: helper.project_root,
             source: helper.source,
@@ -347,18 +318,15 @@ impl Default for Task {
             runtime: None,
             hermetic: Hermetic::Enabled(true), // Default to hermetic execution
             depends_on: vec![],
-            cleanup: vec![],
             inputs: vec![],
             outputs: vec![],
             cache: None,
             description: None,
-            output_style: None,
             params: None,
             labels: vec![],
             timeout: None,
             retry: None,
             continue_on_error: false,
-            lock: None,
             captures: HashMap::new(),
             project_root: None,
             source: None,
@@ -373,12 +341,6 @@ impl Task {
     /// Returns an iterator over dependency task names.
     pub fn dependency_names(&self) -> impl Iterator<Item = &str> {
         self.depends_on.iter().map(TaskDependency::task_name)
-    }
-
-    /// Returns an iterator over the names of the tasks that clean up after
-    /// this one.
-    pub fn cleanup_names(&self) -> impl Iterator<Item = &str> {
-        self.cleanup.iter().map(TaskDependency::task_name)
     }
 
     /// Returns the effective cache policy for this task.
@@ -466,10 +428,6 @@ impl cuenv_task_graph::TaskNodeData for Task {
     fn dependency_names(&self) -> impl Iterator<Item = &str> {
         self.depends_on.iter().map(TaskDependency::task_name)
     }
-
-    fn cleanup_names(&self) -> impl Iterator<Item = &str> {
-        self.cleanup.iter().map(TaskDependency::task_name)
-    }
 }
 
 impl cuenv_task_graph::MutableTaskNodeData for Task {
@@ -506,38 +464,6 @@ mod runs_script_tests {
             }))?
             .runs_script()
         );
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod cleanup_tests {
-    use super::Task;
-    use serde_json::json;
-
-    #[test]
-    fn a_cleanup_is_read_and_written_back() -> Result<(), serde_json::Error> {
-        let task: Task = serde_json::from_value(json!({
-            "command": "test",
-            "cleanup": ["down", {"_name": "#other:down"}],
-        }))?;
-        assert_eq!(
-            task.cleanup_names().collect::<Vec<_>>(),
-            ["down", "#other:down"]
-        );
-        let written = serde_json::to_value(&task)?;
-        assert_eq!(
-            written["cleanup"],
-            json!([{"_name": "down"}, {"_name": "#other:down"}])
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_task_without_a_cleanup_writes_none() -> Result<(), serde_json::Error> {
-        let task: Task = serde_json::from_value(json!({"command": "test"}))?;
-        assert_eq!(task.cleanup_names().count(), 0);
-        assert!(serde_json::to_value(&task)?.get("cleanup").is_none());
         Ok(())
     }
 }

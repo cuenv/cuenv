@@ -97,7 +97,6 @@ where
         self.apply_pending_group_dependencies(current_name, &mut task);
         let deps = task
             .dependency_names()
-            .chain(task.cleanup_names())
             .map(String::from)
             .collect::<Vec<_>>();
 

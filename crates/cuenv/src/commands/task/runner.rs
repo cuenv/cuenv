@@ -224,23 +224,19 @@ pub(super) fn format_task_results(
     task_name: &str,
 ) -> String {
     let mut output = String::new();
-    let styles = cuenv_events::OutputStyles::global();
     for result in results {
-        // A task whose output was held, or hidden, must not have it repeated
-        // here.
-        let repeats_output = styles.style_for(&result.name) == cuenv_events::OutputStyle::Stream;
         if capture_output.should_capture() {
             write!(output, "Task '{}' ", result.name).ok();
             if result.success {
                 output.push_str("succeeded\n");
-                if repeats_output && !result.stdout.is_empty() {
+                if !result.stdout.is_empty() {
                     output.push_str("Output:\n");
                     output.push_str(&result.stdout);
                     output.push('\n');
                 }
             } else {
                 writeln!(output, "failed with exit code {:?}", result.exit_code).ok();
-                if repeats_output && !result.stderr.is_empty() {
+                if !result.stderr.is_empty() {
                     output.push_str("Error:\n");
                     output.push_str(&result.stderr);
                     output.push('\n');

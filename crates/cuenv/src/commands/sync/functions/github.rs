@@ -1,6 +1,5 @@
 //! GitHub workflow sync operations.
 
-mod batch;
 mod implementation;
 pub(super) mod infrastructure;
 mod matrix;

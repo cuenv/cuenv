@@ -199,35 +199,6 @@ fn a_qualified_name_is_read_as_project_and_task() {
 }
 
 #[test]
-fn a_cleanup_in_another_project_is_loaded_and_kept_out_of_the_order() {
-    let module = Module::new()
-        .project(
-            "app",
-            json!({
-                "name": "app",
-                "tasks": {
-                    "test": {"command": "test", "cleanup": ["#infra:down"]},
-                },
-            }),
-        )
-        .project(
-            "infra",
-            json!({"name": "infra", "tasks": {"down": {"command": "down"}}}),
-        );
-    let mut scope = module.scope("app");
-
-    scope.reach(["test"], &module);
-
-    let graph = scope.graph(["test"]).unwrap();
-    // The cleanup is a node of the graph, but no part of the order.
-    assert_eq!(order(&graph), ["test"]);
-    let plan = graph.inner().cleanup_plan().unwrap();
-    assert_eq!(plan.len(), 1);
-    assert_eq!(plan[0].name, "#infra:down");
-    assert_eq!(plan[0].users, ["test"]);
-}
-
-#[test]
 fn a_dependency_on_another_project_runs_first_and_cannot_be_selected() {
     let module = app_and_content();
     let mut scope = module.scope("app");

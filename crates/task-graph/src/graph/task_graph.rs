@@ -1,6 +1,7 @@
 //! The task dependency graph and its nodes.
 
 use crate::{Error, Result, TaskNodeData};
+use petgraph::Direction::Incoming;
 use petgraph::algo;
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::IntoNodeReferences;
@@ -224,7 +225,7 @@ impl<T: TaskNodeData> TaskGraph<T> {
         algo::is_cyclic_directed(&self.graph)
     }
 
-    pub(super) fn topological_indices(&self) -> Result<Vec<NodeIndex>> {
+    fn topological_indices(&self) -> Result<Vec<NodeIndex>> {
         algo::toposort(&self.graph, None).map_err(|_| Error::CycleDetected {
             message: "Task dependency graph contains cycles".to_string(),
         })
@@ -232,17 +233,13 @@ impl<T: TaskNodeData> TaskGraph<T> {
 
     /// Get topologically sorted list of tasks.
     ///
-    /// Cleanup tasks are not part of the order: see [`Self::cleanup_plan`].
-    ///
     /// # Errors
     ///
     /// Returns an error if the graph contains cycles.
     pub fn topological_sort(&self) -> Result<Vec<GraphNode<T>>> {
         let sorted_indices = self.topological_indices()?;
-        let cleanups = self.cleanup_names();
         Ok(sorted_indices
             .into_iter()
-            .filter(|&idx| !cleanups.contains(self.graph[idx].name.as_str()))
             .map(|idx| self.graph[idx].clone())
             .collect())
     }
@@ -251,24 +248,34 @@ impl<T: TaskNodeData> TaskGraph<T> {
     ///
     /// Returns a vector of parallel groups, where each group contains tasks
     /// that can execute concurrently. Groups are ordered by dependency level.
-    /// Cleanup tasks are left out: see [`Self::cleanup_plan`].
     ///
     /// # Errors
     ///
     /// Returns an error if the graph contains cycles.
     pub fn parallel_groups(&self) -> Result<Vec<Vec<GraphNode<T>>>> {
         let sorted = self.topological_indices()?;
-        let levels = self.levels()?;
+
+        if sorted.is_empty() {
+            return Ok(vec![]);
+        }
 
         let mut groups: Vec<Vec<GraphNode<T>>> = Vec::new();
+        let mut levels: HashMap<NodeIndex, usize> = HashMap::with_capacity(self.graph.node_count());
+
         for node_index in sorted {
-            let Some(&level) = levels.get(&node_index) else {
-                continue;
-            };
+            let level = self
+                .graph
+                .neighbors_directed(node_index, Incoming)
+                .filter_map(|dependency_index| levels.get(&dependency_index).copied())
+                .map(|dependency_level| dependency_level + 1)
+                .max()
+                .unwrap_or(0);
+
             if level >= groups.len() {
                 groups.resize(level + 1, vec![]);
             }
             groups[level].push(self.graph[node_index].clone());
+            levels.insert(node_index, level);
         }
 
         Ok(groups)
@@ -342,11 +349,7 @@ impl<T: TaskNodeData> TaskGraph<T> {
 
             if let Some(task) = get_task(&current_name) {
                 // Collect dependencies before adding the task
-                let deps: Vec<String> = task
-                    .dependency_names()
-                    .chain(task.cleanup_names())
-                    .map(String::from)
-                    .collect();
+                let deps: Vec<String> = task.dependency_names().map(String::from).collect();
 
                 self.add_task(&current_name, task)?;
 
