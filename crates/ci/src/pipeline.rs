@@ -93,6 +93,11 @@ pub fn expand_task_groups(
         .flat_map(|pipeline_task| {
             let task_name = pipeline_task.task_name();
 
+            // A job is not a task: its members are what expand.
+            if pipeline_task.as_job().is_some() {
+                return vec![pipeline_task.clone()];
+            }
+
             // Check if this task exists in IR directly
             if ir_tasks.iter().any(|t| t.id == task_name) {
                 return vec![pipeline_task.clone()];
@@ -122,7 +127,7 @@ pub fn expand_task_groups(
                         .any(|dep| group_task_ids.contains(dep.as_str()));
 
                     match pipeline_task {
-                        PipelineTask::Simple(_) | PipelineTask::Node(_) => {
+                        PipelineTask::Job(_) | PipelineTask::Simple(_) | PipelineTask::Node(_) => {
                             // For simple refs and inline nodes, expand to simple task references
                             PipelineTask::Simple(TaskRef::from_name(&ir_task.id))
                         }

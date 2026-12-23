@@ -1823,6 +1823,25 @@ impl GitHubActionsEmitter {
         }
     }
 
+    /// `jobs.<id>.permissions` of a job that runs `members`: the scopes of all
+    /// of them, or an empty block when every one of them asks for one.
+    pub(super) fn batch_permissions_option(
+        &self,
+        members: &[&cuenv_ci::ir::Task],
+        phases: &[&cuenv_ci::ir::Task],
+    ) -> Option<Permissions> {
+        if members
+            .iter()
+            .all(|member| member.github_permissions_mode.is_explicit_empty())
+        {
+            Some(Permissions::default())
+        } else if self.explicit_empty_is_ceiling() {
+            None
+        } else {
+            Some(self.permissions_for_tasks(members.iter().copied().chain(phases.iter().copied())))
+        }
+    }
+
     pub(super) fn permissions_for_tasks<'a>(
         &self,
         tasks: impl Iterator<Item = &'a cuenv_ci::ir::Task>,

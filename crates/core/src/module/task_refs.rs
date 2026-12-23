@@ -85,6 +85,13 @@ impl TaskRefContext<'_> {
                     .and_then(Value::as_str)
                     .is_none_or(str::is_empty)
                 {
+                    // A pipeline job is declared under `jobs` and listed as
+                    // `jobs.<name>`: its name is the label.
+                    let is_job = obj.get("type").and_then(Value::as_str) == Some("job");
+                    let name = match name.strip_prefix("jobs.") {
+                        Some(label) if is_job => label.to_string(),
+                        _ => name,
+                    };
                     obj.insert("_name".to_string(), Value::String(name));
                 }
             }
@@ -409,6 +416,49 @@ mod tests {
     }
 
     #[test]
+    fn test_ci_pipeline_job_takes_its_name_and_member_names_from_references() {
+        let task = json!({"command": "echo"});
+        let instance = json!({
+            "name": "job-contract",
+            "tasks": {"fmt": task.clone(), "lint": task.clone()},
+            "ci": {
+                "pipelines": {
+                    "default": {
+                        "mode": "expanded",
+                        "jobs": {"quick": {"type": "job", "tasks": [task.clone(), task.clone()]}},
+                        "tasks": [{"type": "job", "tasks": [task.clone(), task.clone()]}],
+                    },
+                },
+            },
+        });
+        let references = ReferenceMap::from([
+            (
+                "./ci.pipelines.default.tasks[0]".to_string(),
+                "jobs.quick".to_string(),
+            ),
+            (
+                "./ci.pipelines.default.tasks[0].tasks[0]".to_string(),
+                "_t.fmt".to_string(),
+            ),
+            (
+                "./ci.pipelines.default.tasks[0].tasks[1]".to_string(),
+                "tasks.lint".to_string(),
+            ),
+        ]);
+
+        let project = deserialize_project_with_references(instance, references);
+        let pipeline = &project.ci.as_ref().expect("ci should exist").pipelines["default"];
+        let job = pipeline
+            .tasks
+            .first()
+            .and_then(PipelineTask::as_job)
+            .expect("the entry is a job");
+        assert_eq!(job.name, "quick");
+        let members: Vec<_> = job.tasks.iter().map(|task| task.task_name()).collect();
+        assert_eq!(members, ["fmt", "lint"]);
+    }
+
+    #[test]
     fn test_ci_pipeline_tasks_reference_accepts_all_task_node_shapes() {
         for shape in [
             TaskNodeShape::Task,
@@ -515,7 +565,7 @@ mod tests {
                         shape.name()
                     );
                 }
-                PipelineTask::Simple(_) | PipelineTask::Node(_) => {
+                PipelineTask::Job(_) | PipelineTask::Simple(_) | PipelineTask::Node(_) => {
                     panic!("expected matrix task for {}", shape.name())
                 }
             }
