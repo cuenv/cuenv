@@ -134,6 +134,8 @@ pub enum Command {
         affected: bool,
         /// Base git ref for affected-task comparison (implies --affected).
         from: Option<String>,
+        /// Draw the task graph instead of running anything.
+        graph: Option<crate::commands::task::GraphOptions>,
         /// Additional arguments to pass to the task.
         task_args: Vec<String>,
     },
