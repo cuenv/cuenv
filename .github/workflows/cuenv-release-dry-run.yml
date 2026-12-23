@@ -27,14 +27,14 @@ jobs:
     - name: Prepare Namespace Nix Cache
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi\nif [ \"$(uname -s)\" = Linux ] && [ ! -e /run/systemd/system ] && [ -d /nix ] && [ ! -w /nix ]; then\n\tsudo chown -R \"$(id -u):$(id -g)\" /nix\nfi"
     - name: Install Nix
-      uses: cachix/install-nix-action@v31
+      uses: cachix/install-nix-action@v32
       with:
         extra_nix_config: accept-flake-config = true
         install_url: https://releases.nixos.org/nix/nix-2.31.2/install
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -62,14 +62,14 @@ jobs:
     - name: Prepare Namespace Nix Cache
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi\nif [ \"$(uname -s)\" = Linux ] && [ ! -e /run/systemd/system ] && [ -d /nix ] && [ ! -w /nix ]; then\n\tsudo chown -R \"$(id -u):$(id -g)\" /nix\nfi"
     - name: Install Nix
-      uses: cachix/install-nix-action@v31
+      uses: cachix/install-nix-action@v32
       with:
         extra_nix_config: accept-flake-config = true
         install_url: https://releases.nixos.org/nix/nix-2.31.2/install
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -109,14 +109,14 @@ jobs:
     - name: Prepare Namespace Nix Cache
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi\nif [ \"$(uname -s)\" = Linux ] && [ ! -e /run/systemd/system ] && [ -d /nix ] && [ ! -w /nix ]; then\n\tsudo chown -R \"$(id -u):$(id -g)\" /nix\nfi"
     - name: Install Nix
-      uses: cachix/install-nix-action@v31
+      uses: cachix/install-nix-action@v32
       with:
         extra_nix_config: accept-flake-config = true
         install_url: https://releases.nixos.org/nix/nix-2.31.2/install
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -156,14 +156,14 @@ jobs:
     - name: Prepare Namespace Nix Cache
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi\nif [ \"$(uname -s)\" = Linux ] && [ ! -e /run/systemd/system ] && [ -d /nix ] && [ ! -w /nix ]; then\n\tsudo chown -R \"$(id -u):$(id -g)\" /nix\nfi"
     - name: Install Nix
-      uses: cachix/install-nix-action@v31
+      uses: cachix/install-nix-action@v32
       with:
         extra_nix_config: accept-flake-config = true
         install_url: https://releases.nixos.org/nix/nix-2.31.2/install
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -208,14 +208,14 @@ jobs:
     - name: Prepare Namespace Nix Cache
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi\nif [ \"$(uname -s)\" = Linux ] && [ ! -e /run/systemd/system ] && [ -d /nix ] && [ ! -w /nix ]; then\n\tsudo chown -R \"$(id -u):$(id -g)\" /nix\nfi"
     - name: Install Nix
-      uses: cachix/install-nix-action@v31
+      uses: cachix/install-nix-action@v32
       with:
         extra_nix_config: accept-flake-config = true
         install_url: https://releases.nixos.org/nix/nix-2.31.2/install
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -232,12 +232,6 @@ jobs:
         fi
         cuenv_package="$(nix build .#cuenv --no-link --print-out-paths -L --accept-flake-config)"
         echo "$cuenv_package/bin" >> "$GITHUB_PATH"
-    - name: Install 1Password CLI
-      uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50
-    - name: Setup 1Password
-      run: cuenv secrets setup onepassword
-      env:
-        OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
     - name: Download cargo-build-darwin-arm64
       uses: actions/download-artifact@v8
       with:
@@ -261,7 +255,6 @@ jobs:
         GITHUB_ACTOR: ${{ github.actor }}
         GITHUB_REF_TYPE: ${{ github.ref_type }}
         GITHUB_REF_NAME: ${{ github.ref_name }}
-        OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
   publish-github-dry-run:
     permissions:
       contents: read
@@ -287,14 +280,14 @@ jobs:
     - name: Prepare Namespace Nix Cache
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi\nif [ \"$(uname -s)\" = Linux ] && [ ! -e /run/systemd/system ] && [ -d /nix ] && [ ! -w /nix ]; then\n\tsudo chown -R \"$(id -u):$(id -g)\" /nix\nfi"
     - name: Install Nix
-      uses: cachix/install-nix-action@v31
+      uses: cachix/install-nix-action@v32
       with:
         extra_nix_config: accept-flake-config = true
         install_url: https://releases.nixos.org/nix/nix-2.31.2/install
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -311,12 +304,6 @@ jobs:
         fi
         cuenv_package="$(nix build .#cuenv --no-link --print-out-paths -L --accept-flake-config)"
         echo "$cuenv_package/bin" >> "$GITHUB_PATH"
-    - name: Install 1Password CLI
-      uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50
-    - name: Setup 1Password
-      run: cuenv secrets setup onepassword
-      env:
-        OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
     - name: Download cargo-build-darwin-arm64
       uses: actions/download-artifact@v8
       with:
@@ -340,7 +327,6 @@ jobs:
         GITHUB_ACTOR: ${{ github.actor }}
         GITHUB_REF_TYPE: ${{ github.ref_type }}
         GITHUB_REF_NAME: ${{ github.ref_name }}
-        OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
   vscode-package:
     permissions:
       contents: read
@@ -361,14 +347,14 @@ jobs:
     - name: Prepare Namespace Nix Cache
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi\nif [ \"$(uname -s)\" = Linux ] && [ ! -e /run/systemd/system ] && [ -d /nix ] && [ ! -w /nix ]; then\n\tsudo chown -R \"$(id -u):$(id -g)\" /nix\nfi"
     - name: Install Nix
-      uses: cachix/install-nix-action@v31
+      uses: cachix/install-nix-action@v32
       with:
         extra_nix_config: accept-flake-config = true
         install_url: https://releases.nixos.org/nix/nix-2.31.2/install
     - name: Prune legacy Nix receipt
       run: "if [ -e /nix/receipt.json ]; then\n\tif command -v sudo >/dev/null 2>&1; then\n\t\tsudo rm -f /nix/receipt.json\n\telse\n\t\trm -f /nix/receipt.json\n\tfi\nfi"
     - name: Setup Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
         installCommand: nix profile install --option flake-registry '' --inputs-from . nixpkgs#cachix
@@ -385,12 +371,6 @@ jobs:
         fi
         cuenv_package="$(nix build .#cuenv --no-link --print-out-paths -L --accept-flake-config)"
         echo "$cuenv_package/bin" >> "$GITHUB_PATH"
-    - name: Install 1Password CLI
-      uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50
-    - name: Setup 1Password
-      run: cuenv secrets setup onepassword
-      env:
-        OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
     - name: vscode.package
       run: cuenv task vscode.package --skip-dependencies
       working-directory: .
@@ -399,7 +379,6 @@ jobs:
         GITHUB_ACTOR: ${{ github.actor }}
         GITHUB_REF_TYPE: ${{ github.ref_type }}
         GITHUB_REF_NAME: ${{ github.ref_name }}
-        OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
     - name: Upload artifacts
       uses: actions/upload-artifact@v7
       with:
