@@ -15,7 +15,9 @@
     "nix/rustfmt.json",
     "scripts/ci/advisories.sh",
     "scripts/ci/flake-source-check.sh",
-    "scripts/ci/fuzz.sh"
+    "scripts/ci/fuzz.sh",
+    "docs/public/schemas/query-projects.v1.schema.json",
+    "docs/public/schemas/query-tasks.v1.schema.json"
   ],
   "trees": [
     ".agents/skills",
