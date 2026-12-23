@@ -33,7 +33,11 @@ package schema
 #Scoped: {
 	cuenvScopedVar: true
 	default?:       #ScopedValue
-	[!~"^(default|cuenvScopedVar)$"]: #ScopedValue
+	// The fields that make a struct a secret (`resolver`), an environment
+	// variable with policies (`value`, `policies`), a host passthrough or an
+	// output reference (`cuenv...`) are not keys: such a struct is not a
+	// scoped value, and must not unify with this type.
+	[!~"^(default|value|policies|resolver|cuenv.*)$"]: #ScopedValue
 }
 
 // What `vars` holds.

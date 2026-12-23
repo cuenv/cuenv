@@ -124,6 +124,11 @@ pub async fn execute_up(options: &UpOptions, executor: &CommandExecutor) -> cuen
             }
         }
 
+        if let Some(environment) = options.environment.as_deref() {
+            project
+                .check_environment(environment)
+                .map_err(|error| cuenv_core::Error::configuration(error.to_string()))?;
+        }
         select_service_values(&mut filtered_services, options.environment.as_deref())?;
 
         emit_stdout!(format!(

@@ -172,6 +172,14 @@ impl ProjectEnvironment {
             }
         }
 
+        if let (Some(project), Some(environment)) =
+            (manifest_kind.project(), request.environment_override)
+        {
+            project
+                .check_environment(environment)
+                .map_err(|error| cuenv_core::Error::configuration(error.to_string()))?;
+        }
+
         // Ensure lockfile is up to date for tools declared in the current project.
         // This keeps `cuenv exec` self-healing when runtime tool definitions change.
         if let Some(project) = manifest_kind.project() {
