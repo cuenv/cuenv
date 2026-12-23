@@ -81,6 +81,41 @@ pub(super) struct SourceFile {
     file: File,
 }
 
+/// The 1-based line of the first `pipelines:` declaration of `text` whose
+/// `tasks` list has an entry that is not a quoted name, which is where a task
+/// is written inline.
+pub(super) fn inline_pipeline_task_line(text: &str) -> Option<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    lines.iter().enumerate().find_map(|(index, line)| {
+        if !line.contains("pipelines:") {
+            return None;
+        }
+        let window = &lines[index..lines.len().min(index + 16)];
+        let start = window.iter().position(|next| next.contains("tasks:"))?;
+        let mut entries = window[start..].iter();
+        let first = entries.next()?;
+        let after = first.split_once("tasks:").map_or("", |(_, rest)| rest);
+        let mut pieces: Vec<&str> = vec![after.trim().trim_start_matches('[')];
+        if !after.contains(']') {
+            for next in entries {
+                if next.contains(']') {
+                    break;
+                }
+                pieces.push(next.trim());
+            }
+        }
+        pieces
+            .iter()
+            .any(|piece| {
+                piece
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c == '_' || c == '{' || c.is_ascii_alphabetic())
+            })
+            .then_some(index + 1)
+    })
+}
+
 /// Something in a file the command cannot rewrite, with where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Problem {
