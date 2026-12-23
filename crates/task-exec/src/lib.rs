@@ -11,6 +11,7 @@
 //! `cuenv_core::tasks` module surface.
 
 pub mod cache;
+pub mod cache_budget;
 pub mod cache_setup;
 pub mod captures;
 mod command;

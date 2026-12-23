@@ -9,7 +9,7 @@ schema.#Project
 name: "accept"
 
 cache: {
-	local: maxSize: "10GB"
+	local: {maxSize: "10GB", maxAge: "30d"}
 	remote: {
 		endpoint: "https://cache.example.com/bazel"
 		protocol: "http"
