@@ -82,9 +82,6 @@ rewrite was not verified; check a few consumers with
   for scripts and workflows that call `cuenv exec`, because they are not in the
   CUE the command reads.
 - `note:` lines are changes that cannot be exact:
-  - **A `#When` context cell with an environment** (`context: workload:
-    environment: production: ...`) becomes the context key and no longer
-    needs the environment to match.
   - **Pruning.** Everything is kept exact, so a project that inherits a large root
     `env` gets a long pull list. Delete the pulls it does not need; that is the
     point of the new form.
@@ -102,6 +99,13 @@ rewrite was not verified; check a few consumers with
   `schema.#Policy`, `#EnvironmentVariableWithPolicies`, `#Env` or
   `#InfrastructureAction` is reported as `NOT MIGRATED` at its file and line, in
   any package of the module.
+- **A `#When` context cell with an environment** (`context: workload:
+  environment: production: NAME: ...`) is `NOT MIGRATED`. The old form set the
+  variable only while context `workload` was active and environment
+  `production` was selected. `#When` has no `environment` fact, so a `workload`
+  key would set it in every environment, and a token meant for production
+  would reach every run. The file is left alone, with its line reported;
+  scope the variable by hand.
 - `NOT MIGRATED: file:line: reason` lines are what it will not guess: an `env`
   that is a reference rather than a struct written out, `env` inside a `let`,
   embedding or comprehension, a label that is not a plain name, a use of the whole
