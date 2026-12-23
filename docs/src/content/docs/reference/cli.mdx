@@ -1284,8 +1284,8 @@ nothing.
 
 **Output:**
 
-- A diff per rewritten file (including `cue.mod/module.cue`, whose `github.com/cuenv/cuenv@v0` dependency moves to `@v1` at `v1.0.0`), then `warning:` lines (one per project) naming the variables `cuenv exec` no longer receives, `note:` lines for what the new form cannot keep exactly, and `NOT MIGRATED: file:line: reason` for what the command will not guess, such as an `allowInfrastructure` limit it cannot express or a `#When` context cell limited to an environment (`env.context.<c>.environment.<e>`).
-- A last line says whether the rewrite was verified: the rewritten module is evaluated and each task, service, shell and infrastructure run is compared with the old module, with no environment selected and under each environment, and again with each `#When` context that sets a variable taken as active, for the variables it receives and their values.
+- A diff per rewritten file (including `cue.mod/module.cue`, whose `github.com/cuenv/cuenv@v0` dependency moves to `@v1` at `v1.0.0`), then `warning:` lines (one per project) naming the variables `cuenv exec` no longer receives, `note:` lines for what the new form cannot keep exactly, and `NOT MIGRATED: file:line: reason` for what the command will not guess, such as an `allowInfrastructure` limit it cannot express a `#When` context cell limited to an environment (`env.context.<c>.environment.<e>`) other than the one shape it can split, or a task written inline in a pipeline that would lose a variable.
+- A last line says whether the rewrite was verified: the rewritten module is evaluated and each task, service, shell and infrastructure run is compared with the old module, with no environment selected and under each environment, and again with each `#When` context that sets a variable taken as active, and each task written inline in a pipeline, for the variables it receives and their values.
 
 **Exit status:** non-zero when any file is `NOT MIGRATED` or the rewrite does not verify.
 

@@ -176,7 +176,7 @@ fn an_infrastructure_limit_that_cannot_be_kept_is_not_migrated() {
 
 #[test]
 fn a_context_cell_limited_to_an_environment_is_not_migrated() {
-    let source = "package cuenv\n\nname: \"app\"\n\ncontexts: workload: {infrastructure: null}\n\nenv: {\n\tcontext: workload: environment: production: CLOUDFLARE_API_TOKEN: \"op://vault/token\"\n}\n\ntasks: build: {command: \"make\"}\n";
+    let source = "package cuenv\n\nname: \"app\"\n\ncontexts: workload: {exec: null}\n\nenv: {\n\tcontext: workload: environment: production: CLOUDFLARE_API_TOKEN: \"op://vault/token\"\n}\n\ntasks: build: {command: \"make\"}\n";
     let dir = module(&[("env.cue", source)]);
     let outcome = run(&dir, DryRun::No);
     assert!(outcome.incomplete);
@@ -193,6 +193,96 @@ fn a_context_cell_limited_to_an_environment_is_not_migrated() {
     assert_eq!(
         std::fs::read_to_string(dir.path().join("env.cue")).expect("env.cue"),
         source
+    );
+}
+
+#[test]
+fn a_task_written_inline_in_a_pipeline_that_would_lose_a_variable_is_not_migrated() {
+    let source = "package cuenv\n\nname: \"app\"\n\nenv: TOKEN: \"t\"\n\ntasks: build: {command: \"make\"}\n\nci: pipelines: default: {\n\ttasks: [{command: \"sh\", args: [\"-c\", \"deploy\"]}]\n}\n";
+    let dir = module(&[("env.cue", source)]);
+    let outcome = run(&dir, DryRun::No);
+    assert!(outcome.incomplete);
+    assert!(
+        outcome.report.contains("NOT MIGRATED: env.cue:9:"),
+        "{}",
+        outcome.report
+    );
+    assert!(
+        outcome
+            .report
+            .contains("`ci.pipelines.default.tasks[0]` would no longer receive TOKEN"),
+        "{}",
+        outcome.report
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("env.cue")).expect("env.cue"),
+        source
+    );
+}
+
+const CONTEXT_CELL_OUTSIDE_INFRASTRUCTURE: &str = r#"package cuenv
+
+name: "app"
+
+contexts: {
+	workload: {infrastructure: null}
+	plan: {infrastructure: "plan"}
+}
+
+env: context: {
+	workload: environment: production: TOKEN: "workers"
+	plan: TOKEN: "read-only"
+}
+
+infrastructure: {}
+
+tasks: build: {command: "make"}
+"#;
+
+#[test]
+fn a_context_active_outside_infrastructure_with_an_environment_splits_the_variable() {
+    let dir = module(&[("env.cue", CONTEXT_CELL_OUTSIDE_INFRASTRUCTURE)]);
+    let outcome = run(&dir, DryRun::No);
+    assert!(!outcome.incomplete, "{}", outcome.report);
+    assert!(
+        outcome
+            .report
+            .contains("receive the same variables with the same values as before"),
+        "{}",
+        outcome.report
+    );
+    let text = std::fs::read_to_string(dir.path().join("env.cue")).expect("readable");
+    assert!(
+        text.contains("TOKEN_WORKLOAD: schema.#Scoped & {"),
+        "{text}"
+    );
+    assert!(text.contains("production: \"workers\""), "{text}");
+    assert!(text.contains("TOKEN: vars.TOKEN_WORKLOAD"), "{text}");
+    assert!(text.contains("TOKEN: vars.TOKEN\n"), "{text}");
+    assert!(
+        outcome.report.contains("`TOKEN_WORKLOAD`"),
+        "{}",
+        outcome.report
+    );
+}
+
+#[test]
+fn a_split_needs_every_other_arm_to_be_an_infrastructure_context() {
+    // A base value would be lost by the consumers that pull the second variable.
+    let source = CONTEXT_CELL_OUTSIDE_INFRASTRUCTURE
+        .replace("env: context: {", "env: TOKEN: \"base\"\nenv: context: {");
+    let dir = module(&[("env.cue", &source)]);
+    let outcome = run(&dir, DryRun::No);
+    assert!(outcome.incomplete);
+    assert!(
+        outcome.report.contains("NOT MIGRATED: env.cue:"),
+        "{}",
+        outcome.report
+    );
+    assert!(
+        outcome.report.contains("`#When` has no `environment` fact"),
+        "{}",
+        outcome.report
     );
 }
 

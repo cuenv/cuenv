@@ -6,7 +6,8 @@
 //! selected and under each environment the project names.
 
 use super::legacy::{
-    ACTIONS, Consumer, ConsumerKind, LegacyEnv, Scope, Selection, leaf_tasks, parse_contexts,
+    ACTIONS, Consumer, ConsumerKind, LegacyEnv, Scope, Selection, inline_pipeline_tasks,
+    leaf_tasks, parse_contexts,
 };
 use super::{Instance, load_instances, module};
 use regex::Regex;
@@ -162,7 +163,9 @@ fn differences(old: &Instance, new: &Instance) -> Differences {
         return Differences { checked, found };
     };
     let contexts = parse_contexts(old.json.get("contexts"));
-    let tasks = leaf_tasks(old.json.get("tasks"));
+    let inline = inline_pipeline_tasks(&old.json);
+    let mut tasks = leaf_tasks(old.json.get("tasks"));
+    tasks.extend(inline.iter().map(|task| task.info.clone()));
     let new_tasks = leaf_tasks(new.json.get("tasks"));
     let scope = Scope {
         env: &legacy,
@@ -176,10 +179,15 @@ fn differences(old: &Instance, new: &Instance) -> Differences {
 
     let mut consumers: Vec<ConsumerRow> = Vec::new();
     for task in &tasks {
-        let new_env = new_tasks
-            .iter()
-            .find(|candidate| candidate.name == task.name)
-            .map_or_default(|candidate| candidate.env.clone());
+        // An inline pipeline task is a copy of its own, found where it was.
+        let inline_at = inline.iter().find(|inline| inline.info.name == task.name);
+        let new_env = match inline_at {
+            Some(inline_task) => object(new.json.pointer(&format!("{}/env", inline_task.pointer))),
+            None => new_tasks
+                .iter()
+                .find(|candidate| candidate.name == task.name)
+                .map_or_default(|candidate| candidate.env.clone()),
+        };
         consumers.push((
             Consumer {
                 kind: ConsumerKind::Task,
@@ -243,6 +251,7 @@ fn differences(old: &Instance, new: &Instance) -> Differences {
         // A `#When` context that sets a variable is taken as active on its
         // own, with each environment, so that a variable set only while a
         // context and an environment both hold is compared too.
+        let always = scope.always_active(consumer.kind);
         let mut active: Vec<Option<String>> = vec![None];
         active.extend(scope.when_contexts(consumer.kind).into_iter().map(Some));
         'consumer: for selection in &selections {
@@ -252,6 +261,7 @@ fn differences(old: &Instance, new: &Instance) -> Differences {
                         environment: selection.as_deref(),
                         action: *action,
                         context: context.as_deref(),
+                        always: &always,
                     };
                     let expected = {
                         let mut expected = scope.resolve(consumer, &chosen);
@@ -325,6 +335,7 @@ fn selected(
         environment,
         action,
         context: active,
+        always,
     } = *selection;
     let mut chosen = BTreeMap::new();
     for (name, value) in env {
@@ -337,10 +348,10 @@ fn selected(
         }
         let fields = value.as_object();
         let by_context = fields.and_then(|fields| {
-            if let Some(active) = active
-                && let Some(value) = fields.get(active)
-            {
-                return Some(value);
+            for key in active.into_iter().chain(always.iter().map(String::as_str)) {
+                if let Some(value) = fields.get(key) {
+                    return Some(value);
+                }
             }
             let action = action?;
             fields.iter().find_map(|(key, value)| {

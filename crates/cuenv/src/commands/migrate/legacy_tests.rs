@@ -226,7 +226,16 @@ fn a_when_context_cell_is_set_only_while_context_and_environment_both_hold() {
         tasks: &[],
     };
     let who = consumer(ConsumerKind::Shell, "");
-    assert_eq!(scope.when_contexts(ConsumerKind::Shell), vec!["workload"]);
+    // `infrastructure: null` is active for every consumer but the infrastructure engine.
+    assert_eq!(
+        scope.when_contexts(ConsumerKind::Shell),
+        Vec::<String>::new()
+    );
+    assert_eq!(scope.always_active(ConsumerKind::Shell), vec!["workload"]);
+    assert_eq!(
+        scope.always_active(ConsumerKind::Infrastructure),
+        Vec::<String>::new()
+    );
     let both = Selection {
         environment: Some("production"),
         context: Some("workload"),
