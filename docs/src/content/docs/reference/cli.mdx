@@ -1643,10 +1643,11 @@ cuenv release check --version 0.83.0
 
 #### `cuenv release cue`
 
-Publish the project's CUE module to the CUE registry. It recreates the
-checked-out commit in a scratch repository and runs `cue mod publish
-v<version>` there, with the credentials `cue` finds (`cue login` or
-`CUE_REGISTRY`). Configured by `release.backends.cue`.
+Publish the project's CUE module to the CUE registry. It zips the files of the
+checked-out commit, checks that the module is tidy and pushes it in process
+with rscue, using the credentials `cue login` saved, the Docker configuration,
+or `CUE_REGISTRY`. The version must have the major version of the module path
+(`@v1` for 1.x; no suffix means v0). Configured by `release.backends.cue`.
 
 ```bash
 cuenv release cue [OPTIONS]
@@ -1655,8 +1656,14 @@ cuenv release cue [OPTIONS]
 **Options:**
 
 - `-p, --path <PATH>`: Path to project root. Default: `.`
-- `--dry-run`: Run `cue mod publish --dry-run`; nothing is published.
+- `--dry-run`: Build the archive and manifest; nothing is published.
 - `--version <VER>`: Version to release. Default: read from `Cargo.toml`.
+- `--engine <rscue|cue>`: The program that publishes the module. `cue` recreates
+  the commit in a scratch repository and runs `cue mod publish`, which needs the
+  `cue` binary; it is a fallback for one release. Default: `rscue`. Also read
+  from `CUENV_RELEASE_CUE_ENGINE`.
+- `--files`: With `--dry-run`, list the files of the module archive after the
+  summary line.
 
 **Example:**
 
