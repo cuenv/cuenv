@@ -4,6 +4,7 @@ use super::{
 };
 use crate::commands::Command;
 use crate::commands::sync::{FormatMode, SyncMode, SyncScope};
+use crate::commands::task::{AffectedMarks, GraphDirection, GraphOptions};
 
 impl Commands {
     /// Convert CLI commands to internal Command representation.
@@ -127,6 +128,10 @@ impl Commands {
                 affected,
                 from,
                 events_socket: _,
+                graph,
+                graph_format,
+                mark_affected,
+                dependents,
                 output_style: _,
                 run_id: _,
                 task_args,
@@ -149,6 +154,19 @@ impl Commands {
                 },
                 affected,
                 from,
+                graph: graph.then(|| GraphOptions {
+                    format: graph_format.unwrap_or_default(),
+                    direction: if dependents {
+                        GraphDirection::Dependents
+                    } else {
+                        GraphDirection::Dependencies
+                    },
+                    marks: if mark_affected {
+                        AffectedMarks::On
+                    } else {
+                        AffectedMarks::Off
+                    },
+                }),
                 task_args,
             },
             _ => unreachable!("task command conversion called for another command family"),
