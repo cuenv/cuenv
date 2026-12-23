@@ -612,6 +612,8 @@ pub(super) struct TaskInfo {
     pub(super) name: String,
     /// The program the task runs.
     pub(super) command: Option<String>,
+    /// The arguments it passes to the program, as exported.
+    pub(super) args: Value,
     /// The task's labels.
     pub(super) labels: Vec<String>,
     /// The names its own `env` sets.
@@ -727,6 +729,7 @@ impl TaskCollector {
                     .get("command")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                args: fields.get("args").cloned().unwrap_or(Value::Null),
                 labels: fields
                     .get("labels")
                     .and_then(Value::as_array)

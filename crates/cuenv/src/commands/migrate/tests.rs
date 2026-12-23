@@ -196,28 +196,72 @@ fn a_context_cell_limited_to_an_environment_is_not_migrated() {
     );
 }
 
+const INLINE_PIPELINE_TASK: &str = "package cuenv\n\nname: \"app\"\n\nenv: TOKEN: \"t\"\n\ntasks: deploy: {command: \"sh\", args: [\"-c\", \"deploy\"]}\n\nci: pipelines: default: {\n\ttasks: [{command: \"sh\", args: [\"-c\", \"deploy\"]}]\n}\n";
+
+fn rerun(dir: &tempfile::TempDir) -> MigrateEnvOutcome {
+    // The migrated module depends on the new schema, which a project gets from its dependency.
+    let vendored = dir.path().join("cue.mod/pkg/github.com/cuenv/cuenv");
+    verify::copy_cue_tree(&repository_root().join("schema"), &vendored.join("schema"))
+        .expect("schema");
+    execute_migrate_env(&MigrateEnvOptions {
+        path: dir.path().to_path_buf(),
+        package: "cuenv".to_string(),
+        dry_run: DryRun::No,
+        schema: None,
+    })
+    .expect("the command runs")
+}
+
 #[test]
-fn a_task_written_inline_in_a_pipeline_that_would_lose_a_variable_is_not_migrated() {
-    let source = "package cuenv\n\nname: \"app\"\n\nenv: TOKEN: \"t\"\n\ntasks: build: {command: \"make\"}\n\nci: pipelines: default: {\n\ttasks: [{command: \"sh\", args: [\"-c\", \"deploy\"]}]\n}\n";
-    let dir = module(&[("env.cue", source)]);
+fn an_inline_pipeline_task_that_lacks_a_variable_is_incomplete_and_the_rest_is_written() {
+    let dir = module(&[("env.cue", INLINE_PIPELINE_TASK)]);
     let outcome = run(&dir, DryRun::No);
     assert!(outcome.incomplete);
     assert!(
-        outcome.report.contains("NOT MIGRATED: env.cue:9:"),
+        outcome.report.contains("INCOMPLETE: env.cue:9:"),
         "{}",
         outcome.report
     );
     assert!(
         outcome
             .report
-            .contains("`ci.pipelines.default.tasks[0]` would no longer receive TOKEN"),
+            .contains("`ci.pipelines.default.tasks[0]` still needs TOKEN"),
         "{}",
         outcome.report
     );
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("env.cue")).expect("env.cue"),
-        source
+    assert!(
+        !outcome.report.contains("NOT MIGRATED"),
+        "{}",
+        outcome.report
     );
+    let text = std::fs::read_to_string(dir.path().join("env.cue")).expect("env.cue");
+    assert!(text.contains("TOKEN: vars.TOKEN"), "{text}");
+    assert!(!text.contains("\nenv: TOKEN"), "{text}");
+}
+
+#[test]
+fn a_rerun_checks_an_inline_task_against_its_twin_and_passes_once_it_pulls() {
+    let dir = module(&[("env.cue", INLINE_PIPELINE_TASK)]);
+    run(&dir, DryRun::No);
+    // Nothing is left to rewrite, but the inline task still lacks what its twin pulls.
+    let again = rerun(&dir);
+    assert!(again.incomplete, "{}", again.report);
+    assert!(
+        again.report.contains("which its twin `tasks.deploy` pulls"),
+        "{}",
+        again.report
+    );
+    // The hand edit: the shared definition passes the pulls to the inline task.
+    let path = dir.path().join("env.cue");
+    let text = std::fs::read_to_string(&path).expect("env.cue");
+    let edited = text.replace(
+        "tasks: [{command: \"sh\", args: [\"-c\", \"deploy\"]}]",
+        "tasks: [{command: \"sh\", args: [\"-c\", \"deploy\"], env: TOKEN: vars.TOKEN}]",
+    );
+    assert_ne!(text, edited);
+    std::fs::write(&path, edited).expect("write");
+    let done = rerun(&dir);
+    assert!(!done.incomplete, "{}", done.report);
 }
 
 const CONTEXT_CELL_OUTSIDE_INFRASTRUCTURE: &str = r#"package cuenv

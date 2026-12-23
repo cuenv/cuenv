@@ -154,7 +154,7 @@ fn execute_migrate_env_command(
     cuenv_events::println_redacted(&outcome.report);
     if outcome.incomplete {
         return Err(CliError::other(
-            "some files could not be migrated; see the report above",
+            "the migration is not complete: see NOT MIGRATED and INCOMPLETE in the report above",
         ));
     }
     Ok(())
