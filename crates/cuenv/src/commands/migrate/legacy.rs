@@ -1,0 +1,633 @@
+//! The 0.x project `env`, read from the evaluated project.
+//!
+//! The command reads the exported JSON of a project and not the manifest
+//! types, so it keeps working after the old forms leave them. What it needs
+//! from the old `env` is who received each variable: that decides which pulls
+//! the rewritten project has to write for it to deliver the same variables.
+
+use regex::Regex;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Where a value of the old `env` sits.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Arm {
+    /// `env.NAME`.
+    Base,
+    /// `env.environment.E.NAME`.
+    Environment(String),
+    /// `env.context.C.NAME`, or `env.context.C.environment.E.NAME`.
+    Context {
+        /// The context.
+        name: String,
+        /// The environment the cell is limited to.
+        environment: Option<String>,
+    },
+}
+
+/// Who a policy lets receive a variable.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Access {
+    restricted: bool,
+    tasks: Vec<String>,
+    exec: Vec<String>,
+    infrastructure: Vec<String>,
+}
+
+impl Access {
+    fn from_policies(policies: Option<&Value>) -> Self {
+        let Some(list) = policies.and_then(Value::as_array).filter(|l| !l.is_empty()) else {
+            return Self::default();
+        };
+        let mut access = Self {
+            restricted: true,
+            ..Self::default()
+        };
+        let strings = |policy: &Value, key: &str| -> Vec<String> {
+            policy
+                .get(key)
+                .and_then(Value::as_array)
+                .map_or_default(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect()
+                })
+        };
+        for policy in list {
+            access.tasks.extend(strings(policy, "allowTasks"));
+            access.exec.extend(strings(policy, "allowExec"));
+            access
+                .infrastructure
+                .extend(strings(policy, "allowInfrastructure"));
+        }
+        access
+    }
+
+    /// Whether the variable reaches `consumer`.
+    fn allows(&self, consumer: &Consumer) -> bool {
+        if !self.restricted {
+            return true;
+        }
+        match consumer.kind {
+            ConsumerKind::Task => self
+                .tasks
+                .iter()
+                .any(|listed| names_task(listed, &consumer.name)),
+            ConsumerKind::Exec => self.exec.contains(&consumer.name),
+            ConsumerKind::Infrastructure => !self.infrastructure.is_empty(),
+            // A policy names no service and not the shell.
+            ConsumerKind::Service | ConsumerKind::Shell => false,
+        }
+    }
+
+    /// Whether the variable is limited to some infrastructure actions rather
+    /// than all of them.
+    pub(super) fn limits_infrastructure_actions(&self) -> bool {
+        self.restricted
+            && !self.infrastructure.is_empty()
+            && self.infrastructure.len() < INFRASTRUCTURE_ACTIONS
+    }
+}
+
+/// How many actions `allowInfrastructure` can name.
+const INFRASTRUCTURE_ACTIONS: usize = 13;
+
+/// Whether a name listed under `allowTasks` covers a task: the task itself,
+/// or a group (`name.child`) or sequence (`name[0]`) it is part of.
+fn names_task(listed: &str, task: &str) -> bool {
+    task.strip_prefix(listed)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// One variable of the old `env`, in one arm.
+#[derive(Debug, Clone)]
+pub(super) struct Entry {
+    /// Where it sits.
+    pub(super) arm: Arm,
+    /// The variable.
+    pub(super) name: String,
+    /// The value, without the policies around it.
+    pub(super) value: Value,
+    /// Who may receive it.
+    pub(super) access: Access,
+}
+
+/// The old project `env`.
+#[derive(Debug, Clone, Default)]
+pub(super) struct LegacyEnv {
+    /// Every value, in every arm.
+    pub(super) entries: Vec<Entry>,
+}
+
+impl LegacyEnv {
+    /// Read the exported `env` of a project.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when `env` has a shape the old schema never had.
+    pub(super) fn parse(env: &Value) -> Result<Self, String> {
+        let object = env
+            .as_object()
+            .ok_or_else(|| "`env` is not a struct".to_string())?;
+        let mut entries = Vec::new();
+        for (key, value) in object {
+            match key.as_str() {
+                "environment" => {
+                    for (environment, names) in object_of(value, "env.environment")? {
+                        for (name, value) in object_of(names, "env.environment")? {
+                            entries.push(entry(
+                                Arm::Environment(environment.clone()),
+                                name.clone(),
+                                value,
+                            ));
+                        }
+                    }
+                }
+                "context" => {
+                    for (context, body) in object_of(value, "env.context")? {
+                        for (key, value) in object_of(body, "env.context")? {
+                            if key == "environment" {
+                                for (environment, names) in object_of(value, "env.context")? {
+                                    for (name, value) in object_of(names, "env.context")? {
+                                        entries.push(entry(
+                                            Arm::Context {
+                                                name: context.clone(),
+                                                environment: Some(environment.clone()),
+                                            },
+                                            name.clone(),
+                                            value,
+                                        ));
+                                    }
+                                }
+                            } else {
+                                entries.push(entry(
+                                    Arm::Context {
+                                        name: context.clone(),
+                                        environment: None,
+                                    },
+                                    key.clone(),
+                                    value,
+                                ));
+                            }
+                        }
+                    }
+                }
+                name => entries.push(entry(Arm::Base, name.to_string(), value)),
+            }
+        }
+        Ok(Self { entries })
+    }
+
+    /// The entries of one variable.
+    pub(super) fn arms<'env>(&'env self, name: &'env str) -> impl Iterator<Item = &'env Entry> {
+        self.entries.iter().filter(move |entry| entry.name == name)
+    }
+
+    /// Every command a policy names under `allowExec`, sorted.
+    pub(super) fn exec_commands(&self) -> Vec<String> {
+        let mut commands: Vec<String> = self
+            .entries
+            .iter()
+            .flat_map(|entry| entry.access.exec.iter().cloned())
+            .collect();
+        commands.sort();
+        commands.dedup();
+        commands
+    }
+
+    /// Every variable name, sorted.
+    pub(super) fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.entries.iter().map(|e| e.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Every environment the arms name.
+    pub(super) fn environments(&self) -> Vec<String> {
+        let mut found: Vec<String> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.arm {
+                Arm::Environment(environment)
+                | Arm::Context {
+                    environment: Some(environment),
+                    ..
+                } => Some(environment.clone()),
+                _ => None,
+            })
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+}
+
+fn object_of<'value>(
+    value: &'value Value,
+    what: &str,
+) -> Result<&'value serde_json::Map<String, Value>, String> {
+    value
+        .as_object()
+        .ok_or_else(|| format!("`{what}` holds something that is not a struct"))
+}
+
+fn entry(arm: Arm, name: String, value: &Value) -> Entry {
+    let policies_form = value.as_object().is_some_and(|fields| {
+        (fields.contains_key("value") || fields.contains_key("policies"))
+            && !fields.contains_key("resolver")
+    });
+    if policies_form {
+        Entry {
+            arm,
+            name,
+            value: value.get("value").cloned().unwrap_or(Value::Null),
+            access: Access::from_policies(value.get("policies")),
+        }
+    } else {
+        Entry {
+            arm,
+            name,
+            value: value.clone(),
+            access: Access::default(),
+        }
+    }
+}
+
+// =============================================================================
+// Contexts
+// =============================================================================
+
+/// What a named context is.
+#[derive(Debug, Clone)]
+pub(super) enum Context {
+    /// `schema.#When`: facts of the invocation. Kept in the new schema.
+    When(WhenReach),
+    /// `schema.#TaskFilter`: matches tasks by name. Gone in the new schema; a
+    /// task the filter matches pulls what the context set.
+    TaskFilter(TaskFilter),
+}
+
+/// The consumers a `#When` context can be active for.
+#[derive(Debug, Clone)]
+pub(super) struct WhenReach {
+    kinds: Vec<ConsumerKind>,
+}
+
+/// A `#TaskFilter`.
+#[derive(Debug, Clone)]
+pub(super) struct TaskFilter {
+    /// The task name, a pattern that must match all of it.
+    pub(super) name: Option<String>,
+    /// The program, a pattern that must match all of it.
+    pub(super) command: Option<String>,
+    /// Patterns, each of which must match one label.
+    pub(super) labels: Vec<String>,
+}
+
+/// The `contexts` of a project, by name.
+pub(super) fn parse_contexts(contexts: Option<&Value>) -> BTreeMap<String, Context> {
+    let mut found = BTreeMap::new();
+    let Some(object) = contexts.and_then(Value::as_object) else {
+        return found;
+    };
+    for (name, body) in object {
+        let Some(fields) = body.as_object() else {
+            continue;
+        };
+        let filter_keys = ["name", "command", "labels"];
+        let is_filter =
+            !fields.is_empty() && fields.keys().all(|k| filter_keys.contains(&k.as_str()));
+        if is_filter {
+            found.insert(
+                name.clone(),
+                Context::TaskFilter(TaskFilter {
+                    name: fields
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    command: fields
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    labels: fields
+                        .get("labels")
+                        .and_then(Value::as_array)
+                        .map_or_default(|l| {
+                            l.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        }),
+                }),
+            );
+        } else {
+            found.insert(name.clone(), Context::When(when_reach(fields)));
+        }
+    }
+    found
+}
+
+fn when_reach(fields: &serde_json::Map<String, Value>) -> WhenReach {
+    use ConsumerKind::{Exec, Infrastructure, Service, Shell, Task};
+    let mut kinds = vec![Task, Service, Exec, Shell, Infrastructure];
+    if let Some(kind) = fields.get("consumer").and_then(Value::as_str) {
+        kinds.retain(|candidate| match kind {
+            "task" => *candidate == Task,
+            "exec" => *candidate == Exec,
+            "shell" => *candidate == Shell,
+            "infrastructure" => *candidate == Infrastructure,
+            _ => true,
+        });
+    }
+    match fields.get("exec") {
+        Some(Value::String(_)) => kinds.retain(|k| *k == Exec),
+        Some(Value::Null) => kinds.retain(|k| *k != Exec),
+        _ => {}
+    }
+    match fields.get("infrastructure") {
+        Some(Value::String(_)) => kinds.retain(|k| *k == Infrastructure),
+        Some(Value::Null) => kinds.retain(|k| *k != Infrastructure),
+        _ => {}
+    }
+    WhenReach { kinds }
+}
+
+// =============================================================================
+// Consumers
+// =============================================================================
+
+/// What receives variables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum ConsumerKind {
+    /// A task, by its full name.
+    Task,
+    /// A service.
+    Service,
+    /// A command of `cuenv exec`.
+    Exec,
+    /// The shell.
+    Shell,
+    /// The infrastructure engine.
+    Infrastructure,
+}
+
+/// One consumer.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Consumer {
+    /// What it is.
+    pub(super) kind: ConsumerKind,
+    /// Its name; empty for the shell and infrastructure.
+    pub(super) name: String,
+}
+
+/// One step of the way to a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Segment {
+    /// A field of a struct or group.
+    Key(String),
+    /// An item of a sequence, which has `len` items.
+    Index {
+        /// The item.
+        index: usize,
+        /// How many items the sequence has.
+        len: usize,
+    },
+}
+
+/// A task of the project.
+#[derive(Debug, Clone)]
+pub(super) struct TaskInfo {
+    /// Where the task is under `tasks`.
+    pub(super) path: Vec<Segment>,
+    /// The full name: `build`, `deploy.staging` for a group child,
+    /// `release[0]` for a sequence item.
+    pub(super) name: String,
+    /// The program the task runs.
+    pub(super) command: Option<String>,
+    /// The task's labels.
+    pub(super) labels: Vec<String>,
+    /// The names its own `env` sets.
+    pub(super) own_env: Vec<String>,
+    /// Its own `env`, as exported.
+    pub(super) env: serde_json::Map<String, Value>,
+}
+
+/// Every task of the project, as the graph names them.
+pub(super) fn leaf_tasks(tasks: Option<&Value>) -> Vec<TaskInfo> {
+    let mut found = Vec::new();
+    if let Some(object) = tasks.and_then(Value::as_object) {
+        for (name, node) in object {
+            collect_task(name, &[Segment::Key(name.clone())], node, &mut found);
+        }
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
+fn collect_task(name: &str, path: &[Segment], node: &Value, found: &mut Vec<TaskInfo>) {
+    match node {
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let mut next = path.to_vec();
+                next.push(Segment::Index {
+                    index,
+                    len: items.len(),
+                });
+                collect_task(&format!("{name}[{index}]"), &next, item, found);
+            }
+        }
+        Value::Object(fields) if fields.get("type").and_then(Value::as_str) == Some("group") => {
+            for (child, value) in fields {
+                if matches!(value, Value::Object(_) | Value::Array(_))
+                    && child != "cuenvRef"
+                    && child != "dependsOn"
+                {
+                    let mut next = path.to_vec();
+                    next.push(Segment::Key(child.clone()));
+                    collect_task(&format!("{name}.{child}"), &next, value, found);
+                }
+            }
+        }
+        Value::Object(fields) => found.push(TaskInfo {
+            path: path.to_vec(),
+            name: name.to_string(),
+            command: fields
+                .get("command")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            labels: fields
+                .get("labels")
+                .and_then(Value::as_array)
+                .map_or_default(|l| {
+                    l.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                }),
+            own_env: fields
+                .get("env")
+                .and_then(Value::as_object)
+                .map_or_default(|env| env.keys().cloned().collect()),
+            env: fields
+                .get("env")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+        }),
+        _ => {}
+    }
+}
+
+fn matches_whole(pattern: &str, value: &str) -> bool {
+    Regex::new(&format!("^(?:{pattern})$")).is_ok_and(|regex| regex.is_match(value))
+}
+
+impl TaskFilter {
+    fn matches(&self, task: &TaskInfo) -> bool {
+        self.name
+            .as_deref()
+            .is_none_or(|pattern| matches_whole(pattern, &task.name))
+            && self.command.as_deref().is_none_or(|pattern| {
+                task.command
+                    .as_deref()
+                    .is_some_and(|command| matches_whole(pattern, command))
+            })
+            && self.labels.iter().all(|pattern| {
+                task.labels
+                    .iter()
+                    .any(|label| matches_whole(pattern, label))
+            })
+    }
+}
+
+/// What the old `env` delivered to one consumer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Delivery {
+    /// The variables it received and now has to pull.
+    pub(super) pulls: Vec<String>,
+    /// What the rewrite cannot keep exactly, for the report.
+    pub(super) notes: Vec<String>,
+}
+
+/// The project a delivery is computed for.
+pub(super) struct Scope<'project> {
+    /// The old `env`.
+    pub(super) env: &'project LegacyEnv,
+    /// The named contexts.
+    pub(super) contexts: &'project BTreeMap<String, Context>,
+    /// The tasks, to match a `#TaskFilter` against.
+    pub(super) tasks: &'project [TaskInfo],
+}
+
+impl Scope<'_> {
+    /// What the old `env` delivered to `consumer`, as the pulls that keep it.
+    pub(super) fn delivery(&self, consumer: &Consumer) -> Delivery {
+        let task = (consumer.kind == ConsumerKind::Task)
+            .then(|| self.tasks.iter().find(|t| t.name == consumer.name))
+            .flatten();
+        let mut delivery = Delivery::default();
+        for name in self.env.names() {
+            let mut applies = false;
+            let mut denied = false;
+            for entry in self.env.arms(&name) {
+                if !self.arm_applies(entry, consumer, task) {
+                    continue;
+                }
+                applies = true;
+                if !entry.access.allows(consumer) {
+                    denied = true;
+                }
+            }
+            if !applies {
+                continue;
+            }
+            if denied {
+                if self.env.arms(&name).any(|entry| {
+                    self.arm_applies(entry, consumer, task) && entry.access.allows(consumer)
+                }) {
+                    delivery.notes.push(format!(
+                        "`{name}` is withheld from this consumer in some environments and delivered in others; it is not pulled"
+                    ));
+                }
+                continue;
+            }
+            if consumer.kind == ConsumerKind::Infrastructure
+                && self
+                    .env
+                    .arms(&name)
+                    .any(|entry| entry.access.limits_infrastructure_actions())
+            {
+                delivery.notes.push(format!(
+                    "`{name}` was limited to some infrastructure actions; `infrastructure.env` has no per-action form, so every action receives it now"
+                ));
+            }
+            delivery.pulls.push(name);
+        }
+        delivery
+    }
+
+    /// What the old `env` delivered to `consumer` under `-e environment`, by
+    /// name. A `#When` context is taken as inactive; a `#TaskFilter` context
+    /// is active for the tasks it matches.
+    pub(super) fn resolve(
+        &self,
+        consumer: &Consumer,
+        environment: Option<&str>,
+    ) -> BTreeMap<String, Value> {
+        let task = (consumer.kind == ConsumerKind::Task)
+            .then(|| self.tasks.iter().find(|t| t.name == consumer.name))
+            .flatten();
+        let mut found = BTreeMap::new();
+        for name in self.env.names() {
+            let mut winner: Option<(u8, &Entry)> = None;
+            for entry in self.env.arms(&name) {
+                let layer = match &entry.arm {
+                    Arm::Base => Some(0),
+                    Arm::Environment(e) if Some(e.as_str()) == environment => Some(1),
+                    Arm::Environment(_) => None,
+                    Arm::Context {
+                        name: context,
+                        environment: cell,
+                    } => match (self.contexts.get(context), task) {
+                        (Some(Context::TaskFilter(filter)), Some(task)) if filter.matches(task) => {
+                            match cell {
+                                None => Some(2),
+                                Some(e) if Some(e.as_str()) == environment => Some(3),
+                                Some(_) => None,
+                            }
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some(layer) = layer
+                    && winner.is_none_or(|(best, _)| layer >= best)
+                {
+                    winner = Some((layer, entry));
+                }
+            }
+            if let Some((_, entry)) = winner
+                && entry.access.allows(consumer)
+            {
+                found.insert(name.clone(), entry.value.clone());
+            }
+        }
+        found
+    }
+
+    fn arm_applies(&self, entry: &Entry, consumer: &Consumer, task: Option<&TaskInfo>) -> bool {
+        match &entry.arm {
+            Arm::Base | Arm::Environment(_) => true,
+            Arm::Context { name, .. } => match self.contexts.get(name) {
+                Some(Context::When(reach)) => {
+                    reach.kinds.contains(&consumer.kind) && consumer.kind != ConsumerKind::Service
+                }
+                Some(Context::TaskFilter(filter)) => task.is_some_and(|task| filter.matches(task)),
+                None => false,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "legacy_tests.rs"]
+mod tests;

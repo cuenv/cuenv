@@ -1423,3 +1423,52 @@ pub enum CacheCommands {
         output_format: OutputFormat,
     },
 }
+
+/// Subcommands that rewrite 0.x configuration for the current schema.
+#[derive(Subcommand, Debug)]
+pub enum MigrateCommands {
+    /// Rewrite the project `env` as `vars` and the pulls that keep delivering it.
+    #[command(
+        about = "Rewrite the 0.x project `env` as `vars`, and write the pulls that keep each consumer receiving what it did",
+        long_about = "Rewrite the 0.x project `env` as `vars` and `schema.#Scoped` values, and write, \
+for every task, service, `exec` command, shell and the infrastructure engine, the pulls that \
+keep delivering what the old `env` delivered. Shows the changes unless --write is given. A \
+file that cannot be rewritten safely is left alone and reported with its line."
+    )]
+    Env {
+        /// Directory of the CUE module to migrate: the project there and every project below it.
+        #[arg(
+            long,
+            short = 'p',
+            help = "Directory to migrate: the project there and every project below it",
+            default_value = "."
+        )]
+        path: String,
+        /// Name of the CUE package to evaluate.
+        #[arg(
+            long,
+            help = "Name of the CUE package to evaluate",
+            default_value = "cuenv"
+        )]
+        package: String,
+        /// Write the changes instead of showing them.
+        #[arg(long, help = "Write the changes instead of only showing them")]
+        write: bool,
+        /// A cuenv checkout whose `schema` and `contrib` the rewritten copy is checked with.
+        #[arg(
+            long,
+            help = "Directory of a cuenv checkout (or release) whose schema checks the rewritten files; needed when the module still depends on a schema without `vars`"
+        )]
+        schema: Option<String>,
+    },
+}
+
+impl MigrateCommands {
+    /// CUE package the subcommand evaluates.
+    #[must_use]
+    pub fn package(&self) -> &str {
+        match self {
+            Self::Env { package, .. } => package,
+        }
+    }
+}

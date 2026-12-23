@@ -243,6 +243,7 @@ const fn requires_async_runtime(cli: &cli::Cli) -> bool {
             | cli::Commands::Changeset { .. }
             | cli::Commands::Secrets { .. }
             | cli::Commands::Export { .. }
+            | cli::Commands::Migrate { .. }
             | cli::Commands::Fmt { .. } => false,
             cli::Commands::Shell { subcommand } => match subcommand {
                 cli::ShellCommands::Init { .. }
@@ -417,6 +418,7 @@ fn cue_module_command_path(command: &Command) -> Option<&str> {
         | Command::Task { .. }
         | Command::Sync { .. }
         | Command::Fmt { .. }
+        | Command::MigrateEnv { .. }
         | Command::Build { .. }
         | Command::Up { .. }
         | Command::Down { .. }

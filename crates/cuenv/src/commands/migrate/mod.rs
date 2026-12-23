@@ -1,0 +1,773 @@
+//! `cuenv migrate env`: rewrite the 0.x project `env` as `vars` and pulls.
+//!
+//! The old `env` delivered every variable to every task, script, service,
+//! command and shell, except where a policy withheld it. The new form
+//! delivers a variable only to a consumer that names it in its own `env`. The
+//! command therefore does two things: it moves the old `env` into `vars`
+//! (environment and context blocks become `schema.#Scoped` values), and it
+//! writes, for each consumer, the pulls that keep delivering what it received
+//! before.
+//!
+//! The old forms are read from the evaluated project, so the command works
+//! while the project still uses the schema it was written against. The
+//! rewrite is made on the source text by byte span: whatever the command does
+//! not replace is left exactly as written. A file the command cannot rewrite
+//! safely is left alone and reported with its line.
+
+mod legacy;
+mod pulls;
+mod render;
+mod source;
+mod state;
+mod verify;
+
+use crate::commands::{convert_engine_error, env_file};
+use cuengine::{InstanceFailures, ModuleEvalOptions};
+use cuenv_core::{DryRun, Error, Result};
+use legacy::{Context, LegacyEnv};
+use serde_json::Value;
+use source::{Problem, SourceFile};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// What `cuenv migrate env` is asked to do.
+#[derive(Debug, Clone)]
+pub struct MigrateEnvOptions {
+    /// A directory of the CUE module: the project there, and every project
+    /// below it.
+    pub path: PathBuf,
+    /// The CUE package to evaluate.
+    pub package: String,
+    /// Whether to leave the files alone and only show the changes.
+    pub dry_run: DryRun,
+    /// A cuenv checkout whose `schema` and `contrib` check the rewritten
+    /// files, when the module's own schema predates `vars`.
+    pub schema: Option<PathBuf>,
+}
+
+/// What the command did.
+#[derive(Debug)]
+pub struct MigrateEnvOutcome {
+    /// What to print.
+    pub report: String,
+    /// Whether anything could not be migrated.
+    pub incomplete: bool,
+}
+
+/// A change to one file's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Edit {
+    /// First byte replaced.
+    start: usize,
+    /// One past the last byte replaced.
+    end: usize,
+    /// The text that goes there.
+    text: String,
+}
+
+/// One project instance of the module.
+struct Instance {
+    /// The directory, relative to the module root; empty for the root.
+    dir: String,
+    /// The exported project.
+    json: Value,
+    /// The files of the package that make it up, relative to the module root.
+    files: Vec<String>,
+}
+
+impl Instance {
+    fn is_project(&self) -> bool {
+        self.json.get("name").is_some()
+    }
+}
+
+/// A parsed file and what the command found in it.
+struct FileState {
+    source: SourceFile,
+    findings: source::Findings,
+    edits: Vec<Edit>,
+}
+
+/// Run `cuenv migrate env`.
+///
+/// # Errors
+///
+/// Returns an error when the module cannot be found or evaluated, or a file
+/// cannot be read or written.
+pub fn execute_migrate_env(options: &MigrateEnvOptions) -> Result<MigrateEnvOutcome> {
+    let path = options.path.canonicalize().map_err(|error| {
+        Error::configuration(format!("cannot read {}: {error}", options.path.display()))
+    })?;
+    let module_root = env_file::require_cue_module_root(&path)?;
+    let instances = load_instances(&module_root, &options.package)?;
+    let mut run = Run::new(&module_root, instances, &options.package)?;
+    run.plan();
+    let outcome = run.finish(options.dry_run, options.schema.as_deref())?;
+    Ok(outcome)
+}
+
+fn load_instances(module_root: &Path, package: &str) -> Result<Vec<Instance>> {
+    let evaluation = ModuleEvalOptions {
+        recursive: true,
+        package_name: Some(package.to_string()),
+        instance_failures: InstanceFailures::Fail,
+        ..Default::default()
+    };
+    let result = cuengine::evaluate_module(module_root, package, Some(&evaluation))
+        .map_err(convert_engine_error)?;
+    let mut instances: Vec<Instance> = result
+        .instances
+        .into_iter()
+        .map(|(key, json)| {
+            let dir = if key == "." { String::new() } else { key };
+            let absolute = module_root.join(&dir);
+            let files = cuengine::instance_sources(module_root, &absolute, package)
+                .map_or_default(|sources| sources.files);
+            Instance { dir, json, files }
+        })
+        .collect();
+    instances.sort_by(|a, b| {
+        a.dir
+            .matches('/')
+            .count()
+            .cmp(&b.dir.matches('/').count())
+            .then_with(|| a.dir.cmp(&b.dir))
+    });
+    Ok(instances)
+}
+
+/// Whether `ancestor` is a directory above (or equal to) `dir`.
+fn is_ancestor_dir(ancestor: &str, dir: &str) -> bool {
+    ancestor.is_empty() || dir == ancestor || dir.starts_with(&format!("{ancestor}/"))
+}
+
+fn dir_of(file: &str) -> &str {
+    file.rfind('/').map_or("", |at| &file[..at])
+}
+
+/// A run over one module.
+struct Run<'module> {
+    module_root: &'module Path,
+    package: &'module str,
+    instances: Vec<Instance>,
+    files: BTreeMap<String, FileState>,
+    /// Problems that stop a file, by file.
+    problems: BTreeMap<String, Vec<Problem>>,
+    /// What the rewrite cannot keep exactly, by file.
+    notes: BTreeMap<String, Vec<Problem>>,
+    /// Files that move together: all or none are rewritten.
+    groups: Groups,
+    /// Instances that were rewritten.
+    touched: BTreeSet<String>,
+    /// Files with references to the old `env` that are rewritten with it.
+    env_ref_files: BTreeSet<String>,
+}
+
+#[derive(Default)]
+struct Groups {
+    parent: HashMap<String, String>,
+}
+
+impl Groups {
+    fn find(&mut self, file: &str) -> String {
+        let parent = self
+            .parent
+            .entry(file.to_string())
+            .or_insert_with(|| file.to_string())
+            .clone();
+        if parent == file {
+            return parent;
+        }
+        let root = self.find(&parent);
+        self.parent.insert(file.to_string(), root.clone());
+        root
+    }
+
+    fn join(&mut self, a: &str, b: &str) {
+        let (a, b) = (self.find(a), self.find(b));
+        if a != b {
+            self.parent.insert(a, b);
+        }
+    }
+}
+
+impl<'module> Run<'module> {
+    fn new(
+        module_root: &'module Path,
+        instances: Vec<Instance>,
+        package: &'module str,
+    ) -> Result<Self> {
+        let mut run = Self {
+            module_root,
+            package,
+            instances,
+            files: BTreeMap::new(),
+            problems: BTreeMap::new(),
+            notes: BTreeMap::new(),
+            groups: Groups::default(),
+            touched: BTreeSet::new(),
+            env_ref_files: BTreeSet::new(),
+        };
+        run.parse_files()?;
+        Ok(run)
+    }
+
+    fn parse_files(&mut self) -> Result<()> {
+        let delete: Vec<String> = self
+            .instances
+            .iter()
+            .flat_map(|instance| {
+                legacy::parse_contexts(instance.json.get("contexts"))
+                    .into_iter()
+                    .filter(|(_, context)| matches!(context, Context::TaskFilter(_)))
+                    .map(|(name, _)| name)
+            })
+            .collect();
+        let wanted: BTreeSet<String> = self
+            .instances
+            .iter()
+            .flat_map(|instance| instance.files.iter().cloned())
+            .filter(|file| {
+                std::path::Path::new(file)
+                    .extension()
+                    .is_some_and(|ext| ext == "cue")
+                    && !file.ends_with(".gen.cue")
+                    && !file.starts_with("cue.mod/")
+            })
+            .collect();
+        for file in wanted {
+            let text = std::fs::read_to_string(self.module_root.join(&file))
+                .map_err(|error| Error::configuration(format!("cannot read {file}: {error}")))?;
+            let source = match SourceFile::parse(text) {
+                Ok(source) => source,
+                Err(message) => {
+                    self.problems
+                        .entry(file.clone())
+                        .or_default()
+                        .push(Problem { line: 0, message });
+                    continue;
+                }
+            };
+            if source.package().as_deref() != Some(self.package) {
+                continue;
+            }
+            let findings = source.find(&delete);
+            self.files.insert(
+                file.clone(),
+                FileState {
+                    source,
+                    findings,
+                    edits: Vec::new(),
+                },
+            );
+        }
+        for instance in &mut self.instances {
+            instance.files.retain(|file| self.files.contains_key(file));
+        }
+        Ok(())
+    }
+
+    /// Work out every edit.
+    fn plan(&mut self) {
+        let projects: Vec<usize> = (0..self.instances.len()).collect();
+        // Which files move together.
+        for index in &projects {
+            let instance = &self.instances[*index];
+            if instance.json.get("env").is_none() && !state::has_state_context(&instance.json) {
+                continue;
+            }
+            let own: Vec<String> = instance
+                .files
+                .iter()
+                .filter(|file| {
+                    let findings = &self.files[*file].findings;
+                    findings.env_decls.len()
+                        + findings.context_decls.len()
+                        + findings.env_refs.len()
+                        > 0
+                })
+                .cloned()
+                .collect();
+            if instance.json.get("env").is_some() {
+                for file in &own {
+                    if !self.files[file].findings.env_refs.is_empty() {
+                        self.env_ref_files.insert(file.clone());
+                    }
+                }
+            }
+            let anchor = pulls::anchor_file(instance, &self.files);
+            let mut all = own;
+            all.extend(anchor);
+            for pair in all.windows(2) {
+                self.groups.join(&pair[0], &pair[1]);
+            }
+        }
+        let scoped = self.scoped_names();
+        self.convert_env_decls(&scoped);
+        self.check_coverage();
+        self.add_pulls();
+        state::rewrite_all(self);
+        self.add_schema_imports();
+        self.hoist_vars();
+        // Unreadable files stop their group.
+        let blocked: Vec<String> = self.problems.keys().cloned().collect();
+        for file in blocked {
+            self.groups.find(&file);
+        }
+    }
+
+    /// Files whose `vars` are all conditional get an unconditional `vars`
+    /// beside them, because CUE resolves a name only against fields declared
+    /// outside comprehensions.
+    fn hoist_vars(&mut self) {
+        for state in self.files.values_mut() {
+            let Some(at) = state.findings.hoist_vars_at else {
+                continue;
+            };
+            if state.edits.iter().any(|edit| edit.text.contains("vars")) {
+                state.edits.push(Edit {
+                    start: at,
+                    end: at,
+                    text: "// The variables below exist only when the condition holds; this keeps the name\n// `vars` resolvable for every project that unifies with this file.\nvars: {}\n\n".to_string(),
+                });
+            }
+        }
+    }
+
+    /// Files that now use `schema.` but do not import the schema get the import.
+    fn add_schema_imports(&mut self) {
+        for state in self.files.values_mut() {
+            let Some(at) = state.findings.import_at else {
+                continue;
+            };
+            if state.edits.iter().any(|edit| edit.text.contains("schema.")) {
+                state.edits.push(Edit {
+                    start: at,
+                    end: at,
+                    text: "\n\nimport \"github.com/cuenv/cuenv/schema\"".to_string(),
+                });
+            }
+        }
+    }
+
+    /// The variables that must be scoped values wherever they are declared,
+    /// because one of the files that declare them gives them environments.
+    fn scoped_names(&mut self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut scoped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let instances: Vec<usize> = (0..self.instances.len()).collect();
+        for index in instances {
+            let instance = &self.instances[index];
+            let contexts = legacy::parse_contexts(instance.json.get("contexts"));
+            let files: Vec<String> = instance.files.clone();
+            let mut names = BTreeSet::new();
+            for file in &files {
+                for decl in &self.files[file].findings.env_decls {
+                    for leaf in &decl.leaves {
+                        if let source::Leaf::Variable { arm, name, .. } = leaf
+                            && render::is_scoping(arm, &contexts)
+                        {
+                            names.insert(name.clone());
+                        }
+                    }
+                }
+            }
+            if names.is_empty() {
+                continue;
+            }
+            for file in files {
+                let root = self.groups.find(&file);
+                scoped
+                    .entry(root)
+                    .or_default()
+                    .extend(names.iter().cloned());
+            }
+        }
+        scoped
+    }
+
+    fn convert_env_decls(&mut self, scoped: &BTreeMap<String, BTreeSet<String>>) {
+        let own_dirs: HashMap<String, usize> = self
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(index, instance)| (instance.dir.clone(), index))
+            .collect();
+        let none = BTreeSet::new();
+        let files: Vec<String> = self.files.keys().cloned().collect();
+        for file in files {
+            let contexts = own_dirs.get(dir_of(&file)).map_or_default(|index| {
+                legacy::parse_contexts(self.instances[*index].json.get("contexts"))
+            });
+            let root = self.groups.find(&file);
+            let names = scoped.get(&root).unwrap_or(&none);
+            let state = &self.files[&file];
+            let schema = state.findings.schema_alias.clone();
+            let render = render::Render {
+                schema: schema.as_deref(),
+                scoped: names,
+                contexts: &contexts,
+            };
+            let mut edits = Vec::new();
+            let mut problems = Vec::new();
+            let mut notes = Vec::new();
+            for decl in &state.findings.env_decls {
+                match render::vars_block(decl, &render) {
+                    Ok(rendered) => {
+                        edits.push(Edit {
+                            start: decl.start,
+                            end: decl.end,
+                            text: rendered.text,
+                        });
+                        notes.extend(rendered.notes);
+                    }
+                    Err(found) => problems.extend(found),
+                }
+            }
+            if self.env_ref_files.contains(&file) {
+                for reference in &state.findings.env_refs {
+                    match &reference.name {
+                        Some(name) if !names.contains(name) => edits.push(Edit {
+                            start: reference.start,
+                            end: reference.end,
+                            text: format!("vars.{name}"),
+                        }),
+                        Some(name) => edits.push(Edit {
+                            start: reference.start,
+                            end: reference.end,
+                            text: format!("vars.{name}.default"),
+                        }),
+                        None => problems.push(Problem {
+                            line: reference.line,
+                            message: "this uses the whole `env` struct; there is no project-level `env` of delivered values any more, so name the variables with `vars.NAME`".to_string(),
+                        }),
+                    }
+                }
+            }
+            for context in &state.findings.context_decls {
+                edits.push(Edit {
+                    start: context.start,
+                    end: context.end,
+                    text: String::new(),
+                });
+            }
+            let state = self.files.get_mut(&file);
+            if let Some(state) = state {
+                state.edits.extend(edits);
+            }
+            if !problems.is_empty() {
+                self.problems
+                    .entry(file.clone())
+                    .or_default()
+                    .extend(problems);
+            }
+            if !notes.is_empty() {
+                self.notes.entry(file).or_default().extend(notes);
+            }
+        }
+    }
+
+    /// Every variable of an instance's old `env` must be written in one of
+    /// its files, or the rewrite would drop it.
+    fn check_coverage(&mut self) {
+        for index in 0..self.instances.len() {
+            let instance = &self.instances[index];
+            let Some(env) = instance.json.get("env") else {
+                continue;
+            };
+            let legacy = match LegacyEnv::parse(env) {
+                Ok(legacy) => legacy,
+                Err(message) => {
+                    let file = instance.files.first().cloned().unwrap_or_default();
+                    self.problems
+                        .entry(file)
+                        .or_default()
+                        .push(Problem { line: 0, message });
+                    continue;
+                }
+            };
+            let mut seen: BTreeSet<(legacy::Arm, String)> = BTreeSet::new();
+            let mut whole: BTreeSet<String> = BTreeSet::new();
+            for file in &instance.files {
+                for decl in &self.files[file].findings.env_decls {
+                    for leaf in &decl.leaves {
+                        match leaf {
+                            source::Leaf::Variable { arm, name, .. } => {
+                                seen.insert((arm.clone(), name.clone()));
+                            }
+                            source::Leaf::WholeContext { context, .. } => {
+                                whole.insert(context.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            let missing: Vec<String> = legacy
+                .entries
+                .iter()
+                .filter(|entry| {
+                    !seen.contains(&(entry.arm.clone(), entry.name.clone()))
+                        && !matches!(&entry.arm, legacy::Arm::Context { name, environment: None } if whole.contains(name))
+                })
+                .map(|entry| format!("{} ({:?})", entry.name, entry.arm))
+                .collect();
+            if !missing.is_empty() {
+                let file = instance
+                    .files
+                    .iter()
+                    .find(|f| !self.files[*f].findings.env_decls.is_empty())
+                    .or_else(|| instance.files.first())
+                    .cloned()
+                    .unwrap_or_default();
+                self.problems.entry(file).or_default().push(Problem {
+                    line: 0,
+                    message: format!(
+                        "`env` of the project in `{}` has variables that no `env:` declaration in its files writes out (they come from a reference, a comprehension or another package): {}",
+                        instance.dir,
+                        missing.join(", ")
+                    ),
+                });
+            }
+        }
+    }
+
+    fn add_pulls(&mut self) {
+        let mut emitted: HashMap<(String, legacy::Consumer), BTreeSet<String>> = HashMap::new();
+        for index in 0..self.instances.len() {
+            let instance = &self.instances[index];
+            if !instance.is_project() || instance.json.get("env").is_none() {
+                continue;
+            }
+            let ancestors: Vec<String> = self
+                .instances
+                .iter()
+                .filter(|other| {
+                    other.dir != instance.dir && is_ancestor_dir(&other.dir, &instance.dir)
+                })
+                .map(|other| other.dir.clone())
+                .collect();
+            let plan = pulls::plan(instance, &ancestors, &mut emitted);
+            let Some(anchor_file) = pulls::anchor_file(instance, &self.files) else {
+                self.problems
+                    .entry(instance.files.first().cloned().unwrap_or_default())
+                    .or_default()
+                    .push(Problem {
+                        line: 0,
+                        message: format!(
+                            "no file in `{}` declares the project, so there is nowhere to write its pulls",
+                            instance.dir
+                        ),
+                    });
+                continue;
+            };
+            let state = &self.files[&anchor_file];
+            let environments = pulls::undeclared_environments(instance, &self.files);
+            let Some(anchor) = state.findings.anchor.clone() else {
+                continue;
+            };
+            let text = pulls::insertion(&plan, &environments, &anchor);
+            for note in plan.notes {
+                self.notes
+                    .entry(anchor_file.clone())
+                    .or_default()
+                    .push(note);
+            }
+            if text.is_empty() {
+                continue;
+            }
+            self.touched.insert(instance.dir.clone());
+            if let Some(state) = self.files.get_mut(&anchor_file) {
+                state.edits.push(Edit {
+                    start: anchor.offset,
+                    end: anchor.offset,
+                    text,
+                });
+            }
+        }
+    }
+
+    /// Apply or show the edits.
+    fn finish(mut self, dry_run: DryRun, schema: Option<&Path>) -> Result<MigrateEnvOutcome> {
+        let mut report = String::new();
+        let mut incomplete = false;
+        let mut new_texts: BTreeMap<String, String> = BTreeMap::new();
+        let files: Vec<String> = self.files.keys().cloned().collect();
+        let mut blocked_groups: BTreeSet<String> = BTreeSet::new();
+        for file in self.problems.keys().cloned().collect::<Vec<_>>() {
+            blocked_groups.insert(self.groups.find(&file));
+        }
+        for file in &files {
+            let state = &self.files[file];
+            if state.edits.is_empty() {
+                continue;
+            }
+            let group = self.groups.find(file);
+            if blocked_groups.contains(&group) {
+                continue;
+            }
+            match apply_edits(state.source.text(), &state.edits) {
+                Ok(text) => {
+                    let (text, removed) = source::prune_unused_lets(state.source.text(), text);
+                    if !removed.is_empty() {
+                        self.notes.entry(file.clone()).or_default().push(Problem {
+                            line: 0,
+                            message: format!(
+                                "removed `let {}`: nothing refers to it any more, and CUE rejects an unused `let`",
+                                removed.join("`, `let ")
+                            ),
+                        });
+                    }
+                    new_texts.insert(file.clone(), text);
+                }
+                Err(message) => {
+                    self.problems
+                        .entry(file.clone())
+                        .or_default()
+                        .push(Problem { line: 0, message });
+                    blocked_groups.insert(group);
+                }
+            }
+        }
+        // A group with a failed file writes nothing.
+        new_texts.retain(|file, _| {
+            let group = self.groups.find(file);
+            !blocked_groups.contains(&group)
+        });
+
+        let held = !blocked_groups.is_empty();
+        let verification = if new_texts.is_empty() {
+            verify::Verification::default()
+        } else if held {
+            verify::Verification {
+                failures: Vec::new(),
+                checked: "not verified: some files could not be migrated, and the rest cannot be checked while they still use the old form".to_string(),
+            }
+        } else {
+            verify::check(&verify::Check {
+                module_root: self.module_root,
+                package: self.package,
+                instances: &self.instances,
+                new_texts: &new_texts,
+                schema,
+            })
+        };
+        for (file, message) in &verification.failures {
+            self.problems
+                .entry(file.clone())
+                .or_default()
+                .push(Problem {
+                    line: 0,
+                    message: message.clone(),
+                });
+            let group = self.groups.find(file);
+            blocked_groups.insert(group);
+        }
+        new_texts.retain(|file, _| {
+            let group = self.groups.find(file);
+            !blocked_groups.contains(&group)
+        });
+
+        for (file, text) in &new_texts {
+            let old = self.files[file].source.text();
+            let _ = writeln!(report, "{file}");
+            let diff = similar::TextDiff::from_lines(old, text);
+            let _ = write!(
+                report,
+                "{}",
+                diff.unified_diff().context_radius(2).header(file, file)
+            );
+            if dry_run == DryRun::No && !held {
+                std::fs::write(self.module_root.join(file), text).map_err(|error| {
+                    Error::configuration(format!("cannot write {file}: {error}"))
+                })?;
+            }
+        }
+
+        // The same note in many files is printed once, with the count.
+        let mut seen: Vec<(String, String, usize)> = Vec::new();
+        for (file, notes) in &self.notes {
+            for note in notes {
+                let at = if note.line == 0 {
+                    String::new()
+                } else {
+                    format!(":{}", note.line)
+                };
+                let place = format!("{file}{at}");
+                // The variables differ per project; the advice does not.
+                let key = if note.message.starts_with("exec:") {
+                    "exec".to_string()
+                } else {
+                    note.message.clone()
+                };
+                match seen.iter_mut().find(|(known, _, _)| *known == key) {
+                    Some(entry) => entry.2 += 1,
+                    None => seen.push((key, format!("note: {place}: {}", note.message), 0)),
+                }
+            }
+        }
+        for (_, line, more) in seen {
+            let _ = match more {
+                0 => writeln!(report, "{line}"),
+                more => writeln!(report, "{line} [the same applies to {more} more file(s)]"),
+            };
+        }
+        for (file, problems) in &self.problems {
+            incomplete = true;
+            for problem in problems {
+                let at = if problem.line == 0 {
+                    String::new()
+                } else {
+                    format!(":{}", problem.line)
+                };
+                let _ = writeln!(report, "NOT MIGRATED: {file}{at}: {}", problem.message);
+            }
+        }
+        let verb = if dry_run == DryRun::Yes || held {
+            "would rewrite"
+        } else {
+            "rewrote"
+        };
+        if held && dry_run == DryRun::No {
+            let _ = writeln!(
+                report,
+                "nothing was written: fix the files marked NOT MIGRATED, then run the command again"
+            );
+        }
+        let _ = writeln!(
+            report,
+            "{verb} {} file(s){}",
+            new_texts.len(),
+            if incomplete {
+                "; some files could not be migrated, see above"
+            } else {
+                ""
+            }
+        );
+        if !verification.checked.is_empty() {
+            let _ = writeln!(report, "{}", verification.checked);
+        }
+        Ok(MigrateEnvOutcome { report, incomplete })
+    }
+}
+
+/// Apply edits, which must not overlap.
+fn apply_edits(text: &str, edits: &[Edit]) -> std::result::Result<String, String> {
+    let mut sorted: Vec<&Edit> = edits.iter().collect();
+    sorted.sort_by_key(|edit| (edit.start, edit.end));
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for edit in sorted {
+        if edit.start < at {
+            return Err("two rewrites overlap".to_string());
+        }
+        out.push_str(&text[at..edit.start]);
+        out.push_str(&edit.text);
+        at = edit.end;
+    }
+    out.push_str(&text[at..]);
+    Ok(out)
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

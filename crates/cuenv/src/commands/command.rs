@@ -156,6 +156,17 @@ pub enum Command {
         /// Optional environment name whose `env` overlay formatters run with.
         environment: Option<String>,
     },
+    /// Rewrite the 0.x project `env` as `vars` and pulls.
+    MigrateEnv {
+        /// Directory of the CUE module to migrate.
+        path: String,
+        /// CUE package name to evaluate.
+        package: String,
+        /// Whether to show the changes or write them.
+        dry_run: cuenv_core::DryRun,
+        /// A cuenv checkout whose schema checks the rewritten files.
+        schema: Option<String>,
+    },
     /// Initialize shell integration for the specified shell.
     ShellInit {
         /// Target shell type for initialization.
