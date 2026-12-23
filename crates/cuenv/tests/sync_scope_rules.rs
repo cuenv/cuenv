@@ -406,6 +406,29 @@ fn assert_no_cuenv_bootstrap_artifact(workflow: &str) {
     assert!(!workflow.contains("actions/upload-artifact"), "{workflow}");
 }
 
+/// The release binary is only installed after its published `.sha256` matches.
+fn assert_cuenv_download_is_verified(workflow: &str) {
+    assert!(
+        workflow.contains(r#""$cuenv_url.sha256""#),
+        "the checksum is not downloaded: {workflow}"
+    );
+    assert!(
+        workflow.contains(r#"sha256sum -c "$cuenv_asset.sha256""#),
+        "{workflow}"
+    );
+    assert!(
+        workflow.contains(r#"shasum -a 256 -c "$cuenv_asset.sha256""#),
+        "{workflow}"
+    );
+    let verify = workflow.find("sha256sum -c");
+    let install =
+        workflow.find(r#"install -m 0755 "$cuenv_tmp/$cuenv_asset" /usr/local/bin/cuenv"#);
+    assert!(
+        matches!((verify, install), (Some(verified), Some(installed)) if verified < installed),
+        "the binary must be verified before it is installed: {workflow}"
+    );
+}
+
 #[test]
 fn sync_root_project_only_generates_root_ci() -> TestResult {
     let tmp = create_repo()?;
@@ -515,9 +538,10 @@ fn sync_ci_cuenv_release_defaults_to_active_binary_version() -> TestResult {
         "{workflow}"
     );
     assert!(
-        workflow.contains(r#"curl -fsSL -o /usr/local/bin/cuenv "$cuenv_url""#),
+        workflow.contains(r#"curl -fsSL -o "$cuenv_tmp/$cuenv_asset" "$cuenv_url""#),
         "{workflow}"
     );
+    assert_cuenv_download_is_verified(&workflow);
     assert_no_cuenv_bootstrap_artifact(&workflow);
 
     Ok(())
@@ -541,9 +565,10 @@ fn sync_ci_cuenv_release_preserves_configured_latest_version() -> TestResult {
     assert!(workflow.contains("releases/latest/download"), "{workflow}");
     assert!(workflow.contains(r#"cuenv_version="latest""#), "{workflow}");
     assert!(
-        workflow.contains(r#"curl -fsSL -o /usr/local/bin/cuenv "$cuenv_url""#),
+        workflow.contains(r#"curl -fsSL -o "$cuenv_tmp/$cuenv_asset" "$cuenv_url""#),
         "{workflow}"
     );
+    assert_cuenv_download_is_verified(&workflow);
     assert_no_cuenv_bootstrap_artifact(&workflow);
 
     Ok(())
@@ -574,9 +599,10 @@ fn sync_ci_cuenv_release_preserves_configured_concrete_version() -> TestResult {
         "{workflow}"
     );
     assert!(
-        workflow.contains(r#"curl -fsSL -o /usr/local/bin/cuenv "$cuenv_url""#),
+        workflow.contains(r#"curl -fsSL -o "$cuenv_tmp/$cuenv_asset" "$cuenv_url""#),
         "{workflow}"
     );
+    assert_cuenv_download_is_verified(&workflow);
     assert_no_cuenv_bootstrap_artifact(&workflow);
 
     Ok(())

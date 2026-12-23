@@ -228,7 +228,12 @@ download URL to the version of the `cuenv` binary that generated the workflow;
 set it to `"latest"` or a concrete version to override that. Generated release
 downloads use `curl -f` so missing assets fail during download, and the shell
 script falls back to `"latest"` only if an older cuenv binary leaves the version
-placeholder unresolved. Sibling variants select other install strategies via the
+placeholder unresolved. The binary is installed only after its published
+`<asset>.sha256` file (`sha256sum -c`, or `shasum -a 256 -c` on macOS) matches;
+a release that publishes no checksum file, or a download that does not match,
+fails the job before cuenv is installed. Releases from before the checksum files
+were published cannot be installed this way. The checksum comes from the same
+release as the binary, so it catches corruption, not a replaced release. Sibling variants select other install strategies via the
 `cuenvSource` condition:
 `#CuenvRelease`, `#CuenvGit`, `#CuenvNix`, `#CuenvHomebrew`, `#CuenvNative`, and
 `#CuenvFromArtifact`. Pick one to override the default behaviour:

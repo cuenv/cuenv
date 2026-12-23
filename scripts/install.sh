@@ -46,10 +46,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
-downloaded="${tmpdir}/cuenv"
+# The checksum file names the asset, so keep the download under that name.
+downloaded="${tmpdir}/${asset}"
 
 printf 'Downloading %s from %s\n' "$asset" "$url"
 curl -fsSL -o "$downloaded" "$url"
+if ! curl -fsSL -o "${downloaded}.sha256" "${url}.sha256"; then
+	printf 'No checksum is published for %s (%s); refusing to install an unverified binary.\n' "$asset" "$version" >&2
+	exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+	(cd "$tmpdir" && sha256sum -c "${asset}.sha256") >&2 || exit 1
+else
+	(cd "$tmpdir" && shasum -a 256 -c "${asset}.sha256") >&2 || exit 1
+fi
 chmod +x "$downloaded"
 
 if [[ ! -d "$install_dir" ]]; then
