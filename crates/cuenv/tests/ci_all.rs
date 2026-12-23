@@ -43,6 +43,11 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cuenv"));
         command
             .current_dir(self.directory.path())
+            .env("HOME", self.directory.path().join(".test-home"))
+            .env(
+                "CUENV_CACHE_DIR",
+                self.directory.path().join(".test-home/cache"),
+            )
             .env_remove("GITHUB_ACTIONS")
             .env_remove("BUILDKITE")
             .env_remove("GITHUB_TOKEN")
