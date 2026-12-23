@@ -1087,12 +1087,12 @@ impl TaskExecutor {
         // A script is left alone: the variables would reach every command it
         // pipes, so the script decides, through its own `env`.
         let color_output = if task.runs_script() {
-            crate::env::ColorOutput::Plain
+            cuenv_events::ColorOutput::Plain
         } else {
-            crate::env::ColorOutput::detect()
+            cuenv_events::ColorOutput::detect()
         };
         for (name, value) in
-            crate::env::forced_color_vars(color_output, |name| env_vars.contains_key(name))
+            cuenv_events::forced_color_vars(color_output, |name| env_vars.contains_key(name))
         {
             cmd.env(name, value);
         }
