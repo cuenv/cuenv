@@ -233,6 +233,8 @@ readiness: {
 - `always` — restart on any exit.
 - `unlessStopped` — like `always`, but a `cuenv down <svc>` is sticky and the supervisor will not bring it back.
 
+A process that exits while its readiness probe is still running is handled by this policy at once: with `never` the service fails with `exited with code N`, and with `onFailure` it restarts, instead of waiting out the probe's `timeout` and then reporting a timeout.
+
 `backoff` applies exponential delay between restarts (`initial` `1s`, `max` `30s`, `factor` `2.0`). `maxRestarts` (default `5`) caps restarts within a sliding `window` (default `60s`); exceeding the cap marks the service failed and aborts dependents.
 
 ```cue
