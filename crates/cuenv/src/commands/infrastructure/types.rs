@@ -143,14 +143,29 @@ pub struct UnpinnedProvider {
     pub imported_by: PathBuf,
 }
 
+/// Which of a module's CUE files to look for provider imports in.
+#[derive(Debug, Clone, Copy)]
+pub enum ImportScope<'scope> {
+    /// Only the files directly in this directory, no subdirectories: what a
+    /// single project's own, non-recursive evaluation loads.
+    Directory(&'scope Path),
+    /// Every file the module's recursive (`./...`) evaluation loads.
+    Module,
+}
+
 /// Every provider the module's CUE files import, with the first file importing
 /// it (relative to the module root), sorted by source. Reads import
 /// declarations only, so it works while the module cannot evaluate because
 /// those packages do not exist yet.
-fn imported_providers(module: &Module) -> BTreeMap<ProviderSource, PathBuf> {
+fn imported_providers(
+    module: &Module,
+    scope: ImportScope<'_>,
+) -> BTreeMap<ProviderSource, PathBuf> {
     let mut imported: BTreeMap<ProviderSource, PathBuf> = BTreeMap::new();
-    let mut files: Vec<PathBuf> =
-        cuenv_core::cue::discovery::module_cue_files(&module.root).collect();
+    let mut files: Vec<PathBuf> = match scope {
+        ImportScope::Module => cuenv_core::cue::discovery::module_cue_files(&module.root).collect(),
+        ImportScope::Directory(dir) => directory_cue_files(dir),
+    };
     files.sort();
     for file in files {
         let Ok(source) = std::fs::read_to_string(&file) else {
@@ -170,6 +185,105 @@ fn imported_providers(module: &Module) -> BTreeMap<ProviderSource, PathBuf> {
     imported
 }
 
+/// The `.cue` files directly in `dir`, no subdirectories: what evaluating
+/// `dir` alone, non-recursively, loads.
+fn directory_cue_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "cue"))
+        .collect()
+}
+
+/// What a module needs before it can evaluate, found without starting a
+/// provider or reaching the network.
+#[derive(Debug, Default)]
+pub struct ImportStatus {
+    /// Imported, but `cuenv.lock` does not pin them.
+    pub unpinned: Vec<UnpinnedProvider>,
+    /// Pinned and imported, but their generated types are missing, or were
+    /// generated from a different version or schema.
+    pub out_of_date: Vec<UnpinnedProvider>,
+}
+
+impl ImportStatus {
+    /// Whether the module can evaluate without `cuenv sync` first.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.unpinned.is_empty() && self.out_of_date.is_empty()
+    }
+}
+
+/// The [`ImportStatus`] of `scope`'s imports against `lockfile`. Reads the
+/// lock, the CUE files `scope` covers and, for a pinned import, the `version`
+/// and `schemaDigest` its `provider.cue` records; never starts a provider or
+/// reaches the network, so a module whose types are current costs a few
+/// `stat`/read calls.
+pub fn import_status(module: &Module, scope: ImportScope<'_>, lockfile: &Lockfile) -> ImportStatus {
+    let pinned: BTreeMap<ProviderSource, &LockedInfrastructureProvider> = lockfile
+        .infrastructure_providers
+        .iter()
+        .filter_map(|(source, pin)| {
+            ProviderSource::parse(source)
+                .ok()
+                .map(|source| (source, pin))
+        })
+        .collect();
+    let mut status = ImportStatus::default();
+    for (source, imported_by) in imported_providers(module, scope) {
+        match pinned.get(&source) {
+            None => status.unpinned.push(UnpinnedProvider {
+                source,
+                imported_by,
+            }),
+            Some(pin) if !generated_types_match(module, &source, pin) => {
+                status.out_of_date.push(UnpinnedProvider {
+                    source,
+                    imported_by,
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    status
+}
+
+/// Whether the provider directory of `source` on disk was generated from
+/// exactly `pin`'s version and schema digest.
+fn generated_types_match(
+    module: &Module,
+    source: &ProviderSource,
+    pin: &LockedInfrastructureProvider,
+) -> bool {
+    let Ok(directory) = cue_types::directory(source) else {
+        return false;
+    };
+    let Ok(content) = std::fs::read_to_string(module.root.join(directory).join(PROVIDER_FILE_NAME))
+    else {
+        return false;
+    };
+    content.starts_with(GENERATED_HEADER)
+        && quoted_field(&content, "version").as_deref() == Some(pin.version.as_str())
+        && quoted_field(&content, "schemaDigest").as_deref() == Some(pin.schema_digest.as_str())
+}
+
+/// The value of a quoted `label: "value"` line generated types write,
+/// ignoring indentation. A `// `-commented line can never match: the prefix
+/// is checked only after trimming leading whitespace, and a comment always
+/// starts with `//` there.
+fn quoted_field(content: &str, label: &str) -> Option<String> {
+    let prefix = format!("{label}: \"");
+    content.lines().find_map(|line| {
+        line.trim_start()
+            .strip_prefix(prefix.as_str())
+            .and_then(|rest| rest.strip_suffix('"'))
+            .map(str::to_string)
+    })
+}
+
 /// The providers the module's CUE files import that `lockfile` does not pin,
 /// sorted by source.
 pub fn unpinned_imports(module: &Module, lockfile: &Lockfile) -> Vec<UnpinnedProvider> {
@@ -178,7 +292,7 @@ pub fn unpinned_imports(module: &Module, lockfile: &Lockfile) -> Vec<UnpinnedPro
         .keys()
         .filter_map(|source| ProviderSource::parse(source).ok())
         .collect();
-    imported_providers(module)
+    imported_providers(module, ImportScope::Module)
         .into_iter()
         .filter(|(source, _)| !pinned.contains(source))
         .map(|(source, imported_by)| UnpinnedProvider {
@@ -210,7 +324,7 @@ pub fn missing_provider_types(module: &Module, lockfile: &Lockfile) -> Vec<Unpin
     if missing.is_empty() {
         return Vec::new();
     }
-    imported_providers(module)
+    imported_providers(module, ImportScope::Module)
         .into_iter()
         .filter(|(source, _)| missing.contains(source))
         .map(|(source, imported_by)| UnpinnedProvider {
