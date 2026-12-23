@@ -8,6 +8,8 @@ use std::fmt;
 use crate::commands::CommandExecutor;
 use cuenv_core::{DryRun, OutputCapture};
 
+use super::graph_view::GraphOptions;
+
 /// Request to execute a task or set of tasks.
 ///
 /// This struct groups all parameters needed for task execution,
@@ -47,6 +49,9 @@ pub struct TaskExecutionRequest<'request> {
 
     /// Affected-file filtering mode (`--affected` / `--from <REF>`).
     pub affected: AffectedFilter,
+
+    /// Draw the task graph instead of running it.
+    pub graph: Option<GraphOptions>,
 
     /// Executor for cached module evaluation (required - single CUE eval per process)
     pub executor: &'request CommandExecutor,
@@ -96,6 +101,7 @@ impl fmt::Debug for TaskExecutionRequest<'_> {
             .field("continue_on_error", &self.continue_on_error)
             .field("dry_run", &self.dry_run)
             .field("affected", &self.affected)
+            .field("graph", &self.graph)
             .field("executor", &"<CommandExecutor>")
             .finish()
     }
@@ -198,6 +204,7 @@ impl<'request> TaskExecutionRequest<'request> {
             skip_dependencies: false,
             continue_on_error: false,
             dry_run: DryRun::No,
+            graph: None,
             affected: AffectedFilter::All,
             executor,
         }
@@ -223,6 +230,7 @@ impl<'request> TaskExecutionRequest<'request> {
             skip_dependencies: false,
             continue_on_error: false,
             dry_run: DryRun::No,
+            graph: None,
             affected: AffectedFilter::All,
             executor,
         }
@@ -245,6 +253,7 @@ impl<'request> TaskExecutionRequest<'request> {
             skip_dependencies: false,
             continue_on_error: false,
             dry_run: DryRun::No,
+            graph: None,
             affected: AffectedFilter::All,
             executor,
         }
@@ -267,6 +276,7 @@ impl<'request> TaskExecutionRequest<'request> {
             skip_dependencies: false,
             continue_on_error: false,
             dry_run: DryRun::No,
+            graph: None,
             affected: AffectedFilter::All,
             executor,
         }
@@ -335,6 +345,13 @@ impl<'request> TaskExecutionRequest<'request> {
     #[must_use]
     pub const fn with_dry_run(mut self) -> Self {
         self.dry_run = DryRun::Yes;
+        self
+    }
+
+    /// Draw the task graph instead of running it.
+    #[must_use]
+    pub const fn with_graph(mut self, options: GraphOptions) -> Self {
+        self.graph = Some(options);
         self
     }
 
