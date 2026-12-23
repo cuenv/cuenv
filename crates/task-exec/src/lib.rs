@@ -30,6 +30,7 @@ pub mod output_ledger;
 pub mod output_refs;
 pub mod output_roots;
 pub mod output_stamps;
+mod output_transaction;
 mod process;
 pub mod process_registry;
 pub mod remote_cache;

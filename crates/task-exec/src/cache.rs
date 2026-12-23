@@ -1231,6 +1231,7 @@ async fn materialize_outputs(cache: &TaskCacheConfig, input: MaterializeOutputs<
         super::exec_root::OutputPaths {
             resolved: &resolved,
             existing: &existing,
+            cache_root: &cache.cache_root,
         },
     )?;
     for output_directory in &result.output_directories {
