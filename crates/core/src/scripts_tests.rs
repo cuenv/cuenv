@@ -193,6 +193,29 @@ fn each_script_runs_as_a_task_from_the_project() {
 }
 
 #[test]
+fn a_script_keeps_a_scoped_value_and_a_secret_in_its_env() {
+    let scoped = json!({"cuenvScopedVar": true, "default": "local", "production": "prod"});
+    let secret = json!({"resolver": "exec", "command": "echo", "args": ["token"]});
+    let (value, problems) = converted(json!({
+        "name": "web",
+        "scriptDirs": [{"path": "scripts", "env": {"API_URL": scoped, "LEVEL": "info"}}],
+        "scripts": {
+            "release": {
+                "file": "scripts/release.sh",
+                "interpreter": "bash",
+                "env": {"TOKEN": secret, "LEVEL": "debug"},
+            },
+        },
+    }));
+    assert!(problems.is_empty(), "{problems:?}");
+    let env = &value["tasks"]["release"]["env"];
+    assert_eq!(env["API_URL"], scoped);
+    assert_eq!(env["TOKEN"], secret);
+    // A script's own value replaces its directory's.
+    assert_eq!(env["LEVEL"], "debug");
+}
+
+#[test]
 fn a_script_a_pipeline_lists_is_named_like_a_task_reference() {
     let entry = json!({
         "file": "scripts/check.sh",

@@ -12,7 +12,8 @@ use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
 use cuenv_core::OutputCapture;
-use cuenv_core::environment::{Env, EnvValue, Environment};
+use cuenv_core::context::select_scoped;
+use cuenv_core::environment::{Env, EnvValue, Environment, ScopeSelection};
 use cuenv_core::manifest::{ContainerImage, Project, Service};
 use cuenv_core::tasks::output_refs::OutputRefDep;
 use cuenv_core::tasks::{Task, TaskNode, Tasks};
@@ -123,6 +124,8 @@ pub async fn execute_up(options: &UpOptions, executor: &CommandExecutor) -> cuen
             }
         }
 
+        select_service_values(&mut filtered_services, options.environment.as_deref())?;
+
         emit_stdout!(format!(
             "cuenv up: starting {} service(s): {}",
             filtered_services.len(),
@@ -217,6 +220,25 @@ fn install_process_supervisor() {
             libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1);
         }
     }
+}
+
+/// Select the scoped values the services pull, with the selected
+/// environment. No context applies to a service: contexts select by task,
+/// `exec`, infrastructure action or shell.
+fn select_service_values(
+    services: &mut HashMap<String, Service>,
+    environment: Option<&str>,
+) -> cuenv_core::Result<()> {
+    let scope = ScopeSelection {
+        environment: environment.map(str::to_string),
+        contexts: Vec::new(),
+    };
+    for (name, service) in services {
+        service.env = select_scoped(&service.env, &scope).map_err(|error| {
+            cuenv_core::Error::configuration(format!("service '{name}': {error}"))
+        })?;
+    }
+    Ok(())
 }
 
 /// Merge project-level environment variables into a service's env map.

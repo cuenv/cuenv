@@ -12,13 +12,13 @@ use super::sync::{SyncMode, SyncOptions};
 
 use super::CommandExecutor;
 use cuenv_core::Result;
-use cuenv_core::context::{Consumer, Selection};
+use cuenv_core::context::{Consumer, Pulled, Selection};
 use cuenv_core::environment::Environment;
 use cuenv_core::lockfile::{LOCKFILE_NAME, Lockfile};
 use cuenv_core::manifest::{Base, Project, Runtime, ToolSpec};
 
 use cuenv_tool_runtime::ResolvedToolActivationStep;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use super::export;
@@ -267,6 +267,31 @@ impl ProjectEnvironment {
             for (key, value) in exec_env_vars {
                 environment.set(key, value);
             }
+        }
+
+        if let ManifestKind::Project(project) = &self.manifest_kind
+            && let Some(pulled) = project.exec.get(command)
+        {
+            let resolved = Box::pin(
+                Pulled {
+                    env: &pulled.env,
+                    definitions: &project.contexts,
+                    environment: self.environment_override.as_deref(),
+                    consumer: Consumer::Exec(command),
+                    directory: &self.project_directory,
+                }
+                .resolve(&BTreeSet::new()),
+            )
+            .await?;
+            cuenv_events::register_secrets(resolved.secrets.iter().cloned());
+            for (key, value) in resolved.vars {
+                if resolved.secret_names.contains(&key) {
+                    environment.set_secret(key, value);
+                } else {
+                    environment.set(key, value);
+                }
+            }
+            secrets_for_redaction.extend(resolved.secrets);
         }
 
         if !self.activation_steps.is_empty() {
