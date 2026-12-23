@@ -29,7 +29,7 @@ _repository: "cuenv"
 // Where the repository lives on Tartan, in one place: Tartan's renames and
 // moves have no redirects at first, so a move means changing this line (and
 // `cuenv sync` for anything generated from it). It only names the deploy key.
-_tartanRepository: "cuenv/cuenv"
+_tartanRepository: "cuenv/monorepo"
 _tartanHost:       "code.rawkode.dev"
 
 // The public key Tartan's Mirrors extension pushes with: the mirror named

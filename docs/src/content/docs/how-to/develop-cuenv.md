@@ -133,7 +133,7 @@ How `env.cue` is organised:
   Adopt the existing domain once with `cuenv i import domain <id>` (the id is in the
   comment of `infrastructure.cue`).
 - `infrastructure/github` manages GitHub's side of this repository now that it lives on
-  Tartan (`https://code.rawkode.dev/cuenv/cuenv`). GitHub keeps a read-only copy that
+  Tartan (`https://code.rawkode.dev/cuenv/monorepo`). GitHub keeps a read-only copy that
   Tartan's Mirrors extension pushes `main` and its tags to; Actions still build and release
   from it. The project turns issues off, adds the mirror's deploy key and pins every other
   repository setting to its current value, with `archive_on_destroy` so a destroy archives
