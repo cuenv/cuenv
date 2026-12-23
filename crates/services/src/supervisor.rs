@@ -451,37 +451,51 @@ impl ServiceSupervisor {
             // For log probes, reuse the shared `log_probe` instance that receives
             // fed lines from the output handlers — `create_probe` would construct a
             // separate instance whose `matched` flag is never set.
+            // A process that exits while its probe is still running is not
+            // waiting to become ready: its exit is handled below, by its
+            // restart policy, instead of after the probe times out.
+            let mut exited_before_ready = None;
             let ready = if let Some(ref readiness) = self.service.readiness {
-                let probe_result = if let Some(ref shared_probe) = *log_probe {
-                    // Log probe: build config from common fields, run against the shared instance
-                    match probes::build_probe_config(
-                        readiness
-                            .common_fields()
-                            .and_then(|c| c.interval.as_deref()),
-                        readiness.common_fields().and_then(|c| c.timeout.as_deref()),
-                        readiness
-                            .common_fields()
-                            .and_then(|c| c.initial_delay.as_deref()),
-                    ) {
-                        Ok(config) => Ok(probes::run_probe_loop(shared_probe, &config).await),
-                        Err(e) => Err(e),
-                    }
-                } else {
-                    // Non-log probes: create_probe is fine
-                    match probes::create_probe(readiness) {
-                        Ok((probe, config)) => {
-                            Ok(probes::run_probe_loop(probe.as_ref(), &config).await)
+                let probing = async {
+                    if let Some(ref shared_probe) = *log_probe {
+                        // Log probe: build config from common fields, run against the shared instance
+                        match probes::build_probe_config(
+                            readiness
+                                .common_fields()
+                                .and_then(|c| c.interval.as_deref()),
+                            readiness.common_fields().and_then(|c| c.timeout.as_deref()),
+                            readiness
+                                .common_fields()
+                                .and_then(|c| c.initial_delay.as_deref()),
+                        ) {
+                            Ok(config) => Ok(probes::run_probe_loop(shared_probe, &config).await),
+                            Err(e) => Err(e),
                         }
-                        Err(e) => Err(e),
+                    } else {
+                        // Non-log probes: create_probe is fine
+                        match probes::create_probe(readiness) {
+                            Ok((probe, config)) => {
+                                Ok(probes::run_probe_loop(probe.as_ref(), &config).await)
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                };
+                let probe_result = tokio::select! {
+                    result = probing => Some(result),
+                    status = child.wait() => {
+                        exited_before_ready = Some(status);
+                        None
                     }
                 };
 
                 match probe_result {
-                    Ok(ProbeLoopResult::Ready { after_ms }) => {
+                    None => false,
+                    Some(Ok(ProbeLoopResult::Ready { after_ms })) => {
                         emit_service_ready!(&self.name, after_ms);
                         true
                     }
-                    Ok(ProbeLoopResult::TimedOut { after_ms }) => {
+                    Some(Ok(ProbeLoopResult::TimedOut { after_ms })) => {
                         let msg = format!("readiness probe timed out after {after_ms}ms");
                         emit_service_ready_timeout!(&self.name, after_ms);
                         self.log_state_update(StateUpdate {
@@ -496,7 +510,7 @@ impl ServiceSupervisor {
                         let _ = self.process().stop(&mut child).await;
                         return SupervisorResult::Failed(msg);
                     }
-                    Ok(ProbeLoopResult::Fatal(msg)) => {
+                    Some(Ok(ProbeLoopResult::Fatal(msg))) => {
                         emit_service_failed!(&self.name, &msg);
                         self.log_state_update(StateUpdate {
                             lifecycle: ServiceLifecycle::Failed,
@@ -510,7 +524,7 @@ impl ServiceSupervisor {
                         let _ = self.process().stop(&mut child).await;
                         return SupervisorResult::Failed(msg);
                     }
-                    Err(e) => {
+                    Some(Err(e)) => {
                         let msg = format!("probe creation failed: {e}");
                         emit_service_failed!(&self.name, &msg);
                         self.log_state_update(StateUpdate {
@@ -557,66 +571,71 @@ impl ServiceSupervisor {
             // control request queued by `cuenv down` / `cuenv restart`. A
             // `watch.on: "sync"` change signals the running process in place
             // and keeps waiting on the same child.
-            let exit_status = loop {
-                let wait = tokio::select! {
-                    status = child.wait() => ServiceWait::Exited(status),
-                    () = shutdown.cancelled() => ServiceWait::Shutdown,
-                    Some(watch_event) = watch_rx.recv() => {
-                        let changed: Vec<String> = watch_event.paths.iter()
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .collect();
-                        cuenv_events::emit_service_watch!(&self.name, &changed);
-                        match self.rebuild_after_change(&shutdown).await {
-                            AfterRebuild::Apply if watch_on == "sync" => ServiceWait::Sync,
-                            AfterRebuild::Apply => ServiceWait::Restart(RestartTrigger::Watch),
-                            AfterRebuild::Keep => continue,
-                            AfterRebuild::Shutdown => ServiceWait::Shutdown,
+            let exit_status = if let Some(status) = exited_before_ready {
+                abort_output_handles(stdout_handle, stderr_handle);
+                status
+            } else {
+                loop {
+                    let wait = tokio::select! {
+                        status = child.wait() => ServiceWait::Exited(status),
+                        () = shutdown.cancelled() => ServiceWait::Shutdown,
+                        Some(watch_event) = watch_rx.recv() => {
+                            let changed: Vec<String> = watch_event.paths.iter()
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .collect();
+                            cuenv_events::emit_service_watch!(&self.name, &changed);
+                            match self.rebuild_after_change(&shutdown).await {
+                                AfterRebuild::Apply if watch_on == "sync" => ServiceWait::Sync,
+                                AfterRebuild::Apply => ServiceWait::Restart(RestartTrigger::Watch),
+                                AfterRebuild::Keep => continue,
+                                AfterRebuild::Shutdown => ServiceWait::Shutdown,
+                            }
                         }
-                    }
-                    () = wait_for_control_request(
-                        self.session.as_ref(),
-                        &self.name,
-                        ManualControlRequest::Restart,
-                    ) => {
-                        ServiceWait::Restart(RestartTrigger::Manual)
-                    }
-                    () = wait_for_control_request(
-                        self.session.as_ref(),
-                        &self.name,
-                        ManualControlRequest::Stop,
-                    ) => ServiceWait::Stop,
-                };
+                        () = wait_for_control_request(
+                            self.session.as_ref(),
+                            &self.name,
+                            ManualControlRequest::Restart,
+                        ) => {
+                            ServiceWait::Restart(RestartTrigger::Manual)
+                        }
+                        () = wait_for_control_request(
+                            self.session.as_ref(),
+                            &self.name,
+                            ManualControlRequest::Stop,
+                        ) => ServiceWait::Stop,
+                    };
 
-                match wait {
-                    ServiceWait::Exited(status) => {
-                        abort_output_handles(stdout_handle, stderr_handle);
-                        break status;
-                    }
-                    ServiceWait::Shutdown | ServiceWait::Stop => {
-                        self.stop_running_process(&mut child).await;
-                        abort_output_handles(stdout_handle, stderr_handle);
-                        return SupervisorResult::Stopped;
-                    }
-                    ServiceWait::Sync => {
-                        // SIGHUP asks the process to reload in place. No
-                        // restart counter increment: the process keeps running.
-                        if let Some(pid) = child.id() {
-                            send_sighup(pid, &self.name);
+                    match wait {
+                        ServiceWait::Exited(status) => {
+                            abort_output_handles(stdout_handle, stderr_handle);
+                            break status;
                         }
-                    }
-                    ServiceWait::Restart(trigger) => {
-                        attempt = self
-                            .restart_running_process(
-                                &mut child,
-                                RestartStep {
-                                    trigger,
-                                    current_attempt: attempt,
-                                },
-                                &mut restart_history,
-                            )
-                            .await;
-                        abort_output_handles(stdout_handle, stderr_handle);
-                        continue 'supervise;
+                        ServiceWait::Shutdown | ServiceWait::Stop => {
+                            self.stop_running_process(&mut child).await;
+                            abort_output_handles(stdout_handle, stderr_handle);
+                            return SupervisorResult::Stopped;
+                        }
+                        ServiceWait::Sync => {
+                            // SIGHUP asks the process to reload in place. No
+                            // restart counter increment: the process keeps running.
+                            if let Some(pid) = child.id() {
+                                send_sighup(pid, &self.name);
+                            }
+                        }
+                        ServiceWait::Restart(trigger) => {
+                            attempt = self
+                                .restart_running_process(
+                                    &mut child,
+                                    RestartStep {
+                                        trigger,
+                                        current_attempt: attempt,
+                                    },
+                                    &mut restart_history,
+                                )
+                                .await;
+                            abort_output_handles(stdout_handle, stderr_handle);
+                            continue 'supervise;
+                        }
                     }
                 }
             };
@@ -847,6 +866,67 @@ mod tests {
         shutdown.cancel();
         assert!(matches!(run.await.unwrap(), SupervisorResult::Stopped));
     }
+    /// A process that exits while its probe is still running fails the
+    /// service at once, with its exit code, instead of after the probe's
+    /// whole timeout.
+    #[tokio::test]
+    async fn a_process_that_exits_before_it_is_ready_fails_with_its_exit_code() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let service = Service {
+            entrypoint: Entrypoint::Script(Script {
+                script: "exit 9".to_string(),
+                script_shell: None,
+                shell_options: None,
+            }),
+            readiness: Some(cuenv_core::manifest::Readiness::Port(
+                cuenv_core::manifest::ReadinessPort {
+                    common: cuenv_core::manifest::ReadinessCommon {
+                        interval: Some("50ms".to_string()),
+                        timeout: Some("60s".to_string()),
+                        initial_delay: None,
+                    },
+                    // Nothing listens here, so the probe could only time out.
+                    port: 1,
+                    host: None,
+                },
+            )),
+            restart: Some(cuenv_core::manifest::RestartPolicy {
+                mode: Some("never".to_string()),
+                backoff: None,
+                max_restarts: None,
+                window: None,
+            }),
+            ..Service::default()
+        };
+        let session = Arc::new(SessionManager::create(root, "early-exit-test").unwrap());
+        let supervisor = ServiceSupervisor::new(SupervisorConfig {
+            name: "crasher".to_string(),
+            service,
+            project_root: root.to_path_buf(),
+            session,
+            rebuilder: None,
+        });
+
+        let (readiness_tx, mut readiness_rx) = watch::channel(ReadinessOutcome::Pending);
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            supervisor.run(CancellationToken::new(), readiness_tx),
+        )
+        .await
+        .expect("the supervisor must not wait out the 60s probe");
+
+        let SupervisorResult::Failed(message) = result else {
+            panic!("a service that exited with 9 failed");
+        };
+        assert!(message.contains("exited with code 9"), "{message}");
+        let outcome = readiness_rx.borrow_and_update().clone();
+        assert!(
+            matches!(&outcome, ReadinessOutcome::Failed(message) if message.contains("code 9")),
+            "{outcome:?}"
+        );
+    }
+
     /// Fails its first rebuild and succeeds afterwards, counting each one.
     struct FlakyRebuilder {
         calls: std::sync::atomic::AtomicUsize,
