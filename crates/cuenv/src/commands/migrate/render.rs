@@ -1,6 +1,6 @@
 //! The CUE text the rewrite writes: `vars`, `environments` and the pulls.
 
-use super::legacy::{Arm, Context, Segment, TaskInfo};
+use super::legacy::{Arm, Context, Segment, Split, TaskInfo};
 use super::source::{EnvDecl, Leaf, Problem};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +31,9 @@ pub(super) struct Render<'run> {
     pub(super) contexts: &'run BTreeMap<String, Context>,
     /// What to do with a variable limited to infrastructure actions.
     pub(super) infra: &'run BTreeMap<String, InfraPlan>,
+    /// The variables whose cells for a context that is active outside the
+    /// infrastructure engine move to a second variable.
+    pub(super) splits: &'run BTreeMap<String, Split>,
 }
 
 /// How a variable limited to some infrastructure actions is written.
@@ -86,7 +89,7 @@ pub(super) struct Rendered {
 /// Returns the problems that stop it being rewritten.
 pub(super) fn vars_block(decl: &EnvDecl, render: &Render<'_>) -> Result<Rendered, Vec<Problem>> {
     let mut problems = decl.problems.clone();
-    let notes = Vec::new();
+    let mut notes = Vec::new();
     // name -> (key, value, comments, trailing); in order of first appearance.
     let mut order: Vec<String> = Vec::new();
     let mut by_name: BTreeMap<String, Arms<'_>> = BTreeMap::new();
@@ -96,11 +99,32 @@ pub(super) fn vars_block(decl: &EnvDecl, render: &Render<'_>) -> Result<Rendered
     for leaf in &decl.leaves {
         match leaf {
             Leaf::Variable { arm, name, line, .. } => {
+                let split = match (arm, render.splits.get(name)) {
+                    (
+                        Arm::Context {
+                            name: context,
+                            environment: Some(environment),
+                        },
+                        Some(split),
+                    ) if *context == split.context => Some((environment, split)),
+                    _ => None,
+                };
                 let key = match (render.infra.get(name), arm) {
+                    _ if split.is_some() => Ok(split.map(|(environment, _)| environment.clone())),
                     (Some(InfraPlan::Context(context)), Arm::Base) => Ok(Some(context.clone())),
                     (Some(InfraPlan::Unsupported(message)), _) => Err(message.clone()),
                     _ => key_of(arm, render.contexts),
                 };
+                let target = split.map_or_else(|| name.clone(), |(_, split)| split.alias.clone());
+                if let Some((environment, split)) = split {
+                    notes.push(Problem {
+                        line: *line,
+                        message: format!(
+                            "`{name}` set for context `{}` in environment `{environment}` is now `{}`, and every consumer except the infrastructure engine pulls it as `{name}: vars.{}`",
+                            split.context, split.alias, split.alias
+                        ),
+                    });
+                }
                 match key {
                     Ok(key) => {
                         if let Some(InfraPlan::Context(context)) = render.infra.get(name) {
@@ -113,10 +137,10 @@ pub(super) fn vars_block(decl: &EnvDecl, render: &Render<'_>) -> Result<Rendered
                         if let Arm::Context { environment: Some(environment), .. } = arm {
                             environments.insert(environment.clone());
                         }
-                        if !order.contains(name) {
-                            order.push(name.clone());
+                        if !order.contains(&target) {
+                            order.push(target.clone());
                         }
-                        by_name.entry(name.clone()).or_default().push((key, leaf));
+                        by_name.entry(target).or_default().push((key, leaf));
                     }
                     Err(message) => problems.push(Problem { line: *line, message }),
                 }
@@ -363,14 +387,24 @@ pub(super) fn tasks_block(tasks: &[(&TaskInfo, Pulls)], style: &BlockStyle) -> S
     writer.finish(style.indent)
 }
 
-/// `NAME: vars.NAME` for each name.
+/// A pull of `name` from another variable: `NAME=SOURCE`.
+pub(super) fn aliased(name: &str, source: &str) -> String {
+    format!("{name}={source}")
+}
+
+/// The variable a pull names for the consumer.
+pub(super) fn pulled_name(pull: &str) -> &str {
+    pull.split_once('=').map_or(pull, |(name, _)| name)
+}
+
+/// `NAME: vars.NAME` for each name, and `NAME: vars.SOURCE` for an aliased one.
 pub(super) fn pull_lines(names: &[String], depth: usize) -> Vec<String> {
     let pad = "\t".repeat(depth);
     names
         .iter()
-        .map(|name| {
-            let reference = format!("vars.{}", label(name));
-            format!("{pad}{}: {reference}", label(name))
+        .map(|pull| {
+            let (name, source) = pull.split_once('=').unwrap_or((pull, pull));
+            format!("{pad}{}: vars.{}", label(name), label(source))
         })
         .collect()
 }

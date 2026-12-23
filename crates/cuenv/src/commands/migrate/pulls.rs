@@ -94,6 +94,7 @@ pub(super) fn plan(instance: &Instance, ancestors: &[String], emitted: &mut Emit
         contexts: &contexts,
         tasks: &tasks,
     };
+    let splits = legacy.splits(&contexts);
     let mut note = |label: &str, message: String| {
         plan.notes.push(Problem {
             line: 0,
@@ -112,6 +113,12 @@ pub(super) fn plan(instance: &Instance, ancestors: &[String], emitted: &mut Emit
             .pulls
             .into_iter()
             .filter(|name| !own.contains(name) && !inherited.contains(name))
+            .map(|name| match splits.get(&name) {
+                Some(split) if consumer.kind != ConsumerKind::Infrastructure => {
+                    render::aliased(&name, &split.alias)
+                }
+                _ => name,
+            })
             .collect();
         for message in delivery.notes {
             notes.push((describe(&consumer), message));
@@ -119,7 +126,11 @@ pub(super) fn plan(instance: &Instance, ancestors: &[String], emitted: &mut Emit
         emitted
             .entry((instance.dir.clone(), consumer))
             .or_default()
-            .extend(pulls.iter().cloned());
+            .extend(
+                pulls
+                    .iter()
+                    .map(|pull| render::pulled_name(pull).to_string()),
+            );
         pulls
     };
 
