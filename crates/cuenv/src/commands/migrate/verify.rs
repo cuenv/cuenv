@@ -6,7 +6,7 @@
 //! selected and under each environment the project names.
 
 use super::legacy::{
-    ACTIONS, Consumer, ConsumerKind, LegacyEnv, Scope, leaf_tasks, parse_contexts,
+    ACTIONS, Consumer, ConsumerKind, LegacyEnv, Scope, Selection, leaf_tasks, parse_contexts,
 };
 use super::{Instance, load_instances, module};
 use regex::Regex;
@@ -240,34 +240,45 @@ fn differences(old: &Instance, new: &Instance) -> Differences {
         } else {
             vec![None]
         };
+        // A `#When` context that sets a variable is taken as active on its
+        // own, with each environment, so that a variable set only while a
+        // context and an environment both hold is compared too.
+        let mut active: Vec<Option<String>> = vec![None];
+        active.extend(scope.when_contexts(consumer.kind).into_iter().map(Some));
         'consumer: for selection in &selections {
-            for action in &actions {
-                let expected = {
-                    let mut expected = scope.resolve(consumer, selection.as_deref(), *action);
-                    for (name, value) in own {
-                        expected.insert(name.clone(), value.clone());
+            for context in &active {
+                for action in &actions {
+                    let chosen = Selection {
+                        environment: selection.as_deref(),
+                        action: *action,
+                        context: context.as_deref(),
+                    };
+                    let expected = {
+                        let mut expected = scope.resolve(consumer, &chosen);
+                        for (name, value) in own {
+                            expected.insert(name.clone(), value.clone());
+                        }
+                        expected
+                    };
+                    let actual = selected(after, &chosen, new_contexts);
+                    if expected != actual {
+                        let mut text = describe(
+                            consumer,
+                            selection.as_deref(),
+                            &Comparison {
+                                expected: &expected,
+                                actual: &actual,
+                            },
+                        );
+                        if let Some(context) = context {
+                            let _ = write!(text, " while context `{context}` is active");
+                        }
+                        if let Some(action) = action {
+                            let _ = write!(text, " for `{action}`");
+                        }
+                        found.push(text);
+                        break 'consumer;
                     }
-                    expected
-                };
-                let chosen = Selection {
-                    environment: selection.as_deref(),
-                    action: *action,
-                };
-                let actual = selected(after, &chosen, new_contexts);
-                if expected != actual {
-                    let mut text = describe(
-                        consumer,
-                        selection.as_deref(),
-                        &Comparison {
-                            expected: &expected,
-                            actual: &actual,
-                        },
-                    );
-                    if let Some(action) = action {
-                        let _ = write!(text, " for `{action}`");
-                    }
-                    found.push(text);
-                    break 'consumer;
                 }
             }
         }
@@ -298,14 +309,6 @@ fn pipeline_environments(project: &Value) -> BTreeSet<String> {
         })
 }
 
-/// What a consumer is checked under: the selected environment and, for the
-/// infrastructure engine, the action.
-#[derive(Clone, Copy)]
-struct Selection<'a> {
-    environment: Option<&'a str>,
-    action: Option<&'a str>,
-}
-
 /// What a consumer should receive and what it does.
 struct Comparison<'a> {
     expected: &'a BTreeMap<String, Value>,
@@ -321,6 +324,7 @@ fn selected(
     let Selection {
         environment,
         action,
+        context: active,
     } = *selection;
     let mut chosen = BTreeMap::new();
     for (name, value) in env {
@@ -332,8 +336,14 @@ fn selected(
             continue;
         }
         let fields = value.as_object();
-        let by_context = action.and_then(|action| {
-            fields?.iter().find_map(|(key, value)| {
+        let by_context = fields.and_then(|fields| {
+            if let Some(active) = active
+                && let Some(value) = fields.get(active)
+            {
+                return Some(value);
+            }
+            let action = action?;
+            fields.iter().find_map(|(key, value)| {
                 let body = contexts?.get(key)?.as_object()?;
                 if !body
                     .keys()

@@ -49,7 +49,12 @@ fn key_of(arm: &Arm, contexts: &BTreeMap<String, Context>) -> Result<Option<Stri
         Arm::Base => Ok(None),
         Arm::Environment(environment) => Ok(Some(environment.clone())),
         Arm::Context { name, environment } => match contexts.get(name) {
-            Some(Context::When(_)) => Ok(Some(name.clone())),
+            Some(Context::When(_)) => match environment {
+                None => Ok(Some(name.clone())),
+                Some(environment) => Err(format!(
+                    "`env.context.{name}.environment.{environment}` is set only while context `{name}` is active and environment `{environment}` is selected; `#When` has no `environment` fact, so a `{name}` key would set it in every environment. Decide by hand how it should be scoped"
+                )),
+            },
             Some(Context::TaskFilter(_)) => Ok(environment.clone()),
             None => Err(format!(
                 "`env.context.{name}` names a context that `contexts` does not define"
@@ -61,16 +66,6 @@ fn key_of(arm: &Arm, contexts: &BTreeMap<String, Context>) -> Result<Option<Stri
 /// Whether an arm makes its variable a scoped value.
 pub(super) fn is_scoping(arm: &Arm, contexts: &BTreeMap<String, Context>) -> bool {
     key_of(arm, contexts).ok().flatten().is_some()
-}
-
-/// Whether the arm is a context cell limited to an environment, which a
-/// scoped value cannot express.
-pub(super) fn is_context_cell(arm: &Arm, contexts: &BTreeMap<String, Context>) -> bool {
-    matches!(
-        arm,
-        Arm::Context { name, environment: Some(_) }
-            if matches!(contexts.get(name), Some(Context::When(_)))
-    )
 }
 
 /// What replaces an `env` declaration.
@@ -91,7 +86,7 @@ pub(super) struct Rendered {
 /// Returns the problems that stop it being rewritten.
 pub(super) fn vars_block(decl: &EnvDecl, render: &Render<'_>) -> Result<Rendered, Vec<Problem>> {
     let mut problems = decl.problems.clone();
-    let mut notes = Vec::new();
+    let notes = Vec::new();
     // name -> (key, value, comments, trailing); in order of first appearance.
     let mut order: Vec<String> = Vec::new();
     let mut by_name: BTreeMap<String, Arms<'_>> = BTreeMap::new();
@@ -117,14 +112,6 @@ pub(super) fn vars_block(decl: &EnvDecl, render: &Render<'_>) -> Result<Rendered
                             }
                         if let Arm::Context { environment: Some(environment), .. } = arm {
                             environments.insert(environment.clone());
-                        }
-                        if is_context_cell(arm, render.contexts) {
-                            notes.push(Problem {
-                                line: *line,
-                                message: format!(
-                                    "`{name}` was set only when both the context and the environment matched; it is now set whenever the context is active"
-                                ),
-                            });
                         }
                         if !order.contains(name) {
                             order.push(name.clone());
