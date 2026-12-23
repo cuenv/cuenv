@@ -2,16 +2,24 @@
 //!
 //! This module tests that all examples in the `examples/` directory can be
 //! loaded and produce valid task DAGs.
+//!
+//! Each test evaluates its own isolated copy of the module (see
+//! `examples_module_support`) rather than the real checkout: evaluation has
+//! side effects (AutoSync writes `scripts.gen.cue`), and under full nextest
+//! parallelism, where each `#[test]` runs as its own process, tests racing
+//! on the same generated files in the real checkout made this suite flaky
+//! from a cold start.
+
+mod examples_module_support;
 
 use cuenv::commands::CommandExecutor;
 use cuenv_core::manifest::Project;
 use cuenv_core::tasks::Tasks;
 use cuenv_task_exec::TaskGraph;
+use examples_module_support::TestResult;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
-
-type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 /// Expected properties for each example directory
 struct ExampleExpectations {
@@ -25,14 +33,12 @@ struct ExampleExpectations {
     has_env: bool,
 }
 
-/// Get the path to the examples directory
-fn get_examples_dir() -> TestResult<PathBuf> {
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    Ok(Path::new(manifest_dir)
-        .parent() // crates
-        .and_then(|p| p.parent()) // project root
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "failed to find project root"))?
-        .join("examples"))
+/// An isolated copy of the module's `examples` directory, with the `TempDir`
+/// guard that must stay alive for as long as the path is used.
+fn isolated_examples_dir() -> TestResult<(tempfile::TempDir, PathBuf)> {
+    let module = examples_module_support::isolated_examples_module()?;
+    let examples_dir = module.path().join("examples");
+    Ok((module, examples_dir))
 }
 
 /// Load a Project manifest from an example directory.
@@ -332,7 +338,7 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
 
 #[test]
 fn test_allexamples_load_successfully() -> TestResult {
-    let examples_dir = get_examples_dir()?;
+    let (_guard, examples_dir) = isolated_examples_dir()?;
     let expectations = get_example_expectations();
 
     for expectation in &expectations {
@@ -352,7 +358,7 @@ fn test_allexamples_load_successfully() -> TestResult {
 
 #[test]
 fn test_allexamples_build_valid_dag() -> TestResult {
-    let examples_dir = get_examples_dir()?;
+    let (_guard, examples_dir) = isolated_examples_dir()?;
     let expectations = get_example_expectations();
 
     for expectation in &expectations {
@@ -402,7 +408,7 @@ fn test_allexamples_build_valid_dag() -> TestResult {
 
 #[test]
 fn test_allexamples_have_expected_hooks() -> TestResult {
-    let examples_dir = get_examples_dir()?;
+    let (_guard, examples_dir) = isolated_examples_dir()?;
     let expectations = get_example_expectations();
 
     for expectation in &expectations {
@@ -426,7 +432,7 @@ fn test_allexamples_have_expected_hooks() -> TestResult {
 
 #[test]
 fn test_allexamples_have_expected_env() -> TestResult {
-    let examples_dir = get_examples_dir()?;
+    let (_guard, examples_dir) = isolated_examples_dir()?;
     let expectations = get_example_expectations();
 
     for expectation in &expectations {
@@ -460,7 +466,7 @@ const RULES_ONLY_EXAMPLES: &[&str] = &[
 
 #[test]
 fn test_no_unexpected_example_directories() -> TestResult {
-    let examples_dir = get_examples_dir()?;
+    let (_guard, examples_dir) = isolated_examples_dir()?;
     let expectations = get_example_expectations();
     let expected_names: Vec<&str> = expectations.iter().map(|e| e.name).collect();
 
@@ -516,7 +522,7 @@ fn test_no_unexpected_example_directories() -> TestResult {
 /// boundary applied.
 #[test]
 fn test_rules_examples_evaluate() -> TestResult {
-    let examples_dir = get_examples_dir()?;
+    let (_guard, examples_dir) = isolated_examples_dir()?;
 
     for name in RULES_ONLY_EXAMPLES {
         let rules_file = examples_dir.join(name).join(".rules.cue");
@@ -545,7 +551,7 @@ fn test_rules_examples_evaluate() -> TestResult {
 
 #[test]
 fn test_task_basic_specific_tasks() -> TestResult {
-    let examples_dir = get_examples_dir()?;
+    let (_guard, examples_dir) = isolated_examples_dir()?;
     let manifest = load_named_example(&examples_dir, "task-basic")?;
 
     // Check for specific expected tasks
@@ -569,7 +575,7 @@ fn test_task_basic_specific_tasks() -> TestResult {
 
 #[test]
 fn test_scripts_example_runs_scripts_as_tasks_and_in_ci() -> TestResult {
-    let examples_dir = get_examples_dir()?;
+    let (_guard, examples_dir) = isolated_examples_dir()?;
     let manifest = load_named_example(&examples_dir, "scripts")?;
 
     let mut names: Vec<&str> = manifest.tasks.keys().map(String::as_str).collect();
@@ -644,7 +650,7 @@ fn test_scripts_example_runs_scripts_as_tasks_and_in_ci() -> TestResult {
 
 #[test]
 fn test_reusable_task_refs_example_preserves_dependencies() -> TestResult {
-    let examples_dir = get_examples_dir()?;
+    let (_guard, examples_dir) = isolated_examples_dir()?;
     let manifest = load_named_example(&examples_dir, "reusable-task-refs")?;
 
     let deploy = manifest
@@ -681,7 +687,7 @@ fn test_reusable_task_refs_example_preserves_dependencies() -> TestResult {
 
 #[test]
 fn test_ci_pipeline_has_pipeline_config() -> TestResult {
-    let examples_dir = get_examples_dir()?;
+    let (_guard, examples_dir) = isolated_examples_dir()?;
     let manifest = load_named_example(&examples_dir, "ci-pipeline")?;
 
     // CI pipeline should have ci configuration
@@ -704,7 +710,7 @@ fn test_ci_pipeline_has_pipeline_config() -> TestResult {
 
 #[test]
 fn test_hook_delayed_has_ordered_hooks() -> TestResult {
-    let examples_dir = get_examples_dir()?;
+    let (_guard, examples_dir) = isolated_examples_dir()?;
     let manifest = load_named_example(&examples_dir, "hook-delayed")?;
 
     let hooks = manifest.on_enter_hooks();
