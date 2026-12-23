@@ -28,6 +28,8 @@ Use CUE v0.18 or later with module language `v0.18.0` or later. The compatibilit
 - Add a `tests/schema-compat/testdata/reject/<name>/env.cue` fixture when a change adds a validation guarantee.
 - For behavior spanning directories, add a consumer module under `tests/schema-compat/testdata/modules/<name>/` or `modules-reject/<name>/`. Give each module its own `cue.mod/module.cue` using `module: "example.com/consumer"` so its imports do not become part of the published cuenv module. In a rejected directory, include a `// want:` line naming the diagnostic.
 
+Every definition has a Stability in the matrix: `stable`, `experimental` or `internal` (policy: `docs/src/content/docs/reference/stability.md`). Recommend stable definitions and their listed fields first, and say so when an answer relies on an experimental one (infrastructure is experimental). A change to a stable definition may only add optional fields: extend a fixture under `tests/schema-compat/testdata/stable/` to cover the new field, never edit `tests/schema-compat/testdata/released/`, and deprecate rather than remove (the policy page has the procedure and the `docs/releases/unreleased.md` entry). Give a new definition a Stability in its matrix row; `ci.schema-docs-check` rejects a row without one.
+
 Use `cuenv task ci.schema-docs-check` after changing schema, docs, examples, prompts, or skills.
 
 Adversarial prompts to test this skill:

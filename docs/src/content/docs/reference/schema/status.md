@@ -17,6 +17,10 @@ Agents and contributors must use the matrix before generating examples or answer
 - `docs-misleading`: current docs overclaim support and must be corrected.
 - `needs-decision`: intended user surface is not yet clear.
 
+## Stability
+
+The Stability column of the matrix marks each definition `stable`, `experimental` or `internal`. A stable definition keeps working on every 1.x release; an experimental one may change in any release. [Stability](/reference/stability/) says what each means, which fields of a stable definition are covered, and how a stable definition is deprecated. A `stable` definition must be `implemented` or `partial`, and the `internal` stability goes with the `internal` status.
+
 ## High-risk current gaps
 
 - Secrets: `#ExecSecret`, feature-gated `#OnePasswordRef`, feature-gated `#InfisicalSecret` (Universal Auth, OIDC Auth or an access token; GitHub OIDC through the opt-in `#InfisicalOidc` contributor), feature-gated `#AwsSecret`, and feature-gated `#GcpSecret` are implemented; `#VaultSecret` is schema-only until a runtime resolver is registered. Project environment policies also gate `cuenv infrastructure` actions through `allowInfrastructure`, before secret resolution, and resolved secret parts are registered for redaction.

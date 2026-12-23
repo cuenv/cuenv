@@ -62,10 +62,13 @@ if [[ -f "$matrix" ]]; then
 			valid["internal"] = 1
 			valid["docs-misleading"] = 1
 			valid["needs-decision"] = 1
+			stability["stable"] = 1
+			stability["experimental"] = 1
+			stability["internal"] = 1
 			errors = 0
 		}
 		/^\| `schema\// {
-			for (i = 2; i <= 13; i++) {
+			for (i = 2; i <= 14; i++) {
 				if (clean($i) == "") {
 					printf("schema-docs-check: empty matrix cell on line %d column %d\n", NR, i) > "/dev/stderr"
 					errors = 1
@@ -74,6 +77,17 @@ if [[ -f "$matrix" ]]; then
 			status = clean($12)
 			if (!(status in valid)) {
 				printf("schema-docs-check: invalid status '%s' on line %d\n", status, NR) > "/dev/stderr"
+				errors = 1
+			}
+			level = clean($13)
+			if (!(level in stability)) {
+				printf("schema-docs-check: invalid stability '%s' on line %d (stable, experimental or internal)\n", level, NR) > "/dev/stderr"
+				errors = 1
+			} else if (level == "stable" && status != "implemented" && status != "partial") {
+				printf("schema-docs-check: line %d is stable but its status is %s; only implemented or partial definitions can be promised\n", NR, status) > "/dev/stderr"
+				errors = 1
+			} else if ((level == "internal") != (status == "internal")) {
+				printf("schema-docs-check: line %d must have stability internal exactly when its status is internal\n", NR) > "/dev/stderr"
 				errors = 1
 			}
 		}

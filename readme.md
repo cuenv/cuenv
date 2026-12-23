@@ -12,7 +12,8 @@ resolves secrets at runtime, runs your tasks, and generates your pipelines.
 > **1.0.0 lands in January 2027, with one large change.** Top-level `env`
 > becomes `vars`, and tasks, `exec`, the shell and infrastructure name the
 > variables they want instead of receiving everything. Per-environment values
-> move to a single scoped type. Existing 0.x configs will need migrating. The
+> move to a single scoped type. Existing 0.x configs will need migrating; the
+> [migration guide](https://cuenv.dev/how-to/migrate-to-1-0/) has the steps. The
 > design is on its way and is not on `main` yet.
 
 > [!WARNING]
