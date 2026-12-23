@@ -26,6 +26,13 @@ pub enum Command {
         /// Whether to show extended metadata.
         meta: bool,
     },
+    /// Read-only inventory of what a project can run.
+    Audit {
+        /// None = every project the module declares, Some(path) = one project.
+        path: Option<String>,
+        /// CUE package name to evaluate.
+        package: String,
+    },
     /// List or recover abandoned hook reservations.
     EnvRecover {
         /// List reservations without recovering one.

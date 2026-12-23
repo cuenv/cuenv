@@ -1,3 +1,5 @@
+/// Read-only inventory of what a repository can run and which secrets reach it.
+pub mod audit;
 /// Build container images defined in CUE configuration.
 mod autosync;
 pub mod build;

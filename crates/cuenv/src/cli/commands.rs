@@ -43,6 +43,22 @@ pub enum Commands {
         )]
         meta: bool,
     },
+    /// Read-only inventory of what a project can run: vars and who receives
+    /// them, tasks/services/hooks/secret resolvers/providers, and what
+    /// cuenv does by itself.
+    #[command(about = "Read-only inventory of what a project can run")]
+    Audit {
+        /// Path to a specific project to audit. If omitted, audits every project the module declares.
+        #[arg(value_name = "PATH")]
+        path: Option<String>,
+        /// Name of the CUE package to evaluate.
+        #[arg(
+            long,
+            help = "Name of the CUE package to evaluate",
+            default_value = "cuenv"
+        )]
+        package: String,
+    },
     /// Environment variable operations.
     #[command(about = "Environment variable operations")]
     Env {
@@ -577,6 +593,7 @@ impl Commands {
         match self {
             // Commands with explicit --package parameter
             Self::Info { package, .. }
+            | Self::Audit { package, .. }
             | Self::Task { package, .. }
             | Self::Exec { package, .. }
             | Self::Fmt { package, .. }

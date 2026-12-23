@@ -100,6 +100,39 @@ cuenv info examples/env-basic
 cuenv info --meta --json
 ```
 
+### `cuenv audit`
+
+Read-only inventory of what a project can run: its `vars` and who receives
+each one, its tasks, services, hooks, secret resolvers that run a program,
+infrastructure providers pinned in `cuenv.lock`, its runtime, and what cuenv
+does by itself. Never resolves a secret, never evaluates or fetches anything
+`cuenv sync` would otherwise be needed for — a project whose imported
+provider types are missing or stale is reported as not evaluated, not
+evaluated anyway. See [Audit a project](/how-to/audit/).
+
+```bash
+cuenv audit [PATH] [OPTIONS]
+```
+
+**Arguments:**
+
+- `[PATH]`: Directory to audit. If omitted, audits every project the module declares.
+
+**Options:**
+
+- `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
+- `-o, --output <FORMAT>` (global flag, or `--json`): Emit JSON instead of text.
+
+**Examples:**
+
+```bash
+# Audit the whole module
+cuenv audit
+
+# Audit one project, as JSON
+cuenv --json audit services/api
+```
+
 ### `cuenv env`
 
 Environment variable operations. Subcommands are listed in source order.

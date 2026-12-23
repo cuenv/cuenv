@@ -17,6 +17,11 @@ struct InfoSyncRequest {
     meta: bool,
 }
 
+struct AuditSyncRequest {
+    path: Option<String>,
+    package: String,
+}
+
 struct EnvStatusSyncRequest {
     path: String,
     package: String,
@@ -71,6 +76,9 @@ pub fn execute_sync_command(command: Command, json_format: OutputFormat) -> Resu
             },
             json_format,
         ),
+        Command::Audit { path, package } => {
+            execute_audit_command(AuditSyncRequest { path, package }, json_format)
+        }
         Command::ShellInit { shell } => execute_shell_init_command(shell, json_format),
         Command::ShellSession { current } => print_enveloped_or_text(
             JsonEnvelopeField::Result,
@@ -156,6 +164,29 @@ fn execute_info_command(
         }
         Err(e) => Err(CliError::eval_with_help(
             format!("Info command failed: {e}"),
+            "Check that you are in a CUE module with valid env.cue files",
+        )),
+    }
+}
+
+fn execute_audit_command(
+    request: AuditSyncRequest,
+    json_format: OutputFormat,
+) -> Result<(), CliError> {
+    let AuditSyncRequest { path, package } = request;
+    let options = commands::audit::AuditOptions {
+        path: path.as_deref(),
+        package: &package,
+        json_output: json_format.is_json(),
+    };
+
+    match commands::audit::execute_audit(options) {
+        Ok(output) => {
+            cuenv_events::print_redacted(&output);
+            Ok(())
+        }
+        Err(e) => Err(CliError::eval_with_help(
+            format!("Audit command failed: {e}"),
             "Check that you are in a CUE module with valid env.cue files",
         )),
     }

@@ -15,6 +15,7 @@ impl Commands {
         match self {
             command @ (Self::Version { .. }
             | Self::Info { .. }
+            | Self::Audit { .. }
             | Self::Exec { .. }
             | Self::Fmt { .. }
             | Self::Allow { .. }
@@ -56,6 +57,7 @@ impl Commands {
                 package,
                 meta,
             },
+            Self::Audit { path, package } => Command::Audit { path, package },
             Self::Exec {
                 command,
                 args,

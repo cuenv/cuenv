@@ -45,6 +45,7 @@ const nimbusConfig = defineNimbusConfig({
           { label: "Typed environments", link: "/how-to/typed-environments/" },
           { label: "Contexts", link: "/how-to/contexts/" },
           { label: "Secrets", link: "/how-to/secrets/" },
+          { label: "Audit a project", link: "/how-to/audit/" },
           { label: "Build container images", link: "/how-to/container-images/" },
           { label: "Nix", link: "/how-to/nix/" },
           { label: "Lockfiles", link: "/how-to/lockfiles/" },
