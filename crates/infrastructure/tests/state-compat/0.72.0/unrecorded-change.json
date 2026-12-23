@@ -1,0 +1,29 @@
+{
+  "kind": "cuenv-infrastructure-unrecorded-change",
+  "formatVersion": 1,
+  "tenant": {
+    "modulePath": "example.com/shop",
+    "project": "shop",
+    "environment": "production"
+  },
+  "savedAt": "2026-12-23T11:26:02.022666339+00:00",
+  "expected": "absent",
+  "resource": {
+    "resourceType": "random_pet",
+    "name": "mascot",
+    "provider": "random",
+    "providerSource": "registry.terraform.io/hashicorp/random",
+    "schemaVersion": 0,
+    "state": {
+      "id": "gentle-otter",
+      "length": 2,
+      "separator": "-"
+    },
+    "private": "b3BhcXVlIHByaXZhdGUgYnl0ZXM=",
+    "dependencies": [],
+    "sensitiveAttributes": [],
+    "tainted": false,
+    "identity": null,
+    "generation": "eb3c27e5-c531-428a-b0ae-a3fa3912d7a7"
+  }
+}
