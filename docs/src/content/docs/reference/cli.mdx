@@ -1567,7 +1567,7 @@ cuenv release binaries [OPTIONS]
 
 - `-p, --path <PATH>`: Path to project root. Default: `.`
 - `--dry-run`: Preview without making changes.
-- `--backend <LIST>`: Only run specific backend(s) (comma-separated).
+- `--backend <LIST>`: Only run specific backend(s) (comma-separated): `github`, `homebrew`. An unknown name is an error, and so is a named backend that cannot run, such as `github` without `GITHUB_TOKEN` (a `--dry-run` needs no token).
 - `--build-only`: Build only, don't publish.
 - `--package-only`: Package only, don't publish (assumes binaries exist).
 - `--publish-only`: Publish only (requires existing artifacts).
