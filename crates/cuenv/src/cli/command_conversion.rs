@@ -1,10 +1,13 @@
 use super::{
-    CacheCommands, ChangesetCommands, Commands, EnvCommands, InfrastructureCommands, OciCommands,
-    ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands, SyncCommands, ToolsCommands,
+    CacheCommands, ChangesetCommands, Commands, EnvCommands, InfrastructureCommands,
+    MigrateCommands, OciCommands, QueryCommands, ReleaseCommands, RuntimeCommands, SecretsCommands,
+    ShellCommands, SyncCommands, ToolsCommands,
 };
 use crate::commands::Command;
 use crate::commands::env::PrintConsumer;
+use crate::commands::query::{AffectedBase, ProjectFilter, QueryRequest, QueryTarget, TaskFilter};
 use crate::commands::sync::{FormatMode, SyncMode, SyncScope};
+use crate::commands::task::{AffectedMarks, GraphDirection, GraphOptions};
 
 impl Commands {
     /// Convert CLI commands to internal Command representation.
@@ -28,11 +31,13 @@ impl Commands {
             | Self::Shell { .. }
             | Self::Changeset { .. }
             | Self::Release { .. }
+            | Self::Migrate { .. }
             | Self::Sync { .. }
             | Self::Secrets { .. }
             | Self::Infrastructure { .. }
             | Self::Runtime { .. }
             | Self::Tools { .. }
+            | Self::Query { .. }
             | Self::Cache { .. }) => command.into_nested_command(environment),
             command @ (Self::Build { .. }
             | Self::Up { .. }
@@ -130,6 +135,11 @@ impl Commands {
                 affected,
                 from,
                 events_socket: _,
+                graph,
+                graph_format,
+                mark_affected,
+                dependents,
+                output_style: _,
                 run_id: _,
                 task_args,
             } => Command::Task {
@@ -151,6 +161,19 @@ impl Commands {
                 },
                 affected,
                 from,
+                graph: graph.then(|| GraphOptions {
+                    format: graph_format.unwrap_or_default(),
+                    direction: if dependents {
+                        GraphDirection::Dependents
+                    } else {
+                        GraphDirection::Dependencies
+                    },
+                    marks: if mark_affected {
+                        AffectedMarks::On
+                    } else {
+                        AffectedMarks::Off
+                    },
+                }),
                 task_args,
             },
             _ => unreachable!("task command conversion called for another command family"),
@@ -167,6 +190,23 @@ impl Commands {
             },
             Self::Changeset { subcommand } => changeset_command(subcommand),
             Self::Release { subcommand } => release_command(subcommand),
+            Self::Migrate { subcommand } => match subcommand {
+                MigrateCommands::Env {
+                    path,
+                    package,
+                    write,
+                    schema,
+                } => Command::MigrateEnv {
+                    path,
+                    package,
+                    schema,
+                    dry_run: if write {
+                        cuenv_core::DryRun::No
+                    } else {
+                        cuenv_core::DryRun::Yes
+                    },
+                },
+            },
             Self::Sync {
                 subcommand,
                 path,
@@ -188,6 +228,7 @@ impl Commands {
             Self::Infrastructure { subcommand } => infrastructure_command(subcommand, environment),
             Self::Runtime { subcommand } => runtime_command(subcommand),
             Self::Tools { subcommand } => tools_command(&subcommand),
+            Self::Query { subcommand } => Command::Query(query_request(subcommand)),
             Self::Cache { subcommand } => match subcommand {
                 CacheCommands::Status {
                     path,
@@ -1086,5 +1127,42 @@ fn tools_command(subcommand: &ToolsCommands) -> Command {
         ToolsCommands::Download => Command::ToolsDownload,
         ToolsCommands::Activate => Command::ToolsActivate,
         ToolsCommands::List => Command::ToolsList,
+    }
+}
+
+fn query_request(subcommand: QueryCommands) -> QueryRequest {
+    match subcommand {
+        QueryCommands::Projects {
+            path,
+            package,
+            name,
+            affected,
+            from,
+        } => QueryRequest {
+            path,
+            package,
+            target: QueryTarget::Projects(ProjectFilter {
+                name,
+                affected: affected.then_some(AffectedBase { from }),
+            }),
+        },
+        QueryCommands::Tasks {
+            path,
+            package,
+            project,
+            labels,
+            name,
+            affected,
+            from,
+        } => QueryRequest {
+            path,
+            package,
+            target: QueryTarget::Tasks(TaskFilter {
+                project,
+                labels,
+                name,
+                affected: affected.then_some(AffectedBase { from }),
+            }),
+        },
     }
 }

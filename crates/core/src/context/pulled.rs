@@ -9,11 +9,11 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use cuenv_manifest::context::ContextDefinition;
+use cuenv_manifest::context::When;
 use cuenv_manifest::environment::EnvValue;
 use cuenv_manifest::scoped::ScopeSelection;
 
-use super::{Consumer, Facts, active_contexts};
+use super::{Consumer, Facts, active_contexts, validate};
 use crate::environment::Environment;
 use crate::{Error, Result};
 
@@ -44,7 +44,7 @@ pub struct Pulled<'a> {
     /// The consumer's `env`.
     pub env: &'a HashMap<String, EnvValue>,
     /// The project's `contexts`.
-    pub definitions: &'a HashMap<String, ContextDefinition>,
+    pub definitions: &'a HashMap<String, When>,
     /// The selected environment (`-e`, `CUENV_ENVIRONMENT`).
     pub environment: Option<&'a str>,
     /// What receives the variables.
@@ -53,17 +53,16 @@ pub struct Pulled<'a> {
     pub directory: &'a Path,
 }
 
-/// What a pulled value is selected for: the project's context definitions,
-/// the active environment, who is pulling, and where to detect git facts.
-#[derive(Clone, Copy)]
+/// What a consumer's scoped values are selected with.
+#[derive(Debug, Clone, Copy)]
 pub struct ScopeRequest<'a> {
-    /// The project's own context definitions.
-    pub definitions: &'a HashMap<String, ContextDefinition>,
-    /// The active environment, if any.
+    /// The project's `contexts`.
+    pub definitions: &'a HashMap<String, When>,
+    /// The selected environment (`-e`, `CUENV_ENVIRONMENT`).
     pub environment: Option<&'a str>,
-    /// Who the scope is selected for.
+    /// What receives the variables.
     pub consumer: Consumer<'a>,
-    /// Where to detect git facts, when the project defines contexts.
+    /// The project directory, for the git facts.
     pub directory: &'a Path,
 }
 
@@ -84,6 +83,7 @@ pub fn scope_for(request: ScopeRequest<'_>) -> Result<ScopeSelection> {
     let contexts = if definitions.is_empty() {
         Vec::new()
     } else {
+        validate(definitions)?;
         active_contexts(definitions, &Facts::detect(directory), consumer)?
     };
     Ok(ScopeSelection {
@@ -163,7 +163,7 @@ mod tests {
 
     fn pulled<'a>(
         env: &'a HashMap<String, EnvValue>,
-        definitions: &'a HashMap<String, ContextDefinition>,
+        definitions: &'a HashMap<String, When>,
         environment: Option<&'a str>,
     ) -> Pulled<'a> {
         Pulled {
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn no_facts_are_detected_without_a_scoped_value() {
         let values = env(json!({"PLAIN": "p"}));
-        let definitions: HashMap<String, ContextDefinition> =
+        let definitions: HashMap<String, When> =
             serde_json::from_value(json!({"apply": {"consumer": "exec"}})).unwrap();
         let scope = pulled(&values, &definitions, Some("production"))
             .scope()
@@ -240,7 +240,7 @@ mod tests {
         let values = env(json!({
             "URL": {"cuenvScopedVar": true, "default": "d", "apply": "a"},
         }));
-        let definitions: HashMap<String, ContextDefinition> =
+        let definitions: HashMap<String, When> =
             serde_json::from_value(json!({"apply": {"consumer": "exec"}})).unwrap();
         let pulled = pulled(&values, &definitions, None);
         let scope = pulled.scope().unwrap();

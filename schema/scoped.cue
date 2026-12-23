@@ -21,8 +21,7 @@ package schema
 // The value is the one under the active context's key, else the one under the
 // selected environment's key, else `default`. A value with none of them is not
 // delivered, so a variable that exists only in production needs no `default`.
-// Two active contexts that both have a key are an error, as they are for
-// `env.context` today.
+// Two active contexts that both have a key are an error.
 //
 // The `cuenvScopedVar` field marks the struct; it keeps #Scoped from also
 // matching the open #Secret type in the #EnvironmentVariable disjunction.
@@ -35,10 +34,10 @@ package schema
 #Scoped: {
 	cuenvScopedVar: true
 	default?:       #ScopedValue
-	// The fields that make a struct a secret (`resolver`), an environment
-	// variable with policies (`value`, `policies`), a host passthrough or an
-	// output reference (`cuenv...`) are not keys: such a struct is not a
-	// scoped value, and must not unify with this type.
+	// The fields that make a struct a secret (`resolver`), the policy form
+	// removed in 1.0 (`value`, `policies`), a host passthrough or an output
+	// reference (`cuenv...`) are not keys: such a struct is not a scoped
+	// value, and must not unify with this type.
 	[!~"^(default|value|policies|resolver|cuenv.*)$"]: #ScopedValue
 }
 

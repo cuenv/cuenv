@@ -9,9 +9,9 @@ use super::{ExecutorError, tools};
 use crate::affected;
 use crate::affected::ChangedInputs;
 use crate::ir::CachePolicy;
+use crate::provider::ChangedFiles;
 use crate::report::{PipelineStatus, TaskReport, TaskStatus};
-use cuenv_core::context::{TaskEnv, TaskSelection, TaskSelectionOptions, TaskSubject};
-use cuenv_core::environment::{Env, Environment, ScopeSelection};
+use cuenv_core::environment::{EnvValue, Environment, ScopeSelection};
 use cuenv_core::manifest::Project;
 use cuenv_core::tasks::{Task, TaskCacheMode};
 
@@ -21,8 +21,8 @@ use cuenv_task_exec::cache_setup::{
 };
 use cuenv_task_exec::graph_walk::{WalkCallbacks, WalkPolicy};
 use cuenv_task_exec::{
-    ExecutorConfig, ExternalCachePolicy, ProjectExecution, RootProject, ScopeProject, TaskExecutor,
-    TaskIndex, TaskScope,
+    ChangeScope, ExecutorConfig, ExternalCachePolicy, ProjectExecution, RootProject, ScopeProject,
+    TaskExecutor, TaskIndex, TaskScope,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -36,7 +36,8 @@ pub(super) struct PipelineTasksRequest<'request> {
     pub(super) config: &'request Project,
     pub(super) task_names: &'request [String],
     pub(super) environment: Option<&'request str>,
-    pub(super) changed_files: &'request [PathBuf],
+    /// What the run found when it compared with its base.
+    pub(super) changes: &'request ChangedFiles,
     pub(super) task_index: &'request TaskIndex,
     pub(super) cache_policy_override: Option<CachePolicy>,
     pub(super) hook_env: &'request HookEnvironment,
@@ -186,7 +187,7 @@ async fn execute_pipeline_task(request: PipelineTaskRequest<'_>) -> PipelineTask
                 task_name,
                 pipeline.config,
                 ChangedInputs {
-                    files: pipeline.changed_files,
+                    files: pipeline.changes.files(),
                     project_root: &project_root,
                     anchors: pipeline.projects.as_ref(),
                 },
@@ -377,6 +378,7 @@ async fn execute_task_with_deps(
         project_configs: Arc::clone(pipeline.project_configs),
         cache_policy_override: pipeline.cache_policy_override,
         environment: pipeline.environment.map(str::to_string),
+        changes: pipeline.changes.clone(),
     });
 
     let policy = task_walk_policy(WalkPolicy {
@@ -402,11 +404,18 @@ async fn execute_task_with_deps(
     )
     .await?;
 
+    if summary.interrupted {
+        return Err(ExecutorError::Interrupted);
+    }
+    // The first failure, which a failing cleanup after it does not replace.
+    let first_failure = summary
+        .outcomes
+        .iter()
+        .find(|(_, output)| !output.success)
+        .map(|(_, output)| output.clone());
     let mut outputs: HashMap<String, TaskOutput> = summary.outcomes.into_iter().collect();
 
-    if summary.failed > 0
-        && let Some(failed) = outputs.values().find(|o| !o.success).cloned()
-    {
+    if let Some(failed) = first_failure {
         return Ok(failed);
     }
 
@@ -429,6 +438,8 @@ struct PipelineRun {
     /// The environment the run selects. It applies to every project; one
     /// that does not define it uses its base variables.
     environment: Option<String>,
+    /// What the run found when it compared with its base.
+    changes: ChangedFiles,
 }
 
 impl PipelineRun {
@@ -472,7 +483,6 @@ impl PipelineRun {
             config: &owner.project.manifest,
             task_name: &node.name,
             task: &node.task,
-            subject: owner.task,
             project_root,
             cache_policy_override: self.cache_policy_override,
             environment: self.environment.as_deref(),
@@ -484,6 +494,7 @@ impl PipelineRun {
                 project_key: owner.key,
                 cache,
                 withheld_env: &self.caches.withheld_env,
+                changes: &self.changes,
             },
         })
         .await
@@ -516,7 +527,6 @@ pub(super) struct PlannedPipeline<'plan> {
     pub(super) config: &'plan Project,
     /// The pipeline tasks about to run.
     pub(super) task_names: &'plan [String],
-    pub(super) environment: Option<&'plan str>,
     pub(super) projects: &'plan CiProjects,
 }
 
@@ -530,10 +540,9 @@ pub(super) fn pipeline_env_values(
         project_path,
         config,
         task_names,
-        environment,
         projects,
     } = plan;
-    let mut values = project_env_values_in_any_context(config, environment);
+    let mut values = project_env_values_in_any_context(config, Some(task_names));
     // A project whose tasks cannot be indexed fails when its pipeline runs.
     if let Ok(task_index) = TaskIndex::build(&config.tasks) {
         let scope = pipeline_scope(PipelineScope {
@@ -544,45 +553,41 @@ pub(super) fn pipeline_env_values(
             projects,
         });
         for (_, project) in scope.external_projects() {
-            values.extend(project_env_values_in_any_context(
-                &project.manifest,
-                environment,
-            ));
+            values.extend(project_env_values_in_any_context(&project.manifest, None));
         }
     }
     values
 }
 
-/// Every value a project's tasks could see: the selected environment and
-/// each context's variables, whichever contexts turn out to be active. Used
-/// to log in to secret providers before any task runs. Two contexts may set
-/// one variable from different providers, so the values are not merged by
-/// name.
+/// Every value the tasks of a project pull into their own `env`, whichever
+/// environment or context turns out to select it. Used to log in to secret
+/// providers before any task runs. Two keys of one scoped value may hold
+/// secrets of different providers, so every key counts.
 fn project_env_values_in_any_context(
     config: &Project,
-    environment: Option<&str>,
+    tasks: Option<&[String]>,
 ) -> Vec<cuenv_core::environment::EnvValue> {
-    let env_name = selected_environment(environment);
-    let Some(env) = &config.env else {
-        return Vec::new();
-    };
-    let selected = env.select(cuenv_core::environment::EnvSelection {
-        environment: env_name.as_deref(),
-        contexts: &[],
-    });
-    let in_contexts = env.context.iter().flatten().flat_map(|(_, context)| {
-        let overrides = env_name.as_deref().and_then(|name| {
-            context
-                .environment
-                .as_ref()
-                .and_then(|environments| environments.get(name))
-        });
-        context
-            .base
+    let pulled = |task: &Task| {
+        task.env
             .values()
-            .chain(overrides.into_iter().flat_map(HashMap::values))
-    });
-    selected.values().chain(in_contexts).cloned().collect()
+            .filter_map(|value| serde_json::from_value::<EnvValue>(value.clone()).ok())
+            .flat_map(|value| match value {
+                EnvValue::Scoped(scoped) => scoped.values().cloned().map(EnvValue::from).collect(),
+                other => vec![other],
+            })
+            .collect::<Vec<_>>()
+    };
+    match tasks {
+        Some(names) => names
+            .iter()
+            .filter_map(|name| cuenv_core::pulls::find_task(config, name))
+            .flat_map(pulled)
+            .collect(),
+        None => cuenv_core::pulls::leaf_tasks(config)
+            .into_iter()
+            .flat_map(|(_, task)| pulled(task))
+            .collect(),
+    }
 }
 
 /// Where a task that maps inputs is staged.
@@ -600,6 +605,8 @@ struct Staging<'staging> {
     project_key: Option<&'staging str>,
     cache: &'staging ProjectCache,
     withheld_env: &'staging BTreeSet<String>,
+    /// What the run found when it compared with its base.
+    changes: &'staging ChangedFiles,
 }
 
 struct CiTaskRequest<'request> {
@@ -608,9 +615,6 @@ struct CiTaskRequest<'request> {
     /// The task's name in the graph, qualified when it is another project's.
     task_name: &'request str,
     task: &'request Task,
-    /// The task's name within its project, which is what the project's
-    /// contexts and policies match.
-    subject: &'request str,
     project_root: &'request Path,
     cache_policy_override: Option<CachePolicy>,
     environment: Option<&'request str>,
@@ -625,7 +629,6 @@ async fn execute_ci_task(
         config,
         task_name,
         task,
-        subject,
         project_root,
         cache_policy_override,
         environment,
@@ -659,55 +662,18 @@ async fn execute_ci_task(
         );
     }
 
-    // A named context can select variables for one task and not for another,
-    // and so can a variable's policies, so the project variables are
-    // selected for the task that receives them, by its name in its project.
-    let scoped = !config.vars.is_empty() && !config.contexts.is_empty();
-    let task_env = config
-        .env
-        .clone()
-        .or_else(|| scoped.then(Env::default))
-        .map(|env| {
-            TaskSelection::new(TaskSelectionOptions {
-                env,
-                definitions: config.contexts.clone(),
-                environment: env_name.clone(),
-                directory: project_root.to_path_buf(),
-                scoped,
-            })
-        })
-        .transpose()
-        .and_then(|selection| {
-            selection
-                .map(|selection| selection.for_task(TaskSubject::of(subject, task)))
-                .transpose()
-        })
-        .map_err(|e| ExecutorError::Compilation(e.to_string()))?;
-    // A scoped value the task pulls is selected with the same environment and
-    // contexts.
-    let scope = ScopeSelection {
-        environment: env_name.clone(),
-        contexts: task_env
-            .as_ref()
-            .map_or_default(|task_env| task_env.key().contexts.clone()),
-    };
-    let variables = task_env.as_ref().map_or_default(TaskEnv::variables);
-    let (resolved, secrets) = Environment::resolve_all_withheld(&variables, staging.withheld_env)
-        .await
-        .map_err(|e| ExecutorError::Compilation(format!("Secret resolution failed: {e}")))?;
-    cuenv_events::register_secrets(secrets);
-
-    // Preserve secret provenance so cached CI tasks fingerprint project
-    // credentials instead of persisting raw secret values in Command blobs.
-    let secret_var_names: BTreeSet<String> = variables
-        .iter()
-        .filter(|(_, value)| value.is_secret())
-        .map(|(name, _)| name.clone())
-        .collect();
+    // A scoped value the task pulls is selected with the selected environment
+    // and the contexts active for a task.
+    let scope = cuenv_core::context::scope_for(cuenv_core::context::ScopeRequest {
+        definitions: &config.contexts,
+        environment: env_name.as_deref(),
+        consumer: cuenv_core::context::Consumer::Task,
+        directory: project_root,
+    })
+    .map_err(|e| ExecutorError::Compilation(e.to_string()))?;
 
     let mut env: BTreeMap<String, String> = hook_env.clone();
     env.extend(runtime_env);
-    env.extend(resolved);
     // Every CI task runs through `TaskExecutor`, as it does under `cuenv task`,
     // so timeouts, retries, process-group cleanup, hermetic environments and
     // the cache behave the same way in both. A task whose cache mode is
@@ -717,7 +683,6 @@ async fn execute_ci_task(
         task_name,
         task,
         env,
-        secret_var_names,
         cache_mode: effective_ci_cache_mode(task, cache_policy_override),
         scope,
         config,
@@ -767,13 +732,29 @@ fn intersect_cache_modes(left: TaskCacheMode, right: TaskCacheMode) -> TaskCache
     }
 }
 
+/// What the run changed, for a task that takes the changed files as arguments;
+/// nothing is read for one that does not.
+///
+/// A run without a base compared nothing, so such an argument lists every
+/// input the filter matches, as it does for `cuenv task` without `--affected`.
+fn change_scope(task: &Task, project_root: &Path, changes: &ChangedFiles) -> ChangeScope {
+    if !cuenv_task_exec::has_changed_files(&task.args) {
+        return ChangeScope::Unknown;
+    }
+    match changes {
+        ChangedFiles::Compared(files) => ChangeScope::compared(
+            affected::CheckoutFrame::around(project_root).root(),
+            files.iter().cloned(),
+        ),
+        ChangedFiles::NoBase(_) => ChangeScope::Unknown,
+    }
+}
+
 struct StagedTask<'staged> {
     task_name: &'staged str,
     task: &'staged Task,
     /// The environment the task would run with in the checkout.
     env: BTreeMap<String, String>,
-    /// Variable names whose values came from secret resolution.
-    secret_var_names: BTreeSet<String>,
     /// Cache permissions after applying the CI policy.
     cache_mode: TaskCacheMode,
     /// What scoped values the task pulls are selected with.
@@ -789,7 +770,6 @@ async fn execute_staged(staged: StagedTask<'_>) -> std::result::Result<TaskOutpu
         task_name,
         task,
         env,
-        secret_var_names,
         cache_mode,
         scope,
         config,
@@ -798,11 +778,7 @@ async fn execute_staged(staged: StagedTask<'_>) -> std::result::Result<TaskOutpu
     let mut environment = Environment::new();
     environment.set_scope(scope);
     for (name, value) in env {
-        if secret_var_names.contains(&name) {
-            environment.set_secret(name, value);
-        } else {
-            environment.set(name, value);
-        }
+        environment.set(name, value);
     }
     environment.withhold(staging.withheld_env.iter().cloned());
 
@@ -857,6 +833,7 @@ async fn execute_staged(staged: StagedTask<'_>) -> std::result::Result<TaskOutpu
         cue_module_root: execution.cue_module_root.clone(),
         cache,
         sandbox_hasher_root: Some(staging.workspace_root.to_path_buf()),
+        changed_files: change_scope(task, staging.project_root, staging.changes),
         external_projects: staging
             .project_key
             .map(|key| (key.to_string(), execution))
@@ -896,7 +873,6 @@ mod tests {
             config: project,
             task_name: name,
             task,
-            subject: name,
             project_root: directory,
             cache_policy_override: None,
             environment: None,
@@ -908,6 +884,7 @@ mod tests {
                 project_key: None,
                 cache: &OnceCell::new(),
                 withheld_env: &BTreeSet::new(),
+                changes: &ChangedFiles::Compared(Vec::new()),
             },
         })
         .await
@@ -1225,6 +1202,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_task_is_given_the_files_the_run_changed_that_it_declares() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        for name in ["a.ts", "b.ts", "c.md"] {
+            std::fs::write(directory.path().join(name), name).expect("write input");
+        }
+        let lint = cuenv_core::tasks::ChangedFilesArg {
+            filter: vec!["*.ts".to_string()],
+        };
+        let project = project_with_task(
+            "lint",
+            serde_json::json!({
+                "command": "echo",
+                "args": [lint.to_placeholder()],
+                "inputs": ["*.ts", "*.md"],
+                "hermetic": false,
+            }),
+        );
+        let task = project.tasks["lint"].as_task().expect("a task");
+        let run = |changes: ChangedFiles| {
+            let (project, directory) = (&project, directory.path());
+            async move {
+                execute_ci_task(CiTaskRequest {
+                    config: project,
+                    task_name: "lint",
+                    task,
+                    project_root: directory,
+                    cache_policy_override: None,
+                    environment: None,
+                    hook_env: &BTreeMap::new(),
+                    staging: Staging {
+                        project_root: directory,
+                        module_root: directory,
+                        workspace_root: directory,
+                        project_key: None,
+                        cache: &OnceCell::new(),
+                        withheld_env: &BTreeSet::new(),
+                        changes: &changes,
+                    },
+                })
+                .await
+                .expect("task runs")
+            }
+        };
+
+        let compared = run(ChangedFiles::Compared(vec![
+            PathBuf::from("b.ts"),
+            PathBuf::from("c.md"),
+        ]))
+        .await;
+        assert_eq!(compared.stdout.trim(), "b.ts");
+
+        // Nothing was compared, so every input the filter matches counts.
+        let no_base = run(ChangedFiles::NoBase(crate::provider::NoBase::new(
+            "tag push",
+        )))
+        .await;
+        assert_eq!(no_base.stdout.trim(), "a.ts b.ts");
+    }
+
+    #[tokio::test]
     async fn a_step_of_a_sequence_runs_under_its_graph_name() {
         // A graph names the steps of a sequence `name[index]`. The step is
         // compiled from the node itself, not looked up by that name.
@@ -1239,7 +1276,6 @@ mod tests {
             config: &project,
             task_name: "release[0]",
             task,
-            subject: "release[0]",
             project_root: directory.path(),
             cache_policy_override: None,
             environment: None,
@@ -1251,6 +1287,7 @@ mod tests {
                 project_key: None,
                 cache: &OnceCell::new(),
                 withheld_env: &BTreeSet::new(),
+                changes: &ChangedFiles::Compared(Vec::new()),
             },
         })
         .await
@@ -1284,11 +1321,15 @@ mod tests {
             "app/env.cue",
             "package cuenv\nimport content \"test.example/m/content:cuenv\"\nname: \"app\"\n_content: content\n",
         );
-        let project = |name: &str, value: &str, tasks: serde_json::Value| {
+        let project = |name: &str, value: &str, mut tasks: serde_json::Value| {
             std::fs::create_dir_all(root.join(name)).expect("directory");
+            // Every task pulls the project's `VALUE`.
+            for task in tasks.as_object_mut().expect("tasks").values_mut() {
+                task["env"] = serde_json::json!({"VALUE": value});
+            }
             let project: Project = serde_json::from_value(serde_json::json!({
                 "name": name,
-                "env": {"VALUE": value},
+                "vars": {"VALUE": value},
                 "tasks": tasks,
             }))
             .expect("project");
@@ -1330,7 +1371,6 @@ mod tests {
                 project_path: &app.0,
                 config: &app.1,
                 task_names: &[task.to_string()],
-                environment: None,
                 projects: &projects,
             })
             .iter()

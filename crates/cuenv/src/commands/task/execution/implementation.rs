@@ -15,13 +15,15 @@ use cuenv_core::{OutputCapture, Result};
 use cuenv_task_exec::cache::TaskCacheConfig;
 use cuenv_task_exec::executor::TASK_FAILURE_SNIPPET_LINES;
 use cuenv_task_exec::{
-    ExecutorConfig, ProjectExecution, TaskEnvironments, TaskExecutor, TaskGraph, TaskScope,
+    ChangeScope, ExecutorConfig, ProjectExecution, TaskEnvironments, TaskExecutor, TaskGraph,
+    TaskScope,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::super::graph_view::GraphView;
 use super::context::{TaskExecutionContext, TaskExecutionInput};
 use super::environments::{
     ProjectEnvironmentSpec, ProjectTaskEnvironments, RunEnvironments, RunTaskEnvironments,
@@ -90,6 +92,12 @@ pub(in crate::commands::task) async fn execute_task_impl(
         return Ok(output);
     }
 
+    if input.graph.is_some() && input.lists_tasks() {
+        return Err(cuenv_core::Error::configuration(
+            "--graph needs a task name, --label or --affected",
+        ));
+    }
+
     if let Some(output) = listing::maybe_render_task_list(&input, &context)? {
         return Ok(output);
     }
@@ -101,11 +109,25 @@ pub(in crate::commands::task) async fn execute_task_impl(
     let Some(resolution) =
         selection::resolve_task_selection(&input, &context, &normalized_labels).await?
     else {
+        if let Some(options) = input.graph {
+            return Ok(super::graph::drawing(&GraphView::default(), options));
+        }
         if input.dry_run.is_dry_run() {
             return export_task_graph(&TaskGraph::new());
         }
         return Ok("No affected tasks to run".to_string());
     };
+
+    // Draw the graph without running anything.
+    if let Some(options) = input.graph {
+        return super::graph::draw_task_graph(super::graph::GraphRequest {
+            input: &input,
+            context: &context,
+            resolution: &resolution,
+            options,
+        })
+        .await;
+    }
 
     let task_graph = build_execution_graph(&input, &resolution)?;
 
@@ -137,6 +159,13 @@ fn build_execution_graph(
         let mut task_graph = TaskGraph::new();
         if let Some(TaskNode::Task(task)) = resolution.scope.local().get(root) {
             task_graph.add_task(root, (**task).clone())?;
+            // What the task cleans up after is its own business, not a
+            // dependency an orchestrator ran: the run still ends with it.
+            for cleanup in task.cleanup_names() {
+                if let Some(TaskNode::Task(cleanup_task)) = resolution.scope.node(cleanup) {
+                    task_graph.add_task(cleanup, (**cleanup_task).clone())?;
+                }
+            }
         }
         task_graph.add_output_ref_deps(resolution.scope.output_ref_deps(), &resolution.scope)?;
         task_graph
@@ -166,7 +195,6 @@ async fn prepare_task_runtime(
     context: &TaskExecutionContext,
     resolution: &TaskResolution,
 ) -> Result<PreparedTaskRuntime> {
-    let requested = resolution.display_name.as_str();
     let withheld_env: BTreeSet<String> = std::iter::once(&context.manifest)
         .chain(
             resolution
@@ -197,18 +225,11 @@ async fn prepare_task_runtime(
         withheld_env: &withheld_env,
     })
     .await?;
-    let requested_env = match &resolution.node {
-        TaskNode::Task(task) => own.task_env(requested, task)?,
-        _ => own.group_env(requested)?,
-    };
-    let mut env = own.environment(requested_env.as_ref()).await?;
+    let mut env = own.environment();
     env.withhold(withheld_env.iter().cloned());
 
     let environments = RunTaskEnvironments::new(RunEnvironments {
         own,
-        shared: requested_env
-            .as_ref()
-            .map_or_default(|env| env.key().clone()),
         scope: &resolution.scope,
         environment: input.environment,
     });
@@ -290,12 +311,29 @@ struct TaskRunRequest<'execution, 'input> {
     runtime: PreparedTaskRuntime,
 }
 
+/// What the run changed, when a task of the graph takes the changed files as
+/// arguments and the run compares with a base (`--affected`). Nothing is
+/// compared otherwise, so a project without such a task pays nothing.
+async fn changed_files_for(request: &TaskRunRequest<'_, '_>) -> Result<ChangeScope> {
+    let uses_changed_files = request
+        .task_graph
+        .inner()
+        .iter_nodes()
+        .any(|(_, node)| cuenv_task_exec::has_changed_files(&node.task.args));
+    if !uses_changed_files || !request.input.affected.is_affected() {
+        return Ok(ChangeScope::Unknown);
+    }
+    super::affected::changed_scope(request.context, request.input.affected.base_ref()).await
+}
+
 async fn execute_resolved_task(request: TaskRunRequest<'_, '_>) -> Result<String> {
+    let changed_files = changed_files_for(&request).await?;
     let executor_config = task_executor_config(&TaskExecutorConfigSpec {
         input: request.input,
         context: request.context,
         runtime: &request.runtime,
         capture_output: request.input.capture_output,
+        changed_files: &changed_files,
     });
     let executor = TaskExecutor::new(executor_config);
 
@@ -305,6 +343,7 @@ async fn execute_resolved_task(request: TaskRunRequest<'_, '_>) -> Result<String
             context: request.context,
             runtime: &request.runtime,
             capture_output: OutputCapture::Capture,
+            changed_files: &changed_files,
         });
         let tui_executor = TaskExecutor::new(tui_config);
 
@@ -356,6 +395,7 @@ struct TaskExecutorConfigSpec<'execution, 'input> {
     context: &'execution TaskExecutionContext,
     runtime: &'execution PreparedTaskRuntime,
     capture_output: OutputCapture,
+    changed_files: &'execution ChangeScope,
 }
 
 fn task_executor_config(spec: &TaskExecutorConfigSpec<'_, '_>) -> ExecutorConfig {
@@ -371,5 +411,6 @@ fn task_executor_config(spec: &TaskExecutorConfigSpec<'_, '_>) -> ExecutorConfig
         cache: spec.runtime.cache.clone(),
         sandbox_hasher_root: Some(projects::workspace_root(&spec.context.project_root)),
         external_projects: spec.runtime.external_projects.clone(),
+        changed_files: spec.changed_files.clone(),
     }
 }

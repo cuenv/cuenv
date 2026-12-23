@@ -166,183 +166,53 @@ fn test_pipeline_provider_config_inherits_unowned_global_field() {
     );
 }
 
-#[test]
-fn test_value_has_provider_interpolated_with_exec_secret() {
-    use cuenv_core::environment::{EnvPart, EnvValue};
-    use cuenv_manifest::secrets::Secret;
-
-    let secret = Secret::new("echo".to_string(), vec!["test".to_string()]);
-    let parts = vec![
-        EnvPart::Literal("prefix-".to_string()),
-        EnvPart::Secret(secret),
-    ];
-    let value = EnvValue::Interpolated(parts);
-
-    // exec secret should NOT match onepassword provider
-    assert!(!Compiler::value_has_provider(
-        &value,
-        &["onepassword".to_string()]
-    ));
+fn provides(value: &serde_json::Value, provider: &str) -> bool {
+    Compiler::json_has_provider(value, &[provider.to_string()])
 }
 
 #[test]
-fn test_value_has_provider_interpolated_with_onepassword_secret() {
-    use cuenv_core::environment::{EnvPart, EnvValue};
-    use cuenv_manifest::secrets::Secret;
-
-    let secret = Secret::onepassword("op://vault/item/field");
-    let parts = vec![
-        EnvPart::Literal("prefix-".to_string()),
-        EnvPart::Secret(secret),
-    ];
-    let value = EnvValue::Interpolated(parts);
-
-    // onepassword secret SHOULD match onepassword provider
-    assert!(Compiler::value_has_provider(
-        &value,
-        &["onepassword".to_string()]
-    ));
+fn test_json_has_provider_exec_secret_is_not_onepassword() {
+    let value =
+        serde_json::json!(["prefix-", {"resolver": "exec", "command": "echo", "args": ["test"]}]);
+    assert!(!provides(&value, "onepassword"));
+    assert!(provides(&value, "exec"));
 }
 
 #[test]
-fn test_value_has_provider_with_infisical_secret() {
-    use cuenv_core::environment::EnvValue;
-    use cuenv_manifest::secrets::Secret;
-    use serde_json::json;
-    use std::collections::HashMap;
+fn test_json_has_provider_onepassword_secret() {
+    let value =
+        serde_json::json!(["prefix-", {"resolver": "onepassword", "ref": "op://vault/item/field"}]);
+    assert!(provides(&value, "onepassword"));
+}
 
-    let mut extra = HashMap::new();
-    extra.insert("projectId".to_string(), json!("project"));
-    extra.insert("environment".to_string(), json!("prod"));
-    extra.insert("secretName".to_string(), json!("API_KEY"));
-    let value = EnvValue::Secret(Secret {
-        resolver: "infisical".to_string(),
-        command: String::new(),
-        args: Vec::new(),
-        op_ref: None,
-        extra,
+#[test]
+fn test_json_has_provider_infisical_secret() {
+    let value = serde_json::json!({
+        "resolver": "infisical",
+        "projectId": "project",
+        "environment": "prod",
+        "secretName": "API_KEY",
     });
-
-    assert!(Compiler::value_has_provider(
-        &value,
-        &["infisical".to_string()]
-    ));
-    assert!(!Compiler::value_has_provider(
-        &value,
-        &["onepassword".to_string()]
-    ));
+    assert!(provides(&value, "infisical"));
+    assert!(!provides(&value, "onepassword"));
 }
 
 #[test]
-fn test_value_has_provider_with_policies_infisical_secret() {
-    use cuenv_core::environment::{EnvValue, EnvValueSimple, EnvVarWithPolicies};
-    use cuenv_manifest::secrets::Secret;
-    use serde_json::json;
-    use std::collections::HashMap;
-
-    let mut extra = HashMap::new();
-    extra.insert("projectId".to_string(), json!("project"));
-    extra.insert("environment".to_string(), json!("prod"));
-    extra.insert("secretName".to_string(), json!("API_KEY"));
-    let value = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::Secret(Secret {
-            resolver: "infisical".to_string(),
-            command: String::new(),
-            args: Vec::new(),
-            op_ref: None,
-            extra,
-        }),
-        policies: None,
-    });
-
-    assert!(Compiler::value_has_provider(
-        &value,
-        &["infisical".to_string()]
-    ));
+fn test_json_has_provider_only_literals() {
+    let value = serde_json::json!(["hello", "world"]);
+    assert!(!provides(&value, "onepassword"));
 }
 
 #[test]
-fn test_value_has_provider_interpolated_only_literals() {
-    use cuenv_core::environment::{EnvPart, EnvValue};
-
-    let parts = vec![
-        EnvPart::Literal("hello".to_string()),
-        EnvPart::Literal("world".to_string()),
-    ];
-    let value = EnvValue::Interpolated(parts);
-
-    // No secrets = no provider match
-    assert!(!Compiler::value_has_provider(
-        &value,
-        &["onepassword".to_string()]
-    ));
+fn test_json_has_provider_op_uri_in_literal() {
+    // A literal holding an op:// reference needs the 1Password login.
+    let value = serde_json::json!(["op://vault/item/field", "-suffix"]);
+    assert!(provides(&value, "onepassword"));
 }
 
 #[test]
-fn test_value_has_provider_interpolated_with_op_uri_in_literal() {
-    use cuenv_core::environment::{EnvPart, EnvValue};
-
-    // A literal string containing op:// should match onepassword provider
-    let parts = vec![
-        EnvPart::Literal("op://vault/item/field".to_string()),
-        EnvPart::Literal("-suffix".to_string()),
-    ];
-    let value = EnvValue::Interpolated(parts);
-
-    assert!(Compiler::value_has_provider(
-        &value,
-        &["onepassword".to_string()]
-    ));
-}
-
-#[test]
-fn test_value_has_provider_with_policies_interpolated() {
-    use cuenv_core::environment::{EnvPart, EnvValue, EnvValueSimple, EnvVarWithPolicies};
-    use cuenv_manifest::secrets::Secret;
-
-    let secret = Secret::onepassword("op://vault/item/field");
-    let parts = vec![
-        EnvPart::Literal("prefix-".to_string()),
-        EnvPart::Secret(secret),
-    ];
-
-    let value = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::Interpolated(parts),
-        policies: None,
-    });
-
-    assert!(Compiler::value_has_provider(
-        &value,
-        &["onepassword".to_string()]
-    ));
-}
-
-#[test]
-fn test_parts_have_provider_op_uri_in_literal() {
-    use cuenv_core::environment::EnvPart;
-
-    let parts = vec![
-        EnvPart::Literal("prefix-".to_string()),
-        EnvPart::Literal("op://vault/item/password".to_string()),
-    ];
-
-    // op:// URI in literal should match onepassword
-    assert!(Compiler::parts_have_provider(
-        &parts,
-        &["onepassword".to_string()]
-    ));
-}
-
-#[test]
-fn test_parts_have_provider_op_uri_not_matching_other_providers() {
-    use cuenv_core::environment::EnvPart;
-
-    let parts = vec![EnvPart::Literal("op://vault/item/password".to_string())];
-
-    // op:// should NOT match other providers like "aws" or "vault"
-    assert!(!Compiler::parts_have_provider(&parts, &["aws".to_string()]));
-    assert!(!Compiler::parts_have_provider(
-        &parts,
-        &["vault".to_string()]
-    ));
+fn test_json_has_provider_op_uri_does_not_match_other_providers() {
+    let value = serde_json::json!(["op://vault/item/password"]);
+    assert!(!provides(&value, "aws"));
+    assert!(!provides(&value, "vault"));
 }

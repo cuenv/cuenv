@@ -4,7 +4,7 @@ use crate::ir::{
     TaskCondition,
 };
 use cuenv_core::ci::{Contributor, ContributorTask, SecretRef, TaskCondition as CueTaskCondition};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CachixSettings {
@@ -198,97 +198,76 @@ impl Compiler {
         }
     }
 
-    /// Check if the pipeline's variables (the selected environment, or the
-    /// base variables when the pipeline names none) use any of the specified
-    /// secrets providers, or, for an infrastructure workflow, the project's
-    /// infrastructure configuration does.
+    /// Check if a task of the pipeline pulls a secret of one of the specified
+    /// secrets providers into its own `env`, or, for an infrastructure
+    /// workflow, if the project's infrastructure configuration does.
     ///
     /// A project pipeline runs tasks and an infrastructure workflow runs an
-    /// infrastructure action, so only contexts that can be active for that
-    /// consumer count: a project's pipelines never log in for the secrets its
-    /// infrastructure plans read.
+    /// infrastructure action, so a project's pipelines never log in for the
+    /// secrets its infrastructure plans read.
     fn has_secrets_provider(&self, providers: &[String], ir: &IntermediateRepresentation) -> bool {
-        let consumer = if self.options.infrastructure {
-            "infrastructure"
-        } else {
-            "task"
-        };
-        let contexts = &self.project.contexts;
-        let env_has_provider = self.project.env.as_ref().is_some_and(|env| {
-            let pipeline_environment = ir.pipeline.environment.as_deref();
-            let env_vars = pipeline_environment
-                .map_or_else(|| env.base.clone(), |name| env.for_environment(name));
-            // A context's variables count whichever contexts turn out to be
-            // active: the job has to be able to log in for any of them. Its
-            // environment-specific variables count only for the pipeline's
-            // environment, as they can be set for no other.
-            let context_values = env
-                .context
-                .iter()
-                .flatten()
-                .filter(|(name, _)| {
-                    contexts.get(*name).is_none_or(|definition| {
-                        cuenv_core::context::can_be_active_for(definition, consumer)
-                    })
-                })
-                .flat_map(move |(_, context)| {
-                    context.base.values().chain(
-                        pipeline_environment
-                            .and_then(|name| context.environment.as_ref()?.get(name))
-                            .into_iter()
-                            .flat_map(HashMap::values),
+        let environment = ir.pipeline.environment.as_deref();
+        if self.options.infrastructure {
+            return self
+                .project
+                .infrastructure
+                .as_ref()
+                .is_some_and(|infrastructure| {
+                    self.scoped_json_has_provider(
+                        infrastructure,
+                        providers,
+                        "infrastructure",
+                        environment,
                     )
                 });
-            env_vars
-                .values()
-                .chain(context_values)
-                .any(|value| Self::value_has_provider(value, providers))
-        });
-        env_has_provider
-            || !self.options.infrastructure && self.pulled_task_env_has_provider(providers, ir)
-            || self.options.infrastructure
-                && self
-                    .project
-                    .infrastructure
-                    .as_ref()
-                    .is_some_and(|infrastructure| {
-                        Self::json_has_provider(infrastructure, providers)
-                    })
-    }
-
-    /// Check if a task of the pipeline pulls a secret of one of the
-    /// providers into its own `env`.
-    ///
-    /// A scoped value counts through its `default`, the key of the
-    /// pipeline's environment and the keys of the contexts that can be active
-    /// for a task: the job has to be able to log in for any of them, and for
-    /// no other environment's key.
-    fn pulled_task_env_has_provider(
-        &self,
-        providers: &[String],
-        ir: &IntermediateRepresentation,
-    ) -> bool {
-        let environment = ir.pipeline.environment.as_deref();
+        }
         ir.tasks
             .iter()
             .filter_map(|task| cuenv_core::pulls::find_task(&self.project, &task.id))
             .flat_map(|task| task.env.values())
-            .any(|value| {
-                let Some(fields) = value
-                    .as_object()
-                    .filter(|fields| fields.contains_key("cuenvScopedVar"))
-                else {
-                    return Self::json_has_provider(value, providers);
-                };
+            .any(|value| self.scoped_json_has_provider(value, providers, "task", environment))
+    }
+
+    /// Check if a raw configuration value holds a secret of one of the
+    /// providers.
+    ///
+    /// A scoped value counts through its `default`, the key of the
+    /// pipeline's environment and the keys of the contexts that can be active
+    /// for `consumer`: the job has to be able to log in for any of them, and
+    /// for no other environment's key, nor a context that cannot be active
+    /// for the consumer.
+    fn scoped_json_has_provider(
+        &self,
+        value: &serde_json::Value,
+        providers: &[String],
+        consumer: &str,
+        environment: Option<&str>,
+    ) -> bool {
+        match value {
+            serde_json::Value::Array(items) => items
+                .iter()
+                .any(|item| self.scoped_json_has_provider(item, providers, consumer, environment)),
+            serde_json::Value::Object(fields) if fields.contains_key("cuenvScopedVar") => {
                 fields.iter().any(|(key, arm)| {
                     let counts = key == "default"
                         || Some(key.as_str()) == environment
                         || self.project.contexts.get(key).is_some_and(|definition| {
-                            cuenv_core::context::can_be_active_for(definition, "task")
+                            cuenv_core::context::can_be_active_for(definition, consumer)
                         });
-                    counts && Self::json_has_provider(arm, providers)
+                    counts && self.scoped_json_has_provider(arm, providers, consumer, environment)
                 })
-            })
+            }
+            serde_json::Value::Object(fields) => {
+                fields
+                    .get("resolver")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|resolver| providers.iter().any(|p| p == resolver))
+                    || fields.values().any(|item| {
+                        self.scoped_json_has_provider(item, providers, consumer, environment)
+                    })
+            }
+            _ => Self::json_has_provider(value, providers),
+        }
     }
 
     /// Check if a raw configuration value holds a secret (`{resolver: ...}`)
@@ -312,50 +291,6 @@ impl Compiler {
             }
             _ => false,
         }
-    }
-
-    /// Check if an `EnvValue` uses any of the specified secret providers.
-    pub(super) fn value_has_provider(
-        value: &cuenv_core::environment::EnvValue,
-        providers: &[String],
-    ) -> bool {
-        use cuenv_core::environment::{EnvValue, EnvValueSimple};
-
-        match value {
-            EnvValue::String(s)
-                if providers.iter().any(|p| p == "onepassword") && s.starts_with("op://") =>
-            {
-                true
-            }
-            EnvValue::Secret(secret) => providers.iter().any(|p| p == &secret.resolver),
-            EnvValue::Interpolated(parts) => Self::parts_have_provider(parts, providers),
-            EnvValue::WithPolicies(wp) => match &wp.value {
-                EnvValueSimple::Secret(secret) => providers.iter().any(|p| p == &secret.resolver),
-                EnvValueSimple::String(s)
-                    if providers.iter().any(|p| p == "onepassword") && s.starts_with("op://") =>
-                {
-                    true
-                }
-                EnvValueSimple::Interpolated(parts) => Self::parts_have_provider(parts, providers),
-                _ => false,
-            },
-            _ => false,
-        }
-    }
-
-    /// Check if any part in an interpolated array uses one of the specified providers.
-    pub(super) fn parts_have_provider(
-        parts: &[cuenv_core::environment::EnvPart],
-        providers: &[String],
-    ) -> bool {
-        use cuenv_core::environment::EnvPart;
-
-        parts.iter().any(|part| match part {
-            EnvPart::Secret(secret) => providers.iter().any(|p| p == &secret.resolver),
-            EnvPart::Literal(s) => {
-                providers.iter().any(|p| p == "onepassword") && s.contains("op://")
-            }
-        })
     }
 
     /// Check if any of the specified provider config paths are set.
@@ -655,6 +590,7 @@ impl Compiler {
             github_job: None,
             provider_hints,
             external_dependencies: Vec::new(),
+            cleanup: Vec::new(),
         }
     }
 

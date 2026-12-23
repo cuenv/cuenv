@@ -427,6 +427,9 @@ impl TaskScope {
                 survey
                     .declared
                     .extend(projects_in_dependencies(&task.depends_on));
+                survey
+                    .declared
+                    .extend(projects_in_dependencies(&task.cleanup));
                 // A task output of another project is also a dependency, so
                 // its project is among those above.
                 survey.outputs.extend(
@@ -906,11 +909,16 @@ fn projects_in_dependencies(dependencies: &[crate::TaskDependency]) -> Vec<Strin
         .collect()
 }
 
-/// The names a graph follows from the node called `name`: its dependencies,
-/// or the children of a group or sequence.
+/// The names a graph follows from the node called `name`: its dependencies
+/// and the tasks that clean up after it, or the children of a group or
+/// sequence.
 fn next_names(node: &TaskNode, name: &str) -> Vec<String> {
     match node.resolution(name) {
-        TaskResolution::Single(task) => task.dependency_names().map(str::to_string).collect(),
+        TaskResolution::Single(task) => task
+            .dependency_names()
+            .chain(task.cleanup_names())
+            .map(str::to_string)
+            .collect(),
         TaskResolution::Sequential { children } => children,
         TaskResolution::Parallel {
             mut children,
@@ -990,6 +998,7 @@ impl Rewrite<'_> {
             source: source.as_ref(),
         };
         self.dependencies(binding, &mut task.depends_on);
+        self.dependencies(binding, &mut task.cleanup);
         let mut inputs = Vec::with_capacity(task.inputs.len());
         for input in std::mem::take(&mut task.inputs) {
             match input {

@@ -365,6 +365,10 @@ verifier with arbitrary bytes in the nightly `cuenv-fuzz` workflow.
    crates that set their own `version` instead of `version.workspace = true`,
    such as the `rscue-*` crates, keep it: `prepare` does not bump them and
    `check` does not require them to match.
+   `prepare` also writes the "Deprecations" section of the notes from
+   `docs/releases/unreleased.md` and takes a new copy of the stable fixtures
+   (`tests/schema-compat/testdata/released/`), the baseline `ci.schema-compat`
+   holds the next releases to (see [Stability](/reference/stability/)).
 2. Run `cuenv release check` on the merge commit. It requires `cuenv-ci`,
    `cuenv-darwin` and `cuenv-arm` to have passed on `main`, because pull
    requests run neither macOS nor ARM jobs, and checks that the versions agree

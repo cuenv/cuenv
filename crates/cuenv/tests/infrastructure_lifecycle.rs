@@ -188,11 +188,8 @@ impl Lifecycle {
     }
 
     /// A project whose `dev` infrastructure environment has a provider that
-    /// records the secret it was given, and an `env.environment.dev` exec
-    /// secret released to that provider by `allowInfrastructure`.
-    ///
-    /// The variable uses the bare `{value, policies}` form the documentation
-    /// teaches, so this test also proves that form reaches a provider.
+    /// records the secret it was given, and an exec secret scoped to the
+    /// `dev` environment that `infrastructure.env` pulls for that provider.
     fn with_environment_secret(
         provider: &Path,
         backend: &TursoConfiguration,
@@ -224,12 +221,14 @@ schema.#Project
 
 name: {project}
 
-env: environment: dev: {SECRET_VARIABLE}: {{
-	value: schema.#ExecSecret & {{command: {command}}}
-	policies: [{{allowInfrastructure: ["plan", "apply", "destroy"]}}]
+environments: dev: {{}}
+
+vars: {SECRET_VARIABLE}: schema.#Scoped & {{
+	dev: schema.#ExecSecret & {{command: {command}}}
 }}
 
 infrastructure: {{
+	env: {SECRET_VARIABLE}: vars.{SECRET_VARIABLE}
 	state: turso: {{url: {url}, token: {{cuenvPassthrough: true, name: "TURSO_AUTH_TOKEN"}}}}
 	environments: dev: {{
 		providers: random: {{source: "hashicorp/random", path: {wrapper}}}
@@ -810,9 +809,10 @@ schema.#Project
 
 name: {project}
 
-env: SOME_TOKEN: schema.#ExecSecret & {{command: {secret}}}
+vars: SOME_TOKEN: schema.#ExecSecret & {{command: {secret}}}
 
 infrastructure: {{
+	env: SOME_TOKEN: vars.SOME_TOKEN
 	state: turso: {{url: {url}, token: {{cuenvPassthrough: true, name: "TURSO_AUTH_TOKEN"}}}}
 	providers: random: {{source: "hashicorp/random", path: {provider}}}
 	resources: pet: {{type: "random_pet", configuration: {{length: 2, separator: "-"}}}}

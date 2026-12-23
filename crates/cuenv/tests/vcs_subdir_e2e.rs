@@ -96,9 +96,9 @@ fn create_example_target_repo(source: &Path) -> TestResult<TempDir> {
     // declares no PATH gets the fixed /usr/local/bin:/usr/bin:/bin, which
     // holds no tools inside a strict Nix build sandbox, so the project
     // declares the test's own PATH, as the docs tell a project to do.
-    example.push_str("\nenv: PATH: \"");
+    example.push_str("\nvars: PATH: \"");
     example.push_str(&cue_string(&std::env::var("PATH").unwrap_or_default()));
-    example.push_str("\"\n");
+    example.push_str("\"\ntasks: inspect: env: PATH: vars.PATH\n");
     fs::write(target.path().join("env.cue"), example)?;
     Ok(target)
 }

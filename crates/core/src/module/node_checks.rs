@@ -273,6 +273,19 @@ fn remove_marked(value: &mut Value) {
     }
 }
 
+/// One entry of a reference field of a task: `dependsOn[0]`, `cleanup[1]`.
+#[derive(Clone, Copy)]
+struct Entry<'field> {
+    field: &'field str,
+    index: usize,
+}
+
+impl std::fmt::Display for Entry<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}[{}]", self.field, self.index)
+    }
+}
+
 /// What reads the inputs being checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reader {
@@ -430,7 +443,8 @@ impl InputChecks<'_> {
             "`{input}` leaves the project directory, and `..` inputs are no longer read: \
              {rewrite}. Built files of another project are read through \
              `<pkg>.tasks.<name>.outputFiles`. On a schema that does not offer these \
-             references yet, run `cue mod get github.com/cuenv/cuenv@latest` first"
+             references yet, run `cue mod get github.com/cuenv/cuenv@v1` first and delete the old \
+             `github.com/cuenv/cuenv@v0` line from `deps` in cue.mod/module.cue"
         )
     }
 
@@ -471,37 +485,52 @@ impl InputChecks<'_> {
     }
 }
 
+/// The fields of a task or group that list the tasks it refers to: every
+/// one has its entries named by their stamps. A task also lists the tasks
+/// that clean up after it; a group, whose children may be called `cleanup`,
+/// does not.
+fn reference_fields(object: &Map<String, Value>) -> Vec<&'static str> {
+    let mut fields = vec!["dependsOn"];
+    let is_task = object.contains_key("command") || object.contains_key("script");
+    if is_task && matches!(object.get("cleanup"), Some(Value::Array(_))) {
+        fields.push("cleanup");
+    }
+    fields
+}
+
 /// Remove the dependencies of a task or group that no rule could name, and
 /// say why each one was removed.
 fn unnamed_dependencies(object: &mut Map<String, Value>) -> Vec<String> {
-    let Some(Value::Array(entries)) = object.get_mut("dependsOn") else {
-        return Vec::new();
-    };
     let mut problems = Vec::new();
-    let mut index = 0;
-    entries.retain(|entry| {
-        let named = match entry {
-            Value::Object(fields) => fields
-                .get("_name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| !name.is_empty()),
-            Value::String(name) => !name.is_empty(),
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => false,
+    for field in reference_fields(object) {
+        let Some(Value::Array(entries)) = object.get_mut(field) else {
+            continue;
         };
-        if !named {
-            let stamped = entry.get("cuenvRef").is_some();
-            problems.push(if stamped {
-                format!(
-                    "dependsOn[{index}] is a task outside every project: tasks outside a \
-                     project cannot be referenced; move it into a project"
-                )
-            } else {
-                format!("dependsOn[{index}] does not name a task of this project")
-            });
-        }
-        index += 1;
-        named
-    });
+        let mut index = 0;
+        entries.retain(|entry| {
+            let named = match entry {
+                Value::Object(fields) => fields
+                    .get("_name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| !name.is_empty()),
+                Value::String(name) => !name.is_empty(),
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => false,
+            };
+            if !named {
+                let stamped = entry.get("cuenvRef").is_some();
+                problems.push(if stamped {
+                    format!(
+                        "{field}[{index}] is a task outside every project: tasks outside a \
+                         project cannot be referenced; move it into a project"
+                    )
+                } else {
+                    format!("{field}[{index}] does not name a task of this project")
+                });
+            }
+            index += 1;
+            named
+        });
+    }
     problems
 }
 
@@ -574,8 +603,9 @@ fn removed_project_reference(object: &Map<String, Value>) -> String {
         "is a `{{project: \"{}\", task: \"{}\", map: [...]}}` reference, which cuenv no \
          longer reads: import the project and read `<pkg>.tasks.{}.outputFiles` (it also \
          depends on that task), or `<pkg>.#Files & {{paths: [...]}}` for files no task builds. \
-         Run `cue mod get github.com/cuenv/cuenv@latest` first if your schema does not offer \
-         them",
+         Run `cue mod get github.com/cuenv/cuenv@v1` first if your schema does not offer \
+         them, and delete the old `github.com/cuenv/cuenv@v0` line from `deps` in \
+         cue.mod/module.cue",
         text("project"),
         text("task"),
         text("task")
@@ -595,7 +625,8 @@ fn removed_shorthand(input: &str) -> Option<String> {
         "is the `{input}` shorthand, which cuenv no longer reads: import project '{project}' \
          and read `<pkg>.tasks.{task}.outputFiles` (it also depends on that task), or \
          `<pkg>.#Files & {{paths: [...]}}` for files no task builds. Run `cue mod get \
-         github.com/cuenv/cuenv@latest` first if your schema does not offer them"
+         github.com/cuenv/cuenv@v1` first if your schema does not offer them, and delete the \
+         old `github.com/cuenv/cuenv@v0` line from `deps` in cue.mod/module.cue"
     ))
 }
 
@@ -750,15 +781,17 @@ impl NodeChecks<'_> {
     /// saying why. An entry whose stamp names no project, or that has no
     /// stamp (an older pinned schema), is left to reference metadata.
     fn task_dependencies(&self, object: &mut Map<String, Value>, path: &str) -> Vec<String> {
-        let Some(Value::Array(entries)) = object.get_mut("dependsOn") else {
-            return Vec::new();
-        };
         let mut problems = Vec::new();
-        for (index, entry) in entries.iter_mut().enumerate() {
-            let entry_path = format!("{path}.dependsOn[{index}]");
-            if let Some(problem) = self.dependency(index, entry, &entry_path) {
-                problems.push(problem);
-                *entry = marker();
+        for field in reference_fields(object) {
+            let Some(Value::Array(entries)) = object.get_mut(field) else {
+                continue;
+            };
+            for (index, entry) in entries.iter_mut().enumerate() {
+                let entry_path = format!("{path}.{field}[{index}]");
+                if let Some(problem) = self.dependency(Entry { field, index }, entry, &entry_path) {
+                    problems.push(problem);
+                    *entry = marker();
+                }
             }
         }
         problems
@@ -766,13 +799,13 @@ impl NodeChecks<'_> {
 
     /// Name one `dependsOn` entry, the value at `path`, by its stamp, or say
     /// why it cannot be a dependency.
-    fn dependency(&self, index: usize, entry: &mut Value, path: &str) -> Option<String> {
+    fn dependency(&self, at: Entry<'_>, entry: &mut Value, path: &str) -> Option<String> {
         if entry.is_array() {
             // A whole sequence has no stamp of its own and no name another
             // project could know it by.
             return self.foreign(entry, path).map(|identity| {
                 format!(
-                    "dependsOn[{index}] is a sequence holding {identity}: depend on a named task \
+                    "{at} is a sequence holding {identity}: depend on a named task \
                      or group of project '{}'",
                     identity.project
                 )
@@ -790,12 +823,12 @@ impl NodeChecks<'_> {
         } else {
             if !matches!(identity.kind.as_str(), "task" | "group") {
                 return Some(format!(
-                    "dependsOn[{index}] is {identity}: not supported across projects yet"
+                    "{at} is {identity}: not supported across projects yet"
                 ));
             }
             if identity.name.is_empty() {
                 return Some(format!(
-                    "dependsOn[{index}] is {identity} with no name here (a step of a \
+                    "{at} is {identity} with no name here (a step of a \
                      sequence): depend on a named task or group of project '{}'",
                     identity.project
                 ));
@@ -844,6 +877,7 @@ impl NodeChecks<'_> {
                     | "ref"
                     | "digest"
                     | "dependsOn"
+                    | "cleanup"
                     | "inputs"
                     | "watch"
                     | "cuenvRef"

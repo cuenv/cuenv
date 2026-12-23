@@ -9,10 +9,7 @@ name: "scripts"
 // Every script file directly inside scripts/ is a script named after the
 // file: `cuenv task greet -- "Ada Lovelace"` runs scripts/greet.sh. cuenv
 // lists them in scripts.gen.cue, which is committed beside this file.
-scriptDirs: [{
-	path: "scripts"
-	exclude: ["*.lib.sh"]
-}]
+scriptDirs: "scripts": exclude: ["*.lib.sh"]
 
 // What the project adds to a script, by name.
 scripts: {

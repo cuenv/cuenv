@@ -546,7 +546,11 @@ cuenv release cue             # publishes v<version>
 
 The version must have the module's major version: a module path without `@vN`
 is major version v0, so publishing `1.0.0` needs `module: "…@v1"` in
-`cue.mod/module.cue`. `cue mod publish` enforces the same rule.
+`cue.mod/module.cue`. `cue mod publish` enforces the same rule, and
+`cuenv release check` reports a mismatch before the tag is cut. cuenv's own
+module is `github.com/cuenv/cuenv@v1` from 1.0; its 0.x versions stay in the
+registry for repositories that have not moved their `deps` entry yet (see
+[Schema Compatibility](/how-to/configure-a-project/#schema-compatibility)).
 
 `--engine cue` (or `CUENV_RELEASE_CUE_ENGINE=cue`) falls back to the previous
 engine for this release: it recreates `HEAD` in a scratch repository with one

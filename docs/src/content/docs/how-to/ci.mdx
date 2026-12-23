@@ -312,8 +312,8 @@ that task before the task that needs it, whether or not the other project is
 under `--path`, and runs it **in its own project**:
 
 - in that project's directory, with that project's configuration;
-- with the environment that project's own hooks and `env` provide, selected by
-  its own contexts and policies. Its hooks run once per run. It receives none of
+- with the environment that project's own hooks and the variables its task
+  pulls from `vars` provide, selected by its own contexts. Its hooks run once per run. It receives none of
   the variables or secrets of the project whose pipeline needs it, and that
   project's tasks receive none of its;
 - with the run's environment (`-e`/`--env`, `CUENV_ENVIRONMENT`, or the
@@ -499,7 +499,7 @@ run is stopped with its whole process group, and the child environment follows
 `hermetic`:
 
 - `hermetic: false` tasks inherit the runner's environment, minus the
-  credentials cuenv withholds from tasks, and see the project's `env` on top.
+  credentials cuenv withholds from tasks, and see the variables the task pulls on top.
 - Hermetic tasks (the default) see only what the project and the task declare,
   plus the host variables named in `hermetic: {passthrough: [...]}`. `HOME` is
   a fixed home for the task, not the runner's.
@@ -878,6 +878,55 @@ ci: pipelines: main: {
   fails when the gate's name is the ID of another job or `required` names a job
   the workflow does not have.
 
+### Several tasks in one job
+
+Each task of an expanded pipeline is a job of its own, and each job pays for
+checkout, cuenv setup and cache restore. For quick tasks (format, lint, small
+checks) that costs more than the task. Declare a job under the pipeline's `jobs`
+and list it in `tasks`:
+
+```cue
+ci: pipelines: check: {
+	mode: "expanded"
+	jobs: quick: {
+		tasks: [_t.fmt, _t.lint, _t.ci."check-schema"]
+		timeoutMinutes: 10 // optional, as is `runner`
+	}
+	tasks: [jobs.quick, _t.test, _t.build]
+}
+```
+
+The workflow has one job, whose id is the job's name (`quick`), with
+one step per member: `cuenv task <member> --skip-dependencies`. Each member
+keeps its own step, name, environment and secrets, so it is reported on its own.
+
+- Members run in dependency order, otherwise in the order listed. A group
+  stands for its tasks.
+- A failed member does not stop the others: each later step runs unless the job
+  was cancelled or a member it depends on, directly or through other members,
+  failed (that step is then skipped, since `--skip-dependencies` would not stop
+  it). The job fails if any step failed.
+- A task that depends on a member waits for the whole job (`needs: [quick]`), and
+  a member's own dependencies outside the job become the job's `needs`. A job
+  that would wait on a task that waits on the job (a task outside it sits between
+  two members) fails generation and names the jobs; move one task out.
+- A member cannot also be listed on its own or in another job, and cannot be a
+  matrix task, download artifacts, be a deployment or need approval, or run
+  without cuenv (`ci.github.execution: "direct"`, or a `nix` command in a
+  pipeline that is not a release). It cannot set the `ci.github` options of a
+  job (`runner`, `timeoutMinutes`, `environment`, `container`, `steps` and the
+  like); set `runner` and `timeoutMinutes` on the job. Members must agree on
+  `ci.github.token`, and the job gets the permissions of all of them.
+- A change lane (`changes`) may list the job, which then runs or is skipped as a
+  whole, or its members: a member's step then runs only when one of its lanes
+  does, and the job is skipped when every member has a lane and none is set. A
+  member skipped by its lane does not stop the members that depend on it.
+  `cuenv ci` ignores the grouping: it runs the member tasks like any other
+  tasks of the pipeline, with affected selection per task.
+- Jobs need `mode: "expanded"` and a GitHub pipeline that is not a release
+  workflow; generation fails otherwise. Buildkite takes `cuenv ci --export`,
+  which has no jobs to group.
+
 ## Secrets in CI
 
 Use task-local secret refs when cuenv should resolve the value at runtime:
@@ -1017,12 +1066,19 @@ ci: {
 <TabItem label="1Password">
 
 [`examples/ci-onepassword`](https://github.com/cuenv/cuenv/tree/main/examples/ci-onepassword)
-— `op://` refs in an environment activate the 1Password contributor.
+— `op://` refs in a variable a task pulls activate the 1Password contributor.
 
 ```cue
-env: environment: production: {
-	API_TOKEN:  schema.#OnePasswordRef & {ref: "op://vault/api/token"}
-	DEPLOY_KEY: schema.#OnePasswordRef & {ref: "op://vault/deploy/key"}
+environments: production: {}
+
+vars: {
+	API_TOKEN:  schema.#Scoped & {production: schema.#OnePasswordRef & {ref: "op://vault/api/token"}}
+	DEPLOY_KEY: schema.#Scoped & {production: schema.#OnePasswordRef & {ref: "op://vault/deploy/key"}}
+}
+
+tasks: deploy: env: {
+	API_TOKEN:  vars.API_TOKEN
+	DEPLOY_KEY: vars.DEPLOY_KEY
 }
 
 ci: pipelines: deploy: {

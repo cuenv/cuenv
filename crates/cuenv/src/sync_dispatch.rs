@@ -108,6 +108,17 @@ pub fn execute_sync_command(command: Command, json_format: OutputFormat) -> Resu
         }
         Command::SecretsSetup { provider } => commands::secrets::execute_secrets_setup(provider),
         Command::ToolsList => commands::tools::execute_tools_list(),
+        Command::MigrateEnv {
+            path,
+            package,
+            dry_run,
+            schema,
+        } => execute_migrate_env_command(&commands::migrate::MigrateEnvOptions {
+            path: path.as_str().into(),
+            package,
+            dry_run,
+            schema: schema.map(Into::into),
+        }),
         Command::Fmt {
             path,
             package,
@@ -134,6 +145,19 @@ pub fn execute_sync_command(command: Command, json_format: OutputFormat) -> Resu
             "Internal error: async command reached sync path",
         )),
     }
+}
+
+fn execute_migrate_env_command(
+    options: &commands::migrate::MigrateEnvOptions,
+) -> Result<(), CliError> {
+    let outcome = commands::migrate::execute_migrate_env(options).map_err(CliError::from)?;
+    cuenv_events::println_redacted(&outcome.report);
+    if outcome.incomplete {
+        return Err(CliError::other(
+            "some files could not be migrated; see the report above",
+        ));
+    }
+    Ok(())
 }
 
 fn execute_version_command() {

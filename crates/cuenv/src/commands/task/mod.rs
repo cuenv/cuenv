@@ -5,6 +5,7 @@ pub(crate) use cuenv_task_exec::cache_setup as cache;
 mod dag_export;
 mod discovery;
 mod execution;
+pub mod graph_view;
 pub mod list_builder;
 pub(crate) mod projects;
 pub(crate) use cuenv_task_exec::remote_cache;
@@ -16,6 +17,7 @@ use cuenv_core::Result;
 use tracing::instrument;
 
 // Re-export types for the public API. Some types may not be used externally yet.
+pub use graph_view::{AffectedMarks, GraphDirection, GraphFormat, GraphOptions, GraphView};
 pub use types::{ExecutionMode, OutputConfig, TaskExecutionRequest, TaskLocation, TaskSelection};
 
 /// Execute a task using a structured request.

@@ -297,7 +297,7 @@ pub async fn build_action_with_sandbox(
     }
 
     let input_context = InputResolutionContext {
-        cache,
+        hasher: HasherRoot::of(cache),
         project_root,
         task_name,
     };
@@ -555,11 +555,73 @@ enum ResolveOutcome {
     Skipped(CacheSkipReason),
 }
 
+/// A file hasher and the directory it resolves patterns against.
+#[derive(Clone, Copy)]
+pub(crate) struct HasherRoot<'hasher> {
+    pub(crate) hasher: &'hasher dyn VcsHasher,
+    pub(crate) root: &'hasher Path,
+}
+
+impl<'cache> HasherRoot<'cache> {
+    /// The hasher the task cache uses.
+    pub(crate) fn of(cache: &'cache TaskCacheConfig) -> Self {
+        Self {
+            hasher: cache.vcs_hasher.as_ref(),
+            root: &cache.vcs_hasher_root,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct InputResolutionContext<'input> {
-    cache: &'input TaskCacheConfig,
+    hasher: HasherRoot<'input>,
     project_root: &'input Path,
     task_name: &'input str,
+}
+
+/// Which files a task's path inputs name.
+pub(crate) struct InputPaths<'input> {
+    pub(crate) task_name: &'input str,
+    pub(crate) patterns: &'input [String],
+    pub(crate) project_root: &'input Path,
+}
+
+/// The files the path `patterns` of a task resolve to, relative to the
+/// project, sorted. The resolution is the one the action key and the staging
+/// of an execution root use.
+///
+/// # Errors
+///
+/// Returns an error when the inputs cannot be resolved: unlike the action
+/// key, which then skips caching, a caller that needs the files cannot go on.
+pub(crate) async fn resolve_input_paths(
+    request: InputPaths<'_>,
+    hasher: HasherRoot<'_>,
+) -> Result<Vec<PathBuf>> {
+    let InputPaths {
+        task_name,
+        patterns,
+        project_root,
+    } = request;
+    let context = InputResolutionContext {
+        hasher,
+        project_root,
+        task_name,
+    };
+    match resolve_hashed_inputs(context, patterns).await? {
+        ResolveOutcome::Resolved(inputs) => {
+            let mut files: Vec<PathBuf> = inputs
+                .into_iter()
+                .map(|input| input.relative_path)
+                .collect();
+            files.sort();
+            files.dedup();
+            Ok(files)
+        }
+        ResolveOutcome::Skipped(reason) => Err(Error::configuration(format!(
+            "task '{task_name}': its inputs cannot be resolved ({reason})"
+        ))),
+    }
 }
 
 async fn resolve_hashed_inputs(
@@ -567,18 +629,18 @@ async fn resolve_hashed_inputs(
     patterns: &[String],
 ) -> Result<ResolveOutcome> {
     let InputResolutionContext {
-        cache,
+        hasher,
         project_root,
         task_name,
     } = context;
     let prefixed_patterns =
-        match prefix_patterns_for_hasher_root(patterns, project_root, &cache.vcs_hasher_root) {
+        match prefix_patterns_for_hasher_root(patterns, project_root, hasher.root) {
             Ok(prefixed_patterns) => prefixed_patterns,
             Err(error) => {
                 tracing::warn!(
                     task = %task_name,
                     project_root = %project_root.display(),
-                    hasher_root = %cache.vcs_hasher_root.display(),
+                    hasher_root = %hasher.root.display(),
                     error = %error,
                     "skipping cache: cannot map task inputs to cache hasher root"
                 );
@@ -586,8 +648,8 @@ async fn resolve_hashed_inputs(
             }
         };
 
-    let hashed = match cache
-        .vcs_hasher
+    let hashed = match hasher
+        .hasher
         .resolve_and_hash_with(&prefixed_patterns, WalkOptions::preserving_links())
         .await
     {
@@ -604,20 +666,19 @@ async fn resolve_hashed_inputs(
         }
     };
 
-    let rebased =
-        match rebase_hashed_inputs_for_project_root(hashed, project_root, &cache.vcs_hasher_root) {
-            Ok(rebased) => rebased,
-            Err(error) => {
-                tracing::warn!(
-                    task = %task_name,
-                    project_root = %project_root.display(),
-                    hasher_root = %cache.vcs_hasher_root.display(),
-                    error = %error,
-                    "skipping cache: hashed inputs escaped task project root"
-                );
-                return Ok(ResolveOutcome::Skipped(CacheSkipReason::HasherRootMismatch));
-            }
-        };
+    let rebased = match rebase_hashed_inputs_for_project_root(hashed, project_root, hasher.root) {
+        Ok(rebased) => rebased,
+        Err(error) => {
+            tracing::warn!(
+                task = %task_name,
+                project_root = %project_root.display(),
+                hasher_root = %hasher.root.display(),
+                error = %error,
+                "skipping cache: hashed inputs escaped task project root"
+            );
+            return Ok(ResolveOutcome::Skipped(CacheSkipReason::HasherRootMismatch));
+        }
+    };
 
     Ok(ResolveOutcome::Resolved(rebased))
 }

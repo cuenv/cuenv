@@ -52,7 +52,7 @@ impl Compiler {
                 .problems
                 .extend_from_slice(self.project.diagnostics.pipeline(pipeline_name));
         }
-        for task in &pipeline.tasks {
+        for task in pipeline.flat_tasks().iter() {
             self.collect_task_inputs(task.task_name(), &mut inputs);
         }
         if inputs.problems.is_empty() {

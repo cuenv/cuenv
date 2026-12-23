@@ -65,7 +65,6 @@ fn describe_scoped(scoped: &ScopedValue) -> Vec<ScopedSource> {
 
 fn describe_value(value: &EnvValue) -> VarSource {
     match value {
-        EnvValue::WithPolicies(with) => describe_simple(&with.value),
         EnvValue::Secret(secret) => describe_secret(secret),
         EnvValue::Interpolated(_) => VarSource::Interpolated,
         EnvValue::String(text) => VarSource::Literal {
@@ -319,7 +318,6 @@ fn vars_secret_resolvers(project: &Project) -> Vec<SecretResolverRun> {
 fn secrets_in_value(value: &EnvValue) -> Vec<&Secret> {
     match value {
         EnvValue::Secret(secret) => vec![secret],
-        EnvValue::WithPolicies(with) => secret_in_simple(&with.value).into_iter().collect(),
         EnvValue::Scoped(scoped) => scoped.values().filter_map(secret_in_simple).collect(),
         EnvValue::Interpolated(_) | EnvValue::String(_) | EnvValue::Int(_) | EnvValue::Bool(_) => {
             Vec::new()

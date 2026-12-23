@@ -37,12 +37,17 @@ pub mod info;
 pub mod infrastructure;
 /// View service logs.
 pub mod logs;
+/// Rewrite 0.x configuration for the current schema.
+pub mod migrate;
 mod module_evaluation;
 mod module_utils;
 /// List running services and their status.
 pub mod ps;
+/// Projects and tasks of a module as JSON.
+pub mod query;
 /// Release management commands (prepare, version, publish, binaries).
 pub mod release;
+mod removed_forms;
 /// Restart one or more services.
 pub mod restart;
 /// CUE schema dependency compatibility warnings.
