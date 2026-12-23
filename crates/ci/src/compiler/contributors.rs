@@ -232,8 +232,15 @@ impl Compiler {
             consumer: "task",
             environment,
         };
+        // The IR holds every task of the project; only the pipeline's tasks
+        // and what they depend on run in the job.
+        let selected =
+            self.options.pipeline.as_ref().map(|_| {
+                crate::pipeline::selected_task_ids(&ir.pipeline.pipeline_tasks, &ir.tasks)
+            });
         ir.tasks
             .iter()
+            .filter(|task| selected.as_ref().is_none_or(|ids| ids.contains(&task.id)))
             .filter_map(|task| cuenv_core::pulls::find_task(&self.project, &task.id))
             .flat_map(|task| task.env.values())
             .any(|value| self.scoped_json_has_provider(value, providers, &reach))
