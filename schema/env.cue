@@ -25,6 +25,9 @@ package schema
 #EnvPassthrough: {
 	cuenvPassthrough: true
 	name?:            string & !~"(?i)^HOME$"
+	// A passthrough is not a scoped value: without this, adding the marker
+	// of #Scoped would let it unify with both.
+	cuenvScopedVar?: _|_
 }
 
 // Environment variable can be a simple value or a value with policies
