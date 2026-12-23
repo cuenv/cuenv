@@ -81,27 +81,35 @@ mod tests {
     use super::*;
     use crate::renderers::cli::{CliRendererConfig, CliSpinnerConfig};
 
-    fn renderer(colors: bool) -> CliRenderer {
-        CliRenderer::with_config(CliRendererConfig {
-            colors,
+    fn renderer(config: CliRendererConfig) -> CliRenderer {
+        CliRenderer::with_config(config)
+    }
+
+    fn config_with_colors() -> CliRendererConfig {
+        CliRendererConfig {
+            colors: true,
             verbose: false,
             spinner: CliSpinnerConfig {
                 enabled: false,
                 output_tail: false,
             },
-        })
+        }
     }
 
     #[test]
     fn service_output_keeps_colour_on_a_terminal() {
         let line = "\u{1b}[32mready\u{1b}[0m";
-        assert_eq!(renderer(true).service_line(line), line);
+        assert_eq!(renderer(config_with_colors()).service_line(line), line);
     }
 
     #[test]
     fn service_output_loses_colour_when_redirected() {
         assert_eq!(
-            renderer(false).service_line("\u{1b}[32mready\u{1b}[0m"),
+            renderer(CliRendererConfig {
+                colors: false,
+                ..config_with_colors()
+            })
+            .service_line("\u{1b}[32mready\u{1b}[0m"),
             "ready"
         );
     }
