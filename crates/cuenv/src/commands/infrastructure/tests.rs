@@ -1036,6 +1036,8 @@ enum Script {
     EndOfInput,
     /// An interrupt arrives while the prompt waits.
     Interrupt(mpsc::UnboundedSender<()>),
+    /// Nobody answers; the prompt waits until it times out.
+    Silent,
 }
 
 /// Answers from a script, recording the tenant's lock when asked.
@@ -1058,6 +1060,13 @@ impl Answers for ScriptedAnswers {
         true
     }
 
+    fn timeout(&self) -> std::time::Duration {
+        match self.script {
+            Script::Silent => std::time::Duration::from_millis(50),
+            _ => super::confirm::PROMPT_TIMEOUT,
+        }
+    }
+
     fn read(&self) -> AnswerFuture<'_> {
         Box::pin(async move {
             let lock = self.store.current_lock(&self.tenant).await.unwrap();
@@ -1069,6 +1078,7 @@ impl Answers for ScriptedAnswers {
                     signals.send(()).unwrap();
                     std::future::pending().await
                 }
+                Script::Silent => std::future::pending().await,
             }
         })
     }
@@ -1617,6 +1627,40 @@ async fn declining_the_prompt_cancels_with_exit_code_one_and_releases_the_lock()
         );
         assert!(harness.current_lock().await.is_none());
     }
+}
+
+#[tokio::test]
+async fn an_unanswered_prompt_expires_cancels_with_exit_code_one_and_releases_the_lock() {
+    let harness = Harness::new(OutputFormat::Text, Script::Silent);
+    let context = harness.context();
+    let error = super::lock::under_lock(&context, "apply", |_lock| async {
+        super::confirm::confirm(cuenv_infrastructure::PlanMode::Apply, &context).await
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(crate::cli::exit_code_for(&error), EXIT_CANCELLED);
+    assert_eq!(
+        crate::cli::error_code_for(&error),
+        "infrastructure_cancelled"
+    );
+    let message = error.to_string();
+    assert!(message.contains("no answer within 50 ms"), "{message}");
+    assert!(message.contains("nothing was applied"), "{message}");
+    // The prompt was shown under the lock, which is released afterwards.
+    assert!(harness.answers.locks_while_asked()[0].is_some());
+    assert!(lock_of(&error).unwrap().released);
+    assert!(harness.current_lock().await.is_none());
+}
+
+#[test]
+fn the_prompt_timeout_reads_in_the_largest_exact_unit() {
+    use std::time::Duration;
+    let name = super::confirm::describe_duration;
+    assert_eq!(name(super::confirm::PROMPT_TIMEOUT), "10 minutes");
+    assert_eq!(name(Duration::from_secs(60)), "1 minute");
+    assert_eq!(name(Duration::from_secs(90)), "90 seconds");
+    assert_eq!(name(Duration::from_secs(1)), "1 second");
+    assert_eq!(name(Duration::from_millis(50)), "50 ms");
 }
 
 #[tokio::test]

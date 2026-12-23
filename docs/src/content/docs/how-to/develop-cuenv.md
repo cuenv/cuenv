@@ -371,14 +371,20 @@ verifier with arbitrary bytes in the nightly `cuenv-fuzz` workflow.
 3. Push an annotated bare-version tag (`git tag -a X.Y.Z`) and publish the
    GitHub release. The `cuenv-release` workflow then builds the binaries, runs
    `cuenv release verify` on them (a binary that links outside the system, such
-   as into `/nix/store`, is refused before anything is uploaded), uploads them
-   with `scripts/ci/publish-github.sh`, publishes the CUE module, and runs
-   `cuenv release homebrew` to push the formula to the Homebrew tap. The
-   `release-dry-run` workflow rehearses the builds and the verify gate.
+   as into `/nix/store`, is refused before anything is uploaded), uploads each
+   as `cuenv-<target>` with a `.sha256` file through
+   `cuenv release binaries --publish-only --backend github`, publishes the CUE
+   module, and runs `cuenv release homebrew` to push the formula to the
+   Homebrew tap. The `release-dry-run` workflow rehearses the builds, the
+   verify gate and the GitHub upload (`publish.github-dry-run`, no token).
+   `scripts/ci/publish-github.sh` is no longer referenced; it stays until one
+   real release has gone through the new task, as a fallback to run by hand.
 
-`cuenv release homebrew` is the only `cuenv release` command the pipeline runs.
-Its generated formula and the way it is pushed to the tap are covered by the
-`cuenv-homebrew` tests, which run on every pull request.
+`cuenv release homebrew` and `cuenv release binaries` are the `cuenv release`
+commands the pipeline runs. Homebrew's generated formula and the way it is
+pushed to the tap are covered by the `cuenv-homebrew` tests, which run on every
+pull request; the GitHub upload is covered by the `cuenv-release` and
+`cuenv-github` tests and the dry run above.
 
 ### Release tooling for other projects
 

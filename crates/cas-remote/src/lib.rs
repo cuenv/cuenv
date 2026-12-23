@@ -61,7 +61,9 @@ mod temporary;
 pub use action_cache::RemoteActionCache;
 pub use cas::RemoteCas;
 pub use client::{Compressor, RemoteClient, ServerCapabilities};
-pub use config::{CredentialProvider, Credentials, RemoteConfig, RemoteProtocol, TlsConfig};
+pub use config::{
+    CredentialProvider, Credentials, KeepAlive, RemoteConfig, RemoteProtocol, TlsConfig,
+};
 pub use corruption::{CorruptBlobs, CorruptionAwareCas};
 pub use error::{Error, Result};
 pub use http::{HttpActionCache, HttpCas, HttpRemoteClient};

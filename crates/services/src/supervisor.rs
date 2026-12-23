@@ -415,9 +415,12 @@ impl ServiceSupervisor {
                     let mut lines = reader.lines();
                     while let Ok(Some(line)) = lines.next_line().await {
                         emit_service_output!(&name_clone, "stdout", &line);
-                        let _ = session_clone.append_log(&name_clone, &line);
+                        // The renderer decides on colour; the log file and the
+                        // log probe see the text alone.
+                        let plain = cuenv_events::strip_color_codes(&line);
+                        let _ = session_clone.append_log(&name_clone, &plain);
                         if let Some(ref probe) = *log_probe_stdout {
-                            probe.feed_line(&line, "stdout").await;
+                            probe.feed_line(&plain, "stdout").await;
                         }
                     }
                 })
@@ -433,9 +436,12 @@ impl ServiceSupervisor {
                     let mut lines = reader.lines();
                     while let Ok(Some(line)) = lines.next_line().await {
                         emit_service_output!(&name_clone, "stderr", &line);
-                        let _ = session_clone.append_log(&name_clone, &line);
+                        // The renderer decides on colour; the log file and the
+                        // log probe see the text alone.
+                        let plain = cuenv_events::strip_color_codes(&line);
+                        let _ = session_clone.append_log(&name_clone, &plain);
                         if let Some(ref probe) = *log_probe_stderr {
-                            probe.feed_line(&line, "stderr").await;
+                            probe.feed_line(&plain, "stderr").await;
                         }
                     }
                 })

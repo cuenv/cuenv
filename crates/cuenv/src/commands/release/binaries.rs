@@ -137,8 +137,11 @@ pub async fn execute_release_binaries(opts: ReleaseBinariesOptions) -> cuenv_cor
         binary_name: &binary_name,
         filter: backends.as_deref(),
         config: &release_config,
-    });
+        dry_run,
+    })?;
+    let prebuilt = config.prebuilt_dir.clone();
     let report = run_release_binaries(config, backends, phase).await?;
+    ensure_publish_ran(phase, &report, prebuilt.as_deref())?;
 
     Ok(format_release_binaries_output(&ReleaseBinariesOutput {
         dry_run,
@@ -221,86 +224,159 @@ const fn release_binary_phase(phase: ReleaseBinariesPhase) -> ReleasePhase {
     }
 }
 
+/// A publish-only run that reached no backend published nothing: no artifacts
+/// where it looked, or no backend to give them to. The orchestrator reports
+/// both as success, which would let a release pipeline pass having uploaded
+/// nothing.
+fn ensure_publish_ran(
+    phase: ReleasePhase,
+    report: &ReleaseReport,
+    prebuilt: Option<&Path>,
+) -> cuenv_core::Result<()> {
+    if phase != ReleasePhase::Publish || !report.backend_results.is_empty() {
+        return Ok(());
+    }
+    let looked = prebuilt.map_or_else(
+        || "target/release-artifacts".to_string(),
+        |dir| format!("{}/<target>/<binary>", dir.display()),
+    );
+    Err(cuenv_core::Error::configuration(format!(
+        "Nothing was published: no artifacts under {looked}, or no release backend ran. \
+         Bare binaries need release.backends.github.assets: \"binary\" (or --dist)."
+    )))
+}
+
 #[derive(Clone, Copy)]
 struct BinaryBackendsInput<'input> {
     root: &'input Path,
     binary_name: &'input str,
     filter: Option<&'input [String]>,
     config: &'input ReleaseConfig,
+    dry_run: cuenv_core::DryRun,
 }
 
-fn release_binary_backends(input: BinaryBackendsInput<'_>) -> Vec<Box<dyn ReleaseBackend>> {
+/// The backends `release binaries` can run, as `--backend` names them.
+const BINARY_BACKEND_IDS: [&str; 2] = ["github", "homebrew"];
+
+/// Whether `--backend` (absent: every backend) selects `id`.
+fn backend_selected(filter: Option<&[String]>, id: &str) -> bool {
+    filter.is_none_or(|ids| ids.iter().any(|name| name.eq_ignore_ascii_case(id)))
+}
+
+/// Refuses a `--backend` name `release binaries` has no backend for, so a
+/// typo cannot publish nothing and still succeed.
+fn check_backend_filter(filter: Option<&[String]>) -> cuenv_core::Result<()> {
+    for name in filter.unwrap_or_default() {
+        if !BINARY_BACKEND_IDS
+            .iter()
+            .any(|id| name.eq_ignore_ascii_case(id))
+        {
+            return Err(cuenv_core::Error::configuration(format!(
+                "Unknown release backend '{name}'; `release binaries` runs: {}",
+                BINARY_BACKEND_IDS.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn release_binary_backends(
+    input: BinaryBackendsInput<'_>,
+) -> cuenv_core::Result<Vec<Box<dyn ReleaseBackend>>> {
     let BinaryBackendsInput {
         root,
         binary_name,
         filter,
         config,
+        dry_run,
     } = input;
+    check_backend_filter(filter)?;
     let mut backends: Vec<Box<dyn ReleaseBackend>> = Vec::new();
 
     #[cfg(feature = "github")]
-    add_github_release_backend(&mut backends, root, config);
+    if backend_selected(filter, "github") {
+        match github_release_backend(root, config, dry_run) {
+            Ok(backend) => backends.push(backend),
+            // Named on the command line, so a backend that cannot run is an
+            // error, not a quiet success that published nothing.
+            Err(reason) if filter.is_some() => {
+                return Err(cuenv_core::Error::configuration(format!(
+                    "The github release backend cannot run: {reason}"
+                )));
+            }
+            Err(_) => {}
+        }
+    }
     #[cfg(not(feature = "github"))]
-    let _ = root;
+    let _ = (root, dry_run);
 
     #[cfg(feature = "homebrew")]
-    add_homebrew_release_backend(&mut backends, binary_name, config);
+    if backend_selected(filter, "homebrew") {
+        match homebrew_release_backend(binary_name, config) {
+            Ok(backend) => backends.push(backend),
+            Err(reason) if filter.is_some() => {
+                return Err(cuenv_core::Error::configuration(format!(
+                    "The homebrew release backend cannot run: {reason}"
+                )));
+            }
+            Err(_) => {}
+        }
+    }
     #[cfg(not(feature = "homebrew"))]
     let _ = binary_name;
     #[cfg(not(any(feature = "github", feature = "homebrew")))]
     let _ = config;
 
-    if let Some(filter) = filter {
-        let filter_lower: Vec<String> = filter.iter().map(|s| s.to_lowercase()).collect();
-        backends.retain(|backend| filter_lower.contains(&backend.name().to_lowercase()));
-    }
-
-    backends
+    Ok(backends)
 }
 
+/// The GitHub release backend, or why it cannot run. A dry run needs no token.
 #[cfg(feature = "github")]
-fn add_github_release_backend(
-    backends: &mut Vec<Box<dyn ReleaseBackend>>,
+fn github_release_backend(
     root: &Path,
     release: &ReleaseConfig,
-) {
+    dry_run: cuenv_core::DryRun,
+) -> Result<Box<dyn ReleaseBackend>, String> {
     let config = release.backends.as_ref().and_then(|b| b.github.as_ref());
     if release.backends.is_some() && config.is_none() {
-        return;
+        return Err("release.backends has no github backend".to_string());
     }
     if config.is_some_and(|cfg| cfg.assets == cuenv_release::GitHubAssets::None) {
-        return;
+        return Err("release.backends.github.assets is false".to_string());
     }
 
-    if let Ok(token) = std::env::var("GITHUB_TOKEN") {
-        let repo = config
-            .and_then(|cfg| cfg.repo.as_deref())
-            .and_then(parse_repo)
-            .or_else(|| get_github_repo_from_remote(root));
-
-        if let Some((owner, repo)) = repo {
-            let draft = config.is_some_and(|cfg| cfg.draft);
-            let mut config = cuenv_github::GitHubReleaseConfig::new(&owner, &repo, token)
-                .with_tag_prefix(&release.git.tag_prefix);
-            config.draft = draft;
-            backends.push(Box::new(cuenv_github::GitHubReleaseBackend::new(config)));
-        }
-    }
+    let token = match std::env::var("GITHUB_TOKEN") {
+        Ok(token) => token,
+        Err(_) if dry_run.is_dry_run() => String::new(),
+        Err(_) => return Err("GITHUB_TOKEN is not set".to_string()),
+    };
+    let (owner, repo) = config
+        .and_then(|cfg| cfg.repo.as_deref())
+        .and_then(parse_repo)
+        .or_else(|| get_github_repo_from_remote(root))
+        .ok_or_else(|| {
+            "set release.backends.github.repo or add a GitHub `origin` remote".to_string()
+        })?;
+    let draft = config.is_some_and(|cfg| cfg.draft);
+    let mut config = cuenv_github::GitHubReleaseConfig::new(&owner, &repo, token)
+        .with_tag_prefix(&release.git.tag_prefix);
+    config.draft = draft;
+    Ok(Box::new(cuenv_github::GitHubReleaseBackend::new(config)))
 }
 
+/// The Homebrew release backend, or why it cannot run.
 #[cfg(feature = "homebrew")]
-fn add_homebrew_release_backend(
-    backends: &mut Vec<Box<dyn ReleaseBackend>>,
+fn homebrew_release_backend(
     binary_name: &str,
     release: &ReleaseConfig,
-) {
+) -> Result<Box<dyn ReleaseBackend>, String> {
     let config = release.backends.as_ref().and_then(|b| b.homebrew.as_ref());
     if release.backends.is_some() && config.is_none() {
-        return;
+        return Err("release.backends has no homebrew backend".to_string());
     }
     let token_env = config.map_or("HOMEBREW_TAP_TOKEN", |cfg| cfg.token_env.as_str());
     if std::env::var(token_env).is_err() {
-        return;
+        return Err(format!("{token_env} is not set"));
     }
 
     let tap = config
@@ -314,7 +390,7 @@ fn add_homebrew_release_backend(
         .and_then(|cfg| cfg.formula.as_deref())
         .unwrap_or(binary_name);
     let config = homebrew_config(&tap, formula, release);
-    backends.push(Box::new(cuenv_homebrew::HomebrewBackend::new(config)));
+    Ok(Box::new(cuenv_homebrew::HomebrewBackend::new(config)))
 }
 
 #[cfg(feature = "homebrew")]
@@ -458,4 +534,124 @@ fn parse_github_url(url: &str) -> Option<(String, String)> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(values: &[&str]) -> Vec<String> {
+        values.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn backend_names_select_the_backend_they_name() {
+        assert!(backend_selected(None, "github"));
+        assert!(backend_selected(Some(&names(&["github"])), "github"));
+        assert!(backend_selected(Some(&names(&["GitHub"])), "github"));
+        assert!(!backend_selected(Some(&names(&["github"])), "homebrew"));
+        assert!(backend_selected(
+            Some(&names(&["github", "homebrew"])),
+            "homebrew"
+        ));
+    }
+
+    #[test]
+    fn a_publish_that_reached_no_backend_is_an_error() {
+        let empty = ReleaseReport {
+            phase: ReleasePhase::Publish,
+            artifacts: Vec::new(),
+            backend_results: Vec::new(),
+            success: true,
+        };
+        let error = ensure_publish_ran(ReleasePhase::Publish, &empty, Some(Path::new("dist")))
+            .expect_err("nothing published");
+        let message = error.to_string();
+        assert!(message.contains("Nothing was published"), "{message}");
+        assert!(message.contains("dist/<target>/<binary>"), "{message}");
+        // Other phases legitimately report no backend results.
+        assert!(ensure_publish_ran(ReleasePhase::Package, &empty, None).is_ok());
+    }
+
+    #[test]
+    fn an_unknown_backend_name_is_refused() {
+        assert!(check_backend_filter(None).is_ok());
+        assert!(check_backend_filter(Some(&names(&["github", "Homebrew"]))).is_ok());
+        let error = check_backend_filter(Some(&names(&["githb"]))).expect_err("typo");
+        let message = error.to_string();
+        assert!(message.contains("githb"), "{message}");
+        assert!(message.contains("github, homebrew"), "{message}");
+    }
+
+    #[cfg(feature = "github")]
+    mod github {
+        use super::super::*;
+        use cuenv_core::DryRun;
+
+        fn release() -> ReleaseConfig {
+            ReleaseConfig {
+                backends: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "github": {"repo": "cuenv/cuenv"}
+                    }))
+                    .expect("backends"),
+                ),
+                ..ReleaseConfig::default()
+            }
+        }
+
+        #[test]
+        fn publishing_without_a_token_is_an_error_not_a_silent_skip() {
+            temp_env::with_var_unset("GITHUB_TOKEN", || {
+                let error = github_release_backend(Path::new("."), &release(), DryRun::No)
+                    .err()
+                    .expect("no token");
+                assert!(error.contains("GITHUB_TOKEN"), "{error}");
+            });
+        }
+
+        #[test]
+        fn a_dry_run_needs_no_token() {
+            temp_env::with_var_unset("GITHUB_TOKEN", || {
+                let backend = github_release_backend(Path::new("."), &release(), DryRun::Yes)
+                    .expect("dry run");
+                assert_eq!(backend.name(), "GitHub Releases");
+            });
+        }
+
+        #[test]
+        fn a_named_backend_that_cannot_run_fails_the_command() {
+            temp_env::with_var_unset("GITHUB_TOKEN", || {
+                let input = BinaryBackendsInput {
+                    root: Path::new("."),
+                    binary_name: "cuenv",
+                    filter: Some(&names(&["github"])),
+                    config: &release(),
+                    dry_run: DryRun::No,
+                };
+                let error = release_binary_backends(input).err().expect("fails");
+                assert!(error.to_string().contains("GITHUB_TOKEN"), "{error}");
+            });
+        }
+
+        #[test]
+        fn only_the_named_backend_is_built() {
+            temp_env::with_vars([("GITHUB_TOKEN", Some("t"))], || {
+                let input = BinaryBackendsInput {
+                    root: Path::new("."),
+                    binary_name: "cuenv",
+                    filter: Some(&names(&["github"])),
+                    config: &release(),
+                    dry_run: DryRun::No,
+                };
+                let backends = release_binary_backends(input).expect("backends");
+                assert_eq!(backends.len(), 1);
+                assert_eq!(backends[0].name(), "GitHub Releases");
+            });
+        }
+
+        fn names(values: &[&str]) -> Vec<String> {
+            values.iter().map(ToString::to_string).collect()
+        }
+    }
 }

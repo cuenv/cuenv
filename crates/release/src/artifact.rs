@@ -297,7 +297,7 @@ impl ArtifactBuilder {
     }
 
     /// Writes a checksum file in the standard format.
-    fn write_checksum_file(path: &Path, sha256: &str, filename: &str) -> Result<()> {
+    pub(crate) fn write_checksum_file(path: &Path, sha256: &str, filename: &str) -> Result<()> {
         let content = format!("{sha256}  {filename}\n");
         std::fs::write(path, content)?;
         Ok(())

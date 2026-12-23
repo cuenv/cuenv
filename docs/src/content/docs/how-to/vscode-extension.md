@@ -5,22 +5,29 @@ description: Official VSCode integration for cuenv
 
 The official cuenv VSCode extension adds IDE integration for managing environments, running tasks, and visualizing dependencies from your editor.
 
+## Status
+
+The extension lives in the repository at [`integrations/vscode`](https://github.com/cuenv/cuenv/tree/main/integrations/vscode) at version `0.0.0-dev`. It is in development and has no release: no GitHub release carries a `.vsix` file.
+
+A listing named `cuenv.cuenv-vscode` exists on the VS Code Marketplace, but it was last updated in December 2025 (version 0.15.7). It is not built from the current source and has not been checked against current cuenv releases, so do not rely on it. Whether it will be updated or withdrawn has not been decided.
+
+The features below describe the in-repo source. For editing `env.cue` today, use CUE language support, as [Editor setup](/how-to/editor-setup/) describes.
+
 ## Installation
 
-### From VS Code Marketplace
-
-Search for "Cuenv" in the VS Code Extensions panel or install via command line:
+Build and install it from a clone of the repository:
 
 ```bash
-code --install-extension cuenv.cuenv-vscode
-```
+git clone https://github.com/cuenv/cuenv.git
+cd cuenv/integrations/vscode
 
-### Manual Installation
+# Install dev dependencies, bundle, and package a local .vsix
+bun install
+bun run bundle
+bun run package
 
-Download the `.vsix` file from the [GitHub releases](https://github.com/cuenv/cuenv/releases) and install:
-
-```bash
-code --install-extension cuenv-vscode-0.1.1.vsix
+# Install the locally built extension
+code --install-extension cuenv-vscode-0.0.0-dev.vsix
 ```
 
 ## Requirements

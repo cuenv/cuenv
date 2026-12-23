@@ -1,4 +1,4 @@
-use super::{TaskGroup, TaskNode, Tasks};
+use super::{TaskGroup, TaskNode, TaskParams, Tasks};
 use cuenv_core::{Error, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -79,7 +79,7 @@ fn validate_segment(segment: &str) -> Result<()> {
 }
 
 /// A task resolved through the index, with display metadata
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct IndexedTask {
     /// Display name (with _ prefix stripped if present)
     pub name: String,
@@ -91,6 +91,41 @@ pub struct IndexedTask {
     pub is_group: bool,
     /// Source file where this task was defined (relative to cue.mod root)
     pub source_file: Option<String>,
+}
+
+impl IndexedTask {
+    /// Whether this is a task that cannot run without arguments.
+    ///
+    /// Groups and sequences never need arguments themselves. The rule for a
+    /// task is [`TaskParams::needs_arguments`], the one argument resolution
+    /// applies.
+    #[must_use]
+    pub fn needs_arguments(&self) -> bool {
+        match &self.node {
+            TaskNode::Task(task) => task
+                .params
+                .as_ref()
+                .is_some_and(TaskParams::needs_arguments),
+            TaskNode::Group(_) | TaskNode::Sequence(_) => false,
+        }
+    }
+}
+
+impl Serialize for IndexedTask {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut entry = serializer.serialize_struct("IndexedTask", 6)?;
+        entry.serialize_field("name", &self.name)?;
+        entry.serialize_field("original_name", &self.original_name)?;
+        entry.serialize_field("node", &self.node)?;
+        entry.serialize_field("is_group", &self.is_group)?;
+        entry.serialize_field("source_file", &self.source_file)?;
+        entry.serialize_field("needs_arguments", &self.needs_arguments())?;
+        entry.end()
+    }
 }
 
 /// Task reference for workspace-wide task listing (used by IDE completions)
