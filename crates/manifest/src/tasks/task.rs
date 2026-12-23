@@ -10,6 +10,7 @@ use super::dependency::TaskDependency;
 use super::hermetic::{Hermetic, Sandbox};
 use super::inputs::{Input, InputPattern, SourceLocation, TaskDirectory, TaskOutput};
 use super::output_style::OutputStyle;
+use super::lock::TaskLock;
 use super::params::TaskParams;
 use super::retry::RetryConfig;
 use super::script_file::ScriptFile;
@@ -160,6 +161,10 @@ pub struct Task {
     #[serde(default, rename = "continueOnError")]
     pub continue_on_error: bool,
 
+    /// Lock held while the task runs, shared by every task that names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<TaskLock>,
+
     /// Named regex captures extracted from task stdout/stderr after execution
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub captures: HashMap<String, TaskCapture>,
@@ -251,6 +256,8 @@ impl<'de> serde::Deserialize<'de> for Task {
             #[serde(default, rename = "continueOnError")]
             continue_on_error: bool,
             #[serde(default)]
+            lock: Option<TaskLock>,
+            #[serde(default)]
             captures: HashMap<String, TaskCapture>,
             #[serde(default)]
             project_root: Option<std::path::PathBuf>,
@@ -306,6 +313,7 @@ impl<'de> serde::Deserialize<'de> for Task {
             timeout: helper.timeout,
             retry: helper.retry,
             continue_on_error: helper.continue_on_error,
+            lock: helper.lock,
             captures: helper.captures,
             project_root: helper.project_root,
             source: helper.source,
@@ -340,6 +348,7 @@ impl Default for Task {
             timeout: None,
             retry: None,
             continue_on_error: false,
+            lock: None,
             captures: HashMap::new(),
             project_root: None,
             source: None,

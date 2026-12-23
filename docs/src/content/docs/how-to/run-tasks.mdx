@@ -1198,6 +1198,52 @@ See [Schema status](/reference/schema/status/) for the current implementation
 limits around task execution policies such as `timeout`, `retry`,
 `continueOnError`, and group `maxConcurrency`.
 
+## Lock a task across terminals
+
+Two tasks that use the same database, port or directory should not run at the
+same time, and "the same time" includes two terminals, or an editor and a git
+hook. Give them a `lock` with the same name:
+
+```cue
+tasks: {
+    migrate: schema.#Task & {
+        command: "migrate"
+        lock:    name: "dev-db"
+    }
+    seed: schema.#Task & {
+        command: "seed"
+        lock:    {name: "dev-db", timeout: "5m"}
+    }
+}
+```
+
+Whichever `cuenv task` run reaches its task first runs it. The other prints
+which task it waits for (`waiting for lock 'dev-db', held by task 'migrate'
+(pid 4242)`) and starts when the holder is done.
+
+- **A cached task never waits.** The lock is taken after the cache misses and
+  released once the task's outputs are recorded. A task that waited then looks
+  the cache up again, because the holder may just have produced the result it
+  needs: two identical runs do the work once.
+- **Nothing goes stale.** The lock is an operating-system file lock on
+  `.cuenv/locks/` at the module root, which cuenv keeps out of version
+  control. The kernel releases it when the holder dies, however it died, so
+  there is no lock file to clean up. It lives with the workspace, not the
+  cache directory, so jobs that use different `CUENV_CACHE_DIR`s still exclude
+  each other.
+- **`timeout` is the waiting task's own limit.** Without it a task waits for as
+  long as the holder runs; press Ctrl-C to stop waiting. With it, the task
+  fails with a message naming the holder.
+- **A task holds one lock.** There is a single `file` kind: a lock excludes
+  every task that names it, in one process or many. Counting locks (N at a
+  time) and several locks per task are not available.
+
+Two limits to know. The lock belongs to the task cuenv started: if cuenv is
+killed with `SIGKILL`, the task's own process stops with it (see above), but a
+daemon or container that task started can outlive both and keep using the
+resource after the lock is gone. And a file system that does not honour `flock`, as some NFS
+setups do not, cannot enforce the lock.
+
 ## Try it / See also
 
 :::tip[Run the real fixtures]

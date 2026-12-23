@@ -1,5 +1,5 @@
 use super::{CliRenderer, cli_renderer};
-use crate::event::{Stream, TaskEvent};
+use crate::event::{Stream, TaskEvent, lock_wait_message};
 use crate::output_style::{OutputBlock, OutputLine, TaskOutcome};
 
 impl CliRenderer {
@@ -175,6 +175,12 @@ impl CliRenderer {
                         "> [{name}] queued (position {queue_position})"
                     ));
                 }
+            }
+            TaskEvent::Waiting {
+                name, lock, holder, ..
+            } => {
+                let message = lock_wait_message(lock, holder.as_ref());
+                cli_renderer::stderr_line(format_args!("> [{name}] {message}"));
             }
             TaskEvent::Skipped { name, reason, .. } => {
                 cli_renderer::stderr_line(format_args!("> [{name}] skipped ({reason})"));

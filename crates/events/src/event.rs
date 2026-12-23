@@ -179,6 +179,22 @@ pub enum TaskEvent {
         /// Position in the ready queue (zero-based).
         queue_position: usize,
     },
+    /// Task is waiting for a lock another task or process holds.
+    ///
+    /// Emitted once, when the lock is first found taken. The task starts when
+    /// the holder lets go.
+    Waiting {
+        /// Task name.
+        name: String,
+        /// Parent group prefix, if applicable.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_group: Option<String>,
+        /// Name of the lock.
+        lock: String,
+        /// Who holds the lock, when the holder recorded itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        holder: Option<LockHolder>,
+    },
     /// Task is being skipped (e.g. dependency failed under continue-on-error).
     Skipped {
         /// Task name.
@@ -263,6 +279,33 @@ pub enum TaskEvent {
         #[serde(default)]
         skipped: usize,
     },
+}
+
+/// The task that holds a lock, as it recorded itself in the lock file.
+///
+/// Advisory: the lock is the operating-system lock, and this is only what
+/// the holder wrote after taking it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockHolder {
+    /// Name of the task that holds the lock.
+    pub task: String,
+    /// Process id of the cuenv that runs it.
+    pub pid: u32,
+}
+
+impl std::fmt::Display for LockHolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "task '{}' (pid {})", self.task, self.pid)
+    }
+}
+
+/// What a renderer says while a task waits for a lock.
+#[must_use]
+pub fn lock_wait_message(lock: &str, holder: Option<&LockHolder>) -> String {
+    holder.map_or_else(
+        || format!("waiting for lock '{lock}'"),
+        |holder| format!("waiting for lock '{lock}', held by {holder}"),
+    )
 }
 
 /// Discriminator for the kind of node a task event refers to.

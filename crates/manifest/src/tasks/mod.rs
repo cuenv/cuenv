@@ -17,6 +17,7 @@ mod dependency;
 mod group;
 mod hermetic;
 mod inputs;
+mod lock;
 mod node;
 mod output_style;
 mod params;
@@ -35,6 +36,7 @@ pub use inputs::{
     FilesAnchor, FilesReference, Input, InputPattern, MappedInput, Mapping, SourceLocation,
     TaskDirectory, TaskDirectoryBase, TaskOutput, anchored_path_problem, literal_path_prefix,
 };
+pub use lock::TaskLock;
 pub use node::{TaskNode, Tasks};
 pub use output_style::OutputStyle;
 pub use params::{ParamDef, ParamType, ResolvedArgs, TaskParams};

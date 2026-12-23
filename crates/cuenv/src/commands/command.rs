@@ -293,6 +293,10 @@ pub enum Command {
         dry_run: DryRun,
         /// Version string override.
         version: Option<String>,
+        /// The program that publishes the module.
+        engine: cuenv_release::CueEngine,
+        /// What a dry run reports about the module archive.
+        listing: cuenv_release::FileListing,
     },
     /// Publish the Homebrew formula for uploaded release binaries.
     ReleaseHomebrew {

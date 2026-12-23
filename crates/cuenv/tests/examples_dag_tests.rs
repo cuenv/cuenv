@@ -298,6 +298,12 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
             has_env: false,
         },
         ExampleExpectations {
+            name: "task-locks",
+            min_task_count: 1, // refresh
+            has_hooks: false,
+            has_env: false,
+        },
+        ExampleExpectations {
             name: "vcs-subdir",
             min_task_count: 1, // inspect
             has_hooks: false,
