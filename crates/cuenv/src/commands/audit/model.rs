@@ -148,16 +148,88 @@ pub struct ProviderEntry {
     pub version: String,
 }
 
-/// A secret resolver that runs a program, wherever one appears (`vars`, a
-/// write-only infrastructure argument, state credentials).
+/// A secret resolver that runs a program (`exec`, `onepassword`).
+///
+/// Wherever one appears: a `vars` entry, a consumer's own `env`, or anywhere
+/// inside `infrastructure` (state credentials, provider or resource
+/// arguments, write-only arguments).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretResolverRun {
-    /// Where it was found (a `vars` entry's name, or a description for state
-    /// credentials and the like).
-    pub for_variable: String,
-    /// The program and arguments it runs.
-    pub launch: Launch,
+    /// Where it was found: `"vars.NPM_TOKEN"`, `"task build env.NPM_TOKEN"`,
+    /// `"infrastructure.state.s3.secretAccessKey"`, and the like.
+    pub location: String,
+    /// `"exec"` or `"onepassword"`.
+    pub resolver: String,
+    /// How the secret is found: a command line or a reference.
+    pub reference: String,
+    /// The program and arguments it runs, when they are known literally
+    /// (`exec`); `None` for `onepassword`, which runs the `op` CLI
+    /// internally rather than naming a command line in CUE.
+    pub launch: Option<Launch>,
+}
+
+/// A secret set directly on one consumer's own `env`.
+///
+/// Not tied to any `vars` entry (an empty `from` in `cuenv_core::pulls`), so
+/// it reaches the consumer the same way a `vars`-sourced one does but is
+/// invisible to the `vars` section.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectSecret {
+    /// The consumer whose own `env` sets it.
+    pub consumer: PulledBy,
+    /// The variable name as the consumer sees it.
+    pub variable: String,
+    /// `exec`, `onepassword`, `infisical`, `aws`, `gcp`, `vault`, ...
+    pub resolver: String,
+    /// How the secret is found: a command line, a reference, an id.
+    pub reference: String,
+}
+
+/// A secret found anywhere inside `infrastructure` (state credentials, a
+/// provider or resource argument, a write-only argument), by its location.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InfrastructureSecret {
+    /// Dot-separated path from `infrastructure`, e.g.
+    /// `"infrastructure.state.s3.secretAccessKey"`.
+    pub location: String,
+    /// `exec`, `onepassword`, `infisical`, `aws`, `gcp`, `vault`, ...
+    pub resolver: String,
+    /// How the secret is found: a command line, a reference, an id.
+    pub reference: String,
+}
+
+/// How a remote cache authenticates, named rather than valued: an
+/// environment variable, a header plus environment variable, or a
+/// credential-helper program this project can launch.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteCacheEntry {
+    /// The cache endpoint.
+    pub endpoint: String,
+    /// `"bearerTokenEnv"`, `"header"` or `"credentialHelper"`.
+    pub kind: &'static str,
+    /// The environment variable name, header name and variable, or helper
+    /// program.
+    pub detail: String,
+    /// Whether this runs a program (a credential helper), rather than only
+    /// naming a host environment variable.
+    pub runs_a_program: bool,
+}
+
+/// A file found under one of the project's `scriptDirs`, with its content
+/// hash so a change is visible without printing the file.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptFileEntry {
+    /// The script's name (how `scripts.<name>` refers to it).
+    pub name: String,
+    /// Relative to the project directory.
+    pub file: String,
+    /// `sha256:` followed by the file's digest.
+    pub sha256: String,
 }
 
 /// What a project can run, grouped the way section B of the plan lists it.
@@ -174,13 +246,26 @@ pub struct Runnable {
     /// `onExit` and `prePush` hooks to run on their own. `None` when it
     /// declares none, since approval does not apply.
     pub hooks_approved: Option<bool>,
-    /// Secret resolvers that run a program (`exec`), wherever they appear.
+    /// Secret resolvers that run a program, wherever they appear.
     pub secret_resolvers: Vec<SecretResolverRun>,
+    /// Secrets set directly on a consumer's own `env`, not tied to any
+    /// `vars` entry.
+    pub direct_secrets: Vec<DirectSecret>,
+    /// Secrets found anywhere inside `infrastructure`: state credentials,
+    /// provider or resource arguments, write-only arguments. Includes ones
+    /// also reached through `infrastructure.env` and shown under `vars`;
+    /// this section answers "wherever they appear".
+    pub infrastructure_secrets: Vec<InfrastructureSecret>,
     /// Infrastructure providers pinned in `cuenv.lock`.
     pub providers: Vec<ProviderEntry>,
     /// One line naming the runtime (`nix flake .`, `devenv`, a container
     /// image, ...), if the project declares one.
     pub runtime: Option<String>,
+    /// How the project's remote cache authenticates, if it declares one.
+    pub remote_cache: Option<RemoteCacheEntry>,
+    /// Files found under the project's `scriptDirs`, with their content
+    /// hash.
+    pub scripts: Vec<ScriptFileEntry>,
 }
 
 /// One project's audit: what was found, or why it could not be evaluated.
@@ -199,6 +284,13 @@ pub struct ProjectAudit {
     /// resyncing. Never an infrastructure provider: since PR 906, nothing
     /// cuenv does by itself starts one any more.
     pub automatic: Vec<String>,
+    /// What this project declares that `cuenv audit` cannot show in v1, so a
+    /// reader is told here rather than only in the docs. Formatters,
+    /// codegen's own commands, release and publish commands, and CI
+    /// pipeline contributors (injected after evaluation, by
+    /// `ContributorEngine` or the CI compiler, so never present in the
+    /// evaluated CUE `cuenv audit` reads).
+    pub not_modeled: Vec<String>,
 }
 
 /// A project in the module that could not be evaluated, and why.
