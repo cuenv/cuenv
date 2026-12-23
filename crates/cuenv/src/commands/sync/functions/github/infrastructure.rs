@@ -15,7 +15,9 @@ use cuenv_core::manifest::{
 };
 use cuenv_github::GitHubConfigExt;
 use cuenv_github::workflow::schema::{PermissionLevel, Permissions, Step};
-use cuenv_github::workflow::{CommandWorkflow, FollowUpJob, GitHubActionsEmitter, TokenScope};
+use cuenv_github::workflow::{
+    CommandWorkflow, FollowUpJob, GitHubActionsEmitter, GitHubTokenPolicy, TokenScope,
+};
 
 /// Pipeline names of the plan and apply workflows; the workflow files are
 /// `<project>-<pipeline>.yml`.
@@ -221,6 +223,8 @@ pub(super) fn generate_workflows(
             follow_up_steps: &keep_plan,
             job_environment: workflows.plan.environment.as_deref(),
             token_scope: TokenScope::Tasks,
+            // Providers inherit the step's environment: they get no token.
+            github_token: GitHubTokenPolicy::Withhold,
             follow_up_job: comment_job.as_ref(),
             leading_steps: &[],
             additional_permissions: &[],
@@ -269,6 +273,9 @@ pub(super) fn generate_workflows(
             follow_up_steps: &[],
             job_environment: workflows.apply.environment.as_deref(),
             token_scope: TokenScope::Workflow,
+            // The job's token can write; providers inherit the step's
+            // environment, so it never reaches them.
+            github_token: GitHubTokenPolicy::Withhold,
             follow_up_job: None,
             leading_steps: &reviewed_steps,
             additional_permissions: if require_reviewed_plan {
@@ -808,6 +815,9 @@ mod tests {
         let plan_steps = steps(plan, "dns-infrastructure-plan");
         let plan_step = step(&plan_steps, "Plan infrastructure").ok_or("plan step")?;
         assert_eq!(plan_step["id"], "plan");
+        // Providers inherit the step's environment: no token for them.
+        assert!(plan_step["env"].get("GITHUB_TOKEN").is_none());
+        assert_eq!(plan_step["env"]["GITHUB_ACTOR"], "${{ github.actor }}");
         let run = plan_step["run"].as_str().ok_or("plan run")?;
         assert!(run.starts_with("set -o pipefail\n"), "{run}");
         assert!(
@@ -855,6 +865,10 @@ mod tests {
             apply_step["run"],
             "cuenv infra init --path infrastructure/dns &&\ncuenv infrastructure apply --yes --path infrastructure/dns"
         );
+        // The apply job's token can write; providers inherit the step's
+        // environment, so the step carries none.
+        assert!(apply_step["env"].get("GITHUB_TOKEN").is_none());
+        assert_eq!(apply_step["env"]["GITHUB_ACTOR"], "${{ github.actor }}");
         assert!(step(&apply_steps, "Comment infrastructure plan").is_none());
         assert!(step(&apply_steps, "Find the reviewed plan").is_none());
         Ok(())

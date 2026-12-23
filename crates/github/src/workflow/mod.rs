@@ -35,7 +35,8 @@ pub mod schema;
 pub mod stage_renderer;
 
 pub use emitter::{
-    CommandWorkflow, FollowUpJob, GitHubActionsEmitter, ReleaseWorkflowBuilder, TokenScope,
+    CommandWorkflow, FollowUpJob, GitHubActionsEmitter, GitHubTokenPolicy, ReleaseWorkflowBuilder,
+    TokenScope,
 };
 pub use hestia::{HESTIA_GC_WORKFLOW_FILENAME, build_hestia_gc_workflow};
 pub use jobs::{
