@@ -51,6 +51,10 @@ on:
     - cue.mod/**
     - deny.toml
     - deny.toml/**
+    - docs/public/schemas/query-projects.v1.schema.json
+    - docs/public/schemas/query-projects.v1.schema.json/**
+    - docs/public/schemas/query-tasks.v1.schema.json
+    - docs/public/schemas/query-tasks.v1.schema.json/**
     - env.cue
     - env.cue/**
     - examples/**
