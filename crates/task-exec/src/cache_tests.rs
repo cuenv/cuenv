@@ -1415,6 +1415,7 @@ fn cached_result_rejects_ancestor_output_overlaps() {
         output_directories: vec![OutputDirectory {
             path: "dist".to_string(),
             tree_digest: Digest::of_bytes(b"tree"),
+            root_directory_digest: None,
         }],
         ..ActionResult::default()
     };
@@ -1715,6 +1716,55 @@ async fn a_bare_directory_output_is_collected_as_one_tree() {
 
     let collected = super::collect_outputs(workdir, &["dist".to_string()]).unwrap();
     assert_eq!(collected, vec![PathBuf::from("dist")]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_glob_selects_directories_that_hold_links_without_walking_them() {
+    let tmp = TempDir::new().unwrap();
+    let workdir = tmp.path();
+    for member in ["a", "b"] {
+        fs::create_dir_all(workdir.join(format!("packages/{member}/node_modules/.store"))).unwrap();
+        fs::write(
+            workdir.join(format!("packages/{member}/node_modules/.store/dep.js")),
+            "dep",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            ".store/dep.js",
+            workdir.join(format!("packages/{member}/node_modules/dep")),
+        )
+        .unwrap();
+        fs::write(workdir.join(format!("packages/{member}/index.js")), "src").unwrap();
+    }
+    // A link elsewhere in the walked tree is not an output and not an error.
+    std::os::unix::fs::symlink("a/index.js", workdir.join("packages/alias.js")).unwrap();
+
+    let collected =
+        super::collect_outputs(workdir, &["packages/*/node_modules".to_string()]).unwrap();
+    assert_eq!(
+        collected,
+        vec![
+            PathBuf::from("packages/a/node_modules"),
+            PathBuf::from("packages/b/node_modules"),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_glob_that_selects_a_link_is_an_error() {
+    let tmp = TempDir::new().unwrap();
+    let workdir = tmp.path();
+    fs::create_dir_all(workdir.join("dist")).unwrap();
+    fs::write(workdir.join("dist/real.js"), "real").unwrap();
+    std::os::unix::fs::symlink("real.js", workdir.join("dist/link.js")).unwrap();
+
+    let error = super::collect_outputs(workdir, &["dist/*.js".to_string()]).unwrap_err();
+    assert!(
+        error.to_string().contains("selects the symbolic link"),
+        "{error}"
+    );
 }
 
 // =============================================================================

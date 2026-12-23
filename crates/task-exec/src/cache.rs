@@ -10,17 +10,20 @@
 //! 4. Persisting outputs and metadata after a successful execution on a miss.
 
 use super::command_ext::command_spec_in_sandbox;
+use super::output_roots::OutputRoots;
+use super::output_stamps::OutputStamps;
 use super::sandbox::EffectiveSandbox;
 use crate::{Sandbox, Task, TaskCacheMode, TaskCachePolicy};
 use cuenv_cas::{
     Action, ActionCache, ActionResult, CacheSource, CanonicalMessage, Cas, Command, Digest,
     Directory, DirectoryNode, ExecutionMetadata, FileNode, OutputDirectory, OutputFile, Platform,
+    SymlinkNode,
 };
 use cuenv_core::environment::{ActionEnvironment, Environment};
 use cuenv_core::tasks::{Input, MappedInput};
 use cuenv_core::{Error, Result};
 use cuenv_events::CacheSkipReason;
-use cuenv_vcs::{HashedInput, VcsHasher, WalkOptions};
+use cuenv_vcs::{HashedInput, Uncovered, VcsHasher, WalkOptions, preserve_covered_links};
 use globset::{Glob, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -200,7 +203,7 @@ pub async fn build_action(input: BuildActionInput<'_>) -> Result<CacheOutcome> {
         Sandbox::None => EffectiveSandbox::None,
         Sandbox::Dir | Sandbox::Auto | Sandbox::Strict => EffectiveSandbox::Dir,
     };
-    build_action_with_sandbox(input, &default_sandbox).await
+    build_action_with_sandbox(input, &default_sandbox, &OutputRoots::default()).await
 }
 
 /// Build the [`Action`] envelope for a task under a specific resolved
@@ -213,9 +216,13 @@ pub async fn build_action(input: BuildActionInput<'_>) -> Result<CacheOutcome> {
 /// # Errors
 ///
 /// Propagates failures from task command resolution and canonical encoding.
+///
+/// An input that names a directory a task of this run built, in `roots`, is
+/// keyed by the digest that directory was stored under and is not walked.
 pub async fn build_action_with_sandbox(
     input: BuildActionInput<'_>,
     effective_sandbox: &EffectiveSandbox,
+    roots: &OutputRoots,
 ) -> Result<CacheOutcome> {
     let BuildActionInput {
         task,
@@ -257,9 +264,13 @@ pub async fn build_action_with_sandbox(
 
     let mut patterns = Vec::with_capacity(task.inputs.len());
     let mut local_mappings = Vec::new();
+    let mut built_directories = Vec::new();
     for input in &task.inputs {
         match input {
-            Input::Path(path) => patterns.push(path.clone()),
+            Input::Path(path) => match built_directory(roots, project_root, path) {
+                Some(directory) => built_directories.push(directory),
+                None => patterns.push(path.clone()),
+            },
             Input::Mapped(mapping) => local_mappings.push(mapping),
             // `Input::Task` is rewritten to the producer's declared output
             // paths during manifest expansion. One that survives to here is
@@ -290,7 +301,7 @@ pub async fn build_action_with_sandbox(
         project_root,
         task_name,
     };
-    let hashed = if patterns.is_empty() {
+    let mut hashed = if patterns.is_empty() {
         Vec::new()
     } else {
         match resolve_hashed_inputs(input_context, &patterns).await? {
@@ -298,6 +309,7 @@ pub async fn build_action_with_sandbox(
             ResolveOutcome::Skipped(reason) => return Ok(skipped(reason, None)),
         }
     };
+    hashed.extend(built_directories);
 
     // Path inputs are declared relative to the project and move to where the
     // project sits in the frame. A mapped input already names its place in
@@ -307,6 +319,7 @@ pub async fn build_action_with_sandbox(
         cache,
         module_root,
         task_name,
+        roots,
     };
     for mapping in local_mappings {
         match mapped_frame.resolve(mapping).await? {
@@ -314,6 +327,22 @@ pub async fn build_action_with_sandbox(
             ResolveOutcome::Skipped(reason) => return Ok(skipped(reason, None)),
         }
     }
+    // Every input of the action is known now, so a link can be kept when
+    // what it points at is one of them; see `cuenv_vcs::preserve_covered_links`.
+    // A task staged into an execution root must have what a link points at,
+    // or it gets a copy it never declared.
+    let uncovered = if task.sandbox().uses_exec_root() {
+        Uncovered::Refuse
+    } else {
+        Uncovered::Follow
+    };
+    let mut hashed = preserve_covered_links(hashed, uncovered).map_err(|link| {
+        Error::configuration(format!(
+            "Task '{task_name}': {link}; declare what it points at: the task that builds it \
+             through `outputFiles`, a file of another project through `<pkg>.#Files`, or a file \
+             of the module through `schema.#ModuleFiles & {{paths: [...]}}`"
+        ))
+    })?;
     let input_root_digest = match build_input_root_digest(&hashed) {
         Ok(digest) => digest,
         Err(InputRootError::Collision(path)) => {
@@ -557,7 +586,11 @@ async fn resolve_hashed_inputs(
             }
         };
 
-    let hashed = match cache.vcs_hasher.resolve_and_hash(&prefixed_patterns).await {
+    let hashed = match cache
+        .vcs_hasher
+        .resolve_and_hash_with(&prefixed_patterns, WalkOptions::preserving_links())
+        .await
+    {
         Ok(hashed) => hashed,
         Err(error) => {
             tracing::warn!(
@@ -589,6 +622,44 @@ async fn resolve_hashed_inputs(
     Ok(ResolveOutcome::Resolved(rebased))
 }
 
+/// An input that is exactly a directory a task of this run built, as an input
+/// named by the digest the directory was stored under.
+///
+/// Anything else, a glob or a path inside such a directory included, is
+/// walked as usual. The result's paths are relative to the project, like those
+/// of a walked input.
+fn built_directory(
+    roots: &OutputRoots,
+    project_root: &Path,
+    declared: &str,
+) -> Option<HashedInput> {
+    if looks_like_glob(declared) {
+        return None;
+    }
+    let relative: PathBuf = Path::new(declared.trim())
+        .components()
+        .filter(|component| !matches!(component, Component::CurDir))
+        .collect();
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    let absolute = project_root.join(&relative);
+    let root = roots.get(&absolute)?;
+    Some(HashedInput {
+        relative_path: relative,
+        absolute_path: absolute,
+        sha256: root.hash.clone(),
+        size: root.size_bytes,
+        is_executable: false,
+        link_target: None,
+        tree: Some(root),
+    })
+}
+
 /// Resolves [`MappedInput`]s, whose paths are relative to the CUE module
 /// root, in the frame of the action: relative to the hasher root.
 struct MappedFrame<'mapped> {
@@ -596,9 +667,39 @@ struct MappedFrame<'mapped> {
     /// Root of the CUE module of the project that owns the task.
     module_root: &'mapped Path,
     task_name: &'mapped str,
+    /// The directories tasks of this run built.
+    roots: &'mapped OutputRoots,
 }
 
 impl MappedFrame<'_> {
+    /// A mapped input that is exactly the output a task of this run declared
+    /// and left only directories for, named by the digests they were stored
+    /// under rather than walked.
+    fn built_directories(&self, source: &Path) -> Option<Vec<HashedInput>> {
+        let declared = self
+            .roots
+            .declared(&self.cache.vcs_hasher_root.join(source))?;
+        declared
+            .into_iter()
+            .map(|built| {
+                let relative = built
+                    .path
+                    .strip_prefix(&self.cache.vcs_hasher_root)
+                    .ok()?
+                    .to_path_buf();
+                Some(HashedInput {
+                    relative_path: relative,
+                    absolute_path: built.path,
+                    sha256: built.root.hash.clone(),
+                    size: built.root.size_bytes,
+                    is_executable: false,
+                    link_target: None,
+                    tree: Some(built.root),
+                })
+            })
+            .collect()
+    }
+
     /// Hash the files `mapping` names and place them at its destination.
     ///
     /// `source` bounds where its matches live; everything below its literal
@@ -644,10 +745,16 @@ impl MappedFrame<'_> {
         };
 
         let pattern = path_to_forward_slashes(&source);
+        if anchor.is_none()
+            && !mapping.relocates()
+            && let Some(built) = self.built_directories(&source)
+        {
+            return Ok(ResolveOutcome::Resolved(built));
+        }
         let walk = if anchor.is_some() {
             WalkOptions::real_directories()
         } else {
-            WalkOptions::default()
+            WalkOptions::preserving_links()
         };
         let hashed = match self
             .cache
@@ -837,7 +944,22 @@ pub async fn lookup_with_source(
         return Ok(None);
     }
 
-    let missing = match cuenv_cas::missing_blobs(cache.cas.as_ref(), &result).await {
+    // An output directory that can be named by its root digest is checked
+    // only as far as the blobs that name it. Whether every file under it is
+    // there is found out when it is restored or staged, and a hit that cannot
+    // be restored is run instead, as always. Walking it here would cost a
+    // store lookup per file on every run, to protect a restore that the usual
+    // run never makes.
+    let named_by_root = result
+        .output_directories
+        .iter()
+        .all(|directory| directory.root_directory_digest.is_some());
+    let integrity = if named_by_root {
+        cuenv_cas::missing_top_level_blobs(cache.cas.as_ref(), &result).await
+    } else {
+        cuenv_cas::missing_blobs(cache.cas.as_ref(), &result).await
+    };
+    let missing = match integrity {
         Ok(missing) => missing,
         Err(error) => {
             tracing::warn!(
@@ -988,10 +1110,27 @@ async fn materialize_outputs(cache: &TaskCacheConfig, input: MaterializeOutputs<
         return Ok(());
     }
 
-    let existing = collect_outputs(workdir, &task.outputs)?;
+    let mut existing = collect_outputs(workdir, &task.outputs)?;
     let staging = super::exec_root::ScratchDir::create(workdir)?;
     let mut resolved =
         Vec::with_capacity(result.output_files.len() + result.output_directories.len());
+
+    // A directory already in place and stamped as written from this very tree
+    // is left alone: restoring it would write every file of it again, to leave
+    // what is there exactly as it is.
+    let stamps = OutputStamps::new(&cache.cache_root);
+    let mut in_place = Vec::new();
+    for output_directory in &result.output_directories {
+        let relative = safe_output_path(&output_directory.path)?;
+        if stamps.is_current(&workdir.join(&relative), &output_directory.tree_digest) {
+            tracing::debug!(
+                output = %relative.display(),
+                "output directory is already what the cache holds; not restoring it"
+            );
+            in_place.push(relative);
+        }
+    }
+    existing.retain(|path| !in_place.iter().any(|kept| path.starts_with(kept)));
 
     for output_file in &result.output_files {
         let relative = safe_output_path(&output_file.path)?;
@@ -1009,15 +1148,17 @@ async fn materialize_outputs(cache: &TaskCacheConfig, input: MaterializeOutputs<
 
     for output_directory in &result.output_directories {
         let relative = safe_output_path(&output_directory.path)?;
+        if in_place.contains(&relative) {
+            continue;
+        }
         let staged_path = staging.path().join(&relative);
         create_parent_dir(&staged_path)?;
-        cuenv_cas::materialize_output_tree(
-            cache.cas.as_ref(),
-            &output_directory.tree_digest,
-            &staged_path,
-        )
-        .await
-        .map_err(|e| cuenv_core::Error::configuration(format!("cas get output directory: {e}")))?;
+        cuenv_cas::TreeStore::new(cache.cas.as_ref(), output_links(&relative))
+            .materialize_output(&output_directory.tree_digest, &staged_path)
+            .await
+            .map_err(|e| {
+                cuenv_core::Error::configuration(format!("cas get output directory: {e}"))
+            })?;
         secure_workspace_destination(workdir, &relative)?;
         resolved.push(relative);
     }
@@ -1029,7 +1170,24 @@ async fn materialize_outputs(cache: &TaskCacheConfig, input: MaterializeOutputs<
             resolved: &resolved,
             existing: &existing,
         },
-    )
+    )?;
+    for output_directory in &result.output_directories {
+        stamps.record(
+            &workdir.join(safe_output_path(&output_directory.path)?),
+            &output_directory.tree_digest,
+        );
+    }
+    Ok(())
+}
+
+/// The links an output directory may hold.
+///
+/// A link may point anywhere inside the working directory, and nowhere else:
+/// the output's own path says how many directories lie between it and the
+/// working directory's root. A workspace member's `node_modules` links to a
+/// sibling package, which lies two levels up.
+fn output_links(output: &Path) -> cuenv_cas::LinkPolicy {
+    cuenv_cas::LinkPolicy::within_ancestors(output.components().count())
 }
 
 /// Reject a cached output path that would escape the working directory.
@@ -1174,7 +1332,8 @@ pub async fn record_resolved(
             ))
         })?;
         if metadata.is_dir() {
-            let tree_digest = cuenv_cas::build_output_tree(&absolute_path, cache.cas.as_ref())
+            let built = cuenv_cas::TreeStore::new(cache.cas.as_ref(), output_links(relative_path))
+                .build_output(&absolute_path)
                 .await
                 .map_err(|e| {
                     cuenv_core::Error::configuration(format!(
@@ -1184,7 +1343,8 @@ pub async fn record_resolved(
                 })?;
             output_directories.push(OutputDirectory {
                 path: utf8_forward_slashes(relative_path)?,
-                tree_digest,
+                tree_digest: built.tree_digest,
+                root_directory_digest: Some(built.root_directory_digest),
             });
         } else {
             let digest =
@@ -1305,6 +1465,10 @@ fn multiply_checked(quantity: u64, factor: u64, raw: &str) -> Result<u64> {
 struct InputDirectoryBuilder {
     files: BTreeMap<String, FileNode>,
     directories: BTreeMap<String, Self>,
+    symlinks: BTreeMap<String, SymlinkNode>,
+    /// Directories named by the digest of a directory already in the store,
+    /// such as another task's output, which this builder never opens.
+    stored: BTreeMap<String, Digest>,
 }
 
 /// Why an input root could not be built.
@@ -1335,12 +1499,55 @@ impl InputDirectoryBuilder {
                 )))
             })?;
             if components.peek().is_some() {
-                if current.files.contains_key(name) {
+                if current.files.contains_key(name)
+                    || current.symlinks.contains_key(name)
+                    || current.stored.contains_key(name)
+                {
                     return Err(InputRootError::Collision(path_to_forward_slashes(
                         relative_path,
                     )));
                 }
                 current = current.directories.entry(name.to_string()).or_default();
+            } else if let Some(root) = &input.tree {
+                let digest = Digest {
+                    hash: root.hash.clone(),
+                    size_bytes: root.size_bytes,
+                };
+                let claimed = match current.stored.get(name) {
+                    Some(existing) => *existing != digest,
+                    None => {
+                        current.files.contains_key(name)
+                            || current.symlinks.contains_key(name)
+                            || current.directories.contains_key(name)
+                    }
+                };
+                if claimed {
+                    return Err(InputRootError::Collision(path_to_forward_slashes(
+                        relative_path,
+                    )));
+                }
+                current.stored.insert(name.to_string(), digest);
+            } else if let Some(target) = &input.link_target {
+                let link = SymlinkNode {
+                    name: name.to_string(),
+                    target: target.clone(),
+                };
+                // The same link declared twice is one input; a link cannot
+                // share its name with a file or a directory.
+                let claimed = match current.symlinks.get(name) {
+                    Some(existing) => *existing != link,
+                    None => {
+                        current.files.contains_key(name)
+                            || current.directories.contains_key(name)
+                            || current.stored.contains_key(name)
+                    }
+                };
+                if claimed {
+                    return Err(InputRootError::Collision(path_to_forward_slashes(
+                        relative_path,
+                    )));
+                }
+                current.symlinks.insert(name.to_string(), link);
             } else {
                 let file = FileNode {
                     name: name.to_string(),
@@ -1357,7 +1564,11 @@ impl InputDirectoryBuilder {
                 // prefix.
                 let claimed = match current.files.get(name) {
                     Some(existing) => *existing != file,
-                    None => current.directories.contains_key(name),
+                    None => {
+                        current.directories.contains_key(name)
+                            || current.symlinks.contains_key(name)
+                            || current.stored.contains_key(name)
+                    }
                 };
                 if claimed {
                     return Err(InputRootError::Collision(path_to_forward_slashes(
@@ -1372,7 +1583,7 @@ impl InputDirectoryBuilder {
     }
 
     fn into_directory(self) -> std::result::Result<(Directory, Digest), InputRootError> {
-        let mut directories = Vec::with_capacity(self.directories.len());
+        let mut directories = Vec::with_capacity(self.directories.len() + self.stored.len());
         for (name, child) in self.directories {
             let (_, child_digest) = child.into_directory()?;
             directories.push(DirectoryNode {
@@ -1380,11 +1591,17 @@ impl InputDirectoryBuilder {
                 digest: child_digest,
             });
         }
+        directories.extend(
+            self.stored
+                .into_iter()
+                .map(|(name, digest)| DirectoryNode { name, digest }),
+        );
+        directories.sort_by(|a, b| a.name.cmp(&b.name));
 
         let directory = Directory {
             files: self.files.into_values().collect(),
             directories,
-            symlinks: Vec::new(),
+            symlinks: self.symlinks.into_values().collect(),
         };
         let digest = cuenv_cas::digest_of(&directory).map_err(|e| {
             InputRootError::Failed(cuenv_core::Error::configuration(format!(
@@ -1590,25 +1807,20 @@ pub(crate) fn collect_outputs(workdir: &Path, patterns: &[String]) -> Result<Vec
             })?;
             reject_output_symlink_ancestors(workdir, relative_root)?;
 
-            let walker = WalkDir::new(&root)
+            let mut walker = WalkDir::new(&root)
                 .follow_links(false)
                 .into_iter()
                 .filter_entry(|entry| !cuenv_vcs::is_scratch_dir(entry.path()));
 
-            for entry in walker {
+            while let Some(entry) = walker.next() {
                 let entry = entry.map_err(|e| {
                     cuenv_core::Error::configuration(format!(
                         "walk output tree {}: {e}",
                         root.display()
                     ))
                 })?;
-                if entry.file_type().is_symlink() {
-                    return Err(cuenv_core::Error::configuration(format!(
-                        "output glob encountered unsupported symlink '{}'",
-                        entry.path().display()
-                    )));
-                }
-                if !entry.file_type().is_file() && !entry.file_type().is_dir() {
+                let file_type = entry.file_type();
+                if !file_type.is_symlink() && !file_type.is_file() && !file_type.is_dir() {
                     continue;
                 }
 
@@ -1619,8 +1831,27 @@ pub(crate) fn collect_outputs(workdir: &Path, patterns: &[String]) -> Result<Vec
                         workdir.display()
                     ))
                 })?;
-                if !relative.as_os_str().is_empty() && globset.is_match(relative) {
+                let selected = !relative.as_os_str().is_empty() && globset.is_match(relative);
+                if file_type.is_symlink() {
+                    // A link is an output only inside a selected directory,
+                    // where the directory's tree holds it. Selecting a link
+                    // itself has no meaning.
+                    if selected {
+                        return Err(cuenv_core::Error::configuration(format!(
+                            "output glob selects the symbolic link '{}'; name the directory \
+                             that holds it instead",
+                            entry.path().display()
+                        )));
+                    }
+                    continue;
+                }
+                if selected {
                     resolved.push(relative.to_path_buf());
+                    if file_type.is_dir() {
+                        // The directory's tree holds what is below it, links
+                        // included, so there is nothing to walk.
+                        walker.skip_current_dir();
+                    }
                 }
             }
         }

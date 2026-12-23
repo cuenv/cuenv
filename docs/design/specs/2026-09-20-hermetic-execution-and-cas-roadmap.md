@@ -157,7 +157,23 @@ baking a machine-specific path into the key.
 **F14** *[partly fixed]* — Symlinks were silently dropped from input trees
 (`merkle.rs:72`). The input walker now follows them the way Bazel treats
 symlinked source files, hashing and staging the target as a regular file.
-Preserving a link *as a link* (`SymlinkNode`) is still not implemented.
+A link that stays inside the workspace is now preserved as a link
+(`SymlinkNode` in the input root) when its destination is also an input (issue
+877). The store (`cuenv-cas`) now keeps symbolic links in output trees as
+`SymlinkNode`s, under a link policy (relative targets only, no climbing above
+what the policy allows, no write through an existing link on restore); the
+executor captures them (with the output's root `Directory` digest recorded
+beside its `Tree`), names an output directory by that digest when a later task
+of the run reads it, and stages it from the store (issue 877 plan, stages 2 to
+3). A cache hit no longer rewrites an output directory that is already what it
+would restore (a stamp), and checks only the top-level blobs, healing a lost
+file from the workspace when the key still matches; a task reading an install's
+`outputFiles`, path or glob, is keyed on the stored digests (verified with a
+real Bun isolated install). A directory staged from the store shares the store's read-only blobs by hard
+link, with a post-run check that evicts a blob a task wrote through. A link in a walked input whose destination is not an input is now an error for
+a task in an execution root. Linux stages by reflink first where the file system supports it (the hand-written `reflink` workflow
+loop-mounts xfs with reflink support and runs the store's clone test there). Not yet done: clonefile on macOS and a
+hermetic built-in Bun install.
 **F15** *[fixed in phase 0]* — Neither the `Action` nor the `Command` blob was
 stored, so a cache miss could not be explained or diffed against the
 previous run.
@@ -352,7 +368,7 @@ Still open:
   is a genuine differentiator over moon.
 - Absolute host-path confinement. `"dir"` isolates relative workspace access,
   but it is not an OS security boundary.
-- Preserving input symlinks as REAPI `SymlinkNode`s rather than following them. **(F14)**
+- Preserving *output* symlinks as REAPI `SymlinkNode`s. Input symlinks are preserved when their destination is an input (issue 877). **(F14)**
 
 *Exit (partially met):* a hermetic task that reads an undeclared relative file
 fails by default, instead of silently producing a poisoned cache entry. It can

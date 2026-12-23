@@ -200,6 +200,9 @@ pub struct TaskExecutor {
     pending_uploads: Arc<tokio::sync::Mutex<tokio::task::JoinSet<()>>>,
     /// Whether `maybe_publish_remote` runs inline or spawns onto `pending_uploads`.
     upload_dispatch: UploadDispatchMode,
+    /// Directories tasks of this run built, by the digest they were stored
+    /// under, so a task that reads one is keyed on that digest.
+    output_roots: super::output_roots::OutputRoots,
 }
 
 /// Where exec roots live when there is no result cache to put them beside.
@@ -223,6 +226,7 @@ impl TaskExecutor {
             sandbox_store: Arc::new(OnceLock::new()),
             pending_uploads: Arc::new(tokio::sync::Mutex::new(tokio::task::JoinSet::new())),
             upload_dispatch: UploadDispatchMode::Inline,
+            output_roots: super::output_roots::OutputRoots::default(),
         }
     }
 
@@ -372,6 +376,7 @@ impl TaskExecutor {
                     module_root: frame.module_root,
                 },
                 &effective_sandbox,
+                &self.output_roots,
             )
             .await?;
             match outcome {
@@ -427,7 +432,8 @@ impl TaskExecutor {
                             cache: &cache,
                             root_key: &root_key,
                             inputs: &inputs,
-                        })?;
+                        })
+                        .await?;
                         let run_workdir = exec_root
                             .as_ref()
                             .map(|root| root.workdir(&working_directory))
@@ -466,7 +472,8 @@ impl TaskExecutor {
                             cache: &cache,
                             root_key: &root_key,
                             inputs: &inputs,
-                        })?;
+                        })
+                        .await?;
                         let run_workdir = exec_root
                             .as_ref()
                             .map(|root| root.workdir(&working_directory))
@@ -515,7 +522,8 @@ impl TaskExecutor {
                             cache: &cache,
                             root_key: &root_key.hash,
                             inputs: &execution.inputs,
-                        })?;
+                        })
+                        .await?;
                         let run_workdir = exec_root
                             .as_ref()
                             .map(|root| root.workdir(&execution.working_directory))
@@ -560,6 +568,13 @@ impl TaskExecutor {
             .execute_task_with_retries(context, cache_handle.as_mut())
             .await?;
         let duration_ms = start.elapsed().as_millis();
+        // A file staged as a second name for a blob must be what it was
+        // before the outputs are read or anything is recorded.
+        if let Some(handle) = &cache_handle
+            && let Some(exec_root) = &handle.exec_root
+        {
+            exec_root.verify_staged(handle.cache.cas.as_ref()).await?;
+        }
 
         let resolved_outputs = if result.success {
             cache_handle
@@ -613,6 +628,13 @@ impl TaskExecutor {
             .await;
             match recorded {
                 Ok(Some(action_result)) => {
+                    self.output_roots.record(super::output_roots::Built {
+                        workdir: &handle.workdir,
+                        outputs: &task.outputs,
+                        result: &action_result,
+                    });
+                    super::output_stamps::OutputStamps::new(&handle.cache.cache_root)
+                        .record_result(&handle.workdir, &action_result);
                     self.maybe_publish_remote(PublishRemoteInput {
                         task_name: name,
                         handle,
@@ -709,7 +731,7 @@ impl TaskExecutor {
     /// Materialize the exec root a sandboxed task runs in.
     ///
     /// Returns `None` for a task that opted out of isolation.
-    fn prepare_exec_root(
+    async fn prepare_exec_root(
         input: PrepareExecRootInput<'_>,
     ) -> Result<Option<super::exec_root::ExecRoot>> {
         let PrepareExecRootInput {
@@ -723,6 +745,12 @@ impl TaskExecutor {
             return Ok(None);
         }
         let exec_root = super::exec_root::prepare(&cache.cache_root, root_key, inputs)?;
+        exec_root
+            .stage_trees(super::exec_root::StageTrees {
+                cas: cache.cas.as_ref(),
+                inputs,
+            })
+            .await?;
         tracing::info!(
             task = %name,
             path = %exec_root.path().display(),
@@ -732,7 +760,7 @@ impl TaskExecutor {
         Ok(Some(exec_root))
     }
 
-    fn reset_exec_root(name: &str, task: &Task, handle: &mut CacheHandle) -> Result<()> {
+    async fn reset_exec_root(name: &str, task: &Task, handle: &mut CacheHandle) -> Result<()> {
         if !task.sandbox().uses_exec_root() {
             return Ok(());
         }
@@ -740,6 +768,11 @@ impl TaskExecutor {
         // Dropping the failed attempt's guard removes every undeclared write
         // it left behind. The next attempt starts from the same verified input
         // snapshot as the action key.
+        if let Some(previous) = &handle.exec_root {
+            // The failed attempt may have written to a file that is the
+            // store's own; the next attempt must not be staged from it.
+            previous.verify_staged(handle.cache.cas.as_ref()).await?;
+        }
         handle.exec_root.take();
         let exec_root = Self::prepare_exec_root(PrepareExecRootInput {
             name,
@@ -747,7 +780,8 @@ impl TaskExecutor {
             cache: &handle.cache,
             root_key: &handle.root_key,
             inputs: &handle.inputs,
-        })?;
+        })
+        .await?;
         handle.run_workdir = exec_root
             .as_ref()
             .map(|root| root.workdir(&handle.working_directory))
@@ -794,7 +828,7 @@ impl TaskExecutor {
                 tokio::time::sleep(delay).await;
             }
             if let Some(handle) = cache_handle.as_deref_mut() {
-                Self::reset_exec_root(name, task, handle)?;
+                Self::reset_exec_root(name, task, handle).await?;
             }
         }
     }
@@ -823,6 +857,11 @@ impl TaskExecutor {
             },
         )
         .await?;
+        self.output_roots.record(super::output_roots::Built {
+            workdir,
+            outputs: &task.outputs,
+            result: cached,
+        });
         if let Err(error) = cache
             .action_cache
             .commit_verified(action_digest, cached)
@@ -1575,6 +1614,7 @@ impl TaskExecutor {
             sandbox_store: self.sandbox_store.clone(),
             pending_uploads: self.pending_uploads.clone(),
             upload_dispatch,
+            output_roots: self.output_roots.clone(),
         }
     }
 }

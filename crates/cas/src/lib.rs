@@ -24,28 +24,31 @@ pub mod digest;
 pub mod error;
 pub mod inspect;
 pub mod integrity;
+pub mod links;
 pub mod maintenance;
 pub mod merkle;
 pub mod message;
 pub mod publisher;
 pub mod reapi;
+pub mod shared;
 
 pub use action_cache::{ActionCache, CacheSource, LocalActionCache};
-pub use cas::{Cas, LocalCas};
+pub use cas::{Cas, LocalCas, Staged};
 pub use digest::{Digest, canonical_bytes, digest_of};
 pub use error::{Error, Result};
 pub use inspect::{
     ActionDiff, ActionInspection, FieldDiff, InputTreeDiff, InspectedActionResult, InspectedInput,
     MapDiff, SetDiff, compute_action_diff, diff_actions, inspect_action,
 };
-pub use integrity::{missing_blobs, referenced_blobs};
+pub use integrity::{missing_blobs, missing_top_level_blobs, referenced_blobs};
+pub use links::{LinkPolicy, LinkSite};
 pub use maintenance::{
     CacheStats, CorruptBlob, DEFAULT_GC_GRACE_WINDOW, GcOptions, GcReport, InvalidActionEntry,
     PruneOptions, RepairReport, VerifyReport,
 };
 pub use merkle::{
-    build_input_tree, build_output_tree, decode_tree, directory_digest, materialize_input_tree,
-    materialize_output_tree,
+    BuiltTree, StagedTree, TreeStore, WrittenLink, build_input_tree, build_output_tree,
+    decode_tree, directory_digest, materialize_input_tree, materialize_output_tree,
 };
 pub use message::{
     ACTION_SEMANTICS_VERSION, Action, ActionResult, Command, Directory, DirectoryNode,
@@ -53,3 +56,4 @@ pub use message::{
 };
 pub use publisher::{ActionPublisher, PublishActionRequest};
 pub use reapi::CanonicalMessage;
+pub use shared::{SharedFile, sweep};

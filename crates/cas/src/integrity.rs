@@ -72,8 +72,43 @@ pub async fn missing_blobs(cas: &dyn Cas, result: &ActionResult) -> Result<Vec<D
             inventory: &mut inventory,
         };
         walk_tree(&mut walk, &tree.root, 0).await?;
+        if let Some(root) = &directory.root_directory_digest {
+            check_hierarchy(cas, root, &mut inventory).await?;
+        }
     }
 
+    Ok(inventory.missing)
+}
+
+/// Digests referenced directly by `result` that `cas` does not hold, without
+/// walking into output directories.
+///
+/// For an output directory only the blobs that name it are checked: its
+/// `Tree` and the root of its `Directory` hierarchy. Whether every file under
+/// it is present is left to whoever restores or stages it, which finds out as
+/// it fetches them. This is the check for a caller that may not need the
+/// directory's files at all, because it already has them on disk: walking a
+/// tree of a hundred thousand files costs a store lookup per file.
+///
+/// # Errors
+///
+/// Returns an error if the store cannot be queried.
+pub async fn missing_top_level_blobs(cas: &dyn Cas, result: &ActionResult) -> Result<Vec<Digest>> {
+    let mut inventory = BlobInventory::default();
+    let mut direct: Vec<&Digest> = result
+        .output_files
+        .iter()
+        .map(|file| &file.digest)
+        .chain(result.stdout_digest.iter())
+        .chain(result.stderr_digest.iter())
+        .collect();
+    for directory in &result.output_directories {
+        direct.push(&directory.tree_digest);
+        direct.extend(directory.root_directory_digest.iter());
+    }
+    for digest in direct {
+        check(cas, digest, &mut inventory).await?;
+    }
     Ok(inventory.missing)
 }
 
@@ -113,6 +148,9 @@ pub async fn referenced_blobs(cas: &dyn Cas, result: &ActionResult) -> Result<Ve
             children.insert(crate::merkle::directory_digest(&child)?, child);
         }
         digests.collect_tree_digests(&children, &tree.root, 0)?;
+        if let Some(root) = &directory.root_directory_digest {
+            collect_hierarchy(cas, root, &mut digests).await?;
+        }
     }
 
     Ok(digests.ordered)
@@ -158,6 +196,62 @@ impl OrderedDigests {
         }
         Ok(())
     }
+}
+
+/// Check that every `Directory` blob of a hierarchy is present.
+///
+/// File blobs are not looked at again: the output's `Tree` already names the
+/// same files. A hierarchy is only worth anything whole, so a missing
+/// directory blob makes the entry dangling like any other missing blob.
+async fn check_hierarchy(
+    cas: &dyn Cas,
+    root: &Digest,
+    inventory: &mut BlobInventory,
+) -> Result<()> {
+    let mut pending = vec![(root.clone(), 0_usize)];
+    while let Some((digest, depth)) = pending.pop() {
+        if depth >= MAX_TREE_DEPTH {
+            return Err(Error::serialization(format!(
+                "output tree nests deeper than {MAX_TREE_DEPTH} levels"
+            )));
+        }
+        if !check(cas, &digest, inventory).await? {
+            continue;
+        }
+        let directory = crate::merkle::decode_directory(&cas.get(&digest).await?)?;
+        pending.extend(
+            directory
+                .directories
+                .into_iter()
+                .map(|child| (child.digest, depth + 1)),
+        );
+    }
+    Ok(())
+}
+
+/// Add the `Directory` blobs of a hierarchy to `digests`.
+async fn collect_hierarchy(
+    cas: &dyn Cas,
+    root: &Digest,
+    digests: &mut OrderedDigests,
+) -> Result<()> {
+    let mut pending = vec![(root.clone(), 0_usize)];
+    while let Some((digest, depth)) = pending.pop() {
+        if depth >= MAX_TREE_DEPTH {
+            return Err(Error::serialization(format!(
+                "output tree nests deeper than {MAX_TREE_DEPTH} levels"
+            )));
+        }
+        digests.insert(&digest);
+        let directory = crate::merkle::decode_directory(&cas.get(&digest).await?)?;
+        pending.extend(
+            directory
+                .directories
+                .into_iter()
+                .map(|child| (child.digest, depth + 1)),
+        );
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -330,6 +424,7 @@ mod tests {
         result.output_directories = vec![OutputDirectory {
             path: "dist".into(),
             tree_digest,
+            root_directory_digest: None,
         }];
 
         let missing = missing_blobs(&cas, &result).await.unwrap();
@@ -348,6 +443,7 @@ mod tests {
         result.output_directories = vec![OutputDirectory {
             path: "dist".into(),
             tree_digest: tree_digest.clone(),
+            root_directory_digest: None,
         }];
 
         let missing = missing_blobs(&cas, &result).await.unwrap();
@@ -392,9 +488,42 @@ mod tests {
         result.output_directories = vec![OutputDirectory {
             path: "dist".into(),
             tree_digest,
+            root_directory_digest: None,
         }];
 
         let error = missing_blobs(&cas, &result).await.unwrap_err();
         assert!(error.to_string().contains("more than once"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_directory_blob_of_the_hierarchy_makes_the_result_dangling() {
+        let tmp = TempDir::new().unwrap();
+        let cas = LocalCas::open(tmp.path()).unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/a.txt"), b"a").unwrap();
+        let built = crate::merkle::TreeStore::new(&cas, crate::links::LinkPolicy::contained())
+            .build_output(&src)
+            .await
+            .unwrap();
+        let mut result = result_with_output(cas.put_bytes(b"x").await.unwrap());
+        result.output_files.clear();
+        result.output_directories = vec![OutputDirectory {
+            path: "out".into(),
+            tree_digest: built.tree_digest.clone(),
+            root_directory_digest: Some(built.root_directory_digest.clone()),
+        }];
+        assert_eq!(
+            missing_blobs(&cas, &result).await.unwrap(),
+            Vec::<Digest>::new()
+        );
+        let referenced = referenced_blobs(&cas, &result).await.unwrap();
+        assert!(referenced.contains(&built.root_directory_digest));
+
+        std::fs::remove_file(cas.blob_path(&built.root_directory_digest).unwrap()).unwrap();
+        assert_eq!(
+            missing_blobs(&cas, &result).await.unwrap(),
+            vec![built.root_directory_digest]
+        );
     }
 }

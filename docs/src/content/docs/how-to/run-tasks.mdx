@@ -973,15 +973,90 @@ The `"dir"` tier isolates relative workspace paths; it is not an OS security
 boundary. Absolute host paths and the network remain reachable. Remote cache
 uploads remain disabled until a strict platform sandbox closes those gaps.
 
-Symlinked inputs behave like Bazel's symlinked source files: the link is
-followed, the target's contents are hashed, and the task sees a regular file
-at the link's path. A symlinked file is followed wherever it points. A glob
-also descends through a symlinked directory that stays inside the workspace,
-such as a pnpm workspace link, but not one that leaves it, such as a `result`
-link from `nix build` — name a path through that link explicitly
-(`inputs: ["result/bin/tool"]`) when you do mean to depend on it. A dangling
-symlink is an error only when a pattern selects it, and a symlink cycle is
-not followed. Output symlinks are still rejected.
+A symlink that leaves the workspace is followed: the target's contents are
+hashed and the task sees a regular file at the link's path, as with Bazel's
+symlinked source files. A glob does not descend through a symlinked directory
+that leaves the workspace, such as a `result` link from `nix build` — name a
+path through that link explicitly (`inputs: ["result/bin/tool"]`) when you do
+mean to depend on it. A dangling symlink is an error only when a pattern selects
+it, and a symlink cycle is not followed. Output symlinks are rejected, except
+inside a directory the task declares as an output.
+
+A symlink that stays inside the workspace is a link in the execution root, so
+what it points at has to be there too. A task that selects files through such a
+link, and does not have what the link points at among its inputs, does not
+run: it is an error naming the link and where it points, instead of a copy the
+task never declared. Declare the destination as an input, through the
+producing task's `outputFiles`, `<pkg>.#Files`, or
+`schema.#ModuleFiles & {paths: [...]}`. A task with `hermetic: false` or
+`sandbox: "none"` runs in the checkout, where its links are the real ones.
+
+That is what an installed `node_modules`
+needs. Bun's isolated linker (the default for new workspaces) and pnpm link
+`node_modules/<package>` to a shared store at the workspace root, where the
+package's own dependencies are siblings of its real location, and link
+`node_modules/.bin/<tool>` to a script that finds its files relative to
+itself. A copy of either has lost that layout, and the task fails with
+`command not found` or `ERR_MODULE_NOT_FOUND`.
+
+The way to run tasks against an installed tree is to install in a task of its
+own, and to read what it built:
+
+```cue
+tasks: {
+    install: schema.#Task & {
+        command: "bun"
+        args: ["install", "--frozen-lockfile"]
+        inputs: ["package.json", "bun.lock", "packages/*/package.json"]
+        outputs: ["node_modules", "packages/*/node_modules"]
+    }
+    test: schema.#Task & {
+        command: "bun"
+        args: ["run", "test"]
+        inputs: ["package.json", "src/**", tasks.install.outputFiles]
+    }
+}
+```
+
+Each directory the install lists in `outputs` is stored as a tree that keeps
+its links as links, and the consumer is identified by the digest of that tree.
+That has four consequences:
+
+- **Nothing in `node_modules` is read to decide whether `test` is up to
+  date.** Bun runs when `package.json`, the lockfile or a member's manifest
+  changes, and `test` reruns when the digest of what Bun built changes. A run
+  in which nothing changed does no work proportional to the size of the
+  install.
+- **An output glob names directories, and nothing under them is walked.**
+  `packages/*/node_modules` selects each member's directory as a tree.
+  A glob that selects a link itself, or a file beside directories, is not
+  stored this way, and the consumer walks those files as it would any input.
+- **A link that points at something the consumer did not declare is an error.**
+  A tree that is staged from the store is checked as it is written, and a link
+  whose destination is not part of the staged inputs fails the task before it
+  runs, naming the link and where it points. Declare what it points at: the
+  producing task's `outputFiles`, `<pkg>.#Files`, or `schema.#ModuleFiles`.
+- **A cache hit leaves an installed directory alone.** If `node_modules` is
+  already what the cached install would restore, it is not written again, and
+  a hit checks only that the stored trees exist; a file the store has lost is
+  found when the directory is restored or staged, and is put back from the
+  workspace when the workspace still holds what the digest names.
+
+A consumer that is a cache miss has the tree staged from the store into its
+execution root, and a directory the install built in this run is staged
+rather than walked. Staging gives each plain file of the tree a second name
+for the store's own read-only copy instead of copying it, which is what keeps
+a miss cheap on a large install: a task that needs to change a file of an
+installed directory must write it somewhere it owns, such as an output path.
+A task that writes through anyway (as root, or after `chmod`) fails with the
+file named, and the store drops that copy. Executables are copied. A path or glob that selects files below an installed
+directory, rather than the directory, is walked as before, and a link in it must
+have its destination among the inputs too.
+
+The built-in `#BunWorkspace` install task runs in the checkout
+(`hermetic: false`) and is not cached, so a task that depends on it does not
+get `node_modules` as an input; declare the install yourself as above for a
+hermetic consumer, or run the consumer with `hermetic: false`.
 
 #### Opting out
 
