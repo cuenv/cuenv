@@ -70,10 +70,10 @@ nix develop --command treefmt --fail-on-change  # Format all files
 ```bash
 # Test basic CLI functionality
 cargo run -- version
-cargo run -- env print --path examples/env-basic --package examples
+cargo run -- env print --path examples/env-basic --package examples --exec psql
 
 # Test JSON output format
-cargo run -- env print --path examples/env-basic --package examples --output-format json
+cargo run -- env print --path examples/env-basic --package examples --exec psql --output json
 
 # Test error handling with invalid path
 cargo run -- env print --path /nonexistent
@@ -82,7 +82,7 @@ cargo run -- env print --path /nonexistent
 Expected outputs:
 
 - Version command shows version info with correlation ID
-- env print shows environment variables in KEY=VALUE format
+- env print --exec psql shows the variables that command receives, in KEY=VALUE format
 - JSON format outputs valid JSON structure
 - Invalid path shows helpful error message with exit code 3
 
@@ -136,7 +136,7 @@ ls examples/env-basic/
 cat examples/env-basic/env.cue
 
 # Test with the example
-cargo run -- env print --path examples/env-basic --package examples
+cargo run -- env print --path examples/env-basic --package examples --exec psql
 ```
 
 ### Testing Changes to Core Engine

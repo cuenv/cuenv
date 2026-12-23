@@ -808,7 +808,7 @@
           installCheckPhase = ''
             runHook preInstallCheck
             "$out/bin/cuenv" --version
-            "$out/bin/cuenv" env print --path examples/env-basic --package examples --output json > "$TMPDIR/cuenv-example-env.json"
+            "$out/bin/cuenv" env print --path examples/env-basic --package examples --exec psql --output json > "$TMPDIR/cuenv-example-env.json"
             grep -q 'DATABASE_URL' "$TMPDIR/cuenv-example-env.json"
             runHook postInstallCheck
           '';
