@@ -266,6 +266,211 @@ What the command does not do, and what it tells you instead:
   use of the whole `env` struct. Fix those by hand and run it again. A migrated
   module has nothing left to rewrite, so rerunning is safe.
 
+### Shapes the command splits or refuses
+
+Two shapes cannot be rewritten one to one. The command either handles one
+exact case, or stops and leaves every file alone.
+
+**A variable set for a context and an environment together.** In 0.x
+`env: context: deploy: environment: production: NAME` set the variable only
+while context `deploy` was active and environment `production` was selected.
+`#When` has no `environment` fact, so a `deploy` key in a scoped value would set
+it in every environment, and a production token would reach every run. Before:
+
+```cue
+package cuenv
+
+import "github.com/cuenv/cuenv/schema"
+
+schema.#Project
+
+name: "shop"
+
+contexts: {
+	plan:   schema.#When & {infrastructure: "plan"}
+	deploy: schema.#When & {infrastructure: null}
+}
+
+env: {
+	context: {
+		plan: DEPLOY_TOKEN: schema.#OnePasswordRef & {ref: "op://eng/deploy/read-only"}
+		deploy: environment: production: DEPLOY_TOKEN: schema.#OnePasswordRef & {ref: "op://eng/deploy/production"}
+	}
+}
+
+tasks: ship: schema.#Task & {
+	command: "wrangler"
+	args: ["deploy"]
+}
+```
+
+The command splits the variable in one case only: the context's sole fact is
+`infrastructure: null` (every consumer except the infrastructure engine) and
+the variable's other arms are contexts that name an infrastructure action, as
+`plan` does here. The environment cells move to a second variable,
+`DEPLOY_TOKEN_DEPLOY` (the context name, upper-cased), keyed by environment
+only. Every consumer except the infrastructure engine pulls it as
+`DEPLOY_TOKEN: vars.DEPLOY_TOKEN_DEPLOY`:
+
+```cue
+package cuenv
+import "github.com/cuenv/cuenv/schema"
+
+schema.#Project
+
+name: "shop"
+
+contexts: {
+	plan:   schema.#When & {infrastructure: "plan"}
+	deploy: schema.#When & {infrastructure: null}
+}
+
+vars: {
+	DEPLOY_TOKEN: schema.#Scoped & {
+		plan: schema.#OnePasswordRef & {ref: "op://eng/deploy/read-only"}
+	}
+	DEPLOY_TOKEN_DEPLOY: schema.#Scoped & {
+		production: schema.#OnePasswordRef & {ref: "op://eng/deploy/production"}
+	}
+}
+environments: {production: {}}
+
+tasks: ship: schema.#Task & {
+	command: "wrangler"
+	args:    ["deploy"]
+}
+
+// Written by `cuenv migrate env`: what the old `env` delivered, now pulled by name.
+tasks: {
+	ship: env: {
+		DEPLOY_TOKEN: vars.DEPLOY_TOKEN_DEPLOY
+	}
+}
+shell: {
+	env: {
+		DEPLOY_TOKEN: vars.DEPLOY_TOKEN_DEPLOY
+	}
+}
+```
+
+Every other combination is reported as `NOT MIGRATED` at its file and line,
+for example when the variable also has a `default`. Nothing is written until you
+scope that variable by hand. Follow the example above: give the cells their own
+variable with only environment keys, and have each consumer that needs the
+value pull it.
+
+**A task written inline in a pipeline.** An entry of `ci.pipelines.<p>.tasks`
+that is a task struct is a copy, so the pulls the command writes on the
+project's own `tasks` do not reach it. When the old `env` delivered variables to
+such a task, the command stops:
+
+```cue
+package cuenv
+
+import "github.com/cuenv/cuenv/schema"
+
+schema.#Project
+
+let _t = tasks
+
+name: "shop"
+
+env: DEPLOY_TOKEN: schema.#OnePasswordRef & {ref: "op://eng/deploy/token"}
+
+tasks: build: schema.#Task & {
+	command: "bun"
+	args: ["run", "build"]
+}
+
+ci: {
+	providers: ["github"]
+	pipelines: release: {
+		when: branch: "main"
+		tasks: [
+			_t.build,
+			schema.#Task & {
+				description: "deploy"
+				command:     "wrangler"
+				args: ["deploy"]
+				dependsOn: [_t.build]
+			},
+		]
+	}
+}
+```
+
+```
+NOT MIGRATED: env.cue:20: the project in `` writes tasks inline in its pipelines, and an inline task is a copy that the pulls on the project's own tasks do not reach: `ci.pipelines.release.tasks[1]` would no longer receive DEPLOY_TOKEN. Name the project's task in the pipeline (an entry that is a task name) so that it gets the pulls, or pull the variables in the inline task's own `env` with `NAME: vars.NAME`
+```
+
+The cleaner fix is to name the project's task in the pipeline. Move the inline
+task into `tasks` and put `_t.deploy` in the pipeline, then run the command
+again. It writes the pull on `tasks.deploy`, and the pipeline gets it:
+
+```cue
+package cuenv
+import "github.com/cuenv/cuenv/schema"
+
+schema.#Project
+
+let _t = tasks
+
+name: "shop"
+
+vars: {
+	DEPLOY_TOKEN: schema.#OnePasswordRef & {ref: "op://eng/deploy/token"}
+}
+
+tasks: {
+	build: schema.#Task & {
+		command: "bun"
+		args:    ["run", "build"]
+	}
+	deploy: schema.#Task & {
+		command:   "wrangler"
+		args:      ["deploy"]
+		dependsOn: [build]
+	}
+}
+
+ci: {
+	providers: ["github"]
+	pipelines: release: {
+		when: branch: "main"
+		tasks: [
+			_t.build,
+			_t.deploy,
+		]
+	}
+}
+
+// Written by `cuenv migrate env`: what the old `env` delivered, now pulled by name.
+tasks: {
+	build: env: {
+		DEPLOY_TOKEN: vars.DEPLOY_TOKEN
+	}
+	deploy: env: {
+		DEPLOY_TOKEN: vars.DEPLOY_TOKEN
+	}
+}
+shell: {
+	env: {
+		DEPLOY_TOKEN: vars.DEPLOY_TOKEN
+	}
+}
+```
+
+The other fix is to keep the task inline and give it the variable in its own
+`env`. In the 0.x file that means repeating the value, as the command checks
+the old file before it rewrites it:
+
+```cue
+env: DEPLOY_TOKEN: schema.#OnePasswordRef & {ref: "op://eng/deploy/token"}
+```
+
+After the migration, replace the repeated value in the inline task with
+`env: DEPLOY_TOKEN: vars.DEPLOY_TOKEN`, so the secret is written once.
+
 ### What the old forms look like now
 
 A project that still declares a removed form fails evaluation, and cuenv ends
