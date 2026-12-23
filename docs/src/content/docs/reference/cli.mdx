@@ -11,7 +11,7 @@ Commands that operate on a CUE module read the module's cuenv schema dependency
 from `cue.mod/module.cue` when one is present:
 
 ```cue
-deps: "github.com/cuenv/cuenv@v0": v: "v0.51.3"
+deps: "github.com/cuenv/cuenv@v1": v: "v1.0.0"
 ```
 
 If that schema dependency version differs from the running CLI version, cuenv
@@ -1164,7 +1164,9 @@ cuenv sync [OPTIONS] [SUBCOMMAND]
 
 `cuenv sync` does not update CUE module dependencies. Use `cue mod get
 github.com/cuenv/cuenv@<version>` when you want to change the schema dependency
-recorded in `cue.mod/module.cue`. The warning that the schema dependency and the CLI differ prints once per module and process, however many sync operations evaluate it. When the module cannot be evaluated, the first failure is kept for the rest of the run, and sync operations that fail the same way are reported once together (`[vcs, lock, codegen, ci, git-hooks] Error: ...`) instead of evaluating the module again for each.
+recorded in `cue.mod/module.cue`. Moving from the 0.x schema to 1.0 also means
+deleting the old `github.com/cuenv/cuenv@v0` entry (see
+[Schema Compatibility](/how-to/configure-a-project/#schema-compatibility)). The warning that the schema dependency and the CLI differ prints once per module and process, however many sync operations evaluate it. When the module cannot be evaluated, the first failure is kept for the rest of the run, and sync operations that fail the same way are reported once together (`[vcs, lock, codegen, ci, git-hooks] Error: ...`) instead of evaluating the module again for each.
 
 **Options:**
 
@@ -1632,6 +1634,8 @@ non-zero when any check fails:
 - the version in `[workspace.package]`, every internal `[workspace.dependencies]`
   entry, `Cargo.lock` and each `apps/*/Cargo.lock` agrees;
 - `docs/releases/<version>.md` exists, for projects that keep release notes there;
+- the CUE module path carries the release's major version (`@v1` for 1.x; no
+  suffix means v0), for projects that configure `release.backends.cue`;
 - `HEAD` is the tip of `origin/<default branch>` and the tag does not exist locally;
 - every workflow in `release.requiredWorkflows` has passed on the commit. GitHub
   is asked for the runs of `HEAD`, using `GITHUB_TOKEN` or `GH_TOKEN` when set.
