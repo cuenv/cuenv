@@ -173,6 +173,9 @@ fn dir_of(file: &str) -> &str {
     file.rfind('/').map_or("", |at| &file[..at])
 }
 
+/// What to do about an inline pipeline task that lacks variables.
+const INLINE_TASK_ADVICE: &str = "An inline task in a pipeline is a copy that the pulls on the project's own tasks do not reach: pull the variables in its own `env` with `NAME: vars.NAME`, or name the project's task in the pipeline";
+
 /// A run over one module.
 struct Run<'module> {
     module_root: &'module Path,
@@ -181,6 +184,9 @@ struct Run<'module> {
     files: BTreeMap<String, FileState>,
     /// Problems that stop a file, by file.
     problems: BTreeMap<String, Vec<Problem>>,
+    /// What the rewrite leaves for a person to finish, by file: the rest is
+    /// still written.
+    unfinished: BTreeMap<String, Vec<Problem>>,
     /// What the rewrite cannot keep exactly, by file.
     notes: BTreeMap<String, Vec<Problem>>,
     /// Files that move together: all or none are rewritten.
@@ -233,6 +239,7 @@ impl<'module> Run<'module> {
             instances,
             files: BTreeMap::new(),
             problems: BTreeMap::new(),
+            unfinished: BTreeMap::new(),
             notes: BTreeMap::new(),
             groups: Groups::default(),
             touched: BTreeSet::new(),
@@ -457,6 +464,7 @@ impl<'module> Run<'module> {
         self.convert_env_decls(&scoped);
         self.check_coverage();
         self.check_inline_pipeline_tasks();
+        self.check_inline_twins();
         self.add_pulls();
         state::rewrite_all(self);
         self.add_schema_imports();
@@ -752,7 +760,8 @@ impl<'module> Run<'module> {
                     .collect();
                 if !missing.is_empty() {
                     reports.push(format!(
-                        "`{}` would no longer receive {}",
+                        "in `{}`: `{}` still needs {}. {INLINE_TASK_ADVICE}",
+                        instance.dir,
                         task.info.name,
                         missing.join(", ")
                     ));
@@ -762,14 +771,64 @@ impl<'module> Run<'module> {
                 continue;
             }
             let (file, line) = self.pipelines_declaration(index, &mut module);
-            self.problems.entry(file).or_default().push(Problem {
-                line,
-                message: format!(
-                    "the project in `{}` writes tasks inline in its pipelines, and an inline task is a copy that the pulls on the project's own tasks do not reach: {}. Name the project's task in the pipeline (an entry that is a task name) so that it gets the pulls, or pull the variables in the inline task's own `env` with `NAME: vars.NAME`",
-                    instance.dir,
-                    reports.join("; ")
-                ),
-            });
+            for message in reports {
+                self.unfinished
+                    .entry(file.clone())
+                    .or_default()
+                    .push(Problem { line, message });
+            }
+        }
+    }
+
+    /// After the migration an inline pipeline task has no old `env` to be
+    /// compared with. It is still a copy of a task of the project, and it
+    /// must pull what that task pulls.
+    fn check_inline_twins(&mut self) {
+        let mut module: Option<Vec<(String, usize)>> = None;
+        for index in 0..self.instances.len() {
+            let instance = &self.instances[index];
+            if !instance.is_project() || instance.json.get("env").is_some() {
+                continue;
+            }
+            let tasks = legacy::leaf_tasks(instance.json.get("tasks"));
+            let mut reports: Vec<String> = Vec::new();
+            for inline in legacy::inline_pipeline_tasks(&instance.json) {
+                let Some(twin) = tasks.iter().find(|task| {
+                    task.command.is_some()
+                        && task.command == inline.info.command
+                        && task.args == inline.info.args
+                }) else {
+                    continue;
+                };
+                let missing: Vec<&String> = twin
+                    .env
+                    .keys()
+                    .filter(|name| !inline.info.env.contains_key(*name))
+                    .collect();
+                if !missing.is_empty() {
+                    reports.push(format!(
+                        "in `{}`: `{}` still needs {}, which its twin `tasks.{}` pulls. {INLINE_TASK_ADVICE}",
+                        instance.dir,
+                        inline.info.name,
+                        missing
+                            .iter()
+                            .map(|name| name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        twin.name
+                    ));
+                }
+            }
+            if reports.is_empty() {
+                continue;
+            }
+            let (file, line) = self.pipelines_declaration(index, &mut module);
+            for message in reports {
+                self.unfinished
+                    .entry(file.clone())
+                    .or_default()
+                    .push(Problem { line, message });
+            }
         }
     }
 
@@ -1046,6 +1105,18 @@ impl<'module> Run<'module> {
                 let _ = writeln!(report, "{kind}: {file}{at}: {}", note.message);
             }
         }
+        for (file, problems) in &self.unfinished {
+            incomplete = true;
+            for problem in problems {
+                let at = if problem.line == 0 {
+                    String::new()
+                } else {
+                    format!(":{}", problem.line)
+                };
+                let _ = writeln!(report, "INCOMPLETE: {file}{at}: {}", problem.message);
+            }
+        }
+        let unfinished = incomplete;
         for (file, problems) in &self.problems {
             incomplete = true;
             for problem in problems {
@@ -1072,7 +1143,9 @@ impl<'module> Run<'module> {
             report,
             "{verb} {} file(s){}",
             new_texts.len() + module_written,
-            if incomplete {
+            if self.problems.is_empty() && unfinished {
+                "; some inline pipeline tasks are still INCOMPLETE, see above"
+            } else if incomplete {
                 "; some files could not be migrated, see above"
             } else {
                 ""
