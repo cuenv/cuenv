@@ -25,12 +25,10 @@ const KNOWN_GAPS: &[&str] = &[
 ];
 
 /// Whether `name` is a case where rscue differs from stock CUE for a reason other than closedness.
-/// Same rule as `KNOWN_GAPS`: the test fails when one starts to agree.
+/// The test fails when one starts to agree.
 fn is_known_gap(name: &str) -> bool {
-    KNOWN_GAPS.contains(&name)
-        // A scalar embedded in a struct is not unwrapped by `+` once a definition is instantiated
-        // (issue 940).
-        || (name.starts_with("incomplete_") && name.ends_with("_index_concat_def_filled"))
+    // A disjunction of scalars embedded in a struct conflicts with the struct (issue 941).
+    KNOWN_GAPS.contains(&name) || name.starts_with("scalar_default_")
 }
 
 #[derive(Debug, PartialEq)]
@@ -141,7 +139,7 @@ fn known_closedness_gaps_still_differ() {
         assert_ne!(
             rscue_outcome(&source),
             want,
-            "{name} now agrees with stock cue: remove it from KNOWN_GAPS and from AGENTS.md"
+            "{name} now agrees with stock cue: remove it from the known gaps (and from AGENTS.md)"
         );
     }
 }

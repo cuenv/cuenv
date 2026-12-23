@@ -978,3 +978,91 @@
 {"case": "incomplete_plain_interp_def_filled", "outcome": "accept", "value": {"s": {"out": "x c a", "w": "k"}}}
 {"case": "incomplete_plain_interp_regular", "outcome": "reject"}
 {"case": "incomplete_plain_interp_regular_filled", "outcome": "reject"}
+{"case": "scalar_str_def", "outcome": "accept", "value": {"s": {"out": "cx"}}}
+{"case": "scalar_str_def_list", "outcome": "accept", "value": {"s": {"out": "cx"}}}
+{"case": "scalar_str_def_nested", "outcome": "accept", "value": {"s": {"n": {"c": "c", "out": "cx"}}}}
+{"case": "scalar_str_def_close", "outcome": "accept", "value": {"s": {"out": "cx"}}}
+{"case": "scalar_str_def_open", "outcome": "accept", "value": {"s": {"extra": 1, "out": "cx"}}}
+{"case": "scalar_str_def_unified", "outcome": "accept", "value": {"s": {"out": "cx"}}}
+{"case": "scalar_str_def_visible", "outcome": "accept", "value": {"s": {"c": "c", "out": "cx"}}}
+{"case": "scalar_str_plain", "outcome": "accept", "value": {"S": {"out": "cx"}, "s": {"out": "cx"}}}
+{"case": "scalar_int_def", "outcome": "accept", "value": {"s": {"out": 4}}}
+{"case": "scalar_int_def_list", "outcome": "accept", "value": {"s": {"out": 4}}}
+{"case": "scalar_int_def_nested", "outcome": "accept", "value": {"s": {"n": {"c": 3, "out": 4}}}}
+{"case": "scalar_int_def_close", "outcome": "accept", "value": {"s": {"out": 4}}}
+{"case": "scalar_int_def_open", "outcome": "accept", "value": {"s": {"extra": 1, "out": 4}}}
+{"case": "scalar_int_def_unified", "outcome": "accept", "value": {"s": {"out": 4}}}
+{"case": "scalar_int_def_visible", "outcome": "accept", "value": {"s": {"c": 3, "out": 4}}}
+{"case": "scalar_int_plain", "outcome": "accept", "value": {"S": {"out": 4}, "s": {"out": 4}}}
+{"case": "scalar_float_def", "outcome": "accept", "value": {"s": {"out": 3.0}}}
+{"case": "scalar_float_def_list", "outcome": "accept", "value": {"s": {"out": 3.0}}}
+{"case": "scalar_float_def_nested", "outcome": "accept", "value": {"s": {"n": {"c": 1.5, "out": 3.0}}}}
+{"case": "scalar_float_def_close", "outcome": "accept", "value": {"s": {"out": 3.0}}}
+{"case": "scalar_float_def_open", "outcome": "accept", "value": {"s": {"extra": 1, "out": 3.0}}}
+{"case": "scalar_float_def_unified", "outcome": "accept", "value": {"s": {"out": 3.0}}}
+{"case": "scalar_float_def_visible", "outcome": "accept", "value": {"s": {"c": 1.5, "out": 3.0}}}
+{"case": "scalar_float_plain", "outcome": "accept", "value": {"S": {"out": 3.0}, "s": {"out": 3.0}}}
+{"case": "scalar_bool_def", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_bool_def_list", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_bool_def_nested", "outcome": "accept", "value": {"s": {"n": {"c": true, "out": true}}}}
+{"case": "scalar_bool_def_close", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_bool_def_open", "outcome": "accept", "value": {"s": {"extra": 1, "out": true}}}
+{"case": "scalar_bool_def_unified", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_bool_def_visible", "outcome": "accept", "value": {"s": {"c": true, "out": true}}}
+{"case": "scalar_bool_plain", "outcome": "accept", "value": {"S": {"out": true}, "s": {"out": true}}}
+{"case": "scalar_cmp_def", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_cmp_def_list", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_cmp_def_nested", "outcome": "accept", "value": {"s": {"n": {"c": 3, "out": true}}}}
+{"case": "scalar_cmp_def_close", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_cmp_def_open", "outcome": "accept", "value": {"s": {"extra": 1, "out": true}}}
+{"case": "scalar_cmp_def_unified", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_cmp_def_visible", "outcome": "accept", "value": {"s": {"c": 3, "out": true}}}
+{"case": "scalar_cmp_plain", "outcome": "accept", "value": {"S": {"out": true}, "s": {"out": true}}}
+{"case": "scalar_eq_def", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_eq_def_list", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_eq_def_nested", "outcome": "accept", "value": {"s": {"n": {"c": "c", "out": true}}}}
+{"case": "scalar_eq_def_close", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_eq_def_open", "outcome": "accept", "value": {"s": {"extra": 1, "out": true}}}
+{"case": "scalar_eq_def_unified", "outcome": "accept", "value": {"s": {"out": true}}}
+{"case": "scalar_eq_def_visible", "outcome": "accept", "value": {"s": {"c": "c", "out": true}}}
+{"case": "scalar_eq_plain", "outcome": "accept", "value": {"S": {"out": true}, "s": {"out": true}}}
+{"case": "scalar_neg_def", "outcome": "accept", "value": {"s": {"out": 2}}}
+{"case": "scalar_neg_def_list", "outcome": "accept", "value": {"s": {"out": 2}}}
+{"case": "scalar_neg_def_nested", "outcome": "accept", "value": {"s": {"n": {"c": 3, "out": 2}}}}
+{"case": "scalar_neg_def_close", "outcome": "accept", "value": {"s": {"out": 2}}}
+{"case": "scalar_neg_def_open", "outcome": "accept", "value": {"s": {"extra": 1, "out": 2}}}
+{"case": "scalar_neg_def_unified", "outcome": "accept", "value": {"s": {"out": 2}}}
+{"case": "scalar_neg_def_visible", "outcome": "accept", "value": {"s": {"c": 3, "out": 2}}}
+{"case": "scalar_neg_plain", "outcome": "accept", "value": {"S": {"out": 2}, "s": {"out": 2}}}
+{"case": "scalar_bound_def", "outcome": "accept", "value": {"s": {"out": 6}}}
+{"case": "scalar_bound_def_list", "outcome": "accept", "value": {"s": {"out": 6}}}
+{"case": "scalar_bound_def_nested", "outcome": "accept", "value": {"s": {"n": {"c": 5, "out": 6}}}}
+{"case": "scalar_bound_def_close", "outcome": "accept", "value": {"s": {"out": 6}}}
+{"case": "scalar_bound_def_open", "outcome": "accept", "value": {"s": {"extra": 1, "out": 6}}}
+{"case": "scalar_bound_def_unified", "outcome": "accept", "value": {"s": {"out": 6}}}
+{"case": "scalar_bound_def_visible", "outcome": "accept", "value": {"s": {"c": 5, "out": 6}}}
+{"case": "scalar_bound_plain", "outcome": "accept", "value": {"S": {"out": 6}, "s": {"out": 6}}}
+{"case": "scalar_default_def", "outcome": "accept", "value": {"s": {"out": "ax"}}}
+{"case": "scalar_default_def_list", "outcome": "accept", "value": {"s": {"out": "ax"}}}
+{"case": "scalar_default_def_nested", "outcome": "accept", "value": {"s": {"n": {"c": "a", "out": "ax"}}}}
+{"case": "scalar_default_def_close", "outcome": "accept", "value": {"s": {"out": "ax"}}}
+{"case": "scalar_default_def_open", "outcome": "accept", "value": {"s": {"extra": 1, "out": "ax"}}}
+{"case": "scalar_default_def_unified", "outcome": "accept", "value": {"s": {"out": "ax"}}}
+{"case": "scalar_default_def_visible", "outcome": "accept", "value": {"s": {"c": "a", "out": "ax"}}}
+{"case": "scalar_default_plain", "outcome": "accept", "value": {"S": {"out": "ax"}, "s": {"out": "ax"}}}
+{"case": "scalar_twice_def", "outcome": "accept", "value": {"s": {"out": "cx"}}}
+{"case": "scalar_twice_def_list", "outcome": "accept", "value": {"s": {"out": "cx"}}}
+{"case": "scalar_twice_def_nested", "outcome": "accept", "value": {"s": {"n": {"c": "c", "out": "cx"}}}}
+{"case": "scalar_twice_def_close", "outcome": "accept", "value": {"s": {"out": "cx"}}}
+{"case": "scalar_twice_def_open", "outcome": "accept", "value": {"s": {"extra": 1, "out": "cx"}}}
+{"case": "scalar_twice_def_unified", "outcome": "accept", "value": {"s": {"out": "cx"}}}
+{"case": "scalar_twice_def_visible", "outcome": "accept", "value": {"s": {"c": "c", "out": "cx"}}}
+{"case": "scalar_twice_plain", "outcome": "accept", "value": {"S": {"out": "cx"}, "s": {"out": "cx"}}}
+{"case": "scalar_from_ref_def", "outcome": "accept", "value": {"s": {"out": "qx"}}}
+{"case": "scalar_from_ref_def_list", "outcome": "accept", "value": {"s": {"out": "qx"}}}
+{"case": "scalar_from_ref_def_nested", "outcome": "accept", "value": {"s": {"n": {"c": "q", "out": "qx"}}}}
+{"case": "scalar_from_ref_def_close", "outcome": "accept", "value": {"s": {"out": "qx"}}}
+{"case": "scalar_from_ref_def_open", "outcome": "accept", "value": {"s": {"extra": 1, "out": "qx"}}}
+{"case": "scalar_from_ref_def_unified", "outcome": "accept", "value": {"s": {"out": "qx"}}}
+{"case": "scalar_from_ref_def_visible", "outcome": "accept", "value": {"s": {"c": "q", "out": "qx"}}}
+{"case": "scalar_from_ref_plain", "outcome": "accept", "value": {"S": {"out": "qx"}, "s": {"out": "qx"}}}

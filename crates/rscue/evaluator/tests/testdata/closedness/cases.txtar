@@ -7306,3 +7306,795 @@ s: {
 	out: "x \(_c[0])"
 }
 t: s & {w: "k"}
+-- scalar_str_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c + "x"
+}
+s: #S
+-- scalar_str_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{"c"}]
+	out: _c[0] + "x"
+}
+s: #S
+-- scalar_str_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {"c"}, out: c + "x"}
+}
+s: #S
+-- scalar_str_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {"c"}
+	out: _c + "x"
+})
+s: #S
+-- scalar_str_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c + "x"
+	...
+}
+s: #S & {extra: 1}
+-- scalar_str_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c + "x"
+}
+s: #S & {}
+-- scalar_str_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {"c"}
+	out: c + "x"
+}
+s: #S
+-- scalar_str_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c + "x"
+}
+s: S
+-- scalar_int_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c + 1
+}
+s: #S
+-- scalar_int_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{3}]
+	out: _c[0] + 1
+}
+s: #S
+-- scalar_int_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {3}, out: c + 1}
+}
+s: #S
+-- scalar_int_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {3}
+	out: _c + 1
+})
+s: #S
+-- scalar_int_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c + 1
+	...
+}
+s: #S & {extra: 1}
+-- scalar_int_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c + 1
+}
+s: #S & {}
+-- scalar_int_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {3}
+	out: c + 1
+}
+s: #S
+-- scalar_int_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {3}
+	out: _c + 1
+}
+s: S
+-- scalar_float_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {1.5}
+	out: _c * 2.0
+}
+s: #S
+-- scalar_float_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{1.5}]
+	out: _c[0] * 2.0
+}
+s: #S
+-- scalar_float_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {1.5}, out: c * 2.0}
+}
+s: #S
+-- scalar_float_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {1.5}
+	out: _c * 2.0
+})
+s: #S
+-- scalar_float_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {1.5}
+	out: _c * 2.0
+	...
+}
+s: #S & {extra: 1}
+-- scalar_float_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {1.5}
+	out: _c * 2.0
+}
+s: #S & {}
+-- scalar_float_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {1.5}
+	out: c * 2.0
+}
+s: #S
+-- scalar_float_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {1.5}
+	out: _c * 2.0
+}
+s: S
+-- scalar_bool_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {true}
+	out: _c && true
+}
+s: #S
+-- scalar_bool_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{true}]
+	out: _c[0] && true
+}
+s: #S
+-- scalar_bool_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {true}, out: c && true}
+}
+s: #S
+-- scalar_bool_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {true}
+	out: _c && true
+})
+s: #S
+-- scalar_bool_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {true}
+	out: _c && true
+	...
+}
+s: #S & {extra: 1}
+-- scalar_bool_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {true}
+	out: _c && true
+}
+s: #S & {}
+-- scalar_bool_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {true}
+	out: c && true
+}
+s: #S
+-- scalar_bool_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {true}
+	out: _c && true
+}
+s: S
+-- scalar_cmp_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c < 4
+}
+s: #S
+-- scalar_cmp_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{3}]
+	out: _c[0] < 4
+}
+s: #S
+-- scalar_cmp_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {3}, out: c < 4}
+}
+s: #S
+-- scalar_cmp_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {3}
+	out: _c < 4
+})
+s: #S
+-- scalar_cmp_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c < 4
+	...
+}
+s: #S & {extra: 1}
+-- scalar_cmp_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c < 4
+}
+s: #S & {}
+-- scalar_cmp_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {3}
+	out: c < 4
+}
+s: #S
+-- scalar_cmp_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {3}
+	out: _c < 4
+}
+s: S
+-- scalar_eq_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c == "c"
+}
+s: #S
+-- scalar_eq_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{"c"}]
+	out: _c[0] == "c"
+}
+s: #S
+-- scalar_eq_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {"c"}, out: c == "c"}
+}
+s: #S
+-- scalar_eq_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {"c"}
+	out: _c == "c"
+})
+s: #S
+-- scalar_eq_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c == "c"
+	...
+}
+s: #S & {extra: 1}
+-- scalar_eq_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c == "c"
+}
+s: #S & {}
+-- scalar_eq_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {"c"}
+	out: c == "c"
+}
+s: #S
+-- scalar_eq_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {"c"}
+	out: _c == "c"
+}
+s: S
+-- scalar_neg_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c - 1
+}
+s: #S
+-- scalar_neg_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{3}]
+	out: _c[0] - 1
+}
+s: #S
+-- scalar_neg_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {3}, out: c - 1}
+}
+s: #S
+-- scalar_neg_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {3}
+	out: _c - 1
+})
+s: #S
+-- scalar_neg_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c - 1
+	...
+}
+s: #S & {extra: 1}
+-- scalar_neg_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {3}
+	out: _c - 1
+}
+s: #S & {}
+-- scalar_neg_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {3}
+	out: c - 1
+}
+s: #S
+-- scalar_neg_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {3}
+	out: _c - 1
+}
+s: S
+-- scalar_bound_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {>3 & 5}
+	out: _c + 1
+}
+s: #S
+-- scalar_bound_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{>3 & 5}]
+	out: _c[0] + 1
+}
+s: #S
+-- scalar_bound_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {>3 & 5}, out: c + 1}
+}
+s: #S
+-- scalar_bound_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {>3 & 5}
+	out: _c + 1
+})
+s: #S
+-- scalar_bound_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {>3 & 5}
+	out: _c + 1
+	...
+}
+s: #S & {extra: 1}
+-- scalar_bound_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {>3 & 5}
+	out: _c + 1
+}
+s: #S & {}
+-- scalar_bound_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {>3 & 5}
+	out: c + 1
+}
+s: #S
+-- scalar_bound_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {>3 & 5}
+	out: _c + 1
+}
+s: S
+-- scalar_default_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {*"a" | "b"}
+	out: _c + "x"
+}
+s: #S
+-- scalar_default_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{*"a" | "b"}]
+	out: _c[0] + "x"
+}
+s: #S
+-- scalar_default_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {*"a" | "b"}, out: c + "x"}
+}
+s: #S
+-- scalar_default_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {*"a" | "b"}
+	out: _c + "x"
+})
+s: #S
+-- scalar_default_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {*"a" | "b"}
+	out: _c + "x"
+	...
+}
+s: #S & {extra: 1}
+-- scalar_default_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {*"a" | "b"}
+	out: _c + "x"
+}
+s: #S & {}
+-- scalar_default_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {*"a" | "b"}
+	out: c + "x"
+}
+s: #S
+-- scalar_default_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {*"a" | "b"}
+	out: _c + "x"
+}
+s: S
+-- scalar_twice_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {{"c"}}
+	out: _c + "x"
+}
+s: #S
+-- scalar_twice_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{{"c"}}]
+	out: _c[0] + "x"
+}
+s: #S
+-- scalar_twice_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {{"c"}}, out: c + "x"}
+}
+s: #S
+-- scalar_twice_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {{"c"}}
+	out: _c + "x"
+})
+s: #S
+-- scalar_twice_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {{"c"}}
+	out: _c + "x"
+	...
+}
+s: #S & {extra: 1}
+-- scalar_twice_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {{"c"}}
+	out: _c + "x"
+}
+s: #S & {}
+-- scalar_twice_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {{"c"}}
+	out: c + "x"
+}
+s: #S
+-- scalar_twice_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {{"c"}}
+	out: _c + "x"
+}
+s: S
+-- scalar_from_ref_def --
+package t
+
+#S: {
+	_v: "q"
+	_c: {_v}
+	out: _c + "x"
+}
+s: #S
+-- scalar_from_ref_def_list --
+package t
+
+#S: {
+	_v: "q"
+	_c: [{_v}]
+	out: _c[0] + "x"
+}
+s: #S
+-- scalar_from_ref_def_nested --
+package t
+
+#S: {
+	_v: "q"
+	n: {c: {_v}, out: c + "x"}
+}
+s: #S
+-- scalar_from_ref_def_close --
+package t
+
+#S: close({
+	_v: "q"
+	_c: {_v}
+	out: _c + "x"
+})
+s: #S
+-- scalar_from_ref_def_open --
+package t
+
+#S: {
+	_v: "q"
+	_c: {_v}
+	out: _c + "x"
+	...
+}
+s: #S & {extra: 1}
+-- scalar_from_ref_def_unified --
+package t
+
+#S: {
+	_v: "q"
+	_c: {_v}
+	out: _c + "x"
+}
+s: #S & {}
+-- scalar_from_ref_def_visible --
+package t
+
+#S: {
+	_v: "q"
+	c: {_v}
+	out: c + "x"
+}
+s: #S
+-- scalar_from_ref_plain --
+package t
+
+S: {
+	_v: "q"
+	_c: {_v}
+	out: _c + "x"
+}
+s: S

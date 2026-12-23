@@ -6521,9 +6521,9 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             && st.fields.is_empty()
             && st.patterns.is_empty()
             && st.dynamic_fields.is_empty()
-            && st.closed_sets.is_empty()
-            && !st.is_closed
         {
+            // The struct is only its scalar. Closedness it inherited from a definition
+            // restricts fields, and there are none, so it must not keep the scalar boxed.
             state.arena.vertex_mut(target_vid).value = sc.clone();
         } else {
             state.arena.vertex_mut(target_vid).value = VertexValue::struct_val(st);
