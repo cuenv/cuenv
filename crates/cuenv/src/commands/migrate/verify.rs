@@ -61,7 +61,11 @@ pub(super) fn check(request: &Check<'_>) -> Verification {
             };
         }
     };
-    if let Err(error) = copy_module(module_root, scratch.path(), new_texts, schema) {
+    let overrides = Overrides {
+        texts: new_texts,
+        schema,
+    };
+    if let Err(error) = copy_module(module_root, scratch.path(), &overrides) {
         return Verification {
             failures: Vec::new(),
             checked: format!("not verified: cannot copy the module: {error}"),
@@ -245,9 +249,20 @@ fn differences(old: &Instance, new: &Instance) -> Differences {
                     }
                     expected
                 };
-                let actual = selected(after, selection.as_deref(), *action, new_contexts);
+                let chosen = Selection {
+                    environment: selection.as_deref(),
+                    action: *action,
+                };
+                let actual = selected(after, &chosen, new_contexts);
                 if expected != actual {
-                    let mut text = describe(consumer, selection.as_deref(), &expected, &actual);
+                    let mut text = describe(
+                        consumer,
+                        selection.as_deref(),
+                        &Comparison {
+                            expected: &expected,
+                            actual: &actual,
+                        },
+                    );
                     if let Some(action) = action {
                         let _ = write!(text, " for `{action}`");
                     }
@@ -283,13 +298,30 @@ fn pipeline_environments(project: &Value) -> BTreeSet<String> {
         })
 }
 
-/// A consumer's `env` with its scoped values chosen for `environment`.
+/// What a consumer is checked under: the selected environment and, for the
+/// infrastructure engine, the action.
+#[derive(Clone, Copy)]
+struct Selection<'a> {
+    environment: Option<&'a str>,
+    action: Option<&'a str>,
+}
+
+/// What a consumer should receive and what it does.
+struct Comparison<'a> {
+    expected: &'a BTreeMap<String, Value>,
+    actual: &'a BTreeMap<String, Value>,
+}
+
+/// A consumer's `env` with its scoped values chosen for the selection.
 fn selected(
     env: &Map<String, Value>,
-    environment: Option<&str>,
-    action: Option<&str>,
+    selection: &Selection,
     contexts: Option<&Map<String, Value>>,
 ) -> BTreeMap<String, Value> {
+    let Selection {
+        environment,
+        action,
+    } = *selection;
     let mut chosen = BTreeMap::new();
     for (name, value) in env {
         let is_scoped = value
@@ -325,12 +357,8 @@ fn selected(
     chosen
 }
 
-fn describe(
-    consumer: &Consumer,
-    environment: Option<&str>,
-    expected: &BTreeMap<String, Value>,
-    actual: &BTreeMap<String, Value>,
-) -> String {
+fn describe(consumer: &Consumer, environment: Option<&str>, comparison: &Comparison) -> String {
+    let Comparison { expected, actual } = *comparison;
     let who = match consumer.kind {
         ConsumerKind::Task => format!("task `{}`", consumer.name),
         ConsumerKind::Service => format!("service `{}`", consumer.name),
@@ -417,13 +445,21 @@ fn schema_has_vars(module_root: &Path) -> bool {
         .is_some_and(|major| major >= 1)
 }
 
-pub(super) fn copy_module(
-    from: &Path,
-    to: &Path,
-    new_texts: &BTreeMap<String, String>,
-    schema: Option<&Path>,
-) -> std::io::Result<()> {
-    const SKIPPED: [&str; 5] = [".git", "node_modules", "target", ".direnv", "result"];
+/// What a scratch copy of the module changes: files with new text, and a
+/// cuenv checkout to vendor in place of the module's cuenv dependency.
+pub(super) struct Overrides<'a> {
+    pub(super) texts: &'a BTreeMap<String, String>,
+    pub(super) schema: Option<&'a Path>,
+}
+
+/// Directories a scratch copy leaves out.
+const SKIPPED: [&str; 5] = [".git", "node_modules", "target", ".direnv", "result"];
+
+pub(super) fn copy_module(from: &Path, to: &Path, overrides: &Overrides) -> std::io::Result<()> {
+    let Overrides {
+        texts: new_texts,
+        schema,
+    } = *overrides;
     let walker = walkdir::WalkDir::new(from)
         .into_iter()
         .filter_entry(|entry| {

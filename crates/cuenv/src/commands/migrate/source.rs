@@ -256,7 +256,7 @@ impl SourceFile {
             conditional: 0,
             hoist: None,
         };
-        walk.decls(&top, false);
+        walk.decls(&top, Level::Top);
         let project_struct = walk.project_struct;
         let (conditional, hoist) = (walk.conditional, walk.hoist);
         if conditional == findings.env_decls.len() {
@@ -368,17 +368,24 @@ struct Walk<'file> {
     hoist: Option<usize>,
 }
 
+/// Where a declaration is: at the top of the file or inside a struct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Top,
+    Nested,
+}
+
 impl Walk<'_> {
-    fn decls(&mut self, decls: &[DeclId], in_struct: bool) {
+    fn decls(&mut self, decls: &[DeclId], level: Level) {
         for decl in decls {
             match self.file.arena.decl(*decl).clone() {
-                Decl::Field(id) => self.field(id, in_struct),
+                Decl::Field(id) => self.field(id),
                 Decl::Embedding(embedding) => match embedding.kind {
                     EmbeddingKind::Expr(expr) => self.expr(expr),
                     EmbeddingKind::Comprehension(comprehension) => {
                         let before = self.findings.env_decls.len();
                         self.expr(comprehension.body);
-                        if !in_struct && self.findings.env_decls.len() > before {
+                        if level == Level::Top && self.findings.env_decls.len() > before {
                             self.conditional += self.findings.env_decls.len() - before;
                             self.hoist.get_or_insert(embedding.span.start as usize);
                         }
@@ -406,7 +413,7 @@ impl Walk<'_> {
                     self.project_struct = Some(literal.span);
                 }
                 let decls = self.file.arena.decl_list(literal.decls).to_vec();
-                self.decls(&decls, true);
+                self.decls(&decls, Level::Nested);
                 if self.findings.anchor.is_none()
                     && self.findings.env_decls.iter().any(|d| {
                         d.start >= literal.span.start as usize && d.end <= literal.span.end as usize
@@ -419,7 +426,7 @@ impl Walk<'_> {
         }
     }
 
-    fn field(&mut self, id: FieldId, in_struct: bool) {
+    fn field(&mut self, id: FieldId) {
         let file = self.file;
         let field = file.arena.field(id).clone();
         let labels = file.arena.field_labels(field.labels).to_vec();
@@ -431,7 +438,6 @@ impl Walk<'_> {
         } else if first == "contexts" {
             self.contexts(&field, &labels);
         }
-        let _ = in_struct;
     }
 
     fn contexts(&mut self, field: &rscue_parser::Field, labels: &[FieldLabel]) {
@@ -495,7 +501,17 @@ impl Walk<'_> {
             return decl;
         }
         let path: Vec<String> = names.into_iter().map(|(name, _)| name).collect();
-        reader.read(&State::Root, &path, field.value, field.span, &mut decl);
+        reader.read(
+            &Position {
+                state: &State::Root,
+                path: &path,
+            },
+            Entry {
+                value: field.value,
+                span: field.span,
+            },
+            &mut decl,
+        );
         let claimed_spans = claimed;
         decl.loose_comments = file
             .comments()
@@ -570,32 +586,52 @@ fn step(state: &State, label: &str) -> Step {
     }
 }
 
+/// Where a read is in `env`: the state of the labels read so far and the
+/// labels still to read.
+struct Position<'a> {
+    state: &'a State,
+    path: &'a [String],
+}
+
+/// A field's value and the span of the field that holds it.
+#[derive(Clone, Copy)]
+struct Entry {
+    value: ExprId,
+    span: Span,
+}
+
+/// A variable found under `env`, and the arm it sets.
+struct Variable {
+    arm: Arm,
+    name: String,
+}
+
 impl Reader<'_> {
-    /// Read a field whose labels still to read are `path` and whose value is
-    /// `value`. `field_span` is the span of the field that holds them.
-    fn read(
-        &mut self,
-        state: &State,
-        path: &[String],
-        value: ExprId,
-        field_span: Span,
-        decl: &mut EnvDecl,
-    ) {
-        let Some((label, rest)) = path.split_first() else {
-            self.read_container(state, value, decl);
+    /// Read a field whose labels still to read are `at.path` and whose value
+    /// is `entry.value`.
+    fn read(&mut self, at: &Position, entry: Entry, decl: &mut EnvDecl) {
+        let Some((label, rest)) = at.path.split_first() else {
+            self.read_container(at.state, entry.value, decl);
             return;
         };
-        match step(state, label) {
-            Step::State(next) => self.read(&next, rest, value, field_span, decl),
+        match step(at.state, label) {
+            Step::State(next) => self.read(
+                &Position {
+                    state: &next,
+                    path: rest,
+                },
+                entry,
+                decl,
+            ),
             Step::Variable(arm, name) => {
                 if !rest.is_empty() {
                     decl.problems.push(Problem {
-                        line: line_of(&self.file.text, field_span.start as usize),
+                        line: line_of(&self.file.text, entry.span.start as usize),
                         message: format!("`env` has fields below the variable `{name}`"),
                     });
                     return;
                 }
-                self.leaf(arm, name, value, field_span, decl);
+                self.leaf(Variable { arm, name }, entry, decl);
             }
         }
     }
@@ -612,7 +648,14 @@ impl Reader<'_> {
                             labels.iter().map(|l| file.label_name(l)).collect();
                         match names {
                             Some(path) => {
-                                self.read(state, &path, field.value, field.span, decl);
+                                self.read(
+                                    &Position { state, path: &path },
+                                    Entry {
+                                        value: field.value,
+                                        span: field.span,
+                                    },
+                                    decl,
+                                );
                             }
                             None => decl.problems.push(Problem {
                                 line: line_of(&file.text, field.span.start as usize),
@@ -648,17 +691,12 @@ impl Reader<'_> {
         }
     }
 
-    fn leaf(
-        &mut self,
-        arm: Arm,
-        name: String,
-        value: ExprId,
-        field_span: Span,
-        decl: &mut EnvDecl,
-    ) {
+    fn leaf(&mut self, variable: Variable, entry: Entry, decl: &mut EnvDecl) {
+        let Variable { arm, name } = variable;
+        let field_span = entry.span;
         let file = self.file;
         let line = line_of(&file.text, field_span.start as usize);
-        let (value_text, policies_form) = match self.policies_value(value) {
+        let (value_text, policies_form) = match self.policies_value(entry.value) {
             Ok(found) => found,
             Err(message) => {
                 decl.problems.push(Problem { line, message });
@@ -857,52 +895,76 @@ impl SourceFile {
         &self,
         schema: Option<&str>,
     ) -> Result<Vec<TextEdit>, Vec<Problem>> {
-        let mut edits = Vec::new();
-        let mut problems = Vec::new();
+        let mut scan = StateScan {
+            source: self,
+            schema,
+            edits: Vec::new(),
+            problems: Vec::new(),
+        };
         let top = self.arena.decl_list(self.file.decls).to_vec();
-        self.find_s3(&top, false, &mut edits, &mut problems, schema);
-        if problems.is_empty() {
-            Ok(edits)
+        scan.find_s3(&top, Region::Elsewhere);
+        if scan.problems.is_empty() {
+            Ok(scan.edits)
         } else {
-            Err(problems)
+            Err(scan.problems)
         }
     }
+}
 
-    fn find_s3(
-        &self,
-        decls: &[DeclId],
-        inside_infrastructure: bool,
-        edits: &mut Vec<TextEdit>,
-        problems: &mut Vec<Problem>,
-        schema: Option<&str>,
-    ) {
+/// Whether a declaration is inside `infrastructure`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Region {
+    Infrastructure,
+    Elsewhere,
+}
+
+/// Looks for `infrastructure.state.s3` and collects the edits that scope its
+/// credentials.
+struct StateScan<'a> {
+    source: &'a SourceFile,
+    schema: Option<&'a str>,
+    edits: Vec<TextEdit>,
+    problems: Vec<Problem>,
+}
+
+impl StateScan<'_> {
+    fn find_s3(&mut self, decls: &[DeclId], region: Region) {
         for decl in decls {
-            match self.arena.decl(*decl).clone() {
+            match self.source.arena.decl(*decl).clone() {
                 Decl::Field(id) => {
-                    let field = self.arena.field(id).clone();
-                    let labels = self.arena.field_labels(field.labels).to_vec();
-                    let names: Vec<Option<String>> =
-                        labels.iter().map(|label| self.label_name(label)).collect();
+                    let field = self.source.arena.field(id).clone();
+                    let labels = self.source.arena.field_labels(field.labels).to_vec();
+                    let names: Vec<Option<String>> = labels
+                        .iter()
+                        .map(|label| self.source.label_name(label))
+                        .collect();
                     let mut path: Vec<String> = Vec::new();
-                    let mut infra = inside_infrastructure;
+                    let mut infra = region == Region::Infrastructure;
                     for name in names.iter().flatten() {
                         if name == "infrastructure" {
                             infra = true;
                         }
                         path.push(name.clone());
                     }
+                    let here = if infra {
+                        Region::Infrastructure
+                    } else {
+                        Region::Elsewhere
+                    };
                     if infra && path.last().map(String::as_str) == Some("s3") {
-                        if let Expr::Struct(literal) = self.arena.expr(field.value).clone() {
-                            self.s3_struct(&literal, edits, problems, schema);
+                        if let Expr::Struct(literal) = self.source.arena.expr(field.value).clone() {
+                            self.s3_struct(&literal);
                         }
-                    } else if let Expr::Struct(literal) = self.arena.expr(field.value).clone() {
-                        let members = self.arena.decl_list(literal.decls).to_vec();
-                        self.find_s3(&members, infra, edits, problems, schema);
+                    } else if let Expr::Struct(literal) =
+                        self.source.arena.expr(field.value).clone()
+                    {
+                        let members = self.source.arena.decl_list(literal.decls).to_vec();
+                        self.find_s3(&members, here);
                     }
                 }
                 Decl::Embedding(embedding) => {
                     if let EmbeddingKind::Expr(expr) = embedding.kind {
-                        self.find_s3_in_expr(expr, inside_infrastructure, edits, problems, schema);
+                        self.find_s3_in_expr(expr, region);
                     }
                 }
                 _ => {}
@@ -910,88 +972,71 @@ impl SourceFile {
         }
     }
 
-    fn find_s3_in_expr(
-        &self,
-        id: ExprId,
-        inside_infrastructure: bool,
-        edits: &mut Vec<TextEdit>,
-        problems: &mut Vec<Problem>,
-        schema: Option<&str>,
-    ) {
-        match self.arena.expr(id).clone() {
+    fn find_s3_in_expr(&mut self, id: ExprId, region: Region) {
+        match self.source.arena.expr(id).clone() {
             Expr::Binary {
                 op: BinaryOp::And,
                 lhs,
                 rhs,
                 ..
             } => {
-                self.find_s3_in_expr(lhs, inside_infrastructure, edits, problems, schema);
-                self.find_s3_in_expr(rhs, inside_infrastructure, edits, problems, schema);
+                self.find_s3_in_expr(lhs, region);
+                self.find_s3_in_expr(rhs, region);
             }
             Expr::Struct(literal) => {
-                let members = self.arena.decl_list(literal.decls).to_vec();
-                self.find_s3(&members, inside_infrastructure, edits, problems, schema);
+                let members = self.source.arena.decl_list(literal.decls).to_vec();
+                self.find_s3(&members, region);
             }
             _ => {}
         }
     }
 
     /// Read the credentials one `state.s3.context` entry sets.
-    fn read_context(
-        &self,
-        ctx: &str,
-        value: ExprId,
-        line: usize,
-        contexts: &mut Vec<ContextEntry>,
-        problems: &mut Vec<Problem>,
-    ) {
-        let Expr::Struct(body) = self.arena.expr(value).clone() else {
-            problems.push(Problem {
+    fn read_context(&mut self, ctx: &str, value: ExprId, line: usize) -> Option<ContextEntry> {
+        let Expr::Struct(body) = self.source.arena.expr(value).clone() else {
+            self.problems.push(Problem {
                 line,
                 message: format!("`state.s3.context.{ctx}` is not a struct written out here"),
             });
-            return;
+            return None;
         };
         let mut entries = Vec::new();
-        for inner in self.arena.decl_list(body.decls).to_vec() {
-            let Decl::Field(inner_id) = self.arena.decl(inner).clone() else {
+        for inner in self.source.arena.decl_list(body.decls).to_vec() {
+            let Decl::Field(inner_id) = self.source.arena.decl(inner).clone() else {
                 continue;
             };
-            let inner_field = self.arena.field(inner_id).clone();
-            let inner_labels = self.arena.field_labels(inner_field.labels).to_vec();
-            match inner_labels.first().and_then(|l| self.label_name(l)) {
+            let inner_field = self.source.arena.field(inner_id).clone();
+            let inner_labels = self.source.arena.field_labels(inner_field.labels).to_vec();
+            match inner_labels.first().and_then(|l| self.source.label_name(l)) {
                 Some(key) if inner_labels.len() == 1 && CREDENTIALS.contains(&key.as_str()) => {
                     entries.push((key, inner_field.value));
                 }
-                _ => problems.push(Problem {
-                    line: line_of(&self.text, inner_field.span.start as usize),
+                _ => self.problems.push(Problem {
+                    line: line_of(&self.source.text, inner_field.span.start as usize),
                     message:
                         "this field of `state.s3.context` is not a credential written out here"
                             .to_string(),
                 }),
             }
         }
-        contexts.push((ctx.to_string(), entries));
+        Some((ctx.to_string(), entries))
     }
 
-    fn s3_struct(
-        &self,
-        literal: &rscue_parser::StructLit,
-        edits: &mut Vec<TextEdit>,
-        problems: &mut Vec<Problem>,
-        schema: Option<&str>,
-    ) {
+    fn s3_struct(&mut self, literal: &rscue_parser::StructLit) {
         // The credential fields written directly, and the context entries.
         let mut base: Vec<(String, Span, ExprId)> = Vec::new();
         let mut contexts: Vec<ContextEntry> = Vec::new();
         let mut context_span: Option<Span> = None;
-        for member in self.arena.decl_list(literal.decls).to_vec() {
-            let Decl::Field(id) = self.arena.decl(member).clone() else {
+        for member in self.source.arena.decl_list(literal.decls).to_vec() {
+            let Decl::Field(id) = self.source.arena.decl(member).clone() else {
                 continue;
             };
-            let field = self.arena.field(id).clone();
-            let labels = self.arena.field_labels(field.labels).to_vec();
-            let names: Vec<String> = labels.iter().filter_map(|l| self.label_name(l)).collect();
+            let field = self.source.arena.field(id).clone();
+            let labels = self.source.arena.field_labels(field.labels).to_vec();
+            let names: Vec<String> = labels
+                .iter()
+                .filter_map(|l| self.source.label_name(l))
+                .collect();
             if names.len() != labels.len() {
                 continue;
             }
@@ -1001,38 +1046,39 @@ impl SourceFile {
                 }
                 Some("context") => {
                     context_span = Some(field.span);
-                    let line = line_of(&self.text, field.span.start as usize);
+                    let line = line_of(&self.source.text, field.span.start as usize);
                     match names.get(1) {
                         Some(ctx) if names.len() == 2 => {
-                            self.read_context(ctx, field.value, line, &mut contexts, problems);
+                            contexts.extend(self.read_context(ctx, field.value, line));
                         }
                         None => {
-                            if let Expr::Struct(all) = self.arena.expr(field.value).clone() {
-                                for inner in self.arena.decl_list(all.decls).to_vec() {
-                                    let Decl::Field(inner_id) = self.arena.decl(inner).clone()
+                            if let Expr::Struct(all) = self.source.arena.expr(field.value).clone() {
+                                for inner in self.source.arena.decl_list(all.decls).to_vec() {
+                                    let Decl::Field(inner_id) =
+                                        self.source.arena.decl(inner).clone()
                                     else {
                                         continue;
                                     };
-                                    let inner_field = self.arena.field(inner_id).clone();
+                                    let inner_field = self.source.arena.field(inner_id).clone();
                                     let inner_labels =
-                                        self.arena.field_labels(inner_field.labels).to_vec();
-                                    match (inner_labels.len(), inner_labels.first().and_then(|l| self.label_name(l))) {
-                                        (1, Some(ctx)) => self.read_context(&ctx, inner_field.value, line, &mut contexts, problems),
-                                        _ => problems.push(Problem {
+                                        self.source.arena.field_labels(inner_field.labels).to_vec();
+                                    match (inner_labels.len(), inner_labels.first().and_then(|l| self.source.label_name(l))) {
+                                        (1, Some(ctx)) => contexts.extend(self.read_context(&ctx, inner_field.value, line)),
+                                        _ => self.problems.push(Problem {
                                             line,
                                             message: "`state.s3.context` has an entry that is not a plain name".to_string(),
                                         }),
                                     }
                                 }
                             } else {
-                                problems.push(Problem {
+                                self.problems.push(Problem {
                                     line,
                                     message: "`state.s3.context` is not a struct written out here"
                                         .to_string(),
                                 });
                             }
                         }
-                        _ => problems.push(Problem {
+                        _ => self.problems.push(Problem {
                             line,
                             message: "`state.s3.context` has more labels than a context name"
                                 .to_string(),
@@ -1045,16 +1091,16 @@ impl SourceFile {
         let Some(context_span) = context_span else {
             return;
         };
-        let Some(schema) = schema else {
-            problems.push(Problem {
-                line: line_of(&self.text, context_span.start as usize),
+        let Some(schema) = self.schema else {
+            self.problems.push(Problem {
+                line: line_of(&self.source.text, context_span.start as usize),
                 message: "the file does not import the cuenv schema, so `schema.#Scoped` cannot be written here".to_string(),
             });
             return;
         };
         let text_of = |id: ExprId| {
-            let span = expr_span(&self.arena, id);
-            self.text[span.start as usize..span.end as usize].to_string()
+            let span = expr_span(&self.source.arena, id);
+            self.source.text[span.start as usize..span.end as usize].to_string()
         };
         let mut appended = Vec::new();
         for key in CREDENTIALS {
@@ -1072,8 +1118,8 @@ impl SourceFile {
             }
             let existing = base.iter().find(|(name, _, _)| name == key);
             let indent = existing.map_or_else(
-                || indent_of(&self.text, context_span.start as usize),
-                |(_, span, _)| indent_of(&self.text, span.start as usize),
+                || indent_of(&self.source.text, context_span.start as usize),
+                |(_, span, _)| indent_of(&self.source.text, span.start as usize),
             );
             let mut scoped = format!("{schema}.#Scoped & {{\n");
             if let Some((_, _, value)) = existing {
@@ -1090,14 +1136,15 @@ impl SourceFile {
             let _ = write!(scoped, "{indent}}}");
             match existing {
                 Some((_, _, value)) => {
-                    let span = expr_span(&self.arena, *value);
-                    edits.push((span.start as usize, span.end as usize, scoped));
+                    let span = expr_span(&self.source.arena, *value);
+                    self.edits
+                        .push((span.start as usize, span.end as usize, scoped));
                 }
                 None => appended.push(format!("{key}: {scoped}")),
             }
         }
-        let whole = self.whole_lines(context_span, String::new());
-        let indent = indent_of(&self.text, context_span.start as usize);
+        let whole = self.source.whole_lines(context_span, String::new());
+        let indent = indent_of(&self.source.text, context_span.start as usize);
         let replacement = if appended.is_empty() {
             String::new()
         } else {
@@ -1107,7 +1154,7 @@ impl SourceFile {
                 .collect();
             format!("{}\n", lines.join("\n"))
         };
-        edits.push((whole.start, whole.end, replacement));
+        self.edits.push((whole.start, whole.end, replacement));
     }
 }
 

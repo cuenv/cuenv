@@ -124,7 +124,11 @@ fn load_instances_of_module(module_root: &Path, package: &str) -> Result<Vec<Ins
         Error::configuration(format!("cannot create a scratch directory: {error}"))
     })?;
     let texts = BTreeMap::from([("cue.mod/module.cue".to_string(), old_only)]);
-    verify::copy_module(module_root, scratch.path(), &texts, None).map_err(|error| {
+    let overrides = verify::Overrides {
+        texts: &texts,
+        schema: None,
+    };
+    verify::copy_module(module_root, scratch.path(), &overrides).map_err(|error| {
         Error::configuration(format!("cannot copy the module for evaluation: {error}"))
     })?;
     load_instances(scratch.path(), package)
