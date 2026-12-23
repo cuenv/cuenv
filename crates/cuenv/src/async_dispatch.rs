@@ -284,9 +284,13 @@ fn execute_audit_command(
     };
 
     match commands::audit::execute_audit(options) {
-        Ok(output) => {
-            cuenv_events::print_redacted(&output);
-            Ok(())
+        Ok(outcome) => {
+            cuenv_events::print_redacted(&outcome.output);
+            if outcome.any_not_evaluated {
+                Err(CliError::ChildExit { code: 1 })
+            } else {
+                Ok(())
+            }
         }
         Err(e) => Err(CliError::eval_with_help(
             format!("Audit command failed: {e}"),

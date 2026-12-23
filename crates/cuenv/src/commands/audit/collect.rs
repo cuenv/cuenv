@@ -7,7 +7,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use cuenv_core::pulls;
+use cuenv_core::pulls::{self, ConsumerKind, ConsumerName};
 use cuenv_hooks::{ApprovalManager, ApprovalStatus, check_approval_status};
 use cuenv_manifest::environment::{EnvValue, EnvValueSimple};
 use cuenv_manifest::hook::{Hook, Hooks};
@@ -17,8 +17,9 @@ use cuenv_manifest::secrets::Secret;
 use cuenv_manifest::tasks::Task;
 
 use super::model::{
-    HookEntry, Launch, ProviderEntry, PulledBy, Runnable, ScopedSource, ServiceEntry, TaskEntry,
-    VarEntry, VarSource,
+    DirectSecret, HookEntry, InfrastructureSecret, Launch, ProviderEntry, PulledBy,
+    RemoteCacheEntry, Runnable, ScopedSource, ScriptFileEntry, SecretResolverRun, ServiceEntry,
+    TaskEntry, VarEntry, VarSource,
 };
 
 /// `project`'s `vars`, each with who receives it.
@@ -99,7 +100,16 @@ fn describe_simple(value: &EnvValueSimple) -> VarSource {
 }
 
 fn describe_secret(secret: &Secret) -> VarSource {
-    let reference = if secret.resolver == "exec" {
+    VarSource::Secret {
+        resolver: secret.resolver.clone(),
+        reference: secret_reference(secret),
+    }
+}
+
+/// How a secret is found: a command line for `exec`, a reference for
+/// `onepassword`, else every other field as `key=value`.
+fn secret_reference(secret: &Secret) -> String {
+    if secret.resolver == "exec" {
         std::iter::once(secret.command.clone())
             .chain(secret.args.iter().cloned())
             .collect::<Vec<_>>()
@@ -108,11 +118,21 @@ fn describe_secret(secret: &Secret) -> VarSource {
         reference.clone()
     } else {
         describe_extra(&secret.extra)
-    };
-    VarSource::Secret {
-        resolver: secret.resolver.clone(),
-        reference,
     }
+}
+
+/// Whether a resolver launches a program itself, rather than calling an API:
+/// `exec` by definition, and `onepassword`, which runs the `op` CLI.
+fn runs_a_program(secret: &Secret) -> bool {
+    matches!(secret.resolver.as_str(), "exec" | "onepassword")
+}
+
+/// `value` as a [`Secret`], when it is shaped like one (carries a `resolver`
+/// string); every other field of [`Secret`] defaults, so this matches any
+/// `#Secret`-shaped object regardless of where it was found.
+fn secret_from_json(value: &serde_json::Value) -> Option<Secret> {
+    value.get("resolver")?.as_str()?;
+    serde_json::from_value(value.clone()).ok()
 }
 
 /// Every other field of a secret of a resolver this doesn't name explicitly,
@@ -158,7 +178,17 @@ pub fn collect_runnable(
 
     let hooks = project.hooks.as_ref().map_or_else(Vec::new, collect_hooks);
 
-    let secret_resolvers = exec_resolvers(project);
+    let direct_secrets = direct_secrets(project);
+    let infrastructure_secrets = infrastructure_secrets(project);
+    let secret_resolvers = vars_secret_resolvers(project)
+        .into_iter()
+        .chain(direct_secrets.iter().filter_map(direct_secret_resolver))
+        .chain(
+            infrastructure_secrets
+                .iter()
+                .filter_map(infrastructure_secret_resolver),
+        )
+        .collect();
 
     let providers = lockfile_providers
         .iter()
@@ -174,8 +204,12 @@ pub fn collect_runnable(
         hooks,
         hooks_approved: None,
         secret_resolvers,
+        direct_secrets,
+        infrastructure_secrets,
         providers,
         runtime: project.runtime.as_ref().map(describe_runtime),
+        remote_cache: remote_cache(project),
+        scripts: Vec::new(),
     }
 }
 
@@ -264,23 +298,18 @@ pub async fn hooks_approved(
     Ok(Some(matches!(status, ApprovalStatus::Approved)))
 }
 
-/// Every `exec` secret resolver, wherever `vars` or a consumer's own `env`
-/// names one directly (not tied to a `vars` entry).
-fn exec_resolvers(project: &Project) -> Vec<super::model::SecretResolverRun> {
+/// Every `vars` entry's secret that runs a program (`exec`, `onepassword`),
+/// whether it is the value itself or one of a `#Scoped` value's
+/// `default`/keyed specifics.
+fn vars_secret_resolvers(project: &Project) -> Vec<SecretResolverRun> {
     project
         .vars
         .iter()
         .flat_map(|(name, value)| {
             secrets_in_value(value)
                 .into_iter()
-                .filter(|secret| secret.resolver == "exec")
-                .map(|secret| super::model::SecretResolverRun {
-                    for_variable: name.clone(),
-                    launch: Launch::Command {
-                        command: secret.command.clone(),
-                        args: secret.args.clone(),
-                    },
-                })
+                .filter(|secret| runs_a_program(secret))
+                .map(move |secret| secret_resolver_run(format!("vars.{name}"), secret))
         })
         .collect()
 }
@@ -303,6 +332,235 @@ fn secret_in_simple(value: &EnvValueSimple) -> Option<&Secret> {
         EnvValueSimple::Secret(secret) => Some(secret),
         _ => None,
     }
+}
+
+fn secret_resolver_run(location: String, secret: &Secret) -> SecretResolverRun {
+    SecretResolverRun {
+        location,
+        resolver: secret.resolver.clone(),
+        reference: secret_reference(secret),
+        launch: (secret.resolver == "exec").then(|| Launch::Command {
+            command: secret.command.clone(),
+            args: secret.args.clone(),
+        }),
+    }
+}
+
+fn direct_secret_resolver(direct: &DirectSecret) -> Option<SecretResolverRun> {
+    runs_a_program_resolver(&direct.resolver).then(|| SecretResolverRun {
+        location: format!(
+            "{} {} env.{}",
+            direct.consumer.kind, direct.consumer.name, direct.variable
+        ),
+        resolver: direct.resolver.clone(),
+        reference: direct.reference.clone(),
+        launch: None,
+    })
+}
+
+fn infrastructure_secret_resolver(secret: &InfrastructureSecret) -> Option<SecretResolverRun> {
+    runs_a_program_resolver(&secret.resolver).then(|| SecretResolverRun {
+        location: secret.location.clone(),
+        resolver: secret.resolver.clone(),
+        reference: secret.reference.clone(),
+        launch: None,
+    })
+}
+
+fn runs_a_program_resolver(resolver: &str) -> bool {
+    matches!(resolver, "exec" | "onepassword")
+}
+
+/// Secrets set directly on a task, service, `exec` command, the shell, or
+/// infrastructure's own `env` — not tied to any `vars` entry (an empty
+/// `from` in `cuenv_core::pulls`). Left out, these give false confidence:
+/// they reach the consumer exactly the way a `vars`-sourced one does.
+fn direct_secrets(project: &Project) -> Vec<DirectSecret> {
+    let pulled = pulls::pulls(project);
+    pulled
+        .iter()
+        .flat_map(|(consumer, pulls_for_consumer)| {
+            pulls_for_consumer
+                .iter()
+                .filter(|pull| pull.from.is_empty())
+                .filter_map(|pull| {
+                    let value = consumer_env_value(project, consumer, &pull.variable)?;
+                    let secret = secret_from_json(&value)?;
+                    Some(DirectSecret {
+                        consumer: PulledBy::from(consumer.clone()),
+                        variable: pull.variable.clone(),
+                        resolver: secret.resolver.clone(),
+                        reference: secret_reference(&secret),
+                    })
+                })
+        })
+        .collect()
+}
+
+/// `variable` as `consumer` sees it, as JSON, so a task's raw `env` and a
+/// service's, an `exec` command's, the shell's and infrastructure's typed
+/// `env` are inspected the same way.
+fn consumer_env_value(
+    project: &Project,
+    consumer: &ConsumerName,
+    variable: &str,
+) -> Option<serde_json::Value> {
+    match consumer.kind {
+        ConsumerKind::Task => pulls::find_task(project, &consumer.name)?
+            .env
+            .get(variable)
+            .cloned(),
+        ConsumerKind::Service => project
+            .services
+            .get(&consumer.name)
+            .and_then(|service| service.env.get(variable))
+            .and_then(|value| serde_json::to_value(value).ok()),
+        ConsumerKind::Exec => project
+            .exec
+            .get(&consumer.name)
+            .and_then(|exec| exec.env.get(variable))
+            .and_then(|value| serde_json::to_value(value).ok()),
+        ConsumerKind::Shell => project
+            .shell
+            .as_ref()
+            .and_then(|shell| shell.env.get(variable))
+            .and_then(|value| serde_json::to_value(value).ok()),
+        ConsumerKind::Infrastructure => project
+            .infrastructure
+            .as_ref()
+            .and_then(|infrastructure| infrastructure.get("env"))
+            .and_then(|env| env.get(variable))
+            .cloned(),
+    }
+}
+
+/// Every secret found anywhere inside `infrastructure` (state credentials, a
+/// provider or resource argument, a write-only argument), by its location. A
+/// generic structural scan, since a `#Secret` always carries a `resolver`
+/// field wherever it appears; `infrastructure.env` is included too, so a
+/// value also reached through `vars` is reported here as well — this
+/// section answers "wherever it appears", not just "not already shown".
+fn infrastructure_secrets(project: &Project) -> Vec<InfrastructureSecret> {
+    let Some(infrastructure) = &project.infrastructure else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut path = vec!["infrastructure".to_string()];
+    walk_for_secrets(infrastructure, &mut path, &mut found);
+    found
+}
+
+fn walk_for_secrets(
+    value: &serde_json::Value,
+    path: &mut Vec<String>,
+    found: &mut Vec<InfrastructureSecret>,
+) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(secret) = secret_from_json(value) {
+                found.push(InfrastructureSecret {
+                    location: path.join("."),
+                    resolver: secret.resolver.clone(),
+                    reference: secret_reference(&secret),
+                });
+                return;
+            }
+            for (key, child) in map {
+                path.push(key.clone());
+                walk_for_secrets(child, path, found);
+                path.pop();
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                path.push(index.to_string());
+                walk_for_secrets(item, path, found);
+                path.pop();
+            }
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
+    }
+}
+
+/// How the project's remote cache authenticates, named rather than valued.
+fn remote_cache(project: &Project) -> Option<RemoteCacheEntry> {
+    let remote = project.cache.as_ref()?.remote.as_ref()?;
+    let auth = remote.auth.as_ref()?;
+    let (kind, detail, runs_a_program) = if let Some(helper) = &auth.credential_helper {
+        ("credentialHelper", helper.clone(), true)
+    } else if let Some(header) = &auth.header {
+        (
+            "header",
+            format!("{} from env {}", header.name, header.value_env),
+            false,
+        )
+    } else {
+        let env = auth.bearer_token_env.as_ref()?;
+        ("bearerTokenEnv", env.clone(), false)
+    };
+    Some(RemoteCacheEntry {
+        endpoint: remote.endpoint.clone(),
+        kind,
+        detail,
+        runs_a_program,
+    })
+}
+
+/// What this project declares that `cuenv audit` cannot show in v1.
+#[must_use]
+pub fn not_modeled(project: &Project) -> Vec<String> {
+    let mut items = vec![
+        "release and publish commands: not part of a project's own CUE, so not modeled".to_string(),
+        "CI pipeline contributors: a contributor injects tasks (e.g. \
+         cuenv:contributor:bun.workspace.install) after this evaluation runs, so an injected \
+         task is not listed"
+            .to_string(),
+    ];
+    if project.formatters.is_some() {
+        items.push(
+            "formatters: configured, but which formatter runs and on what is not modeled"
+                .to_string(),
+        );
+    }
+    if project.codegen.is_some() {
+        items.push(
+            "codegen: configured; only that it resyncs is reported, not which generators run or \
+             what they write"
+                .to_string(),
+        );
+    }
+    items
+}
+
+/// The project's `scriptDirs` files, with their content hash.
+#[must_use]
+pub fn collect_scripts(project_dir: &Path, raw: &serde_json::Value) -> Vec<ScriptFileEntry> {
+    let Some(directories) = cuenv_core::scripts::directories(raw) else {
+        return Vec::new();
+    };
+    let scan = cuenv_core::scripts::scan(project_dir, &directories);
+    scan.scripts
+        .into_iter()
+        .map(|(name, found)| {
+            let sha256 = project_dir
+                .join(&found.file)
+                .canonicalize()
+                .ok()
+                .and_then(|path| std::fs::read(path).ok())
+                .map_or_else(
+                    || "sha256:(unreadable)".to_string(),
+                    |bytes| sha256_hex(&bytes),
+                );
+            ScriptFileEntry {
+                name,
+                file: found.file,
+                sha256,
+            }
+        })
+        .collect()
 }
 
 fn describe_runtime(runtime: &Runtime) -> String {
@@ -333,20 +591,24 @@ fn shell_name(shell: cuenv_manifest::tasks::ScriptShell) -> String {
 fn inline_script(script: &str, shell: Option<String>) -> Launch {
     let first_line = script.lines().next().unwrap_or_default().to_string();
     let lines = script.lines().count();
-    let mut hasher = Sha256::new();
-    hasher.update(script.as_bytes());
-    let digest = hasher.finalize();
-    let sha256 = digest.iter().fold("sha256:".to_string(), |mut hex, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    });
     Launch::InlineScript {
         shell,
         first_line,
         lines,
-        sha256,
+        sha256: sha256_hex(script.as_bytes()),
     }
+}
+
+/// `sha256:` followed by `bytes`' digest, in hex.
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    digest.iter().fold("sha256:".to_string(), |mut hex, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
 }
 
 /// What cuenv does by itself on this project, since PR 906: never starting
@@ -445,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn exec_resolvers_are_found_inside_a_scoped_default() {
+    fn vars_secret_resolvers_are_found_inside_a_scoped_default() {
         let mut project = Project::default();
         project.vars.insert(
             "NPM_TOKEN".to_string(),
@@ -457,16 +719,166 @@ mod tests {
                 keys: Map::new(),
             })),
         );
-        let runs = exec_resolvers(&project);
+        let runs = vars_secret_resolvers(&project);
         assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].for_variable, "NPM_TOKEN");
+        assert_eq!(runs[0].location, "vars.NPM_TOKEN");
         assert_eq!(
             runs[0].launch,
-            Launch::Command {
+            Some(Launch::Command {
                 command: "op".to_string(),
                 args: vec!["read".to_string(), "op://vault/npm/token".to_string()],
-            }
+            })
         );
+    }
+
+    fn exec_secret_json(command: &str, args: &[&str]) -> serde_json::Value {
+        serde_json::json!({
+            "resolver": "exec",
+            "command": command,
+            "args": args,
+        })
+    }
+
+    #[test]
+    fn a_direct_secret_on_a_task_env_is_found() {
+        let mut project = Project::default();
+        let mut task = Task::default();
+        task.env.insert(
+            "DB_PASSWORD".to_string(),
+            exec_secret_json("pass", &["show", "db"]),
+        );
+        project.tasks.insert(
+            "migrate".to_string(),
+            cuenv_manifest::tasks::TaskNode::Task(Box::new(task)),
+        );
+        let direct = direct_secrets(&project);
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].consumer.kind, "task");
+        assert_eq!(direct[0].consumer.name, "migrate");
+        assert_eq!(direct[0].variable, "DB_PASSWORD");
+        assert_eq!(direct[0].resolver, "exec");
+    }
+
+    #[test]
+    fn a_direct_secret_on_a_service_env_is_found() {
+        let mut project = Project::default();
+        let mut service = Service::default();
+        service.env.insert(
+            "API_KEY".to_string(),
+            EnvValue::Secret(exec_secret("pass", &["show", "api"])),
+        );
+        project.services.insert("web".to_string(), service);
+        let direct = direct_secrets(&project);
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].consumer.kind, "service");
+        assert_eq!(direct[0].consumer.name, "web");
+        assert_eq!(direct[0].variable, "API_KEY");
+    }
+
+    #[test]
+    fn a_direct_secret_on_an_exec_command_env_is_found() {
+        let mut project = Project::default();
+        let mut consumer_env = cuenv_manifest::environment::ConsumerEnv::default();
+        consumer_env.env.insert(
+            "NPM_TOKEN".to_string(),
+            EnvValue::Secret(exec_secret("pass", &["show", "npm"])),
+        );
+        project.exec.insert("bun".to_string(), consumer_env);
+        let direct = direct_secrets(&project);
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].consumer.kind, "exec");
+        assert_eq!(direct[0].consumer.name, "bun");
+        assert_eq!(direct[0].variable, "NPM_TOKEN");
+    }
+
+    #[test]
+    fn a_direct_secret_on_the_shell_env_is_found() {
+        let mut project = Project::default();
+        let mut consumer_env = cuenv_manifest::environment::ConsumerEnv::default();
+        consumer_env.env.insert(
+            "LEVEL_TOKEN".to_string(),
+            EnvValue::Secret(exec_secret("pass", &["show", "level"])),
+        );
+        project.shell = Some(consumer_env);
+        let direct = direct_secrets(&project);
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].consumer.kind, "shell");
+        assert_eq!(direct[0].variable, "LEVEL_TOKEN");
+    }
+
+    #[test]
+    fn a_direct_secret_on_infrastructure_env_is_found() {
+        let project = Project {
+            infrastructure: Some(serde_json::json!({
+                "env": {
+                    "CLOUD_TOKEN": exec_secret_json("pass", &["show", "cloud"]),
+                }
+            })),
+            ..Project::default()
+        };
+        let direct = direct_secrets(&project);
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].consumer.kind, "infrastructure");
+        assert_eq!(direct[0].variable, "CLOUD_TOKEN");
+    }
+
+    #[test]
+    fn a_vars_tied_task_secret_is_not_reported_as_direct() {
+        let mut project = Project::default();
+        let secret = exec_secret("pass", &["show", "npm"]);
+        project
+            .vars
+            .insert("NPM_TOKEN".to_string(), EnvValue::Secret(secret.clone()));
+        let mut task = Task::default();
+        task.env.insert(
+            "NPM_TOKEN".to_string(),
+            serde_json::to_value(EnvValue::Secret(secret)).unwrap(),
+        );
+        project.tasks.insert(
+            "build".to_string(),
+            cuenv_manifest::tasks::TaskNode::Task(Box::new(task)),
+        );
+        assert!(direct_secrets(&project).is_empty());
+    }
+
+    #[test]
+    fn infrastructure_secrets_are_found_inside_state_credentials() {
+        let project = Project {
+            infrastructure: Some(serde_json::json!({
+                "state": {
+                    "s3": {
+                        "secretAccessKey": exec_secret_json("pass", &["show", "s3-secret"]),
+                    }
+                }
+            })),
+            ..Project::default()
+        };
+        let found = infrastructure_secrets(&project);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].location, "infrastructure.state.s3.secretAccessKey");
+        assert_eq!(found[0].resolver, "exec");
+    }
+
+    #[test]
+    fn remote_cache_credential_helper_runs_a_program() {
+        let project = Project {
+            cache: Some(cuenv_manifest::manifest::Cache {
+                remote: Some(cuenv_manifest::manifest::RemoteCache {
+                    endpoint: "grpcs://cache:443".to_string(),
+                    auth: Some(cuenv_manifest::manifest::CacheAuth {
+                        credential_helper: Some("bazel-credential-nsc".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Project::default()
+        };
+        let entry = remote_cache(&project).expect("a remote cache is configured");
+        assert_eq!(entry.kind, "credentialHelper");
+        assert!(entry.runs_a_program);
+        assert_eq!(entry.detail, "bazel-credential-nsc");
     }
 
     #[test]

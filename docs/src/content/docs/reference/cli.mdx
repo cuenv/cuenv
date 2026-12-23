@@ -103,12 +103,16 @@ cuenv info --meta --json
 ### `cuenv audit`
 
 Read-only inventory of what a project can run: its `vars` and who receives
-each one, its tasks, services, hooks, secret resolvers that run a program,
-infrastructure providers pinned in `cuenv.lock`, its runtime, and what cuenv
-does by itself. Never resolves a secret, never evaluates or fetches anything
-`cuenv sync` would otherwise be needed for — a project whose imported
-provider types are missing or stale is reported as not evaluated, not
-evaluated anyway. See [Audit a project](/how-to/audit/).
+each one, its tasks, services, hooks, secret resolvers that run a program
+(wherever one appears: `vars`, a consumer's own `env`, or inside
+`infrastructure`), secrets set directly on a consumer's own `env`, secrets
+found anywhere inside `infrastructure`, infrastructure providers pinned in
+`cuenv.lock`, its runtime, how its remote cache authenticates, `scriptDirs`
+files, and what cuenv does by itself. Never resolves a secret, never
+evaluates or fetches anything `cuenv sync` would otherwise be needed for — a
+project whose imported provider types are missing or stale is reported as
+not evaluated, not evaluated anyway, and the command exits non-zero when
+that happens. See [Audit a project](/how-to/audit/).
 
 ```bash
 cuenv audit [PATH] [OPTIONS]
