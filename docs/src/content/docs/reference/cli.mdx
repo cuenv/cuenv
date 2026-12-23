@@ -407,6 +407,18 @@ uses the toolchain the project declares instead of whatever is on the caller's
 project configures no runtime or tools, formatters resolve against the
 inherited `PATH`.
 
+**Multi-project modules:**
+
+`cuenv fmt` evaluates every `env.cue` in the CUE module. Each file under
+`--path` is formatted by the deepest project or base directory that contains it:
+that directory's evaluated `formatters` decide which formatters apply, its
+`includes` patterns match paths relative to it, and its formatters run in its
+environment. Running from the module root therefore formats every project with
+its own configuration. A project that declares no `formatters` leaves its files
+alone, even when an enclosing directory formats files of the same kind. With
+more than one project formatted, each summary line is prefixed with the
+project's directory.
+
 :::note
 The `cuenv fmt` command requires a `formatters` block in your `env.cue`. See the [Formatters Guide](/how-to/formatters/) for configuration details.
 It discovers files once with the repository ignore rules applied, then dispatches

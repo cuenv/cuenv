@@ -4,21 +4,27 @@
 //! defined in `env.cue`. Uses the same formatter runners as the sync command
 //! but discovers files by walking the directory tree.
 //!
-//! Formatters run in the project's resolved environment (the one `cuenv exec`
-//! uses), so the project's declared toolchain is used rather than whatever is
-//! on cuenv's own `PATH`.
+//! In a module with several projects, every file belongs to the deepest CUE
+//! instance (project or base) whose directory contains it. That instance's
+//! evaluated `formatters` decide how the file is formatted, its include
+//! patterns match paths relative to its directory, and its formatters run in
+//! its resolved environment (the one `cuenv exec` uses there), so each
+//! project's declared toolchain is used rather than whatever is on cuenv's
+//! own `PATH`.
 
 use crate::commands::CommandExecutor;
 use crate::commands::exec::ProjectEnvironmentRequest;
 use crate::commands::sync::formatters::{CUE, GOFMT, RUSTFMT};
 use crate::commands::sync::{FormatMode, FormatterContext, FormatterEnvironments};
 use cuenv_core::Result;
-use cuenv_core::manifest::{Base, Formatters, NixFormatterTool};
+use cuenv_core::manifest::{Formatters, NixFormatterTool};
+use cuenv_core::module::ModuleEvaluation;
 use ignore::WalkBuilder;
 use std::path::{Path, PathBuf};
 use tracing::{debug, info};
 
 /// Files discovered for each formatter type.
+#[derive(Debug, Default)]
 struct DiscoveredFiles {
     rust: Vec<PathBuf>,
     nix: Vec<PathBuf>,
@@ -34,6 +40,44 @@ impl DiscoveredFiles {
     fn total_count(&self) -> usize {
         self.rust.len() + self.nix.len() + self.go.len() + self.cue.len()
     }
+
+    /// Record `path` under every formatter whose patterns match `relative`.
+    fn classify(&mut self, path: &Path, relative: &str, filter: FormatterFilter<'_>) {
+        let FormatterFilter { formatters, only } = filter;
+        let applies = |name: &str, enabled: bool, includes: &[String]| {
+            enabled
+                && should_include(name, only)
+                && crate::commands::sync::matches_any_pattern(relative, includes)
+        };
+
+        if let Some(rust) = &formatters.rust
+            && applies("rust", rust.enabled, &rust.includes)
+        {
+            self.rust.push(path.to_path_buf());
+        }
+        if let Some(nix) = &formatters.nix
+            && applies("nix", nix.enabled, &nix.includes)
+        {
+            self.nix.push(path.to_path_buf());
+        }
+        if let Some(go) = &formatters.go
+            && applies("go", go.enabled, &go.includes)
+        {
+            self.go.push(path.to_path_buf());
+        }
+        if let Some(cue) = &formatters.cue
+            && applies("cue", cue.enabled, &cue.includes)
+        {
+            self.cue.push(path.to_path_buf());
+        }
+    }
+}
+
+/// Which formatters apply to a file.
+#[derive(Clone, Copy, Debug)]
+struct FormatterFilter<'filter> {
+    formatters: &'filter Formatters,
+    only: Option<&'filter [String]>,
 }
 
 /// Check if a formatter should be included based on --only filter.
@@ -44,107 +88,111 @@ fn should_include(formatter_name: &str, only: Option<&[String]>) -> bool {
     }
 }
 
-/// Discover all files matching formatter patterns.
+/// A CUE instance directory and the formatters its evaluated config declares.
 ///
-/// Walks the project directory respecting .gitignore and matches files
-/// against the configured formatter patterns.
+/// `formatters` is `None` when the instance declares none: its files are
+/// left alone even when an enclosing directory formats files of that kind.
+#[derive(Debug)]
+struct FormatterScope {
+    root: PathBuf,
+    formatters: Option<Formatters>,
+}
+
+/// Instances whose formatters cover files under `target`.
+///
+/// These are every instance at or below `target`, plus the deepest instance
+/// at or above it, which owns the files of `target` that no nested instance
+/// claims. The result is ordered deepest directory first.
+fn formatter_scopes(module: &ModuleEvaluation, target: &Path) -> Result<Vec<FormatterScope>> {
+    let directories: Vec<(PathBuf, &cuenv_core::module::Instance)> = module
+        .instances
+        .values()
+        .map(|instance| (module.root.join(&instance.path), instance))
+        .collect();
+
+    let enclosing = directories
+        .iter()
+        .filter(|(dir, _)| target.starts_with(dir) && dir.as_path() != target)
+        .max_by_key(|(dir, _)| dir.components().count());
+
+    let mut scopes = directories
+        .iter()
+        .filter(|(dir, _)| dir.starts_with(target))
+        .chain(enclosing)
+        .map(|(dir, instance)| {
+            let formatters = instance
+                .value
+                .get("formatters")
+                .filter(|value| !value.is_null())
+                .map(|value| serde_json::from_value::<Formatters>(value.clone()))
+                .transpose()
+                .map_err(|e| {
+                    cuenv_core::Error::configuration(format!(
+                        "Invalid formatters in {}: {e}",
+                        dir.display()
+                    ))
+                })?;
+            Ok(FormatterScope {
+                root: dir.clone(),
+                formatters,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    scopes.sort_by_key(|scope| std::cmp::Reverse(scope.root.components().count()));
+    Ok(scopes)
+}
+
+/// Discover the files each scope formats.
+///
+/// Walks `target` once, respecting `.gitignore`, and gives each file to the
+/// deepest scope containing it. Patterns match paths relative to the scope.
+/// Returns one entry per scope, in the order of `scopes`.
 fn discover_files(
-    project_root: &Path,
-    formatters: &Formatters,
+    target: &Path,
+    scopes: &[FormatterScope],
     only: Option<&[String]>,
-) -> DiscoveredFiles {
-    let walker = WalkBuilder::new(project_root)
+) -> Vec<DiscoveredFiles> {
+    let mut discovered: Vec<DiscoveredFiles> =
+        scopes.iter().map(|_| DiscoveredFiles::default()).collect();
+
+    let walker = WalkBuilder::new(target)
         .follow_links(true)
         .standard_filters(true) // Respects .gitignore
         .build();
-
-    let mut rust_files = Vec::new();
-    let mut nix_files = Vec::new();
-    let mut go_files = Vec::new();
-    let mut cue_files = Vec::new();
 
     for entry in walker.flatten() {
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
-
-        let relative = path.strip_prefix(project_root).unwrap_or(path);
-        let path_str = relative.to_string_lossy();
-
-        // Check Rust formatter
-        if should_include("rust", only)
-            && let Some(ref rust) = formatters.rust
-            && rust.enabled
-            && crate::commands::sync::matches_any_pattern(&path_str, &rust.includes)
-        {
-            rust_files.push(path.to_path_buf());
-        }
-
-        // Check Nix formatter
-        if should_include("nix", only)
-            && let Some(ref nix) = formatters.nix
-            && nix.enabled
-            && crate::commands::sync::matches_any_pattern(&path_str, &nix.includes)
-        {
-            nix_files.push(path.to_path_buf());
-        }
-
-        // Check Go formatter
-        if should_include("go", only)
-            && let Some(ref go) = formatters.go
-            && go.enabled
-            && crate::commands::sync::matches_any_pattern(&path_str, &go.includes)
-        {
-            go_files.push(path.to_path_buf());
-        }
-
-        // Check CUE formatter
-        if should_include("cue", only)
-            && let Some(ref cue) = formatters.cue
-            && cue.enabled
-            && crate::commands::sync::matches_any_pattern(&path_str, &cue.includes)
-        {
-            cue_files.push(path.to_path_buf());
-        }
+        let Some((index, scope)) = scopes
+            .iter()
+            .enumerate()
+            .find(|(_, scope)| path.starts_with(&scope.root))
+        else {
+            continue;
+        };
+        let Some(formatters) = scope.formatters.as_ref() else {
+            continue;
+        };
+        let relative = path.strip_prefix(&scope.root).unwrap_or(path);
+        discovered[index].classify(
+            path,
+            &relative.to_string_lossy(),
+            FormatterFilter { formatters, only },
+        );
     }
 
     debug!(
-        rust = rust_files.len(),
-        nix = nix_files.len(),
-        go = go_files.len(),
-        cue = cue_files.len(),
+        scopes = scopes.len(),
+        files = discovered
+            .iter()
+            .map(DiscoveredFiles::total_count)
+            .sum::<usize>(),
         "Discovered files for formatting"
     );
 
-    DiscoveredFiles {
-        rust: rust_files,
-        nix: nix_files,
-        go: go_files,
-        cue: cue_files,
-    }
-}
-
-/// Load the Base configuration from the CUE module.
-///
-/// Uses the executor's cached module evaluation, which the project
-/// environment resolution reuses.
-fn load_base_config(path: &str, executor: &CommandExecutor) -> Result<Base> {
-    let target_path = Path::new(path).canonicalize().map_err(|e| {
-        cuenv_core::Error::io_with_path("canonicalize path", Path::new(path).to_path_buf(), e)
-    })?;
-
-    let module = executor.module(&target_path)?;
-    let relative_path = crate::commands::relative_path_from_root(&module.root, &target_path);
-    let instance = module.get(&relative_path).ok_or_else(|| {
-        cuenv_core::Error::configuration(format!(
-            "No CUE instance found at path: {} (relative: {})",
-            target_path.display(),
-            relative_path.display()
-        ))
-    })?;
-
-    instance.deserialize()
+    discovered
 }
 
 /// Request for the format command.
@@ -179,131 +227,160 @@ fn commands_to_run(files: &DiscoveredFiles, formatters: &Formatters) -> Vec<&'st
     .collect()
 }
 
+/// Borrow each path, as the formatter runners take them.
+fn refs(files: &[PathBuf]) -> Vec<&Path> {
+    files.iter().map(AsRef::as_ref).collect()
+}
+
+/// One scope's formatting job.
+struct ScopeJob<'job> {
+    root: &'job Path,
+    formatters: &'job Formatters,
+    files: &'job DiscoveredFiles,
+}
+
+/// Run one scope's formatters in that scope's environment.
+///
+/// Returns the formatter summaries, and the errors of formatters that failed.
+async fn format_scope(
+    job: ScopeJob<'_>,
+    request: FmtRequest<'_>,
+    executor: &CommandExecutor,
+) -> Result<(Vec<String>, Vec<cuenv_core::Error>)> {
+    let ScopeJob {
+        root,
+        formatters,
+        files,
+    } = job;
+    let root_str = root.to_string_lossy();
+    let environments = FormatterEnvironments::resolve(
+        ProjectEnvironmentRequest {
+            path: &root_str,
+            package: request.package,
+            environment_override: request.environment_override,
+        },
+        &commands_to_run(files, formatters),
+        executor,
+    )
+    .await?;
+    let context = FormatterContext {
+        project_root: root,
+        dry_run: cuenv_core::DryRun::No,
+        mode: request.mode,
+        environments: &environments,
+    };
+
+    let outcomes = [
+        (!files.rust.is_empty()).then(|| {
+            crate::commands::sync::run_rust_formatter(
+                &refs(&files.rust),
+                formatters.rust.as_ref(),
+                &context,
+            )
+        }),
+        (!files.nix.is_empty()).then(|| {
+            crate::commands::sync::run_nix_formatter(
+                &refs(&files.nix),
+                formatters.nix.as_ref(),
+                &context,
+            )
+        }),
+        (!files.go.is_empty())
+            .then(|| crate::commands::sync::run_go_formatter(&refs(&files.go), &context)),
+        (!files.cue.is_empty())
+            .then(|| crate::commands::sync::run_cue_formatter(&refs(&files.cue), &context)),
+    ];
+
+    let (results, errors): (Vec<_>, Vec<_>) =
+        outcomes.into_iter().flatten().partition(Result::is_ok);
+    Ok((
+        results.into_iter().filter_map(Result::ok).collect(),
+        errors.into_iter().filter_map(Result::err).collect(),
+    ))
+}
+
 /// Execute the format command.
 ///
-/// Formatters run in the project's resolved environment. When the project
-/// configures no runtime or tools, they run with the inherited `PATH`.
+/// Evaluates every CUE instance in the module and formats each file under
+/// `path` with the formatters of the deepest instance containing it, in that
+/// instance's resolved environment. When an instance configures no runtime
+/// or tools, its formatters run with the inherited `PATH`.
 ///
 /// # Returns
 /// A string describing the formatting results.
 ///
 /// # Errors
 /// Returns an error if:
-/// - No formatters are configured in env.cue
-/// - The project environment cannot be resolved
+/// - No instance covering the path configures formatters
+/// - A project environment cannot be resolved
 /// - In check mode and files need formatting
 /// - A formatter command fails to execute or exits non-zero
 pub async fn execute_fmt(request: FmtRequest<'_>, executor: &CommandExecutor) -> Result<String> {
-    let FmtRequest {
-        path,
-        package,
-        mode,
-        only,
-        environment_override,
-    } = request;
+    let target = Path::new(request.path).canonicalize().map_err(|e| {
+        cuenv_core::Error::io_with_path(
+            "canonicalize path",
+            Path::new(request.path).to_path_buf(),
+            e,
+        )
+    })?;
 
-    // Load config
-    let config = load_base_config(path, executor)?;
+    let scopes = {
+        let module = executor.discover_all_modules(&target)?;
+        formatter_scopes(&module, &target)?
+    };
 
-    // Check formatters exist
-    let formatters = config.formatters.ok_or_else(|| {
-        cuenv_core::Error::configuration(
+    if scopes.iter().all(|scope| scope.formatters.is_none()) {
+        return Err(cuenv_core::Error::configuration(
             "No formatters configured in env.cue\n\n\
              Add a formatters block to your configuration:\n\n\
                formatters: {\n\
                    rust: {}\n\
                    nix: { tool: \"nixfmt\" }\n\
                }",
-        )
-    })?;
+        ));
+    }
 
-    // Discover files
-    let project_root = Path::new(path).canonicalize().map_err(|e| {
-        cuenv_core::Error::io_with_path("canonicalize path", Path::new(path).to_path_buf(), e)
-    })?;
-
-    let files = discover_files(&project_root, &formatters, only);
-
-    if files.is_empty() {
+    let discovered = discover_files(&target, &scopes, request.only);
+    let total: usize = discovered.iter().map(DiscoveredFiles::total_count).sum();
+    if total == 0 {
         return Ok("No files found matching formatter patterns".to_string());
     }
 
-    info!(
-        total = files.total_count(),
-        "Found files to {}",
-        mode.verb()
-    );
+    info!(total, "Found files to {}", request.mode.verb());
 
-    let environments = FormatterEnvironments::resolve(
-        ProjectEnvironmentRequest {
-            path,
-            package,
-            environment_override,
-        },
-        &commands_to_run(&files, &formatters),
-        executor,
-    )
-    .await?;
-    let context = FormatterContext {
-        project_root: &project_root,
-        dry_run: cuenv_core::DryRun::No,
-        mode,
-        environments: &environments,
-    };
+    let jobs: Vec<ScopeJob<'_>> = scopes
+        .iter()
+        .zip(&discovered)
+        .filter(|(_, files)| !files.is_empty())
+        .filter_map(|(scope, files)| {
+            scope.formatters.as_ref().map(|formatters| ScopeJob {
+                root: &scope.root,
+                formatters,
+                files,
+            })
+        })
+        .collect();
+    let label_scopes = jobs.len() > 1;
+
     let mut results = Vec::new();
     let mut errors = Vec::new();
-
-    // Run Rust formatter
-    if !files.rust.is_empty() {
-        let file_refs: Vec<&Path> = files.rust.iter().map(AsRef::as_ref).collect();
-        match crate::commands::sync::run_rust_formatter(
-            &file_refs,
-            formatters.rust.as_ref(),
-            &context,
-        ) {
-            Ok(result) => results.push(result),
-            Err(e) => errors.push(e),
-        }
-    }
-
-    // Run Nix formatter
-    if !files.nix.is_empty() {
-        let file_refs: Vec<&Path> = files.nix.iter().map(AsRef::as_ref).collect();
-        match crate::commands::sync::run_nix_formatter(
-            &file_refs,
-            formatters.nix.as_ref(),
-            &context,
-        ) {
-            Ok(result) => results.push(result),
-            Err(e) => errors.push(e),
-        }
-    }
-
-    // Run Go formatter
-    if !files.go.is_empty() {
-        let file_refs: Vec<&Path> = files.go.iter().map(AsRef::as_ref).collect();
-        match crate::commands::sync::run_go_formatter(&file_refs, &context) {
-            Ok(result) => results.push(result),
-            Err(e) => errors.push(e),
-        }
-    }
-
-    // Run CUE formatter
-    if !files.cue.is_empty() {
-        let file_refs: Vec<&Path> = files.cue.iter().map(AsRef::as_ref).collect();
-        match crate::commands::sync::run_cue_formatter(&file_refs, &context) {
-            Ok(result) => results.push(result),
-            Err(e) => errors.push(e),
-        }
+    // Shallowest first, so the summary reads top-down.
+    for job in jobs.into_iter().rev() {
+        let label = label_scopes.then(|| scope_label(&target, job.root));
+        let (scope_results, scope_errors) = format_scope(job, request, executor).await?;
+        results.extend(scope_results.into_iter().map(|result| match &label {
+            Some(label) => format!("{label}: {result}"),
+            None => result,
+        }));
+        errors.extend(scope_errors);
     }
 
     // Return first error if any occurred
     if let Some(first_error) = errors.into_iter().next() {
         // In check mode, add helpful message about --fix
-        if mode.is_check() {
-            let error_msg = format!("{first_error}");
+        if request.mode.is_check() {
             return Err(cuenv_core::Error::configuration(format!(
-                "{error_msg}\n\nRun `cuenv fmt --fix` to apply changes."
+                "{first_error}\n\nRun `cuenv fmt --fix` to apply changes."
             )));
         }
         return Err(first_error);
@@ -314,6 +391,18 @@ pub async fn execute_fmt(request: FmtRequest<'_>, executor: &CommandExecutor) ->
     } else {
         Ok(results.join("\n"))
     }
+}
+
+/// How a scope's results are labelled: its directory relative to `target`,
+/// or `.` for the scope that encloses `target` itself.
+fn scope_label(target: &Path, root: &Path) -> String {
+    root.strip_prefix(target)
+        .ok()
+        .filter(|relative| !relative.as_os_str().is_empty())
+        .map_or_else(
+            || ".".to_string(),
+            |relative| relative.display().to_string(),
+        )
 }
 
 #[cfg(test)]
@@ -462,9 +551,14 @@ mod tests {
     }
 
     #[test]
-    fn test_load_base_config_invalid_path() {
-        let result = load_base_config("/nonexistent/path", &test_executor());
-        assert!(result.is_err());
+    fn scope_label_names_nested_and_enclosing_scopes() {
+        let target = Path::new("/repo");
+        assert_eq!(scope_label(target, Path::new("/repo/apps/web")), "apps/web");
+        assert_eq!(scope_label(target, Path::new("/repo")), ".");
+        assert_eq!(
+            scope_label(Path::new("/repo/apps"), Path::new("/repo")),
+            "."
+        );
     }
 
     #[test]
@@ -505,7 +599,7 @@ mod tests {
             std::fs::create_dir(&bin).unwrap();
             std::fs::write(
                 root.join("cue.mod/module.cue"),
-                "module: \"example.com/fmt\"\nlanguage: version: \"v0.14.1\"\n",
+                "module: \"example.com/fmt\"\nlanguage: version: \"v0.18.0\"\n",
             )
             .unwrap();
             std::fs::write(
@@ -558,6 +652,89 @@ mod tests {
             let message = error.to_string();
             assert!(message.contains("rustfmt failed"), "{message}");
             assert!(message.contains("no toolchain"), "{message}");
+        }
+
+        /// A project at `dir` that formats Rust with its own fake `rustfmt`,
+        /// which records its arguments in `dir/invoked`.
+        fn write_project(dir: &Path, name: &str) {
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(
+                dir.join("env.cue"),
+                format!(
+                    "package cuenv\n\nname: \"{name}\"\n\nenv: {{\n\tPATH: \"{}\"\n\tFAKE_FORMATTER_MARKER: \"{}\"\n}}\n\nformatters: rust: {{}}\n",
+                    bin.display(),
+                    dir.join("invoked").display()
+                ),
+            )
+            .unwrap();
+            std::fs::write(dir.join("lib.rs"), "fn main() {}\n").unwrap();
+            crate::commands::sync::formatters::test_support::install_test_script(
+                &bin.join("rustfmt"),
+                "echo \"$@\" > \"$FAKE_FORMATTER_MARKER\"",
+            );
+        }
+
+        /// A module whose root declares no formatters, with two projects
+        /// that each declare their own.
+        fn multi_project_module() -> TempDir {
+            let dir = TempDir::new().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("cue.mod")).unwrap();
+            std::fs::write(
+                root.join("cue.mod/module.cue"),
+                "module: \"example.com/fmt\"\nlanguage: version: \"v0.18.0\"\n",
+            )
+            .unwrap();
+            std::fs::write(root.join("env.cue"), "package cuenv\n").unwrap();
+            std::fs::write(root.join("root.rs"), "fn main() {}\n").unwrap();
+            write_project(&root.join("projects/a"), "a");
+            write_project(&root.join("projects/b"), "b");
+            dir
+        }
+
+        #[tokio::test]
+        async fn module_root_formats_every_project_with_its_own_config() {
+            let module = multi_project_module();
+            let root = module.path();
+            let path = root.to_string_lossy().into_owned();
+
+            let output = execute_fmt(fix_request(&path), &test_executor())
+                .await
+                .unwrap();
+
+            assert!(
+                output.contains("projects/a: Formatted 1 Rust file(s)"),
+                "{output}"
+            );
+            assert!(
+                output.contains("projects/b: Formatted 1 Rust file(s)"),
+                "{output}"
+            );
+            for project in ["projects/a", "projects/b"] {
+                let recorded = std::fs::read_to_string(root.join(project).join("invoked")).unwrap();
+                assert!(recorded.contains("lib.rs"), "{recorded}");
+                assert!(!recorded.contains("root.rs"), "{recorded}");
+            }
+        }
+
+        #[tokio::test]
+        async fn directory_inside_a_project_uses_that_project() {
+            let module = multi_project_module();
+            let root = module.path();
+            let nested = root.join("projects/a/src");
+            std::fs::create_dir_all(&nested).unwrap();
+            std::fs::write(nested.join("mod.rs"), "fn f() {}\n").unwrap();
+            let path = nested.to_string_lossy().into_owned();
+
+            let output = execute_fmt(fix_request(&path), &test_executor())
+                .await
+                .unwrap();
+
+            assert_eq!(output, "Formatted 1 Rust file(s)");
+            let recorded = std::fs::read_to_string(root.join("projects/a/invoked")).unwrap();
+            assert!(recorded.contains("mod.rs"), "{recorded}");
+            assert!(!root.join("projects/b/invoked").exists());
         }
     }
 }
