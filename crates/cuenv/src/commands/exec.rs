@@ -337,10 +337,19 @@ fn load_manifest_kind(target_path: &Path, executor: &CommandExecutor) -> Result<
 /// Returns an error if CUE evaluation fails or command execution fails.
 #[instrument(
     name = "exec_run",
-    skip(executor),
+    skip(executor, request),
     fields(path = %request.path, command = %request.command)
 )]
 pub async fn execute_exec(request: ExecRequest<'_>, executor: &CommandExecutor) -> Result<i32> {
+    let project_env =
+        ProjectEnvironment::load(request.project_environment_request(), executor).await?;
+    let prepared = project_env.for_command(request.command).await?;
+
+    // Logged only once `for_command` has registered this command's secrets
+    // for redaction: `request.args` can itself carry a value a resolver
+    // produced (e.g. a token passed as a literal argument instead of an
+    // env var), and that must never reach a log line before it is
+    // registered.
     tracing::info!(
         "Running command with CUE environment from path: {}, package: {}, command: {} {:?}",
         request.path,
@@ -348,10 +357,6 @@ pub async fn execute_exec(request: ExecRequest<'_>, executor: &CommandExecutor) 
         request.command,
         request.args
     );
-
-    let project_env =
-        ProjectEnvironment::load(request.project_environment_request(), executor).await?;
-    let prepared = project_env.for_command(request.command).await?;
 
     // Resolve the command path using the runtime environment's PATH (with host fallback)
     // This is necessary because the child process will have hermetic PATH
