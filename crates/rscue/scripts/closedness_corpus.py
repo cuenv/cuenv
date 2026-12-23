@@ -235,6 +235,43 @@ GAPS = {
 }
 for n,b in GAPS.items(): add(n, b)
 
+# An incomplete value embedded in a struct (here the body of a comprehension yield) makes
+# that struct incomplete, so consumers inside a definition stay incomplete, not an error.
+PRODUCERS = {
+    "interp": '"c \\(m) \\(w)"',
+    "interp_only": '"\\(w)"',
+    "call": "strings.ToUpper(w)",
+    "marshal": "json.Marshal({worker: w})",
+    "ref": "w",
+    "concat": 'w + "x"',
+    "plain": '"c \\(m)"',
+}
+CONSUMERS = {
+    "join": 'out: strings.Join(_c, ",")',
+    "index_concat": 'out: _c[0] + "x"',
+    "len": "out: len(_c)",
+    "first": "out: _c[0]",
+    "replace": 'out: strings.Replace(_c[0], "a", "b", -1)',
+    "interp": 'out: "x \\(_c[0])"',
+}
+INCOMPLETE_HOSTS = {
+    "def": '#S: {{\n\tw: string\n\t_c: [for m in ["a"] {{{p}}}]\n\t{c}\n}}',
+    "def_filled": '#S: {{\n\tw: string\n\t_c: [for m in ["a"] {{{p}}}]\n\t{c}\n}}\ns: #S & {{w: "k"}}',
+    "regular": 's: {{\n\tw: string\n\t_c: [for m in ["a"] {{{p}}}]\n\t{c}\n}}',
+    "regular_filled": 's: {{\n\tw: string\n\t_c: [for m in ["a"] {{{p}}}]\n\t{c}\n}}\nt: s & {{w: "k"}}',
+}
+
+
+def imports_for(text):
+    names = [pkg for pkg in ("strings", "encoding/json") if pkg.split("/")[-1] + "." in text]
+    return "import (\n" + "".join(f'\t"{n}"\n' for n in names) + ")\n" if names else ""
+
+for (pn, pv), (cn, cv), (hn, hv) in itertools.product(
+    PRODUCERS.items(), CONSUMERS.items(), INCOMPLETE_HOSTS.items()
+):
+    host = hv.format(p=pv, c=cv)
+    add(f"incomplete_{pn}_{cn}_{hn}", imports_for(host) + host)
+
 
 def case_names_unique():
     seen = set()

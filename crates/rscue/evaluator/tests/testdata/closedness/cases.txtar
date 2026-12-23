@@ -5606,3 +5606,1703 @@ package t
 
 #Meta: {meta: {a: 1}}
 v: {#Meta}.meta & {extra: 1}
+-- incomplete_interp_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_interp_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_interp_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_interp_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_interp_index_concat_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_interp_index_concat_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_interp_index_concat_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_interp_index_concat_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_interp_len_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: len(_c)
+}
+-- incomplete_interp_len_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_interp_len_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: len(_c)
+}
+-- incomplete_interp_len_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_interp_first_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0]
+}
+-- incomplete_interp_first_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_interp_first_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0]
+}
+-- incomplete_interp_first_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_interp_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_interp_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_interp_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_interp_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_interp_interp_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_interp_interp_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_interp_interp_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_interp_interp_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m) \(w)"}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_interp_only_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_interp_only_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_index_concat_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_interp_only_index_concat_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_index_concat_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_interp_only_index_concat_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_len_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: len(_c)
+}
+-- incomplete_interp_only_len_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_len_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: len(_c)
+}
+-- incomplete_interp_only_len_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_first_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0]
+}
+-- incomplete_interp_only_first_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_first_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0]
+}
+-- incomplete_interp_only_first_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_interp_only_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_interp_only_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_interp_only_interp_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_interp_only_interp_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_interp_only_interp_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_interp_only_interp_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"\(w)"}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_call_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_call_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_call_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_call_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_call_index_concat_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0] + "x"
+}
+-- incomplete_call_index_concat_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_call_index_concat_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0] + "x"
+}
+-- incomplete_call_index_concat_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_call_len_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: len(_c)
+}
+-- incomplete_call_len_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_call_len_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: len(_c)
+}
+-- incomplete_call_len_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_call_first_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0]
+}
+-- incomplete_call_first_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_call_first_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0]
+}
+-- incomplete_call_first_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_call_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_call_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_call_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_call_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_call_interp_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: "x \(_c[0])"
+}
+-- incomplete_call_interp_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_call_interp_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: "x \(_c[0])"
+}
+-- incomplete_call_interp_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {strings.ToUpper(w)}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_marshal_join_def --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_marshal_join_def_filled --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_join_regular --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_marshal_join_regular_filled --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_marshal_index_concat_def --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0] + "x"
+}
+-- incomplete_marshal_index_concat_def_filled --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_index_concat_regular --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0] + "x"
+}
+-- incomplete_marshal_index_concat_regular_filled --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_marshal_len_def --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: len(_c)
+}
+-- incomplete_marshal_len_def_filled --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_len_regular --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: len(_c)
+}
+-- incomplete_marshal_len_regular_filled --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_marshal_first_def --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0]
+}
+-- incomplete_marshal_first_def_filled --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_first_regular --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0]
+}
+-- incomplete_marshal_first_regular_filled --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_marshal_replace_def --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_marshal_replace_def_filled --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_replace_regular --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_marshal_replace_regular_filled --
+package t
+
+import (
+	"strings"
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_marshal_interp_def --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: "x \(_c[0])"
+}
+-- incomplete_marshal_interp_def_filled --
+package t
+
+import (
+	"encoding/json"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_marshal_interp_regular --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: "x \(_c[0])"
+}
+-- incomplete_marshal_interp_regular_filled --
+package t
+
+import (
+	"encoding/json"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {json.Marshal({worker: w})}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_ref_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_ref_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_ref_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_ref_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_ref_index_concat_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0] + "x"
+}
+-- incomplete_ref_index_concat_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_ref_index_concat_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0] + "x"
+}
+-- incomplete_ref_index_concat_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_ref_len_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: len(_c)
+}
+-- incomplete_ref_len_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_ref_len_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: len(_c)
+}
+-- incomplete_ref_len_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_ref_first_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0]
+}
+-- incomplete_ref_first_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_ref_first_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0]
+}
+-- incomplete_ref_first_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_ref_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_ref_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_ref_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_ref_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_ref_interp_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: "x \(_c[0])"
+}
+-- incomplete_ref_interp_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_ref_interp_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: "x \(_c[0])"
+}
+-- incomplete_ref_interp_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_concat_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_concat_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_concat_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_concat_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_concat_index_concat_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0] + "x"
+}
+-- incomplete_concat_index_concat_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_concat_index_concat_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0] + "x"
+}
+-- incomplete_concat_index_concat_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_concat_len_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: len(_c)
+}
+-- incomplete_concat_len_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_concat_len_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: len(_c)
+}
+-- incomplete_concat_len_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_concat_first_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0]
+}
+-- incomplete_concat_first_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_concat_first_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0]
+}
+-- incomplete_concat_first_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_concat_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_concat_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_concat_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_concat_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_concat_interp_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_concat_interp_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_concat_interp_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_concat_interp_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {w + "x"}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}
+-- incomplete_plain_join_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_plain_join_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Join(_c, ",")
+}
+s: #S & {w: "k"}
+-- incomplete_plain_join_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Join(_c, ",")
+}
+-- incomplete_plain_join_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Join(_c, ",")
+}
+t: s & {w: "k"}
+-- incomplete_plain_index_concat_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_plain_index_concat_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0] + "x"
+}
+s: #S & {w: "k"}
+-- incomplete_plain_index_concat_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0] + "x"
+}
+-- incomplete_plain_index_concat_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0] + "x"
+}
+t: s & {w: "k"}
+-- incomplete_plain_len_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: len(_c)
+}
+-- incomplete_plain_len_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: len(_c)
+}
+s: #S & {w: "k"}
+-- incomplete_plain_len_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: len(_c)
+}
+-- incomplete_plain_len_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: len(_c)
+}
+t: s & {w: "k"}
+-- incomplete_plain_first_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0]
+}
+-- incomplete_plain_first_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0]
+}
+s: #S & {w: "k"}
+-- incomplete_plain_first_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0]
+}
+-- incomplete_plain_first_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: _c[0]
+}
+t: s & {w: "k"}
+-- incomplete_plain_replace_def --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_plain_replace_def_filled --
+package t
+
+import (
+	"strings"
+)
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+s: #S & {w: "k"}
+-- incomplete_plain_replace_regular --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+-- incomplete_plain_replace_regular_filled --
+package t
+
+import (
+	"strings"
+)
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: strings.Replace(_c[0], "a", "b", -1)
+}
+t: s & {w: "k"}
+-- incomplete_plain_interp_def --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_plain_interp_def_filled --
+package t
+
+#S: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: "x \(_c[0])"
+}
+s: #S & {w: "k"}
+-- incomplete_plain_interp_regular --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: "x \(_c[0])"
+}
+-- incomplete_plain_interp_regular_filled --
+package t
+
+s: {
+	w: string
+	_c: [for m in ["a"] {"c \(m)"}]
+	out: "x \(_c[0])"
+}
+t: s & {w: "k"}

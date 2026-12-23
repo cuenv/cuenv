@@ -24,6 +24,15 @@ const KNOWN_GAPS: &[&str] = &[
     "gap_embedded_def_literal",
 ];
 
+/// Whether `name` is a case where rscue differs from stock CUE for a reason other than closedness.
+/// Same rule as `KNOWN_GAPS`: the test fails when one starts to agree.
+fn is_known_gap(name: &str) -> bool {
+    KNOWN_GAPS.contains(&name)
+        // A scalar embedded in a struct is not unwrapped by `+` once a definition is instantiated
+        // (issue 940).
+        || (name.starts_with("incomplete_") && name.ends_with("_index_concat_def_filled"))
+}
+
 #[derive(Debug, PartialEq)]
 enum Outcome {
     Reject,
@@ -89,7 +98,7 @@ fn stock_outcome(entry: &Value) -> Outcome {
 fn corpus_and_expectations_cover_the_same_cases() {
     let names: Vec<String> = cases().into_iter().map(|(name, _)| name).collect();
     let expected = expected();
-    assert!(names.len() > 500, "corpus shrank to {} cases", names.len());
+    assert!(names.len() > 900, "corpus shrank to {} cases", names.len());
     assert_eq!(names.len(), expected.len());
     for name in &names {
         assert!(expected.contains_key(name), "{name} has no expectation");
@@ -104,7 +113,7 @@ fn rscue_agrees_with_stock_cue_on_closedness() {
     let expected = expected();
     let mut disagreements = Vec::new();
     for (name, source) in cases() {
-        if KNOWN_GAPS.contains(&name.as_str()) {
+        if is_known_gap(&name) {
             continue;
         }
         let want = stock_outcome(&expected[&name]);
@@ -125,7 +134,7 @@ fn rscue_agrees_with_stock_cue_on_closedness() {
 fn known_closedness_gaps_still_differ() {
     let expected = expected();
     for (name, source) in cases() {
-        if !KNOWN_GAPS.contains(&name.as_str()) {
+        if !is_known_gap(&name) {
             continue;
         }
         let want = stock_outcome(&expected[&name]);

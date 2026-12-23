@@ -5862,6 +5862,11 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         vm.mat_flags = 0;
                         return;
                     }
+                    // An incomplete embedded value makes the struct incomplete; dropping
+                    // it would leave a plain struct that a later string or list use rejects.
+                    if b.kind.is_incomplete() {
+                        embedded_scalars.push(VertexValue::Bottom(b));
+                    }
                 }
                 other => {
                     embedded_scalars.push(other);
@@ -7310,6 +7315,8 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                             let vm = state.arena.vertex_mut(target_vid);
                             vm.value = VertexValue::Bottom(b);
                             vm.mat_flags = 0;
+                        } else if b.kind.is_incomplete() {
+                            embedded_scalars.push(VertexValue::Bottom(b));
                         }
                     }
                     other => {
