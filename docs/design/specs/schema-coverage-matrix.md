@@ -15,7 +15,7 @@ Status values:
 Stability values (the Stability column; the policy is `docs/src/content/docs/reference/stability.md`):
 
 - `stable`: promised for every 1.x release. A stable definition only gains optional fields; nothing in it is removed, renamed or tightened before 2.0, and a field to be dropped is deprecated for at least one minor release with a release-note entry. Only `implemented` and `partial` definitions can be stable, and the policy page lists which fields of a stable definition are covered. `tests/schema-compat/testdata/stable` holds the fixtures that prove it and `ci.schema-compat` evaluates the copy of the last release against the schema.
-- `experimental`: may change in any release, with a release-note entry. Infrastructure is experimental, but every 1.x release reads the state files an earlier 1.x release wrote (`crates/infrastructure/tests/state-compat`).
+- `experimental`: may change in any release, with a release-note entry. Infrastructure is experimental, but every 1.x release reads every infrastructure state cuenv has written since 0.57.0, from 0.x and from earlier 1.x releases (`crates/infrastructure/tests/state-compat`).
 - `internal`: a helper type; goes with the `internal` status.
 
 Provider dispatch note: built-in sync operations use the single crate-private

@@ -1378,3 +1378,73 @@ fn d1_relay_accepts_only_loopback_and_synthetic_tokens() {
     )));
     assert!(!is_d1_relay_token("not-a-synthetic-token"));
 }
+
+// -----------------------------------------------------------------------
+// Databases written by released versions
+// -----------------------------------------------------------------------
+
+/// Each file of `tests/state-compat/sql/` is the database a released cuenv
+/// wrote (schema version 1 from 0.59.0, version 2 from 0.61.0): two records
+/// of one tenant, the lock released. They are committed as written: do not
+/// regenerate them to make a test pass. The Turso store runs the same SQL on
+/// the same schema, so this covers both SQL backends.
+#[tokio::test]
+async fn databases_written_by_released_versions_load_and_migrate() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/state-compat/sql");
+    for (version, schema, sensitive) in [
+        ("0.59.0", 1, &[] as &[&str]),
+        ("0.61.0", 2, &["id"]),
+        ("0.94.0", 2, &["id"]),
+    ] {
+        let dump = std::fs::read_to_string(directory.join(format!("{version}.sql"))).unwrap();
+        let database = EmulatedD1::new();
+        database
+            .database
+            .lock()
+            .unwrap()
+            .execute_batch(&dump)
+            .unwrap();
+        let server = database.serve().await;
+        let store = store_at(&server);
+        assert_eq!(
+            store.inner.schema_version().await.unwrap(),
+            schema,
+            "{version}"
+        );
+        store.migrate().await.unwrap();
+        assert_eq!(
+            store.inner.schema_version().await.unwrap(),
+            LATEST_SCHEMA_VERSION,
+            "{version}"
+        );
+
+        let records = store.list(&tenant()).await.unwrap();
+        let addresses: Vec<String> = records
+            .iter()
+            .map(|record| record.address.to_string())
+            .collect();
+        assert_eq!(
+            addresses,
+            ["random_pet.alpha", "random_pet.beta"],
+            "{version}"
+        );
+        let alpha = &records[0];
+        assert_eq!(
+            alpha.provider_source,
+            "registry.terraform.io/hashicorp/random"
+        );
+        assert_eq!(alpha.schema_version, 3);
+        assert_eq!(alpha.state, json!({"id": "alpha", "length": 2}));
+        assert_eq!(alpha.private, [0, 255, 16]);
+        assert_eq!(alpha.dependencies, ["other"]);
+        assert!(alpha.tainted);
+        assert_eq!(alpha.identity, Some(json!({"id": "alpha"})));
+        assert_eq!(alpha.sensitive_attributes, sensitive, "{version}");
+
+        // The migrated database takes the next run's writes.
+        let lock = store.lock(&tenant(), "after upgrade").await.unwrap();
+        store.put(&tenant(), &lock, &record("gamma")).await.unwrap();
+        store.unlock(&tenant(), &lock).await.unwrap();
+        assert_eq!(store.list(&tenant()).await.unwrap().len(), 3, "{version}");
+    }
+}
