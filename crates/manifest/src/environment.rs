@@ -4,6 +4,7 @@
 //! (`EnvValueExt`); this module holds only the serde types and pure helpers.
 
 use crate::manifest::InfrastructurePolicyAction;
+use crate::scoped::{SCOPED_MARKER, ScopedConflict, ScopedValue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -105,6 +106,9 @@ pub enum EnvValue {
     Secret(crate::secrets::Secret),
     /// An interpolated value composed of literals and secrets: a list.
     Interpolated(Vec<EnvPart>),
+    /// A value with a `default` and one value per environment or context
+    /// (`schema.#Scoped`). Select it with [`EnvValue::flatten`] before use.
+    Scoped(ScopedValue),
     /// A simple string value
     String(String),
     /// An integer value
@@ -130,6 +134,9 @@ impl EnvValue {
             Value::Object(fields) => {
                 if fields.contains_key("cuenvPassthrough") {
                     return Err(PASSTHROUGH_UNSUPPORTED.to_string());
+                }
+                if fields.contains_key(SCOPED_MARKER) {
+                    return ScopedValue::from_fields(fields).map(Self::Scoped);
                 }
                 if fields.get("value").is_some_and(Value::is_null) {
                     return Err(NULL_VALUE.to_string());
@@ -205,6 +212,15 @@ impl ContextEnv {
     }
 }
 
+/// What one consumer (`exec` command, `shell`) receives: the variables it
+/// names in its own `env`, each an entry of `vars` or a value of its own.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ConsumerEnv {
+    /// The variables the consumer receives.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub env: HashMap<String, EnvValue>,
+}
+
 /// Which of an [`Env`]'s variables to select.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EnvSelection<'a> {
@@ -273,7 +289,57 @@ fn names_task(listed: &str, task: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
 }
 
+impl EnvValueSimple {
+    /// The value as a string; secrets are redacted as `*_*`.
+    #[must_use]
+    pub fn to_string_value(&self) -> String {
+        match self {
+            Self::String(s) => s.clone(),
+            Self::Int(i) => i.to_string(),
+            Self::Bool(b) => b.to_string(),
+            Self::Secret(_) => REDACTED_PLACEHOLDER.to_string(),
+            Self::Interpolated(parts) => EnvValue::parts_to_string_value(parts),
+        }
+    }
+
+    /// Whether the value is, or is built around, a secret.
+    #[must_use]
+    pub fn is_secret(&self) -> bool {
+        match self {
+            Self::Secret(_) => true,
+            Self::Interpolated(parts) => parts.iter().any(EnvPart::is_secret),
+            _ => false,
+        }
+    }
+}
+
+impl From<EnvValueSimple> for EnvValue {
+    fn from(value: EnvValueSimple) -> Self {
+        match value {
+            EnvValueSimple::Secret(secret) => Self::Secret(secret),
+            EnvValueSimple::Interpolated(parts) => Self::Interpolated(parts),
+            EnvValueSimple::String(text) => Self::String(text),
+            EnvValueSimple::Int(number) => Self::Int(number),
+            EnvValueSimple::Bool(flag) => Self::Bool(flag),
+        }
+    }
+}
+
 impl EnvValue {
+    /// The value for a selection. A scoped value becomes the one value its
+    /// keys and `default` give for the selection, or `None` when it has none
+    /// there (the variable is not delivered); any other value is itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScopedConflict`] when two active contexts both have a key.
+    pub fn flatten(&self, selection: EnvSelection<'_>) -> Result<Option<Self>, ScopedConflict> {
+        match self {
+            Self::Scoped(scoped) => Ok(scoped.select(selection)?.cloned().map(Self::from)),
+            other => Ok(Some(other.clone())),
+        }
+    }
+
     /// Check if a task has access to this environment variable. A policy
     /// that lists a group or sequence allows every task under it.
     #[must_use]
@@ -284,6 +350,7 @@ impl EnvValue {
             | Self::Int(_)
             | Self::Bool(_)
             | Self::Secret(_)
+            | Self::Scoped(_)
             | Self::Interpolated(_) => true,
 
             // Check policies for restricted variables
@@ -311,6 +378,7 @@ impl EnvValue {
             | Self::Int(_)
             | Self::Bool(_)
             | Self::Secret(_)
+            | Self::Scoped(_)
             | Self::Interpolated(_) => true,
 
             // Check policies for restricted variables
@@ -367,6 +435,11 @@ impl EnvValue {
     #[must_use]
     pub fn to_string_value(&self) -> String {
         match self {
+            // A scoped value shows its default; select it first to show another.
+            Self::Scoped(scoped) => scoped
+                .default
+                .as_ref()
+                .map_or_default(EnvValueSimple::to_string_value),
             Self::String(s) => s.clone(),
             Self::Int(i) => i.to_string(),
             Self::Bool(b) => b.to_string(),
@@ -399,6 +472,7 @@ impl EnvValue {
         match self {
             Self::Secret(_) => true,
             Self::Interpolated(parts) => parts.iter().any(EnvPart::is_secret),
+            Self::Scoped(scoped) => scoped.values().any(EnvValueSimple::is_secret),
             Self::WithPolicies(var) => match &var.value {
                 EnvValueSimple::Secret(_) => true,
                 EnvValueSimple::Interpolated(parts) => parts.iter().any(EnvPart::is_secret),
@@ -423,6 +497,8 @@ impl EnvValue {
                 EnvValueSimple::Interpolated(parts) => Self::collect_secrets_from_parts(parts),
                 _ => vec![],
             },
+            // A scoped value has no secrets of its own: select it (`flatten`)
+            // before resolving.
             _ => vec![],
         }
     }
@@ -458,6 +534,8 @@ impl EnvValue {
                 (val.clone(), vec![val])
             }
             Self::Interpolated(parts) => Self::reassemble_parts(parts, resolved_secrets),
+            // Select a scoped value (`flatten`) before resolving its secrets.
+            Self::Scoped(_) => (String::new(), vec![]),
             Self::WithPolicies(var) => match &var.value {
                 EnvValueSimple::String(s) => (s.clone(), vec![]),
                 EnvValueSimple::Int(i) => (i.to_string(), vec![]),

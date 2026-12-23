@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 
 use super::{
@@ -8,7 +8,7 @@ use super::{
 use crate::ci::CI;
 use crate::config::Config;
 use crate::context::ContextDefinition;
-use crate::environment::Env;
+use crate::environment::{ConsumerEnv, Env, EnvValue};
 use crate::hook::{Hook, Hooks};
 use crate::tasks::{
     Input, MappedInput, SourceLocation, Task, TaskDirectoryBase, TaskNode, TaskOutput,
@@ -47,9 +47,26 @@ pub struct Project {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<Env>,
 
+    /// The project's variables: a dictionary that reaches no process until a
+    /// consumer names an entry in its own `env`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vars: BTreeMap<String, EnvValue>,
+
+    /// The environments `-e` may select, and a scoped value may name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub environments: BTreeMap<String, serde_json::Value>,
+
     /// Named contexts, selected from the facts of an invocation
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub contexts: HashMap<String, ContextDefinition>,
+
+    /// What `cuenv exec -- COMMAND` receives, by the command as typed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exec: BTreeMap<String, ConsumerEnv>,
+
+    /// What `cuenv shell` and the shell integration receive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ConsumerEnv>,
 
     /// Hooks configuration
     #[serde(skip_serializing_if = "Option::is_none")]

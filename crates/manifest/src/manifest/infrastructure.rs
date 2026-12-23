@@ -640,6 +640,9 @@ impl<'de> Deserialize<'de> for StateToken {
             EnvValue::WithPolicies(_) => Err(D::Error::custom(
                 "policies do not apply to a state token: only cuenv reads it",
             )),
+            EnvValue::Scoped(_) => Err(D::Error::custom(
+                "a scoped state token is not supported yet",
+            )),
         }
     }
 }

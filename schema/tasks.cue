@@ -190,7 +190,7 @@ package schema
 	// Where each script runs and its environment. A script's own entry
 	// overrides these (`env` merges by name).
 	dir?: #TaskDir
-	env?: [string]: string
+	env?: [string]: #EnvironmentVariable
 }
 
 // A script of the project: a file found in `scriptDirs`, written to
@@ -226,7 +226,7 @@ package schema
 	labels?: [...string]
 	// Where the script runs, from the project directory by default.
 	dir?: #TaskDir
-	env?: [string]: string
+	env?: [string]: #EnvironmentVariable
 }
 
 // =============================================================================
@@ -292,7 +292,7 @@ package schema
 	// host task inherits the caller's environment without declaring a marker.
 	env?: {
 		[string]: #EnvironmentVariable | #TaskOutputRef
-		HOME?:    (string & !~"(?i)^cuenv:passthrough:HOME$") | int | bool | #Secret | #InterpolatedEnv | #EnvironmentVariableWithPolicies | #TaskOutputRef
+		HOME?:    (string & !~"(?i)^cuenv:passthrough:HOME$") | int | bool | #Secret | #InterpolatedEnv | #EnvironmentVariableWithPolicies | #Scoped | #TaskOutputRef
 	}
 
 	// Working directory override. Defaults to the task definition directory.
