@@ -24,6 +24,11 @@ pub struct LocalCache {
     /// Target maximum size for local cache garbage collection (e.g., `"20GiB"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_size: Option<String>,
+
+    /// Longest an entry stays in the local cache without being used
+    /// (e.g., `"30d"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<String>,
 }
 
 /// Transport protocol spoken by a remote cache server.
