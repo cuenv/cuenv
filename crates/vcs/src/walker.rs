@@ -8,6 +8,7 @@
 use crate::error::{Error, Result};
 use crate::hasher::{HashedInput, VcsHasher};
 use crate::ignored::{Checkout, Kind, Rules, Verdict};
+use crate::links::link_text;
 use crate::pattern;
 use async_trait::async_trait;
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -277,6 +278,7 @@ impl WalkHasher {
                 workspace: &workspace,
                 excluded: &excluded,
                 reach: options.reach,
+                links: options.links,
                 descent: Vec::new(),
                 ignore,
             };
@@ -284,6 +286,7 @@ impl WalkHasher {
         }
 
         let mut results = collected.results;
+        results.append(&mut collected.links);
         // Deterministic ordering — `seen` is a BTreeSet but `results` is a Vec,
         // so we sort explicitly by relative path.
         results.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
@@ -374,11 +377,31 @@ pub enum Reach {
     RealDirectories,
 }
 
+/// What a walk does with a symbolic link that stays inside the workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Links {
+    /// Stand for what the link points at: a linked file is a file at the
+    /// link's path, a linked directory is walked under the link's name.
+    #[default]
+    Follow,
+    /// Do as [`Links::Follow`], and also report each link that stays inside
+    /// the workspace as an input of its own, a [`HashedInput`] whose
+    /// `link_target` is set, next to the files it was followed to.
+    ///
+    /// A caller that asks for these must pass the result through
+    /// [`preserve_covered_links`](crate::preserve_covered_links) once every
+    /// input of the action is known: only then can it tell whether what a
+    /// link points at is itself an input.
+    Preserve,
+}
+
 /// How [`WalkHasher`] resolves patterns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WalkOptions {
     /// What the walk may pass through.
     pub reach: Reach,
+    /// What the walk does with links that stay inside the workspace.
+    pub links: Links,
 }
 
 impl WalkOptions {
@@ -388,6 +411,18 @@ impl WalkOptions {
     pub const fn real_directories() -> Self {
         Self {
             reach: Reach::RealDirectories,
+            links: Links::Follow,
+        }
+    }
+
+    /// The options for the inputs a task is staged from: links are followed
+    /// and the ones that stay inside the workspace are also reported, so
+    /// they can stay links in the execution root.
+    #[must_use]
+    pub const fn preserving_links() -> Self {
+        Self {
+            reach: Reach::ThroughLinks,
+            links: Links::Preserve,
         }
     }
 }
@@ -453,6 +488,9 @@ struct Collected {
     collect: Collect,
     seen: BTreeSet<PathBuf>,
     results: Vec<HashedInput>,
+    /// Links that stay inside the workspace, reported when the walk was
+    /// asked to preserve them; see [`Links::Preserve`].
+    links: Vec<HashedInput>,
 }
 
 impl Collected {
@@ -461,6 +499,7 @@ impl Collected {
             collect,
             seen: BTreeSet::new(),
             results: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -490,6 +529,8 @@ impl Collected {
             sha256,
             size,
             is_executable,
+            link_target: None,
+            tree: None,
         });
         Ok(())
     }
@@ -512,6 +553,8 @@ struct Walk<'walk> {
     excluded: &'walk [PathBuf],
     /// What the walk may pass through.
     reach: Reach,
+    /// What the walk does with links that stay inside the workspace.
+    links: Links,
     /// Canonical directories on the current descent, so a symlink back to an
     /// ancestor is not followed forever.
     descent: Vec<PathBuf>,
@@ -673,13 +716,73 @@ impl Walk<'_> {
                 );
                 return Ok(());
             }
+            self.record_link(
+                collected,
+                LinkedAt {
+                    link,
+                    logical,
+                    target: &target,
+                },
+            );
             return self.descend(collected, &target, (logical, Verdict::Keep));
         }
         if selected && target.is_file() {
             collected.push(logical.to_path_buf(), &target)?;
+            if target.starts_with(self.workspace) {
+                self.record_link(
+                    collected,
+                    LinkedAt {
+                        link,
+                        logical,
+                        target: &target,
+                    },
+                );
+            }
         }
         Ok(())
     }
+
+    /// Report `link`, which resolves to `target` inside the workspace, as an
+    /// input that may stay a link, when the walk was asked to.
+    fn record_link(&self, collected: &mut Collected, at: LinkedAt<'_>) {
+        let LinkedAt {
+            link,
+            logical,
+            target,
+        } = at;
+        if !cfg!(unix) || self.links != Links::Preserve || collected.collect != Collect::Hash {
+            return;
+        }
+        let Ok(inside) = target.strip_prefix(self.workspace) else {
+            return;
+        };
+        // A link to one of its own ancestors would be a cycle in the
+        // execution root; it is followed once, as it always was.
+        if logical.starts_with(inside) {
+            return;
+        }
+        let Some(text) = link_text(logical, inside) else {
+            return;
+        };
+        collected.links.push(HashedInput {
+            relative_path: logical.to_path_buf(),
+            absolute_path: link.to_path_buf(),
+            sha256: String::new(),
+            size: 0,
+            is_executable: false,
+            link_target: Some(text),
+            tree: None,
+        });
+    }
+}
+
+/// A link met during a walk: where it is on disk, the path it is reported at,
+/// and what it resolves to.
+#[derive(Clone, Copy)]
+struct LinkedAt<'link> {
+    link: &'link Path,
+    logical: &'link Path,
+    target: &'link Path,
 }
 
 fn explicit_not_found(raw: &str, abs: &Path) -> Error {
@@ -1358,5 +1461,83 @@ mod tests {
             .resolve_sync(&["*.log".into()])
             .unwrap();
         assert_eq!(relative_paths(&inputs), ["build.log"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_walk_that_preserves_links_reports_them_beside_the_files_it_followed() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("store/pkg")).unwrap();
+        fs::create_dir_all(root.join("app/node_modules")).unwrap();
+        fs::write(root.join("store/pkg/index.js"), "pkg").unwrap();
+        std::os::unix::fs::symlink("../../store/pkg", root.join("app/node_modules/pkg")).unwrap();
+        std::os::unix::fs::symlink("pkg/index.js", root.join("app/node_modules/main.js")).unwrap();
+
+        let hasher = WalkHasher::new(root);
+        let inputs = hasher
+            .resolve(
+                &["app/node_modules/**".to_string()],
+                Resolution {
+                    collect: Collect::Hash,
+                    options: WalkOptions::preserving_links(),
+                },
+            )
+            .unwrap();
+
+        let mut described: Vec<String> = inputs
+            .iter()
+            .map(|input| {
+                format!(
+                    "{} {}",
+                    input.relative_path.display(),
+                    input.link_target.as_deref().unwrap_or("file")
+                )
+            })
+            .collect();
+        described.sort();
+        assert_eq!(
+            described,
+            vec![
+                "app/node_modules/main.js ../../store/pkg/index.js",
+                "app/node_modules/main.js file",
+                "app/node_modules/pkg ../../store/pkg",
+                "app/node_modules/pkg/index.js file",
+            ]
+        );
+
+        // A walk that was not asked reports files only, as it always did.
+        let followed = hasher
+            .resolve_sync(&["app/node_modules/**".to_string()])
+            .unwrap();
+        assert!(followed.iter().all(|input| input.link_target.is_none()));
+        assert_eq!(followed.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leaves_the_workspace_is_never_reported_as_a_link() {
+        let workspace = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        fs::write(outside.path().join("tool"), "tool").unwrap();
+        fs::create_dir_all(workspace.path().join("bin")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("tool"),
+            workspace.path().join("bin/tool"),
+        )
+        .unwrap();
+
+        let inputs = WalkHasher::new(workspace.path())
+            .resolve(
+                &["bin/**".to_string()],
+                Resolution {
+                    collect: Collect::Hash,
+                    options: WalkOptions::preserving_links(),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(inputs.len(), 1);
+        assert!(inputs[0].link_target.is_none());
     }
 }

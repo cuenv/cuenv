@@ -108,7 +108,10 @@ package schema
 	//              back. This isolates relative workspace reads and writes, but
 	//              is not an OS security boundary: absolute host paths remain
 	//              reachable. A symlinked input is followed and staged as a
-	//              regular file; output symlinks are rejected.
+	//              regular file, unless it stays inside the workspace and what
+	//              it points at is also an input: then it stays a link, so an
+	//              installed `node_modules` keeps its layout. Output symlinks
+	//              are rejected.
 	//   "auto"   — uses OS-level strict confinement when the host supports it,
 	//              otherwise degrades to "dir" and keys the action under the
 	//              tier actually enforced.

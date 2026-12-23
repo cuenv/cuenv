@@ -164,6 +164,14 @@ pub struct OutputDirectory {
     pub path: String,
     /// Digest of the [`Tree`] blob describing the complete output directory.
     pub tree_digest: Digest,
+    /// Digest of the root [`Directory`] of the same output, whose descendants
+    /// are stored as blobs of their own (REAPI `root_directory_digest`).
+    ///
+    /// This is what lets another action name the output as a directory of its
+    /// input root without reading the [`Tree`]. Entries written before it was
+    /// recorded have `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_directory_digest: Option<Digest>,
 }
 
 /// Metadata captured while the action executed.
