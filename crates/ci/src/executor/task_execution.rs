@@ -671,6 +671,7 @@ async fn execute_ci_task(
                 definitions: config.contexts.clone(),
                 environment: env_name.clone(),
                 directory: project_root.to_path_buf(),
+                scoped: false,
             })
         })
         .transpose()

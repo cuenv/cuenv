@@ -13,6 +13,7 @@ pub use cuenv_manifest::environment::{
     ContextEnv, Env, EnvPart, EnvSelection, EnvValue, EnvValueSimple, EnvVarWithPolicies, Policy,
 };
 use cuenv_manifest::manifest::InfrastructurePolicyAction;
+pub use cuenv_manifest::scoped::{ScopeSelection, ScopedConflict, ScopedValue};
 pub use cuenv_secrets::is_withheld_env as is_withheld;
 
 use crate::secrets::SecretExt;
@@ -83,6 +84,11 @@ pub struct Environment {
 
     #[serde(skip)]
     withheld_names: BTreeSet<String>,
+
+    /// The environment and contexts the variables above were selected with.
+    /// A scoped value pulled into a consumer's own `env` is selected with it.
+    #[serde(skip)]
+    scope: ScopeSelection,
 }
 
 /// The environment to record in an action's cache key.
@@ -113,7 +119,20 @@ impl Environment {
             vars,
             secret_names: BTreeSet::new(),
             withheld_names: BTreeSet::new(),
+            scope: ScopeSelection::default(),
         }
+    }
+
+    /// What the variables were selected with: the selected environment and the
+    /// contexts active for the consumer.
+    #[must_use]
+    pub const fn scope(&self) -> &ScopeSelection {
+        &self.scope
+    }
+
+    /// Record what the variables were selected with.
+    pub fn set_scope(&mut self, scope: ScopeSelection) {
+        self.scope = scope;
     }
 
     /// Reserve process-only variables so tasks cannot inherit or serialize them.

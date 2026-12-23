@@ -29,6 +29,9 @@ pub struct TaskSelectionOptions {
     pub environment: Option<String>,
     /// The project directory, for the git facts.
     pub directory: PathBuf,
+    /// Whether the project pulls scoped values (`vars`), which a context can
+    /// select even when `env.context` is not used.
+    pub scoped: bool,
 }
 
 /// What decides the project variables a task receives. Two tasks with the
@@ -88,6 +91,12 @@ impl TaskSelection {
         })
     }
 
+    /// The selected environment (`-e`, `CUENV_ENVIRONMENT`).
+    #[must_use]
+    pub fn environment(&self) -> Option<&str> {
+        self.options.environment.as_deref()
+    }
+
     /// The variables of one task of the graph.
     ///
     /// # Errors
@@ -118,7 +127,7 @@ impl TaskSelection {
     /// The contexts active for a task, sorted. No context is reported, and
     /// no fact detected, unless `env.context` sets something.
     fn contexts(&self, task: TaskSubject<'_>) -> Result<Vec<String>> {
-        if !self.options.env.has_context_variables() {
+        if !self.options.env.has_context_variables() && !self.options.scoped {
             return Ok(Vec::new());
         }
         active_contexts(
@@ -178,6 +187,7 @@ mod tests {
             definitions: serde_json::from_value(contexts).unwrap(),
             environment: None,
             directory: std::env::temp_dir(),
+            scoped: false,
         })
         .unwrap()
     }

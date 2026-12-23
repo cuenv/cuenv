@@ -1,9 +1,62 @@
 //! Task-level environment variable handling.
 
-use cuenv_core::environment::{EnvValue, Environment, is_withheld};
+use cuenv_core::environment::{EnvValue, Environment, ScopeSelection, is_withheld};
 use cuenv_core::{Error, Result};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
+
+/// The field that marks a scoped value in a task's exported `env`.
+const SCOPED_MARKER: &str = "cuenvScopedVar";
+
+/// Select the value of each scoped entry of a task's `env`: the key of an
+/// active context, else of the selected environment, else its `default`. An
+/// entry with no value for the selection is not delivered.
+///
+/// A task's `env` is borrowed unchanged when it holds no scoped entry.
+///
+/// # Errors
+///
+/// Returns an error when an entry is not a valid scoped value, or when two
+/// active contexts both have a key for it.
+pub fn select_scoped<'env>(
+    task_name: &str,
+    task_env: &'env HashMap<String, Value>,
+    scope: &ScopeSelection,
+) -> Result<Cow<'env, HashMap<String, Value>>> {
+    let is_scoped = |value: &Value| {
+        value
+            .as_object()
+            .is_some_and(|fields| fields.contains_key(SCOPED_MARKER))
+    };
+    if !task_env.values().any(is_scoped) {
+        return Ok(Cow::Borrowed(task_env));
+    }
+    let mut selected = HashMap::with_capacity(task_env.len());
+    for (key, value) in task_env {
+        if !is_scoped(value) {
+            selected.insert(key.clone(), value.clone());
+            continue;
+        }
+        let scoped: EnvValue = serde_json::from_value(value.clone()).map_err(|e| {
+            Error::configuration(format!(
+                "Invalid scoped value for task '{task_name}' variable '{key}': {e}"
+            ))
+        })?;
+        let chosen = scoped.flatten(scope.as_selection()).map_err(|e| {
+            Error::configuration(format!("Task '{task_name}' variable '{key}': {e}"))
+        })?;
+        if let Some(chosen) = chosen {
+            let json = serde_json::to_value(chosen).map_err(|e| {
+                Error::configuration(format!(
+                    "Task '{task_name}' variable '{key}' cannot be delivered: {e}"
+                ))
+            })?;
+            selected.insert(key.clone(), json);
+        }
+    }
+    Ok(Cow::Owned(selected))
+}
 
 /// Resolve task-level environment values into process environment variables.
 ///
@@ -89,6 +142,107 @@ fn read_passthrough(host_var: &str, withheld_env: &BTreeSet<String>) -> Option<S
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn scoped_env() -> HashMap<String, Value> {
+        HashMap::from([
+            ("PLAIN".to_string(), json!("literal")),
+            (
+                "API_URL".to_string(),
+                json!({
+                    "cuenvScopedVar": true,
+                    "default": "http://localhost",
+                    "production": "https://api.example.com",
+                    "plan": "https://plan.example.com",
+                }),
+            ),
+            (
+                "ONLY_PRODUCTION".to_string(),
+                json!({"cuenvScopedVar": true, "production": "p"}),
+            ),
+        ])
+    }
+
+    fn scope(environment: Option<&str>, contexts: &[&str]) -> ScopeSelection {
+        ScopeSelection {
+            environment: environment.map(str::to_string),
+            contexts: contexts.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    #[test]
+    fn env_without_a_scoped_value_is_borrowed() {
+        let env = HashMap::from([("PLAIN".to_string(), json!("literal"))]);
+        let selected = select_scoped("build", &env, &ScopeSelection::default()).unwrap();
+        assert!(matches!(selected, Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_scoped_value_uses_default_without_an_environment() {
+        let env = scoped_env();
+        let selected = select_scoped("build", &env, &ScopeSelection::default()).unwrap();
+        assert_eq!(selected.get("API_URL"), Some(&json!("http://localhost")));
+        assert_eq!(selected.get("PLAIN"), Some(&json!("literal")));
+        assert!(!selected.contains_key("ONLY_PRODUCTION"));
+    }
+
+    #[test]
+    fn a_scoped_value_uses_the_selected_environment() {
+        let env = scoped_env();
+        let selected = select_scoped("build", &env, &scope(Some("production"), &[])).unwrap();
+        assert_eq!(
+            selected.get("API_URL"),
+            Some(&json!("https://api.example.com"))
+        );
+        assert_eq!(selected.get("ONLY_PRODUCTION"), Some(&json!("p")));
+    }
+
+    #[test]
+    fn an_active_context_wins_over_the_environment() {
+        let env = scoped_env();
+        let selected = select_scoped("build", &env, &scope(Some("production"), &["plan"])).unwrap();
+        assert_eq!(
+            selected.get("API_URL"),
+            Some(&json!("https://plan.example.com"))
+        );
+    }
+
+    #[test]
+    fn a_scoped_value_that_is_not_valid_names_the_task_and_variable() {
+        let env = HashMap::from([(
+            "BROKEN".to_string(),
+            json!({"cuenvScopedVar": true, "default": null}),
+        )]);
+        let error = select_scoped("build", &env, &ScopeSelection::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("'build'") && error.contains("'BROKEN'"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_selected_scoped_secret_resolves() {
+        let env = HashMap::from([(
+            "TOKEN".to_string(),
+            json!({
+                "cuenvScopedVar": true,
+                "production": {
+                    "resolver": "exec",
+                    "command": "echo",
+                    "args": ["prod-secret"],
+                },
+            }),
+        )]);
+        let selected = select_scoped("publish", &env, &scope(Some("production"), &[])).unwrap();
+        let (resolved, secrets) = resolve_task_env("publish", &selected).await.unwrap();
+        assert_eq!(resolved.get("TOKEN"), Some(&"prod-secret".to_string()));
+        assert_eq!(secrets, vec!["prod-secret".to_string()]);
+
+        let selected = select_scoped("publish", &env, &ScopeSelection::default()).unwrap();
+        let (resolved, secrets) = resolve_task_env("publish", &selected).await.unwrap();
+        assert!(resolved.is_empty() && secrets.is_empty());
+    }
 
     #[tokio::test]
     async fn resolve_task_env_supports_passthrough_and_secret_values() {
