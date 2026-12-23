@@ -6,9 +6,16 @@
 //! script. It runs each hook's command in the hook's directory, in `order`
 //! then name order, and aborts the push at the first one that fails. Every
 //! hook sees the files the push changes in `CUENV_CHANGED_FILES`.
+//!
+//! A project's prePush steps are only installed once its hooks (onEnter,
+//! onExit and prePush together, the same scope `cuenv allow` approves) are
+//! approved: installing an executable git hook is exactly the kind of
+//! automatic code execution the hook-approval gate exists to require consent
+//! for, and `compute_approval_hash` already folds prePush into that hash.
 
 use async_trait::async_trait;
 use cuenv_core::Result;
+use cuenv_hooks::{ApprovalManager, ApprovalStatus, check_approval_status};
 use std::path::{Path, PathBuf};
 
 use crate::commands::git_hooks;
@@ -24,14 +31,17 @@ impl SyncProvider for GitHooksSyncProvider {
     }
 
     async fn sync(&self, request: SyncRequest<'_>) -> Result<SyncResult> {
+        let mut approval_manager = ApprovalManager::with_default_file()?;
+        approval_manager.load_approvals().await?;
+
         match request.scope {
-            SyncScope::Path => sync_path(request),
-            SyncScope::Workspace => sync_workspace(request),
+            SyncScope::Path => sync_path(request, &approval_manager),
+            SyncScope::Workspace => sync_workspace(request, &approval_manager),
         }
     }
 }
 
-fn sync_path(request: SyncRequest<'_>) -> Result<SyncResult> {
+fn sync_path(request: SyncRequest<'_>, approval_manager: &ApprovalManager) -> Result<SyncResult> {
     let SyncRequest {
         path,
         options,
@@ -46,20 +56,26 @@ fn sync_path(request: SyncRequest<'_>) -> Result<SyncResult> {
 
     // Get path-local module and collect pre-push hooks
     let module = executor.module(path)?;
-    let steps = collect_pre_push_steps(&module, &git_root)?;
+    let (steps, pending) = collect_pre_push_steps(&module, &git_root, approval_manager)?;
 
     if steps.is_empty() {
-        return Ok(SyncResult::success(
-            "No pre-push hooks configured in this project.",
-        ));
+        return Ok(SyncResult::success(pending.unwrap_or_else(|| {
+            "No pre-push hooks configured in this project.".to_string()
+        })));
     }
 
-    let output = sync_pre_push_hook(&git_root, &options.mode, &steps)?;
+    let mut output = sync_pre_push_hook(&git_root, &options.mode, &steps)?;
+    if let Some(message) = pending {
+        output = format!("{output}\n{message}");
+    }
 
     Ok(SyncResult::success(output))
 }
 
-fn sync_workspace(request: SyncRequest<'_>) -> Result<SyncResult> {
+fn sync_workspace(
+    request: SyncRequest<'_>,
+    approval_manager: &ApprovalManager,
+) -> Result<SyncResult> {
     let SyncRequest {
         path,
         options,
@@ -77,15 +93,18 @@ fn sync_workspace(request: SyncRequest<'_>) -> Result<SyncResult> {
 
     // Get all projects across the workspace and collect pre-push hooks
     let module = executor.discover_all_modules(path)?;
-    let steps = collect_pre_push_steps(&module, &git_root)?;
+    let (steps, pending) = collect_pre_push_steps(&module, &git_root, approval_manager)?;
 
     if steps.is_empty() {
-        return Ok(SyncResult::success(
-            "No pre-push hooks configured in any project.",
-        ));
+        return Ok(SyncResult::success(pending.unwrap_or_else(|| {
+            "No pre-push hooks configured in any project.".to_string()
+        })));
     }
 
-    let output = sync_pre_push_hook(&git_root, &options.mode, &steps)?;
+    let mut output = sync_pre_push_hook(&git_root, &options.mode, &steps)?;
+    if let Some(message) = pending {
+        output = format!("{output}\n{message}");
+    }
 
     Ok(SyncResult::success(output))
 }
@@ -101,12 +120,15 @@ struct PrePushStep {
     args: Vec<String>,
 }
 
-/// Collect the `hooks.prePush` entries of every project of `module`, in
-/// `order` and then name order.
+/// Collect the `hooks.prePush` entries of every project of `module` whose
+/// hooks are currently approved, in `order` and then name order. A project
+/// whose hooks are not approved, or need re-approval, contributes no steps;
+/// its name is returned alongside so the caller can report it as pending.
 fn collect_pre_push_steps(
     module: &cuenv_core::module::ModuleEvaluation,
     git_root: &Path,
-) -> Result<Vec<PrePushStep>> {
+    approval_manager: &ApprovalManager,
+) -> Result<(Vec<PrePushStep>, Option<String>)> {
     let io_error = |what: &'static str, path: &Path, error| {
         cuenv_core::Error::io_with_path(what, path.to_path_buf(), error)
     };
@@ -116,11 +138,20 @@ fn collect_pre_push_steps(
     let module_root = std::fs::canonicalize(&module.root)
         .map_err(|error| io_error("resolve the module root", &module.root, error))?;
     let mut ordered = Vec::new();
+    let mut pending_projects = Vec::new();
     for instance in module.projects() {
         let Ok(project) = instance.deserialize::<cuenv_core::manifest::Project>() else {
             continue;
         };
+        if project.pre_push_hooks_map().is_empty() {
+            continue;
+        }
         let project_dir = module_root.join(&instance.path);
+        let status = check_approval_status(approval_manager, &project_dir, project.hooks.as_ref());
+        if !matches!(status, ApprovalStatus::Approved) {
+            pending_projects.push(project.name.clone());
+            continue;
+        }
         for (name, hook) in project.pre_push_hooks_map() {
             let dir = lexically_clean(&project_dir.join(hook.dir.as_deref().unwrap_or(".")));
             let dir = dir.strip_prefix(&repo_root).map_err(|_| {
@@ -139,7 +170,16 @@ fn collect_pre_push_steps(
         }
     }
     ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
-    Ok(ordered.into_iter().map(|(_, step)| step).collect())
+    let steps = ordered.into_iter().map(|(_, step)| step).collect();
+    let pending = (!pending_projects.is_empty()).then(|| {
+        pending_projects.sort_unstable();
+        format!(
+            "pre-push: {} project(s) have unapproved pre-push hooks and were not installed: {}. Run 'cuenv allow --path <project>' to approve.",
+            pending_projects.len(),
+            pending_projects.join(", ")
+        )
+    });
+    Ok((steps, pending))
 }
 
 /// `path` without `.` components and with `..` components resolved.
