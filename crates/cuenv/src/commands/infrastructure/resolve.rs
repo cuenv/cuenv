@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use cuenv_core::context::{
-    Consumer, Facts, Overrides, Pulled, Selection, scope_for, select_scoped,
+    Consumer, Facts, Overrides, Pulled, ScopeRequest, Selection, scope_for, select_scoped,
 };
 use cuenv_core::environment::ScopeSelection;
 use cuenv_infrastructure::StateStore;
@@ -177,12 +177,12 @@ fn state_scope(
     if target.infrastructure.scoped_state.is_none() {
         return Ok(None);
     }
-    scope_for(
-        &target.contexts,
-        target.environment.as_deref(),
-        Consumer::Infrastructure(action),
-        &target.project_directory,
-    )
+    scope_for(ScopeRequest {
+        definitions: &target.contexts,
+        environment: target.environment.as_deref(),
+        consumer: Consumer::Infrastructure(action),
+        directory: &target.project_directory,
+    })
     .map(Some)
     .map_err(|error| CliError::config(error.to_string()))
 }

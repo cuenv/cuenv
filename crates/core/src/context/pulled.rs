@@ -53,6 +53,20 @@ pub struct Pulled<'a> {
     pub directory: &'a Path,
 }
 
+/// What a pulled value is selected for: the project's context definitions,
+/// the active environment, who is pulling, and where to detect git facts.
+#[derive(Clone, Copy)]
+pub struct ScopeRequest<'a> {
+    /// The project's own context definitions.
+    pub definitions: &'a HashMap<String, ContextDefinition>,
+    /// The active environment, if any.
+    pub environment: Option<&'a str>,
+    /// Who the scope is selected for.
+    pub consumer: Consumer<'a>,
+    /// Where to detect git facts, when the project defines contexts.
+    pub directory: &'a Path,
+}
+
 /// What a consumer's scoped values are selected with: the selected
 /// environment and the contexts active for the consumer. The git facts are
 /// detected only when the project defines contexts.
@@ -60,12 +74,13 @@ pub struct Pulled<'a> {
 /// # Errors
 ///
 /// Returns an error if a context filter cannot be read.
-pub fn scope_for(
-    definitions: &HashMap<String, ContextDefinition>,
-    environment: Option<&str>,
-    consumer: Consumer<'_>,
-    directory: &Path,
-) -> Result<ScopeSelection> {
+pub fn scope_for(request: ScopeRequest<'_>) -> Result<ScopeSelection> {
+    let ScopeRequest {
+        definitions,
+        environment,
+        consumer,
+        directory,
+    } = request;
     let contexts = if definitions.is_empty() {
         Vec::new()
     } else {
@@ -95,12 +110,12 @@ impl Pulled<'_> {
                 contexts: Vec::new(),
             });
         }
-        scope_for(
-            self.definitions,
-            self.environment,
-            self.consumer,
-            self.directory,
-        )
+        scope_for(ScopeRequest {
+            definitions: self.definitions,
+            environment: self.environment,
+            consumer: self.consumer,
+            directory: self.directory,
+        })
     }
 
     /// Select, then resolve the pulled values, returning them with the

@@ -31,7 +31,7 @@ use crate::{Error, Result};
 mod pulled;
 mod task_selection;
 
-pub use pulled::{Pulled, ResolvedPulled, scope_for, select_scoped};
+pub use pulled::{Pulled, ResolvedPulled, ScopeRequest, scope_for, select_scoped};
 pub use task_selection::{TaskEnv, TaskEnvKey, TaskSelection, TaskSelectionOptions};
 
 /// The outcome of reading a filter, with the problem in words. [`validate`]
