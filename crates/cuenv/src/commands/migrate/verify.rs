@@ -402,6 +402,8 @@ fn schema_has_vars(module_root: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(module_root.join("cue.mod/module.cue")) else {
         return false;
     };
+    // A module that lists both majors is left with the `@v1` one.
+    let text = module::repaired(&text);
     text.lines()
         .skip_while(|line| !line.contains("github.com/cuenv/cuenv@"))
         .find_map(|line| line.trim().strip_prefix("v:"))
@@ -415,7 +417,7 @@ fn schema_has_vars(module_root: &Path) -> bool {
         .is_some_and(|major| major >= 1)
 }
 
-fn copy_module(
+pub(super) fn copy_module(
     from: &Path,
     to: &Path,
     new_texts: &BTreeMap<String, String>,
