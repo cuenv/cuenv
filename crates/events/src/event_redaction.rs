@@ -141,19 +141,6 @@ impl TaskEvent {
                 scrub(name);
                 scrub_option(parent_group);
             }
-            Self::Waiting {
-                name,
-                parent_group,
-                lock,
-                holder,
-            } => {
-                scrub(name);
-                scrub_option(parent_group);
-                scrub(lock);
-                if let Some(holder) = holder {
-                    scrub(&mut holder.task);
-                }
-            }
             Self::CacheSkipped {
                 name,
                 parent_group,
@@ -210,7 +197,7 @@ impl SkipReason {
     fn redact_in_place(&mut self) {
         match self {
             Self::DependencyFailed { dep } => scrub(dep),
-            Self::ManuallyDisabled | Self::NoChangedFiles => {}
+            Self::ManuallyDisabled => {}
         }
     }
 }

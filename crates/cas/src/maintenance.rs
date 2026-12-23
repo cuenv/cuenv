@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 const CACHE_LOCK_FILE: &str = ".maintenance.lock";
 
@@ -79,9 +79,9 @@ fn lock_result(
 ) -> Result<()> {
     match result {
         Ok(()) => Ok(()),
-        Err(TryLockError::WouldBlock) => Err(Error::Busy {
-            reason: busy.to_owned(),
-        }),
+        Err(TryLockError::WouldBlock) => Err(Error::configuration(format!(
+            "local cache is busy ({busy}). Retry after it finishes."
+        ))),
         Err(TryLockError::Error(error)) => Err(Error::io(error, path, "lock cache")),
     }
 }
@@ -129,23 +129,16 @@ pub struct CacheStats {
     pub temp_bytes: u64,
     /// Total bytes currently sitting in `exec/` sandbox roots.
     pub exec_bytes: u64,
-    /// Total bytes in everything else under the root (hermetic task homes,
-    /// downloaded tools, and the like). Cleanup does not manage these, so a
-    /// size limit does not count them, but they take the same disk.
-    #[serde(default)]
-    pub other_bytes: u64,
 }
 
 impl CacheStats {
-    /// Total bytes across CAS, ActionCache, `tmp/`, `exec/`, and everything
-    /// else under the root.
+    /// Total bytes across CAS, ActionCache, `tmp/`, and `exec/`.
     #[must_use]
     pub fn total_bytes(&self) -> u64 {
         self.cas_bytes
             .saturating_add(self.action_bytes)
             .saturating_add(self.temp_bytes)
             .saturating_add(self.exec_bytes)
-            .saturating_add(self.other_bytes)
     }
 }
 
@@ -212,7 +205,6 @@ pub fn stats(root: &Path) -> Result<CacheStats> {
     let (action_entries, action_bytes) = walk_files(&root.join("ac").join("sha256"))?;
     let (_, temp_bytes) = walk_files(&root.join("tmp"))?;
     let (_, exec_bytes) = walk_files(&root.join("exec"))?;
-    let other_bytes = other_bytes(root)?;
 
     Ok(CacheStats {
         root: root.to_path_buf(),
@@ -222,39 +214,7 @@ pub fn stats(root: &Path) -> Result<CacheStats> {
         action_bytes,
         temp_bytes,
         exec_bytes,
-        other_bytes,
     })
-}
-
-/// Bytes under `root` outside the directories [`stats`] counts one by one.
-fn other_bytes(root: &Path) -> Result<u64> {
-    let entries = match fs::read_dir(root) {
-        Ok(read) => read,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(Error::io(e, root, "read_dir")),
-    };
-    let mut bytes = 0_u64;
-    for entry in entries {
-        let entry = entry.map_err(|e| Error::io(e, root, "read_dir entry"))?;
-        let path = entry.path();
-        if ["cas", "ac", "tmp", "exec"]
-            .iter()
-            .any(|counted| entry.file_name() == *counted)
-        {
-            continue;
-        }
-        let meta = match entry.metadata() {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(Error::io(e, &path, "metadata")),
-        };
-        bytes = bytes.saturating_add(if meta.is_dir() {
-            walk_files(&path)?.1
-        } else {
-            meta.len()
-        });
-    }
-    Ok(bytes)
 }
 
 /// Perform a read-only integrity check of all local CAS blobs and ActionCache
@@ -392,17 +352,6 @@ pub struct GcOptions {
     pub grace_window: Duration,
     /// Compute the exact eviction set without deleting any files.
     pub dry_run: bool,
-    /// Longest the whole pass may take, from the moment it holds the cache
-    /// lock. `None` runs to completion.
-    ///
-    /// The scan has all of it; if the scan alone uses it up, nothing is
-    /// deleted ([`GcStop::Scanning`]). Otherwise action entries may use the
-    /// first half of what is left, and unreferenced blobs and stale staging
-    /// directories the rest ([`GcStop::Deleting`]). A pass that stops leaves
-    /// what it did not reach for the next one. That is safe because blobs are
-    /// only deleted after the action entries that named them, so a stop
-    /// between any two deletions leaves no entry naming a missing blob.
-    pub time_limit: Option<Duration>,
 }
 
 impl Default for GcOptions {
@@ -412,7 +361,6 @@ impl Default for GcOptions {
             max_age: None,
             grace_window: DEFAULT_GC_GRACE_WINDOW,
             dry_run: false,
-            time_limit: None,
         }
     }
 }
@@ -459,65 +407,6 @@ pub struct GcReport {
     pub protected_recent_blobs: u64,
     /// Eligible `ActionCache` entries skipped because they were within `grace_window`.
     pub protected_recent_actions: u64,
-    /// Why the pass stopped before finishing, when it stopped at
-    /// [`GcOptions::time_limit`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stopped: Option<GcStop>,
-}
-
-/// Where a pass was when it reached [`GcOptions::time_limit`].
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum GcStop {
-    /// Still reading the cache; nothing was deleted. The cache is too large
-    /// to scan within the limit.
-    Scanning,
-    /// Deleting; some of what the options selected is still there.
-    Deleting,
-}
-
-/// When a [`gc`] pass must stop.
-enum Deadline {
-    Unbounded,
-    At(Instant),
-    /// Tests only: stops after this many checks, so a test decides exactly
-    /// between which two deletions a pass ends.
-    #[cfg(test)]
-    Checks(std::sync::atomic::AtomicUsize),
-}
-
-impl Deadline {
-    fn after(start: Instant, limit: Option<Duration>) -> Self {
-        limit.map_or(Self::Unbounded, |limit| Self::At(start + limit))
-    }
-
-    fn passed(&self) -> bool {
-        match self {
-            Self::Unbounded => false,
-            Self::At(at) => Instant::now() >= *at,
-            #[cfg(test)]
-            Self::Checks(left) => {
-                use std::sync::atomic::Ordering;
-                left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                    .is_err()
-            }
-        }
-    }
-
-    /// Halfway between now and this deadline.
-    fn halfway(&self) -> Self {
-        match self {
-            Self::Unbounded => Self::Unbounded,
-            Self::At(at) => {
-                let now = Instant::now();
-                Self::At(now + at.saturating_duration_since(now) / 2)
-            }
-            #[cfg(test)]
-            Self::Checks(left) => Self::Checks(std::sync::atomic::AtomicUsize::new(
-                left.load(std::sync::atomic::Ordering::SeqCst) / 2,
-            )),
-        }
-    }
 }
 
 impl GcReport {
@@ -560,12 +449,6 @@ struct IndexedEntry {
 /// Returns an error if the cache is busy, its directories cannot be read, or
 /// files cannot be removed.
 pub async fn gc(root: &Path, options: GcOptions) -> Result<GcReport> {
-    // A dry run deletes nothing, so it has no time limit to keep.
-    let limit = options.time_limit.filter(|_| !options.dry_run);
-    gc_until(root, options, Deadline::after(Instant::now(), limit)).await
-}
-
-async fn gc_until(root: &Path, options: GcOptions, deadline: Deadline) -> Result<GcReport> {
     let now = SystemTime::now();
     let mut report = GcReport {
         root: root.to_path_buf(),
@@ -589,9 +472,6 @@ async fn gc_until(root: &Path, options: GcOptions, deadline: Deadline) -> Result
     let mut cas_blobs: HashMap<String, IndexedEntry> = HashMap::new();
     if cas_root.exists() {
         for (hash, path) in collect_sharded_entries(&cas_root)? {
-            if deadline.passed() {
-                return Ok(stopped_scanning(report));
-            }
             if let Ok(meta) = fs::metadata(&path) {
                 let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 cas_blobs.insert(
@@ -611,9 +491,6 @@ async fn gc_until(root: &Path, options: GcOptions, deadline: Deadline) -> Result
     let mut ac_entries: Vec<IndexedEntry> = Vec::new();
     if ac_root.exists() {
         for (hash, path) in collect_sharded_entries(&ac_root)? {
-            if deadline.passed() {
-                return Ok(stopped_scanning(report));
-            }
             if let Ok(meta) = fs::metadata(&path) {
                 let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 ac_entries.push(IndexedEntry {
@@ -630,9 +507,6 @@ async fn gc_until(root: &Path, options: GcOptions, deadline: Deadline) -> Result
     // Resolve transitive CAS blob hashes referenced by each ActionCache entry.
     let mut ac_refs: Vec<HashSet<String>> = Vec::with_capacity(ac_entries.len());
     for entry in &ac_entries {
-        if deadline.passed() {
-            return Ok(stopped_scanning(report));
-        }
         let mut refs = HashSet::new();
         if let Ok(bytes) = fs::read(&entry.path)
             && let Ok(proto) = PbActionResult::decode(bytes.as_slice())
@@ -714,19 +588,9 @@ async fn gc_until(root: &Path, options: GcOptions, deadline: Deadline) -> Result
         }
     }
 
-    // Delete evicted ActionCache entries. Past the time for them, an entry
-    // stays, and so does what it names: its references count again.
-    let entries_deadline = deadline.halfway();
+    // Delete evicted ActionCache entries.
     for (idx, entry) in ac_entries.iter().enumerate() {
         if !evicted_ac[idx] {
-            continue;
-        }
-        if entries_deadline.passed() {
-            evicted_ac[idx] = false;
-            for hash in &ac_refs[idx] {
-                *ref_counts.entry(hash.clone()).or_insert(0) += 1;
-            }
-            report.stopped = Some(GcStop::Deleting);
             continue;
         }
         if !options.dry_run {
@@ -743,10 +607,6 @@ async fn gc_until(root: &Path, options: GcOptions, deadline: Deadline) -> Result
         let referenced = ref_counts.get(&blob.hash).copied().unwrap_or(0) > 0;
         if referenced {
             continue;
-        }
-        if deadline.passed() {
-            report.stopped = Some(GcStop::Deleting);
-            break;
         }
         if is_within_grace(blob.mtime, now, options.grace_window) {
             report.protected_recent_blobs += 1;
@@ -779,10 +639,6 @@ async fn gc_until(root: &Path, options: GcOptions, deadline: Deadline) -> Result
             if is_within_grace(mtime, now, options.grace_window) {
                 continue;
             }
-            if deadline.passed() {
-                report.stopped = Some(GcStop::Deleting);
-                break;
-            }
             let bytes = if meta.is_dir() {
                 walk_files(&path)?.1
             } else {
@@ -807,11 +663,6 @@ async fn gc_until(root: &Path, options: GcOptions, deadline: Deadline) -> Result
     Ok(report)
 }
 
-fn stopped_scanning(mut report: GcReport) -> GcReport {
-    report.stopped = Some(GcStop::Scanning);
-    report
-}
-
 /// Remove unreferenced CAS blobs and stale `tmp/` staging entries without
 /// evicting any valid `ActionCache` entries.
 ///
@@ -827,7 +678,6 @@ pub async fn prune(root: &Path, options: PruneOptions) -> Result<GcReport> {
             max_age: None,
             grace_window: options.grace_window,
             dry_run: options.dry_run,
-            time_limit: None,
         },
     )
     .await
@@ -1011,24 +861,6 @@ mod tests {
     use crate::links::LinkPolicy;
     use crate::merkle::TreeStore;
     use crate::message::{OutputDirectory, OutputFile};
-
-    #[test]
-    fn stats_counts_what_cleanup_does_not_manage() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir_all(dir.path().join("task-home").join("nested")).unwrap();
-        fs::write(
-            dir.path().join("task-home").join("nested").join("f"),
-            [0_u8; 100],
-        )
-        .unwrap();
-        fs::write(dir.path().join("loose-file"), [0_u8; 20]).unwrap();
-
-        let stats = stats(dir.path()).unwrap();
-
-        assert_eq!(stats.other_bytes, 120);
-        assert_eq!(stats.total_bytes(), 120);
-        assert_eq!((stats.cas_bytes, stats.exec_bytes), (0, 0));
-    }
 
     #[tokio::test]
     async fn stats_and_verify_succeed_on_healthy_local_cache() {
@@ -1351,7 +1183,6 @@ mod tests {
                 max_age: None,
                 grace_window: Duration::ZERO,
                 dry_run: false,
-                time_limit: None,
             },
         )
         .await
@@ -1408,7 +1239,6 @@ mod tests {
                 max_age: Some(Duration::from_hours(30 * 24)),
                 grace_window: Duration::ZERO,
                 dry_run: false,
-                time_limit: None,
             },
         )
         .await
@@ -1465,7 +1295,6 @@ mod tests {
                 max_age: None,
                 grace_window: Duration::ZERO,
                 dry_run: true,
-                time_limit: None,
             },
         )
         .await
@@ -1483,7 +1312,6 @@ mod tests {
                 max_age: None,
                 grace_window: Duration::ZERO,
                 dry_run: false,
-                time_limit: None,
             },
         )
         .await
@@ -1527,151 +1355,5 @@ mod tests {
         assert_eq!(repair.actions_removed, 1);
         // Cache must now be completely clean and healthy.
         assert!(verify(dir.path()).await.unwrap().is_ok());
-    }
-
-    /// Three action entries, two of which name the same blob, all long unused.
-    async fn seed_old_entries(root: &Path) -> Vec<Digest> {
-        let cas = LocalCas::open(root).unwrap();
-        let ac = LocalActionCache::open(root).unwrap();
-        let shared = cas.put_bytes(b"shared by two entries").await.unwrap();
-        let only_second = cas.put_bytes(b"only the second entry").await.unwrap();
-        let only_third = cas.put_bytes(b"only the third entry").await.unwrap();
-        let mut actions = Vec::new();
-        for (name, blobs) in [
-            ("first", vec![shared.clone()]),
-            ("second", vec![shared, only_second]),
-            ("third", vec![only_third]),
-        ] {
-            let action = Digest::of_bytes(name.as_bytes());
-            ac.update(
-                &action,
-                &ActionResult {
-                    exit_code: 0,
-                    output_files: blobs
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, digest)| OutputFile {
-                            path: format!("{name}-{index}"),
-                            digest,
-                            is_executable: false,
-                        })
-                        .collect(),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-            actions.push(action);
-        }
-        // Blobs are read-only, and setting a time needs no write access.
-        let long_ago = SystemTime::now() - Duration::from_hours(24 * 40);
-        let entries = actions.iter().map(|action| ac.entry_path(action).unwrap());
-        let blobs = collect_sharded_entries(&root.join("cas").join("sha256"))
-            .unwrap()
-            .into_iter()
-            .map(|(_, path)| path);
-        for path in entries.chain(blobs) {
-            File::open(path).unwrap().set_modified(long_ago).unwrap();
-        }
-        actions
-    }
-
-    fn age_only(max_age: Duration) -> GcOptions {
-        GcOptions {
-            max_bytes: None,
-            max_age: Some(max_age),
-            grace_window: Duration::ZERO,
-            dry_run: false,
-            time_limit: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn a_pass_that_cannot_finish_its_scan_deletes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let actions = seed_old_entries(dir.path()).await;
-        let ac = LocalActionCache::open(dir.path()).unwrap();
-
-        let report = gc_until(
-            dir.path(),
-            age_only(Duration::from_hours(24)),
-            Deadline::Checks(std::sync::atomic::AtomicUsize::new(2)),
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(report.stopped, Some(GcStop::Scanning));
-        assert_eq!(report.total_bytes_freed(), 0);
-        for action in &actions {
-            assert!(ac.entry_path(action).unwrap().exists());
-        }
-    }
-
-    /// Stop the pass after every possible number of checks, which ends it
-    /// between every two deletions. Whatever it left must still verify: no
-    /// surviving entry names a missing blob. A pass that is later allowed to
-    /// finish removes the rest.
-    #[tokio::test]
-    async fn a_pass_stopped_between_any_two_deletions_leaves_a_cache_that_verifies() {
-        let mut finished_unstopped = false;
-        for checks in 0..40 {
-            let dir = tempfile::tempdir().unwrap();
-            seed_old_entries(dir.path()).await;
-
-            let report = gc_until(
-                dir.path(),
-                age_only(Duration::from_hours(24)),
-                Deadline::Checks(std::sync::atomic::AtomicUsize::new(checks)),
-            )
-            .await
-            .unwrap();
-
-            let verified = verify(dir.path()).await.unwrap();
-            assert!(
-                verified.is_ok(),
-                "after stopping at check {checks} ({:?}): {verified:?}",
-                report.stopped
-            );
-            if report.stopped.is_none() {
-                finished_unstopped = true;
-                assert_eq!(report.actions_removed, 3, "checks={checks}");
-                assert_eq!(report.blobs_removed, 3, "checks={checks}");
-            }
-
-            let rest = gc(dir.path(), age_only(Duration::from_hours(24)))
-                .await
-                .unwrap();
-            assert!(rest.stopped.is_none());
-            let stats = stats(dir.path()).unwrap();
-            assert_eq!(
-                (stats.action_entries, stats.cas_blobs),
-                (0, 0),
-                "checks={checks}"
-            );
-        }
-        assert!(
-            finished_unstopped,
-            "the loop must reach a pass that finishes"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_dry_run_ignores_the_time_limit() {
-        let dir = tempfile::tempdir().unwrap();
-        seed_old_entries(dir.path()).await;
-
-        let report = gc(
-            dir.path(),
-            GcOptions {
-                dry_run: true,
-                time_limit: Some(Duration::ZERO),
-                ..age_only(Duration::from_hours(24))
-            },
-        )
-        .await
-        .unwrap();
-
-        assert!(report.stopped.is_none());
-        assert_eq!(report.actions_removed, 3);
     }
 }

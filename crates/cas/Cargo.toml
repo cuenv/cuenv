@@ -29,7 +29,7 @@ miette = { workspace = true }
 tracing = { workspace = true }
 tempfile = { workspace = true }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]

@@ -28,7 +28,7 @@ package schema
 }
 
 // Environment variable can be a simple value or a value with policies
-#EnvironmentVariable: string | int | bool | #Secret | #InterpolatedEnv | #EnvironmentVariableWithPolicies | #EnvPassthrough
+#EnvironmentVariable: string | int | bool | #Secret | #InterpolatedEnv | #EnvironmentVariableWithPolicies | #EnvPassthrough | #Scoped
 
 // We support non-string types for constraints
 // but when exported to the actual environment,

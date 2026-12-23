@@ -12,8 +12,8 @@ pub use super::result::{TASK_FAILURE_SNIPPET_LINES, TaskResult, summarize_task_f
 use super::result::{format_failure_streams, summarize_stream};
 
 use super::{
-    ChangeScope, ExternalTaskName, Input, Task, TaskDirectory, TaskDirectoryBase, TaskGraph,
-    TaskGroup, TaskNode, Tasks,
+    ExternalTaskName, Input, Task, TaskDirectory, TaskDirectoryBase, TaskGraph, TaskGroup,
+    TaskNode, Tasks,
 };
 use async_recursion::async_recursion;
 use cuenv_core::environment::Environment;
@@ -153,9 +153,6 @@ pub struct ExecutorConfig {
     /// a task runs and what it is keyed with; `task_environments` has to
     /// supply its environment, or it runs with `environment`.
     pub external_projects: BTreeMap<String, ProjectExecution>,
-    /// The files this run changed, for tasks whose arguments take them
-    /// (`schema.#ChangedFiles`).
-    pub changed_files: ChangeScope,
 }
 
 impl Default for ExecutorConfig {
@@ -172,7 +169,6 @@ impl Default for ExecutorConfig {
             cache: None,
             sandbox_hasher_root: None,
             external_projects: BTreeMap::new(),
-            changed_files: ChangeScope::Unknown,
         }
     }
 }
@@ -317,46 +313,11 @@ impl TaskExecutor {
             ));
         }
 
-        // How the terminal prints this task's output is decided before the
-        // task prints anything.
-        if let Some(style) = task.output_style {
-            cuenv_events::set_task_output_style(name, output_style(style));
-        }
-
         // The project that owns the task decides where it runs and what it
         // is keyed on. A task of another project never borrows this run's.
         let frame = self.frame_for(name, task)?;
         reject_unbound_file_references(name, task)?;
         reject_unmaterialized_mapping(name, task)?;
-
-        // A changed-files argument becomes the files themselves before
-        // anything else reads the arguments, the action key included.
-        let expanded;
-        let task = if cuenv_manifest::tasks::has_changed_files(&task.args) {
-            match self.expand_changed_files(name, task, &frame).await? {
-                super::changed_files::Expansion::Task(task) => {
-                    expanded = *task;
-                    &expanded
-                }
-                super::changed_files::Expansion::NothingChanged => {
-                    cuenv_events::emit_task_skipped!(
-                        name,
-                        cuenv_events::SkipReason::NoChangedFiles
-                    );
-                    return Ok(TaskResult {
-                        name: name.to_string(),
-                        exit_code: Some(0),
-                        stdout: String::new(),
-                        stderr: String::new(),
-                        success: true,
-                        from_cache: false,
-                        cache_source: None,
-                    });
-                }
-            }
-        } else {
-            task
-        };
 
         // Load the base task environment before probing strict sandboxing so a
         // locked Nix runtime can derive its verified `/nix/store` closure.
@@ -402,9 +363,6 @@ impl TaskExecutor {
             None if effective_sandbox.uses_exec_root() => Some(self.sandbox_only_cache()?),
             None => None,
         };
-        // Held until this function returns: through the process, the
-        // projection of its outputs and the cache write.
-        let mut held_lock: Option<super::task_lock::HeldLock> = None;
         let mut cache_handle: Option<CacheHandle> = if let Some(cache) = cache {
             let workdir = Self::workdir_in(frame, task)?;
             let outcome = super::cache::build_action_with_sandbox(
@@ -432,24 +390,38 @@ impl TaskExecutor {
                     // has real bytes. They cannot share an action result.
                     if self.config.capture_output.should_capture() {
                         // Cache lookup. On a hit, short-circuit execution.
-                        let lookup = CacheLookup {
-                            name,
-                            task,
-                            cache: &cache,
-                            action_digest: &eligible.digest,
-                            workdir: &workdir,
-                        };
-                        if let Some(result) = self.serve_from_cache(lookup).await? {
-                            return Ok(result);
-                        }
-                        // A task with a lock takes it only now that the cache
-                        // missed, so a cached task never waits. The holder may
-                        // have produced exactly this result while we waited,
-                        // so look again before doing the work twice.
-                        if task.lock.is_some() {
-                            held_lock = Self::take_task_lock(name, task, frame.module_root).await?;
-                            if let Some(result) = self.serve_from_cache(lookup).await? {
-                                return Ok(result);
+                        if let Some(_guard) = acquire_cache_use(&cache, name)
+                            && let Some((cached, source)) =
+                                super::cache::lookup_with_source(&cache, &eligible.digest, task)
+                                    .await?
+                        {
+                            match self
+                                .return_cache_hit(CacheHitInput {
+                                    name,
+                                    task,
+                                    cache: &cache,
+                                    action_digest: &eligible.digest,
+                                    workdir: &workdir,
+                                    cached: &cached,
+                                    source,
+                                })
+                                .await
+                            {
+                                Ok(result) => {
+                                    tracing::debug!(task = %name, "action cache hit");
+                                    cuenv_events::emit_task_cache_hit!(
+                                        name,
+                                        eligible.digest.to_string()
+                                    );
+                                    return Ok(result);
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        task = %name,
+                                        %error,
+                                        "cache hit could not be verified and materialized; executing task"
+                                    );
+                                }
                             }
                         }
                         tracing::debug!(task = %name, "action cache miss");
@@ -583,12 +555,6 @@ impl TaskExecutor {
             None
         };
 
-        // A task the cache could not serve (uncacheable, streamed or not
-        // eligible) takes its lock here, just before it runs.
-        if held_lock.is_none() && task.lock.is_some() {
-            held_lock = Self::take_task_lock(name, task, frame.module_root).await?;
-        }
-
         // Real execution. Both backends produce the same `TaskResult`. A
         // sandboxed task runs in its exec root; everything else runs where it
         // always did.
@@ -684,104 +650,7 @@ impl TaskExecutor {
             }
         }
 
-        drop(held_lock);
         Ok(result)
-    }
-
-    /// Replaces the changed-files arguments of `task` with the files.
-    async fn expand_changed_files(
-        &self,
-        name: &str,
-        task: &Task,
-        frame: &TaskFrame<'_>,
-    ) -> Result<super::changed_files::Expansion> {
-        let walker;
-        let hasher = if let Some(cache) = frame.cache {
-            super::cache::HasherRoot::of(cache)
-        } else {
-            walker = cuenv_vcs::WalkHasher::new(frame.project_root);
-            super::cache::HasherRoot {
-                hasher: &walker,
-                root: frame.project_root,
-            }
-        };
-        super::changed_files::expand(
-            &self.config.changed_files,
-            super::changed_files::ExpandRequest {
-                task_name: name,
-                task,
-                project_root: frame.project_root,
-                workdir: &Self::workdir_in(*frame, task)?,
-                hasher,
-            },
-        )
-        .await
-    }
-
-    /// Takes the task's lock, if it declares one, waiting for its holder.
-    async fn take_task_lock(
-        name: &str,
-        task: &Task,
-        module_root: &Path,
-    ) -> Result<Option<super::task_lock::HeldLock>> {
-        let Some(lock) = &task.lock else {
-            return Ok(None);
-        };
-        super::task_lock::acquire(super::task_lock::LockRequest {
-            lock,
-            task: name,
-            module_root,
-        })
-        .await
-        .map(Some)
-    }
-
-    /// Serves the task from the action cache when its result is there.
-    ///
-    /// A cached result that cannot be verified and materialized counts as a
-    /// miss: the task runs and replaces it.
-    async fn serve_from_cache(&self, lookup: CacheLookup<'_>) -> Result<Option<TaskResult>> {
-        let CacheLookup {
-            name,
-            task,
-            cache,
-            action_digest,
-            workdir,
-        } = lookup;
-        let Some(_guard) = acquire_cache_use(cache, name) else {
-            return Ok(None);
-        };
-        let Some((cached, source)) =
-            super::cache::lookup_with_source(cache, action_digest, task).await?
-        else {
-            return Ok(None);
-        };
-        match self
-            .return_cache_hit(CacheHitInput {
-                name,
-                task,
-                cache,
-                action_digest,
-                workdir,
-                cached: &cached,
-                source,
-            })
-            .await
-        {
-            Ok(result) => {
-                tracing::debug!(task = %name, "action cache hit");
-                cuenv_events::emit_task_cache_hit!(name, action_digest.to_string());
-                Ok(Some(result))
-            }
-            Err(error) => {
-                tracing::warn!(
-                    task = %name,
-                    %error,
-                    "cache hit could not be verified and materialized; executing task"
-                );
-                Ok(None)
-            }
-        }
     }
 
     async fn base_task_environment(&self, name: &str, task: &Task) -> Result<Environment> {
@@ -1581,12 +1450,6 @@ impl TaskExecutor {
         graph_executor.flush_remote_uploads().await;
 
         let summary = summary_result?;
-        for cleanup in &summary.cut_short {
-            tracing::warn!(cleanup = %cleanup, "the interrupt cut the cleanup short");
-        }
-        if summary.interrupted {
-            return Err(Error::execution("the run was interrupted"));
-        }
 
         let mut all_results: Vec<TaskResult> = summary
             .outcomes
@@ -1972,16 +1835,6 @@ struct PrepareExecRootInput<'input> {
     inputs: &'input [cuenv_vcs::HashedInput],
 }
 
-/// Where to look for a task's result in the action cache.
-#[derive(Clone, Copy)]
-struct CacheLookup<'cache> {
-    name: &'cache str,
-    task: &'cache Task,
-    cache: &'cache TaskCacheConfig,
-    action_digest: &'cache cuenv_cas::Digest,
-    workdir: &'cache Path,
-}
-
 #[derive(Clone, Copy)]
 struct CacheHitInput<'cache> {
     name: &'cache str,
@@ -2006,16 +1859,6 @@ fn acquire_cache_use(
     }
 }
 
-/// The renderer's name for a task's `outputStyle`.
-const fn output_style(style: cuenv_manifest::tasks::OutputStyle) -> cuenv_events::OutputStyle {
-    match style {
-        cuenv_manifest::tasks::OutputStyle::Stream => cuenv_events::OutputStyle::Stream,
-        cuenv_manifest::tasks::OutputStyle::Buffer => cuenv_events::OutputStyle::Buffer,
-        cuenv_manifest::tasks::OutputStyle::OnFailure => cuenv_events::OutputStyle::OnFailure,
-        cuenv_manifest::tasks::OutputStyle::None => cuenv_events::OutputStyle::None,
-    }
-}
-
 fn emit_cached_output_events(name: &str, stream: &'static str, content: &str) {
     for line in content.lines() {
         cuenv_events::emit_task_output!(name, stream, line);
@@ -2031,7 +1874,7 @@ fn group_concurrency_limit(global: usize, group: Option<u32>) -> usize {
     }
 }
 
-pub(crate) fn parse_task_duration(field: &str, spec: &str) -> Result<Duration> {
+fn parse_task_duration(field: &str, spec: &str) -> Result<Duration> {
     let raw = spec.trim();
     if raw.is_empty() {
         return Err(Error::configuration(format!("{field} must not be empty")));

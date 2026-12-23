@@ -22,6 +22,7 @@ pub mod hook;
 pub mod lockfile;
 pub mod manifest;
 pub mod owners;
+pub mod scoped;
 pub mod secrets;
 pub mod tasks;
 pub mod tools;

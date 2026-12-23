@@ -283,7 +283,7 @@ For CUE Registry publishing, prefer GitHub trusted publishing: enable
 `contributors.#CueRegistryTrustedPublishing`, and grant the release pipeline
 `id-token: write`. The generated workflow runs
 [`cue-labs/registry-login-action`](https://github.com/cue-labs/registry-login-action)
-before `publish.cue`; the task then publishes the module without storing a
+before `publish.cue`; the task then runs `cue mod publish` without storing a
 long-lived CUE Registry token.
 
 ## 5. Prepare a release in one shot
@@ -521,14 +521,11 @@ token that cannot read the tap, fails the release with the HTTP status.
 
 ### Publish the CUE module
 
-`release.backends.cue` configures `cuenv release cue`. It reads the `HEAD`
-commit of the checkout in process, zips its files (so build output and caches
-in the workspace never reach the registry), checks that the module is tidy and
-pushes it to the registry with rscue: no `cue` binary and no subprocess. The
-registry records the commit's id and time as the module's source. Credentials
-are what `cue login` saved (`logins.json` under `CUE_CONFIG_DIR` or the user
-configuration directory), the Docker configuration, or `CUE_REGISTRY` and its
-token variables. A directory whose CUE imports the provider packages cuenv generates for
+`release.backends.cue` configures `cuenv release cue`. It recreates the
+checked-out commit (files, executable bits, tracked symlinks) in a scratch
+repository with one commit and runs `cue mod publish v<version>` there, so
+build output and caches in the workspace never reach the registry. Credentials
+are whatever `cue` finds, such as `cue login` or `CUE_REGISTRY`. A directory whose CUE imports the provider packages cuenv generates for
 infrastructure (`registry.terraform.io/...`, kept in the uncommitted
 `cue.mod/gen`) is left out of the published module: no registry holds those
 packages, so the module would not be tidy. `module`, when
@@ -539,21 +536,9 @@ release: backends: cue: module: "github.com/acme/app"
 ```
 
 ```bash
-cuenv release cue --dry-run   # builds the archive and manifest, publishes nothing
-cuenv release cue --dry-run --files  # also lists the files of the archive
+cuenv release cue --dry-run   # runs `cue mod publish --dry-run`
 cuenv release cue             # publishes v<version>
 ```
-
-The version must have the module's major version: a module path without `@vN`
-is major version v0, so publishing `1.0.0` needs `module: "…@v1"` in
-`cue.mod/module.cue`. `cue mod publish` enforces the same rule.
-
-`--engine cue` (or `CUENV_RELEASE_CUE_ENGINE=cue`) falls back to the previous
-engine for this release: it recreates `HEAD` in a scratch repository with one
-commit and runs `cue mod publish v<version>` there, which needs the `cue`
-binary. `ci.cue-publish-rehearsal` dry-runs both engines on every pull request
-and fails when their archives list different files. The fallback goes away
-once a release has published through the in-process engine.
 
 Backends activate from configuration *and* environment: the GitHub backend
 needs `GITHUB_TOKEN`, and the Homebrew backend needs the token named by its
@@ -593,7 +578,8 @@ do not present it as a finished pipeline.
   and passes its token and tag explicitly. The CUE module is published by
   `cuenv release cue`, the command `ci.cue-publish-rehearsal` dry-runs on every
   pull request, so the real publish and its rehearsal share one code path.
-  `publish.cue` publishes the `HEAD` commit's tree. The tracked tree is preserved, including public `contrib/` packages,
+  `publish.cue` recreates the checked-out commit in a clean scratch repository
+  for CUE. The tracked tree is preserved, including public `contrib/` packages,
   symlinks and tests, except directories whose CUE imports the generated
   `registry.terraform.io/` provider packages (such as `infrastructure/cuenv-dev`):
   those are not tidy and no consumer could load them. `cue mod publish` refuses a module that imports a package

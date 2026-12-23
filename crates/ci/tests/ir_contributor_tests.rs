@@ -209,31 +209,6 @@ fn test_nix_contributor_active_without_nix_runtime() -> Result<(), String> {
 }
 
 #[test]
-fn test_pipeline_job_is_named_by_its_label_and_compiles_to_its_member_tasks() -> Result<(), String>
-{
-    let project = load_example("ci-jobs")?;
-    let pipeline = project
-        .ci
-        .as_ref()
-        .and_then(|ci| ci.pipelines.get("check"))
-        .ok_or("ci-jobs has no `check` pipeline")?;
-    let job = pipeline
-        .tasks
-        .first()
-        .and_then(|entry| entry.as_job())
-        .ok_or("the first entry is not a job")?;
-    assert_eq!(job.name, "quick");
-    assert_eq!(job.timeout_minutes, Some(10));
-    let members: Vec<_> = job.tasks.iter().map(|task| task.task_name()).collect();
-    assert_eq!(members, ["fmt", "lint"]);
-
-    // The compiler sees the tasks, not the job: it runs them like any others.
-    let ir = compile_with_pipeline(project, "check")?;
-    assert_eq!(ir.pipeline.pipeline_tasks, ["fmt", "lint", "test"]);
-    Ok(())
-}
-
-#[test]
 fn test_nix_contributor_absent_without_opt_in() -> Result<(), String> {
     let project = load_example("ci-pipeline")?;
     assert!(project.ci.as_ref().is_some_and(|ci| {

@@ -386,19 +386,15 @@ async fn execute_release_command(
             path,
             dry_run,
             version,
-            engine,
-            listing,
         } => {
             let opts = commands::release::ReleaseCueOptions::new(path.clone())
                 .with_dry_run(*dry_run)
-                .with_version(version.clone())
-                .with_engine(*engine)
-                .with_listing(*listing);
+                .with_version(version.clone());
             match commands::release::execute_release_cue(opts).await {
                 Ok(output) => print_enveloped_output(&output, json_format, EnvelopeField::Result),
                 Err(e) => Err(CliError::eval_with_help(
                     format!("Release cue failed: {e}"),
-                    "Check release.backends.cue in env.cue and the registry login (`cue login` or CUE_REGISTRY); `--engine cue` needs the cue binary",
+                    "Check release.backends.cue in env.cue and that `cue` is installed and logged in",
                 )),
             }
         }

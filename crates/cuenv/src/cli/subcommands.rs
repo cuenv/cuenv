@@ -716,15 +716,6 @@ impl InfrastructureCommands {
     }
 }
 
-/// The program that publishes the CUE module.
-#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CueEngineArg {
-    /// rscue, in process.
-    Rscue,
-    /// The `cue` binary.
-    Cue,
-}
-
 /// Supported secret providers that require setup.
 #[derive(ValueEnum, Clone, Copy, Debug)]
 pub enum SecretsProvider {
@@ -1177,33 +1168,20 @@ pub enum ReleaseCommands {
     /// Publish the project's CUE module to the CUE registry.
     #[command(
         about = "Publish the project's CUE module to the CUE registry",
-        long_about = "Builds the module archive from the checked-out commit and pushes it to \
-                      the registry in process, with the credentials cuenv finds (`cue login`, \
-                      the Docker config, or CUE_REGISTRY). `--engine cue` runs `cue mod publish` \
-                      on a recreation of the commit instead. Configured by release.backends.cue."
+        long_about = "Recreates the checked-out commit in a scratch repository and runs \
+                      `cue mod publish v<version>` there, with the credentials `cue` finds \
+                      (`cue login` or CUE_REGISTRY). Configured by release.backends.cue."
     )]
     Cue {
         /// Path to project root.
         #[arg(long, short = 'p', help = "Path to project root", default_value = ".")]
         path: String,
-        /// Build the archive and manifest, but publish nothing.
-        #[arg(long, help = "Build the archive and manifest, but publish nothing")]
+        /// Run `cue mod publish --dry-run`: nothing is published.
+        #[arg(long, help = "Run `cue mod publish --dry-run`: nothing is published")]
         dry_run: bool,
         /// Version to release (default: from Cargo.toml).
         #[arg(long, help = "Version to release (default: from Cargo.toml)")]
         version: Option<String>,
-        /// The program that publishes the module.
-        #[arg(
-            long,
-            value_enum,
-            default_value = "rscue",
-            env = "CUENV_RELEASE_CUE_ENGINE",
-            help = "The program that publishes the module: rscue (in process) or the cue binary"
-        )]
-        engine: CueEngineArg,
-        /// With --dry-run, list the files of the module archive.
-        #[arg(long, help = "With --dry-run, list the files of the module archive")]
-        files: bool,
     },
     /// Publish the Homebrew formula for a release whose binaries are uploaded.
     #[command(

@@ -43,11 +43,6 @@ pub struct SimpleJobOptions<'job> {
     pub execution: TaskExecution,
     /// How the job should obtain the `cuenv` binary for orchestrated execution.
     pub cuenv_setup: CuenvSetup,
-    /// The tasks a batched job runs, in dependency order. The task the job is
-    /// built for then stands for the job itself (its name, runner, timeout and
-    /// token setting) and each member gets a step of its own. Empty for a job
-    /// that runs one task.
-    pub members: &'job [Task],
 }
 
 impl<'job> SimpleJobOptions<'job> {
@@ -59,16 +54,7 @@ impl<'job> SimpleJobOptions<'job> {
             project_path,
             execution: TaskExecution::Orchestrated,
             cuenv_setup: CuenvSetup::BuildInJob,
-            members: &[],
         }
-    }
-
-    /// Run `members` as the steps of the job, each after the members it
-    /// depends on.
-    #[must_use]
-    pub const fn with_members(mut self, members: &'job [Task]) -> Self {
-        self.members = members;
-        self
     }
 
     /// Set how the job obtains the `cuenv` binary.
@@ -86,7 +72,6 @@ impl<'job> SimpleJobOptions<'job> {
             project_path,
             execution: TaskExecution::Direct,
             cuenv_setup: CuenvSetup::BuildInJob,
-            members: &[],
         }
     }
 }
@@ -351,23 +336,11 @@ impl GitHubActionsEmitter {
         ir: &IntermediateRepresentation,
         task_id: &str,
     ) -> IntermediateRepresentation {
-        Self::ir_for_tasks(ir, &[task_id])
-    }
-
-    /// The IR with the phase tasks a job running `task_ids` takes: those
-    /// without a task filter and those whose filter names one of the tasks.
-    pub(super) fn ir_for_tasks(
-        ir: &IntermediateRepresentation,
-        task_ids: &[&str],
-    ) -> IntermediateRepresentation {
         let mut scoped = ir.clone();
         scoped.tasks.retain(|task| {
             task.phase.is_none()
                 || task.github_task_filter.is_empty()
-                || task
-                    .github_task_filter
-                    .iter()
-                    .any(|id| task_ids.contains(&id.as_str()))
+                || task.github_task_filter.iter().any(|id| id == task_id)
         });
         scoped
     }
@@ -427,14 +400,7 @@ impl GitHubActionsEmitter {
         ir: &IntermediateRepresentation,
         options: &SimpleJobOptions<'_>,
     ) -> Job {
-        let members: Vec<&Task> = if options.members.is_empty() {
-            vec![task]
-        } else {
-            options.members.iter().collect()
-        };
-        let batched = !options.members.is_empty();
-        let member_ids: Vec<&str> = members.iter().map(|member| member.id.as_str()).collect();
-        let scoped_ir = Self::ir_for_tasks(ir, &member_ids);
+        let scoped_ir = Self::ir_for_job(ir, &task.id);
         let ir = &scoped_ir;
         let mut steps = Vec::new();
 
@@ -452,57 +418,50 @@ impl GitHubActionsEmitter {
             steps.push(download_step);
         }
 
-        let mut environment = None;
-        for member in &members {
-            let mut task_step = match options.execution {
-                TaskExecution::Orchestrated => {
-                    let task_command = options.environment.map_or_else(
-                        || format!("cuenv task {} --skip-dependencies", member.id),
-                        |env| format!("cuenv task {} -e {} --skip-dependencies", member.id, env),
-                    );
-                    let mut step = Step::run(task_command).with_name(member.label());
-                    Self::add_github_context_env(&mut step);
-
-                    for (key, value) in &member.env {
-                        step.env.insert(
-                            key.clone(),
-                            crate::workflow::stage_renderer::transform_secret_ref(value),
-                        );
-                    }
-
-                    step
-                }
-                TaskExecution::Direct => {
-                    let mut step = self.stage_renderer().render_task(member);
-                    Self::add_github_context_env(&mut step);
-                    step
-                }
-            };
-
-            if task_step.run.is_some()
-                && let Some(path) = options.project_path
-            {
-                task_step = task_step.with_working_directory(path);
-            }
-
-            for (key, value) in &secret_env_vars {
-                task_step.env.insert(
-                    key.clone(),
-                    crate::workflow::stage_renderer::transform_secret_ref(value),
+        let mut task_step = match options.execution {
+            TaskExecution::Orchestrated => {
+                let task_command = options.environment.map_or_else(
+                    || format!("cuenv task {} --skip-dependencies", task.id),
+                    |env| format!("cuenv task {} -e {} --skip-dependencies", task.id, env),
                 );
-            }
+                let mut step = Step::run(task_command).with_name(task.label());
+                Self::add_github_context_env(&mut step);
 
-            let member_environment = self.task_job_environment(
-                member,
-                ir,
-                (options.execution == TaskExecution::Orchestrated).then_some(&mut task_step),
-            );
-            environment = environment.or(member_environment);
-            if batched {
-                Self::order_batch_step(&mut task_step, member, &members);
+                for (key, value) in &task.env {
+                    step.env.insert(
+                        key.clone(),
+                        crate::workflow::stage_renderer::transform_secret_ref(value),
+                    );
+                }
+
+                step
             }
-            Self::push_task_step_with_custom(&mut steps, member, task_step);
+            TaskExecution::Direct => {
+                let mut step = self.stage_renderer().render_task(task);
+                Self::add_github_context_env(&mut step);
+                step
+            }
+        };
+
+        if task_step.run.is_some()
+            && let Some(path) = options.project_path
+        {
+            task_step = task_step.with_working_directory(path);
         }
+
+        for (key, value) in secret_env_vars {
+            task_step.env.insert(
+                key,
+                crate::workflow::stage_renderer::transform_secret_ref(&value),
+            );
+        }
+
+        let environment = self.task_job_environment(
+            task,
+            ir,
+            (options.execution == TaskExecution::Orchestrated).then_some(&mut task_step),
+        );
+        Self::push_task_step_with_custom(&mut steps, task, task_step);
 
         let orchestrator_outputs: Vec<_> = task
             .outputs
@@ -534,8 +493,8 @@ impl GitHubActionsEmitter {
         }
 
         let mut job = Job {
-            permissions: self.batch_permissions_option(
-                &members,
+            permissions: self.job_permissions_option(
+                task,
                 &Self::emitted_phase_tasks(ir, options.execution, options.cuenv_setup),
             ),
             name: Some(task.id.clone()),
@@ -842,38 +801,6 @@ impl GitHubActionsEmitter {
             .is_some_and(|m| !m.dimensions.is_empty())
     }
 
-    /// Give a batched member's step the id and condition that order it.
-    ///
-    /// A member runs unless the job was cancelled or a member it depends on,
-    /// directly or through other members, failed. One failure therefore does
-    /// not hide the results of members that do not depend on it, a member
-    /// whose dependency failed does not run (`--skip-dependencies` would not
-    /// stop it), and the job still fails. A dependency that was skipped for
-    /// another reason, such as a change lane, does not stop its dependents.
-    fn order_batch_step(step: &mut Step, member: &Task, members: &[&Task]) {
-        step.id = Some(batch_step_id(&member.id));
-        let mut upstream: Vec<&str> = Vec::new();
-        let mut pending: Vec<&str> = member.depends_on.iter().map(String::as_str).collect();
-        while let Some(id) = pending.pop() {
-            if let Some(dependency) = members.iter().find(|m| m.id == id)
-                && !upstream.contains(&id)
-            {
-                upstream.push(id);
-                pending.extend(dependency.depends_on.iter().map(String::as_str));
-            }
-        }
-        upstream.sort_by_key(|id| members.iter().position(|m| m.id == *id));
-        let condition = std::iter::once("!cancelled()".to_string())
-            .chain(
-                upstream
-                    .into_iter()
-                    .map(|id| format!("steps.{}.outcome != 'failure'", batch_step_id(id))),
-            )
-            .collect::<Vec<_>>()
-            .join(" && ");
-        step.if_condition = Some(format!("${{{{ {condition} }}}}"));
-    }
-
     /// Push any `steps.before`, then `task_step` (with its resolved step `id`), then any `steps.after`.
     fn push_task_step_with_custom(steps: &mut Vec<Step>, task: &Task, mut task_step: Step) {
         if task_step.id.is_none() {
@@ -897,9 +824,4 @@ impl GitHubActionsEmitter {
     pub const fn task_has_artifact_downloads(task: &Task) -> bool {
         !task.artifact_downloads.is_empty()
     }
-}
-
-/// The id of the step that runs a member of a batched job.
-pub(super) fn batch_step_id(task_id: &str) -> String {
-    task_id.replace(['.', ' '], "-")
 }

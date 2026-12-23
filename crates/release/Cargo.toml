@@ -17,8 +17,6 @@ workspace = true
 
 [dependencies]
 cuenv-core = { workspace = true }
-rscue-core = { workspace = true }
-rscue-loader = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
@@ -45,6 +43,5 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]
-rscue-loader = { workspace = true, features = ["mock-registry"] }
 proptest = { workspace = true }
 tokio-test = { workspace = true }

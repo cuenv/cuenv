@@ -261,7 +261,7 @@ fn collect_tasks_for_export<'project>(
 
         // Extract task names from pipeline for logging
         let pipeline_task_names: Vec<String> = ci_pipeline
-            .flat_tasks()
+            .tasks
             .iter()
             .map(|t| t.task_name().to_string())
             .collect();

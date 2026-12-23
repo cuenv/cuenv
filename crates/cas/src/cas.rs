@@ -1,6 +1,5 @@
 //! [`Cas`] trait and local on-disk implementation.
 
-use crate::clone_refusals::CloneRefusals;
 use crate::digest::Digest;
 use crate::error::{Error, Result};
 use crate::maintenance::CacheUseGuard;
@@ -196,9 +195,6 @@ pub struct LocalCas {
     coordinated_reads: bool,
     /// Whether a file may be cloned from a blob where the file system can.
     reflinks: bool,
-    /// The device pairs known not to clone, so a tree restored onto one is
-    /// copied without asking each file.
-    refusals: CloneRefusals,
 }
 
 impl LocalCas {
@@ -217,7 +213,6 @@ impl LocalCas {
             root,
             coordinated_reads: true,
             reflinks: true,
-            refusals: CloneRefusals::default(),
         })
     }
 
@@ -236,7 +231,6 @@ impl LocalCas {
             root: root.to_path_buf(),
             coordinated_reads: false,
             reflinks: false,
-            refusals: CloneRefusals::default(),
         }
     }
 
@@ -346,59 +340,33 @@ impl LocalCas {
         Ok(false)
     }
 
-    /// Whether a clone of `blob` into `destination` is worth trying: cloning
-    /// is on, and the file system has not refused it before.
-    fn may_clone(&self, blob: &Path, destination: &Path) -> bool {
-        self.reflinks && !self.refusals.refused(blob, destination)
-    }
-
     /// Give `destination` a copy of `blob` that shares its blocks, where the
-    /// file system can (a reflink, on btrfs and xfs; `clonefile`, on APFS), and
-    /// say whether it did. The copy is its own file: writing to it leaves the
-    /// blob alone. When it did not, nothing was left at `destination`, and a
-    /// file system that cannot is remembered, so the next file is not asked.
-    fn clone_file(&self, blob: &Path, destination: &Path) -> bool {
-        match Self::clone_blocks(blob, destination) {
-            Ok(()) => true,
-            Err(error) => {
-                self.refusals.note(blob, destination, &error);
-                false
-            }
-        }
-    }
-
+    /// file system can (a reflink, on btrfs and xfs). The copy is its own file:
+    /// writing to it leaves the blob alone. `false` when it cannot, in which
+    /// case nothing was left at `destination`.
     #[cfg(target_os = "linux")]
-    fn clone_blocks(blob: &Path, destination: &Path) -> io::Result<()> {
-        let source = fs::File::open(blob)?;
-        let target = fs::OpenOptions::new()
+    fn clone_blocks(blob: &Path, destination: &Path) -> bool {
+        let Ok(source) = fs::File::open(blob) else {
+            return false;
+        };
+        let Ok(target) = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(destination)?;
-        if let Err(errno) = rustix::fs::ioctl_ficlone(&target, &source) {
-            drop(target);
-            let _ = fs::remove_file(destination);
-            return Err(errno.into());
+            .open(destination)
+        else {
+            return false;
+        };
+        if rustix::fs::ioctl_ficlone(&target, &source).is_ok() {
+            return true;
         }
-        Ok(())
+        drop(target);
+        let _ = fs::remove_file(destination);
+        false
     }
 
-    /// `clonefile` on APFS: the destination must not exist, and a failure
-    /// leaves nothing behind.
-    #[cfg(target_os = "macos")]
-    fn clone_blocks(blob: &Path, destination: &Path) -> io::Result<()> {
-        let source = fs::File::open(blob)?;
-        rustix::fs::fclonefileat(
-            &source,
-            rustix::fs::CWD,
-            destination,
-            rustix::fs::CloneFlags::empty(),
-        )?;
-        Ok(())
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    fn clone_blocks(_blob: &Path, _destination: &Path) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
+    #[cfg(not(target_os = "linux"))]
+    fn clone_blocks(_blob: &Path, _destination: &Path) -> bool {
+        false
     }
 
     /// Give `destination` a second name for the blob at `blob`, which nothing
@@ -475,10 +443,7 @@ impl Cas for LocalCas {
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|e| Error::io(e, parent, "create_dir_all"))?;
         }
-        if self.may_clone(&src, destination)
-            && Self::trusted(&src, digest)?
-            && self.clone_file(&src, destination)
-        {
+        if self.reflinks && Self::trusted(&src, digest)? && Self::clone_blocks(&src, destination) {
             return Self::make_writable(destination);
         }
         fs::copy(&src, destination).map_err(|e| Error::io(e, destination, "copy"))?;
@@ -502,7 +467,7 @@ impl Cas for LocalCas {
         // A blob whose size is not its digest's is not shared: the copy below
         // reads it and says what is wrong.
         if metadata.len() == digest.size_bytes && Self::trusted(&src, digest)? {
-            if self.may_clone(&src, destination) && self.clone_file(&src, destination) {
+            if self.reflinks && Self::clone_blocks(&src, destination) {
                 Self::make_writable(destination)?;
                 return Ok(Staged::Copied);
             }
@@ -609,7 +574,7 @@ pub mod tests_support {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn cloning_a_blob_makes_an_independent_file_or_leaves_nothing() {
         use std::os::unix::fs::MetadataExt;
@@ -620,7 +585,7 @@ mod tests {
         let blob = cas.blob_path(&digest).unwrap();
         let clone = out.path().join("clone");
 
-        if super::LocalCas::clone_blocks(&blob, &clone).is_ok() {
+        if super::LocalCas::clone_blocks(&blob, &clone) {
             assert_eq!(std::fs::read(&clone).unwrap(), b"blocks");
             assert_ne!(
                 std::fs::metadata(&clone).unwrap().ino(),
@@ -662,36 +627,12 @@ mod tests {
         // Not just a copy: the blocks are shared, so cloning cost no I/O.
         let clone = dir.path().join("clone");
         assert!(
-            super::LocalCas::clone_blocks(&blob, &clone).is_ok(),
+            super::LocalCas::clone_blocks(&blob, &clone),
             "the file system refused to clone"
         );
         std::fs::write(&clone, b"changed").unwrap();
         assert_eq!(std::fs::read(&blob).unwrap().len(), 1 << 20);
         assert!(super::Cas::get(&cas, &digest).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn a_pair_of_devices_that_refused_is_not_asked_again() {
-        let store = tempfile::TempDir::new().unwrap();
-        let out = tempfile::TempDir::new().unwrap();
-        let cas = super::LocalCas::open(store.path()).unwrap();
-        let digest = super::Cas::put_bytes(&cas, b"refused").await.unwrap();
-        let blob = cas.blob_path(&digest).unwrap();
-        let destination = out.path().join("file");
-        assert!(cas.may_clone(&blob, &destination));
-
-        cas.refusals.note(
-            &blob,
-            &destination,
-            &std::io::Error::from(std::io::ErrorKind::Unsupported),
-        );
-
-        assert!(!cas.may_clone(&blob, &destination));
-        // The restore is a plain copy, with the same bytes.
-        super::Cas::get_to_file(&cas, &digest, &destination)
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read(&destination).unwrap(), b"refused");
     }
 
     #[tokio::test]

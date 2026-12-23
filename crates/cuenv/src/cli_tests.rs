@@ -1039,7 +1039,6 @@ fn test_commands_package_method() {
         affected: false,
         from: None,
         events_socket: None,
-        output_style: None,
         run_id: None,
         task_args: vec![],
     };

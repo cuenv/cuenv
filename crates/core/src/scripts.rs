@@ -182,9 +182,8 @@ struct ScriptEntry {
 }
 
 /// Fields of a script entry a task takes over unchanged.
-const TASK_FIELDS: [&str; 9] = [
+const TASK_FIELDS: [&str; 8] = [
     "params",
-    "outputStyle",
     "dependsOn",
     "hermetic",
     "inputs",

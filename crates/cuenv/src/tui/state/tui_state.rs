@@ -348,7 +348,6 @@ impl TuiState {
             TaskEvent::CacheMiss { .. }
             | TaskEvent::CacheSkipped { .. }
             | TaskEvent::Queued { .. }
-            | TaskEvent::Waiting { .. }
             | TaskEvent::Retrying { .. }
             | TaskEvent::GroupStarted { .. }
             | TaskEvent::GroupCompleted { .. } => {}

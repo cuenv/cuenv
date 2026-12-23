@@ -1,20 +1,15 @@
 //! CUE registry backend: publish the module of the checked-out commit.
 //!
-//! Two engines publish the module. The default builds the archive from the
-//! `HEAD` commit and pushes it in process with rscue (`cue_rscue.rs`), with no
-//! `cue` binary and no subprocess. The fallback, [`CueEngine::Cue`], runs
-//! `cue mod publish`, which publishes the tracked files of a clean git
-//! checkout: a release runs in a workspace that holds build output and caches,
-//! so that engine first recreates `HEAD` exactly (files, executable bits and
-//! tracked symlinks) in a scratch directory with its own one-commit
-//! repository and publishes from there. The repository is read and written in
-//! process; the only subprocess is `cue`, which the user asked cuenv to run.
+//! `cue mod publish` publishes the tracked files of a clean git checkout. A
+//! release runs in a workspace that holds build output and caches, so the
+//! backend first recreates `HEAD` exactly (files, executable bits and tracked
+//! symlinks) in a scratch directory with its own one-commit repository and
+//! publishes from there. The repository is read and written in process; the
+//! only subprocess is `cue`, which the user asked cuenv to run.
 //!
-//! Authentication is the same for both: `cue login` under the caller's home
-//! directory (`logins.json`), the Docker config, or `CUE_REGISTRY` and its
-//! token variables.
+//! Authentication is whatever `cue` finds: `cue login` under the caller's
+//! home directory or `CUE_REGISTRY` and its token variables.
 
-use super::cue_rscue::{self, RscuePublish};
 use super::{BackendContext, PublishResult, ReleaseBackend};
 use crate::artifact::PackagedArtifact;
 use crate::error::{Error, Result};
@@ -29,26 +24,6 @@ use std::process::Command;
 
 const BACKEND: &str = "CUE registry";
 
-/// The program that publishes the module.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum CueEngine {
-    /// rscue, in process.
-    #[default]
-    Rscue,
-    /// The `cue` binary, kept as a fallback for one release.
-    Cue,
-}
-
-/// Whether a dry run lists the files of the module archive.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum FileListing {
-    /// Report the number of files only.
-    #[default]
-    Count,
-    /// Report every file of the archive after the summary.
-    Paths,
-}
-
 /// Settings of the CUE registry backend.
 #[derive(Debug, Clone)]
 pub struct CueRegistryConfig {
@@ -56,10 +31,6 @@ pub struct CueRegistryConfig {
     pub root: PathBuf,
     /// Module path the checkout must declare, when the project pins one.
     pub module: Option<String>,
-    /// The program that publishes the module.
-    pub engine: CueEngine,
-    /// What a dry run reports about the archive.
-    pub listing: FileListing,
 }
 
 impl CueRegistryConfig {
@@ -69,23 +40,7 @@ impl CueRegistryConfig {
         Self {
             root: root.into(),
             module: None,
-            engine: CueEngine::default(),
-            listing: FileListing::default(),
         }
-    }
-
-    /// Publishes with this engine.
-    #[must_use]
-    pub const fn with_engine(mut self, engine: CueEngine) -> Self {
-        self.engine = engine;
-        self
-    }
-
-    /// Chooses what a dry run reports about the archive.
-    #[must_use]
-    pub const fn with_listing(mut self, listing: FileListing) -> Self {
-        self.listing = listing;
-        self
     }
 
     /// Requires `cue.mod/module.cue` to declare this module path.
@@ -96,7 +51,7 @@ impl CueRegistryConfig {
     }
 }
 
-/// Publishes a CUE module to the registry.
+/// Publishes a CUE module with `cue mod publish`.
 #[derive(Debug, Clone)]
 pub struct CueRegistryBackend {
     config: CueRegistryConfig,
@@ -132,65 +87,24 @@ impl CueRegistryBackend {
             .prefix("cuenv-cue-publish-")
             .tempdir()
             .map_err(|e| backend_error(format!("Cannot create a scratch directory: {e}")))?;
-        let version = Self::module_version(&ctx.version);
-        let (files, listed) = match self.config.engine {
-            CueEngine::Rscue => {
-                tracing::info!("Publishing the CUE module with rscue");
-                let registry = cue_rscue::registry_from_env()?;
-                let published = cue_rscue::publish(&RscuePublish {
-                    root: &self.config.root,
-                    scratch: scratch.path(),
-                    version: &version,
-                    dry_run: ctx.dry_run,
-                    registry: &registry,
-                })?;
-                (published.files.len(), Some(published.files))
-            }
-            CueEngine::Cue => {
-                tracing::info!("Publishing the CUE module with the cue binary");
-                self.publish_with_cue(ctx, scratch.path(), &version)?
-            }
-        };
-        let summary = format!("{declared} {version} ({files} files)");
-        let message = match (&listed, self.config.listing) {
-            (Some(paths), FileListing::Paths) if ctx.dry_run.is_dry_run() => {
-                format!("{summary}\n{}", paths.join("\n"))
-            }
-            _ => summary,
+        let tree = scratch.path().join("module");
+        let cache = scratch.path().join("cache");
+        fs::create_dir_all(&cache)
+            .map_err(|e| backend_error(format!("Cannot create the CUE cache: {e}")))?;
+        let files = recreate_head(&self.config.root, &tree)?;
+
+        let (version, stdout) = run_cue(ctx, &tree, &cache)?;
+        let summary = format!("{declared} {version} ({files} tracked files)");
+        let message = if stdout.is_empty() {
+            summary
+        } else {
+            format!("{summary}: {stdout}")
         };
         Ok(if ctx.dry_run.is_dry_run() {
             PublishResult::dry_run(BACKEND, format!("Would publish {message}"))
         } else {
             PublishResult::success(BACKEND, format!("Published {message}"))
         })
-    }
-
-    /// Runs `cue mod publish` on a recreation of `HEAD`; returns the number of
-    /// files and, for a dry run, their paths.
-    fn publish_with_cue(
-        &self,
-        ctx: &BackendContext,
-        scratch: &Path,
-        version: &str,
-    ) -> Result<(usize, Option<Vec<String>>)> {
-        let tree = scratch.join("module");
-        let cache = scratch.join("cache");
-        fs::create_dir_all(&cache)
-            .map_err(|e| backend_error(format!("Cannot create the CUE cache: {e}")))?;
-        let tracked = recreate_head(&self.config.root, &tree)?;
-        // `--json` is a dry run that also prints the archive, so a dry run
-        // reports the same file count as the in-process engine.
-        let stdout = run_cue(&CueRun {
-            version,
-            tree: &tree,
-            cache: &cache,
-            dry_run: ctx.dry_run,
-        })?;
-        if !ctx.dry_run.is_dry_run() {
-            return Ok((tracked, None));
-        }
-        let files = listed_files(&stdout)?;
-        Ok((files.len(), Some(files)))
     }
 }
 
@@ -214,27 +128,19 @@ impl ReleaseBackend for CueRegistryBackend {
     }
 }
 
-/// What `cue mod publish` is asked to do.
-struct CueRun<'a> {
-    version: &'a str,
-    tree: &'a Path,
-    cache: &'a Path,
-    dry_run: cuenv_core::DryRun,
-}
-
-/// Runs `cue mod publish` in the scratch tree; returns what cue printed.
-fn run_cue(run: &CueRun<'_>) -> Result<String> {
+/// Runs `cue mod publish` in `tree`; returns the version and cue's output.
+fn run_cue(ctx: &BackendContext, tree: &Path, cache: &Path) -> Result<(String, String)> {
+    let version = CueRegistryBackend::module_version(&ctx.version);
     let mut command = Command::new("cue");
     command.args(["mod", "publish"]);
-    if run.dry_run.is_dry_run() {
-        // Prints the archive as JSON; cue treats that as a dry run.
-        command.arg("--json");
+    if ctx.dry_run.is_dry_run() {
+        command.arg("--dry-run");
     }
     let output = command
-        .arg(run.version)
-        .current_dir(run.tree)
-        .env("CUE_CACHE_DIR", run.cache.join("cue"))
-        .env("XDG_CACHE_HOME", run.cache)
+        .arg(&version)
+        .current_dir(tree)
+        .env("CUE_CACHE_DIR", cache.join("cue"))
+        .env("XDG_CACHE_HOME", cache)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
@@ -247,29 +153,16 @@ fn run_cue(run: &CueRun<'_>) -> Result<String> {
         })?;
     if !output.status.success() {
         return Err(backend_error(format!(
-            "`cue mod publish {}` failed: {}{}",
-            run.version,
+            "`cue mod publish {version}` failed: {}{}",
             String::from_utf8_lossy(&output.stdout).trim(),
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
 
-/// The `files` of the JSON `cue mod publish --json` prints.
-fn listed_files(json: &str) -> Result<Vec<String>> {
-    let value: serde_json::Value = serde_json::from_str(json)
-        .map_err(|e| backend_error(format!("`cue mod publish --json` printed no JSON: {e}")))?;
-    value
-        .get("files")
-        .and_then(serde_json::Value::as_array)
-        .map(|files| {
-            files
-                .iter()
-                .filter_map(|file| file.as_str().map(str::to_string))
-                .collect()
-        })
-        .ok_or_else(|| backend_error("`cue mod publish --json` listed no files".to_string()))
+    Ok((
+        version,
+        String::from_utf8_lossy(&output.stdout).trim().to_string(),
+    ))
 }
 
 fn backend_error(message: String) -> Error {
@@ -299,8 +192,16 @@ fn declared_module(module_cue: &Path) -> Result<String> {
 /// Returns the number of files written.
 pub(crate) fn recreate_head(root: &Path, dest: &Path) -> Result<usize> {
     let git_error = |what: &str, e: &dyn std::fmt::Display| Error::git(format!("{what}: {e}"));
-    let snapshot = read_head(root)?;
-    write_files(dest, &snapshot.files)?;
+    let source = gix::open(root).map_err(|e| git_error("Cannot open the repository", &e))?;
+    let head = source
+        .head_commit()
+        .map_err(|e| git_error("Cannot read HEAD", &e))?;
+    let tree = head
+        .tree()
+        .map_err(|e| git_error("Cannot read the HEAD tree", &e))?;
+    let files = head_files(&source, &tree)?;
+
+    fs::create_dir_all(dest).map_err(|e| git_error("Cannot create the module directory", &e))?;
     let mut target = gix::init(dest).map_err(|e| git_error("Cannot create a repository", &e))?;
     {
         let mut config = target.config_snapshot_mut();
@@ -313,61 +214,20 @@ pub(crate) fn recreate_head(root: &Path, dest: &Path) -> Result<usize> {
     let mut editor = target
         .edit_tree(target.empty_tree().id)
         .map_err(|e| git_error("Cannot start a tree", &e))?;
-    for file in &snapshot.files {
+
+    for (path, kind, data) in &files {
+        let relative = gix::path::from_bstr(path.as_bstr())
+            .map_err(|e| git_error("Cannot use a path of HEAD", &e))?;
+        write_entry(&dest.join(relative), *kind, data)?;
         let blob = target
-            .write_blob(&file.data)
+            .write_blob(data)
             .map_err(|e| git_error("Cannot store a file", &e))?;
         editor
-            .upsert(file.path.clone(), file.kind, blob)
+            .upsert(path.clone(), *kind, blob)
             .map_err(|e| git_error("Cannot add a file to the tree", &e))?;
     }
     commit_tree(&target, editor)?;
-    Ok(snapshot.files.len())
-}
-
-/// The `HEAD` commit of a checkout: what a module is published from.
-pub(super) struct HeadSnapshot {
-    /// The files of the module (see [`head_files`]).
-    pub files: Vec<HeadFile>,
-    /// The commit id, in hex.
-    pub commit: String,
-    /// The commit time in seconds since the Unix epoch.
-    pub commit_seconds: i64,
-    /// The commit's UTC offset in seconds, east of UTC.
-    pub commit_offset: i32,
-}
-
-/// Reads the `HEAD` commit of the repository at `root` in process.
-pub(super) fn read_head(root: &Path) -> Result<HeadSnapshot> {
-    let git_error = |what: &str, e: &dyn std::fmt::Display| Error::git(format!("{what}: {e}"));
-    let source = gix::open(root).map_err(|e| git_error("Cannot open the repository", &e))?;
-    let head = source
-        .head_commit()
-        .map_err(|e| git_error("Cannot read HEAD", &e))?;
-    let tree = head
-        .tree()
-        .map_err(|e| git_error("Cannot read the HEAD tree", &e))?;
-    let time = head
-        .time()
-        .map_err(|e| git_error("Cannot read the HEAD commit time", &e))?;
-    Ok(HeadSnapshot {
-        files: head_files(&source, &tree)?,
-        commit: head.id().to_string(),
-        commit_seconds: time.seconds,
-        commit_offset: time.offset,
-    })
-}
-
-/// Writes `files` under `dest`: contents, executable bits and symlinks.
-pub(super) fn write_files(dest: &Path, files: &[HeadFile]) -> Result<()> {
-    let git_error = |what: &str, e: &dyn std::fmt::Display| Error::git(format!("{what}: {e}"));
-    fs::create_dir_all(dest).map_err(|e| git_error("Cannot create the module directory", &e))?;
-    for file in files {
-        let relative = gix::path::from_bstr(file.path.as_bstr())
-            .map_err(|e| git_error("Cannot use a path of HEAD", &e))?;
-        write_entry(&dest.join(relative), file.kind, &file.data)?;
-    }
-    Ok(())
+    Ok(files.len())
 }
 
 /// What the registry cannot hold: CUE written against the provider packages
@@ -376,18 +236,7 @@ pub(super) fn write_files(dest: &Path, files: &[HeadFile]) -> Result<()> {
 const GENERATED_IMPORT: &[u8] = b"\"registry.terraform.io/";
 
 /// A file of the `HEAD` tree: its path, kind and content.
-pub(super) struct HeadFile {
-    path: gix::bstr::BString,
-    kind: EntryKind,
-    data: Vec<u8>,
-}
-
-impl HeadFile {
-    /// The path within the module, with `/` separators.
-    pub(super) fn path(&self) -> String {
-        self.path.to_str_lossy().into_owned()
-    }
-}
+type HeadFile = (gix::bstr::BString, EntryKind, Vec<u8>);
 
 /// The files of the `HEAD` tree: regular files and symlinks, minus every
 /// file in a directory that holds CUE importing a generated provider package.
@@ -409,26 +258,21 @@ fn head_files(source: &gix::Repository, tree: &gix::Tree<'_>) -> Result<Vec<Head
             .map_err(|e| git_error("Cannot read a file of HEAD", &e))?
             .data
             .clone();
-        files.push(HeadFile {
-            path: entry.filepath,
-            kind,
-            data,
-        });
+        files.push((entry.filepath, kind, data));
     }
 
     let excluded: BTreeSet<Vec<u8>> = files
         .iter()
-        .filter(|file| {
-            file.kind != EntryKind::Link
-                && file.path.ends_with(b".cue")
-                && file
-                    .data
+        .filter(|(path, kind, data)| {
+            *kind != EntryKind::Link
+                && path.ends_with(b".cue")
+                && data
                     .windows(GENERATED_IMPORT.len())
                     .any(|window| window == GENERATED_IMPORT)
         })
-        .map(|file| directory_of(&file.path).to_vec())
+        .map(|(path, ..)| directory_of(path).to_vec())
         .collect();
-    files.retain(|file| !excluded.contains(directory_of(&file.path)));
+    files.retain(|(path, ..)| !excluded.contains(directory_of(path)));
     Ok(files)
 }
 

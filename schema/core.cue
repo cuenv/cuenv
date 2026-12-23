@@ -13,6 +13,12 @@ package schema
 	group?: string
 	config?: {#Config}
 	env?: {#Env}
+	// The project's variables. A dictionary: nothing in it reaches a process
+	// until a task, script, service, `exec` command, `shell` or the
+	// infrastructure engine names it in its own `env` (see #Scoped).
+	vars?: [string]: #Var
+	// The environments `-e` may select and a #Scoped value may name.
+	environments?: [!~"^(default|cuenvScopedVar)$"]: {}
 	// Named contexts, selected automatically for each invocation.
 	// `env.context.<name>` overrides variables while the context is active.
 	contexts?: [string]: {#When} | {#TaskFilter}
@@ -80,4 +86,22 @@ package schema
 	codegen?: {#Codegen}
 	// Infrastructure managed through Terraform provider plugins.
 	infrastructure?: {#Infrastructure}
+	// What `cuenv exec -- COMMAND` receives, by the command as typed.
+	exec?: [string]: {env?: [string]: #EnvironmentVariable}
+	// What `cuenv shell` and the shell integration receive.
+	shell?: {env?: [string]: #EnvironmentVariable}
+	// A #Scoped key must name a declared environment or context, so a
+	// misspelling fails `cue export` instead of silently using `default`.
+	vars?: [string]: #Var
+	environments?: [!~"^(default|cuenvScopedVar)$"]: {}
+	contexts?: [string]: {#When} | {#TaskFilter}
+	_cuenvScopeCheck: {
+		if vars != _|_ {
+			for n, v in vars if (v & {cuenvScopedVar: true, ...}) != _|_ {
+				for k, _ in v if k != "default" && k != "cuenvScopedVar" && environments[k] == _|_ && contexts[k] == _|_ {
+					(n): (k): error("vars.\(n): `\(k)` is not a declared environment or context")
+				}
+			}
+		}
+	}
 }

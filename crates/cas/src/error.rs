@@ -32,14 +32,6 @@ pub enum Error {
         message: String,
     },
 
-    /// Another process holds the cache lock in a way that excludes this one.
-    #[error("local cache is busy ({reason}). Retry after it finishes.")]
-    #[diagnostic(code(cuenv::cas::busy))]
-    Busy {
-        /// What the other process is doing.
-        reason: String,
-    },
-
     /// Requested digest was not present in the store.
     #[error("digest not found in CAS: {digest}")]
     #[diagnostic(

@@ -19,9 +19,7 @@
 //! any cuenv data structures.
 
 pub mod action_cache;
-pub mod budget;
 pub mod cas;
-pub mod clone_refusals;
 pub mod digest;
 pub mod error;
 pub mod inspect;
@@ -36,7 +34,6 @@ pub mod shared;
 
 pub use action_cache::{ActionCache, CacheSource, LocalActionCache};
 pub use cas::{Cas, LocalCas, Staged};
-pub use clone_refusals::CloneRefusals;
 pub use digest::{Digest, canonical_bytes, digest_of};
 pub use error::{Error, Result};
 pub use inspect::{
@@ -46,8 +43,8 @@ pub use inspect::{
 pub use integrity::{missing_blobs, missing_top_level_blobs, referenced_blobs};
 pub use links::{LinkPolicy, LinkSite};
 pub use maintenance::{
-    CacheStats, CorruptBlob, DEFAULT_GC_GRACE_WINDOW, GcOptions, GcReport, GcStop,
-    InvalidActionEntry, PruneOptions, RepairReport, VerifyReport,
+    CacheStats, CorruptBlob, DEFAULT_GC_GRACE_WINDOW, GcOptions, GcReport, InvalidActionEntry,
+    PruneOptions, RepairReport, VerifyReport,
 };
 pub use merkle::{
     BuiltTree, StagedTree, TreeStore, WrittenLink, build_input_tree, build_output_tree,

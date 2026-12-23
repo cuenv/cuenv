@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::tasks::TaskNode;
@@ -315,51 +314,12 @@ pub struct MatrixTask {
     pub params: Option<BTreeMap<String, String>>,
 }
 
-/// The `type` of a [`PipelineJob`]: always `"job"`.
-///
-/// It is what tells a job from a task in a pipeline's task list.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum PipelineJobKind {
-    /// A batch of tasks that share one job.
-    #[serde(rename = "job")]
-    Job,
-}
-
-/// Several tasks that run as the steps of one job in an expanded pipeline.
-///
-/// Declared under a pipeline's `jobs` and listed in its `tasks` like a task.
-/// Each member keeps its own step, so it is reported on its own; the job pays
-/// for checkout and setup once. Only providers that emit a job per task take
-/// jobs.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct PipelineJob {
-    /// Always `"job"`.
-    #[serde(rename = "type")]
-    pub kind: PipelineJobKind,
-    /// The job's name, the label it is declared under.
-    #[serde(rename = "_name")]
-    pub name: String,
-    /// The tasks that run in the job. A group stands for its tasks.
-    pub tasks: Vec<TaskRef>,
-    /// Runner label(s) of the job.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runner: Option<StringOrVec>,
-    /// Job timeout in minutes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_minutes: Option<u32>,
-}
-
 /// Pipeline task reference - either a direct task reference or a matrix task
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum PipelineTask {
-    /// Several tasks that share one job.
-    /// Note: Job must come first: its `type` is what keeps it from `Simple`,
-    /// which takes any object with a `_name`.
-    Job(PipelineJob),
     /// Matrix task with dimensions and optional artifacts/params
-    /// Note: Matrix must come before Simple because it has more specific fields
+    /// Note: Matrix must come first in untagged enum because it has more specific fields
     Matrix(MatrixTask),
     /// Simple task reference (enriched CUE ref with _name)
     /// Note: Simple must come before Node because TaskRef requires _name field
@@ -378,7 +338,6 @@ impl PipelineTask {
     #[must_use]
     pub fn task_name(&self) -> &str {
         match self {
-            Self::Job(job) => &job.name,
             Self::Matrix(matrix) => matrix.task.task_name(),
             Self::Simple(task_ref) => task_ref.task_name(),
             Self::Node(node) => Self::extract_task_name_from_node(node),
@@ -413,7 +372,7 @@ impl PipelineTask {
     #[must_use]
     pub fn child_task_names(&self) -> Vec<&str> {
         match self {
-            Self::Job(_) | Self::Matrix(_) | Self::Simple(_) => vec![],
+            Self::Matrix(_) | Self::Simple(_) => vec![],
             Self::Node(node) => Self::extract_child_names_from_node(node),
         }
     }
@@ -449,7 +408,7 @@ impl PipelineTask {
     #[must_use]
     pub fn has_matrix_dimensions(&self) -> bool {
         match self {
-            Self::Job(_) | Self::Simple(_) | Self::Node(_) => false,
+            Self::Simple(_) | Self::Node(_) => false,
             Self::Matrix(m) => !m.matrix.is_empty(),
         }
     }
@@ -458,7 +417,7 @@ impl PipelineTask {
     #[must_use]
     pub fn matrix(&self) -> Option<&BTreeMap<String, Vec<String>>> {
         match self {
-            Self::Job(_) | Self::Simple(_) | Self::Node(_) => None,
+            Self::Simple(_) | Self::Node(_) => None,
             Self::Matrix(m) => Some(&m.matrix),
         }
     }
@@ -468,7 +427,7 @@ impl PipelineTask {
     pub fn as_node(&self) -> Option<&TaskNode> {
         match self {
             Self::Node(node) => Some(node),
-            Self::Job(_) | Self::Matrix(_) | Self::Simple(_) => None,
+            Self::Matrix(_) | Self::Simple(_) => None,
         }
     }
 
@@ -476,47 +435,6 @@ impl PipelineTask {
     #[must_use]
     pub fn is_simple(&self) -> bool {
         matches!(self, Self::Simple(_))
-    }
-
-    /// The job, if this entry is a batch of tasks that share one job.
-    #[must_use]
-    pub fn as_job(&self) -> Option<&PipelineJob> {
-        match self {
-            Self::Job(job) => Some(job),
-            Self::Matrix(_) | Self::Simple(_) | Self::Node(_) => None,
-        }
-    }
-}
-
-impl Pipeline {
-    /// The pipeline's tasks with each job replaced by the tasks it runs.
-    ///
-    /// A job is how a workflow groups tasks, not something that runs: every
-    /// consumer but the workflow emitter wants the tasks themselves.
-    #[must_use]
-    pub fn flat_tasks(&self) -> Cow<'_, [PipelineTask]> {
-        if self.tasks.iter().all(|task| task.as_job().is_none()) {
-            return Cow::Borrowed(&self.tasks);
-        }
-        Cow::Owned(
-            self.tasks
-                .iter()
-                .flat_map(|task| match task.as_job() {
-                    Some(job) => job
-                        .tasks
-                        .iter()
-                        .cloned()
-                        .map(PipelineTask::Simple)
-                        .collect(),
-                    None => vec![task.clone()],
-                })
-                .collect(),
-        )
-    }
-
-    /// The jobs listed in the pipeline's tasks, in order.
-    pub fn jobs(&self) -> impl Iterator<Item = &PipelineJob> {
-        self.tasks.iter().filter_map(PipelineTask::as_job)
     }
 }
 

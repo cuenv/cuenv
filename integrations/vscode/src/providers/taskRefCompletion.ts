@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 import { CuenvClient } from '../client';
-import { taskDescription } from '../taskModel';
 import { CuenvTask, WorkspaceTask } from '../types';
 
 /**
@@ -201,7 +200,7 @@ export class TaskRefCompletionProvider implements vscode.CompletionItemProvider 
                         : vscode.CompletionItemKind.Function
                 );
                 item.detail = task.is_group ? '(task group)' : '(task)';
-                item.documentation = taskDescription(task) || `Local task: ${task.name}`;
+                item.documentation = task.description || `Local task: ${task.name}`;
                 item.sortText = '0' + task.name; // Local tasks sort first
                 items.push(item);
             }

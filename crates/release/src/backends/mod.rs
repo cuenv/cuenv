@@ -48,9 +48,8 @@
 //! ```
 
 pub mod cue;
-mod cue_rscue;
 
-pub use cue::{CueEngine, CueRegistryBackend, CueRegistryConfig, FileListing};
+pub use cue::{CueRegistryBackend, CueRegistryConfig};
 
 use crate::artifact::PackagedArtifact;
 use crate::error::Result;

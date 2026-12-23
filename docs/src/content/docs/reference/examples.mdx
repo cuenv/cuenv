@@ -168,17 +168,6 @@ Groups, sequences, params, and caching are real. `timeout`, `retry`,
 `continueOnError`, and group `maxConcurrency` carry limitations — see
 [status](/reference/schema/status/) and [Run tasks](/how-to/run-tasks/).
 
-## Task output style
-
-[`examples/task-output-style`](https://github.com/cuenv/cuenv/tree/main/examples/task-output-style)
-sets `outputStyle` per task: `buffer` prints a task's output together when it
-ends, `onFailure` only when it fails, and the default streams it.
-
-```bash
-cuenv task build --path examples/task-output-style --package examples
-cuenv task lint --path examples/task-output-style --package examples --output-style buffer
-```
-
 ## Task output references
 
 [`examples/task-output-ref`](https://github.com/cuenv/cuenv/tree/main/examples/task-output-ref)

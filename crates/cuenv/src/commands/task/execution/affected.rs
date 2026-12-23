@@ -8,7 +8,6 @@ use cuenv_ci::affected::{AffectedProjects, ChangedInputs, CheckoutAnchors, Check
 use cuenv_ci::configuration::{ConfigurationSources, ProjectInstance};
 use cuenv_ci::provider::{CIProvider, ChangedFiles, LocalProvider};
 use cuenv_core::Result;
-use cuenv_task_exec::ChangeScope;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -28,7 +27,13 @@ pub(super) async fn filter_affected_candidates(
         return Ok(candidates);
     }
 
-    let changes = compare(from).await?;
+    let provider = match from {
+        Some(base_ref) => LocalProvider::with_base_ref(base_ref.to_string()),
+        None => LocalProvider::detect()
+            .ok_or_else(|| cuenv_core::Error::configuration("local VCS provider unavailable"))?,
+    };
+
+    let changes = provider.changed_files().await?;
     let changed_files = match changes {
         ChangedFiles::Compared(files) => files,
         ChangedFiles::NoBase(why) => {
@@ -42,33 +47,6 @@ pub(super) async fn filter_affected_candidates(
         context,
         &changed_files,
     ))
-}
-
-/// Compares the working tree with `from` (or with `HEAD` without one).
-async fn compare(from: Option<&str>) -> Result<ChangedFiles> {
-    let provider = match from {
-        Some(base_ref) => LocalProvider::with_base_ref(base_ref.to_string()),
-        None => LocalProvider::detect()
-            .ok_or_else(|| cuenv_core::Error::configuration("local VCS provider unavailable"))?,
-    };
-    provider.changed_files().await
-}
-
-/// The files `--affected` compared, for tasks whose arguments take them
-/// (`schema.#ChangedFiles`).
-///
-/// A run with no base to compare with, or a project outside the checkout,
-/// has nothing to narrow the files by, so such an argument lists every input
-/// the filter matches. `filter_affected_candidates` has already said so.
-pub(super) async fn changed_scope(
-    context: &TaskExecutionContext,
-    from: Option<&str>,
-) -> Result<ChangeScope> {
-    let ChangedFiles::Compared(files) = compare(from).await? else {
-        return Ok(ChangeScope::Unknown);
-    };
-    let frame = CheckoutFrame::around(&context.project_root);
-    Ok(ChangeScope::compared(frame.root(), files))
 }
 
 /// Pure filtering helper given an already-resolved list of checkout-relative

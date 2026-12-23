@@ -119,20 +119,6 @@ macro_rules! emit_task_queued {
     }};
 }
 
-/// Emit a task waiting-for-lock event. `holder` is an
-/// `Option<LockHolder>`.
-#[macro_export]
-macro_rules! emit_task_waiting {
-    ($name:expr, $lock:expr, $holder:expr) => {{
-        let _ = $crate::emit($crate::EventCategory::Task($crate::TaskEvent::Waiting {
-            name: ::std::string::ToString::to_string(&$name),
-            parent_group: ::std::option::Option::None,
-            lock: ::std::string::ToString::to_string(&$lock),
-            holder: $holder,
-        }));
-    }};
-}
-
 /// Emit a task skipped event. `reason` is a [`SkipReason`].
 #[macro_export]
 macro_rules! emit_task_skipped {

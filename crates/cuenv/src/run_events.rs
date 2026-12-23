@@ -101,7 +101,6 @@ impl RunEvent {
             | TaskEvent::CacheMiss { .. }
             | TaskEvent::CacheSkipped { .. }
             | TaskEvent::Queued { .. }
-            | TaskEvent::Waiting { .. }
             | TaskEvent::Retrying { .. }
             | TaskEvent::Output { .. }
             | TaskEvent::GroupStarted { .. }

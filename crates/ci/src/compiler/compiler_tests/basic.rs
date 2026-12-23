@@ -233,22 +233,6 @@ fn direct_execution_rejects_env_only_cuenv_can_resolve() {
 }
 
 #[test]
-fn direct_execution_rejects_arguments_only_cuenv_can_list() {
-    let task: Task = serde_json::from_value(serde_json::json!({
-        "command": "eslint",
-        "args": [cuenv_core::tasks::ChangedFilesArg { filter: vec!["**/*.ts".into()] }.to_placeholder()],
-        "ci": {"github": {"execution": "direct"}}
-    }))
-    .unwrap();
-    let mut project = Project::new("direct");
-    project
-        .tasks
-        .insert("lint".into(), TaskNode::Task(Box::new(task)));
-    let error = Compiler::new(project).compile().unwrap_err().to_string();
-    assert!(error.contains("changed files"), "{error}");
-}
-
-#[test]
 fn task_ci_permissions_survive_deserialization_and_compilation() {
     let task: Task = serde_json::from_value(serde_json::json!({
         "command": "publish",

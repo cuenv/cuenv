@@ -807,7 +807,7 @@ fn place(input: &HashedInput, destination: &Path) -> Result<()> {
 /// Put the input at `destination`.
 fn clone_or_copy(input: &HashedInput, destination: &Path) -> Result<()> {
     let stage = |e| Error::io_with_path("stage input into exec root", destination.to_path_buf(), e);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     if try_reflink(input, destination).map_err(stage)? {
         return Ok(());
     }
@@ -815,58 +815,25 @@ fn clone_or_copy(input: &HashedInput, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The device pairs known not to clone, shared by every task of the process:
-/// an exec root is on one file system for the whole run, and asking it again
-/// for each input costs a create, an ioctl and an unlink.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-static CLONE_REFUSALS: std::sync::LazyLock<cuenv_cas::CloneRefusals> =
-    std::sync::LazyLock::new(cuenv_cas::CloneRefusals::default);
-
 /// Clone the input's blocks into `destination`. `false` when the file system
 /// cannot, in which case nothing was left at `destination`.
 #[cfg(target_os = "linux")]
 fn try_reflink(input: &HashedInput, destination: &Path) -> std::io::Result<bool> {
-    if CLONE_REFUSALS.refused(&input.absolute_path, destination) {
-        return Ok(false);
-    }
     let source = std::fs::File::open(&input.absolute_path)?;
     let source_metadata = source.metadata()?;
     let target = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(destination)?;
-    if let Err(errno) = rustix::fs::ioctl_ficlone(&target, &source) {
+    if rustix::fs::ioctl_ficlone(&target, &source).is_err() {
         // Not supported here (another file system, another device, or a
         // file the kernel will not share): remove the empty file so the
         // copy that follows starts from nothing.
         drop(target);
         std::fs::remove_file(destination)?;
-        CLONE_REFUSALS.note(&input.absolute_path, destination, &errno.into());
         return Ok(false);
     }
     target.set_permissions(source_metadata.permissions())?;
-    Ok(true)
-}
-
-/// Clone the input into `destination` with `clonefile` (APFS). `false` when
-/// the volume cannot, in which case nothing was left at `destination`.
-#[cfg(target_os = "macos")]
-fn try_reflink(input: &HashedInput, destination: &Path) -> std::io::Result<bool> {
-    if CLONE_REFUSALS.refused(&input.absolute_path, destination) {
-        return Ok(false);
-    }
-    let source = std::fs::File::open(&input.absolute_path)?;
-    let permissions = source.metadata()?.permissions();
-    if let Err(errno) = rustix::fs::fclonefileat(
-        &source,
-        rustix::fs::CWD,
-        destination,
-        rustix::fs::CloneFlags::empty(),
-    ) {
-        CLONE_REFUSALS.note(&input.absolute_path, destination, &errno.into());
-        return Ok(false);
-    }
-    std::fs::set_permissions(destination, permissions)?;
     Ok(true)
 }
 
