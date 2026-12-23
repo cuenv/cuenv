@@ -255,15 +255,93 @@ struct Node {
     list_len: Option<usize>,
 }
 
-/// The `env` field of a consumer: the names written out, or the shared set.
-fn env_field(pulls: &Pulls, shared: &Shared, depth: usize, lines: &mut Vec<String>) {
-    let pad = "\t".repeat(depth);
-    if let Some(name) = shared.get(pulls) {
-        lines.push(format!("{pad}env: {name}"));
-    } else {
-        lines.push(format!("{pad}env: {{"));
-        lines.extend(pull_lines(pulls, depth + 1));
-        lines.push(format!("{pad}}}"));
+/// Where a block is written: the shared sets it may name, and the indent of
+/// the declaration that holds it.
+pub(super) struct BlockStyle<'a> {
+    pub(super) shared: &'a Shared,
+    pub(super) indent: &'a str,
+}
+
+/// The lines of one block, printed with the shared sets in mind.
+struct Writer<'a> {
+    shared: &'a Shared,
+    lines: Vec<String>,
+}
+
+impl<'a> Writer<'a> {
+    fn new(shared: &'a Shared, first: String) -> Self {
+        Self {
+            shared,
+            lines: vec![first],
+        }
+    }
+
+    /// Close the block and join it with the declaration's indent.
+    fn finish(mut self, indent: &str) -> String {
+        self.lines.push("}".to_string());
+        self.lines.join(&format!("\n{indent}"))
+    }
+
+    /// The `env` field of a consumer: the names written out, or the shared set.
+    fn env_field(&mut self, pulls: &Pulls, depth: usize) {
+        let pad = "\t".repeat(depth);
+        if let Some(name) = self.shared.get(pulls) {
+            self.lines.push(format!("{pad}env: {name}"));
+        } else {
+            self.lines.push(format!("{pad}env: {{"));
+            self.lines.extend(pull_lines(pulls, depth + 1));
+            self.lines.push(format!("{pad}}}"));
+        }
+    }
+
+    fn field(&mut self, name: &str, node: &Node, depth: usize) {
+        let pad = "\t".repeat(depth);
+        if node.list_len.is_some() {
+            self.lines.push(format!("{pad}{}: [", label(name)));
+            self.items(node, depth + 1);
+            self.lines.push(format!("{pad}]"));
+        } else if node.children.is_empty() && !node.env.is_empty() {
+            // A task with nothing below it: `name: env: ...`.
+            if let Some(set) = self.shared.get(&node.env) {
+                self.lines.push(format!("{pad}{}: env: {set}", label(name)));
+            } else {
+                self.lines.push(format!("{pad}{}: env: {{", label(name)));
+                self.lines.extend(pull_lines(&node.env, depth + 1));
+                self.lines.push(format!("{pad}}}"));
+            }
+        } else {
+            self.lines.push(format!("{pad}{}: {{", label(name)));
+            self.body(node, depth + 1);
+            self.lines.push(format!("{pad}}}"));
+        }
+    }
+
+    fn items(&mut self, node: &Node, depth: usize) {
+        let pad = "\t".repeat(depth);
+        for index in 0..node.list_len.unwrap_or(0) {
+            match node.items.get(&index) {
+                Some(item) if item.list_len.is_some() => {
+                    self.lines.push(format!("{pad}["));
+                    self.items(item, depth + 1);
+                    self.lines.push(format!("{pad}],"));
+                }
+                Some(item) => {
+                    self.lines.push(format!("{pad}{{"));
+                    self.body(item, depth + 1);
+                    self.lines.push(format!("{pad}}},"));
+                }
+                None => self.lines.push(format!("{pad}_,")),
+            }
+        }
+    }
+
+    fn body(&mut self, node: &Node, depth: usize) {
+        if !node.env.is_empty() {
+            self.env_field(&node.env, depth);
+        }
+        for (name, child) in &node.children {
+            self.field(name, child, depth);
+        }
     }
 }
 
@@ -276,7 +354,7 @@ pub(super) fn let_block(name: &str, pulls: &Pulls, indent: &str) -> String {
 }
 
 /// The `tasks` declaration that makes each task pull its variables.
-pub(super) fn tasks_block(tasks: &[(&TaskInfo, Pulls)], shared: &Shared, indent: &str) -> String {
+pub(super) fn tasks_block(tasks: &[(&TaskInfo, Pulls)], style: &BlockStyle) -> String {
     let mut root = Node::default();
     for (task, pulls) in tasks {
         let mut node = &mut root;
@@ -291,62 +369,11 @@ pub(super) fn tasks_block(tasks: &[(&TaskInfo, Pulls)], shared: &Shared, indent:
         }
         node.env.clone_from(pulls);
     }
-    let mut lines = vec!["tasks: {".to_string()];
+    let mut writer = Writer::new(style.shared, "tasks: {".to_string());
     for (name, child) in &root.children {
-        render_field(name, child, shared, 1, &mut lines);
+        writer.field(name, child, 1);
     }
-    lines.push("}".to_string());
-    lines.join(&format!("\n{indent}"))
-}
-
-fn render_field(name: &str, node: &Node, shared: &Shared, depth: usize, lines: &mut Vec<String>) {
-    let pad = "\t".repeat(depth);
-    if node.list_len.is_some() {
-        lines.push(format!("{pad}{}: [", label(name)));
-        render_items(node, shared, depth + 1, lines);
-        lines.push(format!("{pad}]"));
-    } else if node.children.is_empty() && !node.env.is_empty() {
-        // A task with nothing below it: `name: env: ...`.
-        if let Some(set) = shared.get(&node.env) {
-            lines.push(format!("{pad}{}: env: {set}", label(name)));
-        } else {
-            lines.push(format!("{pad}{}: env: {{", label(name)));
-            lines.extend(pull_lines(&node.env, depth + 1));
-            lines.push(format!("{pad}}}"));
-        }
-    } else {
-        lines.push(format!("{pad}{}: {{", label(name)));
-        render_body(node, shared, depth + 1, lines);
-        lines.push(format!("{pad}}}"));
-    }
-}
-
-fn render_items(node: &Node, shared: &Shared, depth: usize, lines: &mut Vec<String>) {
-    let pad = "\t".repeat(depth);
-    for index in 0..node.list_len.unwrap_or(0) {
-        match node.items.get(&index) {
-            Some(item) if item.list_len.is_some() => {
-                lines.push(format!("{pad}["));
-                render_items(item, shared, depth + 1, lines);
-                lines.push(format!("{pad}],"));
-            }
-            Some(item) => {
-                lines.push(format!("{pad}{{"));
-                render_body(item, shared, depth + 1, lines);
-                lines.push(format!("{pad}}},"));
-            }
-            None => lines.push(format!("{pad}_,")),
-        }
-    }
-}
-
-fn render_body(node: &Node, shared: &Shared, depth: usize, lines: &mut Vec<String>) {
-    if !node.env.is_empty() {
-        env_field(&node.env, shared, depth, lines);
-    }
-    for (name, child) in &node.children {
-        render_field(name, child, shared, depth, lines);
-    }
+    writer.finish(style.indent)
 }
 
 /// `NAME: vars.NAME` for each name.
@@ -363,28 +390,21 @@ pub(super) fn pull_lines(names: &[String], depth: usize) -> Vec<String> {
 
 /// A top-level declaration of one consumer kind: `shell: env: {...}` or
 /// `infrastructure: env: {...}`.
-pub(super) fn env_block(prefix: &str, names: &Pulls, shared: &Shared, indent: &str) -> String {
-    let mut lines = vec![format!("{prefix}: {{")];
-    env_field(names, shared, 1, &mut lines);
-    lines.push("}".to_string());
-    lines.join(&format!("\n{indent}"))
+pub(super) fn env_block(style: &BlockStyle, prefix: &str, names: &Pulls) -> String {
+    let mut writer = Writer::new(style.shared, format!("{prefix}: {{"));
+    writer.env_field(names, 1);
+    writer.finish(style.indent)
 }
 
 /// `services: {a: env: {...}}` or `exec: {"cmd": env: {...}}`.
-pub(super) fn named_block(
-    prefix: &str,
-    entries: &[(String, Pulls)],
-    shared: &Shared,
-    indent: &str,
-) -> String {
-    let mut lines = vec![format!("{prefix}: {{")];
+pub(super) fn named_block(style: &BlockStyle, prefix: &str, entries: &[(String, Pulls)]) -> String {
+    let mut writer = Writer::new(style.shared, format!("{prefix}: {{"));
     for (name, pulls) in entries {
-        lines.push(format!("\t{}: {{", label(name)));
-        env_field(pulls, shared, 2, &mut lines);
-        lines.push("\t}".to_string());
+        writer.lines.push(format!("\t{}: {{", label(name)));
+        writer.env_field(pulls, 2);
+        writer.lines.push("\t}".to_string());
     }
-    lines.push("}".to_string());
-    lines.join(&format!("\n{indent}"))
+    writer.finish(style.indent)
 }
 
 #[cfg(test)]

@@ -33,12 +33,7 @@ pub(super) fn update(text: &str) -> Result<Option<String>, String> {
                 "the `@v0` and `@v1` dependencies on cuenv are both listed and the `@v0` one shares a line with other fields; delete it by hand".to_string(),
             );
         }
-        let line_end = text[end..].find('\n').map_or(text.len(), |at| end + at + 1);
-        return Ok(Some(format!(
-            "{}{}",
-            &text[..line_start],
-            &text[line_end..]
-        )));
+        return Ok(remove_entry(text, OLD_KEY));
     }
 
     let entry = &text[value_at..end];
@@ -52,9 +47,61 @@ pub(super) fn update(text: &str) -> Result<Option<String>, String> {
     )))
 }
 
+/// Whether the module lists both majors of cuenv, which is what
+/// `cue mod get github.com/cuenv/cuenv@latest` leaves behind. CUE cannot
+/// choose between them, so such a module does not evaluate as it is.
+pub(super) fn lists_both_majors(text: &str) -> bool {
+    text.contains(OLD_KEY) && text.contains(NEW_KEY)
+}
+
+/// The module file with the `@v1` entry removed, so that a module that lists
+/// both majors evaluates against the `@v0` schema and its old `env` can be
+/// read. `None` unless both are listed.
+pub(super) fn old_schema_only(text: &str) -> Option<String> {
+    if !lists_both_majors(text) {
+        return None;
+    }
+    remove_entry(text, NEW_KEY)
+}
+
+/// The module file as the migration leaves it when both majors are listed:
+/// the `@v0` entry removed. Other modules are returned as they are.
+pub(super) fn repaired(text: &str) -> String {
+    if lists_both_majors(text)
+        && let Some(without_old) = remove_entry(text, OLD_KEY)
+    {
+        return without_old;
+    }
+    text.to_string()
+}
+
+/// The text without the dependency entry of `key`, which has to start its
+/// own line.
+fn remove_entry(text: &str, key: &str) -> Option<String> {
+    let key_at = text.find(key)?;
+    let end = entry_end(text, key_at + key.len())?;
+    let line_start = text[..key_at].rfind('\n').map_or(0, |at| at + 1);
+    if !text[line_start..key_at].trim().is_empty() {
+        return None;
+    }
+    let line_end = text[end..].find('\n').map_or(text.len(), |at| end + at + 1);
+    Some(format!("{}{}", &text[..line_start], &text[line_end..]))
+}
+
 /// The module file without its dependency on cuenv, so a vendored copy of
 /// the schema is the one that is used.
 pub(super) fn without_dependency(text: &str) -> String {
+    let mut current = text.to_string();
+    loop {
+        let next = without_first_dependency(&current);
+        if next == current {
+            return current;
+        }
+        current = next;
+    }
+}
+
+fn without_first_dependency(text: &str) -> String {
     const PREFIX: &str = "\"github.com/cuenv/cuenv@v";
     let Some(key_at) = text.find(PREFIX) else {
         return text.to_string();
@@ -197,5 +244,38 @@ mod tests {
     #[test]
     fn a_dependency_without_a_version_is_reported() {
         assert!(update("deps: \"github.com/cuenv/cuenv@v0\": {default: true}\n").is_err());
+    }
+}
+
+#[cfg(test)]
+mod both_majors_tests {
+    use super::*;
+
+    const BOTH: &str = "deps: {\n\t\"github.com/cuenv/cuenv@v0\": {\n\t\tv: \"v0.94.0\"\n\t}\n\t\"github.com/cuenv/cuenv@v1\": {\n\t\tv: \"v1.0.0\"\n\t}\n}\n";
+
+    #[test]
+    fn a_module_that_lists_both_majors_is_read_with_the_old_one() {
+        assert!(lists_both_majors(BOTH));
+        assert_eq!(
+            old_schema_only(BOTH).as_deref(),
+            Some("deps: {\n\t\"github.com/cuenv/cuenv@v0\": {\n\t\tv: \"v0.94.0\"\n\t}\n}\n")
+        );
+        assert_eq!(
+            repaired(BOTH),
+            "deps: {\n\t\"github.com/cuenv/cuenv@v1\": {\n\t\tv: \"v1.0.0\"\n\t}\n}\n"
+        );
+    }
+
+    #[test]
+    fn one_major_is_neither_read_differently_nor_repaired() {
+        let one = "deps: \"github.com/cuenv/cuenv@v0\": v: \"v0.94.0\"\n";
+        assert!(!lists_both_majors(one));
+        assert_eq!(old_schema_only(one), None);
+        assert_eq!(repaired(one), one);
+    }
+
+    #[test]
+    fn every_cuenv_dependency_goes_from_a_vendored_copy() {
+        assert_eq!(without_dependency(BOTH), "deps: {\n}\n");
     }
 }

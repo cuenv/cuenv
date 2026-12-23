@@ -102,11 +102,36 @@ pub fn execute_migrate_env(options: &MigrateEnvOptions) -> Result<MigrateEnvOutc
         Error::configuration(format!("cannot read {}: {error}", options.path.display()))
     })?;
     let module_root = env_file::require_cue_module_root(&path)?;
-    let instances = load_instances(&module_root, &options.package)?;
+    let instances = load_instances_of_module(&module_root, &options.package)?;
     let mut run = Run::new(&module_root, instances, &options.package)?;
     run.plan();
     let outcome = run.finish(options.dry_run, options.schema.as_deref())?;
     Ok(outcome)
+}
+
+/// Evaluate the module. One that lists both majors of cuenv, as
+/// `cue mod get ...@latest` leaves it, does not evaluate as it is, so it is
+/// read from a scratch copy that keeps the `@v0` entry: its old `env` is what
+/// has to be read. Nothing in the module is changed here.
+fn load_instances_of_module(module_root: &Path, package: &str) -> Result<Vec<Instance>> {
+    let old_only = std::fs::read_to_string(module_root.join("cue.mod/module.cue"))
+        .ok()
+        .and_then(|text| module::old_schema_only(&text));
+    let Some(old_only) = old_only else {
+        return load_instances(module_root, package);
+    };
+    let scratch = tempfile::tempdir().map_err(|error| {
+        Error::configuration(format!("cannot create a scratch directory: {error}"))
+    })?;
+    let texts = BTreeMap::from([("cue.mod/module.cue".to_string(), old_only)]);
+    let overrides = verify::Overrides {
+        texts: &texts,
+        schema: None,
+    };
+    verify::copy_module(module_root, scratch.path(), &overrides).map_err(|error| {
+        Error::configuration(format!("cannot copy the module for evaluation: {error}"))
+    })?;
+    load_instances(scratch.path(), package)
 }
 
 fn load_instances(module_root: &Path, package: &str) -> Result<Vec<Instance>> {

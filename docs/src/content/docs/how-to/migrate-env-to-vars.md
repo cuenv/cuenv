@@ -116,7 +116,10 @@ half migrated.
 The command also moves `cue.mod/module.cue` from `github.com/cuenv/cuenv@v0`
 to `@v1` at version `v1.0.0`; imports stay as they are. If both majors are
 listed (what `cue mod get ...@latest` leaves behind), it deletes the `@v0`
-entry, because CUE cannot choose between them. `v1.0.0` must be published
+entry, because CUE cannot choose between them. Such a module does not evaluate
+as it is, so the command reads it from a scratch copy that keeps the `@v0`
+entry, where the old `env` is still valid, and shows the removal in the dry-run
+diff. The file is written only with `--write`. `v1.0.0` must be published
 before the migrated module can be loaded.
 
 ## Not covered
