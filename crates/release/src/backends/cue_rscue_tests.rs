@@ -141,6 +141,28 @@ fn a_version_of_another_major_than_the_module_is_refused_with_the_fix() {
 }
 
 #[test]
+fn a_module_that_declares_its_major_publishes_that_major() {
+    let temp = tempfile::tempdir().unwrap();
+    commit(
+        temp.path(),
+        &module(
+            "module: \"example.com/m@v1\"\nlanguage: version: \"v0.18.0\"\nsource: kind: \"git\"\n",
+        ),
+    );
+    let registry = MockRegistry::start();
+    let config = mock_config(&registry);
+    let via = Via {
+        dry_run: cuenv_core::DryRun::No,
+        registry: &config,
+    };
+
+    assert!(run(temp.path(), "v1.0.0", via).is_ok());
+    assert!(registry.manifest_bytes("example.com/m", "v1.0.0").is_some());
+    let error = run(temp.path(), "v0.9.0", via).unwrap_err().to_string();
+    assert!(error.contains("major version `v1`"), "{error}");
+}
+
+#[test]
 fn a_module_without_a_source_field_is_refused() {
     let temp = tempfile::tempdir().unwrap();
     commit(
