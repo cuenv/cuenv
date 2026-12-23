@@ -170,31 +170,37 @@ impl CommandExecutor {
         report(self.sync_infrastructure(module_root));
     }
 
-    /// Refuse to evaluate the module at `module_root` when an imported
-    /// provider has no pin in `cuenv.lock`, or a pinned, imported provider's
-    /// generated types are missing or were generated from a different
-    /// version or schema, instead of downloading and running a provider to
-    /// fix it: an ordinary command never reaches the network on its own.
-    /// Only `cuenv sync`, `cuenv infrastructure init` and other `cuenv
-    /// infrastructure` commands do that.
+    /// Refuse to evaluate `scope` of the module at `module_root` when an
+    /// imported provider has no pin in `cuenv.lock`, or a pinned, imported
+    /// provider's generated types are missing or were generated from a
+    /// different version or schema, instead of downloading and running a
+    /// provider to fix it: an ordinary command never reaches the network on
+    /// its own. Only `cuenv sync`, `cuenv infrastructure init` and other
+    /// `cuenv infrastructure` commands do that.
     ///
-    /// Once per process. Reads the lock and the files on disk only, so a
-    /// module that imports nothing, or whose types are current, costs a few
-    /// `stat`/read calls.
+    /// Once per process per `scope`. Reads the lock and the files on disk
+    /// only, so a module that imports nothing, or whose types are current,
+    /// costs a few `stat`/read calls.
     ///
     /// # Errors
     ///
     /// Returns an error naming the imports to pin or regenerate, and
     /// `cuenv sync`.
-    pub(super) fn ensure_infrastructure_types_current(&self, module_root: &Path) -> Result<()> {
+    pub(super) fn ensure_infrastructure_types_current(
+        &self,
+        module_root: &Path,
+        scope: super::infrastructure::types::ImportScope<'_>,
+    ) -> Result<()> {
+        let claim_key = match scope {
+            super::infrastructure::types::ImportScope::Directory(dir) => dir.to_path_buf(),
+            super::infrastructure::types::ImportScope::Module => module_root
+                .join("cue.mod")
+                .join("gen")
+                .join(".infrastructure-import-check"),
+        };
         if self.autosync.mode() == AutoSyncMode::Off
             || !module_root.join(LOCKFILE_NAME).is_file()
-            || !self.autosync.claim(
-                &module_root
-                    .join("cue.mod")
-                    .join("gen")
-                    .join(".infrastructure-import-check"),
-            )
+            || !self.autosync.claim(&claim_key)
         {
             return Ok(());
         }
@@ -208,7 +214,7 @@ impl CommandExecutor {
         let module = super::infrastructure::types::Module {
             root: module_root.to_path_buf(),
         };
-        let status = super::infrastructure::types::import_status(&module, &lockfile);
+        let status = super::infrastructure::types::import_status(&module, scope, &lockfile);
         if status.is_current() {
             return Ok(());
         }

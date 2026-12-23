@@ -85,7 +85,10 @@ impl CommandExecutor {
         })?;
 
         if let Some(module_root) = env_file::find_cue_module_root(&target_path) {
-            self.ensure_infrastructure_types_current(&module_root)?;
+            self.ensure_infrastructure_types_current(
+                &module_root,
+                super::infrastructure::types::ImportScope::Directory(&target_path),
+            )?;
         }
         let loaded = match self.load_local_module(&target_path) {
             Ok(loaded) => loaded,
@@ -236,7 +239,10 @@ impl CommandExecutor {
         })?;
 
         let module_root = env_file::require_cue_module_root(&target_path)?;
-        self.ensure_infrastructure_types_current(&module_root)?;
+        self.ensure_infrastructure_types_current(
+            &module_root,
+            super::infrastructure::types::ImportScope::Module,
+        )?;
         let projects = match self.load_workspace_module(&module_root) {
             Ok(projects) => projects,
             Err(error)

@@ -1,5 +1,6 @@
 use super::store::{FileStamp, InfrastructurePrint, Store, digest, stamps};
 use super::{AutoSync, AutoSyncMode, infrastructure_is_current};
+use crate::commands::infrastructure::types::ImportScope;
 use std::fs;
 use std::path::Path;
 
@@ -217,7 +218,7 @@ fn ordinary_evaluation_refuses_instead_of_fetching_missing_types() {
     let executor = executor_in_write_mode();
 
     let error = executor
-        .ensure_infrastructure_types_current(root.path())
+        .ensure_infrastructure_types_current(root.path(), ImportScope::Directory(root.path()))
         .unwrap_err();
 
     assert!(error.to_string().contains("cuenv sync"), "{error}");
@@ -238,7 +239,7 @@ fn ordinary_evaluation_passes_when_generated_types_match_the_pin() {
     let executor = executor_in_write_mode();
 
     executor
-        .ensure_infrastructure_types_current(root.path())
+        .ensure_infrastructure_types_current(root.path(), ImportScope::Directory(root.path()))
         .unwrap();
 }
 
@@ -254,7 +255,7 @@ fn ordinary_evaluation_refuses_stale_types_after_the_pin_changes() {
     let executor = executor_in_write_mode();
 
     let error = executor
-        .ensure_infrastructure_types_current(root.path())
+        .ensure_infrastructure_types_current(root.path(), ImportScope::Directory(root.path()))
         .unwrap_err();
 
     assert!(error.to_string().contains("cuenv sync"), "{error}");
@@ -289,7 +290,7 @@ fn ordinary_evaluation_refuses_an_unpinned_import() {
     let executor = executor_in_write_mode();
 
     let error = executor
-        .ensure_infrastructure_types_current(root.path())
+        .ensure_infrastructure_types_current(root.path(), ImportScope::Directory(root.path()))
         .unwrap_err();
 
     assert!(error.to_string().contains("cuenv sync"), "{error}");
@@ -311,6 +312,43 @@ fn ordinary_evaluation_does_nothing_without_a_lockfile() {
     let executor = executor_in_write_mode();
 
     executor
-        .ensure_infrastructure_types_current(root.path())
+        .ensure_infrastructure_types_current(root.path(), ImportScope::Directory(root.path()))
         .unwrap();
+}
+
+/// A single project's evaluation checks only its own CUE files: a sibling
+/// project that imports a pinned provider whose types are missing must not
+/// make an unrelated project's own evaluation refuse too.
+#[test]
+fn ordinary_evaluation_of_one_project_ignores_a_siblings_import() {
+    let digest = "a".repeat(64);
+    let root = module_pinning("3.9.1", &digest);
+    // `module_pinning` writes the import into the module root's own env.cue;
+    // move it to a sibling project directory instead.
+    std::fs::remove_file(root.path().join("env.cue")).unwrap();
+    let importer = root.path().join("infra");
+    std::fs::create_dir_all(&importer).unwrap();
+    std::fs::write(
+        importer.join("env.cue"),
+        format!("package cuenv\nimport \"{SOURCE}/resources/random_id\"\n"),
+    )
+    .unwrap();
+    let unrelated = root.path().join("app");
+    std::fs::create_dir_all(&unrelated).unwrap();
+    std::fs::write(unrelated.join("env.cue"), "package cuenv\n").unwrap();
+    let executor = executor_in_write_mode();
+
+    executor
+        .ensure_infrastructure_types_current(root.path(), ImportScope::Directory(&unrelated))
+        .unwrap();
+
+    let error = executor
+        .ensure_infrastructure_types_current(root.path(), ImportScope::Directory(&importer))
+        .unwrap_err();
+    assert!(error.to_string().contains("cuenv sync"), "{error}");
+
+    let error = executor
+        .ensure_infrastructure_types_current(root.path(), ImportScope::Module)
+        .unwrap_err();
+    assert!(error.to_string().contains("cuenv sync"), "{error}");
 }
