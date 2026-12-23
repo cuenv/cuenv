@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use cuenv_core::Result;
 use cuenv_core::lockfile::{LOCKFILE_NAME, Lockfile};
 use cuenv_infrastructure::registry::ProviderSource;
+use cuenv_manifest::hook::Hooks;
 
 use crate::commands::env_file;
 use crate::commands::infrastructure::types::{ImportScope, Module, import_status};
@@ -86,6 +87,12 @@ pub fn execute_audit(options: AuditOptions<'_>) -> Result<AuditOutcome> {
     let module = Module {
         root: module_root.clone(),
     };
+    // Resolved after the loop in one shared runtime (see below), rather than
+    // one new OS thread and tokio runtime per project: a module with many
+    // projects would otherwise spawn a thread per project in quick
+    // succession, which is wasteful and, under heavy system load, can hit a
+    // transient OS thread-creation failure.
+    let mut pending_hooks: Vec<(usize, PathBuf, Option<Hooks>)> = Vec::new();
 
     for dir in dirs {
         let dir_rel = cuenv_core::cue::discovery::compute_relative_path(&dir, &module_root);
@@ -144,8 +151,6 @@ pub fn execute_audit(options: AuditOptions<'_>) -> Result<AuditOutcome> {
 
         let vars = collect::collect_vars(&project);
         let mut runnable = collect::collect_runnable(&project, &lockfile_providers);
-        runnable.hooks_approved =
-            super::autosync::block_on(collect::hooks_approved(&dir, project.hooks.as_ref()))??;
         runnable.scripts = collect::collect_scripts(&dir, &instance.value);
         let automatic = collect::collect_automatic(&project, &instance.value);
         let not_modeled = collect::not_modeled(&project);
@@ -158,6 +163,21 @@ pub fn execute_audit(options: AuditOptions<'_>) -> Result<AuditOutcome> {
             automatic,
             not_modeled,
         });
+        let index = report.evaluated.len() - 1;
+        pending_hooks.push((index, dir, project.hooks.clone()));
+    }
+
+    if !pending_hooks.is_empty() {
+        let approvals = super::autosync::block_on(async {
+            let mut results = Vec::with_capacity(pending_hooks.len());
+            for (_, dir, hooks) in &pending_hooks {
+                results.push(collect::hooks_approved(dir, hooks.as_ref()).await);
+            }
+            results
+        })?;
+        for ((index, _, _), approved) in pending_hooks.into_iter().zip(approvals) {
+            report.evaluated[index].runnable.hooks_approved = approved?;
+        }
     }
 
     let any_not_evaluated = !report.not_evaluated.is_empty();
