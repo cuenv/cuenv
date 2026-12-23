@@ -590,6 +590,7 @@ impl Compiler {
             github_job: None,
             provider_hints,
             external_dependencies: Vec::new(),
+            cleanup: Vec::new(),
         }
     }
 

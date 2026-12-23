@@ -399,6 +399,7 @@ fn generate_github_workflow_for_project(
             if has_matrix_tasks(&ctx.pipeline_tasks) {
                 reject_job_if(pipeline_name, &ctx)?;
                 reject_external_dependencies(pipeline_name, &ctx)?;
+                reject_cleanups(pipeline_name, &ctx)?;
                 matrix::emit_matrix_workflow(pipeline_name, &ctx)
             } else {
                 // Pure thin mode: single job with cuenv ci orchestration
@@ -412,6 +413,7 @@ fn generate_github_workflow_for_project(
             }
             reject_job_if(pipeline_name, &ctx)?;
             reject_external_dependencies(pipeline_name, &ctx)?;
+            reject_cleanups(pipeline_name, &ctx)?;
             if has_matrix_tasks(&ctx.pipeline_tasks) {
                 matrix::emit_matrix_workflow(pipeline_name, &ctx)
             } else if ctx.is_release {
@@ -441,6 +443,33 @@ fn reject_job_if(pipeline_name: &str, ctx: &PipelineContext) -> Result<()> {
         "pipeline '{pipeline_name}': `provider.github.if` ({condition:?}) is the `if` of a thin \
          pipeline's job, but this pipeline {layout}. Set `mode: \"thin\"` and remove its matrix \
          tasks to use it, or set `ci.github.if` on the tasks instead"
+    )))
+}
+
+/// Refuse a workflow that runs each task in a job of its own when one of its
+/// tasks names a `cleanup`.
+///
+/// A job ends when its steps do, and a job of its own for the cleanup would
+/// run on another runner, after the state it must remove has gone. A thin
+/// workflow runs `cuenv ci`, which runs the cleanup after the task in the
+/// same job.
+fn reject_cleanups(pipeline_name: &str, ctx: &PipelineContext) -> Result<()> {
+    let Some((task, cleanup)) = ctx.tasks.iter().find_map(|task| {
+        task.cleanup
+            .first()
+            .map(|cleanup| (task.id.as_str(), cleanup.as_str()))
+    }) else {
+        return Ok(());
+    };
+    let thin = if has_matrix_tasks(&ctx.pipeline_tasks) {
+        "remove the matrix task, whose jobs each run one task"
+    } else {
+        "set `mode: \"thin\"` on the pipeline, so one job runs `cuenv ci`"
+    };
+    Err(cuenv_core::Error::configuration(format!(
+        "pipeline '{pipeline_name}': task '{task}' names cleanup '{cleanup}'. This workflow runs \
+         each task in a job of its own, which cannot run a cleanup after the task, in the job \
+         that holds what it must clean up; {thin}, or remove the cleanup"
     )))
 }
 
@@ -1079,6 +1108,7 @@ mod tests {
             github_job: None,
             provider_hints: None,
             external_dependencies: Vec::new(),
+            cleanup: Vec::new(),
         }
     }
 
@@ -1143,6 +1173,7 @@ mod tests {
             github_job: None,
             provider_hints: None,
             external_dependencies: Vec::new(),
+            cleanup: Vec::new(),
         }
     }
 
@@ -1381,6 +1412,47 @@ mod tests {
             .expect_err("a matrix has no single job to skip")
             .to_string();
         assert!(error.contains("has matrix tasks"), "{error}");
+    }
+
+    #[test]
+    fn a_job_per_task_workflow_refuses_a_cleanup() {
+        let mut test = make_regular_task("test");
+        test.cleanup = vec!["down".to_string()];
+        let mut ctx = make_pipeline_context(
+            cuenv_manifest::config::CuenvSource::Release,
+            vec![make_regular_task("down"), test],
+        );
+
+        let error = reject_cleanups("default", &ctx)
+            .expect_err("a job of its own cannot run it after the task")
+            .to_string();
+        assert!(
+            error.contains("task 'test' names cleanup 'down'"),
+            "{error}"
+        );
+        assert!(error.contains("mode: \"thin\""), "{error}");
+
+        // A matrix runs each entry in a job of its own, whatever the mode.
+        ctx.pipeline_tasks = vec![cuenv_core::ci::PipelineTask::Matrix(
+            cuenv_core::ci::MatrixTask {
+                task_type: Some("matrix".to_string()),
+                task: cuenv_core::ci::TaskRef::from_name("test"),
+                matrix: BTreeMap::from([("arch".to_string(), vec!["x86".to_string()])]),
+                artifacts: None,
+                params: None,
+            },
+        )];
+        let error = reject_cleanups("default", &ctx)
+            .expect_err("a matrix cannot run it")
+            .to_string();
+        assert!(error.contains("remove the matrix task"), "{error}");
+
+        // Without one, nothing is refused.
+        let ctx = make_pipeline_context(
+            cuenv_manifest::config::CuenvSource::Release,
+            vec![make_regular_task("build")],
+        );
+        assert!(reject_cleanups("default", &ctx).is_ok());
     }
 
     #[test]
