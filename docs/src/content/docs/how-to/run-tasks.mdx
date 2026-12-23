@@ -884,6 +884,10 @@ cuenv task greet Alice --color green
 # Output: Hello, Alice! Your favorite color is green.
 ```
 
+Defaults and required parameters apply when you pass no argument at all, too.
+`cuenv task greet` with no name stops with `Missing required argument: Name`
+before anything runs, and `cuenv task greet Alice` uses the `blue` default.
+
 ## Task Output References
 
 Tasks can pass their runtime stdout or stderr to other tasks using CUE's natural reference syntax. When you write `tasks.tmpdir.stdout`, CUE resolves it at evaluation time and cuenv replaces it with the actual output after the upstream task completes.
