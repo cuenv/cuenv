@@ -12,6 +12,14 @@ struct CachixSettings {
     auth_token_secret: String,
 }
 
+/// Which arms of a scoped value a job can receive.
+struct ProviderReach<'a> {
+    /// What the job runs: `task` or `infrastructure`.
+    consumer: &'a str,
+    /// The environment the pipeline selects, if any.
+    environment: Option<&'a str>,
+}
+
 impl Compiler {
     /// Apply CUE-defined contributors to the IR.
     pub(super) fn apply_cue_contributors(&self, ir: &mut IntermediateRepresentation) {
@@ -208,24 +216,27 @@ impl Compiler {
     fn has_secrets_provider(&self, providers: &[String], ir: &IntermediateRepresentation) -> bool {
         let environment = ir.pipeline.environment.as_deref();
         if self.options.infrastructure {
+            let reach = ProviderReach {
+                consumer: "infrastructure",
+                environment,
+            };
             return self
                 .project
                 .infrastructure
                 .as_ref()
                 .is_some_and(|infrastructure| {
-                    self.scoped_json_has_provider(
-                        infrastructure,
-                        providers,
-                        "infrastructure",
-                        environment,
-                    )
+                    self.scoped_json_has_provider(infrastructure, providers, &reach)
                 });
         }
+        let reach = ProviderReach {
+            consumer: "task",
+            environment,
+        };
         ir.tasks
             .iter()
             .filter_map(|task| cuenv_core::pulls::find_task(&self.project, &task.id))
             .flat_map(|task| task.env.values())
-            .any(|value| self.scoped_json_has_provider(value, providers, "task", environment))
+            .any(|value| self.scoped_json_has_provider(value, providers, &reach))
     }
 
     /// Check if a raw configuration value holds a secret of one of the
@@ -233,28 +244,27 @@ impl Compiler {
     ///
     /// A scoped value counts through its `default`, the key of the
     /// pipeline's environment and the keys of the contexts that can be active
-    /// for `consumer`: the job has to be able to log in for any of them, and
+    /// for the consumer in `reach`: the job has to be able to log in for any of them, and
     /// for no other environment's key, nor a context that cannot be active
     /// for the consumer.
     fn scoped_json_has_provider(
         &self,
         value: &serde_json::Value,
         providers: &[String],
-        consumer: &str,
-        environment: Option<&str>,
+        reach: &ProviderReach<'_>,
     ) -> bool {
         match value {
             serde_json::Value::Array(items) => items
                 .iter()
-                .any(|item| self.scoped_json_has_provider(item, providers, consumer, environment)),
+                .any(|item| self.scoped_json_has_provider(item, providers, reach)),
             serde_json::Value::Object(fields) if fields.contains_key("cuenvScopedVar") => {
                 fields.iter().any(|(key, arm)| {
                     let counts = key == "default"
-                        || Some(key.as_str()) == environment
+                        || Some(key.as_str()) == reach.environment
                         || self.project.contexts.get(key).is_some_and(|definition| {
-                            cuenv_core::context::can_be_active_for(definition, consumer)
+                            cuenv_core::context::can_be_active_for(definition, reach.consumer)
                         });
-                    counts && self.scoped_json_has_provider(arm, providers, consumer, environment)
+                    counts && self.scoped_json_has_provider(arm, providers, reach)
                 })
             }
             serde_json::Value::Object(fields) => {
@@ -262,9 +272,9 @@ impl Compiler {
                     .get("resolver")
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|resolver| providers.iter().any(|p| p == resolver))
-                    || fields.values().any(|item| {
-                        self.scoped_json_has_provider(item, providers, consumer, environment)
-                    })
+                    || fields
+                        .values()
+                        .any(|item| self.scoped_json_has_provider(item, providers, reach))
             }
             _ => Self::json_has_provider(value, providers),
         }
