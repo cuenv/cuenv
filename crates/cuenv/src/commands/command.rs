@@ -3,7 +3,7 @@
 use clap_complete::Shell;
 use cuenv_core::DryRun;
 
-use super::{ci, infrastructure, sync};
+use super::{ci, infrastructure, query, sync};
 use crate::cli::StatusFormat;
 
 /// Represents all available CLI commands with their associated parameters.
@@ -33,6 +33,8 @@ pub enum Command {
         /// CUE package name to evaluate.
         package: String,
     },
+    /// List the projects or tasks of a module as JSON.
+    Query(query::QueryRequest),
     /// List or recover abandoned hook reservations.
     EnvRecover {
         /// List reservations without recovering one.
