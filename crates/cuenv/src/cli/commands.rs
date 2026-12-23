@@ -1,6 +1,7 @@
 use super::{
-    CacheCommands, ChangesetCommands, EnvCommands, InfrastructureCommands, OutputFormat,
-    ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands, SyncCommands, ToolsCommands,
+    CacheCommands, ChangesetCommands, EnvCommands, InfrastructureCommands, MigrateCommands,
+    OutputFormat, ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands, SyncCommands,
+    ToolsCommands,
 };
 use crate::completions::task_completer;
 use clap::Subcommand;
@@ -314,6 +315,13 @@ pub enum Commands {
         /// Changeset subcommand to execute.
         #[command(subcommand)]
         subcommand: ChangesetCommands,
+    },
+    /// Rewrite 0.x configuration for the current schema.
+    #[command(about = "Rewrite 0.x configuration for the current schema")]
+    Migrate {
+        /// Migration to run.
+        #[command(subcommand)]
+        subcommand: MigrateCommands,
     },
     /// Release management operations.
     #[command(about = "Release management operations")]
@@ -638,6 +646,7 @@ impl Commands {
             },
 
             Self::Infrastructure { subcommand } => subcommand.package(),
+            Self::Migrate { subcommand } => subcommand.package(),
 
             // Commands that don't use CUE evaluation or have no package param
             Self::Version { .. }
