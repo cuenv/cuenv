@@ -52,6 +52,42 @@ package schema
 }
 
 // =============================================================================
+// Changed Files
+// =============================================================================
+
+// A task argument that becomes the files a run changed, one argument per file,
+// so a formatter or linter touches three files instead of three thousand.
+//
+//   tasks: lint: #Task & {
+//       command: "eslint"
+//       inputs:  ["src/**/*.ts"]
+//       args:    ["--max-warnings=0", #ChangedFiles & {filter: ["src/**/*.ts"]}]
+//   }
+//
+// `cuenv task lint --affected --from origin/main` runs
+// `eslint --max-warnings=0 src/a.ts src/b.ts`, and `cuenv ci` runs the same
+// argument list for the files that run changed. Without `--affected`, or when a
+// run has no base to compare with, the argument is every file the filter
+// matches among the task's inputs, so one definition works with and without
+// the flag.
+//
+// The files are those among the task's own path `inputs` that changed and
+// match `filter` (patterns relative to the task's project; none means every
+// input), as paths relative to the task's working directory, sorted. A
+// deleted file is not an input, so it is not listed. When nothing qualifies,
+// the task is skipped rather than run with no files, which most tools take to
+// mean "everything".
+//
+// The list is part of the task's arguments and so of its cache key: a cache
+// hit needs the same list. Use it for tools that judge one file at a time. A
+// type-checker or test runner given only the changed files can pass while a
+// file that imports them is broken.
+#ChangedFiles: {
+	cuenvChangedFiles: true
+	filter?: [...string]
+}
+
+// =============================================================================
 // Script Shell Configuration
 // =============================================================================
 
@@ -71,6 +107,22 @@ package schema
 // =============================================================================
 
 #TaskCacheMode: "never" | "read" | "write" | "read-write"
+
+// How `cuenv task` and `cuenv ci` print a task's output. It changes what the
+// terminal shows, never what the task does: events, cache and exit status are
+// the same under every style.
+//
+//   "stream"    — each line as the task writes it (the default).
+//   "buffer"    — the output together, under a `> [task] output` line, when
+//                 the task ends, so parallel tasks do not interleave.
+//   "onFailure" — as "buffer", but only when the task failed.
+//   "none"      — nothing.
+//
+// `--output-style` on the command line wins over this field. Buffering cannot
+// work for a task that needs the terminal (a prompt, a progress bar): select
+// "stream" for it on the command line. Output held when the run ends early is
+// still printed, except under "none".
+#OutputStyle: "stream" | "buffer" | "onFailure" | "none"
 
 #TaskCachePolicy: {
 	// Cache mode (default: never)
@@ -246,6 +298,8 @@ package schema
 	unsupported?: string
 
 	description?: string
+	// How the terminal prints this script's output. See #OutputStyle.
+	outputStyle?: #OutputStyle
 	// Arguments cuenv checks before passing them to the script, positional
 	// ones in order and named ones as `--name value`. Without params every
 	// argument is passed as given.
@@ -301,7 +355,7 @@ package schema
 
 	// Command-based execution
 	command?: string
-	args?: [...(string | #TaskOutputRef)]
+	args?: [...(string | #TaskOutputRef | #ChangedFiles)]
 
 	// Script-based execution (mutually exclusive with command)
 	script?:       string
@@ -345,6 +399,34 @@ package schema
 	// Dependencies - reference other tasks, scripts or images for compile-time validation
 	dependsOn?: [...(#TaskNode | #ContainerImage | #ProjectScript)]
 
+	// Tasks that run after this one, whether it passed, failed, timed out or
+	// was interrupted:
+	//
+	//   dbUp:   #Task & {command: "docker", args: ["compose", "up", "-d", "db"]}
+	//   dbDown: #Task & {command: "docker", args: ["compose", "down"]}
+	//   test: #Task & {
+	//       command:   "go"
+	//       args:      ["test", "./..."]
+	//       dependsOn: [tasks.dbUp]
+	//       cleanup:   [tasks.dbDown]
+	//   }
+	//
+	// A cleanup runs once, after every task that names it has ended, and
+	// before anything that depends on one of those tasks starts. It runs
+	// when one of those tasks, or anything they depend on, started: `test`
+	// skipped because a sibling dependency failed still tears down the
+	// `dbUp` that did run, and a run that stopped before reaching any of
+	// them has nothing to clean up. A cleanup that fails fails the run, and
+	// the failure that came first is reported first.
+	//
+	// The first interrupt (Ctrl-C, SIGTERM, SIGHUP) stops the running tasks
+	// and then runs the cleanups that are due, each for at most five seconds;
+	// a second interrupt skips them. A cleanup is a task of its own: it must
+	// not depend on other tasks or be one of them, and it is not a group.
+	// Generated CI workflows with a job per task cannot run a cleanup in the
+	// job of the task that names it, and refuse it; `cuenv ci` runs it.
+	cleanup?: [...(#Task | #ProjectScript)]
+
 	// Labels for task discovery via #TaskMatcher
 	labels?: [...string]
 
@@ -368,6 +450,9 @@ package schema
 
 	// Human-readable description
 	description?: string
+
+	// How the terminal prints this task's output. See #OutputStyle.
+	outputStyle?: #OutputStyle
 
 	// Runtime override for this task
 	runtime?: #Runtime

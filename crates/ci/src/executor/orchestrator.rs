@@ -833,7 +833,7 @@ fn plan_project_pipeline(request: ProjectPipelinePlanRequest<'_>) -> Result<Proj
     let environment =
         task_env::resolve_environment(requested_environment, pipeline.environment.as_deref());
     let pipeline_task_names: Vec<String> = pipeline
-        .tasks
+        .flat_tasks()
         .iter()
         .map(|task| task.task_name().to_string())
         .collect();
@@ -926,13 +926,14 @@ fn validate_all_pipeline_tasks(
     pipeline: &cuenv_core::ci::Pipeline,
     config: &Project,
 ) -> Result<()> {
-    if pipeline.tasks.is_empty() {
+    let tasks = pipeline.flat_tasks();
+    if tasks.is_empty() {
         return Err(cuenv_core::Error::configuration(
             "Requested --all pipeline has no tasks",
         ));
     }
     let index = TaskIndex::build(&config.tasks)?;
-    for task in &pipeline.tasks {
+    for task in tasks.iter() {
         match task {
             PipelineTask::Simple(reference) => {
                 index.resolve(reference.task_name())?;
@@ -940,7 +941,7 @@ fn validate_all_pipeline_tasks(
             // An inline task defines itself; the compiler reports a name that
             // clashes with a project task.
             PipelineTask::Node(TaskNode::Task(_)) => {}
-            PipelineTask::Matrix(_) | PipelineTask::Node(_) => {
+            PipelineTask::Job(_) | PipelineTask::Matrix(_) | PipelineTask::Node(_) => {
                 return Err(cuenv_core::Error::configuration(
                     "--all requires named task references or inline tasks; matrix and inline group or sequence pipeline entries are unsupported",
                 ));
@@ -987,7 +988,6 @@ async fn execute_project_pipeline(
     let environment = request.environment;
     let context = request.context;
     let changes = request.changes;
-    let changed_files = changes.files();
     let provider = request.provider;
     let project_configs = request.project_configs;
     let max_parallel = request.max_parallel;
@@ -1061,7 +1061,7 @@ async fn execute_project_pipeline(
         config,
         task_names: tasks_to_run,
         environment,
-        changed_files,
+        changes,
         task_index: &task_index,
         cache_policy_override,
         hook_env: &hook_env,
