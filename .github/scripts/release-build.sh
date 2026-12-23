@@ -71,7 +71,7 @@ else
 fi
 
 "${runner[@]}" "$binary" --version
-"${runner[@]}" "$binary" env print --path examples/env-basic --package examples --output json \
+"${runner[@]}" "$binary" env print --path examples/env-basic --package examples --exec psql --output json \
 	| jq -e '.DATABASE_URL == "postgres://localhost/mydb" and .PORT == "3000"' > /dev/null
 
 mkdir -p "$(dirname "$output")"

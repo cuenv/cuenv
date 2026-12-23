@@ -223,8 +223,8 @@ cuenv task tests.bdd
 ```bash
 # Test CLI functionality
 cuenv exec -- cargo run -- version
-cuenv exec -- cargo run -- env print --path examples/env-basic --package examples
-cuenv exec -- cargo run -- env print --path examples/env-basic --package examples --output json
+cuenv exec -- cargo run -- env print --path examples/env-basic --package examples --exec psql
+cuenv exec -- cargo run -- env print --path examples/env-basic --package examples --exec psql --output json
 ```
 
 ## Code Quality Checklist
