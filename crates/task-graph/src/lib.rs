@@ -46,7 +46,7 @@ mod traversal;
 mod validation;
 
 pub use error::{Error, Result};
-pub use graph::{GraphNode, NodeKind, TaskGraph, compute_transitive_closure};
+pub use graph::{CleanupPlan, GraphNode, NodeKind, TaskGraph, compute_transitive_closure};
 pub use resolver::{TaskResolution, TaskResolver};
 pub use task_node_data::{MutableTaskNodeData, TaskNodeData};
 pub use traversal::{ParallelGroups, TopologicalOrder};

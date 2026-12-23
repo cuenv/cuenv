@@ -304,6 +304,12 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
             has_env: false,
         },
         ExampleExpectations {
+            name: "task-cleanup",
+            min_task_count: 4, // dbUp, dbDown, test, test-failing
+            has_hooks: false,
+            has_env: false,
+        },
+        ExampleExpectations {
             name: "task-locks",
             min_task_count: 1, // refresh
             has_hooks: false,

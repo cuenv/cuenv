@@ -15,6 +15,22 @@ pub struct DagExport {
     pub execution_order: Vec<String>,
     /// Tasks grouped by execution level (tasks in same group can run in parallel).
     pub parallel_groups: Vec<Vec<String>>,
+    /// Tasks that run after others have ended, whatever happened to them.
+    /// They are not part of the order above: each runs once, after the
+    /// execution level that holds the last task naming it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cleanups: Vec<CleanupNode>,
+}
+
+/// A task that cleans up after others.
+#[derive(Debug, Serialize)]
+pub struct CleanupNode {
+    /// The cleanup task.
+    pub name: String,
+    /// The tasks that name it: it runs after every one of them has ended.
+    pub after: Vec<String>,
+    /// The index in `parallel_groups` of the level after which it runs.
+    pub after_level: usize,
 }
 
 /// A single task node in the exported DAG.
@@ -79,10 +95,23 @@ impl DagExport {
             .map(|level| level.into_iter().map(|node| node.name).collect())
             .collect();
 
+        let cleanups = graph
+            .inner()
+            .cleanup_plan()
+            .map_err(|e| cuenv_core::Error::configuration(e.to_string()))?
+            .into_iter()
+            .map(|plan| CleanupNode {
+                name: plan.name,
+                after: plan.users,
+                after_level: plan.due_level,
+            })
+            .collect();
+
         Ok(Self {
             tasks,
             execution_order,
             parallel_groups,
+            cleanups,
         })
     }
 }
@@ -100,6 +129,40 @@ mod tests {
                 .collect(),
             ..Default::default()
         }))
+    }
+
+    /// A cleanup is not part of the order: the export lists it apart, with
+    /// the tasks it follows and the level after which it runs.
+    #[test]
+    fn export_lists_cleanups_apart_from_the_order() {
+        use cuenv_core::tasks::{Task, TaskDependency, TaskNode, Tasks};
+
+        let mut tasks = Tasks::new();
+        tasks.tasks.insert("up".into(), command("up", &[]));
+        tasks.tasks.insert("down".into(), command("down", &[]));
+        tasks.tasks.insert(
+            "test".into(),
+            TaskNode::Task(Box::new(Task {
+                command: "test".to_string(),
+                depends_on: vec![TaskDependency::from_name("up")],
+                cleanup: vec![TaskDependency::from_name("down")],
+                ..Default::default()
+            })),
+        );
+
+        let mut graph = TaskGraph::new();
+        graph.build_for_task("test", &tasks).unwrap();
+        let export = DagExport::from_task_graph(&graph).unwrap();
+
+        assert_eq!(export.execution_order, ["up", "test"]);
+        assert_eq!(
+            export.parallel_groups,
+            [vec!["up".to_string()], vec!["test".to_string()]]
+        );
+        assert_eq!(export.cleanups.len(), 1);
+        assert_eq!(export.cleanups[0].name, "down");
+        assert_eq!(export.cleanups[0].after, ["test"]);
+        assert_eq!(export.cleanups[0].after_level, 1);
     }
 
     /// The export must say what the graph will run: every edge the executor
@@ -193,6 +256,7 @@ mod tests {
             ],
             execution_order: vec!["build".to_string(), "test".to_string()],
             parallel_groups: vec![vec!["build".to_string()], vec!["test".to_string()]],
+            cleanups: Vec::new(),
         };
 
         let json = serde_json::to_string_pretty(&export).unwrap();
