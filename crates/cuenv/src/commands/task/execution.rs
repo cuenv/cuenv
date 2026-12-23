@@ -3,6 +3,7 @@
 mod affected;
 mod context;
 mod environments;
+mod graph;
 mod help;
 mod implementation;
 mod listing;

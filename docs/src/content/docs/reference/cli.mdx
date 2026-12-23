@@ -296,6 +296,10 @@ cuenv task [NAME] [OPTIONS] [-- TASK_ARGS...]
 - `--continue-on-error`: Don't abort on first failure; dependents of the failing task are emitted as `task.skipped` and unrelated siblings keep running.
 - `--output-style <STYLE>`: How to print the output of every task of the run: `stream` (each line as written), `buffer` (a task's output together when it ends), `onFailure` (buffered, printed only if the task fails) or `none`. Wins over a task's `outputStyle`. `--json` is unaffected.
 - `-n, --dry-run`: Export the task dependency graph as JSON without executing tasks.
+- `--graph`: Draw the task graph and run nothing. Needs a task name, `--label` or `--affected`. Conflicts with `--dry-run`, `--tui`, `-i` and `--events-socket`.
+- `--format <FORMAT>`: With `--graph`, `tree` (default, for the terminal), `dot` (Graphviz) or `mermaid` (a flowchart for a pull request description). Output is sorted, so the same graph prints the same bytes.
+- `--mark-affected`: With `--graph`, mark the tasks `--affected` would select (uncommitted changes vs `HEAD`, or since `--from <REF>`) as `[affected]` in the tree, or with a fill in `dot` and `mermaid`. A task that waits for an affected task is affected. With no comparable base, every task is marked and the same warning as `--affected` is printed.
+- `--dependents`: With `--graph`, draw the task and the tasks that depend on it, directly or not, instead of what it depends on: what changing it can break. A group or sequence name starts the drawing at its members.
 - `--affected`: Only execute tasks affected by changed files (uncommitted changes vs `HEAD`, or since `--from <REF>`).
 - `--from <REF>`: Base git ref for `--affected` comparison (implies `--affected`).
 - `--events-socket <PATH>`: Send the events of the run to the Unix socket (on Windows, the named pipe) at `<PATH>`, for a launcher that starts cuenv in a terminal and cannot read its exit status. Conflicts with `--dry-run`.
@@ -365,6 +369,8 @@ such as `\\.\pipe\launcher`, and forward slashes work too.
 ```bash
 # Print the resolved task DAG as JSON and exit (no execution)
 cuenv task build --dry-run
+cuenv task build --graph
+cuenv task build --graph --format mermaid
 
 # Pick a task interactively
 cuenv task --interactive

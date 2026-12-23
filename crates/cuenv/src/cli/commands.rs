@@ -139,6 +139,36 @@ pub enum Commands {
             default_value_t = false
         )]
         continue_on_error: bool,
+        /// Draw the task graph instead of running anything.
+        #[arg(
+            long,
+            help = "Draw the task graph without running anything",
+            conflicts_with_all = ["dry_run", "tui", "interactive", "events_socket"]
+        )]
+        graph: bool,
+        /// Drawing format for `--graph`.
+        #[arg(
+            long = "format",
+            value_name = "FORMAT",
+            value_enum,
+            requires = "graph",
+            help = "Format of --graph: tree (default), dot or mermaid"
+        )]
+        graph_format: Option<crate::commands::task::GraphFormat>,
+        /// Mark the tasks `--affected` would select in the drawing.
+        #[arg(
+            long = "mark-affected",
+            requires = "graph",
+            help = "Mark the tasks that --affected would select (uncommitted changes vs HEAD, or since --from <REF>)"
+        )]
+        mark_affected: bool,
+        /// Draw the task and what depends on it instead of what it needs.
+        #[arg(
+            long,
+            requires = "graph",
+            help = "Draw the task and the tasks that depend on it, instead of what it depends on"
+        )]
+        dependents: bool,
         /// How task output is printed, for every task of the run.
         #[arg(
             long = "output-style",

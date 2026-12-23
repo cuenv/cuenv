@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::super::graph_view::GraphView;
 use super::context::{TaskExecutionContext, TaskExecutionInput};
 use super::environments::{
     ProjectEnvironmentSpec, ProjectTaskEnvironments, RunEnvironments, RunTaskEnvironments,
@@ -91,6 +92,12 @@ pub(in crate::commands::task) async fn execute_task_impl(
         return Ok(output);
     }
 
+    if input.graph.is_some() && input.lists_tasks() {
+        return Err(cuenv_core::Error::configuration(
+            "--graph needs a task name, --label or --affected",
+        ));
+    }
+
     if let Some(output) = listing::maybe_render_task_list(&input, &context)? {
         return Ok(output);
     }
@@ -102,11 +109,25 @@ pub(in crate::commands::task) async fn execute_task_impl(
     let Some(resolution) =
         selection::resolve_task_selection(&input, &context, &normalized_labels).await?
     else {
+        if let Some(options) = input.graph {
+            return Ok(super::graph::drawing(&GraphView::default(), options));
+        }
         if input.dry_run.is_dry_run() {
             return export_task_graph(&TaskGraph::new());
         }
         return Ok("No affected tasks to run".to_string());
     };
+
+    // Draw the graph without running anything.
+    if let Some(options) = input.graph {
+        return super::graph::draw_task_graph(super::graph::GraphRequest {
+            input: &input,
+            context: &context,
+            resolution: &resolution,
+            options,
+        })
+        .await;
+    }
 
     let task_graph = build_execution_graph(&input, &resolution)?;
 

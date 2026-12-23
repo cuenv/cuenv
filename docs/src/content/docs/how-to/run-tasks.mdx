@@ -237,6 +237,42 @@ cuenv task ci --continue-on-error
 
 This mirrors how [CI pipelines](/how-to/ci/) report partial failures: you see every result in one pass instead of fixing one error at a time.
 
+### See the task graph with `--graph`
+
+`--graph` draws what a task needs, and runs nothing. Use it to review a
+`dependsOn` change, or to put the graph in a pull request description:
+
+```bash
+cuenv task ship --graph
+```
+
+```text
+ship
+├── build
+│   └── codegen
+└── test
+    └── codegen (*)
+```
+
+A task reached twice is drawn once with what it needs and marked `(*)` after
+that. `--format dot` writes Graphviz and `--format mermaid` a Mermaid
+flowchart (paste it into a Markdown code block marked `mermaid`). An arrow
+points from the task that runs first to the task that waits for it.
+
+The drawing is built from the edges the executor walks, so it includes a
+sequence's step order, a dependency on a group and the edges output
+references add. A group or sequence is drawn as the tasks that run (`checks.lint`,
+`release[0]`), and a task of another project as `project:task`.
+A `cleanup` task has no place in the order, so it is not drawn.
+
+```bash
+cuenv task ship --graph --dependents         # what changing ship can break
+cuenv task --affected --from origin/main --graph --mark-affected
+```
+
+`--dependents` reads the graph the other way, from the task to the tasks that
+wait for it. `--mark-affected` marks the tasks that `--affected` would select.
+
 ### Quiet logs with `outputStyle`
 
 A CI log with forty passing tasks and one failure should show the failure.

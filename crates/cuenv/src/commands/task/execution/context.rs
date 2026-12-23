@@ -1,5 +1,6 @@
 //! Context for task selection and execution.
 
+use super::super::graph_view::GraphOptions;
 use super::super::types::{
     AffectedFilter, ExecutionMode, OutputConfig, TaskExecutionRequest, TaskSelection,
 };
@@ -22,6 +23,7 @@ pub(super) struct TaskExecutionInput<'input> {
     pub(super) continue_on_error: bool,
     pub(super) dry_run: DryRun,
     pub(super) affected: &'input AffectedFilter,
+    pub(super) graph: Option<GraphOptions>,
     pub(super) executor: &'input crate::commands::CommandExecutor,
     pub(super) task_name: Option<&'input str>,
     pub(super) labels: &'input [String],
@@ -49,6 +51,7 @@ impl<'input> TaskExecutionInput<'input> {
             continue_on_error: request.continue_on_error,
             dry_run: request.dry_run,
             affected: &request.affected,
+            graph: request.graph,
             executor: request.executor,
             task_name,
             labels,
