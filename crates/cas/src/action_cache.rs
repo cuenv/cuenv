@@ -11,9 +11,18 @@ use crate::reapi::CanonicalMessage;
 use async_trait::async_trait;
 use bazel_remote_apis::build::bazel::remote::execution::v2::ActionResult as Pb;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use tracing::trace;
+
+/// How stale an entry's modification time may get before a hit refreshes it.
+///
+/// Garbage collection ranks entries by modification time, so a hit has to
+/// leave a mark or the cache evicts what is used most as readily as what is
+/// never used. The mark is rate-limited: an entry hit a thousand times in an
+/// hour costs one write, and a hit on a fresh entry costs none.
+pub const USE_MARK_INTERVAL: Duration = Duration::from_mins(60);
 
 /// Cache tier that supplied an action result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +126,37 @@ impl LocalActionCache {
     fn tmp_dir(&self) -> PathBuf {
         self.root.join("tmp")
     }
+
+    /// Read an entry and, when it has not been used for a while, mark it used.
+    fn read_marking_use(path: &Path) -> io::Result<Vec<u8>> {
+        let mut file = fs::File::open(path)?;
+        let modified = file.metadata().and_then(|metadata| metadata.modified());
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        drop(file);
+        if let Ok(modified) = modified {
+            Self::mark_used(path, modified);
+        }
+        Ok(bytes)
+    }
+
+    /// Set the entry's modification time to now if it is older than
+    /// [`USE_MARK_INTERVAL`]. Best effort: a cache that cannot be written
+    /// (read-only, shared) still serves hits, and a modification time in the
+    /// future is left alone.
+    fn mark_used(path: &Path, modified: SystemTime) {
+        let now = SystemTime::now();
+        if now.duration_since(modified).unwrap_or_default() < USE_MARK_INTERVAL {
+            return;
+        }
+        let marked = fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(now));
+        if let Err(error) = marked {
+            trace!(path = %path.display(), %error, "could not mark action entry as used");
+        }
+    }
 }
 
 #[async_trait]
@@ -124,7 +164,7 @@ impl ActionCache for LocalActionCache {
     async fn lookup(&self, action_digest: &Digest) -> Result<Option<ActionResult>> {
         let _lock = CacheUseGuard::acquire(&self.root)?;
         let path = self.entry_path(action_digest)?;
-        match fs::read(&path) {
+        match Self::read_marking_use(&path) {
             Ok(bytes) => {
                 let proto = <Pb as prost::Message>::decode(bytes.as_slice()).map_err(|e| {
                     Error::serialization(format!(
@@ -228,6 +268,66 @@ mod tests {
 
         let got = ac.lookup(&d).await.unwrap().unwrap();
         assert_eq!(got.exit_code, 0);
+    }
+
+    fn age_entry(cache: &LocalActionCache, digest: &Digest, age: Duration) {
+        let path = cache.entry_path(digest).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() - age).unwrap();
+    }
+
+    fn entry_age(cache: &LocalActionCache, digest: &Digest) -> Duration {
+        let modified = fs::metadata(cache.entry_path(digest).unwrap())
+            .unwrap()
+            .modified()
+            .unwrap();
+        SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_hit_on_a_stale_entry_marks_it_as_used() {
+        let tmp = TempDir::new().unwrap();
+        let ac = LocalActionCache::open(tmp.path()).unwrap();
+        let d = Digest::of_bytes(b"stale-entry");
+        ac.update(&d, &sample_result()).await.unwrap();
+        age_entry(&ac, &d, Duration::from_hours(72));
+
+        assert!(ac.lookup(&d).await.unwrap().is_some());
+
+        assert!(
+            entry_age(&ac, &d) < Duration::from_mins(5),
+            "a hit must refresh the entry's age so garbage collection ranks it by use"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hit_on_a_recent_entry_does_not_write() {
+        let tmp = TempDir::new().unwrap();
+        let ac = LocalActionCache::open(tmp.path()).unwrap();
+        let d = Digest::of_bytes(b"recent-entry");
+        ac.update(&d, &sample_result()).await.unwrap();
+        let ten_minutes = Duration::from_mins(10);
+        age_entry(&ac, &d, ten_minutes);
+
+        assert!(ac.lookup(&d).await.unwrap().is_some());
+
+        assert!(
+            entry_age(&ac, &d) >= ten_minutes,
+            "a hit within the mark interval must not touch the entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_miss_creates_nothing() {
+        let tmp = TempDir::new().unwrap();
+        let ac = LocalActionCache::open(tmp.path()).unwrap();
+        let d = Digest::of_bytes(b"never-recorded");
+
+        assert!(ac.lookup(&d).await.unwrap().is_none());
+
+        assert!(!ac.entry_path(&d).unwrap().exists());
     }
 
     #[tokio::test]

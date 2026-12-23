@@ -1126,6 +1126,122 @@ mod tests {
         assert!(verify(dir.path()).await.unwrap().is_ok());
     }
 
+    /// Garbage collection under a size budget removes what was used least
+    /// recently, not what was written first. Entry 1 is the older write and
+    /// was hit just now; entry 2 was written later and never used since.
+    #[tokio::test]
+    async fn gc_by_size_keeps_the_entry_that_was_used_most_recently() {
+        let dir = tempfile::tempdir().unwrap();
+        let cas = LocalCas::open(dir.path()).unwrap();
+        let ac = LocalActionCache::open(dir.path()).unwrap();
+
+        let mut actions = Vec::new();
+        for (name, fill) in [("act-used", b'a'), ("act-idle", b'b')] {
+            let blob = cas.put_bytes(&vec![fill; 2048]).await.unwrap();
+            let action = Digest::of_bytes(name.as_bytes());
+            ac.update(
+                &action,
+                &ActionResult {
+                    exit_code: 0,
+                    output_files: vec![OutputFile {
+                        path: format!("{name}.bin"),
+                        digest: blob,
+                        is_executable: false,
+                    }],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            actions.push(action);
+        }
+        let [used, idle] = &actions[..] else {
+            unreachable!("two actions were recorded");
+        };
+        for (action, age) in [(used, 72), (idle, 48)] {
+            let path = ac.entry_path(action).unwrap();
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_hours(age))
+                .unwrap();
+        }
+
+        assert!(ac.lookup(used).await.unwrap().is_some());
+
+        let report = gc(
+            dir.path(),
+            GcOptions {
+                max_bytes: Some(2500),
+                max_age: None,
+                grace_window: Duration::ZERO,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.actions_removed, 1);
+        assert!(
+            ac.entry_path(used).unwrap().exists(),
+            "the entry that was just hit must survive"
+        );
+        assert!(
+            !ac.entry_path(idle).unwrap().exists(),
+            "the entry nobody used must be the one evicted"
+        );
+    }
+
+    /// An age limit counts from the last use, so an entry that is hit every
+    /// day is never old enough to evict however long ago it was recorded.
+    #[tokio::test]
+    async fn gc_by_age_spares_an_entry_that_was_used_recently() {
+        let dir = tempfile::tempdir().unwrap();
+        let cas = LocalCas::open(dir.path()).unwrap();
+        let ac = LocalActionCache::open(dir.path()).unwrap();
+
+        let blob = cas.put_bytes(b"installed dependencies").await.unwrap();
+        let action = Digest::of_bytes(b"act-install");
+        ac.update(
+            &action,
+            &ActionResult {
+                exit_code: 0,
+                output_files: vec![OutputFile {
+                    path: "deps.bin".into(),
+                    digest: blob,
+                    is_executable: false,
+                }],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        File::options()
+            .write(true)
+            .open(ac.entry_path(&action).unwrap())
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_hours(31 * 24))
+            .unwrap();
+
+        assert!(ac.lookup(&action).await.unwrap().is_some());
+
+        let report = gc(
+            dir.path(),
+            GcOptions {
+                max_bytes: None,
+                max_age: Some(Duration::from_hours(30 * 24)),
+                grace_window: Duration::ZERO,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.actions_removed, 0);
+        assert!(ac.lookup(&action).await.unwrap().is_some());
+    }
+
     #[tokio::test]
     async fn gc_enforces_max_bytes_and_supports_dry_run() {
         let dir = tempfile::tempdir().unwrap();
