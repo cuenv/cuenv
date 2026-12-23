@@ -27,8 +27,10 @@ package schema
 // The `cuenvScopedVar` field marks the struct; it keeps #Scoped from also
 // matching the open #Secret type in the #EnvironmentVariable disjunction.
 
-// What a #Scoped key may hold. A #Scoped does not nest.
-#ScopedValue: string | int | bool | #Secret | #InterpolatedEnv
+// What a #Scoped key may hold. A #Scoped does not nest. A host passthrough is
+// accepted for the fields that read one (state credentials); `vars` rejects
+// it when cuenv loads the project.
+#ScopedValue: string | int | bool | #Secret | #InterpolatedEnv | #EnvPassthrough
 
 #Scoped: {
 	cuenvScopedVar: true

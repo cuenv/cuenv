@@ -212,6 +212,12 @@ impl ScopedValue {
                      with no value) is exported as null"
                 ));
             }
+            if value.get("cuenvPassthrough").is_some() {
+                return Err(format!(
+                    "scoped value `{key}` is an `#EnvPassthrough`, which a variable cannot have as \
+                     a scoped value; only state credentials read the host environment this way"
+                ));
+            }
             let arm: EnvValueSimple = serde_json::from_value(value)
                 .map_err(|error| format!("invalid scoped value `{key}`: {error}"))?;
             if key == DEFAULT_KEY {
