@@ -20,6 +20,7 @@ mod hermetic;
 mod inputs;
 mod lock;
 mod node;
+mod output_style;
 mod params;
 mod resolver;
 mod retry;
@@ -39,6 +40,7 @@ pub use inputs::{
 };
 pub use lock::TaskLock;
 pub use node::{TaskNode, Tasks};
+pub use output_style::OutputStyle;
 pub use params::{ParamDef, ParamType, ResolvedArgs, TaskParams};
 pub use retry::RetryConfig;
 pub use script_file::ScriptFile;

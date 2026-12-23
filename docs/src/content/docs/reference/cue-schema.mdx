@@ -552,6 +552,7 @@ schema.#Project & {
 | `inputs`         | `[...#Input]`                                     | No       | Input file patterns for caching          |
 | `outputs`        | `[...string]`                                     | No       | Output file patterns for caching         |
 | `description`    | `string`                                          | No       | Human-readable description               |
+| `outputStyle`    | `#OutputStyle`                                    | No       | How `cuenv task` and `cuenv ci` print the task's output: `"stream"` (default), `"buffer"`, `"onFailure"` or `"none"`; `--output-style` wins — see [Output style](#output-style) |
 | `hermetic`       | `bool \| #Hermetic`                                | No       | Cache eligibility, declared host-env dependencies, and filesystem isolation (default: true, sandboxed in a `"dir"` exec root) — see [#Hermetic](#hermetic) |
 | `timeout`        | `string`                                          | No       | Execution timeout (e.g., "30m")†         |
 | `retry`          | `{ attempts: int \| *3, delay?: string }`         | No       | Retry policy: `attempts` defaults to 3, optional `delay` (e.g., "5s")† |
@@ -564,6 +565,29 @@ schema.#Project & {
 | `exitCode`       | `#TaskOutputRef`                                  | Auto     | Reference to this task's exit code       |
 | `outputFiles`    | `#TaskOutputFilesRef`                             | Auto     | This task's declared `outputs`, as another task's input (reserved) |
 | `cuenvRef`       | `{kind, project, name}`                           | Auto     | What the task is and which project it belongs to (reserved) |
+
+### Output style
+
+`outputStyle` changes what the terminal shows of a task's output, never what
+the task does: events, the cache and the exit status are the same under every
+style, and `--json`, the TUI and the event streams (`--events-fd`,
+`--events-socket`) always carry every line.
+
+| Style         | Prints                                                                         |
+| ------------- | ------------------------------------------------------------------------------ |
+| `"stream"`    | Each line as the task writes it (the default).                                 |
+| `"buffer"`    | The output together, under a `> [task] output` line, when the task ends.       |
+| `"onFailure"` | The same block, but only when the task failed.                                 |
+| `"none"`      | Nothing. cuenv's own failure report for a failed run is still printed.        |
+
+`cuenv task --output-style <STYLE>` and `cuenv ci --output-style <STYLE>`
+override every task of the run. Output held when a run is interrupted or ends
+early is printed, not dropped (except under `"none"`). A task that needs the
+terminal (a prompt, a progress bar) cannot be buffered; pass
+`--output-style stream` for it. A task that writes more than 16 MiB keeps its
+last lines and the block says how many it left out. The field is also accepted
+on an entry of `scripts`. See
+[`examples/task-output-style`](https://github.com/cuenv/cuenv/tree/main/examples/task-output-style).
 
 Exactly one of `command` or `script` must be set. CUE evaluation rejects a
 task that provides both, and `cuenv` rejects one that omits both when it loads

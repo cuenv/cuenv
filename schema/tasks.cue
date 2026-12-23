@@ -108,6 +108,22 @@ package schema
 
 #TaskCacheMode: "never" | "read" | "write" | "read-write"
 
+// How `cuenv task` and `cuenv ci` print a task's output. It changes what the
+// terminal shows, never what the task does: events, cache and exit status are
+// the same under every style.
+//
+//   "stream"    — each line as the task writes it (the default).
+//   "buffer"    — the output together, under a `> [task] output` line, when
+//                 the task ends, so parallel tasks do not interleave.
+//   "onFailure" — as "buffer", but only when the task failed.
+//   "none"      — nothing.
+//
+// `--output-style` on the command line wins over this field. Buffering cannot
+// work for a task that needs the terminal (a prompt, a progress bar): select
+// "stream" for it on the command line. Output held when the run ends early is
+// still printed, except under "none".
+#OutputStyle: "stream" | "buffer" | "onFailure" | "none"
+
 #TaskCachePolicy: {
 	// Cache mode (default: never)
 	mode?: #TaskCacheMode | *"never"
@@ -282,6 +298,8 @@ package schema
 	unsupported?: string
 
 	description?: string
+	// How the terminal prints this script's output. See #OutputStyle.
+	outputStyle?: #OutputStyle
 	// Arguments cuenv checks before passing them to the script, positional
 	// ones in order and named ones as `--name value`. Without params every
 	// argument is passed as given.
@@ -432,6 +450,9 @@ package schema
 
 	// Human-readable description
 	description?: string
+
+	// How the terminal prints this task's output. See #OutputStyle.
+	outputStyle?: #OutputStyle
 
 	// Runtime override for this task
 	runtime?: #Runtime

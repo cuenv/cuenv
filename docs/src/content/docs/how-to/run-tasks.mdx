@@ -237,6 +237,25 @@ cuenv task ci --continue-on-error
 
 This mirrors how [CI pipelines](/how-to/ci/) report partial failures: you see every result in one pass instead of fixing one error at a time.
 
+### Quiet logs with `outputStyle`
+
+A CI log with forty passing tasks and one failure should show the failure.
+Set `outputStyle` on a task, or `--output-style` for the whole run:
+
+```cue
+tasks: lint: schema.#Task & {command: "eslint", outputStyle: "onFailure"}
+```
+
+```bash
+cuenv task ci --output-style onFailure   # or: cuenv ci --output-style onFailure
+```
+
+`buffer` prints each task's output together when it ends (parallel tasks no
+longer interleave), `onFailure` does that only for a task that failed, `none`
+prints nothing, and `stream` (the default) prints lines as they arrive. The
+flag wins over the field. Secrets stay redacted, and `--json` output is not
+affected. See [Output style](/reference/cue-schema/#output-style).
+
 ### Skip dependencies for external orchestrators
 
 When a CI system already schedules upstream jobs, `-S/--skip-dependencies` runs only the named task and trusts that its dependencies were satisfied elsewhere:
