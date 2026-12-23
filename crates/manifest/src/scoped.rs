@@ -41,6 +41,27 @@ fn quoted(names: &[String]) -> String {
         .join(" and ")
 }
 
+/// The environment and active contexts a consumer receives its variables
+/// with: the owned form of [`EnvSelection`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScopeSelection {
+    /// The selected environment (`-e`, `CUENV_ENVIRONMENT`).
+    pub environment: Option<String>,
+    /// The names of the active contexts.
+    pub contexts: Vec<String>,
+}
+
+impl ScopeSelection {
+    /// The selection as [`ScopedValue::select`] reads it.
+    #[must_use]
+    pub fn as_selection(&self) -> EnvSelection<'_> {
+        EnvSelection {
+            environment: self.environment.as_deref(),
+            contexts: &self.contexts,
+        }
+    }
+}
+
 /// A value with a `default` and a specific value per environment or context.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScopedValue {

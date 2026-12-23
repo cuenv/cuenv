@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use cuenv_core::Result;
 use cuenv_core::context::{TaskEnv, TaskEnvKey, TaskSelection, TaskSelectionOptions, TaskSubject};
-use cuenv_core::environment::{EnvValue, Environment};
+use cuenv_core::environment::{Env, EnvValue, Environment, ScopeSelection};
 use cuenv_core::manifest::{Project, Runtime};
 use cuenv_core::tasks::Task;
 use cuenv_task_exec::{
@@ -45,8 +45,11 @@ pub(super) struct ProjectTaskEnvironments {
     /// The runtime's environment, before the project's variables.
     runtime_env: Environment,
     activation_steps: Vec<ResolvedToolActivationStep>,
-    /// The project's `env` and contexts; `None` for a project without `env`.
+    /// The project's `env` and contexts; `None` for a project that has no
+    /// `env` and pulls no scoped values under contexts.
     selection: Option<TaskSelection>,
+    /// The selected environment (`-e`), which scoped values are selected with.
+    environment: Option<String>,
     /// The environments built so far. Each is built once; building one does
     /// not hold up a task that needs another.
     resolved: Mutex<HashMap<TaskEnvKey, BuiltEnvironment>>,
@@ -63,15 +66,18 @@ impl ProjectTaskEnvironments {
             withheld_env,
         } = spec;
         // The contexts are validated here, once, and not again for each task.
+        let scoped = !manifest.vars.is_empty() && !manifest.contexts.is_empty();
         let selection = manifest
             .env
             .clone()
+            .or_else(|| scoped.then(Env::default))
             .map(|env| {
                 TaskSelection::new(TaskSelectionOptions {
                     env,
                     definitions: manifest.contexts.clone(),
                     environment: environment.map(str::to_string),
                     directory: project_root.to_path_buf(),
+                    scoped,
                 })
             })
             .transpose()?;
@@ -80,6 +86,7 @@ impl ProjectTaskEnvironments {
             activation_steps: lockfile_activation_steps(manifest, project_root, withheld_env)
                 .await?,
             selection,
+            environment: environment.map(str::to_string),
             resolved: Mutex::default(),
         })
     }
@@ -115,6 +122,10 @@ impl ProjectTaskEnvironments {
     /// project that has no `env`.
     async fn build(&self, task_env: Option<&TaskEnv>) -> Result<Environment> {
         let mut environment = self.runtime_env.clone();
+        environment.set_scope(ScopeSelection {
+            environment: self.environment.clone(),
+            contexts: task_env.map_or_default(|task_env| task_env.key().contexts.clone()),
+        });
 
         let env_vars = task_env.map_or_default(TaskEnv::variables);
         let (resolved, secrets) =
