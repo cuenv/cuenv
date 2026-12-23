@@ -8,6 +8,13 @@ resolves secrets at runtime, runs your tasks, and generates your pipelines.
 [![Build Status](https://github.com/cuenv/cuenv/actions/workflows/cuenv-ci.yml/badge.svg)](https://github.com/cuenv/cuenv/actions/workflows/cuenv-ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/cuenv)](https://crates.io/crates/cuenv)
 
+> [!IMPORTANT]
+> **1.0.0 lands in January 2027, with one large change.** Top-level `env`
+> becomes `vars`, and tasks, `exec`, the shell and infrastructure name the
+> variables they want instead of receiving everything. Per-environment values
+> move to a single scoped type. Existing 0.x configs will need migrating. The
+> design is on its way and is not on `main` yet.
+
 > [!WARNING]
 > **Rapid iteration in progress.** I'm actively exploring the right APIs and
 > schema to handle everything cuenv needs to do. Expect breaking changes between
