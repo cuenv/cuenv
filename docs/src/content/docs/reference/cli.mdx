@@ -275,7 +275,11 @@ Labels are defined in your CUE task configuration and allow grouping related tas
 
 **Launching tasks from another program:**
 
-`cuenv task --output json` prints the task list as JSON. When it fails, standard
+`cuenv task --output json` prints the task list as JSON. Each entry has `name`,
+`is_group`, `node` and `source_file`, and `needs_arguments`: `true` when the task
+cannot run without arguments, because a parameter is required and has no default
+(a default is used before `required` is checked). It is `false` for groups and
+sequences. When the command fails, standard
 output holds the error envelope `{"status":"error","error":{"code","message","help"}}`
 instead. Its `code` is `no_project` when there is no CUE module, or no `env.cue` of
 the package, at the path, so a launcher can tell that from a configuration that
