@@ -301,7 +301,7 @@ cuenv task --events-socket /tmp/launcher.sock --run-id 7 build
 | `task_started`  | A task began, or its result came from the cache. A retried task starts and finishes once per attempt.            |
 | `task_skipped`  | A task did not run because one it depends on failed.                                                             |
 | `task_finished` | A task ended, with `success` and `durationMs`, and `exitCode` if it exited.                                      |
-| `run_finished`  | Always last. `status` is `succeeded`, `failed` or `interrupted` (Ctrl-C), and `exitCode` is the one cuenv exits with. |
+| `run_finished`  | Always last. `status` is `succeeded`, `failed` or `interrupted` (Ctrl-C, SIGTERM or SIGHUP), and `exitCode` is the one cuenv exits with. |
 
 Each run is one connection, so one socket serves any number of runs. A connection
 that ends without `run_finished` means that cuenv was killed. Ignore events and
