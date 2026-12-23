@@ -109,6 +109,12 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
             has_env: true,
         },
         ExampleExpectations {
+            name: "task-output-style",
+            min_task_count: 3, // build, lint, test
+            has_hooks: false,
+            has_env: false,
+        },
+        ExampleExpectations {
             name: "imported-task-dirs",
             min_task_count: 5, // definition, caller, definitionSubdir, callerSubdir, moduleRelative
             has_hooks: false,
@@ -156,6 +162,12 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
         ExampleExpectations {
             name: "ci-pipeline",
             min_task_count: 1, // test
+            has_hooks: false,
+            has_env: false,
+        },
+        ExampleExpectations {
+            name: "ci-jobs",
+            min_task_count: 3, // fmt and lint share a job, test waits for it
             has_hooks: false,
             has_env: false,
         },
@@ -288,6 +300,18 @@ fn get_example_expectations() -> Vec<ExampleExpectations> {
         ExampleExpectations {
             name: "task-captures",
             min_task_count: 2, // build, report
+            has_hooks: false,
+            has_env: false,
+        },
+        ExampleExpectations {
+            name: "task-changed-files",
+            min_task_count: 1, // check
+            has_hooks: false,
+            has_env: false,
+        },
+        ExampleExpectations {
+            name: "task-cleanup",
+            min_task_count: 4, // dbUp, dbDown, test, test-failing
             has_hooks: false,
             has_env: false,
         },

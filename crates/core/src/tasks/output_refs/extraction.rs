@@ -43,7 +43,11 @@ fn process_task_node(
                 // Process args array
                 if let Some(serde_json::Value::Array(args)) = obj.get_mut("args") {
                     for arg in args.iter_mut() {
-                        if let Some(placeholder) = try_extract_output_ref(arg) {
+                        if let Some(changed) =
+                            cuenv_manifest::tasks::ChangedFilesArg::from_json(arg)
+                        {
+                            *arg = serde_json::Value::String(changed.to_placeholder());
+                        } else if let Some(placeholder) = try_extract_output_ref(arg) {
                             if let Some(parsed) = TaskOutputRef::parse(&placeholder) {
                                 deps.push(OutputRefDep::new(current_task, parsed.task.clone()));
                             }

@@ -21,6 +21,7 @@
 pub mod action_cache;
 pub mod budget;
 pub mod cas;
+pub mod clone_refusals;
 pub mod digest;
 pub mod error;
 pub mod inspect;
@@ -35,6 +36,7 @@ pub mod shared;
 
 pub use action_cache::{ActionCache, CacheSource, LocalActionCache};
 pub use cas::{Cas, LocalCas, Staged};
+pub use clone_refusals::CloneRefusals;
 pub use digest::{Digest, canonical_bytes, digest_of};
 pub use error::{Error, Result};
 pub use inspect::{

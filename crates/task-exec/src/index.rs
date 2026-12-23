@@ -333,6 +333,13 @@ fn canonicalize_node(
                     canonical_deps.push(super::TaskDependency::from_name(canonical_name));
                 }
                 clone.depends_on = canonical_deps;
+                clone.cleanup = task
+                    .cleanup
+                    .iter()
+                    .map(|cleanup| {
+                        canonicalize_dep(cleanup.task_name()).map(super::TaskDependency::from_name)
+                    })
+                    .collect::<Result<_>>()?;
                 clone
             };
 

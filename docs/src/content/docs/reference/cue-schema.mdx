@@ -401,6 +401,22 @@ tasks: {
 
 You don't construct these manually — CUE generates them when you reference a task's `stdout`, `stderr`, or `exitCode` field. See [Task Output References](/how-to/run-tasks/#task-output-references) for usage. A reference to a task of another project (through an import) is an error for the task that holds it: output references do not cross projects yet.
 
+### #ChangedFiles
+
+A task argument that becomes the files a run changed, one argument per file. See [Hand a task the files that changed](/how-to/run-tasks/#hand-a-task-the-files-that-changed).
+
+```cue
+args: ["--max-warnings=0", schema.#ChangedFiles & {filter: ["src/**/*.ts"]}]
+// exports as {cuenvChangedFiles: true, filter: ["src/**/*.ts"]}
+```
+
+**Fields:**
+
+| Field               | Type        | Required | Description                                                             |
+| ------------------- | ----------- | -------- | ----------------------------------------------------------------------- |
+| `cuenvChangedFiles` | `true`      | Yes      | Discriminator (always true)                                             |
+| `filter`            | `[...string]` | No     | Patterns, relative to the project; none means every input of the task   |
+
 ### #Input
 
 One input of a task or image: what its cache key and affected detection read.
@@ -557,7 +573,7 @@ schema.#Project & {
 | Field            | Type                                              | Required | Description                              |
 | ---------------- | ------------------------------------------------- | -------- | ---------------------------------------- |
 | `command`        | `string`                                          | No*      | Command to execute                       |
-| `args`           | `[...(string \| #TaskOutputRef)]`                 | No       | Command arguments                        |
+| `args`           | `[...(string \| #TaskOutputRef \| #ChangedFiles)]` | No       | Command arguments                        |
 | `script`         | `string`                                          | No*      | Multi-line script (alternative to cmd)   |
 | `scriptShell`    | `#ScriptShell`                                    | No       | Shell for script execution (default: bash) |
 | `shellOptions`   | `#ShellOptions`                                   | No       | POSIX shell options for `bash`/`zsh`, or `sh` with `pipefail: false` |
@@ -567,17 +583,42 @@ schema.#Project & {
 | `inputs`         | `[...#Input]`                                     | No       | Input file patterns for caching          |
 | `outputs`        | `[...string]`                                     | No       | Output file patterns for caching         |
 | `description`    | `string`                                          | No       | Human-readable description               |
+| `outputStyle`    | `#OutputStyle`                                    | No       | How `cuenv task` and `cuenv ci` print the task's output: `"stream"` (default), `"buffer"`, `"onFailure"` or `"none"`; `--output-style` wins — see [Output style](#output-style) |
 | `hermetic`       | `bool \| #Hermetic`                                | No       | Cache eligibility, declared host-env dependencies, and filesystem isolation (default: true, sandboxed in a `"dir"` exec root) — see [#Hermetic](#hermetic) |
 | `timeout`        | `string`                                          | No       | Execution timeout (e.g., "30m")†         |
 | `retry`          | `{ attempts: int \| *3, delay?: string }`         | No       | Retry policy: `attempts` defaults to 3, optional `delay` (e.g., "5s")† |
 | `continueOnError`| `bool`                                            | No       | Continue on failure (default: false)†    |
 | `lock`           | `#TaskLock`                                       | No       | Never run at the same time as another task naming the same lock; see [Lock a task across terminals](/how-to/run-tasks/#lock-a-task-across-terminals) |
+| `cleanup`        | `[...(#Task \| #ProjectScript)]`                  | No       | Tasks that run once after this one has ended, whether it passed, failed or was interrupted; see [Clean up after a task](/how-to/run-tasks/#clean-up-after-a-task) |
 | `captures`       | `{[string]: #TaskCapture}`                        | No       | Named regex captures extracted from stdout/stderr after execution (Partial; see [#TaskCapture](#taskcapture)) |
 | `stdout`         | `#TaskOutputRef`                                  | Auto     | Reference to this task's stdout          |
 | `stderr`         | `#TaskOutputRef`                                  | Auto     | Reference to this task's stderr          |
 | `exitCode`       | `#TaskOutputRef`                                  | Auto     | Reference to this task's exit code       |
 | `outputFiles`    | `#TaskOutputFilesRef`                             | Auto     | This task's declared `outputs`, as another task's input (reserved) |
 | `cuenvRef`       | `{kind, project, name}`                           | Auto     | What the task is and which project it belongs to (reserved) |
+
+### Output style
+
+`outputStyle` changes what the terminal shows of a task's output, never what
+the task does: events, the cache and the exit status are the same under every
+style, and `--json`, the TUI and the event streams (`--events-fd`,
+`--events-socket`) always carry every line.
+
+| Style         | Prints                                                                         |
+| ------------- | ------------------------------------------------------------------------------ |
+| `"stream"`    | Each line as the task writes it (the default).                                 |
+| `"buffer"`    | The output together, under a `> [task] output` line, when the task ends.       |
+| `"onFailure"` | The same block, but only when the task failed.                                 |
+| `"none"`      | Nothing. cuenv's own failure report for a failed run is still printed.        |
+
+`cuenv task --output-style <STYLE>` and `cuenv ci --output-style <STYLE>`
+override every task of the run. Output held when a run is interrupted or ends
+early is printed, not dropped (except under `"none"`). A task that needs the
+terminal (a prompt, a progress bar) cannot be buffered; pass
+`--output-style stream` for it. A task that writes more than 16 MiB keeps its
+last lines and the block says how many it left out. The field is also accepted
+on an entry of `scripts`. See
+[`examples/task-output-style`](https://github.com/cuenv/cuenv/tree/main/examples/task-output-style).
 
 Exactly one of `command` or `script` must be set. CUE evaluation rejects a
 task that provides both, and `cuenv` rejects one that omits both when it loads

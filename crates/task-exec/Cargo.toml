@@ -51,6 +51,7 @@ bazel-remote-apis = { workspace = true }
 prost = { workspace = true }
 tempfile = { workspace = true }
 temp-env = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 tokio-test = { workspace = true }
 proptest = { workspace = true }
 

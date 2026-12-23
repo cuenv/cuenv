@@ -84,6 +84,89 @@ pub fn literal_prefix(pattern: &str) -> String {
         .join("/")
 }
 
+/// A set of patterns tested against paths, read the way a task's inputs are:
+/// a glob matches as a glob, anything else is a file or a directory that
+/// stands for every file beneath it.
+///
+/// An empty set matches every path.
+///
+/// ```
+/// use cuenv_vcs::pattern::PathFilter;
+///
+/// let filter = PathFilter::new(&["src/**/*.ts".to_string(), "docs".to_string()]).unwrap();
+/// assert!(filter.matches("src/a/b.ts"));
+/// assert!(filter.matches("docs/guide/intro.md"));
+/// assert!(!filter.matches("src/a/b.rs"));
+/// assert!(PathFilter::new(&[]).unwrap().matches("anything"));
+/// ```
+#[derive(Debug, Clone)]
+pub struct PathFilter {
+    globs: Option<globset::GlobSet>,
+    prefixes: Vec<String>,
+    everything: bool,
+}
+
+impl PathFilter {
+    /// Builds a filter from `patterns`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the message of the first pattern that is not a valid glob.
+    pub fn new(patterns: &[String]) -> Result<Self, String> {
+        let mut builder = globset::GlobSetBuilder::new();
+        let mut any_glob = false;
+        let mut prefixes = Vec::new();
+        for pattern in patterns {
+            let normal = normalize(pattern);
+            if is_glob(&normal) {
+                let glob = globset::Glob::new(&normal)
+                    .map_err(|error| format!("invalid pattern '{pattern}': {error}"))?;
+                builder.add(glob);
+                any_glob = true;
+            } else {
+                prefixes.push(normal);
+            }
+        }
+        let globs = if any_glob {
+            Some(
+                builder
+                    .build()
+                    .map_err(|error| format!("invalid patterns: {error}"))?,
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            globs,
+            prefixes,
+            everything: patterns.is_empty(),
+        })
+    }
+
+    /// Whether `path`, relative to the same directory as the patterns,
+    /// matches one of them.
+    #[must_use]
+    pub fn matches(&self, path: &str) -> bool {
+        if self.everything {
+            return true;
+        }
+        if self
+            .globs
+            .as_ref()
+            .is_some_and(|globs| globs.is_match(path))
+        {
+            return true;
+        }
+        self.prefixes.iter().any(|prefix| {
+            prefix.is_empty()
+                || path == prefix
+                || path
+                    .strip_prefix(prefix.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

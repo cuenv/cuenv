@@ -14,4 +14,4 @@ mod service;
 mod system;
 mod task;
 
-pub use cli_renderer::{CliRenderer, CliRendererConfig, CliSpinnerConfig};
+pub use cli_renderer::{CliRenderer, CliRendererConfig, CliSpinnerConfig, wait_for_cli_renderer};

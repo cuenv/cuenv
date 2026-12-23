@@ -122,6 +122,14 @@ pub enum Commands {
             default_value_t = false
         )]
         continue_on_error: bool,
+        /// How task output is printed, for every task of the run.
+        #[arg(
+            long = "output-style",
+            value_name = "STYLE",
+            value_parser = clap::value_parser!(cuenv_events::OutputStyle),
+            help = "How to print task output: stream, buffer (when each task ends), onFailure (buffered, only if the task fails) or none; wins over a task's outputStyle"
+        )]
+        output_style: Option<cuenv_events::OutputStyle>,
         /// Dry run mode: export task DAG as JSON without executing.
         #[arg(
             long = "dry-run",

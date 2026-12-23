@@ -210,7 +210,7 @@ impl SkipReason {
     fn redact_in_place(&mut self) {
         match self {
             Self::DependencyFailed { dep } => scrub(dep),
-            Self::ManuallyDisabled => {}
+            Self::ManuallyDisabled | Self::NoChangedFiles => {}
         }
     }
 }

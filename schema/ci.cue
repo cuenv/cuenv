@@ -298,8 +298,36 @@ package schema
 	params?: [string]: string // Parameters to pass to the task
 }
 
-// Pipeline task reference - either a direct task reference or a matrix task
-#PipelineTask: #TaskNode | #MatrixTask | #ProjectScript
+// Several tasks that run as the steps of one job of an expanded GitHub
+// pipeline. Declare it under the pipeline's `jobs` and list it in `tasks`:
+//
+//	jobs: quick: {tasks: [_t.fmt, _t.lint]}
+//	tasks: [jobs.quick, _t.test]
+//
+// The job checks out and sets up once. Each member keeps its own step
+// (`cuenv task <member> --skip-dependencies`), so it is reported alone and
+// keeps its secrets and environment; a member runs after the members it
+// depends on, and a failed member does not stop the others. A task that
+// depends on a member waits for the job. A member cannot be listed on its
+// own, run in a matrix, or set `ci.github` options of a job (runner,
+// timeout, container, environment, steps, ...): set `runner` and
+// `timeoutMinutes` here instead.
+#PipelineJob: {
+	// The label the job is declared under. Reserved.
+	_cuenvSelf: string | *""
+	_name:      _cuenvSelf
+	type:       "job"
+	// A task, or a group that stands for its tasks.
+	tasks!: [_, ...(#TaskNode | #ProjectScript)]
+	// Runner label(s) of the job.
+	runner?: string | [...string]
+	// Job timeout in minutes.
+	timeoutMinutes?: int & >0
+}
+
+// Pipeline task reference - either a direct task reference, a matrix task,
+// or a job that runs several tasks
+#PipelineTask: #TaskNode | #MatrixTask | #ProjectScript | #PipelineJob
 
 // GitHub Action configuration for contributor tasks
 #GitHubActionConfig: {
@@ -506,6 +534,10 @@ package schema
 
 	// Tasks to run - can be simple task names or matrix task objects
 	tasks?: [...#PipelineTask]
+
+	// Jobs of an expanded pipeline that run several tasks: declared here,
+	// listed in `tasks` as `jobs.<name>`.
+	jobs?: [string]~(jobName, _): #PipelineJob & {_cuenvSelf: jobName}
 
 	// Key-value annotations surfaced in CI reports and job summaries.
 	// Values can be literal strings or a task's capture, resolved after

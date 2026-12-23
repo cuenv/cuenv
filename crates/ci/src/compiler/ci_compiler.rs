@@ -113,13 +113,13 @@ impl Compiler {
             ir.pipeline.environment.clone_from(&pipeline.environment);
             ir.pipeline.concurrency.clone_from(&pipeline.concurrency);
             ir.pipeline.pipeline_tasks = pipeline
-                .tasks
+                .flat_tasks()
                 .iter()
                 .map(PipelineTask::task_name)
                 .map(String::from)
                 .collect();
             // Preserve full pipeline task definitions (including matrix configs)
-            ir.pipeline.pipeline_task_defs.clone_from(&pipeline.tasks);
+            ir.pipeline.pipeline_task_defs = pipeline.flat_tasks().into_owned();
         }
 
         // Everything the pipeline reaches must be able to run, with its file

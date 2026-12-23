@@ -435,6 +435,9 @@ pub enum SkipReason {
     },
     /// Task was explicitly disabled.
     ManuallyDisabled,
+    /// The task takes the files a run changed as arguments, and none of its
+    /// inputs changed.
+    NoChangedFiles,
 }
 
 impl std::fmt::Display for SkipReason {
@@ -442,6 +445,7 @@ impl std::fmt::Display for SkipReason {
         match self {
             Self::DependencyFailed { dep } => write!(f, "dependency failed: {dep}"),
             Self::ManuallyDisabled => write!(f, "manually disabled"),
+            Self::NoChangedFiles => write!(f, "no changed files"),
         }
     }
 }

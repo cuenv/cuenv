@@ -13,12 +13,14 @@
 
 mod cache_policy;
 mod capture_types;
+mod changed_files;
 mod dependency;
 mod group;
 mod hermetic;
 mod inputs;
 mod lock;
 mod node;
+mod output_style;
 mod params;
 mod resolver;
 mod retry;
@@ -28,6 +30,7 @@ mod task;
 
 pub use cache_policy::{TaskCacheMode, TaskCachePolicy};
 pub use capture_types::{CaptureSource, TaskCapture, TaskCaptureRef};
+pub use changed_files::{CHANGED_FILES_PREFIX, ChangedFilesArg, has_changed_files};
 pub use dependency::TaskDependency;
 pub use group::TaskGroup;
 pub use hermetic::{Hermetic, HermeticOptions, Sandbox};
@@ -37,6 +40,7 @@ pub use inputs::{
 };
 pub use lock::TaskLock;
 pub use node::{TaskNode, Tasks};
+pub use output_style::OutputStyle;
 pub use params::{ParamDef, ParamType, ResolvedArgs, TaskParams};
 pub use retry::RetryConfig;
 pub use script_file::ScriptFile;

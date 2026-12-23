@@ -261,6 +261,7 @@ cuenv task [NAME] [OPTIONS] [-- TASK_ARGS...]
 - `-i, --interactive`: Interactive task picker — select a task to run.
 - `-S, --skip-dependencies`: Skip executing task dependencies (for CI orchestrators that handle deps externally).
 - `--continue-on-error`: Don't abort on first failure; dependents of the failing task are emitted as `task.skipped` and unrelated siblings keep running.
+- `--output-style <STYLE>`: How to print the output of every task of the run: `stream` (each line as written), `buffer` (a task's output together when it ends), `onFailure` (buffered, printed only if the task fails) or `none`. Wins over a task's `outputStyle`. `--json` is unaffected.
 - `-n, --dry-run`: Export the task dependency graph as JSON without executing tasks.
 - `--affected`: Only execute tasks affected by changed files (uncommitted changes vs `HEAD`, or since `--from <REF>`).
 - `--from <REF>`: Base git ref for `--affected` comparison (implies `--affected`).
@@ -1145,6 +1146,7 @@ cuenv ci [OPTIONS]
   What the manifest trusts: a task or hook that is not hermetic, which the cache also trusts, reads what it declares in `inputs`; undeclared files it reads are not named. What no file shows is not named either: the values of secrets, the network, tool downloads that aren't locked and the host's own state. A change to a repository's `.gitignore` is not named, although it decides which untracked files a task sees.
 - `--all`: Run every named task in the selected project/pipeline scope, regardless of changed inputs. Keeps the real provider event, environment, hooks, dependencies and CI executor. Rejects empty/missing scope, unresolved task references, inline/matrix pipeline entries, and combination with `--export`.
 - `--shard <INDEX>/<TOTAL>`: Run a deterministic 1-indexed shard of the planned tasks (for example `1/4`). Conflicts with `--export`.
+- `--output-style <STYLE>`: How to print the output of every task of the run: `stream`, `buffer`, `onFailure` or `none`, as for `cuenv task`. Wins over a task's `outputStyle`. Typical for CI: `--output-style onFailure`.
 - `--dry-run`: Show what would be executed without running it.
 - `-e, --environment <NAME>`: Environment for secrets resolution.
 

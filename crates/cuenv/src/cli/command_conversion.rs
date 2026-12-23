@@ -128,6 +128,7 @@ impl Commands {
                 affected,
                 from,
                 events_socket: _,
+                output_style: _,
                 run_id: _,
                 task_args,
             } => Command::Task {
