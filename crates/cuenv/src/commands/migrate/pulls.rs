@@ -254,34 +254,32 @@ pub(super) fn insertion(plan: &Plan, environments: &[String], anchor: &Anchor) -
     for (name, pulls) in &lets {
         blocks.push(render::let_block(name, pulls, indent));
     }
+    let style = render::BlockStyle {
+        shared: &shared,
+        indent,
+    };
     if !plan.tasks.is_empty() {
         let refs: Vec<(&TaskInfo, Pulls)> = plan
             .tasks
             .iter()
             .map(|(task, pulls)| (task, pulls.clone()))
             .collect();
-        blocks.push(render::tasks_block(&refs, &shared, indent));
+        blocks.push(render::tasks_block(&refs, &style));
     }
     if !plan.services.is_empty() {
-        blocks.push(render::named_block(
-            "services",
-            &plan.services,
-            &shared,
-            indent,
-        ));
+        blocks.push(render::named_block(&style, "services", &plan.services));
     }
     if !plan.exec.is_empty() {
-        blocks.push(render::named_block("exec", &plan.exec, &shared, indent));
+        blocks.push(render::named_block(&style, "exec", &plan.exec));
     }
     if !plan.shell.is_empty() {
-        blocks.push(render::env_block("shell", &plan.shell, &shared, indent));
+        blocks.push(render::env_block(&style, "shell", &plan.shell));
     }
     if !plan.infrastructure.is_empty() {
         blocks.push(render::env_block(
+            &style,
             "infrastructure",
             &plan.infrastructure,
-            &shared,
-            indent,
         ));
     }
     if blocks.is_empty() {
