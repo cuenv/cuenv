@@ -267,6 +267,19 @@ impl ReleaseBackend for GitHubReleaseBackend {
                     .await?;
 
                 uploaded.push(url);
+
+                // The digest beside the artifact, for `sha256sum -c`.
+                if artifact.checksum_path.is_file() {
+                    self.upload_asset(
+                        &client,
+                        release_id,
+                        &ReleaseAsset {
+                            path: &artifact.checksum_path,
+                            name: &format!("{}.sha256", artifact.archive_name),
+                        },
+                    )
+                    .await?;
+                }
             }
 
             // Upload checksums file if present

@@ -106,6 +106,11 @@ impl ReleaseOrchestrator {
     /// as artifacts named `<name>-<target>`. Each is refused unless it is
     /// portable, so a binary that only runs where it was built is never
     /// published.
+    ///
+    /// Each binary also gets a `<name>-<target>.sha256` file in the output
+    /// directory (`<digest>  <name>-<target>`, the format `sha256sum -c` and
+    /// `shasum -a 256 -c` read), which the GitHub backend uploads beside it.
+    /// A dry run writes nothing.
     pub(super) fn load_prebuilt_artifacts(&self, dir: &Path) -> Result<Vec<PackagedArtifact>> {
         let mut artifacts = Vec::new();
         for target in &self.config.targets {
@@ -121,12 +126,21 @@ impl ReleaseOrchestrator {
             })?;
             crate::portable::ensure_portable(&bytes, &path.display().to_string())?;
             let archive_name = format!("{}-{}", self.config.name, target.short_id());
+            let sha256 = hex::encode(Sha256::digest(&bytes));
+            let checksum_path = self
+                .config
+                .output_dir
+                .join(format!("{archive_name}.sha256"));
+            if !self.config.dry_run.is_dry_run() {
+                self.ensure_output_dir()?;
+                ArtifactBuilder::write_checksum_file(&checksum_path, &sha256, &archive_name)?;
+            }
             artifacts.push(PackagedArtifact {
                 target: *target,
-                checksum_path: path.with_file_name(format!("{archive_name}.sha256")),
+                checksum_path,
                 archive_path: path,
                 archive_name,
-                sha256: hex::encode(Sha256::digest(&bytes)),
+                sha256,
             });
         }
         Ok(artifacts)
