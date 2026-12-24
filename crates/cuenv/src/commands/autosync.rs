@@ -166,6 +166,20 @@ pub enum Evaluated {
     Stale,
 }
 
+/// What `scripts.gen.cue` holds right now, as a value to compare within this
+/// process: its length and a hash of its bytes, or `None` when there is none.
+///
+/// A command takes this before it evaluates a project and again after
+/// syncing. A difference means another process published the file while this
+/// one was evaluating, so the value it holds was computed without it.
+pub(super) fn generated_print(project_dir: &Path) -> Option<(usize, u64)> {
+    use std::hash::{Hash, Hasher};
+    let bytes = std::fs::read(scripts::generated_path(project_dir)).ok()?;
+    let mut hasher = std::hash::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some((bytes.len(), hasher.finish()))
+}
+
 impl CommandExecutor {
     /// Regenerate the infrastructure provider types of the module at
     /// `module_root` when `cuenv.lock` pins providers and the generated files
