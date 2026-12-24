@@ -31,6 +31,8 @@ The command works on the whole CUE module that contains `--path` (default `.`),
 because a package file in a parent directory applies to every project below it.
 Run it from a clean checkout so the diff is only the migration.
 
+It evaluates the CUE package `cuenv`; if your project files use another package name, pass `--package NAME`. When it finds no project in the package it changes nothing and says so.
+
 It needs an evaluated module, so run `cuenv sync` first if the module imports
 generated provider types.
 
