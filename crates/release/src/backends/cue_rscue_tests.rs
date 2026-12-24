@@ -211,3 +211,43 @@ fn an_unreachable_registry_fails_the_publish_but_not_the_dry_run() {
         .is_err()
     );
 }
+
+#[test]
+fn a_publish_reports_the_files_of_the_archive_not_of_the_commit() {
+    // A tracked file of a nested module stays out of the archive, as with
+    // `cue mod publish`: the count a publish prints must be the archive's.
+    let mut files = module(MODULE_FILE_TEXT);
+    files.insert("nested/cue.mod/module.cue", "module: \"example.com/n\"\n");
+    files.insert("nested/n.cue", "package n\nC: 3\n");
+    let temp = tempfile::tempdir().unwrap();
+    commit(temp.path(), &files);
+    let registry = MockRegistry::start();
+    let config = mock_config(&registry);
+
+    let mut dry = run(
+        temp.path(),
+        "v0.1.2",
+        Via {
+            dry_run: cuenv_core::DryRun::Yes,
+            registry: &config,
+        },
+    )
+    .unwrap()
+    .files;
+    let mut pushed = run(
+        temp.path(),
+        "v0.1.2",
+        Via {
+            dry_run: cuenv_core::DryRun::No,
+            registry: &config,
+        },
+    )
+    .unwrap()
+    .files;
+    dry.sort();
+    pushed.sort();
+
+    assert_eq!(dry, ["cue.mod/module.cue", "root.cue", "schema/a.cue"]);
+    assert_eq!(pushed, dry);
+    assert!(registry.manifest_bytes("example.com/m", "v0.1.2").is_some());
+}

@@ -9,7 +9,7 @@
 //!
 //! `rscue_loader::vcs` is not used: it runs `git` as a subprocess.
 
-use super::cue::{HeadFile, HeadSnapshot, read_head, write_files};
+use super::cue::{HeadSnapshot, read_head, write_files};
 use crate::error::{Error, Result};
 use chrono::{DateTime, FixedOffset};
 use rscue_core::{FileSystem, OsFileSystem};
@@ -81,23 +81,30 @@ pub(super) fn publish(args: &RscuePublish<'_>) -> Result<Published> {
     let (zip, metadata) = build_archive(&snapshot, &tree, kind)?;
 
     let client = UreqOciRegistryClient::new(config);
-    let mode = if args.dry_run.is_dry_run() {
-        PublishMode::Json { out_dir: None }
-    } else {
-        PublishMode::Push
-    };
-    let outcome = rscue_loader::publish::put_module_with_options(PutModuleWithOptionsArgs {
+    // The archive leaves out some tracked files (nested modules, for one), so
+    // what a publish reports comes from the archive: a listing run first, which
+    // pushes nothing, then the push itself.
+    let listing = rscue_loader::publish::put_module_with_options(PutModuleWithOptionsArgs {
         client: &client,
         module: &version,
         zip_bytes: &zip,
         metadata: metadata.as_ref(),
-        mode,
+        mode: PublishMode::Json { out_dir: None },
     })
     .map_err(|e| error(format!("Cannot publish the module: {e}")))?;
-    let files = match outcome {
-        PublishOutcome::Json { files, .. } => files,
-        PublishOutcome::Published(_) => snapshot.files.iter().map(HeadFile::path).collect(),
+    let PublishOutcome::Json { files, .. } = listing else {
+        return Err(error("The archive listing returned no file names"));
     };
+    if !args.dry_run.is_dry_run() {
+        rscue_loader::publish::put_module_with_options(PutModuleWithOptionsArgs {
+            client: &client,
+            module: &version,
+            zip_bytes: &zip,
+            metadata: metadata.as_ref(),
+            mode: PublishMode::Push,
+        })
+        .map_err(|e| error(format!("Cannot publish the module: {e}")))?;
+    }
     Ok(Published { files })
 }
 
