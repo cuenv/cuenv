@@ -14,7 +14,7 @@ on:
         type: string
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   build-cuenv:
     permissions:

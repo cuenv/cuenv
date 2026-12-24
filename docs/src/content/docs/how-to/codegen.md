@@ -91,6 +91,17 @@ cuenv sync --check
 
 Verifies generated files match the configuration. Useful in CI pipelines.
 
+When the project configures formatters, a file is compared after it has been
+formatted, so a check right after `cuenv sync codegen` passes.
+
+### Where files can be written
+
+A generated path is relative to the project and stays inside it. An absolute
+path, a path that climbs out with `..`, one inside `.git`, or one that passes
+through a symbolic link is refused, and nothing is written. cuenv validates and
+formats every file before it writes the first, then publishes them together; if
+a write fails, the files already replaced are restored.
+
 ## File Modes
 
 Codegen supports two file modes that determine how files are generated:
