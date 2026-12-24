@@ -212,6 +212,7 @@ impl RemoteCas {
     }
 
     async fn find_missing_chunk(&self, blob_digests: Vec<pb::Digest>) -> Result<Vec<Digest>> {
+        let requested = blob_digests.clone();
         let response = self
             .client
             .retry_runner()
@@ -242,11 +243,38 @@ impl RemoteCas {
             })
             .await?;
 
-        response
-            .missing_blob_digests
+        // The answer must be a subset of the question. A peer that names a
+        // digest nobody asked about would otherwise steer the publisher into
+        // reading and uploading a blob outside the action being published.
+        let requested: HashSet<Digest> = requested
             .iter()
             .map(|proto| Digest::from_proto(proto).map_err(Error::from))
-            .collect()
+            .collect::<Result<_>>()?;
+        let mut seen = HashSet::new();
+        let mut missing = Vec::with_capacity(response.missing_blob_digests.len());
+        for proto in &response.missing_blob_digests {
+            let digest = Digest::from_proto(proto).map_err(Error::from)?;
+            if !requested.contains(&digest) {
+                return Err(Error::protocol(
+                    "FindMissingBlobs",
+                    format!(
+                        "server reported a missing digest that was not requested: {}",
+                        digest.to_resource()
+                    ),
+                ));
+            }
+            if !seen.insert(digest.clone()) {
+                return Err(Error::protocol(
+                    "FindMissingBlobs",
+                    format!(
+                        "server reported digest {} missing more than once",
+                        digest.to_resource()
+                    ),
+                ));
+            }
+            missing.push(digest);
+        }
+        Ok(missing)
     }
 
     /// Upload multiple small blobs using packed `BatchUpdateBlobs` RPCs.

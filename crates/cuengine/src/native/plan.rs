@@ -48,6 +48,8 @@ pub struct Plan {
     pub(crate) extraction: Extraction,
     /// Paths that must exist and be concrete in every instance.
     pub(crate) concrete: Vec<CuePath>,
+    /// Paths that must be concrete in every instance that has them.
+    pub(crate) concrete_if_present: Vec<CuePath>,
     /// Paths to export instead of the whole instance.
     pub(crate) export: Vec<CuePath>,
     /// Paths whose existence is reported.
@@ -82,6 +84,11 @@ impl Plan {
 
         let concrete = options
             .concrete_paths
+            .iter()
+            .map(|text| parse_concrete(text))
+            .collect::<Result<Vec<_>>>()?;
+        let concrete_if_present = options
+            .concrete_if_present_paths
             .iter()
             .map(|text| parse_concrete(text))
             .collect::<Result<Vec<_>>>()?;
@@ -131,6 +138,7 @@ impl Plan {
                 references: options.with_references,
             },
             concrete,
+            concrete_if_present,
             export,
             presence,
             failures: options.instance_failures,

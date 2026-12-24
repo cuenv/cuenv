@@ -20,10 +20,16 @@ pub fn resolve_captures(
 ) -> HashMap<String, String> {
     let mut results = HashMap::new();
 
+    // Match against the redacted text. A capture lands in reports, job
+    // summaries and comments, so it must never carry a registered secret,
+    // whether the pattern matches all of it or only part.
+    let stdout = cuenv_events::redact_cow(stdout);
+    let stderr = cuenv_events::redact_cow(stderr);
+
     for (name, cap) in captures {
         let source = match cap.source {
-            CaptureSource::Stdout => stdout,
-            CaptureSource::Stderr => stderr,
+            CaptureSource::Stdout => stdout.as_ref(),
+            CaptureSource::Stderr => stderr.as_ref(),
         };
 
         let re = match Regex::new(&cap.pattern) {
@@ -65,6 +71,31 @@ mod tests {
             pattern: pattern.to_string(),
             source,
         }
+    }
+
+    #[test]
+    fn a_capture_never_carries_a_registered_secret() {
+        cuenv_events::register_secret("capture-secret-value-3317");
+        let captures = HashMap::from([
+            (
+                "whole".to_string(),
+                make_capture(r"token=(.+)", CaptureSource::Stdout),
+            ),
+            (
+                "part".to_string(),
+                make_capture(r"token=capture-secret-(\w+)", CaptureSource::Stderr),
+            ),
+        ]);
+
+        let result = resolve_captures(
+            &captures,
+            "token=capture-secret-value-3317",
+            "token=capture-secret-value-3317",
+        );
+        for value in result.values() {
+            assert!(!value.contains("value-3317"), "{value}");
+        }
+        assert!(!result.contains_key("part"), "the secret was matched into");
     }
 
     #[test]

@@ -20,8 +20,9 @@ fn exit_code_of(status: std::process::ExitStatus) -> i32 {
 
 /// Execute an arbitrary command with the cuenv environment
 ///
-/// Output is inherited, not redacted; use [`execute_command_with_redaction`]
-/// to redact secret values.
+/// Output is inherited while no secret is registered with `cuenv_events`;
+/// once one is, it goes through the shared redactor. Use
+/// [`execute_command_with_redaction`] to register values of its own.
 ///
 /// # Errors
 ///
@@ -55,15 +56,14 @@ pub struct CommandExecution<'command> {
 
 /// Execute a command with secret redaction
 ///
-/// Secret values in stdout/stderr are replaced with [REDACTED].
+/// Every secret registered with `cuenv_events` and every value in `secrets`
+/// is replaced in stdout and stderr by the shared redactor.
 ///
 /// # Errors
 ///
 /// Returns an error when the hermetic home directories cannot be created, or
 /// the command cannot be started or waited on.
 pub async fn execute_command_with_redaction(request: CommandExecution<'_>) -> Result<i32> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
-
     let CommandExecution {
         command,
         args,
@@ -80,7 +80,12 @@ pub async fn execute_command_with_redaction(request: CommandExecution<'_>) -> Re
     }
     cmd.env_remove("CUENV_HOOK_SESSION");
 
-    if secrets.is_empty() {
+    // One redaction engine for every sink: the values this command was given
+    // join the process-wide registry, which already holds what the resolvers
+    // registered. Only when nothing at all is registered may the child write
+    // to the terminal directly.
+    cuenv_events::register_secrets(secrets.iter().cloned());
+    if !cuenv_events::redaction::has_secrets() {
         cmd.stdout(Stdio::inherit());
         cmd.stderr(Stdio::inherit());
         cmd.stdin(Stdio::inherit());
@@ -107,37 +112,11 @@ pub async fn execute_command_with_redaction(request: CommandExecution<'_>) -> Re
         .take()
         .ok_or_else(|| Error::execution("stderr pipe not available"))?;
 
-    let mut sorted_secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
-    sorted_secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let sorted_secrets: Vec<String> = sorted_secrets.into_iter().map(String::from).collect();
-
-    let secrets_clone = sorted_secrets.clone();
     let stdout_task = tokio::spawn(async move {
-        let reader = BufReader::new(stdout);
-        let mut lines = reader.lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let mut redacted = line;
-            for secret in &secrets_clone {
-                if secret.len() >= 4 {
-                    redacted = redacted.replace(secret, "[REDACTED]");
-                }
-            }
-            cuenv_events::emit_stdout!(&redacted);
-        }
+        forward_redacted_lines(stdout, |line| cuenv_events::emit_stdout!(line)).await;
     });
-
     let stderr_task = tokio::spawn(async move {
-        let reader = BufReader::new(stderr);
-        let mut lines = reader.lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let mut redacted = line;
-            for secret in &sorted_secrets {
-                if secret.len() >= 4 {
-                    redacted = redacted.replace(secret, "[REDACTED]");
-                }
-            }
-            cuenv_events::emit_stderr!(&redacted);
-        }
+        forward_redacted_lines(stderr, |line| cuenv_events::emit_stderr!(line)).await;
     });
 
     let status = child.wait().await.map_err(|e| {
@@ -148,6 +127,30 @@ pub async fn execute_command_with_redaction(request: CommandExecution<'_>) -> Re
     let _ = stderr_task.await;
 
     Ok(exit_code_of(status))
+}
+
+/// Read `stream` to its end, passing each line through the shared redactor
+/// before `emit` sees it.
+///
+/// Lines are read as bytes, so output that is not UTF-8 neither stops the
+/// reader (the child would block on a full pipe) nor reaches the sink
+/// unredacted.
+async fn forward_redacted_lines(stream: impl tokio::io::AsyncRead + Unpin, emit: impl Fn(&str)) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let mut reader = BufReader::new(stream);
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        match reader.read_until(b'\n', &mut buffer).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&buffer);
+                let line = text.trim_end_matches(['\n', '\r']);
+                emit(&cuenv_events::redact(line));
+            }
+        }
+    }
 }
 
 /// Build a hermetic `cuenv exec` environment with a writable, persistent home.

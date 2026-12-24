@@ -9,7 +9,7 @@ use cuenv_cas::{ActionCache, ActionPublisher, Cas};
 use cuenv_cas_remote::{
     CorruptBlobs, CorruptionAwareCas, CredentialProvider, Credentials, HttpActionCache, HttpCas,
     HttpRemoteClient, LayeredActionCache, LayeredCas, RemoteActionCache, RemoteCas, RemoteClient,
-    RemoteConfig, RemoteProtocol, RemotePublisher, TlsConfig,
+    RemoteConfig, RemoteProtocol, RemotePublisher, TlsConfig, display_endpoint,
 };
 use cuenv_core::manifest::{Cache, CacheAuth, CacheProtocol, CacheTls, RemoteCache};
 use cuenv_events::{CacheEvent, EventCategory};
@@ -440,17 +440,24 @@ fn invoke_credential_helper(
         .map_err(|_| "credential helper stderr reader panicked".to_string())??;
 
     if !status.success() {
-        let detail = String::from_utf8_lossy(&stderr).trim().to_string();
-        if detail.is_empty() {
-            return Err(format!("credential helper '{helper}' exited with {status}"));
-        }
-        return Err(format!(
-            "credential helper '{helper}' exited with {status}: {detail}"
-        ));
+        // What a failed helper wrote to stderr is not repeated: it is
+        // arbitrary text, and nothing can know in advance that a new
+        // credential in it should be redacted.
+        drop(stderr);
+        return Err(format!("credential helper '{helper}' exited with {status}"));
     }
 
     let parsed: CredentialHelperResponse = serde_json::from_slice(&stdout)
-        .map_err(|error| format!("credential helper '{helper}' returned invalid JSON: {error}"))?;
+        // The parse error is not repeated: serde quotes the value it
+        // rejected ("invalid type: string \"...\""), and here that is a
+        // credential.
+        .map_err(|error| {
+            format!(
+                "credential helper '{helper}' returned invalid JSON (line {}, column {})",
+                error.line(),
+                error.column()
+            )
+        })?;
 
     let mut headers = Vec::new();
     for (name, values) in parsed.headers {
@@ -534,9 +541,22 @@ fn resolve_tls(remote: &RemoteCache) -> std::result::Result<TlsConfig, String> {
     Ok(config)
 }
 
+/// What is wrong with the endpoint's syntax, checked for both transports
+/// before anything uses it: before a status line, a probe, or a credential
+/// helper (which is handed the endpoint) sees it. The text never repeats the
+/// endpoint.
+fn endpoint_problem(remote: &RemoteCache) -> Option<String> {
+    let config = RemoteConfig::new(&remote.endpoint);
+    let checked = match remote.protocol {
+        CacheProtocol::Grpc => config.uri().map(|_| ()),
+        CacheProtocol::Http => config.http_base_url().map(|_| ()),
+    };
+    checked.err().map(|error| error.to_string())
+}
+
 fn emit_degraded(endpoint: &str, reason: impl Into<String>) {
     let _ = cuenv_events::emit(EventCategory::Cache(CacheEvent::RemoteDegraded {
-        endpoint: endpoint.to_string(),
+        endpoint: display_endpoint(endpoint),
         reason: reason.into(),
     }));
 }
@@ -557,13 +577,25 @@ pub async fn probe_status(cache: Option<&Cache>) -> RemoteCacheStatus {
     };
 
     let proto_label = protocol_label(remote.protocol).to_string();
+    if let Some(detail) = endpoint_problem(&remote) {
+        return RemoteCacheStatus {
+            configured: true,
+            endpoint: Some(display_endpoint(&remote.endpoint)),
+            protocol: Some(proto_label),
+            instance: Some(remote.instance),
+            upload_requested: remote.upload,
+            upload_enabled: false,
+            state: "misconfigured".to_string(),
+            detail: Some(detail),
+        };
+    }
     let (credentials, credential_allows_upload) = match credentials(&remote) {
         CredentialResolution::Ready(creds) => (creds, true),
         CredentialResolution::MissingConfigured => (Credentials::None, false),
         CredentialResolution::Ambiguous => {
             return RemoteCacheStatus {
                 configured: true,
-                endpoint: Some(remote.endpoint),
+                endpoint: Some(display_endpoint(&remote.endpoint)),
                 protocol: Some(proto_label),
                 instance: Some(remote.instance),
                 upload_requested: remote.upload,
@@ -579,7 +611,7 @@ pub async fn probe_status(cache: Option<&Cache>) -> RemoteCacheStatus {
         Err(detail) => {
             return RemoteCacheStatus {
                 configured: true,
-                endpoint: Some(remote.endpoint),
+                endpoint: Some(display_endpoint(&remote.endpoint)),
                 protocol: Some(proto_label),
                 instance: Some(remote.instance),
                 upload_requested: remote.upload,
@@ -615,7 +647,7 @@ pub async fn probe_status(cache: Option<&Cache>) -> RemoteCacheStatus {
 
     RemoteCacheStatus {
         configured: true,
-        endpoint: Some(remote.endpoint),
+        endpoint: Some(display_endpoint(&remote.endpoint)),
         protocol: Some(proto_label),
         instance: Some(remote.instance),
         upload_requested: remote.upload,
@@ -652,6 +684,15 @@ pub async fn build(
         return local;
     };
 
+    if let Some(reason) = endpoint_problem(&remote) {
+        tracing::warn!(
+            endpoint = display_endpoint(&remote.endpoint),
+            reason = %reason,
+            "invalid remote cache endpoint; continuing with the local cache only"
+        );
+        emit_degraded(&remote.endpoint, reason);
+        return local;
+    }
     let (credentials, credential_allows_upload) = match credentials(&remote) {
         CredentialResolution::Ready(credentials) => (credentials, true),
         CredentialResolution::MissingConfigured => {
@@ -669,7 +710,7 @@ pub async fn build(
         Ok(tls) => tls,
         Err(reason) => {
             tracing::warn!(
-                endpoint = remote.endpoint,
+                endpoint = display_endpoint(&remote.endpoint),
                 reason = %reason,
                 "invalid remote cache TLS configuration; continuing with the local cache only"
             );
@@ -699,7 +740,7 @@ pub async fn build(
                 Ok(client) => client,
                 Err(e) => {
                     tracing::warn!(
-                        endpoint = remote.endpoint,
+                        endpoint = display_endpoint(&remote.endpoint),
                         error = %e,
                         "remote cache unreachable; continuing with the local cache only"
                     );
@@ -712,7 +753,7 @@ pub async fn build(
                 Ok(remote_cas) => remote_cas,
                 Err(e) => {
                     tracing::warn!(
-                        endpoint = remote.endpoint,
+                        endpoint = display_endpoint(&remote.endpoint),
                         error = %e,
                         "remote cache rejected the capabilities handshake; continuing with the local cache only"
                     );
@@ -736,7 +777,7 @@ pub async fn build(
                     }
                     Err(e) => {
                         tracing::warn!(
-                            endpoint = remote.endpoint,
+                            endpoint = display_endpoint(&remote.endpoint),
                             error = %e,
                             "could not initialize remote cache publisher; continuing read-only"
                         );
@@ -758,7 +799,7 @@ pub async fn build(
                 Ok(client) => client,
                 Err(e) => {
                     tracing::warn!(
-                        endpoint = remote.endpoint,
+                        endpoint = display_endpoint(&remote.endpoint),
                         error = %e,
                         "invalid HTTP remote cache configuration; continuing with the local cache only"
                     );
@@ -769,7 +810,7 @@ pub async fn build(
 
             if let Err(e) = client.check_health().await {
                 tracing::warn!(
-                    endpoint = remote.endpoint,
+                    endpoint = display_endpoint(&remote.endpoint),
                     error = %e,
                     "HTTP remote cache unreachable; continuing with the local cache only"
                 );
@@ -789,7 +830,7 @@ pub async fn build(
                     }
                     Err(e) => {
                         tracing::warn!(
-                            endpoint = remote.endpoint,
+                            endpoint = display_endpoint(&remote.endpoint),
                             error = %e,
                             "could not initialize HTTP remote cache publisher; continuing read-only"
                         );
@@ -809,14 +850,14 @@ pub async fn build(
     };
 
     tracing::info!(
-        endpoint = remote.endpoint,
+        endpoint = display_endpoint(&remote.endpoint),
         protocol = protocol_label(remote.protocol),
         instance = remote.instance,
         upload = publisher.is_some(),
         "remote cache connected"
     );
     let _ = cuenv_events::emit(EventCategory::Cache(CacheEvent::RemoteConnected {
-        endpoint: remote.endpoint.clone(),
+        endpoint: display_endpoint(&remote.endpoint),
         protocol: protocol_label(remote.protocol).to_string(),
         instance: remote.instance.clone(),
         upload_enabled: publisher.is_some(),
@@ -1222,5 +1263,88 @@ mod tests {
             credentials(&remote),
             CredentialResolution::MissingConfigured
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_helpers_stderr_never_reaches_the_failure_reason() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("failing-helper");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\ncat >/dev/null\necho 'novel-secret-marker-5521' >&2\nexit 7\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let reason =
+            invoke_credential_helper(&helper.to_string_lossy(), "grpcs://cache.example:443")
+                .err()
+                .expect("the helper fails");
+        assert!(reason.contains("exited with"), "{reason}");
+        assert!(!reason.contains("novel-secret-marker-5521"), "{reason}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_reply_of_the_wrong_shape_is_not_quoted() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("odd-helper");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\ncat >/dev/null\nprintf '{\"headers\":\"novel-secret-marker-5522\"}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let reason =
+            invoke_credential_helper(&helper.to_string_lossy(), "grpcs://cache.example:443")
+                .err()
+                .expect("the reply is rejected");
+        assert!(!reason.contains("novel-secret-marker-5522"), "{reason}");
+    }
+
+    #[test]
+    fn an_endpoint_with_credentials_is_rejected_for_both_transports_without_quoting_it() {
+        for (protocol, endpoint) in [
+            (
+                CacheProtocol::Grpc,
+                "grpcs://user:endpoint-secret-7@cache.example:443",
+            ),
+            (
+                CacheProtocol::Grpc,
+                "grpcs://cache.example:443/?token=endpoint-secret-7",
+            ),
+            (
+                CacheProtocol::Http,
+                "https://user:endpoint-secret-7@cache.example",
+            ),
+            (
+                CacheProtocol::Http,
+                "https://cache.example/?token=endpoint-secret-7",
+            ),
+        ] {
+            let mut remote = configured(endpoint);
+            remote.protocol = protocol;
+            let problem = endpoint_problem(&remote).expect("rejected");
+            assert!(!problem.contains("endpoint-secret-7"), "{problem}");
+        }
+        assert_eq!(
+            endpoint_problem(&configured("grpcs://cache.example:443")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_displayed_endpoint_is_only_its_origin() {
+        assert_eq!(
+            display_endpoint("grpcs://user:endpoint-secret-7@cache.example:443/path?token=x#y"),
+            "grpcs://cache.example:443"
+        );
+        assert!(!display_endpoint("not a url endpoint-secret-7").contains("endpoint-secret-7"));
     }
 }

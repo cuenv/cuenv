@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use tokio::fs;
 use tokio::fs::OpenOptions;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tracing::{debug, info, warn};
 
 /// CI provider environment variables to check when detecting CI environments
@@ -130,6 +130,9 @@ impl ApprovalManager {
     pub async fn load_approvals(&mut self) -> Result<()> {
         if !self.approval_file.exists() {
             debug!("No approval file found at {}", self.approval_file.display());
+            // Nothing is approved once the file is gone, whatever an earlier
+            // load of this manager saw.
+            self.approvals.clear();
             return Ok(());
         }
 
@@ -171,16 +174,28 @@ impl ApprovalManager {
         Ok(())
     }
 
-    /// Save approvals to disk with file locking.
+    /// Change the stored approvals in one transaction and keep the result.
+    ///
+    /// Another process or manager may have changed the file since this one
+    /// loaded it, so nothing is written from the copy held here: under a
+    /// permanent lock on a sibling file the current contents are read again,
+    /// `change` is applied to them, and the result replaces the file through
+    /// a uniquely named temporary file. A revocation made elsewhere is
+    /// therefore never undone by a later approval made here. The file is
+    /// written only when `change` altered something.
     ///
     /// # Errors
     ///
-    /// Returns an error if the path is invalid or the file cannot be written.
-    pub async fn save_approvals(&self) -> Result<()> {
+    /// Returns an error if the path is invalid, or the file cannot be locked,
+    /// read, parsed or replaced. This manager's approvals are left as they
+    /// were then.
+    async fn update<T, F>(&mut self, change: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut HashMap<String, ApprovalRecord>) -> T + Send + 'static,
+    {
         // Validate and canonicalize the approval file path to prevent path traversal
         let canonical_path = validate_and_canonicalize_path(&self.approval_file)?;
-
-        // Ensure parent directory exists
         if let Some(parent) = canonical_path.parent()
             && !parent.exists()
         {
@@ -195,61 +210,12 @@ impl ApprovalManager {
                 })?;
         }
 
-        let contents = serde_json::to_string_pretty(&self.approvals)
-            .map_err(|e| Error::serialization(format!("Failed to serialize approvals: {e}")))?;
-
-        // Write to a temporary file first, then rename atomically
-        let temp_path = canonical_path.with_extension("tmp");
-
-        // Open temp file with exclusive lock for writing
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temp_path)
-            .await
-            .map_err(|e| Error::Io {
-                source: e,
-                path: Some(temp_path.clone().into_boxed_path()),
-                operation: "open".to_string(),
-            })?;
-
-        // Acquire exclusive lock (only one writer allowed)
-        file.lock_exclusive().map_err(|e| {
-            Error::configuration(format!(
-                "Failed to acquire exclusive lock on temp file: {}",
-                e
-            ))
-        })?;
-
-        file.write_all(contents.as_bytes())
-            .await
-            .map_err(|e| Error::Io {
-                source: e,
-                path: Some(temp_path.clone().into_boxed_path()),
-                operation: "write_all".to_string(),
-            })?;
-
-        file.sync_all().await.map_err(|e| Error::Io {
-            source: e,
-            path: Some(temp_path.clone().into_boxed_path()),
-            operation: "sync_all".to_string(),
-        })?;
-
-        // Unlock happens automatically when file is dropped
-        drop(file);
-
-        // Atomically rename temp file to final location
-        fs::rename(&temp_path, &canonical_path)
-            .await
-            .map_err(|e| Error::Io {
-                source: e,
-                path: Some(canonical_path.clone().into_boxed_path()),
-                operation: "rename".to_string(),
-            })?;
-
-        debug!("Saved {} approvals to file", self.approvals.len());
-        Ok(())
+        let (value, approvals) =
+            tokio::task::spawn_blocking(move || update_approval_file(&canonical_path, change))
+                .await
+                .map_err(|e| Error::configuration(format!("Approval update task failed: {e}")))??;
+        self.approvals = approvals;
+        Ok(value)
     }
 
     /// Check if a configuration is approved for a specific directory
@@ -293,8 +259,10 @@ impl ApprovalManager {
             note,
         };
 
-        self.approvals.insert(dir_key, approval);
-        self.save_approvals().await?;
+        self.update(move |approvals| {
+            approvals.insert(dir_key, approval);
+        })
+        .await?;
 
         info!(
             "Approved configuration for directory: {}",
@@ -311,16 +279,18 @@ impl ApprovalManager {
     pub async fn revoke_approval(&mut self, directory_path: &Path) -> Result<bool> {
         let dir_key = compute_directory_key(directory_path);
 
-        if self.approvals.remove(&dir_key).is_some() {
-            self.save_approvals().await?;
+        // Revoking something this manager never loaded still revokes what
+        // another process has stored since.
+        let removed = self
+            .update(move |approvals| approvals.remove(&dir_key).is_some())
+            .await?;
+        if removed {
             info!(
                 "Revoked approval for directory: {}",
                 directory_path.display()
             );
-            Ok(true)
-        } else {
-            Ok(false)
         }
+        Ok(removed)
     }
 
     /// List all approved directories
@@ -336,19 +306,19 @@ impl ApprovalManager {
     /// Returns an error if the updated approval list cannot be saved.
     pub async fn cleanup_expired(&mut self) -> Result<usize> {
         let now = Utc::now();
-        let initial_count = self.approvals.len();
-
-        self.approvals.retain(|_, approval| {
-            if let Some(expires_at) = approval.expires_at {
-                expires_at > now
-            } else {
-                true // Keep approvals without expiration
-            }
-        });
-
-        let removed_count = initial_count - self.approvals.len();
+        let removed_count = self
+            .update(move |approvals| {
+                let initial_count = approvals.len();
+                approvals.retain(|_, approval| {
+                    // Keep approvals without expiration
+                    approval
+                        .expires_at
+                        .is_none_or(|expires_at| expires_at > now)
+                });
+                initial_count - approvals.len()
+            })
+            .await?;
         if removed_count > 0 {
-            self.save_approvals().await?;
             info!("Cleaned up {} expired approvals", removed_count);
         }
 
@@ -361,6 +331,107 @@ impl ApprovalManager {
         let dir_key = compute_directory_key(directory_path);
         self.approvals.contains_key(&dir_key)
     }
+}
+
+/// Read the approval file, apply `change`, and replace the file, all under an
+/// exclusive lock held on a permanent sibling file.
+///
+/// The lock file is never replaced, so it serialises every writer in every
+/// process. The temporary file has a name no other writer uses, and the
+/// rename is atomic, so a reader sees the old or the new approvals and never
+/// a partial file. Returns what `change` returned and the stored approvals.
+fn update_approval_file<T>(
+    path: &Path,
+    change: impl FnOnce(&mut HashMap<String, ApprovalRecord>) -> T,
+) -> Result<(T, HashMap<String, ApprovalRecord>)> {
+    use fs4::fs_std::FileExt;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
+
+    let io_error = |source: std::io::Error, path: &Path, operation: &str| Error::Io {
+        source,
+        path: Some(path.to_path_buf().into_boxed_path()),
+        operation: operation.to_string(),
+    };
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| Error::configuration("Invalid approval file path"))?
+        .to_string_lossy()
+        .into_owned();
+
+    let lock_path = path.with_file_name(format!("{file_name}.lock"));
+    let mut lock_options = std::fs::OpenOptions::new();
+    lock_options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        lock_options.mode(0o600);
+    }
+    let lock = lock_options
+        .open(&lock_path)
+        .map_err(|e| io_error(e, &lock_path, "open lock"))?;
+    FileExt::lock_exclusive(&lock).map_err(|e| io_error(e, &lock_path, "lock"))?;
+
+    let mut approvals: HashMap<String, ApprovalRecord> = match std::fs::File::open(path) {
+        Ok(mut file) => {
+            let mut contents = String::new();
+            file.read_to_string(&mut contents)
+                .map_err(|e| io_error(e, path, "read_to_string"))?;
+            // An unreadable approval file approves nothing, and the update
+            // replaces it: that fails closed, and leaves the user able to
+            // approve again instead of stuck on a file they must delete.
+            serde_json::from_str(&contents).unwrap_or_else(|error| {
+                warn!(
+                    path = %path.display(),
+                    %error,
+                    "approval file is not valid JSON; replacing it"
+                );
+                HashMap::new()
+            })
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+        Err(e) => return Err(io_error(e, path, "open")),
+    };
+
+    let before = approvals.clone();
+    let value = change(&mut approvals);
+    if approvals == before && path.exists() {
+        return Ok((value, approvals));
+    }
+
+    let contents = serde_json::to_string_pretty(&approvals)
+        .map_err(|e| Error::serialization(format!("Failed to serialize approvals: {e}")))?;
+    let temporary = path.with_file_name(format!(
+        "{file_name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut temporary_options = std::fs::OpenOptions::new();
+    temporary_options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        temporary_options.mode(0o600);
+    }
+    let written = (|| -> std::io::Result<()> {
+        let mut file = temporary_options.open(&temporary)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(io_error(e, path, "write"));
+    }
+
+    debug!("Saved {} approvals to file", approvals.len());
+    Ok((value, approvals))
 }
 
 /// Record of an approved configuration

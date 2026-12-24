@@ -243,12 +243,25 @@ separate runners or isolate both processes and cache storage across trust
 levels. Pull requests and other untrusted
 triggers use `readSecret`, or disable the remote when the read secret is omitted.
 
-If the named variable is unset or the credential helper fails, cuenv warns and
-may continue with anonymous reads, but configured authentication never silently
-becomes an anonymous writer. A missing token degrades the cache; it does not
-fail the build. When a credential helper returns an RFC 3339 `expires` field,
-cuenv caches the headers and automatically refreshes them 60 seconds before
-expiry.
+If the named variable is unset or the credential helper fails at startup, cuenv
+warns and may continue with anonymous reads, but configured authentication never
+silently becomes an anonymous writer. A missing token degrades the cache; it
+does not fail the build. When a credential helper returns an RFC 3339 `expires`
+field, cuenv caches the headers and automatically refreshes them 60 seconds
+before expiry. If a later refresh fails, or the helper returns a header that is
+not valid, the request that needed it fails: with the HTTP protocol no request
+is sent without the credentials the cache was configured with, so a failed
+refresh cannot turn a write into an anonymous one.
+
+The endpoint must not carry credentials. A URL with a user name or password, or
+a query string, is rejected before anything is contacted; put the secret in
+`auth` instead. Status lines, events and logs show only the scheme, host and
+port of the endpoint, and a credential helper's own error output is never
+repeated, because a helper may print the token it failed to hand over.
+
+cuenv also checks what a gRPC cache answers. A reply to a missing-blobs query
+that names a blob that was not asked about, or names one twice, is a protocol
+error and the query fails instead of being believed.
 
 ### Custom CA bundles and mTLS client certificates
 

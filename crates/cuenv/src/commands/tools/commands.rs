@@ -416,7 +416,7 @@ pub fn execute_tools_activate() -> Result<(), CliError> {
         )
     })?;
 
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    let mut env: BTreeMap<String, String> = cuenv_core::environment::process_vars().collect();
     let mut touched_vars: Vec<String> = Vec::new();
     let mut touched_set: HashSet<String> = HashSet::new();
 

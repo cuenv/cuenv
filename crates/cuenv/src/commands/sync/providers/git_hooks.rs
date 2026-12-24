@@ -59,9 +59,18 @@ fn sync_path(request: SyncRequest<'_>, approval_manager: &ApprovalManager) -> Re
     let (steps, pending) = collect_pre_push_steps(&module, &git_root, approval_manager)?;
 
     if steps.is_empty() {
-        return Ok(SyncResult::success(pending.unwrap_or_else(|| {
-            "No pre-push hooks configured in this project.".to_string()
-        })));
+        // A project waiting for approval keeps the installed script as it is;
+        // the script is only retired when no project has steps at all.
+        let retired = if pending.is_some() {
+            None
+        } else {
+            retire_pre_push_hook(&git_root, &options.mode)?
+        };
+        return Ok(SyncResult::success(match (retired, pending) {
+            (Some(message), None) | (None, Some(message)) => message,
+            (Some(retired), Some(pending)) => format!("{retired}\n{pending}"),
+            (None, None) => "No pre-push hooks configured in this project.".to_string(),
+        }));
     }
 
     let mut output = sync_pre_push_hook(&git_root, &options.mode, &steps)?;
@@ -96,9 +105,18 @@ fn sync_workspace(
     let (steps, pending) = collect_pre_push_steps(&module, &git_root, approval_manager)?;
 
     if steps.is_empty() {
-        return Ok(SyncResult::success(pending.unwrap_or_else(|| {
-            "No pre-push hooks configured in any project.".to_string()
-        })));
+        // A project waiting for approval keeps the installed script as it is;
+        // the script is only retired when no project has steps at all.
+        let retired = if pending.is_some() {
+            None
+        } else {
+            retire_pre_push_hook(&git_root, &options.mode)?
+        };
+        return Ok(SyncResult::success(match (retired, pending) {
+            (Some(message), None) | (None, Some(message)) => message,
+            (Some(retired), Some(pending)) => format!("{retired}\n{pending}"),
+            (None, None) => "No pre-push hooks configured in any project.".to_string(),
+        }));
     }
 
     let mut output = sync_pre_push_hook(&git_root, &options.mode, &steps)?;
@@ -140,9 +158,16 @@ fn collect_pre_push_steps(
     let mut ordered = Vec::new();
     let mut pending_projects = Vec::new();
     for instance in module.projects() {
-        let Ok(project) = instance.deserialize::<cuenv_core::manifest::Project>() else {
-            continue;
-        };
+        // A project that cannot be read must stop the sync: skipping it would
+        // install a hook without its steps, or retire one it still needs.
+        let project = instance
+            .deserialize::<cuenv_core::manifest::Project>()
+            .map_err(|error| {
+                cuenv_core::Error::configuration(format!(
+                    "cannot read the hooks of the project at '{}': {error}",
+                    instance.path.display()
+                ))
+            })?;
         if project.pre_push_hooks_map().is_empty() {
             continue;
         }
@@ -227,9 +252,10 @@ fn sync_pre_push_hook(git_root: &Path, mode: &SyncMode, steps: &[PrePushStep]) -
         if !existed {
             return Ok("pre-push: Would create".to_string());
         }
-        let existing = fs::read_to_string(&pre_push_path).map_err(|e| {
-            cuenv_core::Error::io_with_path("read pre-push hook", pre_push_path.clone(), e)
-        })?;
+        let existing = read_hook(&pre_push_path)?;
+        if !is_generated_hook(&existing) {
+            return Err(unmanaged_hook_error(&pre_push_path));
+        }
         if existing != hook_script {
             return Ok("pre-push: Would update".to_string());
         }
@@ -241,9 +267,10 @@ fn sync_pre_push_hook(git_root: &Path, mode: &SyncMode, steps: &[PrePushStep]) -
     }
 
     if existed {
-        let existing = fs::read_to_string(&pre_push_path).map_err(|e| {
-            cuenv_core::Error::io_with_path("read pre-push hook", pre_push_path.clone(), e)
-        })?;
+        let existing = read_hook(&pre_push_path)?;
+        if !is_generated_hook(&existing) {
+            return Err(unmanaged_hook_error(&pre_push_path));
+        }
         if existing == hook_script {
             #[cfg(unix)]
             {
@@ -321,31 +348,10 @@ fn sync_pre_push_hook(git_root: &Path, mode: &SyncMode, steps: &[PrePushStep]) -
         })?;
     }
 
-    // Write the hook script
-    fs::write(&pre_push_path, &hook_script).map_err(|e| {
-        cuenv_core::Error::io_with_path("write pre-push hook", pre_push_path.clone(), e)
-    })?;
-
-    // Make executable
-    #[cfg(unix)]
-    {
-        let mut perms = fs::metadata(&pre_push_path)
-            .map_err(|e| {
-                cuenv_core::Error::io_with_path("get hook permissions", pre_push_path.clone(), e)
-            })?
-            .permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&pre_push_path, perms).map_err(|e| {
-            cuenv_core::Error::io_with_path("set hook permissions", pre_push_path.clone(), e)
-        })?;
-        rustix::fs::access(&pre_push_path, rustix::fs::Access::EXEC_OK).map_err(|e| {
-            cuenv_core::Error::io_with_path(
-                "verify hook execute access",
-                pre_push_path.clone(),
-                e.into(),
-            )
-        })?;
-    }
+    // Write the hook script: a private file next to the hook, made executable
+    // before it takes the hook's place, so a failed or interrupted write never
+    // leaves a partial hook that git would run.
+    write_hook_atomically(&pre_push_path, &hook_script)?;
 
     if existed {
         Ok("pre-push: Updated".to_string())
@@ -354,7 +360,106 @@ fn sync_pre_push_hook(git_root: &Path, mode: &SyncMode, steps: &[PrePushStep]) -
     }
 }
 
-/// Generate the pre-push hook script content.
+/// First line a hook generated by cuenv carries after its shebang.
+const GENERATED_MARKER: &str = "# Generated by cuenv - do not edit";
+
+/// Whether `script` is a hook cuenv generated, as opposed to one somebody
+/// wrote. Only a generated hook may be replaced or removed.
+fn is_generated_hook(script: &str) -> bool {
+    script.lines().take(3).any(|line| line == GENERATED_MARKER)
+}
+
+fn read_hook(path: &Path) -> Result<String> {
+    // Not valid UTF-8 means somebody else's file (or a binary): the caller
+    // sees an error, never the file replaced.
+    std::fs::read_to_string(path)
+        .map_err(|e| cuenv_core::Error::io_with_path("read pre-push hook", path.to_path_buf(), e))
+}
+
+fn unmanaged_hook_error(path: &Path) -> cuenv_core::Error {
+    cuenv_core::Error::configuration(format!(
+        "{} exists and was not generated by cuenv; it was left as it is. \
+         Move it aside or add its commands to hooks.prePush, then run 'cuenv sync git-hooks' again.",
+        path.display()
+    ))
+}
+
+/// Replace `path` with `script`, executable, through a temporary file.
+fn write_hook_atomically(path: &Path, script: &str) -> Result<()> {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let io_error = |what: &'static str, error| {
+        cuenv_core::Error::io_with_path(what, path.to_path_buf(), error)
+    };
+    let temporary = path.with_file_name(format!(".pre-push.cuenv-{}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o755);
+    let written = (|| -> std::io::Result<()> {
+        let mut file = options.open(&temporary)?;
+        file.write_all(script.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // The mode above is cut by the umask; the hook must be executable.
+            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o755))?;
+        }
+        std::fs::rename(&temporary, path)
+    })();
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(io_error("write pre-push hook", error));
+    }
+    Ok(())
+}
+
+/// Remove the pre-push hook cuenv installed once no project configures one,
+/// so it stops running commands that are no longer configured.
+///
+/// Returns what happened, or `None` when there was nothing of cuenv's to
+/// retire. A hook cuenv did not generate is never touched.
+fn retire_pre_push_hook(git_root: &Path, mode: &SyncMode) -> Result<Option<String>> {
+    let path = git_root.join(".git/hooks/pre-push");
+    let Some(existing) = (match std::fs::read_to_string(&path) {
+        Ok(contents) => Some(contents),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(cuenv_core::Error::io_with_path(
+                "read pre-push hook",
+                path.clone(),
+                error,
+            ));
+        }
+    }) else {
+        return Ok(None);
+    };
+    if !is_generated_hook(&existing) {
+        return Ok(None);
+    }
+    match mode {
+        SyncMode::DryRun => Ok(Some(
+            "pre-push: Would remove (no hooks.prePush remain)".to_string(),
+        )),
+        SyncMode::Check => Err(cuenv_core::Error::configuration(
+            "pre-push hook out of sync: no hooks.prePush remain but the installed hook still runs. \
+             Run 'cuenv sync git-hooks' to remove it.",
+        )),
+        SyncMode::Write => {
+            std::fs::remove_file(&path).map_err(|e| {
+                cuenv_core::Error::io_with_path("remove pre-push hook", path.clone(), e)
+            })?;
+            Ok(Some(
+                "pre-push: Removed (no hooks.prePush remain)".to_string(),
+            ))
+        }
+    }
+}
+
 /// Quote `value` as one word for a POSIX shell.
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
@@ -547,6 +652,84 @@ mod tests {
         let after = fs::metadata(&hook)?;
         assert_eq!(after.permissions().mode() & 0o777, 0o740);
         assert_eq!(after.modified()?, before.modified()?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn repo_with_hook(contents: &str, mode: u32) -> TestResult<(TempDir, PathBuf)> {
+        let repo = TempDir::new()?;
+        let hooks = repo.path().join(".git/hooks");
+        fs::create_dir_all(&hooks)?;
+        let hook = hooks.join("pre-push");
+        fs::write(&hook, contents)?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(mode))?;
+        Ok((repo, hook))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_hook_cuenv_did_not_generate_is_never_replaced() -> TestResult {
+        let local = "#!/bin/sh\n# my own checks\nmake lint\n";
+        for mode in [SyncMode::Write, SyncMode::DryRun, SyncMode::Check] {
+            let (repo, hook) = repo_with_hook(local, 0o640)?;
+            let error = sync_pre_push_hook(repo.path(), &mode, &steps()).unwrap_err();
+            assert!(
+                error.to_string().contains("not generated by cuenv"),
+                "{error}"
+            );
+            assert_eq!(fs::read_to_string(&hook)?, local);
+            assert_eq!(fs::metadata(&hook)?.permissions().mode() & 0o777, 0o640);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_generated_hook_is_replaced_atomically_and_executable() -> TestResult {
+        let (repo, hook) = repo_with_hook(&generate_pre_push_script(&steps()[..1]), 0o644)?;
+        assert_eq!(
+            sync_pre_push_hook(repo.path(), &SyncMode::Write, &steps())?,
+            "pre-push: Updated"
+        );
+        assert_eq!(
+            fs::read_to_string(&hook)?,
+            generate_pre_push_script(&steps())
+        );
+        assert_eq!(fs::metadata(&hook)?.permissions().mode() & 0o777, 0o755);
+        let leftovers: Vec<_> = fs::read_dir(hook.parent().unwrap())?
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, vec![std::ffi::OsString::from("pre-push")]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_installed_hook_is_retired_once_no_pre_push_hooks_remain() -> TestResult {
+        let (repo, hook) = repo_with_hook(&generate_pre_push_script(&steps()), 0o755)?;
+        assert!(retire_pre_push_hook(repo.path(), &SyncMode::Check).is_err());
+        assert!(hook.exists());
+        assert!(
+            retire_pre_push_hook(repo.path(), &SyncMode::DryRun)?
+                .is_some_and(|message| message.contains("Would remove"))
+        );
+        assert!(hook.exists());
+        assert!(
+            retire_pre_push_hook(repo.path(), &SyncMode::Write)?
+                .is_some_and(|message| message.contains("Removed"))
+        );
+        assert!(!hook.exists());
+        assert!(retire_pre_push_hook(repo.path(), &SyncMode::Write)?.is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retiring_leaves_a_hook_cuenv_did_not_generate_alone() -> TestResult {
+        let local = "#!/bin/sh\nmake lint\n";
+        let (repo, hook) = repo_with_hook(local, 0o755)?;
+        assert!(retire_pre_push_hook(repo.path(), &SyncMode::Write)?.is_none());
+        assert_eq!(fs::read_to_string(&hook)?, local);
         Ok(())
     }
 

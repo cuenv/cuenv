@@ -154,7 +154,13 @@ impl HttpRemoteClient {
     }
 
     /// Construct a request with configured credentials attached.
-    pub fn request(&self, method: Method, url: Url) -> RequestBuilder {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the configured credentials cannot be produced
+    /// or are not valid headers. The request is then never built: sending it
+    /// without them would make a write anonymous.
+    pub fn request(&self, method: Method, url: Url) -> Result<RequestBuilder> {
         self.authenticated_request(&self.http, method, url)
     }
 
@@ -162,7 +168,7 @@ impl HttpRemoteClient {
         let http = self.streaming_uploads.as_ref().ok_or(Error::ReadOnly {
             operation: "upload a CAS file",
         })?;
-        Ok(self.authenticated_request(http, Method::PUT, url))
+        self.authenticated_request(http, Method::PUT, url)
     }
 
     pub(super) fn put_redirect_target(
@@ -190,23 +196,30 @@ impl HttpRemoteClient {
         Ok(Some(target))
     }
 
-    fn authenticated_request(&self, http: &Client, method: Method, url: Url) -> RequestBuilder {
+    fn authenticated_request(
+        &self,
+        http: &Client,
+        method: Method,
+        url: Url,
+    ) -> Result<RequestBuilder> {
         let mut builder = http.request(method, url);
         if let Credentials::Dynamic(provider) = &self.config.credentials {
-            if let Ok(raw_headers) = provider.headers()
-                && let Ok(parsed) = raw_headers
-                    .iter()
-                    .map(|(name, value)| parse_http_header(name, value))
-                    .collect::<Result<Vec<_>>>()
-                && !parsed.is_empty()
-            {
+            // A refresh that fails, or headers that do not parse, is an error
+            // here: falling through would send the request without the
+            // credentials the cache was configured with.
+            let raw_headers = provider.headers()?;
+            let parsed = raw_headers
+                .iter()
+                .map(|(name, value)| parse_http_header(name, value))
+                .collect::<Result<Vec<_>>>()?;
+            if !parsed.is_empty() {
                 let mut headers = HeaderMap::with_capacity(parsed.len());
                 for (name, value) in parsed {
                     headers.append(name, value);
                 }
                 builder = builder.headers(headers);
             }
-            return builder;
+            return Ok(builder);
         }
         if !self.auth_headers.is_empty() {
             let mut headers = HeaderMap::with_capacity(self.auth_headers.len());
@@ -215,7 +228,7 @@ impl HttpRemoteClient {
             }
             builder = builder.headers(headers);
         }
-        builder
+        Ok(builder)
     }
 
     /// Probe whether the HTTP remote cache endpoint is reachable and accepts
@@ -233,7 +246,7 @@ impl HttpRemoteClient {
         let empty = Digest::of_bytes(b"");
         let url = self.cas_url(&empty)?;
         let response = self
-            .request(Method::HEAD, url)
+            .request(Method::HEAD, url)?
             .send()
             .await
             .map_err(|e| Error::connect(&self.config.endpoint, format_reqwest_error(&e)))?;

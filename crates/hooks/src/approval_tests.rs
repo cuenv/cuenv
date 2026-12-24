@@ -259,7 +259,7 @@ async fn test_approval_file_corruption_recovery() {
 async fn test_approval_expiration() {
     let temp_dir = TempDir::new().unwrap();
     let approval_file = temp_dir.path().join("approvals.json");
-    let mut manager = ApprovalManager::new(approval_file);
+    let mut manager = ApprovalManager::new(approval_file.clone());
 
     let directory = Path::new("/test/expire");
     let config_hash = "expire_hash".to_string();
@@ -273,17 +273,20 @@ async fn test_approval_expiration() {
         note: Some("Expired approval".to_string()),
     };
 
-    manager
-        .approvals
-        .insert(super::compute_directory_key(directory), expired_approval);
+    let stored = HashMap::from([(super::compute_directory_key(directory), expired_approval)]);
+    std::fs::write(&approval_file, serde_json::to_string(&stored).unwrap()).unwrap();
+    manager.load_approvals().await.unwrap();
 
     // Should not be approved due to expiration
     assert!(!manager.is_approved(directory, &config_hash));
 
-    // Cleanup should remove expired approval
+    // Cleanup should remove expired approval, from the file as well
     let removed = manager.cleanup_expired().await.unwrap();
     assert_eq!(removed, 1);
     assert_eq!(manager.approvals.len(), 0);
+    let mut reader = ApprovalManager::new(approval_file);
+    reader.load_approvals().await.unwrap();
+    assert_eq!(reader.approvals.len(), 0);
 }
 
 #[test]
@@ -477,4 +480,98 @@ fn test_approval_status_auto_approved_in_ci() {
             );
         },
     );
+}
+
+#[tokio::test]
+async fn a_revocation_survives_an_approval_made_from_an_older_copy() {
+    let temp_dir = TempDir::new().unwrap();
+    let file = temp_dir.path().join("approvals.json");
+    let (a, b) = (Path::new("/project/a"), Path::new("/project/b"));
+
+    let mut first = ApprovalManager::new(file.clone());
+    first
+        .approve_config(a, "hash-a".into(), None)
+        .await
+        .unwrap();
+
+    // Two managers load the same approvals.
+    let mut second = ApprovalManager::new(file.clone());
+    second.load_approvals().await.unwrap();
+    first.load_approvals().await.unwrap();
+
+    // One revokes A. The other, still holding A, approves B.
+    assert!(first.revoke_approval(a).await.unwrap());
+    second
+        .approve_config(b, "hash-b".into(), None)
+        .await
+        .unwrap();
+
+    let mut reader = ApprovalManager::new(file);
+    reader.load_approvals().await.unwrap();
+    assert!(!reader.is_approved(a, "hash-a"), "the revocation was lost");
+    assert!(reader.is_approved(b, "hash-b"));
+    assert!(
+        !second.is_approved(a, "hash-a"),
+        "the writer keeps what it stored"
+    );
+}
+
+#[tokio::test]
+async fn approvals_from_many_managers_all_land() {
+    let temp_dir = TempDir::new().unwrap();
+    let file = temp_dir.path().join("approvals.json");
+
+    let tasks: Vec<_> = (0..16)
+        .map(|index| {
+            let file = file.clone();
+            tokio::spawn(async move {
+                let mut manager = ApprovalManager::new(file);
+                let directory = PathBuf::from(format!("/project/{index}"));
+                manager
+                    .approve_config(&directory, format!("hash-{index}"), None)
+                    .await
+                    .unwrap();
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap();
+    }
+
+    let mut reader = ApprovalManager::new(file);
+    reader.load_approvals().await.unwrap();
+    for index in 0..16 {
+        let directory = PathBuf::from(format!("/project/{index}"));
+        assert!(
+            reader.is_approved(&directory, &format!("hash-{index}")),
+            "{index}"
+        );
+    }
+    let leftovers: Vec<_> = std::fs::read_dir(temp_dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            std::path::Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[tokio::test]
+async fn a_manager_forgets_approvals_once_the_file_is_gone() {
+    let temp_dir = TempDir::new().unwrap();
+    let file = temp_dir.path().join("approvals.json");
+    let directory = Path::new("/project/a");
+
+    let mut manager = ApprovalManager::new(file.clone());
+    manager
+        .approve_config(directory, "hash".into(), None)
+        .await
+        .unwrap();
+    std::fs::remove_file(&file).unwrap();
+
+    manager.load_approvals().await.unwrap();
+    assert!(!manager.is_approved(directory, "hash"));
 }

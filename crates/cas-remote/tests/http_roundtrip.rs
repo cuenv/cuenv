@@ -4,12 +4,13 @@
 
 use cuenv_cas::{ActionCache, ActionResult, CanonicalMessage, Cas, Digest, OutputFile};
 use cuenv_cas_remote::{
-    Credentials, HttpActionCache, HttpCas, HttpRemoteClient, LayeredActionCache, LayeredCas,
-    RemoteConfig, RemoteProtocol,
+    CredentialProvider, Credentials, HttpActionCache, HttpCas, HttpRemoteClient,
+    LayeredActionCache, LayeredCas, RemoteConfig, RemoteProtocol,
 };
 use prost::Message as _;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -535,5 +536,57 @@ async fn http_put_file_refuses_cross_origin_redirect() -> Result<(), Box<dyn std
         destination.lock().expect("lock").seen_paths,
         Vec::<String>::new(),
     );
+    Ok(())
+}
+
+/// Supplies a valid token once, then fails the way an expired credential
+/// helper does.
+struct ExpiringCredentials {
+    calls: AtomicUsize,
+}
+
+impl CredentialProvider for ExpiringCredentials {
+    fn headers(&self) -> cuenv_cas_remote::Result<Vec<(String, String)>> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(vec![("authorization".into(), "Bearer test-token".into())])
+        } else {
+            Err(cuenv_cas_remote::Error::protocol(
+                "credential helper",
+                "the helper could not refresh the credential",
+            ))
+        }
+    }
+}
+
+#[tokio::test]
+async fn http_writes_never_go_out_anonymously_when_credentials_cannot_be_refreshed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let state = Arc::new(Mutex::new(MockState::default()));
+    let base = spawn_mock_http_server(Arc::clone(&state)).await?;
+    let provider = Arc::new(ExpiringCredentials {
+        calls: AtomicUsize::new(0),
+    });
+    let cas = HttpCas::new(HttpRemoteClient::new(
+        RemoteConfig::new(base)
+            .with_protocol(RemoteProtocol::Http)
+            .with_credentials(Credentials::Dynamic(provider.clone()))
+            .writable(),
+    )?);
+
+    // The first request still has a valid credential.
+    let first = cas.put_bytes(b"first").await?;
+    assert_eq!(state.lock().expect("lock").seen_paths.len(), 1);
+
+    // Once the helper fails, no further request reaches the server.
+    let error = cas
+        .put_bytes(b"second")
+        .await
+        .expect_err("a failed refresh must fail the write");
+    assert!(error.to_string().contains("could not refresh"), "{error}");
+    assert!(cas.contains(&Digest::of_bytes(b"second")).await.is_err());
+    let state = state.lock().expect("lock");
+    assert_eq!(state.seen_paths.len(), 1, "{:?}", state.seen_paths);
+    assert!(state.cas.contains_key(&first.hash));
+    assert!(!state.cas.contains_key(&Digest::of_bytes(b"second").hash));
     Ok(())
 }

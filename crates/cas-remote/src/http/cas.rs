@@ -43,6 +43,7 @@ impl HttpCas {
                     let response = self
                         .client
                         .request(Method::HEAD, url)
+                        .map_err(|e| (e, false))?
                         .send()
                         .await
                         .map_err(|e| {
@@ -87,7 +88,7 @@ impl HttpCas {
         let url = self.client.cas_url(digest)?;
         let mut response = self
             .client
-            .request(Method::GET, url)
+            .request(Method::GET, url)?
             .send()
             .await
             .map_err(|e| Error::Rpc {
@@ -157,7 +158,7 @@ impl HttpCas {
         let url = self.client.cas_url(digest)?;
         let mut response = self
             .client
-            .request(Method::GET, url)
+            .request(Method::GET, url)?
             .send()
             .await
             .map_err(|e| Error::Rpc {
@@ -243,7 +244,7 @@ impl HttpCas {
         let digest = Digest::of_bytes(bytes);
         let request = self
             .client
-            .request(Method::PUT, self.client.cas_url(&digest)?);
+            .request(Method::PUT, self.client.cas_url(&digest)?)?;
         let response = send_upload(request, &digest, Body::from(bytes.to_vec())).await?;
         check_put_status(response.status())?;
         Ok(digest)
