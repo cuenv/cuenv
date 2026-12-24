@@ -20,12 +20,19 @@ import (
 // a commit that has reached GitHub's main.
 //
 // The repository and its settings exist already. Adopt the repository once,
-// before the first plan (the identifier is the repository's name):
+// before the first plan: the address is the resource's type and name, the
+// identifier is the repository's name, and the package is this project's.
 //
-//   cuenv i import repository cuenv -p infrastructure/github
+//   cuenv i import github_repository.repository cuenv \
+//     -p infrastructure/github --package cuenvgithub
 //
-// The plan then shows only what this file changes: issues off and the deploy
-// key. Before it can run, put the mirror's public key in the environment (see
+// The plan then shows only what this file changes: issues off, the deploy
+// key, and `archive_on_destroy` (the provider cannot read that one back, so
+// the imported record lacks it until the first apply). Until that apply, a
+// destroy would delete the repository instead of archiving it. It cannot
+// happen: `destroy` gets no token and the provider cannot sign in on its own
+// (see env.cue), so it is refused whatever state the record is in. Before the
+// plan can run, put the mirror's public key in the environment (see
 // `_tartanMirrorKey`).
 _repository: "cuenv"
 
@@ -42,13 +49,14 @@ _tartanHost:       "code.rawkode.dev"
 // then the deploy key here has to change with it. There is no URL to read it
 // from yet, so it is passed in:
 //
-//   TARTAN_MIRROR_PUBLIC_KEY='ssh-ed25519 AAAA...' cuenv i plan -p infrastructure/github
+//   TARTAN_MIRROR_PUBLIC_KEY='ssh-ed25519 AAAA...' \
+//     cuenv i plan -p infrastructure/github --package cuenvgithub
 //
 // It is a secret of the command kind so that nothing runs without it: if the
 // variable is empty, unset or not an SSH public key, resolving it fails and the
 // command stops. cuenv shows only the exit status; the check is in the command.
-// (Verified here as a shell script. Not yet run through the engine, which also
-// needs `op` for the state credentials.)
+// (The check was run as a shell script for an empty, unset and "null" value; a
+// valid key was run through the engine against a stand-in GitHub API.)
 _tartanMirrorKey: schema.#ExecSecret & {
 	command: "sh"
 	args: ["-c", """
@@ -72,8 +80,13 @@ infrastructure: {
 		secretAccessKey: schema.#OnePasswordRef & {ref: "op://sa.rawkode.academy/cuenv-state/password"}
 	}
 
-	// The owner comes from the token's account; the repository is named in
-	// full, so the provider needs nothing else.
+	// The provider runs with nothing from the caller's environment but what
+	// env.cue passes it. Without this it would also inherit GH_TOKEN and the
+	// GITHUB_APP_* variables, other ways for it to sign in to GitHub that no
+	// policy governs.
+	providerEnvironment: "isolated"
+
+	// The owner is named here, so the provider needs nothing else.
 	providers: github: github_provider.#Provider & {configuration: owner: "cuenv"}
 
 	resources: {

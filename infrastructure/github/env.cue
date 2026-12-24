@@ -13,13 +13,30 @@ env: {
 	// them, so no token is stored anywhere. The policy lets only plan, apply
 	// and import read it: tasks and `exec` never see it, and neither does
 	// `destroy`. A variable the policy denies is removed before any secret is
-	// resolved and from the environment the provider inherits, so
-	// `cuenv i destroy` reaches GitHub without a token and cannot touch this
-	// repository, whatever `gh` is logged in as. Remove "destroy" from this
-	// list only to tear the repository down on purpose.
+	// resolved and from the environment the provider inherits.
+	//
+	// That alone is not enough: with no token the GitHub provider signs in
+	// by itself. It runs `gh auth token` (the program named by GH_PATH, else
+	// `gh` on PATH), and `gh` answers from GH_TOKEN, GITHUB_TOKEN or the login
+	// stored under HOME. So `destroy` is cut off from every other way in too:
+	//
+	//   - GH_PATH below names a program that does not exist, so the provider
+	//     cannot ask `gh` (checked against provider 6.13.0 and a stand-in
+	//     GitHub: it runs `gh auth token --hostname ...` and deletes with
+	//     whatever it is given);
+	//   - `providerEnvironment: "isolated"` (infrastructure.cue) hides GH_TOKEN,
+	//     GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID and GITHUB_APP_PEM_FILE,
+	//     and any other ambient variable, from the provider.
+	//
+	// To tear the repository down on purpose, add "destroy" to the token
+	// policy and remove GH_PATH.
 	GITHUB_TOKEN: {
 		value: schema.#ExecSecret & {command: "gh", args: ["auth", "token"]}
 		policies: [{allowInfrastructure: ["plan", "apply", "import"]}]
+	}
+	GH_PATH: {
+		value: "/nonexistent/gh"
+		policies: [{allowInfrastructure: ["plan", "apply", "import", "destroy"]}]
 	}
 }
 
