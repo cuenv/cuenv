@@ -896,16 +896,25 @@ mod tests {
     use super::*;
     use cuenv_core::tasks::Input;
 
-    fn member(id: &str, from_cache: bool, duration_ms: u64) -> TaskOutput {
+    /// A member of a group that ran.
+    fn executed_member(id: &str, duration_ms: u64) -> TaskOutput {
         TaskOutput {
             task_id: id.to_string(),
             exit_code: 0,
             stdout: String::new(),
             stderr: String::new(),
             success: true,
-            from_cache,
+            from_cache: false,
             duration_ms,
             captures: HashMap::new(),
+        }
+    }
+
+    /// A member of a group that was restored from the cache.
+    fn cached_member(id: &str, duration_ms: u64) -> TaskOutput {
+        TaskOutput {
+            from_cache: true,
+            ..executed_member(id, duration_ms)
         }
     }
 
@@ -914,8 +923,8 @@ mod tests {
         let output = group_output(
             "checks",
             [
-                member("checks.fmt", true, 40),
-                member("checks.deny", false, 90),
+                cached_member("checks.fmt", 40),
+                executed_member("checks.deny", 90),
             ],
         )?;
         assert_eq!(output.task_id, "checks");
@@ -934,8 +943,8 @@ mod tests {
         let output = group_output(
             "checks",
             [
-                member("checks.fmt", true, 1),
-                member("checks.deny", true, 2),
+                cached_member("checks.fmt", 1),
+                cached_member("checks.deny", 2),
             ],
         )?;
         assert!(output.from_cache);
