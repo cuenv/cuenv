@@ -2321,8 +2321,19 @@ where
                 });
             }
 
+            // Only a builtin that reads its argument as a schema looks at the
+            // optional fields; any other receives them unevaluated, as a list
+            // of definitions with `x?: int & >0` is passed on by `list.Concat`.
+            let reads_a_schema = matches!(
+                qname,
+                "encoding/json.Validate"
+                    | "encoding/json.ValidatePartial"
+                    | "encoding/yaml.Validate"
+                    | "encoding/yaml.ValidatePartial"
+                    | "list.MatchN"
+            );
             for &av in &arg_vids {
-                materialize_with_optional_fields(MaterializeVertexWithPoliciesArgs {
+                let args = MaterializeVertexWithPoliciesArgs {
                     id: av,
                     depth: 0,
                     state,
@@ -2331,7 +2342,12 @@ where
                     closedness,
                     cycle_detector,
                     default_resolver,
-                });
+                };
+                if reads_a_schema {
+                    materialize_with_optional_fields(args);
+                } else {
+                    materialize_vertex_with_policies(args);
+                }
             }
 
             let call_res = {

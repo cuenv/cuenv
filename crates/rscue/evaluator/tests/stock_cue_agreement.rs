@@ -88,3 +88,14 @@ out: _empty & {extra: "extra"}"#,
     assert_eq!(value["b"], serde_json::json!({"x": 1}));
     assert_eq!(value["c"], serde_json::json!(0));
 }
+
+#[test]
+fn a_builtin_that_does_not_read_a_schema_passes_optional_bounded_fields_on() {
+    // Stock CUE: `v: [{x?: int & >0}, {y: 1}]`.
+    let value = export(
+        r#"import "list"
+v: list.Concat([[{x?: int & >0}], [{y: 1}]])"#,
+    )
+    .expect("an optional bounded field is not evaluated by list.Concat");
+    assert_eq!(value, serde_json::json!({"v": [{}, {"y": 1}]}));
+}
