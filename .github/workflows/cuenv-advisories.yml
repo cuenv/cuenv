@@ -38,6 +38,8 @@ on:
     - crates/**
     - cue.mod/**
     - env.cue
+    - flake.lock
+    - flake.nix
     - nix/rustfmt.json
     - nix/source-files.json
     - schema/aws.cue

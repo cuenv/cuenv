@@ -13,7 +13,28 @@ fn test_compiler() -> Compiler {
 }
 
 fn trigger_paths_for_project(project_path: &str, inputs: &[&str]) -> Vec<String> {
-    let mut project = Project::new("test-project");
+    trigger_paths_in_module(None, project_path, inputs)
+}
+
+fn trigger_paths_in_module(
+    module_root: Option<&std::path::Path>,
+    project_path: &str,
+    inputs: &[&str],
+) -> Vec<String> {
+    trigger_paths_of(
+        Project::new("test-project"),
+        module_root,
+        project_path,
+        inputs,
+    )
+}
+
+fn trigger_paths_of(
+    mut project: Project,
+    module_root: Option<&std::path::Path>,
+    project_path: &str,
+    inputs: &[&str],
+) -> Vec<String> {
     project.tasks.insert(
         "build".to_string(),
         TaskNode::Task(Box::new(Task {
@@ -52,6 +73,7 @@ fn trigger_paths_for_project(project_path: &str, inputs: &[&str]) -> Vec<String>
         pipeline_name: Some("default".to_string()),
         pipeline: Some(pipeline),
         project_path: Some(project_path.to_string()),
+        module_root: module_root.map(std::path::Path::to_path_buf),
         ..Default::default()
     };
 
@@ -59,6 +81,40 @@ fn trigger_paths_for_project(project_path: &str, inputs: &[&str]) -> Vec<String>
     let ir = compiler.compile().unwrap();
 
     ir.pipeline.trigger.expect("should have trigger").paths
+}
+
+#[test]
+fn a_package_json_without_workspaces_does_not_hide_the_pnpm_workspace() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("package.json", r#"{"name": "root", "private": true}"#);
+    write("pnpm-workspace.yaml", "packages:\n  - \"packages/*\"\n");
+    write(
+        "packages/app/package.json",
+        r#"{"name": "app", "dependencies": {"lib": "workspace:*"}}"#,
+    );
+    write("packages/lib/package.json", r#"{"name": "lib"}"#);
+    write(
+        "packages/unrelated/package.json",
+        r#"{"name": "unrelated"}"#,
+    );
+
+    let paths = trigger_paths_in_module(Some(root), "packages/app", &["src/**"]);
+    assert!(
+        paths.iter().any(|path| path.starts_with("packages/lib/")),
+        "a change to a workspace dependency must start the workflow: {paths:?}"
+    );
+    assert!(
+        !paths
+            .iter()
+            .any(|path| path.starts_with("packages/unrelated/")),
+        "{paths:?}"
+    );
 }
 
 /// Helper to create a minimal Contributor for testing
@@ -110,3 +166,31 @@ mod providers;
 mod purity;
 #[path = "compiler_tests/triggers.rs"]
 mod triggers;
+
+#[test]
+fn the_flake_a_nix_runtime_resolves_starts_the_workflow() {
+    use cuenv_core::manifest::{NixRuntime, Runtime};
+
+    let mut project = Project::new("test-project");
+    project.runtime = Some(Runtime::Nix(NixRuntime::default()));
+    let paths = trigger_paths_of(project, None, "apps/web", &["src/**"]);
+    for expected in [
+        "flake.nix",
+        "flake.lock",
+        "apps/flake.nix",
+        "apps/flake.lock",
+        "apps/web/flake.nix",
+        "apps/web/flake.lock",
+    ] {
+        assert!(
+            paths.iter().any(|path| path == expected),
+            "{expected} is missing from {paths:?}"
+        );
+    }
+
+    let without = trigger_paths_for_project("apps/web", &["src/**"]);
+    assert!(
+        !without.iter().any(|path| path.ends_with("flake.lock")),
+        "a project without a Nix runtime is not started by a flake: {without:?}"
+    );
+}
