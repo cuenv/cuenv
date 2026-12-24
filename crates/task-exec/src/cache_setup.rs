@@ -125,6 +125,7 @@ pub async fn build_task_cache(
         } else {
             runtime_identity.cache_disabled_reason
         },
+        project_runtime: runtime_identity.runtime,
         secret_salt: secret_cache_salt(),
         mode_override: match cache_override {
             CacheOverride::None | CacheOverride::Off => None,
@@ -216,6 +217,7 @@ pub fn local_dependency_cache(
     cache.action_cache = Arc::new(action_cache);
     cache.publisher = None;
     cache.runtime_identity_properties = identity.properties;
+    cache.project_runtime = identity.runtime;
     if cache_override() != CacheOverride::Off {
         cache.cache_disabled_reason = identity.cache_disabled_reason;
     }
@@ -228,6 +230,8 @@ pub struct RuntimeCacheIdentity {
     properties: BTreeMap<String, String>,
     /// Why this runtime cannot be keyed reliably.
     pub cache_disabled_reason: Option<String>,
+    /// The runtime the identity is of.
+    runtime: Option<Runtime>,
 }
 
 /// Resolve pinned runtime identity relative to its declaring module.
@@ -237,7 +241,10 @@ pub fn resolve_runtime_cache_identity(
     project_root: &Path,
     runtime: Option<&Runtime>,
 ) -> RuntimeCacheIdentity {
-    let mut identity = RuntimeCacheIdentity::default();
+    let mut identity = RuntimeCacheIdentity {
+        runtime: runtime.cloned(),
+        ..RuntimeCacheIdentity::default()
+    };
     let Some(runtime) = runtime else {
         return identity;
     };

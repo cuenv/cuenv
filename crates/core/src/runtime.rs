@@ -31,6 +31,48 @@ pub async fn resolve_runtime_environment(
     resolve_runtime_environment_withheld(project_root, runtime, &BTreeSet::new()).await
 }
 
+/// The runtime a task declares for itself, when it is not the project's.
+///
+/// A task's `runtime` replaces its project's for that task. Declaring the
+/// project's own runtime again changes nothing, so it is not an override.
+#[must_use]
+pub fn task_runtime_override<'a>(
+    task: &'a crate::tasks::Task,
+    project: Option<&Runtime>,
+) -> Option<&'a Runtime> {
+    task.runtime
+        .as_ref()
+        .filter(|runtime| Some(*runtime) != project)
+}
+
+/// Resolve the environment of a runtime a task declares for itself.
+///
+/// Only the runtimes that supply a shell environment, Nix and devenv, can be
+/// chosen per task. The others are set up for a whole project (a locked tool
+/// set, images) and are refused here instead of being silently ignored.
+///
+/// # Errors
+///
+/// Returns an error if the runtime is not a Nix or devenv runtime, or its
+/// environment cannot be acquired.
+pub async fn resolve_task_runtime_environment(
+    project_root: &Path,
+    runtime: &Runtime,
+    withheld_env: &BTreeSet<String>,
+) -> Result<HashMap<String, String>> {
+    match runtime {
+        Runtime::Nix(_) | Runtime::Devenv(_) => {
+            resolve_runtime_environment_withheld(project_root, Some(runtime), withheld_env).await
+        }
+        Runtime::Container(_) | Runtime::Oci(_) | Runtime::Tools(_) => {
+            Err(crate::Error::configuration(
+                "a task's own `runtime` can be a Nix or devenv runtime; container, OCI and \
+                 tools runtimes are set for the whole project",
+            ))
+        }
+    }
+}
+
 /// Resolve runtime variables with explicit subprocess environment exclusions.
 ///
 /// # Errors

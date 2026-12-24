@@ -106,6 +106,10 @@ pub struct TaskCacheConfig {
     pub runtime_identity_properties: BTreeMap<String, String>,
     /// Optional reason caching is disabled for this run.
     pub cache_disabled_reason: Option<String>,
+    /// The runtime the tasks of this project run in. A task that declares a
+    /// different one is not cached: the action key knows only this runtime's
+    /// lock, so a result keyed with it would belong to another environment.
+    pub project_runtime: Option<cuenv_core::manifest::Runtime>,
     /// Salt for fingerprinting secret-derived environment values into the
     /// action key, from `CUENV_SECRET_SALT`. Without it, a task whose
     /// environment holds a secret is not cacheable.
@@ -372,6 +376,19 @@ pub async fn build_action_with_sandbox(
         return Ok(skipped(
             CacheSkipReason::Disabled {
                 reason: Some(reason.clone()),
+            },
+            Some(execution),
+        ));
+    }
+
+    if cuenv_core::runtime::task_runtime_override(task, cache.project_runtime.as_ref()).is_some() {
+        tracing::debug!(task = %task_name, "skipping cache: the task has its own runtime");
+        return Ok(skipped(
+            CacheSkipReason::Disabled {
+                reason: Some(
+                    "the task declares a runtime of its own, which no lock entry covers"
+                        .to_string(),
+                ),
             },
             Some(execution),
         ));
@@ -1673,10 +1690,15 @@ impl InputDirectoryBuilder {
         Ok(())
     }
 
-    fn into_directory(self) -> std::result::Result<(Directory, Digest), InputRootError> {
+    /// The directory, its digest, and (when `messages` is given) every
+    /// directory below it and then itself, as the messages the digests name.
+    fn into_directory(
+        self,
+        mut messages: Option<&mut Vec<Directory>>,
+    ) -> std::result::Result<(Directory, Digest), InputRootError> {
         let mut directories = Vec::with_capacity(self.directories.len() + self.stored.len());
         for (name, child) in self.directories {
-            let (_, child_digest) = child.into_directory()?;
+            let (_, child_digest) = child.into_directory(messages.as_deref_mut())?;
             directories.push(DirectoryNode {
                 name,
                 digest: child_digest,
@@ -1699,6 +1721,9 @@ impl InputDirectoryBuilder {
                 "input root digest: {e}"
             )))
         })?;
+        if let Some(messages) = messages {
+            messages.push(directory.clone());
+        }
         Ok((directory, digest))
     }
 }
@@ -1708,8 +1733,48 @@ fn build_input_root_digest(hashed: &[HashedInput]) -> std::result::Result<Digest
     for input in hashed {
         builder.insert(input)?;
     }
-    let (_, digest) = builder.into_directory()?;
+    let (_, digest) = builder.into_directory(None)?;
     Ok(digest)
+}
+
+/// Keep what explains an action's input root: the directory messages its
+/// digests name. The root digest alone says that two inputs differ; the
+/// messages say where. They hold names, modes and digests, never file
+/// contents.
+///
+/// Called when a result is recorded, so a hit pays nothing for it. A root
+/// that does not come out as `expected` is not stored: it would explain a
+/// different action.
+pub(crate) async fn store_input_directories(
+    cache: &TaskCacheConfig,
+    inputs: &[HashedInput],
+    expected: &Digest,
+) {
+    let mut builder = InputDirectoryBuilder::default();
+    for input in inputs {
+        if builder.insert(input).is_err() {
+            return;
+        }
+    }
+    let mut messages = Vec::new();
+    match builder.into_directory(Some(&mut messages)) {
+        Ok((_, root)) if &root == expected => {}
+        _ => return,
+    }
+    for directory in &messages {
+        match cuenv_cas::canonical_bytes(directory) {
+            Ok(bytes) => {
+                if let Err(error) = cache.cas.put_bytes(&bytes).await {
+                    tracing::debug!(%error, "could not keep an input directory for inspection");
+                    return;
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "could not encode an input directory for inspection");
+                return;
+            }
+        }
+    }
 }
 
 fn prefix_patterns_for_hasher_root(

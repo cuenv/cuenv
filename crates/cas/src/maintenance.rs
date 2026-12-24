@@ -10,7 +10,7 @@
 use crate::cas::LocalCas;
 use crate::digest::Digest;
 use crate::error::{Error, Result};
-use crate::integrity::{missing_blobs, referenced_blobs};
+use crate::integrity::{action_record_blobs, missing_blobs, referenced_blobs};
 use crate::message::ActionResult;
 use bazel_remote_apis::build::bazel::remote::execution::v2::ActionResult as PbActionResult;
 use prost::Message as _;
@@ -640,6 +640,14 @@ async fn gc_until(root: &Path, options: GcOptions, deadline: Deadline) -> Result
             && let Ok(digests) = referenced_blobs(&local_cas, &result).await
         {
             for digest in digests {
+                refs.insert(digest.hash);
+            }
+        }
+        // What explains the entry lives as long as the entry does.
+        if let Some(blob) = cas_blobs.get(&entry.hash)
+            && let Ok(action) = Digest::try_new(entry.hash.clone(), blob.size)
+        {
+            for digest in action_record_blobs(&local_cas, &action).await {
                 refs.insert(digest.hash);
             }
         }
@@ -1298,6 +1306,102 @@ mod tests {
         assert_eq!(swept.blobs_removed, 1);
         assert!(!cas.contains(&pending_blob).await.unwrap());
         assert!(verify(dir.path()).await.unwrap().is_ok());
+    }
+
+    /// What explains an entry (its action, command and input directories) is
+    /// kept while the entry is, and swept with the same rules once it is not
+    /// named by any entry.
+    #[tokio::test]
+    async fn a_sweep_keeps_the_records_that_explain_a_live_entry() {
+        use crate::message::{
+            ACTION_SEMANTICS_VERSION, Action, Command, Directory, DirectoryNode, Platform,
+        };
+        use crate::reapi::CanonicalMessage;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cas = LocalCas::open(dir.path()).unwrap();
+        let ac = LocalActionCache::open(dir.path()).unwrap();
+
+        let mut stored = Vec::new();
+        for name in ["live", "orphan"] {
+            let file = cas.put_bytes(name.as_bytes()).await.unwrap();
+            let leaf = Directory {
+                files: vec![crate::message::FileNode {
+                    name: "input.txt".to_string(),
+                    digest: file,
+                    is_executable: false,
+                }],
+                ..Directory::default()
+            };
+            let leaf_digest = cas
+                .put_bytes(&leaf.to_canonical_bytes().unwrap())
+                .await
+                .unwrap();
+            let root = Directory {
+                directories: vec![DirectoryNode {
+                    name: format!("{name}-dir"),
+                    digest: leaf_digest.clone(),
+                }],
+                ..Directory::default()
+            };
+            let root_digest = cas
+                .put_bytes(&root.to_canonical_bytes().unwrap())
+                .await
+                .unwrap();
+            let command = Command {
+                arguments: vec![name.to_string()],
+                ..Command::default()
+            };
+            let command_digest = cas
+                .put_bytes(&command.to_canonical_bytes().unwrap())
+                .await
+                .unwrap();
+            let action = Action {
+                command_digest: command_digest.clone(),
+                input_root_digest: root_digest.clone(),
+                platform: Platform::default(),
+                action_semantics_version: ACTION_SEMANTICS_VERSION,
+            };
+            let action_digest = cas
+                .put_bytes(&action.to_canonical_bytes().unwrap())
+                .await
+                .unwrap();
+            stored.push((
+                name,
+                action_digest,
+                vec![command_digest, root_digest, leaf_digest],
+            ));
+        }
+        let (_, live_action, live_records) = &stored[0];
+        ac.update(
+            live_action,
+            &ActionResult {
+                exit_code: 0,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        prune(
+            dir.path(),
+            PruneOptions {
+                grace_window: Duration::ZERO,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(cas.contains(live_action).await.unwrap());
+        for digest in live_records {
+            assert!(cas.contains(digest).await.unwrap(), "{digest}");
+        }
+        let (_, orphan_action, orphan_records) = &stored[1];
+        assert!(!cas.contains(orphan_action).await.unwrap());
+        for digest in orphan_records {
+            assert!(!cas.contains(digest).await.unwrap(), "{digest}");
+        }
     }
 
     /// Garbage collection under a size budget removes what was used least

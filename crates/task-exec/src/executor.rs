@@ -216,6 +216,37 @@ struct SandboxStore {
     config: TaskCacheConfig,
 }
 
+/// What a child process is, as far as asking it for colour goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildColor {
+    /// A task's script: the variables would reach every command it pipes, so
+    /// the script decides, through its own `env`.
+    Script,
+    /// A task whose result is cached. Colour variables are set after the cache
+    /// key is made, so setting them only on a terminal would make the output
+    /// recorded in the cache depend on where the run happened: a colour-coded
+    /// result for one developer is replayed into another's log.
+    Cached,
+    /// A task that is not cached: it is asked for colour on a terminal.
+    Uncached,
+}
+
+/// Whether a child is asked to colour its captured output.
+///
+/// A child's stdout is piped, so it drops colour even when cuenv is showing
+/// it on a terminal. Colour is asked for only when cuenv's own output is one:
+/// a child that prints data (`gh api`) must not get colour codes in a pipe or
+/// a log.
+fn color_for_child(
+    child: ChildColor,
+    detected: cuenv_events::ColorOutput,
+) -> cuenv_events::ColorOutput {
+    match child {
+        ChildColor::Script | ChildColor::Cached => cuenv_events::ColorOutput::Plain,
+        ChildColor::Uncached => detected,
+    }
+}
+
 impl TaskExecutor {
     /// Create a new executor.
     #[must_use]
@@ -264,6 +295,7 @@ impl TaskExecutor {
             cache_disabled_reason: Some(
                 "result cache unavailable; execution isolation only".to_string(),
             ),
+            project_runtime: None,
             secret_salt: None,
             mode_override: None,
             cache_root,
@@ -362,7 +394,10 @@ impl TaskExecutor {
         // locked Nix runtime can derive its verified `/nix/store` closure.
         let base_environment = self.base_task_environment(name, task).await?;
         let nix_context = frame.cache.and_then(|cache| {
-            if cache.cache_disabled_reason.is_some() {
+            if cache.cache_disabled_reason.is_some()
+                || cuenv_core::runtime::task_runtime_override(task, cache.project_runtime.as_ref())
+                    .is_some()
+            {
                 return None;
             }
             let exec_env = base_environment.execution_environment(task.env_passthrough());
@@ -665,6 +700,14 @@ impl TaskExecutor {
             .await;
             match recorded {
                 Ok(Some(action_result)) => {
+                    if let Some(action) = &handle.action {
+                        super::cache::store_input_directories(
+                            &handle.cache,
+                            &handle.inputs,
+                            &action.input_root_digest,
+                        )
+                        .await;
+                    }
                     self.output_roots.record(super::output_roots::Built {
                         workdir: &handle.workdir,
                         outputs: &task.outputs,
@@ -1253,16 +1296,14 @@ impl TaskExecutor {
         }
         cmd.env_remove("CUENV_HOOK_SESSION");
 
-        // A child's stdout is piped, so it would drop colour even when cuenv
-        // is showing it on a terminal. Ask for colour only then: a child that
-        // prints data (`gh api`) must not get colour codes in a pipe or a log.
-        // A script is left alone: the variables would reach every command it
-        // pipes, so the script decides, through its own `env`.
-        let color_output = if task.runs_script() {
-            cuenv_events::ColorOutput::Plain
+        let child = if task.runs_script() {
+            ChildColor::Script
+        } else if cache_handle.is_some() {
+            ChildColor::Cached
         } else {
-            cuenv_events::ColorOutput::detect()
+            ChildColor::Uncached
         };
+        let color_output = color_for_child(child, cuenv_events::ColorOutput::detect());
         for (name, value) in
             cuenv_events::forced_color_vars(color_output, |name| env_vars.contains_key(name))
         {

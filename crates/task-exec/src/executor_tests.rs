@@ -1158,6 +1158,7 @@ async fn test_cache_hit_replays_task_output_events() {
         action_semantics_version: 1,
         runtime_identity_properties: BTreeMap::new(),
         cache_disabled_reason: None,
+        project_runtime: None,
         secret_salt: Some("test-salt".to_string()),
         mode_override: None,
         cache_root: cache_root.path().to_path_buf(),
@@ -1245,6 +1246,7 @@ async fn an_output_reference_keys_the_cache_on_its_resolved_value() {
         action_semantics_version: 1,
         runtime_identity_properties: BTreeMap::new(),
         cache_disabled_reason: None,
+        project_runtime: None,
         secret_salt: Some("test-salt".to_string()),
         mode_override: None,
         cache_root: cache_root.path().to_path_buf(),
@@ -1991,6 +1993,7 @@ async fn background_remote_upload_runs_async_and_flushes_on_demand() {
         action_semantics_version: cuenv_cas::ACTION_SEMANTICS_VERSION,
         runtime_identity_properties: BTreeMap::new(),
         cache_disabled_reason: None,
+        project_runtime: None,
         secret_salt: None,
         mode_override: None,
         cache_root: cache_root.clone(),
@@ -2062,4 +2065,22 @@ async fn background_remote_upload_runs_async_and_flushes_on_demand() {
     release.notify_one();
     bg_executor.flush_remote_uploads().await;
     assert_eq!(completed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_cached_task_is_never_asked_for_colour_whatever_the_terminal() {
+    use super::{ChildColor, color_for_child};
+    use cuenv_events::ColorOutput;
+
+    for detected in [ColorOutput::Terminal, ColorOutput::Plain] {
+        assert_eq!(
+            color_for_child(ChildColor::Cached, detected),
+            ColorOutput::Plain
+        );
+        assert_eq!(
+            color_for_child(ChildColor::Script, detected),
+            ColorOutput::Plain
+        );
+        assert_eq!(color_for_child(ChildColor::Uncached, detected), detected);
+    }
 }

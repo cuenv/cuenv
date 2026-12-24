@@ -639,6 +639,13 @@ pub async fn execute_diff(args: CacheDiffArgs) -> Result<()> {
             ));
         }
     }
+    append_map_diff(&mut lines, "symlinks", &diff.symlinks);
+    if let Some(root) = &diff.input_root {
+        lines.push(format!(
+            "  input root: {} -> {}",
+            root.left.hash, root.right.hash
+        ));
+    }
     cuenv_events::println_redacted(&lines.join("\n"));
     Ok(())
 }

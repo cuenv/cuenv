@@ -188,6 +188,57 @@ pub async fn referenced_blobs(cas: &dyn Cas, result: &ActionResult) -> Result<Ve
     Ok(digests.ordered)
 }
 
+/// The blobs that explain an action: the [`Action`](crate::message::Action)
+/// message itself, its [`Command`](crate::message::Command), and every
+/// directory message of its input tree.
+///
+/// None of them is named by an [`ActionResult`], so a sweep that keeps only
+/// what results name would remove them while the entry they explain is still
+/// served, and `cuenv cache inspect` and `diff` would stop working on it.
+/// Whatever is missing or does not decode is left out: it explains nothing,
+/// and a store with no such records is an ordinary one. Input file contents
+/// are not part of the record.
+pub async fn action_record_blobs(cas: &dyn Cas, action: &Digest) -> Vec<Digest> {
+    use bazel_remote_apis::build::bazel::remote::execution::v2 as pb;
+    use prost::Message as _;
+
+    let mut found = vec![action.clone()];
+    let Ok(bytes) = cas.get(action).await else {
+        return Vec::new();
+    };
+    let Ok(proto) = pb::Action::decode(bytes.as_slice()) else {
+        return Vec::new();
+    };
+    let Ok(message) = crate::message::Action::from_proto(&proto) else {
+        return Vec::new();
+    };
+    found.push(message.command_digest);
+
+    let mut seen = HashSet::new();
+    let mut pending = vec![message.input_root_digest];
+    while let Some(digest) = pending.pop() {
+        if !seen.insert(digest.clone()) || seen.len() > MAX_RECORD_DIRECTORIES {
+            continue;
+        }
+        let Ok(bytes) = cas.get(&digest).await else {
+            continue;
+        };
+        let Ok(proto) = pb::Directory::decode(bytes.as_slice()) else {
+            continue;
+        };
+        let Ok(directory) = Directory::from_proto(&proto) else {
+            continue;
+        };
+        found.push(digest);
+        pending.extend(directory.directories.into_iter().map(|node| node.digest));
+    }
+    found
+}
+
+/// The most input directories kept for one action. A store that names more is
+/// corrupt or hostile, and an unbounded walk would hang a sweep.
+const MAX_RECORD_DIRECTORIES: usize = 100_000;
+
 #[derive(Default)]
 struct OrderedDigests {
     seen: HashSet<Digest>,

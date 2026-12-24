@@ -7,7 +7,8 @@
 //! variables or secrets of the project the run was asked for.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use cuenv_core::Result;
 use cuenv_core::context::{Consumer, ScopeRequest, scope_for};
@@ -42,6 +43,13 @@ pub(super) struct ProjectTaskEnvironments {
     /// The selected environment (`-e`) and the contexts active for a task,
     /// which the scoped values a task pulls are selected with.
     scope: ScopeSelection,
+    /// The runtime the project's tasks run in, which a task may replace with
+    /// one of its own.
+    project_runtime: Option<Runtime>,
+    project_root: PathBuf,
+    /// The environments of the runtimes tasks declare for themselves, by
+    /// runtime: a runtime shared by tasks is acquired once.
+    task_runtimes: Mutex<BTreeMap<String, Arc<OnceCell<Environment>>>>,
 }
 
 impl ProjectTaskEnvironments {
@@ -67,7 +75,54 @@ impl ProjectTaskEnvironments {
             activation_steps: lockfile_activation_steps(manifest, project_root, withheld_env)
                 .await?,
             scope,
+            project_runtime: manifest.runtime.clone(),
+            project_root: project_root.to_path_buf(),
+            task_runtimes: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// The environment of a task that declares a runtime of its own: that
+    /// runtime's, under the project's scope, in place of the project's runtime
+    /// and tools.
+    async fn environment_with_runtime(&self, runtime: &Runtime) -> Result<Environment> {
+        let key = serde_json::to_string(runtime).map_err(|error| {
+            cuenv_core::Error::configuration(format!("cannot read a task's runtime: {error}"))
+        })?;
+        let cell = {
+            let mut acquired = self
+                .task_runtimes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(acquired.entry(key).or_default())
+        };
+        let withheld = self.runtime_env.withheld_names();
+        let environment = cell
+            .get_or_try_init(|| async {
+                let mut environment = Environment::new();
+                environment.withhold(withheld.iter().cloned());
+                let variables = cuenv_core::runtime::resolve_task_runtime_environment(
+                    &self.project_root,
+                    runtime,
+                    withheld,
+                )
+                .await?;
+                for (key, value) in variables {
+                    environment.set(key, value);
+                }
+                environment.set_scope(self.scope.clone());
+                Ok::<_, cuenv_core::Error>(environment)
+            })
+            .await?;
+        Ok(environment.clone())
+    }
+
+    /// The environment of one task: the project's, unless the task declares a
+    /// runtime of its own.
+    async fn environment_of(&self, task: &Task) -> Result<Option<Environment>> {
+        match cuenv_core::runtime::task_runtime_override(task, self.project_runtime.as_ref()) {
+            Some(runtime) => self.environment_with_runtime(runtime).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     /// The environment of the project's tasks.
@@ -144,13 +199,12 @@ impl RunTaskEnvironments {
         Self { own, external }
     }
 
-    /// Whether any task runs with an environment other than the shared one.
-    pub(super) fn differs_by_task(&self) -> bool {
-        !self.external.is_empty()
-    }
-
     /// The environment of a task of another project: that project's own.
-    async fn external_environment(&self, external: ExternalTaskName<'_>) -> Result<Environment> {
+    async fn external_environment(
+        &self,
+        external: ExternalTaskName<'_>,
+        task: &Task,
+    ) -> Result<Environment> {
         let Some(project) = self.external.get(external.project) else {
             return Err(cuenv_core::Error::configuration(format!(
                 "Task '{}' belongs to project '{}', which this run has not loaded. It is not \
@@ -170,17 +224,20 @@ impl RunTaskEnvironments {
                 })
             })
             .await?;
-        Ok(environments.environment())
+        match environments.environment_of(task).await? {
+            Some(environment) => Ok(environment),
+            None => Ok(environments.environment()),
+        }
     }
 }
 
 impl TaskEnvironments for RunTaskEnvironments {
-    fn environment_for<'a>(&'a self, name: &'a str, _task: &'a Task) -> TaskEnvironmentFuture<'a> {
+    fn environment_for<'a>(&'a self, name: &'a str, task: &'a Task) -> TaskEnvironmentFuture<'a> {
         Box::pin(async move {
             if let Some(external) = ExternalTaskName::parse(name) {
-                return self.external_environment(external).await.map(Some);
+                return self.external_environment(external, task).await.map(Some);
             }
-            Ok(None)
+            self.own.environment_of(task).await
         })
     }
 }

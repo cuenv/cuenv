@@ -298,6 +298,14 @@ cuenv cache gc --max-size 10G --dry-run # Preview LRU/age eviction (preserves ne
 cuenv cache prune                       # Sweep unreferenced CAS blobs and stale tmp/ dirs
 ```
 
+`inspect` and `diff` read what a result's action was keyed on: the command, its
+environment, the platform and the directory messages of the input tree (names,
+modes and digests, never file contents). The directory messages are stored when
+a result is recorded, so an action recorded by an older version cannot be
+inspected. `gc` and `prune` keep them for as long as the result is kept. `diff`
+lists the inputs that were added, removed or changed, the links that point
+somewhere else, and both input roots.
+
 Garbage collection defaults to the selected project’s `cache.local.maxSize` and
 `cache.local.maxAge`. Pass `--package` to select the CUE package, or `--max-size`
 and `--max-age` to override them. A manual `gc` runs to completion.

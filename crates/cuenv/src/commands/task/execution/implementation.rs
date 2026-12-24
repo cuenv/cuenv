@@ -238,9 +238,7 @@ async fn prepare_task_runtime(
     Ok(PreparedTaskRuntime {
         env,
         external_projects: external_project_executions(&resolution.scope, cache.as_ref()),
-        task_environments: environments
-            .differs_by_task()
-            .then(|| Arc::new(environments) as Arc<dyn TaskEnvironments>),
+        task_environments: Some(Arc::new(environments) as Arc<dyn TaskEnvironments>),
         cache,
     })
 }

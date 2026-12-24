@@ -701,12 +701,27 @@ async fn execute_ci_task(
 
     let env_name = selected_environment(environment);
 
-    let runtime_env = cuenv_core::runtime::resolve_runtime_environment_withheld(
-        project_root,
-        config.runtime.as_ref(),
-        staging.withheld_env,
-    )
-    .await
+    // A runtime the task declares for itself replaces the project's, tools
+    // included.
+    let own_runtime = cuenv_core::runtime::task_runtime_override(task, config.runtime.as_ref());
+    let runtime_env = match own_runtime {
+        Some(runtime) => {
+            cuenv_core::runtime::resolve_task_runtime_environment(
+                project_root,
+                runtime,
+                staging.withheld_env,
+            )
+            .await
+        }
+        None => {
+            cuenv_core::runtime::resolve_runtime_environment_withheld(
+                project_root,
+                config.runtime.as_ref(),
+                staging.withheld_env,
+            )
+            .await
+        }
+    }
     .map_err(|e| ExecutorError::Compilation(e.to_string()))?;
     if !runtime_env.is_empty() {
         tracing::info!(
@@ -715,8 +730,12 @@ async fn execute_ci_task(
         );
     }
 
-    tools::ensure_tools_downloaded(project_root, staging.withheld_env).await?;
-    let activation_steps = tools::resolve_tool_activation_steps(project_root)?;
+    let activation_steps = if own_runtime.is_some() {
+        Vec::new()
+    } else {
+        tools::ensure_tools_downloaded(project_root, staging.withheld_env).await?;
+        tools::resolve_tool_activation_steps(project_root)?
+    };
     if !activation_steps.is_empty() {
         tracing::debug!(
             steps = activation_steps.len(),

@@ -545,6 +545,13 @@ tasks: {
 }
 ```
 
+A task's own `runtime` replaces the project's `runtime` for that task. A Nix or
+devenv runtime supplies the task's environment, and the project's tool
+activation does not apply to it. A container, OCI or tools runtime is set for
+the whole project and is an error on a task. The result of such a task is not
+cached, because the lock holds the project's runtime only. A `runtime` equal to
+the project's changes nothing.
+
 Use inline `script` for short task-local logic. When a repository already keeps task logic in files such as `scripts/release.sh`, `scripts/deploy.fish`, or `scripts/cache-refresh.nu`, prefer CUE file embedding so cuenv receives the script body through the `script` field while caching and hermetic execution still track the script file as an input.
 
 ```cue

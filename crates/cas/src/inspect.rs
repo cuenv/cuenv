@@ -58,6 +58,9 @@ pub struct ActionInspection {
     pub input_root_digest: Digest,
     /// Flattened input files (`relative path -> digest + executable`).
     pub inputs: BTreeMap<String, InspectedInput>,
+    /// Symbolic links in the input tree (`relative path -> target`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub symlinks: BTreeMap<String, String>,
     /// Cached `ActionResult` summary if present in the local ActionCache.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cached_result: Option<InspectedActionResult>,
@@ -161,6 +164,13 @@ pub struct ActionDiff {
     pub outputs: SetDiff,
     /// Differences in flattened Merkle input files.
     pub inputs: InputTreeDiff,
+    /// Differences in the symbolic links of the input tree.
+    #[serde(skip_serializing_if = "MapDiff::is_empty")]
+    pub symlinks: MapDiff,
+    /// The input roots, when they differ. Whatever the leaves show, two
+    /// actions with different roots are different actions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_root: Option<FieldDiff<Digest>>,
 }
 
 /// Resolve a digest specification (`<64-hex>` or `<64-hex>/<size>`) against
@@ -218,7 +228,7 @@ pub async fn inspect_action(cache_root: &Path, digest_spec: &str) -> Result<Acti
         .map_err(|e| Error::serialization(format!("decode Command protobuf: {e}")))?;
     let command = Command::from_proto(&proto_command);
 
-    let inputs = flatten_directory(&cas, &action.input_root_digest).await?;
+    let (inputs, symlinks) = flatten_directory(&cas, &action.input_root_digest).await?;
 
     let mut output_paths: Vec<String> = command
         .output_files
@@ -251,6 +261,7 @@ pub async fn inspect_action(cache_root: &Path, digest_spec: &str) -> Result<Acti
         platform: action.platform.properties,
         input_root_digest: action.input_root_digest,
         inputs,
+        symlinks,
         cached_result,
     })
 }
@@ -287,6 +298,11 @@ pub fn compute_action_diff(left: &ActionInspection, right: &ActionInspection) ->
     let platform = diff_maps(&left.platform, &right.platform);
     let outputs = diff_sets(&left.output_paths, &right.output_paths);
     let inputs = diff_inputs(&left.inputs, &right.inputs);
+    let symlinks = diff_maps(&left.symlinks, &right.symlinks);
+    let input_root = (left.input_root_digest != right.input_root_digest).then(|| FieldDiff {
+        left: left.input_root_digest.clone(),
+        right: right.input_root_digest.clone(),
+    });
 
     let identical = action_semantics_version.is_none()
         && working_directory.is_none()
@@ -294,7 +310,9 @@ pub fn compute_action_diff(left: &ActionInspection, right: &ActionInspection) ->
         && environment.is_empty()
         && platform.is_empty()
         && outputs.is_empty()
-        && inputs.is_empty();
+        && inputs.is_empty()
+        && symlinks.is_empty()
+        && input_root.is_none();
 
     ActionDiff {
         left: left.action_digest.clone(),
@@ -307,6 +325,8 @@ pub fn compute_action_diff(left: &ActionInspection, right: &ActionInspection) ->
         platform,
         outputs,
         inputs,
+        symlinks,
+        input_root,
     }
 }
 
@@ -380,11 +400,12 @@ fn diff_inputs(
     diff
 }
 
-async fn flatten_directory(
-    cas: &LocalCas,
-    root_digest: &Digest,
-) -> Result<BTreeMap<String, InspectedInput>> {
+/// The files and symbolic links of an input tree, by path.
+type FlatTree = (BTreeMap<String, InspectedInput>, BTreeMap<String, String>);
+
+async fn flatten_directory(cas: &LocalCas, root_digest: &Digest) -> Result<FlatTree> {
     let mut out = BTreeMap::new();
+    let mut links = BTreeMap::new();
     let mut stack = vec![(root_digest.clone(), String::new())];
     while let Some((digest, prefix)) = stack.pop() {
         let bytes = cas.get(&digest).await?;
@@ -405,6 +426,14 @@ async fn flatten_directory(
                 },
             );
         }
+        for link in dir.symlinks {
+            let path = if prefix.is_empty() {
+                link.name
+            } else {
+                format!("{prefix}/{}", link.name)
+            };
+            links.insert(path, link.target);
+        }
         for sub in dir.directories {
             let sub_prefix = if prefix.is_empty() {
                 sub.name
@@ -414,7 +443,7 @@ async fn flatten_directory(
             stack.push((sub.digest, sub_prefix));
         }
     }
-    Ok(out)
+    Ok((out, links))
 }
 
 #[cfg(test)]
@@ -477,5 +506,44 @@ mod tests {
         assert_eq!(diff.environment.changed["RUST_LOG"].right, "debug");
         assert!(diff.inputs.changed.contains_key("main.rs"));
         Ok(())
+    }
+
+    fn inspection_with_link(root: &str, target: &str) -> ActionInspection {
+        ActionInspection {
+            action_digest: Digest::try_new("a".repeat(64), 1).unwrap(),
+            action_semantics_version: ACTION_SEMANTICS_VERSION,
+            arguments: vec!["true".to_string()],
+            working_directory: String::new(),
+            environment_variables: BTreeMap::new(),
+            output_paths: Vec::new(),
+            platform: BTreeMap::new(),
+            input_root_digest: Digest::try_new(root.repeat(64), 1).unwrap(),
+            inputs: BTreeMap::new(),
+            symlinks: BTreeMap::from([("src/link".to_string(), target.to_string())]),
+            cached_result: None,
+        }
+    }
+
+    #[test]
+    fn a_retargeted_symlink_is_not_an_identical_input() {
+        let diff = compute_action_diff(
+            &inspection_with_link("1", "a.txt"),
+            &inspection_with_link("2", "b.txt"),
+        );
+        assert!(!diff.identical);
+        assert_eq!(diff.symlinks.changed["src/link"].left, "a.txt");
+        assert_eq!(diff.symlinks.changed["src/link"].right, "b.txt");
+        assert!(diff.input_root.is_some());
+    }
+
+    #[test]
+    fn two_actions_with_different_input_roots_are_never_identical() {
+        let diff = compute_action_diff(
+            &inspection_with_link("1", "a.txt"),
+            &inspection_with_link("2", "a.txt"),
+        );
+        assert!(!diff.identical);
+        assert!(diff.inputs.is_empty());
+        assert!(diff.symlinks.is_empty());
     }
 }

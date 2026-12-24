@@ -350,21 +350,14 @@ declaration, and the task replaces it as a unit, so a hand-written file inside
 it does not survive. Keep your own files outside an output directory, or name
 the files the task produces one by one.
 
-If that record is gone, for example after the cache was cleaned or on the first
-run in an existing checkout, cuenv cannot tell its files from yours and keeps
-everything the pattern matches that the task did not just produce.
-
-A whole directory named in `outputs` (`dist`) is different: it is the task's by
-declaration, and the task replaces it as a unit, so a hand-written file inside
-it does not survive. Keep your own files outside an output directory, or name
-the files the task produces one by one.
-
-An output directory that is already in place is left alone on a cache hit only
-if it still looks exactly as it did when cuenv wrote it: every name, size,
-modification time and mode beneath it. If you edited a file in it or added one,
-the hit restores the directory to what the cache holds, so the workspace and
-the tasks that read it agree. cuenv compares metadata, never file contents, so
-the check stays cheap for a directory the size of `node_modules`.
+An output directory that is already in place is left alone on a cache hit when
+cuenv's record says it wrote that directory from the stored tree the hit would
+restore. cuenv does not read the directory again to check: removing it, or
+running whatever writes it, is noticed, but a file you edited inside it, or one
+you added, is not, and the hit leaves your edit where it is. This is what keeps
+a hit cheap for a directory the size of `node_modules`. After editing a cached
+output directory by hand, remove the directory or run the task with
+`CUENV_CACHE=write` to rebuild it from the task itself.
 
 REAPI represents every path component as UTF-8. cuenv rejects declared input or
 output trees containing non-UTF-8 names instead of replacing bytes and risking
