@@ -15,6 +15,9 @@ pub(super) struct TaskResolution {
     /// projects the selected task depends on.
     pub(super) scope: TaskScope,
     pub(super) graph_root_name: String,
+    /// Whether the root stands in for a selection (labels, `--affected`, the
+    /// whole project) rather than being a task the user wrote.
+    pub(super) root_is_stand_in: bool,
 }
 
 /// The scope of a run of the task called `root`: the project's `tasks`, and
@@ -152,6 +155,7 @@ async fn resolve_named_task(
         node: node_in_scope(&scope, &display_task_name)?,
         scope,
         graph_root_name: display_task_name,
+        root_is_stand_in: false,
     }))
 }
 
@@ -213,15 +217,20 @@ fn apply_task_arguments(
         return Ok(());
     }
 
-    if input.task_args.is_empty() {
-        return Ok(());
-    }
-
     let TaskNode::Task(task) = node else {
+        if input.task_args.is_empty() {
+            return Ok(());
+        }
         return Err(cuenv_core::Error::configuration(
             "Task arguments are not supported for task groups or lists".to_string(),
         ));
     };
+
+    // A task with `params` is resolved even when nothing was supplied: that is
+    // when a required argument is missing and a default has to apply.
+    if input.task_args.is_empty() && task.params.is_none() {
+        return Ok(());
+    }
 
     let resolved_args =
         crate::commands::task::arguments::resolve_task_args(task.params.as_ref(), input.task_args)?;
@@ -360,5 +369,25 @@ fn build_synthetic_multi_task_resolution(
         node: node_in_scope(&scope, &root.display_name)?,
         scope,
         graph_root_name: root.display_name,
+        root_is_stand_in: true,
     })
+}
+
+/// Every task of the project, under a stand-in root: the graph that shows
+/// what depends on a task.
+pub(super) fn resolve_whole_project(
+    input: &TaskExecutionInput<'_>,
+    context: &TaskExecutionContext,
+) -> Result<TaskResolution> {
+    let mut names: Vec<String> = context.local_tasks.tasks.keys().cloned().collect();
+    names.sort();
+    build_synthetic_multi_task_resolution(
+        input,
+        context,
+        SyntheticRoot {
+            display_name: "cuenv:all".to_string(),
+            description: "Every task of the project".to_string(),
+            depends_on: names,
+        },
+    )
 }

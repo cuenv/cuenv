@@ -142,6 +142,31 @@ and a session whose lock is free is stale whatever the recorded PID is now:
 `cuenv down` never signals a process only because it inherited that PID, and
 `cuenv up` is never refused because of it.
 
+## Environment
+
+A service receives only the variables it names in its own `env`, each pulled
+from `vars` like any other consumer:
+
+```cue
+vars: {
+	DATABASE_URL: "postgres://localhost/app"
+	PORT:         schema.#Scoped & {default: 3000, production: 8080}
+}
+
+services: api: schema.#Service & {
+	entrypoint: schema.#Command & {command: "bun", args: ["run", "start"]}
+	env: {
+		DATABASE_URL: vars.DATABASE_URL
+		PORT:         vars.PORT
+	}
+}
+```
+
+Secrets it pulls are resolved before the service starts and redacted from its
+logs. A service selects scoped values by environment (`cuenv up -e production`)
+and not by [context](/how-to/contexts/#where-contexts-apply): a value keyed only
+by a context is absent there.
+
 ## Readiness probes
 
 A service is not "up" until it is *ready*. The `readiness` block tells cuenv how to decide. There is one probe per service in v1, chosen by `kind`. The probe runs repeatedly until it succeeds or the timeout elapses.
@@ -207,6 +232,8 @@ readiness: {
 - `onFailure` — restart on a non-zero exit (the default).
 - `always` — restart on any exit.
 - `unlessStopped` — like `always`, but a `cuenv down <svc>` is sticky and the supervisor will not bring it back.
+
+A process that exits while its readiness probe is still running is handled by this policy at once: with `never` the service fails with `exited with code N`, and with `onFailure` it restarts, instead of waiting out the probe's `timeout` and then reporting a timeout.
 
 `backoff` applies exponential delay between restarts (`initial` `1s`, `max` `30s`, `factor` `2.0`). `maxRestarts` (default `5`) caps restarts within a sliding `window` (default `60s`); exceeding the cap marks the service failed and aborts dependents.
 

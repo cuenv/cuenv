@@ -22,13 +22,16 @@ pub mod exec_root;
 pub mod executor;
 pub mod graph;
 pub mod graph_walk;
+mod group_dependencies;
 mod hermetic_home;
 /// Task lookup and resolution across workspaces
 pub mod index;
 pub mod interrupt;
+pub mod output_ledger;
 pub mod output_refs;
 pub mod output_roots;
 pub mod output_stamps;
+mod output_transaction;
 mod process;
 pub mod process_registry;
 pub mod remote_cache;

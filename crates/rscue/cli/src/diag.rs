@@ -437,13 +437,7 @@ fn collect_rec(
             if !visited.insert((ptr, in_exported_data)) {
                 return;
             }
-            if in_exported_data && val.list_is_open() {
-                let p = format_segments(path);
-                out.incomplete_errors.push(Diagnostic::error(
-                    Span::dummy(),
-                    format_path_message(&p, "incomplete value: open list"),
-                ));
-            }
+            // An open list exports as its elements, as in stock CUE, so the tail is not an error.
             for i in 0..val.list_len() {
                 if let Some(elem) = val.list_elem(i) {
                     path.push(PathSeg::Index(i));
@@ -754,18 +748,13 @@ mod tests {
                 .message
                 .contains("#Schema.bad: conflict")
         );
-        assert_eq!(collected.incomplete_errors.len(), 2);
+        // The open list `items` is not incomplete: it exports as its elements.
+        assert_eq!(collected.incomplete_errors.len(), 1);
         assert!(
             collected
                 .incomplete_errors
                 .iter()
                 .any(|d| d.message.contains("inc: incomplete value string"))
-        );
-        assert!(
-            collected
-                .incomplete_errors
-                .iter()
-                .any(|d| d.message.contains("items: incomplete value: open list"))
         );
     }
 }

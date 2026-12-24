@@ -814,8 +814,8 @@ pub enum EnvCommands {
         #[arg(long, required_unless_present = "list")]
         drained: bool,
     },
-    /// Print environment variables from CUE package.
-    #[command(about = "Print environment variables from CUE package")]
+    /// List the declared variables, or print what one consumer receives.
+    #[command(about = "List the declared variables, or print what one consumer receives")]
     Print {
         /// Path to directory containing CUE files.
         #[arg(
@@ -841,6 +841,29 @@ pub enum EnvCommands {
             default_value_t = OutputFormat::Env
         )]
         output_format: OutputFormat,
+        /// Print what this task receives.
+        #[arg(
+            long,
+            value_name = "TASK",
+            conflicts_with_all = ["exec", "shell"],
+            help = "Print the variables this task receives"
+        )]
+        task: Option<String>,
+        /// Print what this `cuenv exec` command receives.
+        #[arg(
+            long,
+            value_name = "COMMAND",
+            conflicts_with_all = ["task", "shell"],
+            help = "Print the variables `cuenv exec COMMAND` receives"
+        )]
+        exec: Option<String>,
+        /// Print what the shell receives.
+        #[arg(
+            long,
+            conflicts_with_all = ["task", "exec"],
+            help = "Print the variables the shell receives"
+        )]
+        shell: bool,
     },
     /// Load environment and execute hooks in background.
     #[command(about = "Load environment and execute hooks in background")]
@@ -1420,5 +1443,132 @@ pub enum CacheCommands {
             default_value_t = OutputFormat::Text
         )]
         output_format: OutputFormat,
+    },
+}
+
+/// Subcommands that rewrite 0.x configuration for the current schema.
+#[derive(Subcommand, Debug)]
+pub enum MigrateCommands {
+    /// Rewrite the project `env` as `vars` and the pulls that keep delivering it.
+    #[command(
+        about = "Rewrite the 0.x project `env` as `vars`, and write the pulls that keep each consumer receiving what it did",
+        long_about = "Rewrite the 0.x project `env` as `vars` and `schema.#Scoped` values, and write, \
+for every task, service, `exec` command, shell and the infrastructure engine, the pulls that \
+keep delivering what the old `env` delivered. Shows the changes unless --write is given. A \
+file that cannot be rewritten safely is left alone and reported with its line."
+    )]
+    Env {
+        /// Directory of the CUE module to migrate: the project there and every project below it.
+        #[arg(
+            long,
+            short = 'p',
+            help = "Directory to migrate: the project there and every project below it",
+            default_value = "."
+        )]
+        path: String,
+        /// Name of the CUE package to evaluate.
+        #[arg(
+            long,
+            help = "Name of the CUE package to evaluate",
+            default_value = "cuenv"
+        )]
+        package: String,
+        /// Write the changes instead of showing them.
+        #[arg(long, help = "Write the changes instead of only showing them")]
+        write: bool,
+        /// A cuenv checkout whose `schema` and `contrib` the rewritten copy is checked with.
+        #[arg(
+            long,
+            help = "Directory of a cuenv checkout (or release) whose schema checks the rewritten files; needed when the module still depends on a schema without `vars`"
+        )]
+        schema: Option<String>,
+    },
+}
+
+impl MigrateCommands {
+    /// CUE package the subcommand evaluates.
+    #[must_use]
+    pub fn package(&self) -> &str {
+        match self {
+            Self::Env { package, .. } => package,
+        }
+    }
+}
+
+/// What `cuenv query` lists. The output is always JSON.
+#[derive(Subcommand, Debug, Clone)]
+pub enum QueryCommands {
+    /// List the projects of the module.
+    #[command(about = "List the projects of the module as JSON")]
+    Projects {
+        /// Path to a directory inside the module.
+        #[arg(
+            long,
+            short = 'p',
+            help = "Path to a directory inside the module",
+            default_value = "."
+        )]
+        path: String,
+        /// Name of the CUE package to evaluate.
+        #[arg(
+            long,
+            help = "Name of the CUE package to evaluate",
+            default_value = "cuenv"
+        )]
+        package: String,
+        /// Keep projects whose name matches this glob.
+        #[arg(long, help = "Keep projects whose name matches this glob")]
+        name: Option<String>,
+        /// Keep projects with a task the changed files affect.
+        #[arg(long, help = "Keep projects with a task the changed files affect")]
+        affected: bool,
+        /// Compare against this git ref (merge base with HEAD) instead of HEAD.
+        #[arg(
+            long,
+            requires = "affected",
+            help = "Compare against this git ref instead of uncommitted changes"
+        )]
+        from: Option<String>,
+    },
+    /// List the tasks of the module's projects.
+    #[command(about = "List the tasks of the module's projects as JSON")]
+    Tasks {
+        /// Path to a directory inside the module.
+        #[arg(
+            long,
+            short = 'p',
+            help = "Path to a directory inside the module",
+            default_value = "."
+        )]
+        path: String,
+        /// Name of the CUE package to evaluate.
+        #[arg(
+            long,
+            help = "Name of the CUE package to evaluate",
+            default_value = "cuenv"
+        )]
+        package: String,
+        /// Keep tasks of projects whose name matches this glob.
+        #[arg(long, help = "Keep tasks of projects whose name matches this glob")]
+        project: Option<String>,
+        /// Keep tasks with this label; repeat to require several.
+        #[arg(
+            long = "label",
+            help = "Keep tasks with this label; repeat to require several"
+        )]
+        labels: Vec<String>,
+        /// Keep tasks whose name matches this glob.
+        #[arg(long, help = "Keep tasks whose name matches this glob")]
+        name: Option<String>,
+        /// Keep tasks the changed files affect.
+        #[arg(long, help = "Keep tasks the changed files affect")]
+        affected: bool,
+        /// Compare against this git ref (merge base with HEAD) instead of HEAD.
+        #[arg(
+            long,
+            requires = "affected",
+            help = "Compare against this git ref instead of uncommitted changes"
+        )]
+        from: Option<String>,
     },
 }

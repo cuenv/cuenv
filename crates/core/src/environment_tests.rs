@@ -1,10 +1,7 @@
 use std::collections::HashMap;
 use std::env;
 
-use cuenv_manifest::environment::{
-    Env, EnvPart, EnvValue, EnvValueSimple, EnvVarWithPolicies, Policy,
-};
-use cuenv_manifest::manifest::InfrastructurePolicyAction;
+use cuenv_manifest::environment::{EnvPart, EnvValue, EnvValueSimple};
 
 use super::{ActionEnvironment, EnvValueExt, Environment};
 
@@ -138,183 +135,6 @@ fn test_env_value_types() {
 }
 
 #[test]
-fn test_policy_task_access() {
-    // Simple value - always accessible
-    let simple_var = EnvValue::String("simple".to_string());
-    assert!(simple_var.is_accessible_by_task("any_task"));
-
-    // Variable with no policies - accessible
-    let no_policy_var = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::String("value".to_string()),
-        policies: None,
-    });
-    assert!(no_policy_var.is_accessible_by_task("any_task"));
-
-    // Variable with empty policies - accessible
-    let empty_policy_var = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::String("value".to_string()),
-        policies: Some(vec![]),
-    });
-    assert!(empty_policy_var.is_accessible_by_task("any_task"));
-
-    // Variable with task restrictions
-    let restricted_var = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::String("secret".to_string()),
-        policies: Some(vec![Policy {
-            allow_tasks: Some(vec!["deploy".to_string(), "release".to_string()]),
-            allow_exec: None,
-            allow_infrastructure: None,
-        }]),
-    });
-    assert!(restricted_var.is_accessible_by_task("deploy"));
-    assert!(restricted_var.is_accessible_by_task("release"));
-    assert!(!restricted_var.is_accessible_by_task("test"));
-    assert!(!restricted_var.is_accessible_by_task("build"));
-}
-
-#[test]
-fn test_policy_exec_access() {
-    // Simple value - always accessible
-    let simple_var = EnvValue::String("simple".to_string());
-    assert!(simple_var.is_accessible_by_exec("bash"));
-
-    // Variable with exec restrictions
-    let restricted_var = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::String("secret".to_string()),
-        policies: Some(vec![Policy {
-            allow_tasks: None,
-            allow_exec: Some(vec!["kubectl".to_string(), "terraform".to_string()]),
-            allow_infrastructure: None,
-        }]),
-    });
-    assert!(restricted_var.is_accessible_by_exec("kubectl"));
-    assert!(restricted_var.is_accessible_by_exec("terraform"));
-    assert!(!restricted_var.is_accessible_by_exec("bash"));
-    assert!(!restricted_var.is_accessible_by_exec("sh"));
-}
-
-#[test]
-fn test_multiple_policies() {
-    // Variable with multiple policies - should allow if ANY policy allows
-    let multi_policy_var = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::String("value".to_string()),
-        policies: Some(vec![
-            Policy {
-                allow_tasks: Some(vec!["task1".to_string()]),
-                allow_exec: None,
-                allow_infrastructure: None,
-            },
-            Policy {
-                allow_tasks: Some(vec!["task2".to_string()]),
-                allow_exec: Some(vec!["kubectl".to_string()]),
-                allow_infrastructure: None,
-            },
-        ]),
-    });
-
-    // Task access - either policy allows
-    assert!(multi_policy_var.is_accessible_by_task("task1"));
-    assert!(multi_policy_var.is_accessible_by_task("task2"));
-    assert!(!multi_policy_var.is_accessible_by_task("task3"));
-
-    // Exec access - only second policy has exec rules
-    assert!(multi_policy_var.is_accessible_by_exec("kubectl"));
-    assert!(!multi_policy_var.is_accessible_by_exec("bash"));
-}
-
-#[test]
-fn infrastructure_policies_are_independent_of_task_and_exec_access() {
-    let unrestricted = EnvValue::String("visible".into());
-    let no_policies = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::String("visible".into()),
-        policies: None,
-    });
-    let empty_policies = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::String("visible".into()),
-        policies: Some(vec![]),
-    });
-    for value in [&unrestricted, &no_policies, &empty_policies] {
-        assert!(value.is_accessible_by_infrastructure(InfrastructurePolicyAction::Plan));
-    }
-
-    let restricted = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::String("credential".into()),
-        policies: Some(vec![
-            Policy {
-                allow_tasks: Some(vec!["plan".into()]),
-                allow_exec: Some(vec!["plan".into()]),
-                allow_infrastructure: None,
-            },
-            Policy {
-                allow_tasks: None,
-                allow_exec: None,
-                allow_infrastructure: Some(vec![InfrastructurePolicyAction::Apply]),
-            },
-        ]),
-    });
-    assert!(!restricted.is_accessible_by_infrastructure(InfrastructurePolicyAction::Plan));
-    assert!(restricted.is_accessible_by_infrastructure(InfrastructurePolicyAction::Apply));
-    assert!(!restricted.is_accessible_by_infrastructure(InfrastructurePolicyAction::Destroy));
-}
-
-#[test]
-fn infrastructure_policy_uses_schema_field_name() {
-    let policy: Policy =
-        serde_json::from_str(r#"{"allowInfrastructure":["plan","apply"]}"#).unwrap();
-    assert_eq!(
-        policy.allow_infrastructure,
-        Some(vec![
-            InfrastructurePolicyAction::Plan,
-            InfrastructurePolicyAction::Apply
-        ])
-    );
-    assert_eq!(
-        serde_json::to_value(&policy).unwrap(),
-        serde_json::json!({"allowInfrastructure":["plan","apply"]})
-    );
-}
-
-#[tokio::test]
-async fn infrastructure_filters_before_resolving_and_returns_secret_parts() {
-    let secret = crate::secrets::Secret::new("printf".into(), vec!["credential".into()]);
-    let forbidden = crate::secrets::Secret::new("/this/command/must/never/run".into(), vec![]);
-    let variables = HashMap::from([
-        (
-            "ENDPOINT".into(),
-            EnvValue::Interpolated(vec![
-                EnvPart::Literal("prefix-".into()),
-                EnvPart::Secret(secret),
-                EnvPart::Literal("-suffix".into()),
-            ]),
-        ),
-        (
-            "FORBIDDEN".into(),
-            EnvValue::WithPolicies(EnvVarWithPolicies {
-                value: EnvValueSimple::Secret(forbidden),
-                policies: Some(vec![Policy {
-                    allow_tasks: Some(vec!["plan".into()]),
-                    allow_exec: Some(vec!["plan".into()]),
-                    allow_infrastructure: None,
-                }]),
-            }),
-        ),
-    ]);
-
-    let (resolved, parts) = Environment::resolve_for_infrastructure_with_secrets(
-        InfrastructurePolicyAction::Plan,
-        &variables,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        resolved.get("ENDPOINT").map(String::as_str),
-        Some("prefix-credential-suffix")
-    );
-    assert!(!resolved.contains_key("FORBIDDEN"));
-    assert_eq!(parts, vec!["credential"]);
-}
-
-#[test]
 fn test_to_string_value() {
     assert_eq!(
         EnvValue::String("test".to_string()).to_string_value(),
@@ -323,153 +143,6 @@ fn test_to_string_value() {
     assert_eq!(EnvValue::Int(42).to_string_value(), "42");
     assert_eq!(EnvValue::Bool(true).to_string_value(), "true");
     assert_eq!(EnvValue::Bool(false).to_string_value(), "false");
-
-    let with_policies = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::String("policy_value".to_string()),
-        policies: Some(vec![]),
-    });
-    assert_eq!(with_policies.to_string_value(), "policy_value");
-}
-
-#[test]
-fn test_build_for_task() {
-    let mut env_vars = HashMap::new();
-
-    // Unrestricted variable
-    env_vars.insert(
-        "PUBLIC".to_string(),
-        EnvValue::String("public_value".to_string()),
-    );
-
-    // Restricted variable
-    env_vars.insert(
-        "SECRET".to_string(),
-        EnvValue::WithPolicies(EnvVarWithPolicies {
-            value: EnvValueSimple::String("secret_value".to_string()),
-            policies: Some(vec![Policy {
-                allow_tasks: Some(vec!["deploy".to_string()]),
-                allow_exec: None,
-                allow_infrastructure: None,
-            }]),
-        }),
-    );
-
-    // Build for deploy task - should get both
-    let deploy_env = Environment::build_for_task("deploy", &env_vars);
-    assert_eq!(deploy_env.len(), 2);
-    assert_eq!(deploy_env.get("PUBLIC"), Some(&"public_value".to_string()));
-    assert_eq!(deploy_env.get("SECRET"), Some(&"secret_value".to_string()));
-
-    // Build for test task - should only get public
-    let test_env = Environment::build_for_task("test", &env_vars);
-    assert_eq!(test_env.len(), 1);
-    assert_eq!(test_env.get("PUBLIC"), Some(&"public_value".to_string()));
-    assert_eq!(test_env.get("SECRET"), None);
-}
-
-#[test]
-fn test_build_for_exec() {
-    let mut env_vars = HashMap::new();
-
-    // Unrestricted variable
-    env_vars.insert(
-        "PUBLIC".to_string(),
-        EnvValue::String("public_value".to_string()),
-    );
-
-    // Restricted variable
-    env_vars.insert(
-        "SECRET".to_string(),
-        EnvValue::WithPolicies(EnvVarWithPolicies {
-            value: EnvValueSimple::String("secret_value".to_string()),
-            policies: Some(vec![Policy {
-                allow_tasks: None,
-                allow_exec: Some(vec!["kubectl".to_string()]),
-                allow_infrastructure: None,
-            }]),
-        }),
-    );
-
-    // Build for kubectl - should get both
-    let kubectl_env = Environment::build_for_exec("kubectl", &env_vars);
-    assert_eq!(kubectl_env.len(), 2);
-    assert_eq!(kubectl_env.get("PUBLIC"), Some(&"public_value".to_string()));
-    assert_eq!(kubectl_env.get("SECRET"), Some(&"secret_value".to_string()));
-
-    // Build for bash - should only get public
-    let bash_env = Environment::build_for_exec("bash", &env_vars);
-    assert_eq!(bash_env.len(), 1);
-    assert_eq!(bash_env.get("PUBLIC"), Some(&"public_value".to_string()));
-    assert_eq!(bash_env.get("SECRET"), None);
-}
-
-#[test]
-fn test_env_for_environment() {
-    let mut base = HashMap::new();
-    base.insert("BASE_VAR".to_string(), EnvValue::String("base".to_string()));
-    base.insert(
-        "OVERRIDE_ME".to_string(),
-        EnvValue::String("original".to_string()),
-    );
-
-    let mut dev_env = HashMap::new();
-    dev_env.insert(
-        "OVERRIDE_ME".to_string(),
-        EnvValue::String("dev".to_string()),
-    );
-    dev_env.insert(
-        "DEV_VAR".to_string(),
-        EnvValue::String("development".to_string()),
-    );
-
-    let mut environments = HashMap::new();
-    environments.insert("development".to_string(), dev_env);
-
-    let env = Env {
-        base,
-        environment: Some(environments),
-        context: None,
-    };
-
-    let dev_vars = env.for_environment("development");
-    assert_eq!(
-        dev_vars.get("BASE_VAR"),
-        Some(&EnvValue::String("base".to_string()))
-    );
-    assert_eq!(
-        dev_vars.get("OVERRIDE_ME"),
-        Some(&EnvValue::String("dev".to_string()))
-    );
-    assert_eq!(
-        dev_vars.get("DEV_VAR"),
-        Some(&EnvValue::String("development".to_string()))
-    );
-}
-
-#[test]
-fn test_env_deserialize_with_environment_overrides() {
-    let json = r#"{
-            "API_URL": "https://api.example.com",
-            "environment": {
-                "production": {
-                    "API_URL": "https://api.prod.example.com",
-                    "AUTH_SECRET": {"resolver": "exec", "command": "echo", "args": ["token"]}
-                }
-            }
-        }"#;
-
-    let env: Env = serde_json::from_str(json).expect("valid env payload");
-
-    assert!(env.base.contains_key("API_URL"));
-    assert!(!env.base.contains_key("environment"));
-
-    let environments = env
-        .environment
-        .expect("environment overrides should deserialize");
-    let production = environments
-        .get("production")
-        .expect("production overrides should exist");
-    assert!(production.contains_key("AUTH_SECRET"));
 }
 
 #[tokio::test]
@@ -491,16 +164,6 @@ async fn test_resolve_bool() {
     let env_val = EnvValue::Bool(true);
     let resolved = env_val.resolve().await.unwrap();
     assert_eq!(resolved, "true");
-}
-
-#[tokio::test]
-async fn test_resolve_with_policies_plain_string() {
-    let env_val = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::String("policy_value".to_string()),
-        policies: None,
-    });
-    let resolved = env_val.resolve().await.unwrap();
-    assert_eq!(resolved, "policy_value");
 }
 
 // ==========================================================================
@@ -616,103 +279,11 @@ async fn test_resolve_interpolated_concatenates_parts() {
 }
 
 #[test]
-fn test_interpolated_with_policies_is_secret() {
-    let secret = crate::secrets::Secret::new("cmd".to_string(), vec![]);
-    let parts = vec![
-        EnvPart::Literal("prefix".to_string()),
-        EnvPart::Secret(secret),
-    ];
-
-    let value = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::Interpolated(parts),
-        policies: Some(vec![Policy {
-            allow_tasks: Some(vec!["deploy".to_string()]),
-            allow_exec: None,
-            allow_infrastructure: None,
-        }]),
-    });
-
-    assert!(value.is_secret());
-}
-
-#[test]
-fn test_interpolated_with_policies_to_string_value() {
-    let secret = crate::secrets::Secret::new("cmd".to_string(), vec![]);
-    let parts = vec![
-        EnvPart::Literal("before-".to_string()),
-        EnvPart::Secret(secret),
-        EnvPart::Literal("-after".to_string()),
-    ];
-
-    let value = EnvValue::WithPolicies(EnvVarWithPolicies {
-        value: EnvValueSimple::Interpolated(parts),
-        policies: None,
-    });
-
-    assert_eq!(value.to_string_value(), "before-*_*-after");
-}
-
-#[test]
-fn test_interpolated_accessible_by_task() {
-    let parts = vec![EnvPart::Literal("value".to_string())];
-    let value = EnvValue::Interpolated(parts);
-    // Interpolated values without policies are always accessible
-    assert!(value.is_accessible_by_task("any_task"));
-}
-
-#[test]
-fn test_extract_static_env_vars_skips_interpolated_secrets() {
-    // Simulate the extract_static_env_vars logic
-    let secret = crate::secrets::Secret::new("cmd".to_string(), vec![]);
-    let parts = vec![
-        EnvPart::Literal("prefix".to_string()),
-        EnvPart::Secret(secret),
-    ];
-
-    let mut base = HashMap::new();
-    base.insert("PLAIN".to_string(), EnvValue::String("value".to_string()));
-    base.insert(
-        "INTERPOLATED_SECRET".to_string(),
-        EnvValue::Interpolated(parts),
-    );
-    base.insert(
-        "INTERPOLATED_PLAIN".to_string(),
-        EnvValue::Interpolated(vec![
-            EnvPart::Literal("a".to_string()),
-            EnvPart::Literal("b".to_string()),
-        ]),
-    );
-
-    // Filter out secrets (simulating extract_static_env_vars logic)
-    let vars: HashMap<_, _> = base
-        .iter()
-        .filter(|(_, v)| !v.is_secret())
-        .map(|(k, v)| (k.clone(), v.to_string_value()))
-        .collect();
-
-    assert!(vars.contains_key("PLAIN"));
-    assert!(!vars.contains_key("INTERPOLATED_SECRET"));
-    assert!(vars.contains_key("INTERPOLATED_PLAIN"));
-    assert_eq!(vars.get("INTERPOLATED_PLAIN"), Some(&"ab".to_string()));
-}
-
-#[test]
 fn test_env_value_simple_interpolated_deserialization() {
     // Test that EnvValueSimple can deserialize interpolated arrays
     let json = r#"["a", "b", "c"]"#;
     let value: EnvValueSimple = serde_json::from_str(json).unwrap();
     assert!(matches!(value, EnvValueSimple::Interpolated(_)));
-}
-
-#[test]
-fn test_env_value_with_policies_interpolated_deserialization() {
-    let json = r#"{
-            "value": ["prefix-", {"resolver": "exec", "command": "gh", "args": ["auth", "token"]}],
-            "policies": [{"allowTasks": ["deploy"]}]
-        }"#;
-    let value: EnvValue = serde_json::from_str(json).unwrap();
-    assert!(matches!(value, EnvValue::WithPolicies(_)));
-    assert!(value.is_secret());
 }
 
 #[test]
@@ -1101,4 +672,20 @@ async fn prepare_secret_providers_reports_failures() {
     assert!(error.contains("login failed"), "{error}");
     assert!(error.contains("'recording'"), "{error}");
     assert_eq!(error.matches("Configuration error").count(), 1, "{error}");
+}
+
+#[tokio::test]
+async fn a_secret_that_fails_to_resolve_is_named_by_its_variable() {
+    let value = EnvValue::Secret(crate::secrets::Secret::new("false".to_string(), Vec::new()));
+
+    let error = Environment::resolve_filtered_with_secrets(
+        &[("API_TOKEN", &value)],
+        &std::collections::BTreeSet::new(),
+    )
+    .await
+    .expect_err("`false` resolves nothing");
+
+    let message = error.to_string();
+    assert!(message.contains("'API_TOKEN'"), "{message}");
+    assert!(!message.contains("'secret'"), "{message}");
 }

@@ -59,6 +59,8 @@ pub struct EnvPrintHandler {
     pub format: String,
     /// Optional environment name to use for evaluation.
     pub environment: Option<String>,
+    /// The one consumer to print the variables of.
+    pub consumer: Option<env::PrintConsumer>,
 }
 
 #[async_trait]
@@ -73,6 +75,7 @@ impl CommandHandler for EnvPrintHandler {
             env::EnvPrintOptions {
                 format: &self.format,
                 environment: self.environment.as_deref(),
+                consumer: self.consumer.as_ref(),
             },
             executor,
         )

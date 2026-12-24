@@ -20,7 +20,7 @@ use cuenv_core::environment::Environment;
 use cuenv_core::{Error, OutputCapture, Result};
 #[cfg(test)]
 use cuenv_workspaces::PackageManager;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -627,13 +627,16 @@ impl TaskExecutor {
             && handle.exec_root.is_some()
             && result.success
         {
-            let existing_outputs = super::cache::collect_outputs(&handle.workdir, &task.outputs)?;
+            let ledger = super::output_ledger::OutputLedger::new(&handle.cache.cache_root);
+            let existing_outputs = super::cache::owned_outputs(&ledger, &handle.workdir, task)?;
             super::exec_root::project_outputs(super::exec_root::ProjectOutputs {
                 exec_root: &handle.run_workdir,
                 workdir: &handle.workdir,
                 resolved: &resolved_outputs,
                 existing: &existing_outputs,
+                cache_root: &handle.cache.cache_root,
             })?;
+            ledger.record(&handle.workdir, &task.outputs, &resolved_outputs);
         }
 
         // Persist on successful miss. Cache writes are best-effort: a write
@@ -810,12 +813,11 @@ impl TaskExecutor {
         }
         // A policy on one of them names the task as its own project does.
         let own_name = ExternalTaskName::parse(name).map_or(name, |external| external.task);
-        let (task_env, secrets) = super::env::resolve_task_env_withheld(
-            own_name,
-            &task.env,
-            environment.withheld_names(),
-        )
-        .await?;
+        // A scoped value is selected with what the task's own variables were.
+        let pulled = super::env::select_scoped(own_name, &task.env, environment.scope())?;
+        let (task_env, secrets) =
+            super::env::resolve_task_env_withheld(own_name, &pulled, environment.withheld_names())
+                .await?;
         let carries_secret = |value: &str| {
             secrets
                 .iter()
@@ -1471,37 +1473,70 @@ impl TaskExecutor {
             Ok(())
         };
         let max_parallel = group_concurrency_limit(self.config.max_parallel, group.max_concurrency);
-        for (name, child_node) in &group.children {
-            let task_name = format!("{}.{}", prefix, name);
-            let child_node = child_node.clone();
-            let all_tasks = Arc::clone(&all_tasks);
-            let executor = self.clone_with_config();
-            join_set.spawn(async move {
-                executor
-                    .execute_node(&task_name, &child_node, &all_tasks)
-                    .await
-            });
-            if max_parallel > 0
-                && join_set.len() >= max_parallel
-                && let Some(result) = join_set.join_next().await
-            {
-                match result {
-                    Ok(Ok(results)) => merge_results(results)?,
-                    Ok(Err(e)) => return Err(e),
-                    Err(e) => {
-                        return Err(Error::execution(format!("Task execution panicked: {}", e)));
+        // A child that depends on a sibling waits for it; the rest start
+        // together, as many at a time as the limit allows.
+        let waits_for = super::group_dependencies::sibling_dependencies(prefix, group);
+        let mut waiting: Vec<&String> = group.children.keys().collect();
+        let mut succeeded: HashSet<String> = HashSet::new();
+        let mut unusable: BTreeMap<String, String> = BTreeMap::new();
+        loop {
+            // A child whose sibling failed or was skipped never runs.
+            while let Some(position) = waiting.iter().position(|name| {
+                waits_for[*name]
+                    .iter()
+                    .any(|sibling| unusable.contains_key(sibling))
+            }) {
+                let name = waiting.remove(position);
+                let blocker = waits_for[name]
+                    .iter()
+                    .find(|sibling| unusable.contains_key(*sibling))
+                    .map_or_else(String::new, |sibling| format!("{prefix}.{sibling}"));
+                cuenv_events::emit_task_skipped!(
+                    format!("{prefix}.{name}"),
+                    cuenv_events::SkipReason::DependencyFailed {
+                        dep: blocker.clone()
                     }
-                }
+                );
+                unusable.insert(name.clone(), blocker);
             }
-        }
-        while let Some(result) = join_set.join_next().await {
-            match result {
-                Ok(Ok(results)) => merge_results(results)?,
-                Ok(Err(e)) => return Err(e),
-                Err(e) => {
-                    return Err(Error::execution(format!("Task execution panicked: {}", e)));
-                }
+            while max_parallel == 0 || join_set.len() < max_parallel {
+                let Some(position) = waiting.iter().position(|name| {
+                    waits_for[*name]
+                        .iter()
+                        .all(|sibling| succeeded.contains(sibling))
+                }) else {
+                    break;
+                };
+                let name = waiting.remove(position).clone();
+                let task_name = format!("{}.{}", prefix, name);
+                let child_node = group.children[&name].clone();
+                let all_tasks = Arc::clone(&all_tasks);
+                let executor = self.clone_with_config();
+                join_set.spawn(async move {
+                    let outcome = executor
+                        .execute_node(&task_name, &child_node, &all_tasks)
+                        .await;
+                    (name, outcome)
+                });
             }
+            let Some(joined) = join_set.join_next().await else {
+                if let Some(stuck) = waiting.first() {
+                    return Err(Error::configuration(format!(
+                        "The children of group '{prefix}' depend on each other in a cycle, \
+                         starting at '{stuck}'"
+                    )));
+                }
+                break;
+            };
+            let (name, outcome) =
+                joined.map_err(|e| Error::execution(format!("Task execution panicked: {}", e)))?;
+            let results = outcome?;
+            if results.iter().all(|result| result.success) {
+                succeeded.insert(name);
+            } else {
+                unusable.insert(name, String::new());
+            }
+            merge_results(results)?;
         }
         Ok(all_results)
     }

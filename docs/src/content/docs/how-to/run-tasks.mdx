@@ -237,7 +237,53 @@ cuenv task ci --continue-on-error
 
 This mirrors how [CI pipelines](/how-to/ci/) report partial failures: you see every result in one pass instead of fixing one error at a time.
 
-### Quiet logs with `outputStyle`
+### See the task graph with `--graph`
+
+`--graph` draws what a task needs, and runs nothing. Use it to review a
+`dependsOn` change, or to put the graph in a pull request description:
+
+```bash
+cuenv task ship --graph
+```
+
+```text
+ship
+├── build
+│   └── codegen
+└── test
+    └── codegen (*)
+```
+
+A task reached twice is drawn once with what it needs and marked `(*)` after
+that. `--format dot` writes Graphviz and `--format mermaid` a Mermaid
+flowchart (paste it into a Markdown code block marked `mermaid`). An arrow
+points from the task that runs first to the task that waits for it.
+
+The drawing is built from the edges the executor walks, so it includes a
+sequence's step order, a dependency on a group and the edges output
+references add. A group or sequence is drawn as the tasks that run (`checks.lint`,
+`release[0]`), and a task of another project as `project:task`.
+A `cleanup` task has no place in the order, so it is not drawn.
+
+```bash
+cuenv task ship --graph --dependents         # what changing ship can break
+cuenv task --affected --from origin/main --graph --mark-affected
+```
+
+`--dependents` reads the graph the other way, from the task to the tasks that
+wait for it. `--mark-affected` marks the tasks that `--affected` would select.
+
+### List tasks for scripts with `cuenv query`
+
+`cuenv task` with no name lists tasks for people. To read them from a script, a launcher or an agent, use `cuenv query tasks`: JSON with each task's project, name, kind, labels, dependencies, inputs, outputs, cache mode and whether it needs arguments, filterable by project, label, name and `--affected`.
+
+```bash
+cuenv query tasks --label ci --affected --from origin/main | jq -r '.tasks[] | "\(.project) \(.name)"'
+```
+
+The [CLI reference](/reference/cli/#cuenv-query) lists the fields and the stability promise.
+
+## Quiet logs with `outputStyle`
 
 A CI log with forty passing tasks and one failure should show the failure.
 Set `outputStyle` on a task, or `--output-style` for the whole run:
@@ -279,6 +325,46 @@ directory automatically — there is no flag to enable it. Output replacement is
 transactional: all files are staged and validated before previous owned paths
 are replaced, and declared outputs omitted by the new result are removed
 instead of leaving stale artifacts behind.
+
+Replacing outputs is also safe against two writers and against a crash. Writers
+of one workspace take turns, so two cuenv processes, or two tasks of one run,
+that declare overlapping outputs each replace the set whole and the later one
+wins, never a mix of both. If cuenv is killed part-way through a replacement,
+the next run puts the previous outputs back before it starts. It finds them
+from a journal kept in a `.cuenv-scratch-*` directory in the workspace, so do
+not delete those directories while a run is in progress.
+
+A path you name outright in `outputs` (`dist/app.js`) belongs to the task, so
+the task replaces or removes it. A path that only matches a pattern
+(`dist/*.js`) is removed as stale only when cuenv wrote it on an earlier run of
+that task and nobody has changed it since. A file the task never wrote, such as
+a hand-written `dist/keep.js`, and a built file you edited, stay where they
+are. cuenv remembers what it wrote in its cache directory, never in your
+workspace.
+If that record is gone, for example after the cache was cleaned or on the first
+run in an existing checkout, cuenv cannot tell its files from yours and keeps
+everything the pattern matches that the task did not just produce.
+
+A whole directory named in `outputs` (`dist`) is different: it is the task's by
+declaration, and the task replaces it as a unit, so a hand-written file inside
+it does not survive. Keep your own files outside an output directory, or name
+the files the task produces one by one.
+
+If that record is gone, for example after the cache was cleaned or on the first
+run in an existing checkout, cuenv cannot tell its files from yours and keeps
+everything the pattern matches that the task did not just produce.
+
+A whole directory named in `outputs` (`dist`) is different: it is the task's by
+declaration, and the task replaces it as a unit, so a hand-written file inside
+it does not survive. Keep your own files outside an output directory, or name
+the files the task produces one by one.
+
+An output directory that is already in place is left alone on a cache hit only
+if it still looks exactly as it did when cuenv wrote it: every name, size,
+modification time and mode beneath it. If you edited a file in it or added one,
+the hit restores the directory to what the cache holds, so the workspace and
+the tasks that read it agree. cuenv compares metadata, never file contents, so
+the check stays cheap for a directory the size of `node_modules`.
 
 REAPI represents every path component as UTF-8. cuenv rejects declared input or
 output trees containing non-UTF-8 names instead of replacing bytes and risking
@@ -363,6 +449,11 @@ In the example above:
 A group or a sequence runs its own children, in parallel or in order. Whatever
 those children depend on outside it, in the same project or another, runs
 first.
+
+The children of a group start together, except that a child that depends on a
+sibling through `dependsOn` waits for it, as `--dry-run` and `--graph` show. A
+child whose sibling failed is skipped (with `--continue-on-error`, the rest keep
+running), and children that depend on each other in a cycle are an error.
 
 ### Colour in task output
 
@@ -579,12 +670,12 @@ you had asked for it there:
 
 - **Directory.** It runs where its own project would run it, reads its inputs
   relative to its own project and leaves its declared outputs there.
-- **Environment.** It receives its own project's `env`, selected by its own
-  project's contexts and policies (which match the task by its name within that
-  project), its own runtime and its own tools. It never receives the variables
-  or secrets of the project you ran the command in, and that project's tasks
-  never receive its. `-e <environment>` applies to every project of the run; a
-  project that does not define the environment uses its base variables.
+- **Environment.** It receives the variables its own `env` pulls from its own
+  project's `vars`, selected by its own project's contexts, its own runtime and
+  its own tools. It never receives the variables or secrets of the project you
+  ran the command in, and that project's tasks never receive its.
+  `-e <environment>` applies to every project of the run; a project that does
+  not declare the environment uses the `default` of its scoped values.
 - **Cache identity.** Its results are keyed with its own project's runtime, so
   they are shared with runs started in that project.
 - **Graph only.** It runs as a dependency and nothing else. It is not listed by
@@ -599,7 +690,8 @@ task that does not use it.
 The `{project, task, map}` input and the `#project:task:path` shorthand were
 removed. An older pinned schema still lets them through; cuenv refuses the task
 that holds one and says what to write instead. Run `cue mod get
-github.com/cuenv/cuenv@latest` to get `outputFiles`.
+github.com/cuenv/cuenv@v1` to get `outputFiles`, and delete the old
+`github.com/cuenv/cuenv@v0` line from `deps` in `cue.mod/module.cue`.
 
 Outputs referenced through `tasks.<name>.stdout` and the like stay within their
 project: a task of `content` that reads another of its tasks' output reads
@@ -797,6 +889,10 @@ cuenv task greet Alice --color green
 # Output: Hello, Alice! Your favorite color is green.
 ```
 
+Defaults and required parameters apply when you pass no argument at all, too.
+`cuenv task greet` with no name stops with `Missing required argument: Name`
+before anything runs, and `cuenv task greet Alice` uses the `blue` default.
+
 ## Task Output References
 
 Tasks can pass their runtime stdout or stderr to other tasks using CUE's natural reference syntax. When you write `tasks.tmpdir.stdout`, CUE resolves it at evaluation time and cuenv replaces it with the actual output after the upstream task completes.
@@ -901,7 +997,7 @@ See the [runnable example](https://github.com/cuenv/cuenv/tree/main/examples/tas
 
 ## Environment Injection
 
-Tasks inherit the environment variables defined in your `env` block. You can also define task-specific environment variables:
+A task receives only the variables its own `env` names; a variable of `vars` reaches it as `NAME: vars.NAME`. You can also define variables of the task's own:
 
 ```cue
 import "github.com/cuenv/cuenv/schema"
@@ -911,7 +1007,7 @@ tasks: {
         command: "bun"
         args: ["test"]
         env: {
-            // Override or add specific variables
+            // A value of the task's own, not in `vars`
             CI: "true"
             LOG_LEVEL: "debug"
         }
@@ -1334,10 +1430,17 @@ out or is stopped with Ctrl-C, `dbDown` still runs. Try it with
   `cleanup`, and no task may depend on it: name what it needs in its own
   command. cuenv refuses a graph where a task that does not name the cleanup
   depends on one that does and would start before the cleanup is due.
-- **Not in a workflow with a job per task.** Each job ends when its steps do,
-  so no job can run a cleanup after the job that names it. `cuenv sync ci`
-  refuses a pipeline that reaches such a task, and tells you to run it with
-  `cuenv ci` or remove the cleanup. `cuenv ci` itself runs cleanups.
+- **`cuenv ci` runs it; a job per task cannot.** A thin pipeline (the default)
+  has one job that runs `cuenv ci`, so the cleanup runs after the task in that
+  job. An expanded, matrix or release workflow runs each task in a job of its
+  own, and a job ends when its steps do, so no job can run the cleanup in the
+  job that holds what it must clean up. `cuenv sync ci` refuses such a
+  pipeline, naming the task and the cleanup, and tells you to set
+  `mode: "thin"` or remove the cleanup. The `jobs` that batch tasks into one
+  job belong to expanded pipelines, so they are refused too.
+- **`--skip-dependencies` still runs it.** The flag skips what the task
+  depends on, which an orchestrator ran; the cleanup is the task's own, so it
+  runs after the task as usual.
 
 ## Try it / See also
 

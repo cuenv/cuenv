@@ -4,6 +4,12 @@
 # also pass `cue eval -c`), and check
 # rejected fixtures for their `// want: TEXT` diagnostics.
 #
+# Stable fixtures (testdata/stable) are the promise of
+# docs/src/content/docs/reference/stability.md; testdata/released/VERSION holds
+# a copy as the last release shipped them, and must keep evaluating against
+# the current schema unless a deprecation recorded in the release notes allows
+# the break.
+#
 # Fixtures live under `testdata` so that CUE and cuenv's module-wide
 # evaluation skip them; the reject fixtures are invalid on purpose.
 #
@@ -115,7 +121,7 @@ done < <(find . -name '*.cue' \
 	-not -path './cue.mod/*' -not -path './.git/*' -not -path './tests/*' \
 	-not -path './target/*' -not -path '*/node_modules/*' | sed 's|^\./||')
 sed 's/kind: "git"/kind: "self"/' cue.mod/module.cue >"$module/cue.mod/module.cue"
-(cd "$module" && "${cue[$newest]}" mod publish v0.0.1 >/dev/null)
+(cd "$module" && "${cue[$newest]}" mod publish v1.0.0 >/dev/null)
 
 # --- Fixtures ----------------------------------------------------------------
 
@@ -129,7 +135,7 @@ done < <(find examples docs/src/showcase -name '*.cue' -not -name '.*' -exec dir
 while IFS= read -r file; do
 	fixtures+=("$file|$(dirname "$file")|$(basename "$file")")
 done < <(find examples -name '.rules.cue' | sort)
-for dir in tests/schema-compat/testdata/accept/*/; do
+for dir in tests/schema-compat/testdata/accept/*/ tests/schema-compat/testdata/stable/*/; do
 	[[ -d "$dir" ]] && fixtures+=("${dir%/}|${dir%/}|")
 done
 
@@ -148,7 +154,7 @@ write_module() {
 	cat >"$1/cue.mod/module.cue" <<EOF
 module: "example.com/consumer"
 language: version: "$module_language"
-deps: "github.com/cuenv/cuenv@v0": v: "v0.0.1"
+deps: "github.com/cuenv/cuenv@v1": v: "v1.0.0"
 EOF
 }
 
@@ -236,6 +242,74 @@ for entry in "${fixtures[@]}"; do
 		fi
 	done
 done
+
+# --- The stable surface of the last release ----------------------------------
+#
+# A stable definition only gains optional fields (the stability policy). The
+# fixtures of the last release must therefore evaluate against the schema of
+# this tree. A fixture that no longer does is a break; it is allowed only when
+# docs/releases/unreleased.md lists it under "## Deprecations" as
+#
+#   - `FIXTURE` (deprecated in X.Y.Z): what changes and what to use instead
+#
+# and the notes of X.Y.Z (docs/releases/X.Y.Z.md) announced the deprecation
+# under their own "## Deprecations", at least one minor release before the last
+# release. `cuenv release prepare` moves the entries into the notes of the
+# release that ships them and takes a new copy of the stable fixtures.
+
+deprecations_of() {
+	awk '/^## Deprecations$/ { on = 1; next } /^## / { on = 0 } on' "$1" 2>/dev/null || true
+}
+
+minor_line() {
+	local major minor
+	IFS=. read -r major minor _ <<<"${1#v}"
+	printf '%s.%s.0' "$major" "$minor"
+}
+
+# Succeeds, and says why on stdout, when a recorded deprecation allows the
+# fixture $1, last released as version $2, to break.
+allowed_break() {
+	local name="$1" released="$2" announced
+	announced="$(deprecations_of docs/releases/unreleased.md |
+		sed -n 's/^- `'"$name"'` (deprecated in \([0-9][0-9.]*\)).*/\1/p' | head -n1)"
+	[[ -n "$announced" ]] || return 1
+	[[ -f "docs/releases/$announced.md" ]] || return 1
+	deprecations_of "docs/releases/$announced.md" | grep -qF -- "\`$name\`" || return 1
+	version_lt "$(minor_line "$announced")" "$(minor_line "$released")" || return 1
+	printf 'deprecated in %s' "$announced"
+}
+
+baselines=()
+for dir in tests/schema-compat/testdata/released/*/; do
+	[[ -d "$dir" ]] && baselines+=("${dir%/}")
+done
+stable_checked=0
+if [[ -d tests/schema-compat/testdata/stable ]]; then
+	if [[ "${#baselines[@]}" -ne 1 ]]; then
+		record_failure "tests/schema-compat/testdata/released must hold exactly one baseline (the stable fixtures as the last release shipped them), found ${#baselines[@]}"
+	else
+		baseline_version="$(basename "${baselines[0]}")"
+		for dir in "${baselines[0]}"/*/; do
+			[[ -d "$dir" ]] || continue
+			stable_checked=$((stable_checked + 1))
+			name="$(basename "$dir")"
+			for version in $cue_versions; do
+				consumer "$work/fixture" "${dir%/}"
+				out="$work/out.json"
+				if evaluate "${cue[$version]}" "$work/fixture" "" "$out"; then
+					continue
+				fi
+				if reason="$(allowed_break "$name" "$baseline_version")"; then
+					printf 'schema-compat: stable fixture %s no longer evaluates (%s)\n' "$name" "$reason" >&2
+				else
+					record_failure "stable fixture $name of release $baseline_version no longer evaluates under CUE $version: $(head -n3 "$out.err" | tr '\n' ' ')
+  A stable definition only gains optional fields. To break it on purpose, deprecate it in a release first, then list \`$name\` (deprecated in X.Y.Z) under \"## Deprecations\" in docs/releases/unreleased.md (docs/src/content/docs/reference/stability.md)."
+				fi
+			done
+		done
+	fi
+fi
 
 rejected=0
 for dir in tests/schema-compat/testdata/reject/*/; do
@@ -329,5 +403,5 @@ done
 if [[ "$fail" -ne 0 ]]; then
 	exit 1
 fi
-printf 'schema-compat: %d fixtures accepted, %d rejected and %d modules checked under CUE %s\n' \
-	"${#fixtures[@]}" "$rejected" "$module_fixtures" "$cue_versions"
+printf 'schema-compat: %d fixtures accepted, %d rejected, %d modules and %d released stable fixtures checked under CUE %s\n' \
+	"${#fixtures[@]}" "$rejected" "$module_fixtures" "$stable_checked" "$cue_versions"

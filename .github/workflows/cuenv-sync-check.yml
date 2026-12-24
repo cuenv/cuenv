@@ -8,6 +8,8 @@ on:
     - main
     paths:
     - .agents/skills/**
+    - .cargo/audit.toml
+    - .cargo/audit.toml/**
     - .cargo/config.toml
     - .cargo/config.toml/**
     - .config/nextest.toml
@@ -57,6 +59,12 @@ on:
     - deny.toml/**
     - docs/design/specs/schema-coverage-matrix.md
     - docs/design/specs/schema-coverage-matrix.md/**
+    - docs/package.json
+    - docs/package.json/**
+    - docs/public/schemas/query-projects.v1.schema.json
+    - docs/public/schemas/query-projects.v1.schema.json/**
+    - docs/public/schemas/query-tasks.v1.schema.json
+    - docs/public/schemas/query-tasks.v1.schema.json/**
     - docs/src/content/docs/agents/**
     - docs/src/content/docs/decisions/adrs/adr-0006-library-first-provider-system.mdx
     - docs/src/content/docs/decisions/adrs/adr-0006-library-first-provider-system.mdx/**
@@ -108,9 +116,9 @@ on:
     - schema/infisical.cue
     - schema/infrastructure.cue
     - schema/onepassword.cue
-    - schema/policy.cue
     - schema/release.cue
     - schema/runtime.cue
+    - schema/scoped.cue
     - schema/secrets.cue
     - schema/services.cue
     - schema/shell.cue
@@ -148,6 +156,8 @@ on:
     - main
     paths:
     - .agents/skills/**
+    - .cargo/audit.toml
+    - .cargo/audit.toml/**
     - .cargo/config.toml
     - .cargo/config.toml/**
     - .config/nextest.toml
@@ -197,6 +207,12 @@ on:
     - deny.toml/**
     - docs/design/specs/schema-coverage-matrix.md
     - docs/design/specs/schema-coverage-matrix.md/**
+    - docs/package.json
+    - docs/package.json/**
+    - docs/public/schemas/query-projects.v1.schema.json
+    - docs/public/schemas/query-projects.v1.schema.json/**
+    - docs/public/schemas/query-tasks.v1.schema.json
+    - docs/public/schemas/query-tasks.v1.schema.json/**
     - docs/src/content/docs/agents/**
     - docs/src/content/docs/decisions/adrs/adr-0006-library-first-provider-system.mdx
     - docs/src/content/docs/decisions/adrs/adr-0006-library-first-provider-system.mdx/**
@@ -248,9 +264,9 @@ on:
     - schema/infisical.cue
     - schema/infrastructure.cue
     - schema/onepassword.cue
-    - schema/policy.cue
     - schema/release.cue
     - schema/runtime.cue
+    - schema/scoped.cue
     - schema/secrets.cue
     - schema/services.cue
     - schema/shell.cue

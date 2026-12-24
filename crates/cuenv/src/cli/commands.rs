@@ -1,6 +1,7 @@
 use super::{
-    CacheCommands, ChangesetCommands, EnvCommands, InfrastructureCommands, OutputFormat,
-    ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands, SyncCommands, ToolsCommands,
+    CacheCommands, ChangesetCommands, EnvCommands, InfrastructureCommands, MigrateCommands,
+    OutputFormat, QueryCommands, ReleaseCommands, RuntimeCommands, SecretsCommands, ShellCommands,
+    SyncCommands, ToolsCommands,
 };
 use crate::completions::task_completer;
 use clap::Subcommand;
@@ -42,6 +43,22 @@ pub enum Commands {
             help = "Include _meta source location for all values (JSON output)"
         )]
         meta: bool,
+    },
+    /// Read-only inventory of what a project can run: vars and who receives
+    /// them, tasks/services/hooks/secret resolvers/providers, and what
+    /// cuenv does by itself.
+    #[command(about = "Read-only inventory of what a project can run")]
+    Audit {
+        /// Path to a specific project to audit. If omitted, audits every project the module declares.
+        #[arg(value_name = "PATH")]
+        path: Option<String>,
+        /// Name of the CUE package to evaluate.
+        #[arg(
+            long,
+            help = "Name of the CUE package to evaluate",
+            default_value = "cuenv"
+        )]
+        package: String,
     },
     /// Environment variable operations.
     #[command(about = "Environment variable operations")]
@@ -122,6 +139,36 @@ pub enum Commands {
             default_value_t = false
         )]
         continue_on_error: bool,
+        /// Draw the task graph instead of running anything.
+        #[arg(
+            long,
+            help = "Draw the task graph without running anything",
+            conflicts_with_all = ["dry_run", "tui", "interactive", "events_socket"]
+        )]
+        graph: bool,
+        /// Drawing format for `--graph`.
+        #[arg(
+            long = "format",
+            value_name = "FORMAT",
+            value_enum,
+            requires = "graph",
+            help = "Format of --graph: tree (default), dot or mermaid"
+        )]
+        graph_format: Option<crate::commands::task::GraphFormat>,
+        /// Mark the tasks `--affected` would select in the drawing.
+        #[arg(
+            long = "mark-affected",
+            requires = "graph",
+            help = "Mark the tasks that --affected would select (uncommitted changes vs HEAD, or since --from <REF>)"
+        )]
+        mark_affected: bool,
+        /// Draw the task and what depends on it instead of what it needs.
+        #[arg(
+            long,
+            requires = "graph",
+            help = "Draw the task and the tasks that depend on it, instead of what it depends on"
+        )]
+        dependents: bool,
         /// How task output is printed, for every task of the run.
         #[arg(
             long = "output-style",
@@ -314,6 +361,13 @@ pub enum Commands {
         /// Changeset subcommand to execute.
         #[command(subcommand)]
         subcommand: ChangesetCommands,
+    },
+    /// Rewrite 0.x configuration for the current schema.
+    #[command(about = "Rewrite 0.x configuration for the current schema")]
+    Migrate {
+        /// Migration to run.
+        #[command(subcommand)]
+        subcommand: MigrateCommands,
     },
     /// Release management operations.
     #[command(about = "Release management operations")]
@@ -566,6 +620,13 @@ pub enum Commands {
         )]
         package: String,
     },
+    /// List the projects or tasks of a module as JSON.
+    #[command(about = "List the projects or tasks of a module as JSON")]
+    Query {
+        /// What to list.
+        #[command(subcommand)]
+        subcommand: QueryCommands,
+    },
     /// Cache diagnostics and maintenance operations.
     #[command(about = "Cache diagnostics and maintenance operations")]
     Cache {
@@ -585,6 +646,7 @@ impl Commands {
         match self {
             // Commands with explicit --package parameter
             Self::Info { package, .. }
+            | Self::Audit { package, .. }
             | Self::Task { package, .. }
             | Self::Exec { package, .. }
             | Self::Fmt { package, .. }
@@ -597,6 +659,12 @@ impl Commands {
             | Self::Logs { package, .. }
             | Self::Ps { package, .. }
             | Self::Restart { package, .. } => package,
+
+            Self::Query { subcommand } => match subcommand {
+                QueryCommands::Projects { package, .. } | QueryCommands::Tasks { package, .. } => {
+                    package
+                }
+            },
 
             Self::Cache { subcommand } => match subcommand {
                 CacheCommands::Status { package, .. } | CacheCommands::Gc { package, .. } => {
@@ -638,6 +706,7 @@ impl Commands {
             },
 
             Self::Infrastructure { subcommand } => subcommand.package(),
+            Self::Migrate { subcommand } => subcommand.package(),
 
             // Commands that don't use CUE evaluation or have no package param
             Self::Version { .. }

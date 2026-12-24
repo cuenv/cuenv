@@ -51,6 +51,21 @@ cross compiler, and macOS uses Apple's linker, which Wild does not support. To f
 a shell, `unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`
 (use the `AARCH64` names on ARM).
 
+### Tests on ARM Linux
+
+The `cuenv-arm` workflow builds the flake package on real ARM hardware and runs
+the whole test suite there (`arm.nextest`), so a failing test on ARM holds up a
+release like any other required workflow. To run the suite yourself, build the
+test check on an aarch64-linux machine:
+
+```bash
+nix build .#checks.aarch64-linux.cuenv-nextest -L --accept-flake-config
+```
+
+Measured on the `namespace-profile-cuenv-linux-arm64` runner with a cold
+dependency cache, the check took 14 minutes: 6201 tests across 189 binaries
+passed in 70 seconds, and the rest was compiling and fetching dependencies.
+
 ### Manual Setup
 
 If not using Nix:
@@ -238,6 +253,7 @@ together with field source positions and reference provenance.
 1. **Plain CUE stays the contract**: every cuenv project must evaluate with plain `cue export` and `cue eval`. The `cue` CLI is only a test oracle.
 2. **Positions and references**: consumers read definition positions through `FieldMeta`; `rscue-evaluator` computes them in `graph.rs` (`annotate_origins`).
 3. **Differential checks**: compare `cuenv task --path <dir> --package examples` output against `cue export` when touching evaluation.
+   Closedness has a committed corpus of stock-CUE expectations: add cases to `crates/rscue/scripts/closedness_corpus.py`, regenerate with `--cue` pointing at a stock `cue` v0.18.0, and run `cargo test -p rscue-evaluator --test closedness_differential`.
 
 ### Changing the evaluator
 
@@ -365,6 +381,10 @@ verifier with arbitrary bytes in the nightly `cuenv-fuzz` workflow.
    crates that set their own `version` instead of `version.workspace = true`,
    such as the `rscue-*` crates, keep it: `prepare` does not bump them and
    `check` does not require them to match.
+   `prepare` also writes the "Deprecations" section of the notes from
+   `docs/releases/unreleased.md` and takes a new copy of the stable fixtures
+   (`tests/schema-compat/testdata/released/`), the baseline `ci.schema-compat`
+   holds the next releases to (see [Stability](/reference/stability/)).
 2. Run `cuenv release check` on the merge commit. It requires `cuenv-ci`,
    `cuenv-darwin` and `cuenv-arm` to have passed on `main`, because pull
    requests run neither macOS nor ARM jobs, and checks that the versions agree

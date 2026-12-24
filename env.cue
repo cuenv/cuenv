@@ -113,7 +113,7 @@ schema.#Project & {
 
 	// The CI shell scripts run as tasks named `ci-<file>` (`ci-cache-hit-check`);
 	// what a script adds beyond its file is declared under `scripts`.
-	scriptDirs: [{path: "scripts/ci", prefix: "ci-"}]
+	scriptDirs: "scripts/ci": prefix: "ci-"
 
 	scripts: "ci-cache-hit-check": {
 		description: "Fails when a second identical run of a cached task is not a hit"
@@ -159,21 +159,20 @@ schema.#Project & {
 	// Environment Variables
 	// ============================================================================
 
-	env: {
+	// A variable reaches the tasks that name it in their own `env`, and no
+	// others. The production secrets exist only in the production environment.
+	environments: production: {}
+
+	vars: {
 		CLOUDFLARE_ACCOUNT_ID: "0aeb879de8e3cdde5fb3d413025222ce"
 
-		environment: production: {
-			// Only the docs deploy and preview tasks use the Cloudflare token.
-			CLOUDFLARE_API_TOKEN: {
-				value: schema.#OnePasswordRef & {ref: "op://cuenv-github/cloudflare/password"}
-				policies: [{allowTasks: ["docs.deploy", "docs.preview"]}]
-			}
-			CODECOV_TOKEN: schema.#OnePasswordRef & {ref: "op://cuenv-github/codecov/password"}
-			// Publishes the VS Code extension; only `vscode.publish` sees it.
-			VSCE_PAT: {
-				value: schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
-				policies: [{allowTasks: ["vscode.publish"]}]
-			}
+		// Only the docs deploy and preview tasks pull the Cloudflare token.
+		CLOUDFLARE_API_TOKEN: schema.#Scoped & {
+			production: schema.#OnePasswordRef & {ref: "op://cuenv-github/cloudflare/password"}
+		}
+		// Publishes the VS Code extension; only `vscode.publish` pulls it.
+		VSCE_PAT: schema.#Scoped & {
+			production: schema.#OnePasswordRef & {ref: "op://cuenv-github/visual-studio-code/password"}
 		}
 	}
 
@@ -285,14 +284,32 @@ schema.#Project & {
 				]
 			}
 
+			// Runs on GitHub and, as a native pipeline, on Tartan (code.rawkode.dev).
+			// The checks are listed one by one, not as the `checks` group, because
+			// the cuenv a Tartan runner starts is pinned and still fails a pipeline
+			// task that is a group ("No tasks to execute"). A check added to
+			// `checks` must be added here too.
 			ci: {
-				mode: "expanded"
+				mode:      "expanded"
+				providers: ["github", "tartan"]
 				when: {
 					branch:      "main"
 					pullRequest: true
 				}
 				provider: github: permissions: "id-token": "write"
-				tasks: [_t.checks]
+				tasks: [
+					_t.checks.audit,
+					_t.checks.bdd,
+					_t.checks.clippy,
+					_t.checks.cuetty,
+					_t.checks.deny,
+					_t.checks.doctest,
+					_t.checks.fmt,
+					_t.checks."infrastructure-e2e",
+					_t.checks.nextest,
+					_t.checks.quint,
+					_t.checks.release,
+				]
 			}
 
 			// `checks.audit` audits against the RustSec database pinned in
@@ -345,8 +362,9 @@ schema.#Project & {
 				]
 			}
 
-			// Builds and smoke-tests the flake package on real ARM hardware after
-			// merge, and publishes it for flake users. It doesn't hold up releases.
+			// Builds and smoke-tests the flake package and runs the workspace tests
+			// on real ARM hardware after merge. It is a required workflow of
+			// `release check`, so a failing test on ARM holds up a release.
 			arm: {
 				mode: "expanded"
 				when: {
@@ -354,7 +372,7 @@ schema.#Project & {
 					manual: true
 				}
 				provider: github: runner: "namespace-profile-cuenv-linux-arm64"
-				tasks: [_t.arm.cuenv]
+				tasks: [_t.arm.cuenv, _t.arm.nextest]
 			}
 
 			// Runs the release binary builds and publishes nothing:
@@ -493,8 +511,8 @@ schema.#Project & {
 				script: #"""
 					#!/usr/bin/env bash
 					set -euo pipefail
-					rscue="$(cuenv release cue --engine rscue --version 0.99.99 --dry-run --files)"
-					cue="$(cuenv release cue --engine cue --version 0.99.99 --dry-run --files)"
+					rscue="$(cuenv release cue --engine rscue --version 1.99.99 --dry-run --files)"
+					cue="$(cuenv release cue --engine cue --version 1.99.99 --dry-run --files)"
 					printf '%s\n' "$rscue" | sed -n 1p
 					diff <(printf '%s\n' "$rscue" | tail -n +2 | sort) <(printf '%s\n' "$cue" | tail -n +2 | sort) \
 						|| { echo "the rscue and cue engines publish different files" >&2; exit 1; }
@@ -648,6 +666,12 @@ schema.#Project & {
 				_system: "aarch64-linux"
 				_checks: ["cuenv"]
 			}
+
+			// The workspace tests, on the platform that ships.
+			nextest: #nixBuild & {
+				_system: "aarch64-linux"
+				_checks: ["cuenv-nextest"]
+			}
 		}
 
 		// --- Linting ---
@@ -756,6 +780,10 @@ schema.#Project & {
 
 			deploy: #host & #cuenvRelease & {
 				// The task output carries docs/dist; this adds Wrangler's config.
+				env: {
+					CLOUDFLARE_ACCOUNT_ID: vars.CLOUDFLARE_ACCOUNT_ID
+					CLOUDFLARE_API_TOKEN:  vars.CLOUDFLARE_API_TOKEN
+				}
 				command: "bash"
 				args: ["-c", """
 					set -euo pipefail
@@ -770,7 +798,11 @@ schema.#Project & {
 			preview: #host & {
 				// Uploads docs/dist as the `pr-<number>` Preview of the Worker and
 				// prints its URL for the `url` capture. Requires wrangler 4.135+.
-				env: REF: schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
+				env: {
+					REF:                   schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
+					CLOUDFLARE_ACCOUNT_ID: vars.CLOUDFLARE_ACCOUNT_ID
+					CLOUDFLARE_API_TOKEN:  vars.CLOUDFLARE_API_TOKEN
+				}
 				captures: url: pattern: "(?m)^Docs preview: (https://\\S+)$"
 				command:   "bash"
 				args:      ["scripts/ci/docs-preview.sh"]
@@ -958,6 +990,7 @@ schema.#Project & {
 				dependsOn: [_t.vscode.package]
 				// vsce reads the token from VSCE_PAT, which the production
 				// environment hands to this task only.
+				env: VSCE_PAT: vars.VSCE_PAT
 				command: "bash"
 				args: ["-c", """
 					set -euo pipefail

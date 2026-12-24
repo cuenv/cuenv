@@ -11,7 +11,7 @@ Commands that operate on a CUE module read the module's cuenv schema dependency
 from `cue.mod/module.cue` when one is present:
 
 ```cue
-deps: "github.com/cuenv/cuenv@v0": v: "v0.51.3"
+deps: "github.com/cuenv/cuenv@v1": v: "v1.0.0"
 ```
 
 If that schema dependency version differs from the running CLI version, cuenv
@@ -32,7 +32,7 @@ These flags are accepted by every subcommand (they are `global = true` in the pa
 | -------------------- | -------------------------------------------------------------------------------------------------------- | ------- |
 | `-L, --level`        | Set logging level (trace, debug, info, warn, error)                                                      | warn    |
 | `--json`             | Emit JSON envelope regardless of the command's format                                                    | false   |
-| `-e, --env`          | Apply environment-specific overrides (e.g. production)                                                   | none    |
+| `-e, --env`          | Select a declared environment (`environments`): the value of each scoped variable under that name        | none    |
 | `--show-diagnostics` | Print the CUE errors `cuenv infrastructure` withholds because they can hold private configuration values | false   |
 | `--llms`             | Print LLM context information (`llms.txt`) and exit                                                      | false   |
 
@@ -100,23 +100,128 @@ cuenv info examples/env-basic
 cuenv info --meta --json
 ```
 
+### `cuenv audit`
+
+Read-only inventory of what a project can run: its `vars` and who receives
+each one, its tasks, services, hooks, secret resolvers that run a program
+(wherever one appears: `vars`, a consumer's own `env`, or inside
+`infrastructure`), secrets set directly on a consumer's own `env`, secrets
+found anywhere inside `infrastructure`, infrastructure providers pinned in
+`cuenv.lock`, its runtime, how its remote cache authenticates, `scriptDirs`
+files, and what cuenv does by itself. Never resolves a secret, never
+evaluates or fetches anything `cuenv sync` would otherwise be needed for — a
+project whose imported provider types are missing or stale is reported as
+not evaluated, not evaluated anyway, and the command exits non-zero when
+that happens. See [Audit a project](/how-to/audit/).
+
+```bash
+cuenv audit [PATH] [OPTIONS]
+```
+
+**Arguments:**
+
+- `[PATH]`: Directory to audit. If omitted, audits every project the module declares.
+
+**Options:**
+
+- `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
+- `-o, --output <FORMAT>` (global flag, or `--json`): Emit JSON instead of text.
+
+**Examples:**
+
+```bash
+# Audit the whole module
+cuenv audit
+
+# Audit one project, as JSON
+cuenv --json audit services/api
+```
+
+### `cuenv query`
+
+List the projects or tasks of a module as JSON, for scripts, agents and editors. The output is a stable contract: always JSON (never colored), the same bytes for the same module, and read without changing anything (no autosync, no files written). Paths are relative to the module root, never absolute.
+
+```bash
+cuenv query projects [OPTIONS]
+cuenv query tasks [OPTIONS]
+```
+
+**Options (both):**
+
+- `-p, --path <PATH>`: A directory inside the module. Default: `.`
+- `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
+- `--name <GLOB>`: Keep entries whose name matches (a project name for `projects`, a task name such as `checks.*` for `tasks`).
+- `--affected`: Keep projects with an affected task, or the affected tasks. It runs the engine of `cuenv task --affected` and `cuenv ci` for every project of the module, so it fails closed: a task without inputs, or whose inputs cannot be compared with the changes, is selected.
+- `--from <REF>`: With `--affected`, compare against the merge base of `REF` and `HEAD`, plus uncommitted changes, instead of uncommitted changes alone.
+
+**Options (`tasks` only):**
+
+- `--project <GLOB>`: Keep tasks of projects whose name matches.
+- `--label <LABEL>`: Keep tasks that carry this label. Repeat the flag to require several; a group or a sequence has no labels.
+
+Filters combine with AND. Projects come ordered by name and then path; tasks by project, path and then task name.
+
+**`cuenv query projects`** prints `{"version": 1, "projects": [...]}`; each project has `name`, `path` (its directory, `.` for the module root), `displayName` and `group` (`null` when unset).
+
+**`cuenv query tasks`** prints `{"version": 1, "tasks": [...]}`. Every task has the same fields, with `null` where one does not apply:
+
+| Field | Meaning |
+| --- | --- |
+| `project`, `path` | The project's name and its directory. |
+| `name` | The task's name in the project: `build`, or `checks.lint` for a member of a group. |
+| `kind` | `task`, `group`, `sequence`, or `script` (a script file found in a `scriptDirs` directory). |
+| `labels` | The task's `labels`. |
+| `dependsOn` | What the task waits for; `#project:task` for a task of another project. |
+| `inputs` | Objects tagged by `kind`: `path` (`path`), `files` (`project` or `null` for the module, `paths`), `taskOutput` (`task`) and `mapped` (`source`, `destination`, `task`). |
+| `outputs` | The declared output paths. |
+| `cacheMode` | `never`, `read`, `write` or `read-write`; `null` for a group or a sequence. |
+| `hermetic` | Whether the task runs hermetically; `null` for a group or a sequence. |
+| `requiresArguments` | Whether a parameter is required and has no default (the rule `cuenv task` applies). |
+| `description` | The task's `description`. |
+
+A field is never renamed or removed within a `version`; new fields may appear, so read by name. A change that is not additive bumps `version` and ships a new schema beside the old one. JSON Schemas, checked against the types by a test, are published at [`/schemas/query-projects.v1.schema.json`](/schemas/query-projects.v1.schema.json) and [`/schemas/query-tasks.v1.schema.json`](/schemas/query-tasks.v1.schema.json).
+
+A project that does not load is reported on stderr and left out of the output; a directory that does not evaluate fails the query, as it fails `cuenv ci`.
+
+**Examples:**
+
+```bash
+# Every task a CI job should run, as JSON
+cuenv query tasks --label ci
+
+# Projects with something to rebuild since main
+cuenv query projects --affected --from origin/main
+
+# Tasks a launcher can run without asking for arguments
+cuenv query tasks | jq '.tasks[] | select(.kind == "task" and (.requiresArguments | not)) | "\(.project):\(.name)"'
+```
+
 ### `cuenv env`
 
 Environment variable operations. Subcommands are listed in source order.
 
 #### `cuenv env print`
 
-Print environment variables from a CUE package.
+Show the variables a project declares, or what one consumer receives.
 
 ```bash
 cuenv env print [OPTIONS]
 ```
+
+With no consumer flag it lists every entry of `vars`: its name, its kind
+(`plain`, `secret`, `scoped`) and the consumers that pull it, or `not pulled`.
+It prints no value and resolves no secret. With one of `--task`, `--exec` or
+`--shell` it prints the variables that consumer receives, resolved for the
+selected environment and the contexts active for it, with secrets redacted.
 
 **Options:**
 
 - `-p, --path <PATH>`: Path to directory containing CUE files. Default: `.`
 - `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
 - `-o, --output <FORMAT>`: Output format (env, json, text). Default: `env`
+- `--task <TASK>`: Print the variables this task receives.
+- `--exec <COMMAND>`: Print the variables `cuenv exec -- COMMAND` receives; the command as typed, the key of `exec`.
+- `--shell`: Print the variables the shell integration receives (`shell.env`).
 
 #### `cuenv env load`
 
@@ -217,7 +322,7 @@ cuenv env check [OPTIONS]
 
 #### `cuenv env list`
 
-List available environments defined in your configuration.
+List the environments declared in `environments`.
 
 ```bash
 cuenv env list [OPTIONS]
@@ -254,6 +359,10 @@ cuenv task [NAME] [OPTIONS] [-- TASK_ARGS...]
 - `--continue-on-error`: Don't abort on first failure; dependents of the failing task are emitted as `task.skipped` and unrelated siblings keep running.
 - `--output-style <STYLE>`: How to print the output of every task of the run: `stream` (each line as written), `buffer` (a task's output together when it ends), `onFailure` (buffered, printed only if the task fails) or `none`. Wins over a task's `outputStyle`. `--json` is unaffected.
 - `-n, --dry-run`: Export the task dependency graph as JSON without executing tasks.
+- `--graph`: Draw the task graph and run nothing. Needs a task name, `--label` or `--affected`. Conflicts with `--dry-run`, `--tui`, `-i` and `--events-socket`.
+- `--format <FORMAT>`: With `--graph`, `tree` (default, for the terminal), `dot` (Graphviz) or `mermaid` (a flowchart for a pull request description). Output is sorted, so the same graph prints the same bytes.
+- `--mark-affected`: With `--graph`, mark the tasks `--affected` would select (uncommitted changes vs `HEAD`, or since `--from <REF>`) as `[affected]` in the tree, or with a fill in `dot` and `mermaid`. A task that waits for an affected task is affected. With no comparable base, every task is marked and the same warning as `--affected` is printed.
+- `--dependents`: With `--graph`, draw the task and the tasks that depend on it, directly or not, instead of what it depends on: what changing it can break. A group or sequence name starts the drawing at its members.
 - `--affected`: Only execute tasks affected by changed files (uncommitted changes vs `HEAD`, or since `--from <REF>`).
 - `--from <REF>`: Base git ref for `--affected` comparison (implies `--affected`).
 - `--events-socket <PATH>`: Send the events of the run to the Unix socket (on Windows, the named pipe) at `<PATH>`, for a launcher that starts cuenv in a terminal and cannot read its exit status. Conflicts with `--dry-run`.
@@ -323,18 +432,20 @@ such as `\\.\pipe\launcher`, and forward slashes work too.
 ```bash
 # Print the resolved task DAG as JSON and exit (no execution)
 cuenv task build --dry-run
+cuenv task build --graph
+cuenv task build --graph --format mermaid
 
 # Pick a task interactively
 cuenv task --interactive
 ```
 
 :::tip
-Use the global `-e` flag to apply environment-specific overrides: `cuenv -e production task build`.
+Use the global `-e` flag to select a declared environment: `cuenv -e production task build`. The name must be a key of `environments`.
 :::
 
 ### `cuenv exec`
 
-Execute a command with CUE environment variables. Aliased as `cuenv x`.
+Execute a command with the variables its `exec.<command>.env` pulls from `vars`. Aliased as `cuenv x`.
 
 ```bash
 cuenv exec [OPTIONS] -- <COMMAND> [ARGS]...
@@ -348,14 +459,14 @@ cuenv exec [OPTIONS] -- <COMMAND> [ARGS]...
 Once the command has started, `cuenv exec` exits with its status, or 128 plus the signal that killed it, and prints no error of its own.
 
 :::tip
-Use the global `-e` flag to apply environment-specific overrides: `cuenv -e production exec -- npm start`.
+Use the global `-e` flag to select a declared environment: `cuenv -e production exec -- npm start`. The name must be a key of `environments`.
 :::
 
 `cuenv exec` does not inherit the caller's `HOME`. It uses a private, writable
 home under cuenv's cache directory when that location is writable, and falls
 back to a per-user directory under the system temporary directory in sandboxed
 builds. Its default XDG config, cache, data, and state directories are placed
-beneath that home. Values declared in the project environment take precedence.
+beneath that home. Values the command pulls in `exec.<command>.env` take precedence.
 
 ### `cuenv fmt`
 
@@ -400,10 +511,11 @@ cuenv fmt --fix -p ./packages/my-app
 
 Formatters run in the project's resolved environment, the same one
 [`cuenv exec`](#cuenv-exec) builds: the project's runtime (Nix or devenv),
-lockfile tool activation, and the `env` block. `rustfmt`, `nixfmt`/`alejandra`,
+lockfile tool activation, and the variables `exec.<formatter>.env` pulls from
+`vars`. `rustfmt`, `nixfmt`/`alejandra`,
 `gofmt`, and `cue` are resolved against that environment's `PATH`, so `cuenv fmt`
 uses the toolchain the project declares instead of whatever is on the caller's
-`PATH`. The global `-e/--env` flag selects an environment overlay. When the
+`PATH`. The global `-e/--env` flag selects a declared environment. When the
 project configures no runtime or tools, formatters resolve against the
 inherited `PATH`.
 
@@ -484,7 +596,7 @@ image builds still fail fast until image execution backends exist.
 
 On Linux, `cuenv up` promotes itself to a subreaper (`PR_SET_CHILD_SUBREAPER`) and installs `PR_SET_PDEATHSIG=SIGKILL` on each service so orphaned descendants are either reaped by cuenv or killed when cuenv exits. On macOS, services are spawned through a hidden `cuenv __supervise` wrapper that watches the parent via `kqueue`/`NOTE_EXIT` and forwards signals to the service's process group.
 
-Secrets referenced by a service's `env` (including values inherited from the project-level environment) are resolved in parallel before the service starts and registered with the event system for redaction.
+Secrets referenced by a service's `env` (the variables it pulls from `vars`) are resolved in parallel before the service starts and registered with the event system for redaction. A service selects scoped values by environment (`-e`) only; it does not read contexts.
 
 **Examples:**
 
@@ -735,8 +847,7 @@ interrupt. `destroy`, `import` and state commands never open one.
 - `-p, --path <PATH>`: Path to directory containing CUE files. Default: `.`
   (for `state`, accepted before or after its subcommand).
 - `-e, --env <NAME>` _(global)_: Select the complete configuration at
-  `infrastructure.environments.NAME` and the project values at
-  `env.environment.NAME`. It replaces the top-level configuration entirely;
+  `infrastructure.environments.NAME` and the scoped values under `NAME`. It replaces the top-level configuration entirely;
   nothing is merged or inherited. Without it the run uses the top-level
   `providers`, `resources` and `providerEnvironment`. Each name, and the run
   without `--env`, is a separate state identity (resources, lock, owner and
@@ -852,9 +963,9 @@ the state token, unless the
 project passes a variable of that name. `providerEnvironment: "isolated"`
 (top level or per environment) starts from an empty environment instead; when
 the top level sets it, a selected `--env` that does not is refused (exit code
-`2`). The project's variables that the action's `allowInfrastructure` policy
-allows are added in both modes. Both are hygiene, not a sandbox: `HOME` is
-passed even when isolated and every provider receives every allowed variable.
+`2`). The variables `infrastructure.env` pulls from `vars` are added in both
+modes. Both are hygiene, not a sandbox: `HOME` is passed even when isolated and
+every provider receives every pulled variable.
 On Linux cuenv also makes itself non-dumpable at startup so a provider cannot
 read its `/proc/<pid>/environ`. See
 [Manage infrastructure](/how-to/infrastructure/#provider-environment).
@@ -1146,6 +1257,38 @@ cuenv ci --from main
 
 For generating committed workflow files (rather than running or exporting on the fly), use [`cuenv sync ci`](#cuenv-sync) below.
 
+### `cuenv migrate env`
+
+Rewrite a 0.x module's `env` to the 1.0 `vars` form: the project `env`,
+`env.environment`, `env.context`, `{value, policies}` values and
+`infrastructure.state.s3.context` become `vars`, `environments`,
+`schema.#Scoped` values and the pulls (`NAME: vars.NAME`) that keep every
+task, service, shell and infrastructure run receiving what it received before.
+See [Migrate `env` to `vars`](/how-to/migrate-env-to-vars/).
+
+```bash
+cuenv migrate env [OPTIONS]
+```
+
+The command evaluates the whole module that contains `--path`, because a
+package file in a parent directory applies to every project below it. Without
+`--write` it prints a unified diff of every file it would change and writes
+nothing.
+
+**Options:**
+
+- `-p, --path <PATH>`: A directory of the CUE module. Default: `.`
+- `--package <PACKAGE>`: Name of the CUE package to evaluate. Default: `cuenv`
+- `--write`: Write the changes. Nothing is written while any file is reported as `NOT MIGRATED`.
+- `--schema <DIR>`: A cuenv checkout (or release) whose `schema` and `contrib` directories check the rewritten module, for a module whose schema dependency still predates `vars`.
+
+**Output:**
+
+- A diff per rewritten file (including `cue.mod/module.cue`, whose `github.com/cuenv/cuenv@v0` dependency moves to `@v1` at `v1.0.0`), then `warning:` lines (one per project) naming the variables `cuenv exec` no longer receives, `note:` lines for what the new form cannot keep exactly, and `NOT MIGRATED: file:line: reason` for what the command will not guess, such as an `allowInfrastructure` limit it cannot express or a `#When` context cell limited to an environment (`env.context.<c>.environment.<e>`) other than the one shape it can split. A task written inline in a pipeline that still lacks a variable is reported as `INCOMPLETE: file:line: ...`; the rest is written.
+- A last line says whether the rewrite was verified: the rewritten module is evaluated and each task, service, shell and infrastructure run is compared with the old module, with no environment selected and under each environment, and again with each `#When` context that sets a variable taken as active, and each task written inline in a pipeline, for the variables it receives and their values.
+
+**Exit status:** non-zero when any file is `NOT MIGRATED`, any inline pipeline task is `INCOMPLETE`, or the rewrite does not verify.
+
 ### `cuenv sync`
 
 Synchronize generated files from CUE configuration. When run without a
@@ -1157,7 +1300,9 @@ cuenv sync [OPTIONS] [SUBCOMMAND]
 
 `cuenv sync` does not update CUE module dependencies. Use `cue mod get
 github.com/cuenv/cuenv@<version>` when you want to change the schema dependency
-recorded in `cue.mod/module.cue`. The warning that the schema dependency and the CLI differ prints once per module and process, however many sync operations evaluate it. When the module cannot be evaluated, the first failure is kept for the rest of the run, and sync operations that fail the same way are reported once together (`[vcs, lock, codegen, ci, git-hooks] Error: ...`) instead of evaluating the module again for each.
+recorded in `cue.mod/module.cue`. Moving from the 0.x schema to 1.0 also means
+deleting the old `github.com/cuenv/cuenv@v0` entry (see
+[Schema Compatibility](/how-to/configure-a-project/#schema-compatibility)). The warning that the schema dependency and the CLI differ prints once per module and process, however many sync operations evaluate it. When the module cannot be evaluated, the first failure is kept for the rest of the run, and sync operations that fail the same way are reported once together (`[vcs, lock, codegen, ci, git-hooks] Error: ...`) instead of evaluating the module again for each.
 
 **Options:**
 
@@ -1175,7 +1320,7 @@ recorded in `cue.mod/module.cue`. The warning that the schema dependency and the
 - `ci`: Sync CI workflow files from CUE configuration. Adds `--provider <github|buildkite>` to filter.
 - `vcs`: Sync cuenv-managed Git dependencies. Supports `-u/--update [NAMES...]` to refresh locked refs.
 - `rules`: Sync ignore files, `.editorconfig` and `CODEOWNERS` from `.rules.cue` files. Supports `--dry-run`, `--check` and `-A/--all`.
-- `git-hooks`: Sync the pre-push hook from project configuration. The generated hook runs every `hooks.prePush` entry directly, in `order` then name, each in its `dir` (relative to the project), and aborts the push at the first failure. Hooks receive the pushed files in `CUENV_CHANGED_FILES` (newline separated); `inputs` is not used to skip them. `--check` reports an installed hook that differs from the configuration, but not a hook that was never installed: hooks live in `.git/hooks` and are local to each clone. Supports `--dry-run`, `--check` and `-A/--all`. On Unix, `--check` uses Git's execute-access test for a matching hook. If access fails, syncing adds the owner execute bit without changing the contents or other permissions and checks access again; it reports an error if access remains unavailable.
+- `git-hooks`: Sync the pre-push hook from project configuration. The generated hook runs every `hooks.prePush` entry directly, in `order` then name, each in its `dir` (relative to the project), and aborts the push at the first failure. Hooks receive the pushed files in `CUENV_CHANGED_FILES` (newline separated); `inputs` is not used to skip them. A project only contributes its prePush steps once its hooks are approved (the same approval `cuenv allow` grants, covering onEnter, onExit and prePush together); a project that is unapproved, has changed since approval, or has had approval revoked is skipped and reported, leaving any already-installed script untouched. `--check` reports an installed hook that differs from the configuration, but not a hook that was never installed: hooks live in `.git/hooks` and are local to each clone. Supports `--dry-run`, `--check` and `-A/--all`. On Unix, `--check` uses Git's execute-access test for a matching hook. If access fails, syncing adds the owner execute bit without changing the contents or other permissions and checks access again; it reports an error if access remains unavailable.
 - `infrastructure`: Regenerate the CUE types of every infrastructure provider `cuenv.lock` pins (see `cuenv infrastructure provider add`), and their `.gitignore` entries; like managed codegen files they are not committed, so run it after a clone. Reads `cuenv.lock` and the import declarations of your CUE files (never an evaluation), installs each pinned release (requiring the pinned archive), and re-pins the `schema_digest` of one whose archive is unchanged but whose schema cuenv now digests differently (printed; `--dry-run` reports it, `--check` fails naming it, and automatic sync stops and names `cuenv sync infrastructure`; once every pin follows the current digest contract it raises `cuenv.lock` to format version 6, which cuenv releases that do not know it refuse instead of re-pinning, and `--check` fails naming `format version 5 -> 6` until then). A provider your CUE imports that `cuenv.lock` does not pin is pinned at its newest stable release (never a prerelease) by `cuenv sync` and `cuenv infrastructure init`, which print the version chosen and the importing file; `--dry-run` reports it and `--check` fails naming it. An ordinary command never reaches the registry at all: it checks the lock against the files already on disk and fails naming the provider instead of pinning one or regenerating anything. A provider that fails (for example, not published for this platform) does not stop the others from being generated: every failure is reported, each naming its provider, and `cuenv sync` runs this step first and folds the later steps' "cannot find package" failures into one line under the infrastructure error. `cuenv infrastructure plan`, `apply`, `import`, `destroy`, `state` and `unlock` restore missing or stale types before evaluating, the same way `cuenv infra init` does (outside CI and without `CUENV_AUTOSYNC=0`), and otherwise stop with "the generated types of these infrastructure providers are missing" when the project imports a pinned provider whose types are absent. Supports `--dry-run` and `--check`.
 
 #### Automatic sync
@@ -1280,6 +1425,8 @@ cuenv can generate CI workflow files for different providers via `cuenv sync ci`
 - **GitLab**: Schema-recognized only; `cuenv sync ci --provider gitlab` exits with a configuration error until a GitLab emitter exists.
 
 The `--check` flag validates that generated workflows match existing files, exiting with an error if they differ — useful for enforcing workflow consistency in CI.
+
+When a pipeline is renamed or removed, the workflow cuenv wrote for it stays where it was. `cuenv sync ci -A` (and `-A --check`) names each file under `.github/workflows` that starts with the header cuenv writes and that no pipeline of the module generates any more, and tells you to delete it if the pipeline is gone. Nothing is deleted, a workflow you wrote yourself is never named, and a sync of one project cannot tell, so it names none.
 
 **Security:**
 
@@ -1520,6 +1667,14 @@ a workspace crate (the root one and each `apps/*/Cargo.lock`), and a draft of
 `docs/releases/X.Y.Z.md` grouped from the commits, with pull request links. Edit
 the draft before merging. `cuenv release check` verifies the result.
 
+A project that keeps `tests/schema-compat/testdata/stable/` (cuenv does; see
+[Stability](/reference/stability/)) gets two more edits in the release commit:
+the sections of `docs/releases/unreleased.md` (notes for adopters and the
+"Deprecations" entries, "None." when there are none) are added to the notes and
+the file is removed. When `docs/releases/X.Y.Z.md` already exists, `prepare` does not rewrite it: it adds the draft's blocks that the notes lack to the section of the same name (a missing section goes before "Deprecations"), leaves hand-written text alone, and adds a block only once, so running it again repeats nothing, and `tests/schema-compat/testdata/released/` is replaced by a copy of
+the stable fixtures named for the new version. `cuenv release check` fails when
+that copy is for another version or `unreleased.md` still exists.
+
 **Example:**
 
 ```bash
@@ -1575,7 +1730,7 @@ cuenv release binaries [OPTIONS]
 
 - `-p, --path <PATH>`: Path to project root. Default: `.`
 - `--dry-run`: Preview without making changes.
-- `--backend <LIST>`: Only run specific backend(s) (comma-separated): `github`, `homebrew`. An unknown name is an error, and so is a named backend that cannot run, such as `github` without `GITHUB_TOKEN` (a `--dry-run` needs no token).
+- `--backend <LIST>`: Only run specific backend(s) (comma-separated): `github`, `homebrew`. An unknown name is an error, and so is a named backend that cannot run, such as `github` without `GITHUB_TOKEN` (a `--dry-run` needs no token). Backends run in order (`github`, then `homebrew`, whose formula points at the GitHub assets). A backend that fails fails the command with a nonzero exit, and the backends after it are reported as skipped and do not run.
 - `--build-only`: Build only, don't publish.
 - `--package-only`: Package only, don't publish (assumes binaries exist).
 - `--publish-only`: Publish only (requires existing artifacts).
@@ -1625,6 +1780,8 @@ non-zero when any check fails:
 - the version in `[workspace.package]`, every internal `[workspace.dependencies]`
   entry, `Cargo.lock` and each `apps/*/Cargo.lock` agrees;
 - `docs/releases/<version>.md` exists, for projects that keep release notes there;
+- the CUE module path carries the release's major version (`@v1` for 1.x; no
+  suffix means v0), for projects that configure `release.backends.cue`;
 - `HEAD` is the tip of `origin/<default branch>` and the tag does not exist locally;
 - every workflow in `release.requiredWorkflows` has passed on the commit. GitHub
   is asked for the runs of `HEAD`, using `GITHUB_TOKEN` or `GH_TOKEN` when set.

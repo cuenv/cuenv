@@ -3040,9 +3040,11 @@ pub(crate) fn eval_vertex_with_policies<R, B, C, CD, DR>(
         && let VertexValue::Struct(ref mut st_arc) = state.arena.vertex_mut(id).value
         && (st_arc.is_closed || !st_arc.closed_sets.is_empty())
     {
+        // Only what the definition passed down is dropped. A `close(...)` call and a
+        // reference to a definition close this struct themselves, and CUE keeps that.
         let st = Arc::make_mut(st_arc);
-        st.is_closed = false;
-        st.closed_sets.clear();
+        st.closed_sets.retain(|cs| !cs.from_enclosing_def);
+        st.is_closed = !st.closed_sets.is_empty();
     }
     if state.eval_depth > 0
         && matches!(
@@ -4491,8 +4493,19 @@ where
                     }
                     return true;
                 }
-                // Nested close calls are idempotent.
+                // Nested close calls are idempotent. `close(#Def)` closes the outermost struct
+                // only: the structs `#Def` declares inline stay as open as they are in CUE.
                 if parts.iter().all(|r| r.2.is_closed()) {
+                    let mode = if parts.len() == 1 {
+                        CloseMode::ShallowClosed
+                    } else {
+                        CloseMode::CloseCall { call: expr_id, env }
+                    };
+                    for part in parts.iter_mut() {
+                        if matches!(part.2, CloseMode::RecursiveClosed { .. }) {
+                            part.2 = mode;
+                        }
+                    }
                     return true;
                 }
             }
@@ -5860,6 +5873,11 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
                         vm.mat_flags = 0;
                         return;
                     }
+                    // An incomplete embedded value makes the struct incomplete; dropping
+                    // it would leave a plain struct that a later string or list use rejects.
+                    if b.kind.is_incomplete() {
+                        embedded_scalars.push(VertexValue::Bottom(b));
+                    }
                 }
                 other => {
                     embedded_scalars.push(other);
@@ -6514,9 +6532,9 @@ pub(crate) fn eval_struct_recipes_with_caller_envs<R, B, C, CD, DR>(
             && st.fields.is_empty()
             && st.patterns.is_empty()
             && st.dynamic_fields.is_empty()
-            && st.closed_sets.is_empty()
-            && !st.is_closed
         {
+            // The struct is only its scalar. Closedness it inherited from a definition
+            // restricts fields, and there are none, so it must not keep the scalar boxed.
             state.arena.vertex_mut(target_vid).value = sc.clone();
         } else {
             state.arena.vertex_mut(target_vid).value = VertexValue::struct_val(st);
@@ -7308,6 +7326,8 @@ fn absorb_comprehension_yields<R, B, C, CD, DR>(
                             let vm = state.arena.vertex_mut(target_vid);
                             vm.value = VertexValue::Bottom(b);
                             vm.mat_flags = 0;
+                        } else if b.kind.is_incomplete() {
+                            embedded_scalars.push(VertexValue::Bottom(b));
                         }
                     }
                     other => {

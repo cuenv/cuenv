@@ -11,8 +11,7 @@ use crate::affected::ChangedInputs;
 use crate::ir::CachePolicy;
 use crate::provider::ChangedFiles;
 use crate::report::{PipelineStatus, TaskReport, TaskStatus};
-use cuenv_core::context::{TaskEnv, TaskSelection, TaskSelectionOptions, TaskSubject};
-use cuenv_core::environment::Environment;
+use cuenv_core::environment::{EnvValue, Environment, ScopeSelection};
 use cuenv_core::manifest::Project;
 use cuenv_core::tasks::{Task, TaskCacheMode};
 
@@ -420,9 +419,43 @@ async fn execute_task_with_deps(
         return Ok(failed);
     }
 
-    outputs
-        .remove(&canonical_name)
-        .ok_or_else(|| ExecutorError::Compilation("No tasks to execute".into()))
+    match outputs.remove(&canonical_name) {
+        Some(output) => Ok(output),
+        // A group has no node of its own: its members ran, and every one of
+        // them succeeded, so the group did.
+        None => group_output(&canonical_name, outputs.into_values()),
+    }
+}
+
+/// The result of a group task, from the results of the members that ran.
+///
+/// A group, or a sequence's wrapper, is not a node of the graph, so nothing
+/// reports under its own name. It succeeds when its members all did; a failed
+/// member was returned before this is reached. A group with no member to run
+/// is an error, as an empty plan is.
+fn group_output(
+    name: &str,
+    members: impl IntoIterator<Item = TaskOutput>,
+) -> std::result::Result<TaskOutput, ExecutorError> {
+    let mut members = members.into_iter().peekable();
+    if members.peek().is_none() {
+        return Err(ExecutorError::Compilation("No tasks to execute".into()));
+    }
+    let mut output = TaskOutput {
+        task_id: name.to_string(),
+        exit_code: 0,
+        stdout: String::new(),
+        stderr: String::new(),
+        success: true,
+        from_cache: true,
+        duration_ms: 0,
+        captures: HashMap::new(),
+    };
+    for member in members {
+        output.from_cache &= member.from_cache;
+        output.duration_ms = output.duration_ms.max(member.duration_ms);
+    }
+    Ok(output)
 }
 
 /// What the tasks of one pipeline task's graph run with.
@@ -484,7 +517,6 @@ impl PipelineRun {
             config: &owner.project.manifest,
             task_name: &node.name,
             task: &node.task,
-            subject: owner.task,
             project_root,
             cache_policy_override: self.cache_policy_override,
             environment: self.environment.as_deref(),
@@ -529,7 +561,6 @@ pub(super) struct PlannedPipeline<'plan> {
     pub(super) config: &'plan Project,
     /// The pipeline tasks about to run.
     pub(super) task_names: &'plan [String],
-    pub(super) environment: Option<&'plan str>,
     pub(super) projects: &'plan CiProjects,
 }
 
@@ -543,10 +574,9 @@ pub(super) fn pipeline_env_values(
         project_path,
         config,
         task_names,
-        environment,
         projects,
     } = plan;
-    let mut values = project_env_values_in_any_context(config, environment);
+    let mut values = project_env_values_in_any_context(config, Some(task_names));
     // A project whose tasks cannot be indexed fails when its pipeline runs.
     if let Ok(task_index) = TaskIndex::build(&config.tasks) {
         let scope = pipeline_scope(PipelineScope {
@@ -557,45 +587,41 @@ pub(super) fn pipeline_env_values(
             projects,
         });
         for (_, project) in scope.external_projects() {
-            values.extend(project_env_values_in_any_context(
-                &project.manifest,
-                environment,
-            ));
+            values.extend(project_env_values_in_any_context(&project.manifest, None));
         }
     }
     values
 }
 
-/// Every value a project's tasks could see: the selected environment and
-/// each context's variables, whichever contexts turn out to be active. Used
-/// to log in to secret providers before any task runs. Two contexts may set
-/// one variable from different providers, so the values are not merged by
-/// name.
+/// Every value the tasks of a project pull into their own `env`, whichever
+/// environment or context turns out to select it. Used to log in to secret
+/// providers before any task runs. Two keys of one scoped value may hold
+/// secrets of different providers, so every key counts.
 fn project_env_values_in_any_context(
     config: &Project,
-    environment: Option<&str>,
+    tasks: Option<&[String]>,
 ) -> Vec<cuenv_core::environment::EnvValue> {
-    let env_name = selected_environment(environment);
-    let Some(env) = &config.env else {
-        return Vec::new();
-    };
-    let selected = env.select(cuenv_core::environment::EnvSelection {
-        environment: env_name.as_deref(),
-        contexts: &[],
-    });
-    let in_contexts = env.context.iter().flatten().flat_map(|(_, context)| {
-        let overrides = env_name.as_deref().and_then(|name| {
-            context
-                .environment
-                .as_ref()
-                .and_then(|environments| environments.get(name))
-        });
-        context
-            .base
+    let pulled = |task: &Task| {
+        task.env
             .values()
-            .chain(overrides.into_iter().flat_map(HashMap::values))
-    });
-    selected.values().chain(in_contexts).cloned().collect()
+            .filter_map(|value| serde_json::from_value::<EnvValue>(value.clone()).ok())
+            .flat_map(|value| match value {
+                EnvValue::Scoped(scoped) => scoped.values().cloned().map(EnvValue::from).collect(),
+                other => vec![other],
+            })
+            .collect::<Vec<_>>()
+    };
+    match tasks {
+        Some(names) => names
+            .iter()
+            .filter_map(|name| cuenv_core::pulls::find_task(config, name))
+            .flat_map(pulled)
+            .collect(),
+        None => cuenv_core::pulls::leaf_tasks(config)
+            .into_iter()
+            .flat_map(|(_, task)| pulled(task))
+            .collect(),
+    }
 }
 
 /// Where a task that maps inputs is staged.
@@ -623,9 +649,6 @@ struct CiTaskRequest<'request> {
     /// The task's name in the graph, qualified when it is another project's.
     task_name: &'request str,
     task: &'request Task,
-    /// The task's name within its project, which is what the project's
-    /// contexts and policies match.
-    subject: &'request str,
     project_root: &'request Path,
     cache_policy_override: Option<CachePolicy>,
     environment: Option<&'request str>,
@@ -640,7 +663,6 @@ async fn execute_ci_task(
         config,
         task_name,
         task,
-        subject,
         project_root,
         cache_policy_override,
         environment,
@@ -674,44 +696,18 @@ async fn execute_ci_task(
         );
     }
 
-    // A named context can select variables for one task and not for another,
-    // and so can a variable's policies, so the project variables are
-    // selected for the task that receives them, by its name in its project.
-    let task_env = config
-        .env
-        .clone()
-        .map(|env| {
-            TaskSelection::new(TaskSelectionOptions {
-                env,
-                definitions: config.contexts.clone(),
-                environment: env_name.clone(),
-                directory: project_root.to_path_buf(),
-            })
-        })
-        .transpose()
-        .and_then(|selection| {
-            selection
-                .map(|selection| selection.for_task(TaskSubject::of(subject, task)))
-                .transpose()
-        })
-        .map_err(|e| ExecutorError::Compilation(e.to_string()))?;
-    let variables = task_env.as_ref().map_or_default(TaskEnv::variables);
-    let (resolved, secrets) = Environment::resolve_all_withheld(&variables, staging.withheld_env)
-        .await
-        .map_err(|e| ExecutorError::Compilation(format!("Secret resolution failed: {e}")))?;
-    cuenv_events::register_secrets(secrets);
-
-    // Preserve secret provenance so cached CI tasks fingerprint project
-    // credentials instead of persisting raw secret values in Command blobs.
-    let secret_var_names: BTreeSet<String> = variables
-        .iter()
-        .filter(|(_, value)| value.is_secret())
-        .map(|(name, _)| name.clone())
-        .collect();
+    // A scoped value the task pulls is selected with the selected environment
+    // and the contexts active for a task.
+    let scope = cuenv_core::context::scope_for(cuenv_core::context::ScopeRequest {
+        definitions: &config.contexts,
+        environment: env_name.as_deref(),
+        consumer: cuenv_core::context::Consumer::Task,
+        directory: project_root,
+    })
+    .map_err(|e| ExecutorError::Compilation(e.to_string()))?;
 
     let mut env: BTreeMap<String, String> = hook_env.clone();
     env.extend(runtime_env);
-    env.extend(resolved);
     // Every CI task runs through `TaskExecutor`, as it does under `cuenv task`,
     // so timeouts, retries, process-group cleanup, hermetic environments and
     // the cache behave the same way in both. A task whose cache mode is
@@ -721,8 +717,8 @@ async fn execute_ci_task(
         task_name,
         task,
         env,
-        secret_var_names,
         cache_mode: effective_ci_cache_mode(task, cache_policy_override),
+        scope,
         config,
         staging,
     })
@@ -793,10 +789,10 @@ struct StagedTask<'staged> {
     task: &'staged Task,
     /// The environment the task would run with in the checkout.
     env: BTreeMap<String, String>,
-    /// Variable names whose values came from secret resolution.
-    secret_var_names: BTreeSet<String>,
     /// Cache permissions after applying the CI policy.
     cache_mode: TaskCacheMode,
+    /// What scoped values the task pulls are selected with.
+    scope: ScopeSelection,
     config: &'staged Project,
     staging: Staging<'staged>,
 }
@@ -808,18 +804,15 @@ async fn execute_staged(staged: StagedTask<'_>) -> std::result::Result<TaskOutpu
         task_name,
         task,
         env,
-        secret_var_names,
         cache_mode,
+        scope,
         config,
         staging,
     } = staged;
     let mut environment = Environment::new();
+    environment.set_scope(scope);
     for (name, value) in env {
-        if secret_var_names.contains(&name) {
-            environment.set_secret(name, value);
-        } else {
-            environment.set(name, value);
-        }
+        environment.set(name, value);
     }
     environment.withhold(staging.withheld_env.iter().cloned());
 
@@ -903,6 +896,69 @@ mod tests {
     use super::*;
     use cuenv_core::tasks::Input;
 
+    /// A member of a group that ran.
+    fn executed_member(id: &str, duration_ms: u64) -> TaskOutput {
+        TaskOutput {
+            task_id: id.to_string(),
+            exit_code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+            success: true,
+            from_cache: false,
+            duration_ms,
+            captures: HashMap::new(),
+        }
+    }
+
+    /// A member of a group that was restored from the cache.
+    fn cached_member(id: &str, duration_ms: u64) -> TaskOutput {
+        TaskOutput {
+            from_cache: true,
+            ..executed_member(id, duration_ms)
+        }
+    }
+
+    #[test]
+    fn a_group_succeeds_under_its_own_name_when_its_members_did() -> Result<(), ExecutorError> {
+        let output = group_output(
+            "checks",
+            [
+                cached_member("checks.fmt", 40),
+                executed_member("checks.deny", 90),
+            ],
+        )?;
+        assert_eq!(output.task_id, "checks");
+        assert!(output.success);
+        assert_eq!(output.exit_code, 0);
+        assert!(
+            !output.from_cache,
+            "one member ran, so the group was not restored whole"
+        );
+        assert_eq!(output.duration_ms, 90);
+        Ok(())
+    }
+
+    #[test]
+    fn a_group_is_restored_from_cache_only_when_every_member_was() -> Result<(), ExecutorError> {
+        let output = group_output(
+            "checks",
+            [
+                cached_member("checks.fmt", 1),
+                cached_member("checks.deny", 2),
+            ],
+        )?;
+        assert!(output.from_cache);
+        Ok(())
+    }
+
+    #[test]
+    fn a_group_without_members_has_nothing_to_execute() {
+        assert!(matches!(
+            group_output("checks", std::iter::empty()),
+            Err(ExecutorError::Compilation(message)) if message == "No tasks to execute"
+        ));
+    }
+
     /// Run one task of `project` in `directory`, as a node of a graph would.
     async fn run_in_project(
         project: &Project,
@@ -914,7 +970,6 @@ mod tests {
             config: project,
             task_name: name,
             task,
-            subject: name,
             project_root: directory,
             cache_policy_override: None,
             environment: None,
@@ -1269,7 +1324,6 @@ mod tests {
                     config: project,
                     task_name: "lint",
                     task,
-                    subject: "lint",
                     project_root: directory,
                     cache_policy_override: None,
                     environment: None,
@@ -1319,7 +1373,6 @@ mod tests {
             config: &project,
             task_name: "release[0]",
             task,
-            subject: "release[0]",
             project_root: directory.path(),
             cache_policy_override: None,
             environment: None,
@@ -1365,11 +1418,15 @@ mod tests {
             "app/env.cue",
             "package cuenv\nimport content \"test.example/m/content:cuenv\"\nname: \"app\"\n_content: content\n",
         );
-        let project = |name: &str, value: &str, tasks: serde_json::Value| {
+        let project = |name: &str, value: &str, mut tasks: serde_json::Value| {
             std::fs::create_dir_all(root.join(name)).expect("directory");
+            // Every task pulls the project's `VALUE`.
+            for task in tasks.as_object_mut().expect("tasks").values_mut() {
+                task["env"] = serde_json::json!({"VALUE": value});
+            }
             let project: Project = serde_json::from_value(serde_json::json!({
                 "name": name,
-                "env": {"VALUE": value},
+                "vars": {"VALUE": value},
                 "tasks": tasks,
             }))
             .expect("project");
@@ -1411,7 +1468,6 @@ mod tests {
                 project_path: &app.0,
                 config: &app.1,
                 task_names: &[task.to_string()],
-                environment: None,
                 projects: &projects,
             })
             .iter()

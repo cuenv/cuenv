@@ -41,7 +41,7 @@ import "github.com/cuenv/cuenv/schema"
 schema.#Project & {
     name: "my-project"
 
-    env: {
+    vars: {
         DATABASE_PASSWORD: schema.#OnePasswordRef & {
             ref: "op://Development/Postgres/password"
         }
@@ -50,32 +50,46 @@ schema.#Project & {
             ref: "op://Development/API/key"
         }
     }
+
+    // A secret is resolved only for a consumer that pulls it.
+    tasks: migrate: schema.#Task & {
+        command: "./migrate.sh"
+        env: {
+            DATABASE_PASSWORD: vars.DATABASE_PASSWORD
+            API_KEY:           vars.API_KEY
+        }
+    }
 }
 ```
 
-For local development, sign in with the 1Password CLI before loading the
-environment:
+For local development, sign in with the 1Password CLI before running a task
+that pulls a secret:
 
 ```bash
 op signin
-cuenv env print
+cuenv env print --task migrate
 ```
 
 cuenv reads every 1Password secret with the `op` CLI, so `op` must be installed
 wherever cuenv runs, on laptops and CI runners alike. cuenv runs `op whoami`
 once before the first read and `op read` for each reference.
 
+If `op` has not answered after 5 seconds, cuenv prints which variable is waiting
+on 1Password, so you can unlock the app or approve the biometric prompt. After
+120 seconds cuenv stops `op` and fails with an error naming the variable. A
+reference that resolves to an empty value is accepted, and cuenv warns with the
+variable's name (never the value).
+
 For CI, `op` must be on the runner and `OP_SERVICE_ACCOUNT_TOKEN` must come
 from the CI secret store (the CLI reads it itself). The generated GitHub
 workflows add a `1password/install-cli-action` step for you when the
 `#OnePassword` contributor is active; on other providers, install `op`
 yourself. `cuenv secrets setup onepassword` checks both before the pipeline
-starts, then resolve the cuenv environment with the production environment
-selected:
+starts, then resolve what a consumer receives:
 
 ```bash
 cuenv secrets setup onepassword
-cuenv exec -e production -- printenv API_KEY
+cuenv env print --task migrate
 ```
 
 1Password has no dedicated example directory; the snippet above is complete on
@@ -93,20 +107,32 @@ import "github.com/cuenv/cuenv/schema"
 schema.#Project & {
     name: "my-project"
 
-    env: {
-        environment: production: {
-            DATABASE_URL: schema.#InfisicalSecret & {
+    environments: production: {}
+
+    vars: {
+        DATABASE_URL: schema.#Scoped & {
+            production: schema.#InfisicalSecret & {
                 projectId:   "00000000-0000-0000-0000-000000000000"
                 environment: "prod"
                 secretName:  "DATABASE_URL"
             }
+        }
 
-            API_KEY: schema.#InfisicalSecret & {
+        API_KEY: schema.#Scoped & {
+            production: schema.#InfisicalSecret & {
                 projectId:   "00000000-0000-0000-0000-000000000000"
                 environment: "prod"
                 secretName:  "API_KEY"
                 secretPath:  "/backend"
             }
+        }
+    }
+
+    tasks: deploy: schema.#Task & {
+        command: "./deploy.sh"
+        env: {
+            DATABASE_URL: vars.DATABASE_URL
+            API_KEY:      vars.API_KEY
         }
     }
 }
@@ -117,14 +143,14 @@ For local development, set either Universal Auth credentials:
 ```bash
 export INFISICAL_CLIENT_ID=...
 export INFISICAL_CLIENT_SECRET=...
-cuenv env print
+cuenv env print -e production --task deploy
 ```
 
 or an existing access token:
 
 ```bash
 export INFISICAL_TOKEN=...
-cuenv env print
+cuenv env print -e production --task deploy
 ```
 
 `INFISICAL_API_URL` can point at another Infisical region or a self-hosted
@@ -202,15 +228,20 @@ schema.#Project & {
 
 	name: "my-project"
 
-	env: environment: production: {
-		DATABASE_URL: schema.#InfisicalSecret & {
+	environments: production: {}
+
+	vars: DATABASE_URL: schema.#Scoped & {
+		production: schema.#InfisicalSecret & {
 			projectId:   "00000000-0000-0000-0000-000000000000"
 			environment: "prod"
 			secretName:  "DATABASE_URL"
 		}
 	}
 
-	tasks: deploy: schema.#Task & {command: "./deploy.sh"}
+	tasks: deploy: schema.#Task & {
+		command: "./deploy.sh"
+		env: DATABASE_URL: vars.DATABASE_URL
+	}
 
 	ci: {
 		providers: ["github"]
@@ -240,7 +271,7 @@ delimiter; the step fails, without printing the value, if either contains a
 line break). Like anything in `$GITHUB_ENV`, the JWT is readable by every later
 step of the job, including third-party actions, until it expires. cuenv then
 logs in with OIDC Auth and resolves only the references the selected
-environment declares, with policies and redaction as for any other secret. Do
+environment declares and a task pulls, with redaction as for any other secret. Do
 not also set the `INFISICAL_CLIENT_ID` and `INFISICAL_CLIENT_SECRET` repository
 secrets: two complete login methods is an error.
 
@@ -298,13 +329,12 @@ schema.#Project & {
 ```
 
 The trade-off: with Pattern B, cuenv never sees an Infisical reference, so it
-cannot scope a secret to the environment or task that declares it, cannot apply
-`policies` (they wrap environment values, and `#EnvPassthrough` is task-level
-only), and does not register the values for its own redaction (GitHub's log
+cannot scope a secret to the environment or task that declares it, cannot restrict
+which consumers receive a value (it reaches every step of the job), and does not register the values for its own redaction (GitHub's log
 masking still applies). Every later step of the job, including third-party
 actions, can read every exported secret. Pattern B suits projects that already use the
 action or need its features (recursive folders, file export); Pattern A keeps
-secret access declared and checked in `env.cue`. See
+secret access declared and checked in `env.cue`: each consumer names the secrets it needs. See
 [`examples/ci-infisical-action`](https://github.com/cuenv/cuenv/tree/main/examples/ci-infisical-action).
 
 **See also:** the runnable [`examples/ci-infisical`](https://github.com/cuenv/cuenv/tree/main/examples/ci-infisical)
@@ -322,16 +352,28 @@ import "github.com/cuenv/cuenv/schema"
 schema.#Project & {
     name: "my-project"
 
-    env: {
-        environment: production: {
-            API_TOKEN: schema.#AwsSecret & {
+    environments: production: {}
+
+    vars: {
+        API_TOKEN: schema.#Scoped & {
+            production: schema.#AwsSecret & {
                 secretId: "prod/api-token"
             }
+        }
 
-            DATABASE_PASSWORD: schema.#AwsSecret & {
+        DATABASE_PASSWORD: schema.#Scoped & {
+            production: schema.#AwsSecret & {
                 secretId: "prod/database"
                 jsonKey:  "password"
             }
+        }
+    }
+
+    tasks: deploy: schema.#Task & {
+        command: "./deploy.sh"
+        env: {
+            API_TOKEN:         vars.API_TOKEN
+            DATABASE_PASSWORD: vars.DATABASE_PASSWORD
         }
     }
 }
@@ -358,29 +400,41 @@ import "github.com/cuenv/cuenv/schema"
 schema.#Project & {
     name: "my-project"
 
-    env: {
-        environment: production: {
-            DATABASE_URL: schema.#GcpSecret & {
+    environments: production: {}
+
+    vars: {
+        DATABASE_URL: schema.#Scoped & {
+            production: schema.#GcpSecret & {
                 project: "my-gcp-project"
                 secret:  "database-url"
             }
+        }
 
-            API_KEY: schema.#GcpSecret & {
+        API_KEY: schema.#Scoped & {
+            production: schema.#GcpSecret & {
                 project: "my-gcp-project"
                 secret:  "api-key"
                 version: "5"
             }
         }
     }
+
+    tasks: deploy: schema.#Task & {
+        command: "./deploy.sh"
+        env: {
+            DATABASE_URL: vars.DATABASE_URL
+            API_KEY:      vars.API_KEY
+        }
+    }
 }
 ```
 
-Authenticate with Application Default Credentials before loading the
-environment:
+Authenticate with Application Default Credentials before running a task that
+pulls a secret:
 
 ```bash
 gcloud auth application-default login
-cuenv env print
+cuenv env print -e production --task deploy
 ```
 
 For CI or service accounts, set `GOOGLE_APPLICATION_CREDENTIALS` to the service
@@ -403,7 +457,7 @@ resolving at runtime yet:
 
 ```cue
 // schema-only: validates, but does NOT resolve at runtime today
-DATABASE_PASSWORD: schema.#VaultSecret & {
+vars: DATABASE_PASSWORD: schema.#VaultSecret & {
     path:  "myapp/config"
     key:   "db_password"
     mount: "secret"
@@ -421,7 +475,7 @@ import "github.com/cuenv/cuenv/schema"
 schema.#Project & {
     name: "my-project"
 
-    env: {
+    vars: {
         DATABASE_PASSWORD: schema.#ExecSecret & {
             command: "vault"
             args: ["kv", "get", "-mount=secret", "-field=db_password", "myapp/config"]
@@ -445,7 +499,7 @@ import "github.com/cuenv/cuenv/schema"
 schema.#Project & {
     name: "my-project"
 
-    env: {
+    vars: {
         DATABASE_PASSWORD: schema.#ExecSecret & {
             command: "op"
             args: ["read", "op://Development/Postgres/password"]
@@ -474,7 +528,7 @@ import "github.com/cuenv/cuenv/schema"
 schema.#Project & {
     name: "my-project"
 
-    env: {
+    vars: {
         DATABASE_URL: [
             "postgres://app:",
             schema.#OnePasswordRef & {ref: "op://Development/Postgres/password"},
@@ -491,12 +545,14 @@ from output routed through cuenv. Any resolver type can appear as a part, so you
 can mix `#AwsSecret`, `#GcpSecret`, `#ExecSecret`, and literal connection
 parameters in the same string.
 
-See [Environments](/how-to/typed-environments/) for how interpolated values fit
-alongside plain and constrained environment variables.
+See [Environment variables](/how-to/typed-environments/) for how interpolated
+values fit alongside plain and scoped variables.
 
 ## Task-Local Secrets
 
-Prefer task-local secret scope when only one task needs the value:
+A secret declared in `vars` reaches only the consumers that pull it. When only
+one task needs the value, you can also write it in that task's own `env`, so
+it is not declared project-wide:
 
 ```cue
 package cuenv
@@ -566,8 +622,8 @@ tasks: publish: env: {
 Use the same path that will run the task:
 
 ```bash
-cuenv env print
-cuenv exec -e production -- printenv DATABASE_PASSWORD
+cuenv env print                       # who pulls each variable
+cuenv env print -e production --task deploy
 cuenv task deploy
 ```
 

@@ -8,6 +8,8 @@ on:
     - main
     paths:
     - .agents/skills/**
+    - .cargo/audit.toml
+    - .cargo/audit.toml/**
     - .cargo/config.toml
     - .cargo/config.toml/**
     - .config/nextest.toml
@@ -49,6 +51,10 @@ on:
     - cue.mod/**
     - deny.toml
     - deny.toml/**
+    - docs/public/schemas/query-projects.v1.schema.json
+    - docs/public/schemas/query-projects.v1.schema.json/**
+    - docs/public/schemas/query-tasks.v1.schema.json
+    - docs/public/schemas/query-tasks.v1.schema.json/**
     - env.cue
     - env.cue/**
     - examples/**
@@ -81,9 +87,9 @@ on:
     - schema/infisical.cue
     - schema/infrastructure.cue
     - schema/onepassword.cue
-    - schema/policy.cue
     - schema/release.cue
     - schema/runtime.cue
+    - schema/scoped.cue
     - schema/secrets.cue
     - schema/services.cue
     - schema/shell.cue

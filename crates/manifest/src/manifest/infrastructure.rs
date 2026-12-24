@@ -1,5 +1,5 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::environment::EnvValue;
 
@@ -55,6 +55,12 @@ pub struct Infrastructure {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ephemeral: BTreeMap<String, EphemeralResourceDeclaration>,
 
+    /// The variables of `vars` that providers receive, pulled by name. A
+    /// scoped value is selected with the selected environment and the
+    /// contexts active for the infrastructure action.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub env: HashMap<String, EnvValue>,
+
     /// What provider processes inherit from the cuenv process environment.
     #[serde(default, rename = "providerEnvironment")]
     pub provider_environment: ProviderEnvironment,
@@ -66,6 +72,15 @@ pub struct Infrastructure {
     /// CI workflows that `cuenv sync ci` emits for this infrastructure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflows: Option<InfrastructureWorkflows>,
+
+    /// The exported `state` while it holds scoped values (`schema.#Scoped`).
+    ///
+    /// [`Self::state`] is decoded with the selected environment and no
+    /// context. A command that runs with contexts active (`apply` and `plan`
+    /// differ) selects the state again from this value with
+    /// [`Self::state_in`].
+    #[serde(skip)]
+    pub scoped_state: Option<serde_json::Value>,
 }
 
 /// CI workflows that plan on pull requests and apply on `apply.on`, emitted
@@ -218,9 +233,10 @@ pub enum ProviderEnvironment {
     Isolated,
 }
 
-/// An infrastructure command that an `allowInfrastructure` policy can name.
+/// An infrastructure command that a context can name in its `infrastructure`
+/// fact.
 ///
-/// Based on `#InfrastructureAction` in schema/policy.cue; the serde names are
+/// Based on `#InfrastructureAction` in schema/context.cue; the serde names are
 /// the CUE strings, so a name outside this set fails deserialization.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
@@ -334,6 +350,16 @@ pub enum InfrastructureSelectionError {
     /// (a missing `state`, a misspelled field, an incomplete value).
     #[error("invalid `infrastructure` configuration: {0}")]
     Invalid(#[from] serde_json::Error),
+    /// Two contexts that are active together both have a key for a scoped
+    /// value of `state`.
+    #[error("`infrastructure.state`: {0}")]
+    ScopedConflict(#[from] crate::scoped::ScopedConflict),
+    /// `migrateStateTo` holds a scoped value.
+    #[error(
+        "`infrastructure.migrateStateTo` cannot hold a scoped value: a migration target takes \
+         one set of settings and credentials"
+    )]
+    ScopedMigrationTarget,
 }
 
 fn unknown_environment_message(requested: &str, declared: &[String]) -> String {
@@ -356,6 +382,7 @@ impl Infrastructure {
         self.environments.get(name).map(|configuration| Self {
             state: self.state.clone(),
             migrate_state_to: self.migrate_state_to.clone(),
+            env: self.env.clone(),
             providers: configuration.providers.clone(),
             resources: configuration.resources.clone(),
             data: configuration.data.clone(),
@@ -363,7 +390,44 @@ impl Infrastructure {
             provider_environment: configuration.provider_environment,
             environments: BTreeMap::new(),
             workflows: self.workflows.clone(),
+            scoped_state: self.scoped_state.clone(),
         })
+    }
+
+    /// The state backend selected for `scope`, when the configured state
+    /// holds scoped values; `None` when it does not, and [`Self::state`] is
+    /// the backend for every scope.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InfrastructureSelectionError::ScopedConflict`] when two
+    /// active contexts both have a key for a value, and
+    /// [`InfrastructureSelectionError::Invalid`] when the selected backend
+    /// does not decode.
+    pub fn state_in(
+        &self,
+        scope: &crate::scoped::ScopeSelection,
+    ) -> Result<Option<InfrastructureState>, InfrastructureSelectionError> {
+        let Some(raw) = &self.scoped_state else {
+            return Ok(None);
+        };
+        let mut selected = raw.clone();
+        crate::scoped::select_in_json(&mut selected, scope.as_selection())?;
+        Ok(Some(serde_json::from_value(selected)?))
+    }
+
+    /// The host variables the state backend can read with a passthrough, in
+    /// every arm of every scoped value: none of them may reach a provider,
+    /// whichever arm is selected.
+    #[must_use]
+    pub fn scoped_state_passthrough_variables(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Some(raw) = &self.scoped_state {
+            crate::scoped::passthrough_names(raw, &mut names);
+        }
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Strictly decode a project's raw `infrastructure` value for the
@@ -393,8 +457,24 @@ impl Infrastructure {
     /// [`InfrastructureSelectionError::Invalid`] when the selected
     /// configuration does not decode strictly.
     pub fn select(
+        value: serde_json::Value,
+        environment: Option<&str>,
+    ) -> Result<Self, InfrastructureSelectionError> {
+        Self::select_for(value, environment, environment)
+    }
+
+    /// As [`Self::select`], with the environment scoped values of `state`
+    /// are selected with given separately. A command that needs only the
+    /// state backend decodes no environment's configuration, and still
+    /// reaches that environment's state.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::select`].
+    pub fn select_for(
         mut value: serde_json::Value,
         environment: Option<&str>,
+        state_environment: Option<&str>,
     ) -> Result<Self, InfrastructureSelectionError> {
         let found = json_type_name(&value);
         let object = value
@@ -439,7 +519,30 @@ impl Infrastructure {
         {
             environments.retain(|declared_name, _| environment == Some(declared_name.as_str()));
         }
-        let infrastructure: Self = serde_json::from_value(value)?;
+        if object
+            .get("migrateStateTo")
+            .is_some_and(crate::scoped::contains_scoped)
+        {
+            return Err(InfrastructureSelectionError::ScopedMigrationTarget);
+        }
+        // Scoped values of `state` are selected with the environment alone
+        // here; a command that has contexts active selects them again.
+        let scoped_state = match object.get_mut("state") {
+            Some(state) if crate::scoped::contains_scoped(state) => {
+                let raw = state.clone();
+                crate::scoped::select_in_json(
+                    state,
+                    crate::environment::EnvSelection {
+                        environment: state_environment,
+                        contexts: &[],
+                    },
+                )?;
+                Some(raw)
+            }
+            _ => None,
+        };
+        let mut infrastructure: Self = serde_json::from_value(value)?;
+        infrastructure.scoped_state = scoped_state;
         match environment {
             None => Ok(infrastructure),
             Some(name) => infrastructure.for_environment(name).ok_or_else(|| {
@@ -542,27 +645,6 @@ impl InfrastructureState {
         }
     }
 
-    /// The tokens of every per-context credential, whichever context is
-    /// active: none of them may reach a provider.
-    #[must_use]
-    pub fn context_tokens(&self) -> Vec<&StateToken> {
-        match self {
-            Self::S3(s3) => s3
-                .context
-                .values()
-                .flat_map(|credentials| {
-                    [
-                        Some(&credentials.access_key_id),
-                        Some(&credentials.secret_access_key),
-                        credentials.session_token.as_ref(),
-                    ]
-                })
-                .flatten()
-                .collect(),
-            Self::Turso(_) | Self::D1(_) => Vec::new(),
-        }
-    }
-
     /// The backend's name, as it is written in `infrastructure.state`.
     #[must_use]
     pub const fn backend(&self) -> &'static str {
@@ -637,8 +719,8 @@ impl<'de> Deserialize<'de> for StateToken {
             EnvValue::Int(_) | EnvValue::Bool(_) => Err(D::Error::custom(
                 "a state token must be a string, a secret, an interpolation or a passthrough",
             )),
-            EnvValue::WithPolicies(_) => Err(D::Error::custom(
-                "policies do not apply to a state token: only cuenv reads it",
+            EnvValue::Scoped(_) => Err(D::Error::custom(
+                "a scoped state token is selected before it is decoded; this is a cuenv bug",
             )),
         }
     }
@@ -737,11 +819,6 @@ pub struct S3State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_token: Option<StateToken>,
 
-    /// Credentials that replace the three above while the named context is
-    /// active.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub context: BTreeMap<String, S3StateCredentials>,
-
     /// Least time between two writes of one tenant's state, such as `1s`
     /// or `250ms`. Defaults to `1s` on R2 endpoints and none elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -752,37 +829,7 @@ pub struct S3State {
     pub history: u32,
 }
 
-/// The credentials of an S3 state bucket for one named context.
-///
-/// Based on `#S3StateCredentials` in schema/infrastructure.cue.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct S3StateCredentials {
-    /// Access key ID.
-    pub access_key_id: StateToken,
-
-    /// Secret access key.
-    pub secret_access_key: StateToken,
-
-    /// Session token of temporary credentials.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_token: Option<StateToken>,
-}
-
 impl S3State {
-    /// The same bucket with the credentials of one context, and no
-    /// per-context credentials left to select.
-    #[must_use]
-    pub fn with_credentials(&self, credentials: &S3StateCredentials) -> Self {
-        Self {
-            access_key_id: credentials.access_key_id.clone(),
-            secret_access_key: credentials.secret_access_key.clone(),
-            session_token: credentials.session_token.clone(),
-            context: BTreeMap::new(),
-            ..self.clone()
-        }
-    }
-
     /// Where the access key ID is configured.
     pub const ACCESS_KEY_ID_FIELD: &'static str = "infrastructure.state.s3.accessKeyId";
     /// Where the secret access key is configured.
@@ -936,39 +983,6 @@ mod tests {
         let top = Infrastructure::select(value, None)?;
         assert_eq!(top.data.len(), 1);
         assert!(top.data.contains_key("base"));
-        Ok(())
-    }
-
-    #[test]
-    fn s3_state_credentials_can_be_replaced_by_a_context() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let state: S3State = serde_json::from_value(serde_json::json!({
-            "bucket": "acme-cuenv-state",
-            "region": "auto",
-            "accessKeyId": "base-key",
-            "secretAccessKey": "base-secret",
-            "sessionToken": "base-session",
-            "context": {
-                "apply": {"accessKeyId": "apply-key", "secretAccessKey": "apply-secret"},
-            },
-        }))?;
-        let selected = state.with_credentials(&state.context["apply"]);
-        // All three credentials are replaced, so a base session token never
-        // travels with a context's access key.
-        assert_eq!(selected.access_key_id, state.context["apply"].access_key_id);
-        assert_eq!(
-            selected.secret_access_key,
-            state.context["apply"].secret_access_key
-        );
-        assert_eq!(selected.session_token, None);
-        assert!(selected.context.is_empty());
-        assert_eq!(selected.bucket, state.bucket);
-        assert_eq!(
-            InfrastructureState::S3(Box::new(state))
-                .context_tokens()
-                .len(),
-            2
-        );
         Ok(())
     }
 
@@ -1185,7 +1199,7 @@ mod tests {
             (serde_json::json!(true), "must be a string, a secret"),
             (
                 serde_json::json!({"value": "x", "policies": []}),
-                "policies do not apply to a state token",
+                "removed in 1.0",
             ),
             (
                 serde_json::json!({"cuenvPassthrough": true}),
@@ -1403,5 +1417,107 @@ mod tests {
     fn the_top_level_mode_alone_does_not_stop_a_run_without_an_environment() {
         let selected = Infrastructure::select(declared_with_environments(), None).unwrap();
         assert_eq!(selected.provider_environment, ProviderEnvironment::Isolated);
+    }
+
+    fn scoped_state() -> serde_json::Value {
+        serde_json::json!({"state": {"s3": {
+            "bucket": {"cuenvScopedVar": true, "default": "state-dev", "production": "state-prod"},
+            "region": "auto",
+            "endpoint": "https://x.r2.cloudflarestorage.com",
+            "accessKeyId": {"cuenvScopedVar": true, "default": "read-id", "apply": "write-id"},
+            "secretAccessKey": {
+                "cuenvScopedVar": true,
+                "default": {"cuenvPassthrough": true, "name": "READ_KEY"},
+                "apply": {"cuenvPassthrough": true, "name": "WRITE_KEY"},
+            },
+        }}})
+    }
+
+    fn s3_of(state: &InfrastructureState) -> &S3State {
+        match state {
+            InfrastructureState::S3(s3) => s3,
+            other => panic!("expected s3, found {}", other.backend()),
+        }
+    }
+
+    #[test]
+    fn scoped_state_is_decoded_for_the_selected_environment() {
+        let top = Infrastructure::select(scoped_state(), None).unwrap();
+        assert_eq!(s3_of(&top.state).bucket, "state-dev");
+        let production =
+            Infrastructure::select_for(scoped_state(), None, Some("production")).unwrap();
+        assert_eq!(s3_of(&production.state).bucket, "state-prod");
+    }
+
+    #[test]
+    fn scoped_state_is_selected_again_for_the_active_contexts() {
+        let infrastructure = Infrastructure::select(scoped_state(), None).unwrap();
+        let apply = crate::scoped::ScopeSelection {
+            environment: Some("production".to_string()),
+            contexts: vec!["apply".to_string()],
+        };
+        let state = infrastructure.state_in(&apply).unwrap().unwrap();
+        assert_eq!(s3_of(&state).bucket, "state-prod");
+        assert_eq!(s3_of(&state).access_key_id.passthrough_variable(), None);
+        let credentials = state.credentials();
+        assert_eq!(
+            credentials[0]
+                .token
+                .and_then(StateToken::passthrough_variable),
+            None
+        );
+        assert_eq!(
+            credentials[1]
+                .token
+                .and_then(StateToken::passthrough_variable),
+            Some("WRITE_KEY")
+        );
+        let read = infrastructure
+            .state_in(&crate::scoped::ScopeSelection::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            read.credentials()[1]
+                .token
+                .and_then(StateToken::passthrough_variable),
+            Some("READ_KEY")
+        );
+    }
+
+    #[test]
+    fn every_passthrough_of_scoped_state_is_known_before_a_context_is_chosen() {
+        let infrastructure = Infrastructure::select(scoped_state(), None).unwrap();
+        assert_eq!(
+            infrastructure.scoped_state_passthrough_variables(),
+            ["READ_KEY", "WRITE_KEY"]
+        );
+    }
+
+    #[test]
+    fn state_without_scoped_values_has_nothing_to_select_again() {
+        let value = serde_json::json!({"state": {"turso": {"url": "libsql://db.turso.io"}}});
+        let infrastructure = Infrastructure::select(value, None).unwrap();
+        assert!(
+            infrastructure
+                .state_in(&crate::scoped::ScopeSelection::default())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            infrastructure.scoped_state_passthrough_variables(),
+            [] as [String; 0]
+        );
+    }
+
+    #[test]
+    fn a_required_field_with_no_value_for_the_selection_does_not_decode() {
+        let value = serde_json::json!({"state": {"s3": {
+            "bucket": {"cuenvScopedVar": true, "production": "state-prod"},
+            "region": "eu-west-2",
+            "accessKeyId": "id",
+            "secretAccessKey": "key",
+        }}});
+        assert!(Infrastructure::select(value.clone(), None).is_err());
+        assert!(Infrastructure::select_for(value, None, Some("production")).is_ok());
     }
 }

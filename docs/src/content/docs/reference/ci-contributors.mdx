@@ -190,7 +190,7 @@ of these sets; add them next to the set you use.
 - **CUE id:** `nix` (task `nix.install`) · **Compiled IR id:** `cuenv:contributor:nix.install`
 - **Stage:** Bootstrap (priority **2**)
 - **Activates when:** it is included in `ci.contributors`, regardless of runtime
-- **GitHub Action:** `cachix/install-nix-action@v31`, installing upstream Nix 2.31.2
+- **GitHub Action:** `cachix/install-nix-action@v32`, installing upstream Nix 2.31.2
 - **Token permissions:** no OIDC requirement
 
 ```cue
@@ -263,7 +263,7 @@ and [`examples/ci-cuenv-homebrew`](https://github.com/cuenv/cuenv/tree/main/exam
 - **Stage:** Bootstrap (priority **9**)
 - **Activates when:** `ci.provider.github.cachix` is configured (`providerConfig: ["github.cachix"]`)
 - **Dependencies:** `nix.install`
-- **GitHub Action:** `cachix/cachix-action@v17`
+- **GitHub Action:** `cachix/cachix-action@v18`
 
 Configure the cache under `ci.provider.github.cachix` exactly as in the example:
 
@@ -403,7 +403,7 @@ Example: [`examples/ci-namespace-cache`](https://github.com/cuenv/cuenv/tree/mai
 
 - **CUE id:** `1password` (tasks `1password.install` and `1password.setup`) · **Compiled IR ids:** `cuenv:contributor:1password.install`, `cuenv:contributor:1password.setup`
 - **Stage:** Setup (install priority **19**, setup priority **20**)
-- **Activates when:** the pipeline environment contains 1Password references (`secretsProvider: ["onepassword"]`)
+- **Activates when:** a task of the pipeline pulls a 1Password reference (`secretsProvider: ["onepassword"]`)
 - **Dependencies:** both tasks depend on `cuenv.setup` (the setup runs `cuenv secrets setup onepassword`, so cuenv must already be installed), and the setup also depends on `1password.install`. Jobs that skip the cuenv install, such as direct-execution jobs, skip both.
 - **Install (GitHub Actions only):** runs `1password/install-cli-action`, pinned to a commit SHA, because cuenv reads every 1Password secret with the `op` CLI. Other CI providers have no install step, so their runners must provide `op`.
 - **Command:** `cuenv secrets setup onepassword`, with `OP_SERVICE_ACCOUNT_TOKEN` injected. It checks that `op` runs and that the token works; it installs nothing itself.
@@ -422,13 +422,14 @@ let _t = tasks
 
 name: "ci-onepassword"
 
-// Environment with 1Password secret references
-// This triggers the OnePasswordContributor to inject setup steps
-env: {
-	environment: production: {
-		API_TOKEN: schema.#OnePasswordRef & {ref: "op://vault/api/token"}
-		DEPLOY_KEY: schema.#OnePasswordRef & {ref: "op://vault/deploy/key"}
-	}
+// 1Password secret references that exist only in production.
+// A task that pulls them triggers the OnePasswordContributor to inject
+// setup steps.
+environments: production: {}
+
+vars: {
+	API_TOKEN: schema.#Scoped & {production: schema.#OnePasswordRef & {ref: "op://vault/api/token"}}
+	DEPLOY_KEY: schema.#Scoped & {production: schema.#OnePasswordRef & {ref: "op://vault/deploy/key"}}
 }
 
 tasks: {
@@ -436,6 +437,10 @@ tasks: {
 		command: "echo"
 		args: ["Deploying with secrets from 1Password"]
 		inputs: ["env.cue"]
+		env: {
+			API_TOKEN:  vars.API_TOKEN
+			DEPLOY_KEY: vars.DEPLOY_KEY
+		}
 	}
 }
 
@@ -459,7 +464,7 @@ See also [How to manage secrets](/how-to/secrets/).
 
 - **CUE id:** `infisical`
 - **Stage:** Setup
-- **Activates when:** the environment uses Infisical references (`secretsProvider: ["infisical"]`)
+- **Activates when:** a task of the pipeline pulls an Infisical reference (`secretsProvider: ["infisical"]`)
 
 Injects credential validation for the Infisical REST API
 (`cuenv secrets setup infisical`, priority **20**) and passes the
@@ -471,7 +476,7 @@ Injects credential validation for the Infisical REST API
 
 - **CUE id:** `infisical-oidc` (task `infisical.oidc`)
 - **Stage:** Setup (priority **15**: after `cuenv.setup`, before `infisical.setup`)
-- **Activates when:** the environment uses Infisical references (`secretsProvider: ["infisical"]`)
+- **Activates when:** a task of the pipeline pulls an Infisical reference (`secretsProvider: ["infisical"]`)
 - **Permissions:** `id-token: write`
 - **Parameters:** `#identityId` (default `"${INFISICAL_MACHINE_IDENTITY_ID}"`, the
   repository secret; a literal may not contain a line break), `#audience`
@@ -522,7 +527,7 @@ Example: [`examples/ci-infisical-oidc`](https://github.com/cuenv/cuenv/tree/main
 
 Pattern B: the action exports every secret under the path as a job
 environment variable, masked in the GitHub log; tasks read them with
-`schema.#EnvPassthrough`. cuenv does not resolve, scope, apply policies to, or
+`schema.#EnvPassthrough`. cuenv does not resolve, scope, or
 redact these values. The action has no moving `v1` tag, so the contributor pins
 the release. On other providers the fallback command fails explicitly.
 
@@ -728,13 +733,17 @@ project's services; script-only services have no primary program. Set
 `hasService` to `true` to require at least one service or `false` to require
 none. Setting `always` to `false` disables the contributor; `true` leaves
 any other conditions in effect.
-`secretsProvider` reads the pipeline environment's variables and those of the
-contexts that can be active for the run: a project pipeline runs tasks, so a
-context whose `#When` sets `infrastructure` to an action never counts, while an
-infrastructure plan or apply workflow counts only contexts that can serve an
-infrastructure action, plus the project's `infrastructure` configuration (its
-state credentials). A project whose `infrastructure.cue` reads Infisical
-therefore logs in to Infisical only in its plan and apply workflows.
+`secretsProvider` reads what the job can receive. A project pipeline reads the
+`env` of the tasks it runs (and what they depend on, not the project's other
+tasks); an infrastructure plan or apply workflow reads the project's
+`infrastructure` configuration (its `env` and state credentials). A
+`schema.#Scoped` value counts through its `default`, the key of the pipeline's
+`environment`, and the keys of contexts that can be active for that consumer: a
+context whose `#When` sets `infrastructure` to an action never counts for a
+task, and one that needs `infrastructure: null` never counts for an
+infrastructure workflow. A pull request job therefore never logs in for a
+secret only an apply can read, and a project whose `infrastructure.cue` reads
+Infisical logs in to Infisical only in its plan and apply workflows.
 
 ## Writing a custom contributor
 

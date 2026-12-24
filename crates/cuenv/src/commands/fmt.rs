@@ -5,8 +5,8 @@
 //! but discovers files by walking the directory tree.
 //!
 //! Formatters run in the project's resolved environment (the one `cuenv exec`
-//! uses), so the project's declared toolchain is used rather than whatever is
-//! on cuenv's own `PATH`.
+//! uses, with the variables `exec.<formatter>.env` pulls), so the project's
+//! declared toolchain is used rather than whatever is on cuenv's own `PATH`.
 
 use crate::commands::CommandExecutor;
 use crate::commands::exec::ProjectEnvironmentRequest;
@@ -496,7 +496,7 @@ mod tests {
         use super::*;
         use tempfile::TempDir;
 
-        /// A CUE module whose `env.PATH` points at a fake `rustfmt`.
+        /// A CUE module whose `exec.rustfmt.env` points `PATH` at a fake `rustfmt`.
         fn project_with_fake_rustfmt(script: &str) -> TempDir {
             let dir = TempDir::new().unwrap();
             let root = dir.path();
@@ -511,7 +511,7 @@ mod tests {
             std::fs::write(
                 root.join("env.cue"),
                 format!(
-                    "package cuenv\n\nenv: {{\n\tPATH: \"{}\"\n\tFAKE_FORMATTER_MARKER: \"{}\"\n}}\n\nformatters: rust: {{}}\n",
+                    "package cuenv\n\nname: \"fmt\"\n\nvars: {{\n\tPATH: \"{}\"\n\tFAKE_FORMATTER_MARKER: \"{}\"\n}}\n\nexec: rustfmt: env: {{\n\tPATH: vars.PATH\n\tFAKE_FORMATTER_MARKER: vars.FAKE_FORMATTER_MARKER\n}}\n\nformatters: rust: {{}}\n",
                     bin.display(),
                     root.join("invoked").display()
                 ),

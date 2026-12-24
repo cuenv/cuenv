@@ -944,55 +944,56 @@ fn secrets_provider_condition() -> ActivationCondition {
     }
 }
 
-#[test]
-fn test_contributor_secrets_provider_uses_base_env_without_pipeline_environment() {
+/// A project with a `deploy` task that pulls `env`, and the IR of its
+/// pipeline.
+fn project_pulling(env: serde_json::Value) -> (Project, crate::ir::IntermediateRepresentation) {
     let mut project = Project::new("test");
-    project.env = Some(cuenv_core::environment::Env {
-        environment: None,
-        context: None,
-        base: std::collections::HashMap::from([(
-            "TOKEN".to_string(),
-            cuenv_core::environment::EnvValue::String("op://vault/item/field".to_string()),
-        )]),
-    });
-    let compiler = Compiler::new(project);
-    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
-    assert!(compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
+    project.tasks.insert(
+        "deploy".to_string(),
+        TaskNode::Task(Box::new(Task {
+            command: "true".to_string(),
+            env: serde_json::from_value(env).unwrap(),
+            ..Default::default()
+        })),
+    );
+    let mut ir = super::test_ir();
+    ir.tasks = Compiler::new(project.clone()).compile().unwrap().tasks;
+    (project, ir)
 }
 
 #[test]
-fn test_contributor_secrets_provider_counts_context_environments_only_for_the_pipeline() {
-    let mut project = Project::new("test");
-    project.env = Some(cuenv_core::environment::Env {
-        environment: None,
-        context: Some(std::collections::HashMap::from([(
-            "workload".to_string(),
-            cuenv_core::environment::ContextEnv {
-                environment: Some(std::collections::HashMap::from([(
-                    "production".to_string(),
-                    std::collections::HashMap::from([(
-                        "TOKEN".to_string(),
-                        cuenv_core::environment::EnvValue::String(
-                            "op://vault/item/field".to_string(),
-                        ),
-                    )]),
-                )])),
-                base: std::collections::HashMap::new(),
-            },
-        )])),
-        base: std::collections::HashMap::new(),
-    });
+fn test_contributor_secrets_provider_uses_the_env_a_task_pulls() {
+    let (project, ir) = project_pulling(serde_json::json!({"TOKEN": "op://vault/item/field"}));
+    let compiler = Compiler::new(project);
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    assert!(compiler.cue_contributor_is_active(&contributor, &ir));
+
+    let (project, ir) = project_pulling(serde_json::json!({"TOKEN": "plain"}));
+    assert!(!Compiler::new(project).cue_contributor_is_active(&contributor, &ir));
+}
+
+#[test]
+fn test_contributor_secrets_provider_counts_scoped_arms_only_for_the_pipeline() {
+    let (mut project, ir) = project_pulling(serde_json::json!({
+        "TOKEN": {
+            "cuenvScopedVar": true,
+            "production": {"resolver": "onepassword", "ref": "op://vault/item/field"},
+        },
+    }));
+    project
+        .environments
+        .insert("production".to_string(), serde_json::json!({}));
     let compiler = Compiler::new(project);
     let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
     // A pull request pipeline names no environment, so it never needs the
-    // context's production secrets.
-    assert!(!compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
+    // production secret.
+    assert!(!compiler.cue_contributor_is_active(&contributor, &ir));
 
-    let mut production = super::test_ir();
+    let mut production = ir.clone();
     production.pipeline.environment = Some("production".to_string());
     assert!(compiler.cue_contributor_is_active(&contributor, &production));
 
-    let mut staging = super::test_ir();
+    let mut staging = ir;
     staging.pipeline.environment = Some("staging".to_string());
     assert!(!compiler.cue_contributor_is_active(&contributor, &staging));
 }
@@ -1039,43 +1040,23 @@ fn test_contributor_secrets_provider_ignores_infrastructure_secrets_in_project_p
 }
 
 #[test]
-fn test_contributor_secrets_provider_counts_infrastructure_contexts_only_for_infrastructure() {
-    let project = || {
-        let mut project = Project::new("test");
-        project.contexts.insert(
-            "plan".to_string(),
-            cuenv_core::context::ContextDefinition::When(cuenv_core::context::When(
-                serde_json::Map::from_iter([(
-                    "infrastructure".to_string(),
-                    serde_json::Value::String("plan".to_string()),
-                )]),
-            )),
-        );
-        project.env = Some(cuenv_core::environment::Env {
-            environment: None,
-            context: Some(std::collections::HashMap::from([(
-                "plan".to_string(),
-                cuenv_core::environment::ContextEnv {
-                    environment: None,
-                    base: std::collections::HashMap::from([(
-                        "TOKEN".to_string(),
-                        cuenv_core::environment::EnvValue::String(
-                            "op://vault/item/field".to_string(),
-                        ),
-                    )]),
-                },
-            )])),
-            base: std::collections::HashMap::new(),
-        });
-        project
-    };
+fn test_contributor_secrets_provider_ignores_contexts_that_never_serve_tasks() {
+    let (mut project, ir) = project_pulling(serde_json::json!({
+        "TOKEN": {
+            "cuenvScopedVar": true,
+            "plan": {"resolver": "onepassword", "ref": "op://vault/item/field"},
+        },
+    }));
+    project.contexts.insert(
+        "plan".to_string(),
+        cuenv_core::context::When(serde_json::Map::from_iter([(
+            "infrastructure".to_string(),
+            serde_json::Value::String("plan".to_string()),
+        )])),
+    );
     let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
     // A project pipeline runs tasks, which the plan context never serves.
-    assert!(!Compiler::new(project()).cue_contributor_is_active(&contributor, &super::test_ir()));
-    assert!(
-        infrastructure_compiler(project())
-            .cue_contributor_is_active(&contributor, &super::test_ir())
-    );
+    assert!(!Compiler::new(project).cue_contributor_is_active(&contributor, &ir));
 }
 
 #[test]
@@ -1094,4 +1075,214 @@ fn test_contributor_secrets_provider_uses_resource_argument_secrets() {
     let compiler = infrastructure_compiler(project);
     let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
     assert!(compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
+}
+
+fn project_pulling_scoped_values() -> Project {
+    let mut project = Project::new("test");
+    let task: Task = serde_json::from_value(serde_json::json!({
+        "command": "deploy",
+        "env": {
+            "API_URL": {
+                "cuenvScopedVar": true,
+                "default": "http://localhost",
+                "production": "https://api.example.com",
+            },
+            "TOKEN": {
+                "cuenvScopedVar": true,
+                "production": {"resolver": "onepassword", "ref": "op://vault/item/field"},
+            },
+        },
+    }))
+    .unwrap();
+    project
+        .tasks
+        .insert("deploy".to_string(), TaskNode::Task(Box::new(task)));
+    project
+}
+
+fn compile_for_environment(
+    project: Project,
+    environment: Option<&str>,
+) -> crate::ir::IntermediateRepresentation {
+    let options = CompilerOptions {
+        pipeline: Some(cuenv_core::ci::Pipeline {
+            environment: environment.map(str::to_string),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    Compiler::with_options(project, options).compile().unwrap()
+}
+
+#[test]
+fn test_scoped_task_env_is_lowered_for_the_pipeline_environment() {
+    let local = compile_for_environment(project_pulling_scoped_values(), None);
+    assert_eq!(
+        local.tasks[0].env.get("API_URL").map(String::as_str),
+        Some("http://localhost")
+    );
+    // A secret has no value to write into a workflow.
+    assert!(!local.tasks[0].env.contains_key("TOKEN"));
+
+    let production = compile_for_environment(project_pulling_scoped_values(), Some("production"));
+    assert_eq!(
+        production.tasks[0].env.get("API_URL").map(String::as_str),
+        Some("https://api.example.com")
+    );
+}
+
+#[test]
+fn test_contributor_secrets_provider_counts_a_pulled_scoped_secret_for_its_environment() {
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    let compiler = Compiler::new(project_pulling_scoped_values());
+
+    let mut production = super::test_ir();
+    production.tasks = compile_for_environment(project_pulling_scoped_values(), None).tasks;
+    production.pipeline.environment = Some("production".to_string());
+    assert!(compiler.cue_contributor_is_active(&contributor, &production));
+
+    // The secret is the production key of the value: staging never reads it.
+    let mut staging = production.clone();
+    staging.pipeline.environment = Some("staging".to_string());
+    assert!(!compiler.cue_contributor_is_active(&contributor, &staging));
+}
+
+fn context_when(fact: &str, value: serde_json::Value) -> cuenv_core::context::When {
+    cuenv_core::context::When(serde_json::Map::from_iter([(fact.to_string(), value)]))
+}
+
+#[test]
+fn test_a_pull_request_job_needs_no_login_for_an_apply_only_secret() {
+    // `apply` is a context of infrastructure applies: a task never sees it, so
+    // a pull request job has no reason to log in to 1Password for it.
+    let (mut project, ir) = project_pulling(serde_json::json!({
+        "TOKEN": {
+            "cuenvScopedVar": true,
+            "default": "read-only",
+            "apply": {"resolver": "onepassword", "ref": "op://vault/item/field"},
+        },
+    }));
+    project.contexts.insert(
+        "apply".to_string(),
+        context_when("infrastructure", serde_json::json!("apply")),
+    );
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    assert!(!Compiler::new(project).cue_contributor_is_active(&contributor, &ir));
+}
+
+fn project_with_scoped_infrastructure_token() -> Project {
+    let mut project = Project::new("test");
+    project.contexts.insert(
+        "workload".to_string(),
+        context_when("infrastructure", serde_json::Value::Null),
+    );
+    project.contexts.insert(
+        "apply".to_string(),
+        context_when("infrastructure", serde_json::json!("apply")),
+    );
+    project.infrastructure = Some(serde_json::json!({
+        "env": {
+            "TOKEN": {
+                "cuenvScopedVar": true,
+                "workload": {"resolver": "onepassword", "ref": "op://vault/workload/token"},
+                "default": "plain",
+            },
+        },
+    }));
+    project
+}
+
+#[test]
+fn test_infrastructure_workflows_skip_a_secret_only_a_context_that_cannot_apply_holds() {
+    // `workload` needs `infrastructure: null`, which an infrastructure action
+    // never has, so the workflow cannot receive that arm.
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    let compiler = infrastructure_compiler(project_with_scoped_infrastructure_token());
+    assert!(!compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
+}
+
+#[test]
+fn test_infrastructure_workflows_log_in_for_a_context_they_can_have() {
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    let mut project = project_with_scoped_infrastructure_token();
+    project.infrastructure = Some(serde_json::json!({
+        "env": {
+            "TOKEN": {
+                "cuenvScopedVar": true,
+                "apply": {"resolver": "onepassword", "ref": "op://vault/apply/token"},
+            },
+        },
+    }));
+    let compiler = infrastructure_compiler(project);
+    assert!(compiler.cue_contributor_is_active(&contributor, &super::test_ir()));
+}
+
+#[test]
+fn test_a_job_needs_a_login_only_for_the_tasks_its_pipeline_runs() {
+    let mut project = Project::new("test");
+    for (name, env) in [
+        ("lint", serde_json::json!({"MODE": "strict"})),
+        (
+            "publish",
+            serde_json::json!({"TOKEN": "op://vault/item/field"}),
+        ),
+    ] {
+        project.tasks.insert(
+            name.to_string(),
+            TaskNode::Task(Box::new(Task {
+                command: "true".to_string(),
+                env: serde_json::from_value(env).unwrap(),
+                ..Default::default()
+            })),
+        );
+    }
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    let pipeline_running = |task: &str| {
+        let compiler = Compiler::with_options(
+            project.clone(),
+            CompilerOptions {
+                pipeline: Some(cuenv_core::ci::Pipeline::default()),
+                ..Default::default()
+            },
+        );
+        let mut ir = super::test_ir();
+        ir.tasks = Compiler::new(project.clone()).compile().unwrap().tasks;
+        ir.pipeline.pipeline_tasks = vec![task.to_string()];
+        compiler.cue_contributor_is_active(&contributor, &ir)
+    };
+    // The IR holds every task of the project, but a pipeline that runs only
+    // `lint` never resolves the token `publish` pulls.
+    assert!(!pipeline_running("lint"));
+    assert!(pipeline_running("publish"));
+}
+
+#[test]
+fn test_a_task_written_inline_in_the_pipeline_counts_for_the_login() {
+    // `schema.#Task & {...}` in a pipeline's `tasks` is not a task of the
+    // project, but the job runs it and resolves what it pulls.
+    let inline = |env: serde_json::Value| {
+        PipelineTask::Node(TaskNode::Task(Box::new(Task {
+            command: "deploy".to_string(),
+            description: Some("deploy".to_string()),
+            env: serde_json::from_value(env).unwrap(),
+            ..Default::default()
+        })))
+    };
+    let contributor = super::test_contributor("1password", Some(secrets_provider_condition()));
+    let active = |env: serde_json::Value| {
+        let options = CompilerOptions {
+            pipeline: Some(Pipeline {
+                tasks: vec![inline(env)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let compiler = Compiler::with_options(Project::new("test"), options);
+        let ir = compiler.compile().unwrap();
+        compiler.cue_contributor_is_active(&contributor, &ir)
+    };
+    assert!(active(
+        serde_json::json!({"TOKEN": "op://vault/item/field"})
+    ));
+    assert!(!active(serde_json::json!({"TOKEN": "plain"})));
 }

@@ -283,17 +283,30 @@ fn apply(root: &Path, plan: &LockstepPlan) -> cuenv_core::Result<()> {
         update_lockfile_versions(lock, &plan.packages, &plan.next)
             .map_err(|e| configuration(&display_relative(root, lock), e))?;
     }
+    let tracked = super::stability::tracks_stability(root);
     if let Some(notes) = &plan.notes {
         let version = plan.next.to_string();
-        let text = render_release_notes(&ReleaseNotes {
+        let mut text = render_release_notes(&ReleaseNotes {
             title: &plan.title,
             version: &version,
             commits: &plan.commits,
             repository_url: plan.repository_url.as_deref(),
         });
+        if tracked {
+            text.push_str(&super::stability::take_unreleased(root)?);
+        }
         std::fs::write(notes, text).map_err(|e| {
             cuenv_core::Error::configuration(format!("Failed to write {}: {e}", notes.display()))
         })?;
+    }
+    if tracked {
+        let existing = root.join(format!("docs/releases/{}.md", plan.next));
+        if plan.notes.is_none() && existing.is_file() {
+            // Notes that already exist are not rewritten; what the draft
+            // collected is merged into them.
+            super::stability::merge_unreleased(root, &existing)?;
+        }
+        super::stability::refresh_baseline(root, &plan.next.to_string())?;
     }
     Ok(())
 }
@@ -434,6 +447,49 @@ mod tests {
                 .unwrap()
                 .starts_with("# foo 1.3.0\n")
         );
+    }
+
+    #[test]
+    fn existing_notes_receive_the_unreleased_draft_instead_of_losing_it() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"1.2.3\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("docs/releases")).unwrap();
+        fs::create_dir_all(root.join("tests/schema-compat/testdata/stable/tasks")).unwrap();
+        fs::write(
+            root.join("docs/releases/1.3.0.md"),
+            "# foo 1.3.0\n\nBy hand.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/releases/unreleased.md"),
+            "## Adopters\n\n- Expect a new job.\n",
+        )
+        .unwrap();
+
+        let plan = LockstepPlan {
+            current: Version::new(1, 2, 3),
+            next: Version::new(1, 3, 0),
+            packages: HashSet::new(),
+            locks: Vec::new(),
+            notes: None,
+            title: "foo".to_string(),
+            repository_url: None,
+            commits: Vec::new(),
+        };
+        apply(root, &plan).unwrap();
+
+        let notes = fs::read_to_string(root.join("docs/releases/1.3.0.md")).unwrap();
+        assert!(notes.contains("By hand."), "{notes}");
+        assert!(
+            notes.contains("## Adopters\n\n- Expect a new job."),
+            "{notes}"
+        );
+        assert!(!root.join("docs/releases/unreleased.md").exists());
     }
 
     mod dirty_tree {

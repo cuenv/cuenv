@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::super::graph_view::GraphView;
 use super::context::{TaskExecutionContext, TaskExecutionInput};
 use super::environments::{
     ProjectEnvironmentSpec, ProjectTaskEnvironments, RunEnvironments, RunTaskEnvironments,
@@ -91,6 +92,12 @@ pub(in crate::commands::task) async fn execute_task_impl(
         return Ok(output);
     }
 
+    if input.graph.is_some() && input.lists_tasks() {
+        return Err(cuenv_core::Error::configuration(
+            "--graph needs a task name, --label or --affected",
+        ));
+    }
+
     if let Some(output) = listing::maybe_render_task_list(&input, &context)? {
         return Ok(output);
     }
@@ -102,11 +109,25 @@ pub(in crate::commands::task) async fn execute_task_impl(
     let Some(resolution) =
         selection::resolve_task_selection(&input, &context, &normalized_labels).await?
     else {
+        if let Some(options) = input.graph {
+            return Ok(super::graph::drawing(&GraphView::default(), options));
+        }
         if input.dry_run.is_dry_run() {
             return export_task_graph(&TaskGraph::new());
         }
         return Ok("No affected tasks to run".to_string());
     };
+
+    // Draw the graph without running anything.
+    if let Some(options) = input.graph {
+        return super::graph::draw_task_graph(super::graph::GraphRequest {
+            input: &input,
+            context: &context,
+            resolution: &resolution,
+            options,
+        })
+        .await;
+    }
 
     let task_graph = build_execution_graph(&input, &resolution)?;
 
@@ -138,6 +159,13 @@ fn build_execution_graph(
         let mut task_graph = TaskGraph::new();
         if let Some(TaskNode::Task(task)) = resolution.scope.local().get(root) {
             task_graph.add_task(root, (**task).clone())?;
+            // What the task cleans up after is its own business, not a
+            // dependency an orchestrator ran: the run still ends with it.
+            for cleanup in task.cleanup_names() {
+                if let Some(TaskNode::Task(cleanup_task)) = resolution.scope.node(cleanup) {
+                    task_graph.add_task(cleanup, (**cleanup_task).clone())?;
+                }
+            }
         }
         task_graph.add_output_ref_deps(resolution.scope.output_ref_deps(), &resolution.scope)?;
         task_graph
@@ -167,7 +195,6 @@ async fn prepare_task_runtime(
     context: &TaskExecutionContext,
     resolution: &TaskResolution,
 ) -> Result<PreparedTaskRuntime> {
-    let requested = resolution.display_name.as_str();
     let withheld_env: BTreeSet<String> = std::iter::once(&context.manifest)
         .chain(
             resolution
@@ -185,6 +212,12 @@ async fn prepare_task_runtime(
             .iter()
             .filter_map(|name| std::env::var(name).ok()),
     );
+    if let Some(environment) = input.environment {
+        context
+            .manifest
+            .check_environment(environment)
+            .map_err(|error| cuenv_core::Error::configuration(error.to_string()))?;
+    }
     let own = ProjectTaskEnvironments::prepare(ProjectEnvironmentSpec {
         manifest: &context.manifest,
         project_root: &context.project_root,
@@ -192,18 +225,11 @@ async fn prepare_task_runtime(
         withheld_env: &withheld_env,
     })
     .await?;
-    let requested_env = match &resolution.node {
-        TaskNode::Task(task) => own.task_env(requested, task)?,
-        _ => own.group_env(requested)?,
-    };
-    let mut env = own.environment(requested_env.as_ref()).await?;
+    let mut env = own.environment();
     env.withhold(withheld_env.iter().cloned());
 
     let environments = RunTaskEnvironments::new(RunEnvironments {
         own,
-        shared: requested_env
-            .as_ref()
-            .map_or_default(|env| env.key().clone()),
         scope: &resolution.scope,
         environment: input.environment,
     });

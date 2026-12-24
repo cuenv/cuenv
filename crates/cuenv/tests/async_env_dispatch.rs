@@ -28,7 +28,7 @@ async fn async_env_print_and_list_emit_their_results() -> Result<(), Box<dyn Err
     )?;
     fs::write(
         directory.path().join("env.cue"),
-        "package cuenv\nname: \"test\"\nenv: {GREETING: \"hello\", environment: dev: {GREETING: \"dev\"}}\n",
+        "package cuenv\nname: \"test\"\nenvironments: dev: {}\nvars: GREETING: {cuenvScopedVar: true, default: \"hello\", dev: \"dev\"}\ntasks: greet: {command: \"echo\", env: GREETING: vars.GREETING}\n",
     )?;
     let bus = EventBus::new();
     let mut receiver = bus.subscribe();
@@ -42,6 +42,7 @@ async fn async_env_print_and_list_emit_their_results() -> Result<(), Box<dyn Err
             package: "cuenv".to_string(),
             format: "env".to_string(),
             environment: None,
+            consumer: None,
         })
         .await?;
     executor
@@ -62,6 +63,6 @@ async fn async_env_print_and_list_emit_their_results() -> Result<(), Box<dyn Err
         Ok::<_, Box<dyn Error>>(output)
     })
     .await??;
-    assert_eq!(output, ["GREETING=hello", "dev"]);
+    assert_eq!(output, ["GREETING [scoped]: task greet", "dev"]);
     Ok(())
 }

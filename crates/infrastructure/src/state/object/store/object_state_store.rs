@@ -1604,6 +1604,12 @@ impl StateStore for ObjectStateStore {
         {
             serials.insert(request.lock.lock_identifier.clone(), *serial);
         }
+        // Another run holds the lock, so this one's marker names nothing. Any
+        // other failure may have committed the lock, and its marker stays.
+        if matches!(acquired, Err(InfrastructureError::Locked { .. })) {
+            self.delete_marker(&path, &request.lock.lock_identifier)
+                .await;
+        }
         acquired.map(|_| request.lock.clone())
     }
 

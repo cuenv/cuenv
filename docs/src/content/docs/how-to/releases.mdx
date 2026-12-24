@@ -422,6 +422,16 @@ Useful flags:
 - `--target linux-x64,darwin-arm64` — override the configured targets.
 - `--version <v>` — override the version (defaults to the workspace version).
 
+### Run a failed publish again
+
+If the GitHub upload dies part-way, run the same command again. The retry finds
+the release (a draft too), skips every asset whose bytes already match, removes
+an upload that never finished and redoes it, and uploads the rest. An asset
+that is already on the release with **different** bytes stops the publish: cuenv
+never replaces a published asset, so delete it from the release yourself if that
+is what you want. The Homebrew formula is written only after the GitHub upload
+succeeded, so a failed upload leaves the tap untouched.
+
 ### Never publish a binary tied to Nix
 
 A binary built inside Nix can link against `/nix/store` and then runs only
@@ -546,7 +556,11 @@ cuenv release cue             # publishes v<version>
 
 The version must have the module's major version: a module path without `@vN`
 is major version v0, so publishing `1.0.0` needs `module: "…@v1"` in
-`cue.mod/module.cue`. `cue mod publish` enforces the same rule.
+`cue.mod/module.cue`. `cue mod publish` enforces the same rule, and
+`cuenv release check` reports a mismatch before the tag is cut. cuenv's own
+module is `github.com/cuenv/cuenv@v1` from 1.0; its 0.x versions stay in the
+registry for repositories that have not moved their `deps` entry yet (see
+[Schema Compatibility](/how-to/configure-a-project/#schema-compatibility)).
 
 `--engine cue` (or `CUENV_RELEASE_CUE_ENGINE=cue`) falls back to the previous
 engine for this release: it recreates `HEAD` in a scratch repository with one

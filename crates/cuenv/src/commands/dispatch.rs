@@ -105,7 +105,10 @@ impl CommandExecutor {
             }
             Command::Completions { .. }
             | Command::Info { .. }
+            | Command::Audit { .. }
+            | Command::Query(_)
             | Command::Fmt { .. }
+            | Command::MigrateEnv { .. }
             | Command::ChangesetAdd { .. }
             | Command::ChangesetStatus { .. }
             | Command::ChangesetFromCommits { .. }
@@ -158,12 +161,14 @@ impl CommandExecutor {
                 package,
                 format,
                 environment,
+                consumer,
             } => {
                 self.run_command(handler::EnvPrintHandler {
                     path,
                     package,
                     format,
                     environment,
+                    consumer,
                 })
                 .await
             }

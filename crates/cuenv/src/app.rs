@@ -239,10 +239,12 @@ const fn requires_async_runtime(cli: &cli::Cli) -> bool {
             // (shell prompt integration requires sub-10ms response time)
             cli::Commands::Version { .. }
             | cli::Commands::Info { .. }
+            | cli::Commands::Audit { .. }
             | cli::Commands::Completions { .. }
             | cli::Commands::Changeset { .. }
             | cli::Commands::Secrets { .. }
             | cli::Commands::Export { .. }
+            | cli::Commands::Migrate { .. }
             | cli::Commands::Fmt { .. } => false,
             cli::Commands::Shell { subcommand } => match subcommand {
                 cli::ShellCommands::Init { .. }
@@ -285,6 +287,7 @@ const fn requires_async_runtime(cli: &cli::Cli) -> bool {
             | cli::Commands::Ps { .. }
             | cli::Commands::Restart { .. }
             | cli::Commands::Infrastructure { .. }
+            | cli::Commands::Query { .. }
             | cli::Commands::Cache { .. } => true,
             // Tools commands - download/activate need async, list is sync
             cli::Commands::Tools { subcommand } => match subcommand {
@@ -396,12 +399,13 @@ pub fn warn_for_schema_cli_mismatch(command: &Command) -> Result<(), CliError> {
 }
 
 fn should_precheck_schema_cli_mismatch(command: &Command) -> bool {
-    matches!(command, Command::Info { .. })
+    matches!(command, Command::Info { .. } | Command::Audit { .. })
 }
 
 fn cue_module_command_path(command: &Command) -> Option<&str> {
     match command {
-        Command::Info { path, .. } => path.as_deref().or(Some(".")),
+        Command::Info { path, .. } | Command::Audit { path, .. } => path.as_deref().or(Some(".")),
+        Command::Query(request) => Some(request.path.as_str()),
         Command::Version { .. }
         | Command::EnvRecover { .. }
         | Command::EnvPrint { .. }
@@ -417,6 +421,7 @@ fn cue_module_command_path(command: &Command) -> Option<&str> {
         | Command::Task { .. }
         | Command::Sync { .. }
         | Command::Fmt { .. }
+        | Command::MigrateEnv { .. }
         | Command::Build { .. }
         | Command::Up { .. }
         | Command::Down { .. }
@@ -653,7 +658,14 @@ async fn real_main(events: Option<TaskEvents>) -> Result<(), CliError> {
     } else {
         OutputFormat::Text
     };
-    let result = async_dispatch::execute_command_safe(command, json_format, &executor).await;
+    // The command future holds every command's state, and grows with the
+    // manifest types the commands carry; it is built once per process.
+    let result = Box::pin(async_dispatch::execute_command_safe(
+        command,
+        json_format,
+        &executor,
+    ))
+    .await;
 
     // The command's output is printed and its verdict is decided. If it used
     // the cache and a size or age limit is set, trim the cache now, within a

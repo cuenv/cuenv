@@ -360,6 +360,7 @@ fn test_env_print_command_default() {
             path,
             package,
             output_format,
+            ..
         } = subcommand
         {
             assert_eq!(path, ".");
@@ -394,6 +395,7 @@ fn test_env_print_command_with_options() {
                 path,
                 package,
                 output_format,
+                ..
             } => {
                 assert_eq!(path, "examples/env-basic");
                 assert_eq!(package, "examples");
@@ -407,6 +409,33 @@ fn test_env_print_command_with_options() {
 }
 
 #[test]
+fn test_env_print_command_takes_one_consumer() {
+    let cli = Cli::try_parse_from(["cuenv", "env", "print", "--task", "deploy.staging"]).unwrap();
+    let Some(Commands::Env {
+        subcommand: EnvCommands::Print {
+            task, exec, shell, ..
+        },
+    }) = cli.command
+    else {
+        panic!("Expected EnvCommands::Print");
+    };
+    assert_eq!(task.as_deref(), Some("deploy.staging"));
+    assert!(exec.is_none() && !shell);
+
+    let cli = Cli::try_parse_from(["cuenv", "env", "print", "--shell"]).unwrap();
+    let Some(Commands::Env {
+        subcommand: EnvCommands::Print { shell, .. },
+    }) = cli.command
+    else {
+        panic!("Expected EnvCommands::Print");
+    };
+    assert!(shell);
+
+    assert!(Cli::try_parse_from(["cuenv", "env", "print", "--task", "a", "--exec", "b"]).is_err());
+    assert!(Cli::try_parse_from(["cuenv", "env", "print", "--exec", "b", "--shell"]).is_err());
+}
+
+#[test]
 fn test_env_print_command_short_path() {
     let cli = Cli::try_parse_from(["cuenv", "env", "print", "-p", "test/path"]).unwrap();
 
@@ -416,6 +445,7 @@ fn test_env_print_command_short_path() {
                 path,
                 package,
                 output_format,
+                ..
             } => {
                 assert_eq!(path, "test/path");
                 assert_eq!(package, "cuenv"); // default
@@ -435,6 +465,9 @@ fn test_env_command_conversion() {
             path: "test".to_string(),
             package: "pkg".to_string(),
             output_format: OutputFormat::Json,
+            task: None,
+            exec: None,
+            shell: false,
         },
     };
     let command: Command = env_cmd.into_command(Some("production".to_string()));
@@ -444,6 +477,7 @@ fn test_env_command_conversion() {
         package,
         format,
         environment,
+        ..
     } = command
     {
         assert_eq!(path, "test");
@@ -1039,6 +1073,10 @@ fn test_commands_package_method() {
         affected: false,
         from: None,
         events_socket: None,
+        graph: false,
+        graph_format: None,
+        mark_affected: false,
+        dependents: false,
         output_style: None,
         run_id: None,
         task_args: vec![],

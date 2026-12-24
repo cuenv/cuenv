@@ -9,13 +9,11 @@ use std::env;
 use std::path::Path;
 use std::sync::Arc;
 
-pub use cuenv_manifest::environment::{
-    ContextEnv, Env, EnvPart, EnvSelection, EnvValue, EnvValueSimple, EnvVarWithPolicies, Policy,
-};
-use cuenv_manifest::manifest::InfrastructurePolicyAction;
+pub use cuenv_manifest::environment::{EnvPart, EnvSelection, EnvValue, EnvValueSimple};
+pub use cuenv_manifest::scoped::{ScopeSelection, ScopedConflict, ScopedValue};
 pub use cuenv_secrets::is_withheld_env as is_withheld;
 
-use crate::secrets::SecretExt;
+use crate::secrets::{ResolveWithheld, SecretExt};
 
 /// Secret-resolution extension methods for [`EnvValue`].
 ///
@@ -83,6 +81,11 @@ pub struct Environment {
 
     #[serde(skip)]
     withheld_names: BTreeSet<String>,
+
+    /// The environment and contexts the variables above were selected with.
+    /// A scoped value pulled into a consumer's own `env` is selected with it.
+    #[serde(skip)]
+    scope: ScopeSelection,
 }
 
 /// The environment to record in an action's cache key.
@@ -113,7 +116,20 @@ impl Environment {
             vars,
             secret_names: BTreeSet::new(),
             withheld_names: BTreeSet::new(),
+            scope: ScopeSelection::default(),
         }
+    }
+
+    /// What the variables were selected with: the selected environment and the
+    /// contexts active for the consumer.
+    #[must_use]
+    pub const fn scope(&self) -> &ScopeSelection {
+        &self.scope
+    }
+
+    /// Record what the variables were selected with.
+    pub fn set_scope(&mut self, scope: ScopeSelection) {
+        self.scope = scope;
     }
 
     /// Reserve process-only variables so tasks cannot inherit or serialize them.
@@ -542,19 +558,6 @@ impl Environment {
         self.vars.iter()
     }
 
-    /// Build environment for a task, filtering based on policies
-    #[must_use]
-    pub fn build_for_task(
-        task_name: &str,
-        env_vars: &HashMap<String, EnvValue>,
-    ) -> HashMap<String, String> {
-        env_vars
-            .iter()
-            .filter(|(_, value)| value.is_accessible_by_task(task_name))
-            .map(|(key, value)| (key.clone(), value.to_string_value()))
-            .collect()
-    }
-
     /// Resolve all environment variables, returning resolved values and secret values.
     ///
     /// No policy filtering is applied - all variables are resolved.
@@ -585,69 +588,6 @@ impl Environment {
             .map(|(key, value)| (key.as_str(), value))
             .collect();
         Self::resolve_filtered_with_secrets(&all, withheld_env).await
-    }
-
-    /// Build and resolve environment for a task, filtering based on policies
-    ///
-    /// Resolves all environment variables including secrets via the
-    /// trait-based resolver system.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a secret referenced by a variable the task may
-    /// access cannot be resolved by its provider.
-    pub async fn resolve_for_task(
-        task_name: &str,
-        env_vars: &HashMap<String, EnvValue>,
-    ) -> crate::Result<HashMap<String, String>> {
-        let (resolved, _secrets) = Self::resolve_for_task_with_secrets(task_name, env_vars).await?;
-        Ok(resolved)
-    }
-
-    /// Build and resolve environment for a task, also returning secret values
-    ///
-    /// Returns `(resolved_env_vars, secret_values)` where `secret_values` contains
-    /// the resolved values of any secrets, for use in output redaction.
-    /// For interpolated values, only the actual secret parts are collected for redaction,
-    /// not the full interpolated string.
-    ///
-    /// Secrets are resolved in parallel using a shared `SecretRegistry` and
-    /// `tokio::task::JoinSet` for concurrent I/O.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a secret referenced by a variable the task may
-    /// access cannot be resolved by its provider.
-    pub async fn resolve_for_task_with_secrets(
-        task_name: &str,
-        env_vars: &HashMap<String, EnvValue>,
-    ) -> crate::Result<(HashMap<String, String>, Vec<String>)> {
-        Self::resolve_for_task_withheld(task_name, env_vars, &BTreeSet::new()).await
-    }
-
-    /// Resolve variables accessible to a task and collect secret values while
-    /// withholding reserved host variable names from the resolvers.
-    ///
-    /// # Errors
-    /// Returns an error when an accessible secret cannot be resolved.
-    pub async fn resolve_for_task_withheld(
-        task_name: &str,
-        env_vars: &HashMap<String, EnvValue>,
-        withheld_env: &BTreeSet<String>,
-    ) -> crate::Result<(HashMap<String, String>, Vec<String>)> {
-        tracing::debug!(
-            task = task_name,
-            env_count = env_vars.len(),
-            "resolve_for_task_with_secrets"
-        );
-
-        let accessible: Vec<_> = env_vars
-            .iter()
-            .filter(|(_, value)| value.is_accessible_by_task(task_name))
-            .map(|(key, value)| (key.as_str(), value))
-            .collect();
-
-        Self::resolve_filtered_with_secrets(&accessible, withheld_env).await
     }
 
     /// Let the secret providers referenced by `env_vars` prepare for a run
@@ -735,85 +675,6 @@ impl Environment {
         Self::resolve_filtered_with_secrets(&accessible, &BTreeSet::new()).await
     }
 
-    /// Build environment for exec command, filtering based on policies
-    #[must_use]
-    pub fn build_for_exec(
-        command: &str,
-        env_vars: &HashMap<String, EnvValue>,
-    ) -> HashMap<String, String> {
-        env_vars
-            .iter()
-            .filter(|(_, value)| value.is_accessible_by_exec(command))
-            .map(|(key, value)| (key.clone(), value.to_string_value()))
-            .collect()
-    }
-
-    /// Build and resolve environment for exec command, filtering based on policies
-    ///
-    /// Resolves all environment variables including secrets via the
-    /// trait-based resolver system.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a secret referenced by a variable the command may
-    /// access cannot be resolved by its provider.
-    pub async fn resolve_for_exec(
-        command: &str,
-        env_vars: &HashMap<String, EnvValue>,
-    ) -> crate::Result<HashMap<String, String>> {
-        let (resolved, _secrets) = Self::resolve_for_exec_with_secrets(command, env_vars).await?;
-        Ok(resolved)
-    }
-
-    /// Build and resolve environment for exec command, also returning secret values
-    ///
-    /// Returns `(resolved_env_vars, secret_values)` where `secret_values` contains
-    /// the resolved values of any secrets, for use in output redaction.
-    /// For interpolated values, only the actual secret parts are collected for redaction,
-    /// not the full interpolated string.
-    ///
-    /// Secrets are resolved in parallel using a shared `SecretRegistry` and
-    /// `tokio::task::JoinSet` for concurrent I/O.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a secret referenced by a variable the command may
-    /// access cannot be resolved by its provider.
-    pub async fn resolve_for_exec_with_secrets(
-        command: &str,
-        env_vars: &HashMap<String, EnvValue>,
-    ) -> crate::Result<(HashMap<String, String>, Vec<String>)> {
-        let accessible: Vec<_> = env_vars
-            .iter()
-            .filter(|(_, value)| value.is_accessible_by_exec(command))
-            .map(|(key, value)| (key.as_str(), value))
-            .collect();
-
-        Self::resolve_filtered_with_secrets(&accessible, &BTreeSet::new()).await
-    }
-
-    /// Resolve only variables authorized for the infrastructure action.
-    ///
-    /// Filtering precedes secret resolution, so restricted secrets are never
-    /// requested from a resolver. The returned secret parts can be registered
-    /// for redaction by the command that owns the output surface.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a secret referenced by a variable the action may
-    /// access cannot be resolved by its provider.
-    pub async fn resolve_for_infrastructure_with_secrets(
-        action: InfrastructurePolicyAction,
-        environment_variables: &HashMap<String, EnvValue>,
-    ) -> crate::Result<(HashMap<String, String>, Vec<String>)> {
-        let accessible: Vec<_> = environment_variables
-            .iter()
-            .filter(|(_, value)| value.is_accessible_by_infrastructure(action))
-            .map(|(key, value)| (key.as_str(), value))
-            .collect();
-        Self::resolve_filtered_with_secrets(&accessible, &BTreeSet::new()).await
-    }
-
     /// Resolve a pre-filtered set of environment variables, resolving all secrets
     /// in parallel via a shared `SecretRegistry` and `tokio::task::JoinSet`.
     ///
@@ -876,7 +737,13 @@ impl Environment {
                 let secret = secret.clone();
                 let withheld_env = Arc::clone(&withheld_env);
                 join_set.spawn(async move {
-                    let value = secret.resolve_withheld(registry, &withheld_env).await?;
+                    let value = secret
+                        .resolve_withheld(ResolveWithheld {
+                            registry,
+                            withheld_env: &withheld_env,
+                            name: &key,
+                        })
+                        .await?;
                     Ok::<_, crate::Error>((key, part_idx, value))
                 });
             }
