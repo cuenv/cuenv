@@ -1,7 +1,7 @@
 # Write-only infrastructure resource arguments
 
-Issue: [#571](https://github.com/cuenv/cuenv/issues/571).
-Dependency [#570](https://github.com/cuenv/cuenv/issues/570) is implemented by
+Issue: [#571](https://code.rawkode.dev/cuenv/monorepo/-/issues/571).
+Dependency [#570](https://code.rawkode.dev/cuenv/monorepo/-/issues/570) is implemented by
 `0eb7da22` / [#572](https://github.com/cuenv/cuenv/pull/572).
 Infrastructure remains experimental.
 

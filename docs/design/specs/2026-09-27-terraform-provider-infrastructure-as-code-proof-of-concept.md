@@ -846,10 +846,10 @@ experimental.
     accidental corruption.)
 16. Secret-typed provider arguments resolved through cuenv's secret resolvers
     instead of plaintext CUE. Resource and data source arguments take a
-    `#Secret` since 0.68.0 ([#570](https://github.com/cuenv/cuenv/issues/570),
+    `#Secret` since 0.68.0 ([#570](https://code.rawkode.dev/cuenv/monorepo/-/issues/570),
     ADR-0013); provider `configuration` does not yet, and write-only arguments
     that would keep a secret out of state are
-    [#571](https://github.com/cuenv/cuenv/issues/571). Provider environment
+    [#571](https://code.rawkode.dev/cuenv/monorepo/-/issues/571). Provider environment
     values and the state token already use the selected project environment,
     existing resolvers and `allowInfrastructure`.
 17. Lock leases with expiry and heartbeat instead of manual release, and a

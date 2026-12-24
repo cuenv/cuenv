@@ -17,7 +17,7 @@ resolver reached a provider only if the provider read it from an environment
 variable. Some providers can only receive a secret as an argument: copying a
 Cloudflare root token from 1Password into Infisical for CI needs the
 `infisical_secret` resource's `value` argument, and the Infisical provider does
-not read it from the environment ([#570](https://github.com/cuenv/cuenv/issues/570)).
+not read it from the environment ([#570](https://code.rawkode.dev/cuenv/monorepo/-/issues/570)).
 
 The workarounds all failed. Project `env` does not reach a resource argument;
 cuenv has no input variables, so `TF_VAR_*` means nothing; a literal is
@@ -86,7 +86,7 @@ sensitive output: plans mask them and state records them in
 `sensitive_attributes`, which survives the secret's removal. Providers return
 the arguments they receive, so the value is stored in plaintext in state, as
 Terraform stores it. Write-only arguments, which a provider never returns, are
-the way to keep it out ([#571](https://github.com/cuenv/cuenv/issues/571)).
+the way to keep it out ([#571](https://code.rawkode.dev/cuenv/monorepo/-/issues/571)).
 
 ## Consequences
 
@@ -98,7 +98,7 @@ the way to keep it out ([#571](https://github.com/cuenv/cuenv/issues/571)).
   `"Bearer \(token)"`).
 - Provider `configuration` does not take a `#Secret` yet. The machinery is the
   same and the value would never be stored, so it is the natural next step.
-- Write-only arguments ([#571](https://github.com/cuenv/cuenv/issues/571)) reuse
+- Write-only arguments ([#571](https://code.rawkode.dev/cuenv/monorepo/-/issues/571)) reuse
   this classification and resolution through the composition described below.
 
 ## Follow-up: write-only composition (#571)
