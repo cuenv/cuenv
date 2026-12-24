@@ -664,6 +664,13 @@ task definition, including `schema.#Task` tasks whose script content is loaded
 with `@embed`. Schema helper source locations are not used as the default
 working directory.
 
+`@embed` reads stay inside the module on disk, not only by name: a path that
+resolves, through a link or a linked directory, to a place outside the module
+root is an error, as is anything that is not a regular file. A link whose target
+is inside the module is followed. One embedded file may hold 64 MiB and one
+package's embedded files 256 MiB together; a larger file is refused before it is
+read. Quoted names may hold any UTF-8 text.
+
 Reusable task packages may provide their own default `dir`. For example, the
 bundled `contrib/rust` Cargo task helpers default to `dir: {from: "caller"}` so
 imported Rust tasks run in the project that binds them. Cuenv derives the caller
@@ -958,7 +965,7 @@ services: {
 | `entrypoint`  | `#Task \| #Script \| #Command`    | Yes      | What the service runs (task, script, or command) |
 | `env`         | `{[string]: #EnvironmentVariable}` | No       | Environment variables                         |
 | `dir`         | `string`                          | No       | Working directory override                    |
-| `dependsOn`   | `[...(#TaskNode \| #Service \| #ContainerImage)]` | No       | Service deps wait for readiness; task deps run before startup; image deps fail fast until image build backends exist |
+| `dependsOn`   | `[...(#TaskNode \| #Service \| #ContainerImage)]` | No       | Service deps wait for readiness; task deps run before startup; image deps are built with Docker before startup |
 | `labels`      | `[...string]`                     | No       | Labels for discovery                          |
 | `description` | `string`                          | No       | Human-readable description                    |
 | `runtime`     | `#Runtime`                        | No       | Runtime override                              |
@@ -1026,7 +1033,9 @@ readiness: {
 }
 ```
 
-**Command probe** — exit 0 = ready:
+**Command probe** — exit 0 = ready. The command runs in the directory the
+service runs in (the project, or the service's `dir`), so a relative path names
+the same file to both:
 
 ```cue
 readiness: {

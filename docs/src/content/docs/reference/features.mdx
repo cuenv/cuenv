@@ -35,6 +35,6 @@ is the authoritative source.
 | Runtime: OCI binaries | Partial | |
 | Runtime: container | Preview | |
 | Container image build (`cuenv build`) | Partial | Builds Dockerfile (Docker/buildx) and Nix images; multi-arch Nix and image output-reference resolution incomplete |
-| Long-running services (`cuenv up`/`ps`/`down`/`logs`/`restart`) | Partial | Sessions, readiness, restart, watch, and service+task dependencies work; image-dependency builds fail fast |
+| Long-running services (`cuenv up`/`ps`/`down`/`logs`/`restart`) | Partial | Sessions, readiness, restart, watch, and service+task dependencies work; image dependencies are built with Docker before services start |
 | Changesets (`cuenv changeset`) | Stable | |
 | Release automation (`cuenv release`) | Partial | version/publish/binaries; config-driven parts incomplete |

@@ -43,7 +43,7 @@ cuenv's tools system provides **hermetic, reproducible CLI tools** without requi
                            ▼
 ┌─────────────────────────────────────────────────────────────┐
 │                    Tool Cache                                │
-│  ~/.cache/cuenv/tools/<provider>/<name>/<version>/bin/      │
+│  ~/.cache/cuenv/tools/<provider>/<name>/<version>/<key>/    │
 └──────────────────────────┬──────────────────────────────────┘
                            │ cuenv exec / cuenv task
                            ▼
@@ -201,13 +201,16 @@ source: schema.#GitHub & {
 ├── github/
 │   └── jq/
 │       └── 1.7.1/
-│           ├── bin/
-│           │   └── jq           # The binary
-│           └── metadata.json    # Resolution metadata
+│           └── 3f9c0a1d5b7e2c44/             # one entry per source and platform
+│               ├── bin/
+│               │   └── jq                    # The binary
+│               └── .cuenv-tool-cache.json    # What the fetch produced
+├── url/
+│   └── <name>/<version>/<key>/...
 ├── oci/
 │   └── kubectl/
 │       └── 1.31.0/
-│           └── bin/
+│           └── <key>/
 │               └── kubectl
 ├── nix/
 │   └── profiles/
@@ -226,6 +229,28 @@ Cache keys are derived from:
 - Platform (os-arch)
 - Provider type
 - Source-specific data (repo, tag, asset for GitHub)
+
+### What counts as a cache hit
+
+`<key>` is a fingerprint of everything that decides what the files are: the
+provider and its source (repository, tag, asset and extraction rules for
+GitHub; the URL and extraction rules for URL tools; the image and the path in
+it for OCI), the platform, and the version. A tool whose lockfile entry
+changes to another repository, asset, URL or image gets a new entry, and a
+cache directory shared by two platforms (a container volume, a restored CI
+cache) holds one entry for each. Files left by an earlier cuenv layout are
+never reused; the tool is fetched once more.
+
+A fetch writes `.cuenv-tool-cache.json` last, naming every file it produced
+with its size and whether it must be executable. A hit needs that marker, and
+each file in it to still be a regular file (not a directory, a link, or
+something below a linked directory) of the recorded size, with an executable
+bit where it must be. A half-finished extraction, a binary replaced by a
+directory or a dangling link, or a binary that lost its executable bit is not
+a hit: `cuenv tools download` fetches it again, and `PATH` activation leaves
+it out instead of putting a path that cannot run in front of the system's.
+OCI entries also record the registry digest the image tag resolved to, and a
+fetch pulls again when the tag now resolves to another digest.
 
 ### Cache Invalidation
 

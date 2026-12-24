@@ -131,12 +131,68 @@ fn declared_module_reads_the_module_field() {
     let file = temp.path().join("module.cue");
     fs::write(
         &file,
-        "module: \"github.com/cuenv/cuenv@v0\"\nlanguage: {}\n",
+        "module: \"github.com/cuenv/cuenv@v0\"\nlanguage: version: \"v0.18.0\"\n",
     )
     .unwrap();
-    assert_eq!(declared_module(&file).unwrap(), "github.com/cuenv/cuenv@v0");
-    fs::write(&file, "language: {}\n").unwrap();
+    assert_eq!(
+        declared_module(&file).unwrap().module,
+        "github.com/cuenv/cuenv@v0"
+    );
+    fs::write(&file, "language: version: \"v0.18.0\"\n").unwrap();
     assert!(declared_module(&file).is_err());
+}
+
+/// Every legal way to write the declaration reads as the same module, and a
+/// `module` field somewhere else in the file is never mistaken for it.
+#[test]
+fn declared_module_is_the_top_level_declaration_whatever_the_layout() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("module.cue");
+    let expected = "github.com/acme/app@v1";
+    for text in [
+        "module: \"github.com/acme/app@v1\"\nlanguage: version: \"v0.18.0\"\n",
+        "module:\"github.com/acme/app@v1\"\n",
+        "module: \"github.com/acme/app@v1\" // the module\n",
+        "// header\nlanguage: version: \"v0.18.0\"\nmodule: \"github.com/acme/app@v1\"\n",
+        "language: version: \"v0.18.0\"\n\nmodule: \"github.com/acme/app@v1\"\n",
+        "language: {\n\tversion: \"v0.18.0\"\n}\nmodule: \"github.com/acme/app@v1\"\n",
+        "module: \"github.com/acme/app@v1\"\ncustom: {\n\tother: {\n\t\tmodule: \"github.com/other/thing@v0\"\n\t}\n}\n",
+        // Metadata above the declaration, with a `module` field of its own.
+        "custom: {\n\tother: {\n\t\tmodule: \"github.com/other/thing@v0\"\n\t}\n}\nmodule: \"github.com/acme/app@v1\"\n",
+        "custom: legacy: {\n  module: \"x/y@v0\"\n}\nmodule: \"github.com/acme/app@v1\"\n",
+        "module: \"github.com/acme/\\u0061pp@v1\"\n",
+    ] {
+        let text = if text.contains("language") {
+            text.to_string()
+        } else {
+            format!("language: version: \"v0.18.0\"\n{text}")
+        };
+        fs::write(&file, &text).unwrap();
+        assert_eq!(declared_module(&file).unwrap().module, expected, "{text:?}");
+    }
+    // What is not a module declaration is not read as one.
+    for text in [
+        "language: version: \"v0.18.0\"\n",
+        "language: version: \"v0.18.0\"\ncustom: other: module: \"github.com/other/thing@v0\"\n",
+        "language: version: \"v0.18.0\"\nmodule: \"\"\n",
+        "language: version: \"v0.18.0\"\nmodule: 3\n",
+    ] {
+        fs::write(&file, text).unwrap();
+        assert!(declared_module(&file).is_err(), "{text:?}");
+    }
+}
+
+#[test]
+fn the_major_check_reads_the_same_declaration() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(temp.path().join("cue.mod")).unwrap();
+    fs::write(
+        temp.path().join("cue.mod/module.cue"),
+        "language: version: \"v0.18.0\"\ncustom: {\n\tother: {\n\t\tmodule: \"github.com/other/thing@v0\"\n\t}\n}\nmodule: \"github.com/acme/app@v1\"\n",
+    )
+    .unwrap();
+    CueRegistryBackend::check_module_major(temp.path(), "1.2.3").unwrap();
+    assert!(CueRegistryBackend::check_module_major(temp.path(), "0.9.0").is_err());
 }
 
 #[test]
@@ -154,7 +210,7 @@ async fn a_module_path_that_differs_is_refused() {
     fs::create_dir_all(source.join("cue.mod")).unwrap();
     fs::write(
         source.join("cue.mod/module.cue"),
-        "module: \"example.com/m@v0\"\n",
+        "module: \"example.com/m@v0\"\nlanguage: version: \"v0.18.0\"\n",
     )
     .unwrap();
     let backend = CueRegistryBackend::new(

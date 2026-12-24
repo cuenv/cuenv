@@ -253,6 +253,63 @@ mod tests {
         Platform::current().to_string()
     }
 
+    /// Lay out `files` the way a fetch of `locked` for the current platform
+    /// would (relative to its cache entry, `true` for the executable ones) and
+    /// record them. Returns the entry's directory.
+    fn fetched(
+        cache_dir: &std::path::Path,
+        tool: (&str, &str),
+        locked: &LockedToolPlatform,
+        files: &[(&str, bool)],
+    ) -> std::path::PathBuf {
+        let source = locked.to_tool_source().unwrap();
+        let platform = current_platform_key();
+        let entry = crate::ToolCacheEntry::new(&crate::ToolCacheKey {
+            cache_root: cache_dir,
+            name: tool.0,
+            version: tool.1,
+            platform: &platform,
+            source: &source,
+        });
+        let mut produced = Vec::new();
+        for (relative, executable) in files {
+            let path = entry.dir().join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"content").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = if *executable { 0o755 } else { 0o644 };
+                fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            produced.push((path, *executable));
+        }
+        let files: Vec<_> = produced
+            .iter()
+            .map(|(path, executable)| crate::ProducedFile {
+                path,
+                executable: *executable,
+            })
+            .collect();
+        entry.commit(&files, None).unwrap();
+        entry.dir().to_path_buf()
+    }
+
+    fn github_jq() -> LockedToolPlatform {
+        LockedToolPlatform {
+            provider: "github".to_string(),
+            digest: "sha256:abc".to_string(),
+            source: serde_json::json!({
+                "type": "github",
+                "repo": "jqlang/jq",
+                "tag": "jq-1.7.1",
+                "asset": "jq",
+            }),
+            size: None,
+            dependencies: vec![],
+        }
+    }
+
     #[test]
     fn test_validate_missing_activation_is_allowed() {
         let platform_key = current_platform_key();
@@ -363,12 +420,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let lockfile_path = temp.path().join("cuenv.lock");
         let cache_dir = temp.path().join("cache");
-        let bin_dir = cache_dir
-            .join("github")
-            .join("jq")
-            .join("1.7.1")
-            .join("bin");
-        fs::create_dir_all(&bin_dir).unwrap();
+        let bin_dir = fetched(
+            &cache_dir,
+            ("jq", "1.7.1"),
+            &github_jq(),
+            &[("bin/jq", true)],
+        )
+        .join("bin");
 
         let options =
             ToolActivationResolveOptions::new(&lockfile, &lockfile_path).with_cache_dir(cache_dir);
@@ -382,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn test_collect_discovers_oci_digest_dirs() {
+    fn test_collect_discovers_only_this_images_cache_entry() {
         let platform_key = current_platform_key();
         let mut lockfile = Lockfile::new();
         lockfile.tools.insert(
@@ -409,13 +467,28 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let lockfile_path = temp.path().join("cuenv.lock");
         let cache_dir = temp.path().join("cache");
-        // OCI provider layout: <cache>/oci/<sanitized_digest>/<binary>
-        let digest_dir = cache_dir.join("oci").join("sha256_0123abcd");
-        fs::create_dir_all(&digest_dir).unwrap();
-        fs::write(digest_dir.join("mytool"), b"#!/bin/sh\n").unwrap();
-        // A digest directory without the binary must not be picked up.
-        let empty_digest_dir = cache_dir.join("oci").join("sha256_ffff");
-        fs::create_dir_all(&empty_digest_dir).unwrap();
+        let locked = lockfile.tools["mytool"].platforms[&current_platform_key()].clone();
+        let digest_dir = fetched(
+            &cache_dir,
+            ("mytool", "0.18.0"),
+            &locked,
+            &[("mytool", true)],
+        );
+        // The same binary name pulled from another image is not this tool.
+        let other = LockedToolPlatform {
+            source: serde_json::json!({
+                "type": "oci",
+                "image": "ghcr.io/someone-else/mytool:0.18.0",
+                "path": "/usr/local/bin/mytool",
+            }),
+            ..locked
+        };
+        fetched(
+            &cache_dir,
+            ("mytool", "0.18.0"),
+            &other,
+            &[("mytool", true)],
+        );
 
         let options =
             ToolActivationResolveOptions::new(&lockfile, &lockfile_path).with_cache_dir(cache_dir);
@@ -448,15 +521,23 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let lockfile_path = temp.path().join("cuenv.lock");
         let cache_dir = temp.path().join("cache");
-        let tool_dir = cache_dir.join("url").join("mytool").join("1.2.3");
+        let locked = lockfile.tools["mytool"].platforms[&current_platform_key()].clone();
+        let tool_dir = fetched(
+            &cache_dir,
+            ("mytool", "1.2.3"),
+            &locked,
+            &[
+                ("bin/mytool", true),
+                ("mytool", true),
+                ("lib/libmytool.so", false),
+                ("include/mytool.h", false),
+                ("lib/pkgconfig/mytool.pc", false),
+            ],
+        );
         let bin_dir = tool_dir.join("bin");
         let lib_dir = tool_dir.join("lib");
         let include_dir = tool_dir.join("include");
         let pkgconfig_dir = lib_dir.join("pkgconfig");
-        for dir in [&bin_dir, &pkgconfig_dir, &include_dir] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        fs::write(tool_dir.join("mytool"), "").unwrap();
 
         let options =
             ToolActivationResolveOptions::new(&lockfile, &lockfile_path).with_cache_dir(cache_dir);
@@ -522,12 +603,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let lockfile_path = temp.path().join("cuenv.lock");
         let cache_dir = temp.path().join("cache");
-        let bin_dir = cache_dir
-            .join("github")
-            .join("jq")
-            .join("1.7.1")
-            .join("bin");
-        fs::create_dir_all(&bin_dir).unwrap();
+        let bin_dir = fetched(
+            &cache_dir,
+            ("jq", "1.7.1"),
+            &github_jq(),
+            &[("bin/jq", true)],
+        )
+        .join("bin");
 
         let options =
             ToolActivationResolveOptions::new(&lockfile, &lockfile_path).with_cache_dir(cache_dir);
@@ -546,6 +628,7 @@ mod tests {
     fn test_resolve_tool_activation_includes_file_env_exports() {
         let platform = Platform::current();
         let platform_key = platform.to_string();
+        let platform_key_for_test = platform_key.clone();
         let mut lockfile = Lockfile::new();
         lockfile.tools.insert(
             "foundationdb".to_string(),
@@ -579,22 +662,24 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let lockfile_path = temp.path().join("cuenv.lock");
         let cache_dir = temp.path().join("cache");
-        let tool_dir = cache_dir.join("github").join("foundationdb").join("7.3.63");
+        let locked = lockfile.tools["foundationdb"].platforms[&platform_key_for_test].clone();
+        let tool_dir = fetched(
+            &cache_dir,
+            ("foundationdb", "7.3.63"),
+            &locked,
+            &[
+                ("bin/fdbcli", true),
+                ("lib/libfdb_c.dylib", false),
+                ("files/fdb.cluster", false),
+                ("include/fdb_c.h", false),
+                ("lib/pkgconfig/foundationdb.pc", false),
+            ],
+        );
         let bin_dir = tool_dir.join("bin");
         let lib_dir = tool_dir.join("lib");
         let files_dir = tool_dir.join("files");
         let include_dir = tool_dir.join("include");
         let pkgconfig_dir = lib_dir.join("pkgconfig");
-        fs::create_dir_all(&bin_dir).unwrap();
-        fs::create_dir_all(&lib_dir).unwrap();
-        fs::create_dir_all(&files_dir).unwrap();
-        fs::create_dir_all(&include_dir).unwrap();
-        fs::create_dir_all(&pkgconfig_dir).unwrap();
-        fs::write(bin_dir.join("fdbcli"), "").unwrap();
-        fs::write(lib_dir.join("libfdb_c.dylib"), "").unwrap();
-        fs::write(files_dir.join("fdb.cluster"), "").unwrap();
-        fs::write(include_dir.join("fdb_c.h"), "").unwrap();
-        fs::write(pkgconfig_dir.join("foundationdb.pc"), "").unwrap();
 
         let options = ToolActivationResolveOptions::new(&lockfile, &lockfile_path)
             .with_platform(platform)
@@ -624,6 +709,65 @@ mod tests {
         assert!(steps.iter().any(|step| {
             step.var == "PKG_CONFIG_PATH" && step.value == pkgconfig_dir.to_string_lossy()
         }));
+    }
+
+    #[test]
+    fn test_collect_ignores_files_that_a_fetch_of_this_tool_did_not_leave() {
+        let mut lockfile = Lockfile::new();
+        lockfile.tools.insert(
+            "jq".to_string(),
+            LockedTool {
+                version: "1.7.1".to_string(),
+                platforms: BTreeMap::from([(current_platform_key(), github_jq())]),
+            },
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let lockfile_path = temp.path().join("cuenv.lock");
+        let cache_dir = temp.path().join("cache");
+
+        // A directory of the layout earlier cuenv versions used, an entry of
+        // the same name and version from another repository, and a hit whose
+        // binary lost its executable bit.
+        let old = cache_dir.join("github/jq/1.7.1/bin");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("jq"), "whatever was there").unwrap();
+        let other = LockedToolPlatform {
+            source: serde_json::json!({
+                "type": "github",
+                "repo": "someone/else",
+                "tag": "jq-1.7.1",
+                "asset": "jq",
+            }),
+            ..github_jq()
+        };
+        fetched(&cache_dir, ("jq", "1.7.1"), &other, &[("bin/jq", true)]);
+
+        let options = ToolActivationResolveOptions::new(&lockfile, &lockfile_path)
+            .with_cache_dir(cache_dir.clone());
+        let index = ToolPathIndex::collect(&options).unwrap();
+        assert!(index.all_bin_dirs.is_empty(), "{:?}", index.all_bin_dirs);
+        assert!(index.tool_bin_dirs.is_empty());
+
+        // Its own entry is found, until the binary stops being executable.
+        let entry_dir = fetched(
+            &cache_dir,
+            ("jq", "1.7.1"),
+            &github_jq(),
+            &[("bin/jq", true)],
+        );
+        let index = ToolPathIndex::collect(&options).unwrap();
+        assert_eq!(index.all_bin_dirs, vec![entry_dir.join("bin")]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                entry_dir.join("bin/jq"),
+                std::fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+            let index = ToolPathIndex::collect(&options).unwrap();
+            assert_eq!(index.all_bin_dirs, [] as [std::path::PathBuf; 0]);
+        }
     }
 
     #[test]

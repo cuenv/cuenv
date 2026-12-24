@@ -438,8 +438,7 @@ cuenv down --path examples/services-readiness --package examples
 ```
 
 Service-to-service dependencies and task `dependsOn` are honored. Image
-dependencies are recognized but image execution backends are still being wired
-in. See [status](/reference/schema/status/).
+dependencies are built with Docker before services start. See [status](/reference/schema/status/).
 
 ## Infrastructure
 

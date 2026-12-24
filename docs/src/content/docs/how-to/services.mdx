@@ -6,7 +6,7 @@ description: Declare your dev stack once and let cuenv supervise it with readine
 You already declare your environment and tasks in CUE. Services are the missing third piece: the long-running processes you actually develop against — Postgres, an API, a worker. Declare them once and `cuenv up` brings the whole stack online in dependency order, waits for each process to become *ready* (not just *started*), tails the logs, and tears everything down cleanly on `Ctrl+C`. No `docker-compose.yml` drifting away from your real config, no hand-rolled `wait-for-it.sh` — the same typed configuration that powers `cuenv exec` and `cuenv task` also powers your dev stack.
 
 :::note[Status: partial]
-Services are a **partial** feature. `cuenv up`, `ps`, `down`, `restart`, and `logs --follow` work today over persisted session state, and readiness probes, restart policies, file watching, and shutdown control are all live. Image-backed `dependsOn` entries are skipped with a warning (container execution is not yet implemented); task-backed entries run before service startup. Always check [Schema status](/reference/schema/status/) before relying on a capability.
+Services are a **partial** feature. `cuenv up`, `ps`, `down`, `restart`, and `logs --follow` work today over persisted session state, and readiness probes, restart policies, file watching, and shutdown control are all live. Task-backed `dependsOn` entries run, and image-backed ones are built with Docker (as `cuenv build` does), before service startup. Always check [Schema status](/reference/schema/status/) before relying on a capability.
 :::
 
 ## A minimal working example
@@ -126,13 +126,17 @@ cuenv restart log --path examples/services-readiness --package examples
 cuenv down --path examples/services-readiness --package examples
 ```
 
-`cuenv down` signals the running supervisor to shut down gracefully. Omit service names to stop the whole session; name services to stop just those. Pressing `Ctrl+C` in the `cuenv up` terminal does the same thing for the entire session.
+`cuenv down` asks the running controller to shut down gracefully and waits, up to ten seconds, for it to acknowledge. Omit service names to stop the whole session; name services to stop just those. Pressing `Ctrl+C` in the `cuenv up` terminal does the same thing for the entire session.
 
-On Unix, a persisted controller PID of `0` or one that cannot be represented as
-a positive platform PID is corrupt session metadata. A whole-session `cuenv down`
-reports the error without signalling, and `cuenv up` leaves the session directory
-in place for inspection.
-A confirmed stale controller can still be replaced by a new session.
+The request is a file in the session's control directory, addressed to the controller it was written for (its PID and start time). `cuenv down` sends no signal to a process id read from disk. If the session has been replaced by a newer controller in the meantime, that controller discards the request and `cuenv down` reports that nothing acknowledged it.
+
+A persisted controller PID of `0`, or one that cannot be represented as
+a positive platform PID, is corrupt session metadata. A whole-session `cuenv down`
+reports the error, and `cuenv up` leaves the session directory
+in place for inspection. If the session lock cannot be probed, `cuenv down` stops with an error
+instead of guessing. A confirmed stale controller can still be replaced by a new session.
+
+Service names become file names in the session directory (state, logs and control requests). A name holding anything but ASCII letters, digits, `_` and `-` is stored with `%XX` escapes, so a name with a slash or `..` stays inside the session. Names that differ only by case would share a file on a case-insensitive file system, so `cuenv up` refuses them.
 
 A running `cuenv up` owns its session through an exclusive lock on
 `.cuenv/run/<project>.lock`, which the operating system releases when the
@@ -170,6 +174,8 @@ by a context is absent there.
 ## Readiness probes
 
 A service is not "up" until it is *ready*. The `readiness` block tells cuenv how to decide. There is one probe per service in v1, chosen by `kind`. The probe runs repeatedly until it succeeds or the timeout elapses.
+
+The timeout is one deadline for the whole wait: it covers `initialDelay`, every attempt and the pauses between them. A check that is still running at the deadline is cancelled (a `command` probe's process is killed), so a slow success never makes a service ready after its time was up. The service's own `timeout` caps the probe's, and the shorter of the two applies. Ctrl-C, `cuenv down` and an exit of the service itself end the wait at once.
 
 The first four kinds share these timing fields (defaults shown): `interval` (`500ms`) between attempts, `timeout` (`60s`) before the service is considered failed, and `initialDelay` (`0s`) before the first attempt.
 
@@ -341,7 +347,9 @@ cuenv captures a service's output, so a program would normally drop its colour. 
   }
   ```
 
-- **Image dependencies** are recognized in the dependency plan, but **fail fast today**. If a selected service depends on a `#ContainerImage`, `cuenv up` aborts before running any task roots with an error explaining that image execution backends are not yet wired into service startup. This is intentional — it avoids build side effects that cannot be consumed. Track progress on [Schema status](/reference/schema/status/).
+- **Image dependencies** are built with Docker, as `cuenv build` builds them, after the tasks they and the services depend on have run and before any service starts; an image's own image dependencies are built first. A build that fails stops `cuenv up`.
+- **Names.** `dependsOn: [tasks.prepare]` and `dependsOn: [services.prepare]` are different nodes. The reference says which one, and a service of the same name never stands in for a task.
+- **Exit status.** If a service dies after `cuenv up` has reported everything ready, `cuenv up` stops the rest and exits with an error naming the service. An exit requested by the operator (Ctrl-C, `cuenv down`) is not a failure.
 
 ## Troubleshooting and where to go next
 
@@ -349,7 +357,7 @@ cuenv captures a service's output, so a program would normally drop its colour. 
 
 **"Cannot follow logs" / "no active session".** `cuenv logs -f`, `cuenv restart`, and `cuenv down` all require a live `cuenv up` session. Start `cuenv up` in one terminal first, then run these from a second terminal in the same project directory so they find the session state under `.cuenv/run/<project>/`.
 
-**Image dependency error on `up`.** As above, image-backed `dependsOn` fails fast by design. Until backends land, build images separately with [`cuenv build`](/reference/cli/#cuenv-build) and reference the resulting process directly.
+**Image dependency error on `up`.** An image that cannot be built stops `cuenv up` with the build's own error. Run [`cuenv build <image>`](/reference/cli/#cuenv-build) to see the same build alone.
 
 Next steps:
 

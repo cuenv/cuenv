@@ -36,6 +36,7 @@ use super::action::{MigrateRequest, MigrationDirection, MigrationScope, SourceUp
 use super::dispatch::CommandContext;
 
 use super::holder;
+use super::interrupts::Progress;
 use super::output::{MigratedTenant, MigrationReport};
 
 use crate::cli::CliError;
@@ -139,6 +140,13 @@ pub(super) async fn migrate(
         },
     )
     .await?;
+    // Nothing has changed yet, so a signal that arrived during the checks
+    // above stops here. From the first write the command runs to its end:
+    // a tenant is never cut in the middle of its fence, copy and commit, and
+    // a signal is acted on between tenants.
+    context.interrupts.check()?;
+    let settling = context.interrupts.settling("state migrate");
+    let rerun = context.invocation.command("state migrate");
     if run.request.source_upgrade == SourceUpgrade::Allow {
         context.store.migrate().await.map_err(fail)?;
     }
@@ -183,6 +191,12 @@ pub(super) async fn migrate(
                 }
             }
             for tenant in &tenants {
+                context.interrupts.check_between(&Progress {
+                    operation: "state migrate",
+                    done: report.tenants.len(),
+                    total: tenants.len(),
+                    rerun: &rerun,
+                })?;
                 let evidence = forward(
                     context,
                     run,
@@ -239,6 +253,12 @@ pub(super) async fn migrate(
                 if found.status == ROLLED_BACK {
                     continue;
                 }
+                context.interrupts.check_between(&Progress {
+                    operation: "state migrate",
+                    done: report.tenants.len(),
+                    total: tenants.len(),
+                    rerun: &rerun,
+                })?;
                 rollback(
                     context,
                     run,
@@ -283,7 +303,7 @@ pub(super) async fn migrate(
         }
     }
     context.output.migrated(&report);
-    Ok(())
+    settling.finish(context.invocation)
 }
 
 /// Reserve enough manifest revisions for all writes before changing either store.

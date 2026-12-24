@@ -318,8 +318,13 @@ pub(super) fn evaluate(request: TargetRequest<'_>) -> Result<Target, CliError> {
         NameCheck::TargetOnly => {}
     }
 
-    let module_path = cuenv_infrastructure::read_module_path(&module.root)
-        .map_err(|error| super::failure(&error, &Invocation::default()))?;
+    // The path the module file declares, read by the parser the evaluation
+    // itself used. State is keyed by it, so a line search that read a different
+    // `module:` (one in `custom` metadata, above the real one) would silently
+    // select another tenant and show no state.
+    let module_path = cuengine::module_declaration(&module.root)
+        .map_err(|error| CliError::config(error.to_string()))?
+        .path;
     let unselected_tenant = TenantKey::try_new(&module_path, &project.name)
         .map_err(|error| super::failure(&error, &Invocation::default()))?;
     let tenant = if let Some(name) = request.environment {

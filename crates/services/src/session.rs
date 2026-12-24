@@ -6,6 +6,7 @@
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -74,8 +75,8 @@ pub struct SessionManager {
 /// Result of asking a persisted service session to shut down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShutdownRequestOutcome {
-    /// The controller was still running and received the shutdown signal.
-    Signaled {
+    /// The controller held the session and acknowledged the request.
+    Acknowledged {
         /// PID of the `cuenv up` controller process.
         controller_pid: u32,
     },
@@ -199,24 +200,112 @@ impl SessionManager {
         self.info().is_ok() && controller_holds_lock(&self.root)
     }
 
-    /// Request graceful shutdown of the session controller.
+    /// Request graceful shutdown of the session controller and wait for it
+    /// to acknowledge.
+    ///
+    /// The request is a marker in the session's control directory naming the
+    /// controller it is for (its PID and start time), which the controller
+    /// consumes. No signal is sent to a process id read from disk: that id
+    /// can be reused by an unrelated process, or by a newer controller,
+    /// between reading it and acting on it. A marker for a controller that
+    /// has since been replaced is discarded by its successor, so the worst
+    /// outcome of that race is a request nobody acknowledges.
     ///
     /// # Errors
     ///
-    /// Returns an error if session metadata cannot be read or the controller
-    /// process cannot be signalled.
+    /// Returns an error if session metadata cannot be read, whether a
+    /// controller holds the session cannot be determined, the marker cannot
+    /// be written, or the controller does not acknowledge in time.
     pub fn request_shutdown(&self) -> crate::Result<ShutdownRequestOutcome> {
+        self.request_shutdown_within(SHUTDOWN_ACKNOWLEDGEMENT_TIMEOUT)
+    }
+
+    /// [`Self::request_shutdown`] with a chosen acknowledgement deadline.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::request_shutdown`].
+    pub fn request_shutdown_within(
+        &self,
+        acknowledgement: Duration,
+    ) -> crate::Result<ShutdownRequestOutcome> {
         let info = self.info()?;
-        if !controller_holds_lock(&self.root) {
-            return Ok(ShutdownRequestOutcome::Stale {
-                controller_pid: info.controller_pid,
-            });
+        match probe_controller_lock(&self.root) {
+            LockProbe::Free => {
+                return Ok(ShutdownRequestOutcome::Stale {
+                    controller_pid: info.controller_pid,
+                });
+            }
+            LockProbe::Unknown(error) => {
+                return Err(crate::Error::Session {
+                    message: format!(
+                        "cannot tell whether the controller of this session is running: {error}"
+                    ),
+                    help: Some("No shutdown was requested. Check `cuenv ps`.".into()),
+                });
+            }
+            LockProbe::Held => {}
         }
 
-        signal_controller_shutdown(info.controller_pid)?;
-        Ok(ShutdownRequestOutcome::Signaled {
-            controller_pid: info.controller_pid,
-        })
+        let path = self.shutdown_request_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let request = serde_json::to_string(&ShutdownRequest::for_session(&info))
+            .map_err(|e| crate::Error::session(format!("serialize failed: {e}")))?;
+        fs::write(&path, request)?;
+
+        let deadline = Instant::now() + acknowledgement;
+        loop {
+            if !path.exists() {
+                return Ok(ShutdownRequestOutcome::Acknowledged {
+                    controller_pid: info.controller_pid,
+                });
+            }
+            if Instant::now() >= deadline {
+                // Leave no request behind that a later controller could mistake
+                // for its own.
+                let _ = fs::remove_file(&path);
+                return Err(crate::Error::Session {
+                    message: format!(
+                        "the controller (PID {}) did not acknowledge the shutdown request",
+                        info.controller_pid
+                    ),
+                    help: Some(
+                        "It may be busy or hung. Stop it from its terminal; nothing was signalled."
+                            .into(),
+                    ),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Consume a queued whole-session shutdown request addressed to this
+    /// controller. A request addressed to another controller is discarded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request exists but cannot be read or removed.
+    pub fn take_shutdown_request(&self) -> crate::Result<bool> {
+        let path = self.shutdown_request_path();
+        let data = match fs::read_to_string(&path) {
+            Ok(data) => data,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let mine = ShutdownRequest::for_session(&self.info()?);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            // Someone else consumed it first.
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+        Ok(serde_json::from_str::<ShutdownRequest>(&data).is_ok_and(|request| request == mine))
+    }
+
+    fn shutdown_request_path(&self) -> PathBuf {
+        self.root.join("control").join("shutdown.request")
     }
 
     /// Queue a restart request for a running service supervisor.
@@ -261,7 +350,10 @@ impl SessionManager {
     ///
     /// Returns an error if the state file can't be written.
     pub fn update_service(&self, state: &ServiceState) -> crate::Result<()> {
-        let path = self.root.join("state").join(format!("{}.json", state.name));
+        let path = self
+            .root
+            .join("state")
+            .join(format!("{}.json", path_component(&state.name)));
         let json = serde_json::to_string_pretty(state)
             .map_err(|e| crate::Error::session(format!("serialize failed: {e}")))?;
         fs::write(path, json)?;
@@ -274,7 +366,10 @@ impl SessionManager {
     ///
     /// Returns an error if the state file can't be read or parsed.
     pub fn read_service(&self, name: &str) -> crate::Result<ServiceState> {
-        let path = self.root.join("state").join(format!("{name}.json"));
+        let path = self
+            .root
+            .join("state")
+            .join(format!("{}.json", path_component(name)));
         let data = fs::read_to_string(&path)?;
         serde_json::from_str(&data)
             .map_err(|e| crate::Error::session(format!("failed to parse state for {name}: {e}")))
@@ -312,7 +407,7 @@ impl SessionManager {
     /// Returns an error if the log file can't be written.
     pub fn append_log(&self, name: &str, line: &str) -> crate::Result<()> {
         use std::io::Write;
-        let path = self.root.join("logs").join(format!("{name}.log"));
+        let path = self.log_path(name);
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -324,7 +419,9 @@ impl SessionManager {
     /// Get the log file path for a service.
     #[must_use]
     pub fn log_path(&self, name: &str) -> PathBuf {
-        self.root.join("logs").join(format!("{name}.log"))
+        self.root
+            .join("logs")
+            .join(format!("{}.log", path_component(name)))
     }
 
     /// Get the session root directory.
@@ -395,7 +492,7 @@ impl SessionManager {
 
     fn control_request_path(&self, request: ServiceControlRequest, name: &str) -> PathBuf {
         self.control_request_dir(request)
-            .join(format!("{name}.request"))
+            .join(format!("{}.request", path_component(name)))
     }
 }
 
@@ -428,65 +525,85 @@ fn open_lock_file(path: &Path) -> crate::Result<File> {
         .open(path)?)
 }
 
-/// Whether some process holds the ownership lock of the session in `root`.
-///
-/// A probe that cannot say counts as held: removing a live controller's
-/// session is worse than keeping a stale one.
-fn controller_holds_lock(root: &Path) -> bool {
+/// What probing a session's ownership lock found.
+enum LockProbe {
+    /// Nobody holds it: the session is left over from a controller that exited.
+    Free,
+    /// A controller holds it.
+    Held,
+    /// The probe could not say. Neither conclusion is safe to act on.
+    Unknown(std::io::Error),
+}
+
+/// Probe the ownership lock of the session in `root`.
+fn probe_controller_lock(root: &Path) -> LockProbe {
     let file = match File::options().read(true).write(true).open(lock_path(root)) {
         Ok(file) => file,
-        Err(error) => return error.kind() != ErrorKind::NotFound,
+        Err(error) if error.kind() == ErrorKind::NotFound => return LockProbe::Free,
+        Err(error) => return LockProbe::Unknown(error),
     };
     match file.try_lock() {
         Ok(()) => {
             // The probe took the lock: nobody else holds it.
             let _ = file.unlock();
-            false
+            LockProbe::Free
         }
-        Err(TryLockError::WouldBlock | TryLockError::Error(_)) => true,
+        Err(TryLockError::WouldBlock) => LockProbe::Held,
+        Err(TryLockError::Error(error)) => LockProbe::Unknown(error),
     }
 }
 
-fn signal_controller_shutdown(pid: u32) -> crate::Result<()> {
-    if pid == 0 {
-        return Err(crate::Error::session("invalid controller PID 0"));
-    }
+/// Whether some process holds the ownership lock of the session in `root`.
+///
+/// A probe that cannot say counts as held: removing a live controller's
+/// session is worse than keeping a stale one.
+fn controller_holds_lock(root: &Path) -> bool {
+    !matches!(probe_controller_lock(root), LockProbe::Free)
+}
 
-    #[cfg(unix)]
-    {
-        let raw_pid = i32::try_from(pid).map_err(|_| crate::Error::Session {
-            message: format!("controller PID {pid} does not fit platform pid_t"),
-            help: None,
-        })?;
+/// How long `cuenv down` waits for a controller to take a shutdown request.
+const SHUTDOWN_ACKNOWLEDGEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 
-        #[expect(
-            unsafe_code,
-            reason = "Sending SIGINT to the recorded controller PID requests graceful shutdown"
-        )]
-        // SAFETY: kill takes integer arguments and touches no Rust memory;
-        // raw_pid is positive and fits the platform PID type.
-        let result = unsafe { libc::kill(raw_pid, libc::SIGINT) };
+/// A whole-session shutdown request, addressed to one controller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ShutdownRequest {
+    controller_pid: u32,
+    started_at: DateTime<Utc>,
+}
 
-        if result == 0 {
-            Ok(())
-        } else {
-            Err(crate::Error::Session {
-                message: format!(
-                    "failed to signal controller PID {pid}: {}",
-                    std::io::Error::last_os_error()
-                ),
-                help: Some("Check `cuenv ps` or remove the stale .cuenv/run session".into()),
-            })
+impl ShutdownRequest {
+    fn for_session(info: &SessionInfo) -> Self {
+        Self {
+            controller_pid: info.controller_pid,
+            started_at: info.started_at,
         }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        Err(crate::Error::Session {
-            message: "service shutdown signalling is not supported on this platform".to_string(),
-            help: None,
-        })
+}
+
+/// A service name as one safe file name component.
+///
+/// Service names are map keys of the project's CUE and may hold anything.
+/// Joined into a path as they are, a separator, `..` or a leading dot would
+/// reach outside the session directory or another service's files. Anything
+/// but ASCII letters, digits, `_` and `-` is written `%XX` per byte (and `.`
+/// too, so no name is `.` or `..` or starts a hidden file), which cannot
+/// collide: `%` itself is encoded. Names that differ only by case still
+/// share a file on a case-insensitive file system; the controller refuses
+/// to start them (see `build_service_graph`).
+fn path_component(name: &str) -> String {
+    use std::fmt::Write as _;
+    let mut encoded = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
     }
+    if encoded.is_empty() {
+        encoded.push('%');
+    }
+    encoded
 }
 
 #[cfg(test)]
@@ -711,54 +828,6 @@ mod tests {
         assert_eq!(fs::read_to_string(path).unwrap(), metadata);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn zero_controller_pid_cannot_signal_process_group() {
-        use std::os::unix::process::CommandExt;
-
-        const CHILD_MARKER: &str = "CUENV_TEST_ZERO_CONTROLLER_PID_CHILD";
-        if std::env::var_os(CHILD_MARKER).is_some() {
-            // SAFETY: getpgrp has no arguments and does not access Rust memory.
-            #[expect(unsafe_code, reason = "verifying the test subprocess process group")]
-            let process_group = unsafe { libc::getpgrp() };
-            assert_eq!(
-                process_group,
-                i32::try_from(std::process::id()).unwrap(),
-                "the signalling regression must run in an isolated process group"
-            );
-
-            let dir = tempfile::tempdir().unwrap();
-            let session = SessionManager::create(dir.path(), "test-project").unwrap();
-            overwrite_controller_pid(&session, 0);
-            let loaded = SessionManager::load(dir.path()).expect("load session directory");
-
-            let error = loaded
-                .request_shutdown()
-                .expect_err("zero controller PID must be rejected");
-            assert!(error.to_string().contains("corrupt session.json"));
-            assert!(loaded.root().join("session.json").exists());
-            assert!(signal_controller_shutdown(0).is_err());
-            assert!(signal_controller_shutdown(u32::MAX).is_err());
-            return;
-        }
-
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--exact")
-            .arg("session::tests::zero_controller_pid_cannot_signal_process_group")
-            .arg("--nocapture")
-            .env(CHILD_MARKER, "1")
-            .process_group(0)
-            .output()
-            .expect("run isolated signalling regression");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "isolated signalling regression failed: {stdout}\n{stderr}"
-        );
-        assert!(stdout.contains("running 1 test"), "{stdout}\n{stderr}");
-    }
-
     #[test]
     fn test_service_restart_request_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
@@ -781,5 +850,170 @@ mod tests {
         session.request_service_stop("db").unwrap();
         assert!(session.take_service_stop_request("db").unwrap());
         assert!(!session.take_service_stop_request("db").unwrap());
+    }
+
+    #[test]
+    fn service_names_are_one_safe_path_component() {
+        for name in [
+            "api",
+            "API",
+            "a/b",
+            "../x",
+            "..",
+            ".",
+            ".hidden",
+            "a\\b",
+            "/etc/passwd",
+            "a%2Fb",
+            "caf\u{e9}",
+            "",
+            "with space",
+            "nul\0byte",
+        ] {
+            let component = path_component(name);
+            assert!(!component.is_empty(), "{name:?}");
+            assert!(
+                component
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'%')),
+                "{name:?} encoded as {component:?}"
+            );
+            assert!(!component.starts_with('.'), "{name:?}");
+        }
+        // Distinct names stay distinct, including the encoding's own marker.
+        let names = ["a/b", "a%2Fb", "a%2fb", "ab", "a_b", "a-b", "%", ""];
+        let encoded: std::collections::HashSet<_> =
+            names.iter().map(|name| path_component(name)).collect();
+        assert_eq!(encoded.len(), names.len());
+        // Ordinary names read as they are.
+        assert_eq!(path_component("api-server_2"), "api-server_2");
+    }
+
+    #[test]
+    fn a_path_like_service_name_stays_inside_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionManager::create(dir.path(), "test-project").unwrap();
+        for name in ["a/b", "../../escaped", "/abs", ".."] {
+            session.append_log(name, "line").unwrap();
+            session
+                .update_service(&state_named(name, ServiceLifecycle::Ready))
+                .unwrap();
+            session.request_service_stop(name).unwrap();
+            assert!(session.take_service_stop_request(name).unwrap());
+            assert!(
+                session
+                    .log_path(name)
+                    .starts_with(session.root().join("logs"))
+            );
+            assert_eq!(session.read_service(name).unwrap().name, name);
+        }
+        assert_eq!(session.list_services().unwrap().len(), 4);
+        // Nothing was created outside the session directory.
+        let run = session.root().parent().unwrap();
+        let escaped: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .chain(fs::read_dir(run).unwrap())
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("escaped") || name == "abs")
+            .collect();
+        assert!(escaped.is_empty(), "{escaped:?}");
+    }
+
+    fn state_named(name: &str, lifecycle: ServiceLifecycle) -> ServiceState {
+        ServiceState {
+            name: name.to_string(),
+            lifecycle,
+            pid: None,
+            started_at: None,
+            ready_at: None,
+            restarts: 0,
+            exit_code: None,
+            error: None,
+            ports: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn shutdown_is_a_request_the_controller_consumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let controller = SessionManager::create(dir.path(), "test-project").unwrap();
+        assert!(!controller.take_shutdown_request().unwrap());
+
+        let viewer = SessionManager::load(dir.path()).unwrap();
+        let acknowledged = std::thread::scope(|scope| {
+            let request = scope.spawn(|| viewer.request_shutdown_within(Duration::from_secs(10)));
+            while !controller.take_shutdown_request().unwrap() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            request.join().unwrap()
+        });
+        assert_eq!(
+            acknowledged.unwrap(),
+            ShutdownRequestOutcome::Acknowledged {
+                controller_pid: std::process::id()
+            }
+        );
+        assert!(!controller.take_shutdown_request().unwrap());
+    }
+
+    #[test]
+    fn an_unacknowledged_shutdown_is_an_error_and_leaves_no_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let controller = SessionManager::create(dir.path(), "test-project").unwrap();
+        let viewer = SessionManager::load(dir.path()).unwrap();
+
+        let error = viewer
+            .request_shutdown_within(Duration::from_millis(100))
+            .expect_err("nobody consumed the request");
+        assert!(error.to_string().contains("did not acknowledge"));
+        assert!(!controller.take_shutdown_request().unwrap());
+    }
+
+    #[test]
+    fn a_shutdown_request_for_another_controller_is_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let controller = SessionManager::create(dir.path(), "test-project").unwrap();
+        let mut info = controller.info().unwrap();
+        info.started_at -= chrono::Duration::seconds(60);
+        let request = serde_json::to_string(&ShutdownRequest::for_session(&info)).unwrap();
+        fs::write(controller.shutdown_request_path(), request).unwrap();
+        assert!(!controller.take_shutdown_request().unwrap());
+        assert!(!controller.shutdown_request_path().exists());
+
+        fs::write(controller.shutdown_request_path(), "not json").unwrap();
+        assert!(!controller.take_shutdown_request().unwrap());
+        assert!(!controller.shutdown_request_path().exists());
+    }
+
+    #[test]
+    fn a_stale_session_gets_no_shutdown_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let controller = SessionManager::create(dir.path(), "test-project").unwrap();
+        let viewer = SessionManager::load(dir.path()).unwrap();
+        drop(controller);
+
+        let outcome = viewer.request_shutdown().unwrap();
+        assert!(matches!(outcome, ShutdownRequestOutcome::Stale { .. }));
+        assert!(!viewer.shutdown_request_path().exists());
+    }
+
+    #[test]
+    fn a_lock_that_cannot_be_probed_is_not_taken_for_a_held_or_free_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let controller = SessionManager::create(dir.path(), "test-project").unwrap();
+        let viewer = SessionManager::load(dir.path()).unwrap();
+        // A directory where the lock file should be: opening it for writing fails
+        // with something other than "not found".
+        let lock = lock_path(controller.root());
+        drop(controller);
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+
+        let error = viewer
+            .request_shutdown()
+            .expect_err("an unreadable lock must not read as free");
+        assert!(error.to_string().contains("cannot tell whether"));
+        assert!(!viewer.shutdown_request_path().exists());
     }
 }

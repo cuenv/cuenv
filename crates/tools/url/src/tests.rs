@@ -114,3 +114,93 @@ async fn test_resolve_url_missing_url_field() {
 
     assert!(provider.resolve(&request).await.is_err());
 }
+
+// ==========================================================================
+// cache hits
+// ==========================================================================
+
+fn resolved_url(url: &str, platform: Platform) -> super::ResolvedTool {
+    super::ResolvedTool {
+        name: "tool".to_string(),
+        version: "1.0.0".to_string(),
+        platform,
+        source: ToolSource::Url {
+            url: url.to_string(),
+            extract: vec![],
+        },
+    }
+}
+
+fn fetched_like(
+    resolved: &super::ResolvedTool,
+    options: &super::ToolOptions,
+) -> std::path::PathBuf {
+    let entry = UrlToolProvider::cache_entry(resolved, options);
+    let binary = entry.dir().join("bin").join("tool");
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, b"binary").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    entry
+        .commit(
+            &[cuenv_tool_runtime::ProducedFile {
+                path: &binary,
+                executable: true,
+            }],
+            None,
+        )
+        .unwrap();
+    binary
+}
+
+#[test]
+fn a_cache_hit_needs_this_url_and_platform() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let options = super::ToolOptions::new().with_cache_dir(temp.path().to_path_buf());
+    let provider = UrlToolProvider::new();
+    let linux = Platform::new(Os::Linux, Arch::X86_64);
+    let resolved = resolved_url("https://example.com/tool-linux.tar.gz", linux.clone());
+    assert!(!provider.is_cached(&resolved, &options));
+
+    fetched_like(&resolved, &options);
+    assert!(provider.is_cached(&resolved, &options));
+
+    // The same name and version from another URL or for another platform is
+    // a different file.
+    assert!(!provider.is_cached(
+        &resolved_url("https://example.com/other.tar.gz", linux),
+        &options
+    ));
+    assert!(!provider.is_cached(
+        &resolved_url(
+            "https://example.com/tool-linux.tar.gz",
+            Platform::new(Os::Linux, Arch::Arm64)
+        ),
+        &options
+    ));
+}
+
+#[test]
+fn a_directory_or_a_dangling_link_is_not_a_cached_binary() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let options = super::ToolOptions::new().with_cache_dir(temp.path().to_path_buf());
+    let provider = UrlToolProvider::new();
+    let resolved = resolved_url(
+        "https://example.com/tool.tar.gz",
+        Platform::new(Os::Linux, Arch::X86_64),
+    );
+    let binary = fetched_like(&resolved, &options);
+
+    std::fs::remove_file(&binary).unwrap();
+    std::fs::create_dir(&binary).unwrap();
+    assert!(!provider.is_cached(&resolved, &options));
+    std::fs::remove_dir(&binary).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(temp.path().join("missing"), &binary).unwrap();
+        assert!(!provider.is_cached(&resolved, &options));
+    }
+}
