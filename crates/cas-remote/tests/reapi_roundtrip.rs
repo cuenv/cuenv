@@ -44,6 +44,11 @@ struct Store {
     seen_authorization: Mutex<Vec<String>>,
     /// Maximum batch payload advertised. 0 means "unset".
     max_batch_total_size_bytes: i64,
+    /// Digests `FindMissingBlobs` reports missing whether or not they were
+    /// asked about, to play a server that answers outside the request.
+    extra_missing: Vec<pb::Digest>,
+    /// Report every requested-and-missing digest twice.
+    repeat_missing: bool,
 }
 
 impl Store {
@@ -88,12 +93,19 @@ impl CasService for CasImpl {
     ) -> Result<Response<pb::FindMissingBlobsResponse>, Status> {
         self.0.record_auth(request.metadata())?;
         let blobs = lock(&self.0.blobs)?;
-        let missing = request
+        let mut missing: Vec<pb::Digest> = request
             .into_inner()
             .blob_digests
             .into_iter()
             .filter(|digest| !blobs.contains_key(&key(digest)))
             .collect();
+        if self.0.repeat_missing {
+            missing = missing
+                .iter()
+                .flat_map(|d| [d.clone(), d.clone()])
+                .collect();
+        }
+        missing.extend(self.0.extra_missing.iter().cloned());
         Ok(Response::new(pb::FindMissingBlobsResponse {
             missing_blob_digests: missing,
         }))
@@ -600,6 +612,39 @@ async fn find_missing_reports_only_absent_blobs() {
         .await
         .unwrap();
     assert_eq!(missing, vec![absent]);
+}
+
+#[tokio::test]
+async fn a_missing_digest_nobody_asked_about_is_a_protocol_error() {
+    let unrelated = Digest::of_bytes(b"unrelated blob");
+    let store = Store {
+        extra_missing: vec![unrelated.to_proto().unwrap()],
+        ..Store::default()
+    };
+    let server = TestServer::start(store, sha256()).await;
+    let cas = writable_cas(&server).await;
+
+    let error = cas
+        .find_missing(&[Digest::of_bytes(b"asked about")])
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not requested"), "{error}");
+}
+
+#[tokio::test]
+async fn a_digest_reported_missing_twice_is_a_protocol_error() {
+    let store = Store {
+        repeat_missing: true,
+        ..Store::default()
+    };
+    let server = TestServer::start(store, sha256()).await;
+    let cas = writable_cas(&server).await;
+
+    let error = cas
+        .find_missing(&[Digest::of_bytes(b"asked about")])
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("more than once"), "{error}");
 }
 
 #[tokio::test]

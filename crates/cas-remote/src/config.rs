@@ -300,16 +300,35 @@ impl RemoteConfig {
             // credentials in the clear or fails a handshake with a confusing
             // error. Make the user say which they meant.
             None => {
-                return Err(Error::config(format!(
-                    "remote cache endpoint '{endpoint}' has no scheme: \
-                     prefix it with grpcs:// (TLS) or grpc:// (plaintext)"
-                )));
+                return Err(Error::config(
+                    "remote cache endpoint has no scheme: \
+                     prefix it with grpcs:// (TLS) or grpc:// (plaintext)",
+                ));
             }
         };
 
-        rewritten
-            .parse()
-            .map_err(|e| Error::config(format!("invalid remote cache endpoint '{endpoint}': {e}")))
+        // Neither the parse error nor the endpoint is quoted below: an endpoint
+        // may carry credentials, and a rejected one must not echo them.
+        let uri: tonic::transport::Uri = rewritten.parse().map_err(|_| {
+            Error::config(format!(
+                "invalid remote cache endpoint {}",
+                display_endpoint(endpoint)
+            ))
+        })?;
+        if uri
+            .authority()
+            .is_some_and(|authority| authority.as_str().contains('@'))
+        {
+            return Err(Error::config(
+                "remote cache endpoint must not embed credentials in the URL; use auth config",
+            ));
+        }
+        if uri.query().is_some() {
+            return Err(Error::config(
+                "remote cache endpoint must not contain a query string or fragment",
+            ));
+        }
+        Ok(uri)
     }
 
     /// The endpoint as a validated HTTP/HTTPS base URL for Bazel HTTP remote
@@ -336,16 +355,17 @@ impl RemoteConfig {
                 )));
             }
             None => {
-                return Err(Error::config(format!(
-                    "remote cache endpoint '{endpoint}' has no scheme: \
-                     prefix it with https:// (TLS) or http:// (plaintext)"
-                )));
+                return Err(Error::config(
+                    "remote cache endpoint has no scheme: \
+                     prefix it with https:// (TLS) or http:// (plaintext)",
+                ));
             }
         }
 
-        let url = reqwest::Url::parse(endpoint).map_err(|e| {
+        let url = reqwest::Url::parse(endpoint).map_err(|_| {
             Error::config(format!(
-                "invalid HTTP remote cache endpoint '{endpoint}': {e}"
+                "invalid HTTP remote cache endpoint {}",
+                display_endpoint(endpoint)
             ))
         })?;
         if !url.username().is_empty() || url.password().is_some() {
@@ -359,9 +379,7 @@ impl RemoteConfig {
             ));
         }
         if url.host_str().is_none() {
-            return Err(Error::config(format!(
-                "HTTP remote cache endpoint '{endpoint}' has no host"
-            )));
+            return Err(Error::config("HTTP remote cache endpoint has no host"));
         }
         Ok(url)
     }
@@ -374,6 +392,30 @@ impl RemoteConfig {
     pub fn is_tls(&self) -> Result<bool> {
         Ok(self.uri()?.scheme_str() == Some("https"))
     }
+}
+
+/// An endpoint as it may appear in a status line, event or log.
+///
+/// Only scheme, host and port are kept. Credentials in the authority, the
+/// path, the query string and the fragment are dropped, and a text that is
+/// not a URL at all is not repeated.
+#[must_use]
+pub fn display_endpoint(endpoint: &str) -> String {
+    let Some((scheme, rest)) = endpoint.trim().split_once("://") else {
+        return "<endpoint without a scheme>".to_string();
+    };
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+')
+    {
+        return "<unrecognised endpoint>".to_string();
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    format!("{scheme}://{host}")
 }
 
 #[cfg(test)]
