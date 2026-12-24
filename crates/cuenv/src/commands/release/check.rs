@@ -202,8 +202,24 @@ fn check_versions(root: &Path, version: &str) -> cuenv_core::Result<Vec<Finding>
         packages: &workspace_packages,
         version,
     };
-    for lock in cargo_locks(root) {
-        findings.extend(check_lock(&pins, &lock)?);
+    let locks = cargo_locks(root);
+    if !locks.contains(&root.join("Cargo.lock")) {
+        findings.push(Finding::fail(
+            "Cargo.lock",
+            "is missing, so no crate version can be checked",
+        ));
+    }
+    for lock in locks {
+        let (finding, seen) = check_lock(&pins, &lock)?;
+        // A tool's own workspace may pin none of ours; the root's lock must.
+        if seen == 0 && lock.parent() == Some(root) {
+            findings.push(Finding::fail(
+                "Cargo.lock",
+                format!("pins none of the workspace crates, expected them at {version}"),
+            ));
+        } else {
+            findings.push(finding);
+        }
     }
     Ok(findings)
 }
@@ -216,20 +232,29 @@ fn version_finding(subject: &str, found: &str, expected: &str) -> Finding {
     }
 }
 
-/// The root `Cargo.lock` and the lockfile of every app, which is its own
-/// workspace and pins the workspace crates it depends on by path.
+/// Directories that never hold a lockfile of the project's own.
+const NOT_PROJECT_DIRECTORIES: [&str; 4] = ["target", "node_modules", "dist", "cue.mod"];
+
+/// Every `Cargo.lock` of the project: the root's, and the lockfile of each
+/// independent workspace below it (an app, a fuzz harness, a tool), which pins
+/// the workspace crates it depends on by path. A workspace that is not listed
+/// anywhere is still found, so a new one cannot be left at an old version.
 pub(super) fn cargo_locks(root: &Path) -> Vec<PathBuf> {
-    let mut locks = vec![root.join("Cargo.lock")];
-    if let Ok(apps) = std::fs::read_dir(root.join("apps")) {
-        let mut app_locks: Vec<PathBuf> = apps
-            .flatten()
-            .map(|entry| entry.path().join("Cargo.lock"))
-            .filter(|lock| lock.is_file())
-            .collect();
-        app_locks.sort();
-        locks.extend(app_locks);
-    }
-    locks.retain(|lock| lock.is_file());
+    const DEEPEST_WORKSPACE: usize = 4;
+    let mut locks: Vec<PathBuf> = walkdir::WalkDir::new(root)
+        .max_depth(DEEPEST_WORKSPACE)
+        .into_iter()
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            entry.depth() == 0
+                || !(entry.file_type().is_dir()
+                    && (name.starts_with('.') || NOT_PROJECT_DIRECTORIES.contains(&name.as_ref())))
+        })
+        .flatten()
+        .filter(|entry| entry.file_type().is_file() && entry.file_name() == "Cargo.lock")
+        .map(walkdir::DirEntry::into_path)
+        .collect();
+    locks.sort();
     locks
 }
 
@@ -241,8 +266,9 @@ struct LockPins<'a> {
 }
 
 /// Checks the entries of a lockfile that are workspace crates: they have no
-/// registry source, and their version must be the release version.
-fn check_lock(pins: &LockPins<'_>, lock: &Path) -> cuenv_core::Result<Vec<Finding>> {
+/// registry source, and their version must be the release version. Returns
+/// the finding and how many such entries the lockfile holds.
+fn check_lock(pins: &LockPins<'_>, lock: &Path) -> cuenv_core::Result<(Finding, usize)> {
     let LockPins {
         root,
         packages: workspace_packages,
@@ -276,16 +302,17 @@ fn check_lock(pins: &LockPins<'_>, lock: &Path) -> cuenv_core::Result<Vec<Findin
             stale.push(format!("{name} {found}"));
         }
     }
-    if stale.is_empty() {
-        Ok(vec![Finding::pass(format!(
+    let finding = if stale.is_empty() {
+        Finding::pass(format!(
             "{label} pins {seen} workspace crate(s) at {version}"
-        ))])
+        ))
     } else {
-        Ok(vec![Finding::fail(
+        Finding::fail(
             label,
             format!("expected {version}, found {}", summarize(&stale)),
-        )])
-    }
+        )
+    };
+    Ok((finding, seen))
 }
 
 /// The first few entries of `items`, then how many more there are.
@@ -596,6 +623,52 @@ mod tests {
         assert_eq!(failed.len(), 1, "{findings:?}");
         assert_eq!(failed[0].subject, "apps/app/Cargo.lock");
         assert!(failed[0].problem.as_ref().unwrap().contains("foo 1.2.2"));
+    }
+
+    /// A lockfile of an independent workspace anywhere in the tree, not only
+    /// under `apps/`, is held to the release version.
+    #[test]
+    fn a_stale_lockfile_of_a_nested_tool_workspace_fails() {
+        let temp = workspace("1.2.3", "1.2.3", "1.2.3");
+        fs::create_dir_all(temp.path().join("tools/fuzz")).unwrap();
+        fs::write(
+            temp.path().join("tools/fuzz/Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"foo\"\nversion = \"1.2.0\"\n",
+        )
+        .unwrap();
+        let findings = check_versions(temp.path(), "1.2.3").unwrap();
+        let failed = failures(&findings);
+        assert_eq!(failed.len(), 1, "{findings:?}");
+        assert_eq!(failed[0].subject, "tools/fuzz/Cargo.lock");
+    }
+
+    #[test]
+    fn build_output_and_hidden_directories_are_not_searched_for_lockfiles() {
+        let temp = workspace("1.2.3", "1.2.3", "1.2.3");
+        for skipped in ["target/debug", ".cache/x", "node_modules/pkg"] {
+            fs::create_dir_all(temp.path().join(skipped)).unwrap();
+            fs::write(
+                temp.path().join(skipped).join("Cargo.lock"),
+                "version = 4\n\n[[package]]\nname = \"foo\"\nversion = \"0.0.1\"\n",
+            )
+            .unwrap();
+        }
+        let findings = check_versions(temp.path(), "1.2.3").unwrap();
+        assert!(failures(&findings).is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn a_missing_or_empty_root_lockfile_fails() {
+        let temp = workspace("1.2.3", "1.2.3", "1.2.3");
+        fs::write(temp.path().join("Cargo.lock"), "version = 4\n").unwrap();
+        let findings = check_versions(temp.path(), "1.2.3").unwrap();
+        assert_eq!(failures(&findings)[0].subject, "Cargo.lock", "{findings:?}");
+
+        fs::remove_file(temp.path().join("Cargo.lock")).unwrap();
+        let findings = check_versions(temp.path(), "1.2.3").unwrap();
+        let failed = failures(&findings);
+        assert_eq!(failed[0].subject, "Cargo.lock", "{findings:?}");
+        assert!(failed[0].problem.as_ref().unwrap().contains("missing"));
     }
 
     #[test]
