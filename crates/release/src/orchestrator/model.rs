@@ -36,6 +36,12 @@ pub struct OrchestratorConfig {
     /// Set, a publish uploads each bare binary as `<name>-<target>` instead of
     /// an archive from the package phase.
     pub prebuilt_dir: Option<PathBuf>,
+    /// The project root the build lookup (`target/...`) is relative to.
+    ///
+    /// Without it a build is looked for under the process's working
+    /// directory, so running from a parent directory would pair this
+    /// project's metadata with another project's bytes.
+    pub project_root: PathBuf,
 }
 
 impl OrchestratorConfig {
@@ -50,7 +56,15 @@ impl OrchestratorConfig {
             dry_run: DryRun::No,
             download_base_url: None,
             prebuilt_dir: None,
+            project_root: PathBuf::from("."),
         }
+    }
+
+    /// Sets the project root the build lookup is relative to.
+    #[must_use]
+    pub fn with_project_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.project_root = root.into();
+        self
     }
 
     /// Sets the target platforms.

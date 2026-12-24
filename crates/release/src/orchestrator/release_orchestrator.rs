@@ -65,7 +65,7 @@ impl ReleaseOrchestrator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::artifact::{PackagedArtifact, Target};
+    use crate::artifact::{ArtifactBuilder, PackagedArtifact, Target};
     use crate::backends::PublishResult;
     use cuenv_core::DryRun;
     use std::path::PathBuf;
@@ -309,9 +309,10 @@ mod tests {
         let archive_name = "test-1.0.0-linux-x86_64.tar.gz";
         let archive_path = temp.path().join(archive_name);
         std::fs::write(&archive_path, b"test content").unwrap();
+        let digest = ArtifactBuilder::compute_sha256(&archive_path).unwrap();
 
         // Create checksums file
-        let checksums_content = format!("abc123def456 {archive_name}");
+        let checksums_content = format!("{digest} {archive_name}");
         std::fs::write(temp.path().join("CHECKSUMS.txt"), checksums_content).unwrap();
 
         let config = OrchestratorConfig::new("test", "1.0.0")
@@ -323,7 +324,53 @@ mod tests {
 
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].archive_name, archive_name);
-        assert_eq!(artifacts[0].sha256, "abc123def456");
+        assert_eq!(artifacts[0].sha256, digest);
+    }
+
+    /// The manifest is checked against the archive, whatever it says: a
+    /// short string, a well-formed digest of other bytes and a digest of
+    /// nothing at all are all refused.
+    #[test]
+    fn a_checksum_that_is_not_the_archives_digest_is_refused() {
+        use tempfile::TempDir;
+        let archive_name = "test-1.0.0-linux-x86_64.tar.gz";
+        for claimed in ["abc123def456".to_string(), "0".repeat(64), "f".repeat(64)] {
+            let temp = TempDir::new().unwrap();
+            std::fs::write(temp.path().join(archive_name), b"test content").unwrap();
+            std::fs::write(
+                temp.path().join("CHECKSUMS.txt"),
+                format!("{claimed} {archive_name}"),
+            )
+            .unwrap();
+            let config = OrchestratorConfig::new("test", "1.0.0")
+                .with_output_dir(temp.path().to_path_buf())
+                .with_targets(vec![Target::LinuxX64]);
+
+            let error = ReleaseOrchestrator::new(config)
+                .load_existing_artifacts()
+                .unwrap_err();
+
+            assert!(error.to_string().contains("hashes to"), "{error}");
+        }
+    }
+
+    /// Two projects with a build of the same name: the one the orchestrator
+    /// is rooted at is the one it packages.
+    #[test]
+    fn a_build_is_found_under_the_project_root_not_the_working_directory() {
+        use tempfile::TempDir;
+        let temp = TempDir::new().unwrap();
+        let release_dir = temp.path().join("project/target/release");
+        std::fs::create_dir_all(&release_dir).unwrap();
+        std::fs::write(release_dir.join("test"), b"bytes").unwrap();
+
+        let config =
+            OrchestratorConfig::new("test", "1.0.0").with_project_root(temp.path().join("project"));
+        let found = ReleaseOrchestrator::new(config)
+            .find_binary_for_target(Target::LinuxX64)
+            .unwrap();
+
+        assert_eq!(found, release_dir.join("test"));
     }
 
     #[test]

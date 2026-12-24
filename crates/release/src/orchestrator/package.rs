@@ -73,7 +73,10 @@ impl ReleaseOrchestrator {
     /// Finds the binary for a given target.
     pub(super) fn find_binary_for_target(&self, target: Target) -> Result<PathBuf> {
         // Standard Rust target directory structure
-        let target_dir = PathBuf::from("target")
+        let target_dir = self
+            .config
+            .project_root
+            .join("target")
             .join(target.rust_triple())
             .join("release")
             .join(&self.config.name);
@@ -83,7 +86,10 @@ impl ReleaseOrchestrator {
         }
 
         // Try without target triple (native build)
-        let native_path = PathBuf::from("target")
+        let native_path = self
+            .config
+            .project_root
+            .join("target")
             .join("release")
             .join(&self.config.name);
 
@@ -270,13 +276,20 @@ impl ReleaseOrchestrator {
             .config
             .output_dir
             .join(format!("{archive_name}.sha256"));
-        // Publishers (e.g. the Homebrew formula) embed this digest, so hash
-        // the archive when CHECKSUMS.txt has no entry rather than publishing
-        // a placeholder.
-        let sha256 = match checksums.get(&archive_name) {
-            Some(sha256) => sha256.clone(),
-            None => ArtifactBuilder::compute_sha256(&archive_path)?,
-        };
+        // Publishers (e.g. the Homebrew formula) embed this digest, so it is
+        // always taken from the archive's own bytes. A manifest entry is a
+        // claim to check against them, never a replacement for them.
+        let sha256 = ArtifactBuilder::compute_sha256(&archive_path)?;
+        if let Some(claimed) = checksums.get(&archive_name)
+            && !claimed.eq_ignore_ascii_case(&sha256)
+        {
+            return Err(Error::artifact(
+                format!(
+                    "CHECKSUMS.txt lists {claimed} for {archive_name}, but the archive hashes to {sha256}"
+                ),
+                Some(archive_path),
+            ));
+        }
 
         Ok(Some(PackagedArtifact {
             target,
