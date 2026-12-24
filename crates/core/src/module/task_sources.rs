@@ -67,7 +67,13 @@ impl TaskSourceContext<'_> {
     }
 
     fn enrich_object(&self, obj: &mut Map<String, Value>, field_path: &str) {
-        if !is_executable_task_object(obj) {
+        // The maps that hold named nodes, and a group, hold tasks, services
+        // and images under names of their own: one called `command` makes
+        // the map look like a task.
+        if NODE_MAPS.contains(&field_path)
+            || obj.get("type").and_then(Value::as_str) == Some("group")
+            || !is_executable_task_object(obj)
+        {
             return;
         }
 
@@ -208,6 +214,9 @@ fn is_executable_task_object(obj: &Map<String, Value>) -> bool {
     !obj.contains_key("resolver") && (obj.contains_key("command") || obj.contains_key("script"))
 }
 
+/// The fields of a project that map names to nodes.
+const NODE_MAPS: [&str; 4] = ["tasks", "services", "images", "scripts"];
+
 /// The JSON form of `source` that task deserialization reads back. A source
 /// location holds only a string and integers, so serializing it cannot fail
 /// in practice; were it to, the task simply carries no source metadata.
@@ -231,6 +240,8 @@ mod tests {
     fn enriched(mut value: Value) -> Value {
         let definitions = SourceMap::from([
             ("./tasks.show".to_string(), location(3)),
+            ("./tasks.command".to_string(), location(4)),
+            ("./tasks.build.command".to_string(), location(5)),
             ("./env.B".to_string(), location(1)),
             ("./env".to_string(), location(1)),
         ]);
@@ -251,6 +262,31 @@ mod tests {
         let value = enriched(json!({"tasks": {"show": {"command": "sh"}}}));
         assert!(value["tasks"]["show"].get("_source").is_some());
         assert!(value["tasks"]["show"].get("_callerSource").is_some());
+    }
+
+    #[test]
+    fn a_node_called_command_does_not_make_its_map_a_task() {
+        let value = enriched(json!({
+            "services": {
+                "command": {"entrypoint": {"command": "sh"}},
+                "web": {"entrypoint": {"command": "sh"}},
+            },
+            "tasks": {
+                "command": {"command": "sh"},
+                "build": {"type": "group", "command": {"command": "sh"}, "script": {"script": "x"}},
+            },
+        }));
+        for map in ["services", "tasks"] {
+            let keys: Vec<&String> = value[map].as_object().expect("a map").keys().collect();
+            assert!(
+                keys.iter().all(|key| !key.starts_with('_')),
+                "{map} gained fields: {keys:?}"
+            );
+        }
+        assert_eq!(value["tasks"]["build"].get("_source"), None);
+        // The tasks themselves still gain them.
+        assert!(value["tasks"]["command"].get("_source").is_some());
+        assert!(value["tasks"]["build"]["command"].get("_source").is_some());
     }
 
     #[test]
