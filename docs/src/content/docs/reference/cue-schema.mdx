@@ -664,6 +664,13 @@ task definition, including `schema.#Task` tasks whose script content is loaded
 with `@embed`. Schema helper source locations are not used as the default
 working directory.
 
+`@embed` reads stay inside the module on disk, not only by name: a path that
+resolves, through a link or a linked directory, to a place outside the module
+root is an error, as is anything that is not a regular file. A link whose target
+is inside the module is followed. One embedded file may hold 64 MiB and one
+package's embedded files 256 MiB together; a larger file is refused before it is
+read. Quoted names may hold any UTF-8 text.
+
 Reusable task packages may provide their own default `dir`. For example, the
 bundled `contrib/rust` Cargo task helpers default to `dir: {from: "caller"}` so
 imported Rust tasks run in the project that binds them. Cuenv derives the caller

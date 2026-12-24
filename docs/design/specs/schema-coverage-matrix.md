@@ -326,6 +326,8 @@ targets before compiling them with Crane's dummy source. The four dependency
 derivations are version independent: their dummy source pins every workspace
 member's version, so a release does not rebuild any dependency. cuenv evaluates CUE on rscue, in process: no Go bridge is built.
 
+Evaluator note: `@embed` resolves each file on disk and refuses one whose real location is outside the module root or that is not a regular file, and limits one file to 64 MiB and a package to 256 MiB. Template and embed scanners work on UTF-8 boundaries, so Unicode in a `text/template` field name or a quoted embed path renders or reports an error instead of aborting evaluation.
+
 CLI note: project discovery (`cuenv ci`, `cuenv sync`) accepts file attributes
 such as `@extern(embed)` or `@if(tag)` before an `env.cue` package clause. Every
 `env.cue` walk of a module (`cuenv ci`, the per-directory fallback of

@@ -2068,6 +2068,35 @@ fn advanced_schema_and_template_edge_cases() {
     );
 }
 
+/// Unicode in a template (a field called `Café`, an escaped `é`, text around
+/// an assignment) is ordinary template data: it must render, or fail with an
+/// error, and never split a character and abort the process.
+#[test]
+fn text_template_handles_unicode_without_panicking() {
+    let reg = DefaultStdlibRegistry::new();
+    let data = MaterializedValue::Struct(
+        MaterializedStruct::new()
+            .with_field("Café", list_v(vec![str_v("ok")]))
+            .with_field("naïve", str_v("é")),
+    );
+    for (template, expected) in [
+        ("{{ range .Café }}{{ . }}{{ end }}", "ok"),
+        ("{{ range $i, $v := .Café }}{{ $v }}{{ end }}", "ok"),
+        ("{{ $x := .naïve }}{{ $x }}", "é"),
+        ("café {{ .naïve }} ☕", "café é ☕"),
+        ("{{ \"\\é\" }}", "é"),
+        ("{{ \"ünï\" | printf \"%s\" }}", "ünï"),
+    ] {
+        let rendered = call_pkg(CallPkgArgs {
+            reg: &reg,
+            pkg: "text/template",
+            sym: "Execute",
+            args: &[&str_v(template), &data],
+        });
+        assert_eq!(rendered, str_v(expected), "template {template:?}");
+    }
+}
+
 #[test]
 fn open_list_and_yaml_plain_scalar_parity() {
     let reg = DefaultStdlibRegistry::new();
