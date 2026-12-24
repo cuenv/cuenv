@@ -167,6 +167,17 @@ impl<T: TaskNodeData> TaskGraph<T> {
         }
     }
 
+    /// The tasks a name stands for: the task itself, or every task of the
+    /// group or sequence it names, nested ones included. Empty when the name
+    /// is not in the graph.
+    #[must_use]
+    pub fn leaf_task_names(&self, name: &str) -> Vec<String> {
+        self.expand_dep_to_leaf_tasks(name)
+            .into_iter()
+            .filter(|leaf| self.name_to_node.contains_key(leaf))
+            .collect()
+    }
+
     /// Add dependency edges after all tasks have been added.
     ///
     /// This ensures proper cycle detection and missing dependency validation.

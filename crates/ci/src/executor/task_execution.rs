@@ -19,7 +19,7 @@ use cuenv_task_exec::cache::TaskCacheConfig;
 use cuenv_task_exec::cache_setup::{
     CacheRemote, TaskCacheContext, build_task_cache, resolve_runtime_cache_identity,
 };
-use cuenv_task_exec::graph_walk::{WalkCallbacks, WalkPolicy};
+use cuenv_task_exec::graph_walk::{WalkCallbacks, WalkOutcome, WalkPolicy};
 use cuenv_task_exec::{
     ChangeScope, ExecutorConfig, ExternalCachePolicy, ProjectExecution, RootProject, ScopeProject,
     TaskExecutor, TaskIndex, TaskScope,
@@ -394,7 +394,13 @@ async fn execute_task_with_deps(
                 let run = Arc::clone(&run);
                 move |node: cuenv_task_graph::GraphNode<Task>| {
                     let run = Arc::clone(&run);
-                    async move { run.execute(&node).await }
+                    async move {
+                        let continue_on_error = node.task.continue_on_error;
+                        run.execute(&node).await.map(|output| PipelineOutcome {
+                            output,
+                            continue_on_error,
+                        })
+                    }
                 }
             },
             from_join_error: |err: tokio::task::JoinError| {
@@ -411,17 +417,54 @@ async fn execute_task_with_deps(
     let first_failure = summary
         .outcomes
         .iter()
-        .find(|(_, output)| !output.success)
-        .map(|(_, output)| output.clone());
-    let mut outputs: HashMap<String, TaskOutput> = summary.outcomes.into_iter().collect();
+        .find(|(_, outcome)| !outcome.output.success)
+        .map(|(_, outcome)| outcome.output.clone());
+    let mut outputs: HashMap<String, TaskOutput> = summary
+        .outcomes
+        .into_iter()
+        .map(|(name, outcome)| (name, outcome.output))
+        .collect();
 
     if let Some(failed) = first_failure {
         return Ok(failed);
     }
 
-    outputs
-        .remove(&canonical_name)
-        .ok_or_else(|| ExecutorError::Compilation("No tasks to execute".into()))
+    if let Some(output) = outputs.remove(&canonical_name) {
+        return Ok(output);
+    }
+    // A group or a sequence has no process of its own: it passed when every
+    // task it stands for did.
+    if outputs.is_empty() {
+        return Err(ExecutorError::Compilation("No tasks to execute".into()));
+    }
+    Ok(TaskOutput {
+        task_id: canonical_name,
+        exit_code: 0,
+        stdout: String::new(),
+        stderr: String::new(),
+        success: true,
+        from_cache: outputs.values().all(|output| output.from_cache),
+        duration_ms: outputs.values().map(|output| output.duration_ms).sum(),
+        captures: HashMap::new(),
+    })
+}
+
+/// What one task of a pipeline's graph came to, and whether the run goes on
+/// past its failure.
+#[derive(Clone)]
+struct PipelineOutcome {
+    output: TaskOutput,
+    continue_on_error: bool,
+}
+
+impl WalkOutcome for PipelineOutcome {
+    fn is_success(&self) -> bool {
+        self.output.success
+    }
+
+    fn continue_on_error(&self) -> bool {
+        self.continue_on_error
+    }
 }
 
 /// What the tasks of one pipeline task's graph run with.

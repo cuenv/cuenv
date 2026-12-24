@@ -921,3 +921,93 @@ fn dependency_edges_name_each_dependency_and_its_dependent() {
         vec![("build", "image"), ("build", "test"), ("test", "image")]
     );
 }
+
+fn order_of(graph: &TaskGraph<TestTask>) -> HashMap<String, usize> {
+    graph
+        .topological_sort()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(position, node)| (node.name.clone(), position))
+        .collect()
+}
+
+#[test]
+fn a_sequence_waits_for_every_task_of_a_group_step() {
+    // g: [ parallel {a, b}, tail ]
+    let mut resolver = TestResolver::new();
+    resolver.add_sequential_group("g", &["g[0]", "g[1]"]);
+    resolver.add_parallel_group("g[0]", &["g[0].a", "g[0].b"], &[]);
+    resolver.add_task("g[0].a", TestTask::new(&[]));
+    resolver.add_task("g[0].b", TestTask::new(&[]));
+    resolver.add_task("g[1]", TestTask::new(&[]));
+
+    let mut graph = TaskGraph::new();
+    graph.build_for_task_with_resolver("g", &resolver).unwrap();
+
+    let order = order_of(&graph);
+    assert!(order["g[0].a"] < order["g[1]"]);
+    assert!(order["g[0].b"] < order["g[1]"]);
+    let levels = graph.parallel_groups().unwrap();
+    assert_eq!(levels.len(), 2, "the group's tasks, then the tail");
+}
+
+#[test]
+fn a_step_that_is_a_group_waits_for_the_step_before_it() {
+    // g: [ first, parallel {a, b} ]
+    let mut resolver = TestResolver::new();
+    resolver.add_sequential_group("g", &["g[0]", "g[1]"]);
+    resolver.add_task("g[0]", TestTask::new(&[]));
+    resolver.add_parallel_group("g[1]", &["g[1].a", "g[1].b"], &[]);
+    resolver.add_task("g[1].a", TestTask::new(&[]));
+    resolver.add_task("g[1].b", TestTask::new(&[]));
+
+    let mut graph = TaskGraph::new();
+    graph.build_for_task_with_resolver("g", &resolver).unwrap();
+
+    let edges: Vec<_> = graph.dependency_edges().collect();
+    assert!(edges.contains(&("g[0]", "g[1].a")), "{edges:?}");
+    assert!(edges.contains(&("g[0]", "g[1].b")), "{edges:?}");
+}
+
+#[test]
+fn a_group_dependency_reaches_a_child_whichever_name_is_met_first() {
+    for requested in [["g", "g.a"], ["g.a", "g"]] {
+        let mut resolver = TestResolver::new();
+        resolver.add_task("prep", TestTask::new(&[]));
+        resolver.add_parallel_group("g", &["g.a", "g.b"], &["prep"]);
+        resolver.add_task("g.a", TestTask::new(&[]));
+        resolver.add_task("g.b", TestTask::new(&[]));
+        resolver.add_task("end", TestTask::new(&requested));
+
+        let mut graph = TaskGraph::new();
+        graph
+            .build_for_task_with_resolver("end", &resolver)
+            .unwrap();
+
+        let edges: Vec<_> = graph.dependency_edges().collect();
+        assert!(edges.contains(&("prep", "g.a")), "{requested:?}: {edges:?}");
+        assert!(edges.contains(&("prep", "g.b")), "{requested:?}: {edges:?}");
+    }
+}
+
+#[test]
+fn asking_for_one_child_brings_its_groups_dependencies_but_not_its_siblings() {
+    let mut resolver = TestResolver::new();
+    resolver.add_task("prep", TestTask::new(&[]));
+    resolver.add_parallel_group("g", &["g.a", "g.b"], &["prep"]);
+    resolver.add_task("g.a", TestTask::new(&[]));
+    resolver.add_task("g.b", TestTask::new(&[]));
+    resolver.add_task("end", TestTask::new(&["g.a"]));
+
+    let mut graph = TaskGraph::new();
+    graph
+        .build_for_task_with_resolver("end", &resolver)
+        .unwrap();
+
+    assert!(graph.contains_task("prep"));
+    assert!(graph.contains_task("g.a"));
+    assert!(!graph.contains_task("g.b"));
+    let order = order_of(&graph);
+    assert!(order["prep"] < order["g.a"]);
+}

@@ -746,3 +746,122 @@ fn indexed_task_reports_whether_it_needs_arguments() {
     assert_eq!(json["needs_arguments"], false);
     assert_eq!(json["name"], "deploy");
 }
+
+// ==========================================================================
+// One name, one task
+// ==========================================================================
+
+fn echo(label: &str) -> TaskNode {
+    TaskNode::Task(Box::new(Task {
+        command: "echo".to_string(),
+        args: vec![label.to_string()],
+        ..Default::default()
+    }))
+}
+
+fn group_of(children: &[(&str, TaskNode)]) -> TaskNode {
+    TaskNode::Group(TaskGroup {
+        type_: "group".to_string(),
+        children: children
+            .iter()
+            .map(|(name, node)| ((*name).to_string(), node.clone()))
+            .collect(),
+        depends_on: vec![],
+        max_concurrency: None,
+        description: None,
+    })
+}
+
+fn ambiguity(tasks: &HashMap<String, TaskNode>) -> String {
+    TaskIndex::build(tasks)
+        .expect_err("two tasks with one name are refused")
+        .to_string()
+}
+
+#[test]
+fn a_literal_dotted_name_and_a_nested_one_are_refused_whatever_the_hash_order() {
+    // Built many times: the order of a HashMap is what used to pick the winner.
+    for _ in 0..32 {
+        let mut tasks = HashMap::new();
+        tasks.insert("build.lib".to_string(), echo("literal"));
+        tasks.insert("build".to_string(), group_of(&[("lib", echo("nested"))]));
+
+        let message = ambiguity(&tasks);
+        assert!(message.contains("'build.lib' is ambiguous"), "{message}");
+        assert!(message.contains(r#"task "build.lib""#), "{message}");
+        assert!(
+            message.contains(r#"child "lib" of group "build""#),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_hidden_name_and_its_visible_twin_are_refused() {
+    let mut tasks = HashMap::new();
+    tasks.insert("verify".to_string(), echo("visible"));
+    tasks.insert("_verify".to_string(), echo("hidden"));
+
+    let message = ambiguity(&tasks);
+    assert!(message.contains("'verify' is ambiguous"), "{message}");
+}
+
+#[test]
+fn a_colon_name_and_a_dotted_name_are_refused() {
+    let mut tasks = HashMap::new();
+    tasks.insert("ci:lint".to_string(), echo("colon"));
+    tasks.insert("ci".to_string(), group_of(&[("lint", echo("nested"))]));
+
+    assert!(ambiguity(&tasks).contains("'ci.lint' is ambiguous"));
+}
+
+#[test]
+fn distinct_names_and_the_steps_of_a_sequence_are_not_ambiguous() {
+    let mut tasks = HashMap::new();
+    tasks.insert("build".to_string(), group_of(&[("lib", echo("nested"))]));
+    tasks.insert("build-lib".to_string(), echo("other"));
+    tasks.insert(
+        "release".to_string(),
+        TaskNode::Sequence(vec![
+            echo("one"),
+            group_of(&[("a", echo("a")), ("b", echo("b"))]),
+            TaskNode::Sequence(vec![echo("two"), echo("three")]),
+        ]),
+    );
+
+    let index = TaskIndex::build(&tasks).unwrap();
+    let names: Vec<&str> = index
+        .list()
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "build",
+            "build-lib",
+            "build.lib",
+            "release",
+            "release.a",
+            "release.b"
+        ]
+    );
+}
+
+#[test]
+fn a_name_is_its_segments_exactly() {
+    for spelling in [
+        "nested..one",
+        "simple.",
+        ".simple",
+        " simple",
+        "simple ",
+        "a. b",
+    ] {
+        assert!(TaskPath::parse(spelling).is_err(), "{spelling:?}");
+    }
+    assert_eq!(
+        TaskPath::parse("nested:one").unwrap().canonical(),
+        "nested.one"
+    );
+}

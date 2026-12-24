@@ -218,6 +218,16 @@ where
     } = callbacks;
     let plans = graph.cleanup_plan().map_err(E::from)?;
     let parallel_groups = graph.parallel_groups().map_err(E::from)?;
+    // What a task waits for is what the graph says, not what the task names:
+    // a task that depends on a group waits for each task of the group, and a
+    // step of a sequence for the step before it.
+    let mut prerequisites: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (prerequisite, dependent) in graph.dependency_edges() {
+        prerequisites
+            .entry(dependent)
+            .or_default()
+            .push(prerequisite);
+    }
     let mut state: WalkState<O> = WalkState::new();
 
     let walked: Result<(), E> = 'walk: {
@@ -228,11 +238,10 @@ where
             let mut queue: std::collections::VecDeque<_> = group
                 .into_iter()
                 .filter_map(|node| {
-                    let failing_dep = node
-                        .task
-                        .dependency_names()
-                        .find(|dep| state.tainted.contains(*dep))
-                        .map(str::to_string);
+                    let failing_dep = prerequisites
+                        .get(node.name.as_str())
+                        .and_then(|names| names.iter().find(|name| state.tainted.contains(**name)))
+                        .map(|name| (*name).to_string());
                     if let Some(dep) = failing_dep {
                         cuenv_events::emit_task_skipped!(
                             &node.name,

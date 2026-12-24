@@ -27,7 +27,7 @@ impl Tasks {
             return Some(task);
         }
 
-        let segments = parse_path_segments(path);
+        let segments = parse_path_segments(path)?;
         let root_segment = match segments.first()? {
             PathSegment::Name(name) => name.as_str(),
             PathSegment::Index(_) => return None,
@@ -52,7 +52,7 @@ impl Tasks {
             return self.tasks.get_mut(path);
         }
 
-        let segments = parse_path_segments(path);
+        let segments = parse_path_segments(path)?;
         let root_segment = match segments.first()? {
             PathSegment::Name(name) => name.as_str(),
             PathSegment::Index(_) => return None,
@@ -110,44 +110,72 @@ enum PathSegment {
     Index(usize),
 }
 
-fn parse_path_segments(path: &str) -> Vec<PathSegment> {
+/// Split a task path into names and sequence indexes, or `None` when it is
+/// not a well-formed path: an empty name (`a..b`, `.a`, `a.`), an index that
+/// is not a number or is not closed (`a[x]`, `a[0`), or text right after an
+/// index (`a[0]b`). A path that is not one must find no task, not the task
+/// whose name is the part that parsed.
+fn parse_path_segments(path: &str) -> Option<Vec<PathSegment>> {
     let mut segments = Vec::new();
-    let mut current_name = String::new();
+    let mut name = String::new();
+    let mut after_dot = false;
+    let mut after_index = false;
     let mut chars = path.chars();
 
     while let Some(c) = chars.next() {
         match c {
-            '.' => push_name_segment(&mut segments, &mut current_name),
-            '[' => {
-                push_name_segment(&mut segments, &mut current_name);
-                push_index_segment(&mut segments, &mut chars);
+            '.' => {
+                if name.is_empty() && !after_index {
+                    return None;
+                }
+                if !name.is_empty() {
+                    segments.push(PathSegment::Name(std::mem::take(&mut name)));
+                }
+                after_dot = true;
+                after_index = false;
             }
-            _ => current_name.push(c),
+            '[' => {
+                if name.is_empty() && !after_index && segments.is_empty() {
+                    return None;
+                }
+                if !name.is_empty() {
+                    segments.push(PathSegment::Name(std::mem::take(&mut name)));
+                } else if after_dot {
+                    return None;
+                }
+                segments.push(PathSegment::Index(index_segment(&mut chars)?));
+                after_dot = false;
+                after_index = true;
+            }
+            _ => {
+                if after_index {
+                    return None;
+                }
+                name.push(c);
+                after_dot = false;
+            }
         }
     }
 
-    push_name_segment(&mut segments, &mut current_name);
-    segments
-}
-
-fn push_name_segment(segments: &mut Vec<PathSegment>, current_name: &mut String) {
-    if !current_name.is_empty() {
-        segments.push(PathSegment::Name(std::mem::take(current_name)));
+    if after_dot {
+        return None;
     }
+    if !name.is_empty() {
+        segments.push(PathSegment::Name(name));
+    }
+    Some(segments)
 }
 
-fn push_index_segment(segments: &mut Vec<PathSegment>, chars: &mut std::str::Chars<'_>) {
+/// The number up to the closing `]`, or `None` when it is not one.
+fn index_segment(chars: &mut std::str::Chars<'_>) -> Option<usize> {
     let mut index = String::new();
     for c in chars.by_ref() {
         if c == ']' {
-            break;
+            return index.parse::<usize>().ok();
         }
         index.push(c);
     }
-
-    if let Ok(idx) = index.parse::<usize>() {
-        segments.push(PathSegment::Index(idx));
-    }
+    None
 }
 
 #[cfg(test)]
@@ -167,7 +195,7 @@ mod tests {
     #[test]
     fn test_parse_path_segments_simple_name() {
         let segments = parse_path_segments("build");
-        assert_eq!(segments, vec![PathSegment::Name("build".into())]);
+        assert_eq!(segments, Some(vec![PathSegment::Name("build".into())]));
     }
 
     #[test]
@@ -175,10 +203,10 @@ mod tests {
         let segments = parse_path_segments("build.frontend");
         assert_eq!(
             segments,
-            vec![
+            Some(vec![
                 PathSegment::Name("build".into()),
                 PathSegment::Name("frontend".into()),
-            ]
+            ])
         );
     }
 
@@ -187,7 +215,10 @@ mod tests {
         let segments = parse_path_segments("build[0]");
         assert_eq!(
             segments,
-            vec![PathSegment::Name("build".into()), PathSegment::Index(0),]
+            Some(vec![
+                PathSegment::Name("build".into()),
+                PathSegment::Index(0),
+            ])
         );
     }
 
@@ -196,12 +227,66 @@ mod tests {
         let segments = parse_path_segments("build.frontend[0]");
         assert_eq!(
             segments,
-            vec![
+            Some(vec![
                 PathSegment::Name("build".into()),
                 PathSegment::Name("frontend".into()),
                 PathSegment::Index(0),
-            ]
+            ])
         );
+    }
+
+    #[test]
+    fn a_malformed_path_is_no_path() {
+        for path in [
+            "verify[xx]",
+            "phase[0",
+            "team[no]gate",
+            "a[0]b",
+            "a..b",
+            ".a",
+            "a.",
+            "a[0].",
+            "a.[0]",
+            "[0]",
+            "a[-1]",
+            "a[]",
+        ] {
+            assert_eq!(parse_path_segments(path), None, "{path:?}");
+        }
+        assert_eq!(
+            parse_path_segments("seq[1].g[0]"),
+            Some(vec![
+                PathSegment::Name("seq".into()),
+                PathSegment::Index(1),
+                PathSegment::Name("g".into()),
+                PathSegment::Index(0),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_malformed_path_finds_no_task_to_read_or_change() {
+        let mut tasks = Tasks::new();
+        tasks.tasks.insert(
+            "verify".into(),
+            TaskNode::Task(Box::new(create_task("verify", vec![], vec![]))),
+        );
+        tasks.tasks.insert(
+            "phase".into(),
+            TaskNode::Sequence(vec![TaskNode::Task(Box::new(create_task(
+                "step",
+                vec![],
+                vec![],
+            )))]),
+        );
+
+        for path in ["verify[xx]", "phase[0", "verify.", ".verify", "phase[x]"] {
+            assert!(tasks.node(path).is_none(), "{path:?}");
+            assert!(tasks.node_mut(path).is_none(), "{path:?}");
+        }
+        assert!(tasks.node("verify").is_some());
+        assert!(tasks.node("phase[0]").is_some());
+        assert!(tasks.node("phase[1]").is_none());
     }
 
     #[test]
