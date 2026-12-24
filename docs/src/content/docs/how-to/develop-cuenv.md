@@ -63,8 +63,7 @@ nix build .#checks.aarch64-linux.cuenv-nextest -L --accept-flake-config
 
 Measured on the `namespace-profile-cuenv-linux-arm64` runner with a cold
 dependency cache, the check took 14 minutes: 6201 tests across 189 binaries
-passed in 70 seconds, and the rest was compiling. With a warm cache it costs
-about as much as the package build the `arm` pipeline already runs.
+passed in 70 seconds, and the rest was compiling and fetching dependencies.
 
 ### Manual Setup
 
