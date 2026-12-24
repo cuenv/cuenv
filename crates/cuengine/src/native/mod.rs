@@ -42,7 +42,7 @@ use paths::{Lookup, lookup, parse_path};
 use plan::Plan;
 use render::{ValueError, concreteness_errors, hard_errors, render_errors};
 pub use sources::instance_sources_with;
-pub use standalone::{evaluate_cue_file, module_dependency_version};
+pub use standalone::{evaluate_cue_file, module_declaration, module_dependency_version};
 
 /// Instances evaluated together: bounds the memory a large module needs.
 const BATCH_SIZE: usize = 48;

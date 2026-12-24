@@ -51,6 +51,7 @@ fn run(root: &Path, version: &str, via: Via<'_>) -> Result<Published> {
         version,
         dry_run: via.dry_run,
         registry: via.registry,
+        expected_module: None,
     })
 }
 

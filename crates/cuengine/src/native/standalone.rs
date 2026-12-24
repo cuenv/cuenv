@@ -12,7 +12,7 @@ use rscue_loader::{
 use super::export::export_lenient;
 use super::render::{concreteness_errors, hard_errors, render_errors};
 use crate::error::{CueEngineError, Result};
-use crate::module::ModuleDependencyVersion;
+use crate::module::{ModuleDeclaration, ModuleDependencyVersion};
 
 /// Evaluates one explicitly named file in its original module. Unlike a
 /// directory query this does not unify neighbouring package files.
@@ -81,11 +81,8 @@ pub fn evaluate_cue_file(file_path: &Path) -> Result<serde_json::Value> {
     })
 }
 
-/// Reads the version of a dependency from `cue.mod/module.cue`.
-pub fn module_dependency_version(
-    module_root: &Path,
-    dependency_path: &str,
-) -> Result<ModuleDependencyVersion> {
+/// Reads and parses `cue.mod/module.cue` with the module file parser.
+fn read_module_file(module_root: &Path) -> Result<rscue_loader::ModuleFile> {
     if module_root.as_os_str().is_empty() {
         return Err(CueEngineError::configuration(
             "module root path cannot be empty",
@@ -100,14 +97,39 @@ pub fn module_dependency_version(
             module_file.display()
         ))
     })?;
-    let parsed = CueModFileParser
+    CueModFileParser
         .parse_non_strict(&module_file, &source)
         .map_err(|error| {
             CueEngineError::configuration(format!(
                 "Failed to parse {}: {error}. {hint}",
                 module_file.display()
             ))
-        })?;
+        })
+}
+
+/// Reads the module path declared by `cue.mod/module.cue`, as the evaluator
+/// reads it: the path as written (with its `@vN` suffix, if any), not the first
+/// line that happens to start with `module:`.
+pub fn module_declaration(module_root: &Path) -> Result<ModuleDeclaration> {
+    let parsed = read_module_file(module_root)?;
+    if parsed.module.is_empty() {
+        return Err(CueEngineError::configuration(format!(
+            "{} does not declare a `module:` path",
+            module_root.join("cue.mod").join("module.cue").display()
+        )));
+    }
+    Ok(ModuleDeclaration {
+        path: parsed.module,
+        base: parsed.base_module,
+    })
+}
+
+/// Reads the version of a dependency from `cue.mod/module.cue`.
+pub fn module_dependency_version(
+    module_root: &Path,
+    dependency_path: &str,
+) -> Result<ModuleDependencyVersion> {
+    let parsed = read_module_file(module_root)?;
     let version = parsed
         .deps
         .iter()

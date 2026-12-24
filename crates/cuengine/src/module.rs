@@ -297,6 +297,16 @@ pub struct ModuleDependencyVersion {
     pub version: Option<String>,
 }
 
+/// The module path a CUE module declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleDeclaration {
+    /// As written, with its major version suffix when it has one
+    /// (`github.com/acme/app@v1`).
+    pub path: String,
+    /// Without the major version suffix (`github.com/acme/app`).
+    pub base: String,
+}
+
 /// The files a CUE instance is built from.
 #[derive(Debug, Deserialize)]
 pub struct InstanceSources {
@@ -551,6 +561,18 @@ fn require_text_path(path: &Path, what: &str) -> Result<()> {
 pub fn evaluate_cue_file(file_path: &Path) -> Result<serde_json::Value> {
     require_text_path(file_path, "file")?;
     crate::native::evaluate_cue_file(file_path)
+}
+
+/// Read the module path `cue.mod/module.cue` declares, with the module file
+/// parser rather than a line search, so formatting and unrelated fields (a
+/// `custom` entry with a `module` field of its own, say) cannot change it.
+///
+/// # Errors
+///
+/// Returns an error if the module file cannot be read, cannot be parsed or
+/// declares no module path.
+pub fn module_declaration(module_root: &Path) -> Result<ModuleDeclaration> {
+    crate::native::module_declaration(module_root)
 }
 
 /// Read dependency version metadata from `cue.mod/module.cue`.

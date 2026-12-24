@@ -435,12 +435,14 @@ State is multi-tenant by construction. Every record is keyed by:
 
 | Key           | Source                                                       | Example                    |
 | ------------- | ------------------------------------------------------------ | -------------------------- |
-| Tenant        | `module:` in `cue.mod/module.cue`, without the `@vN` suffix  | `github.com/acme/platform` |
+| Tenant        | the module's own `module:` declaration in `cue.mod/module.cue`, without the `@vN` suffix | `github.com/acme/platform` |
 | Discriminator | the project's `name`                                         | `web`                      |
 | Environment   | the global `--env` selector; empty without `--env`           | `Dev`                      |
 | Address       | resource `type` and its name in the selected `resources` map | `random_pet.server`        |
 
 With S3 state the CUE package is part of the key too (see [S3-compatible object storage](#s3-compatible-object-storage)).
+
+The tenant is read with the same module-file parser that evaluation uses, so it is the module's top-level `module:` declaration whatever the file's layout. A `module` field nested inside `custom` metadata, a string or comment that merely contains `module:`, or a differently formatted file can no longer change which tenant owns the state. A project whose tenant was earlier derived from such a line sees its state under the declared module path; `state list` with the previous path shows the old records, and `state rename` moves them.
 
 ### Project names are unique
 
