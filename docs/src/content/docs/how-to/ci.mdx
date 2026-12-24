@@ -618,6 +618,14 @@ A pipeline whose providers leave out `github` gets no GitHub workflow. Use
 reads it from the repository and runs `cuenv ci --context-file`, so
 `cuenv sync ci` writes nothing for it.
 
+List both, `providers: ["github", "tartan"]`, for a pipeline that GitHub and
+Tartan run: the GitHub workflow is generated as before, and Tartan runs the same
+tasks. A pipeline task that is a group runs its members and succeeds when they
+all do, but a cuenv older than the release that fixed this fails such a task
+with "No tasks to execute" even though every member passed. A Tartan runner
+starts a pinned cuenv, so list the group's members as the pipeline's tasks
+until its pin is current.
+
 ### Workflow run name, permissions, and concurrency
 
 For GitHub Actions pipelines, you can set a dynamic `run-name`, lock down

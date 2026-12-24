@@ -35,10 +35,16 @@ esac
 
 asset="cuenv-${platform}-${arch}"
 if [[ "$version" == "latest" ]]; then
-	url="https://github.com/cuenv/cuenv/releases/latest/download/${asset}"
-else
-	url="https://github.com/cuenv/cuenv/releases/download/${version}/${asset}"
+	# The newest bare X.Y.Z tag. GitHub's "latest" release can be another
+	# project's: rscue is released from this repository under rscue/X.Y.Z.
+	version="$(git ls-remote --tags --refs --sort=-v:refname https://github.com/cuenv/cuenv |
+		awk -F/ 'NF == 3 && $3 ~ /^[0-9]+[.][0-9]+[.][0-9]+$/ && !v { v = $3 } END { print v }')"
+	if [[ -z "$version" ]]; then
+		printf 'Could not find the latest cuenv version; set CUENV_VERSION\n' >&2
+		exit 1
+	fi
 fi
+url="https://github.com/cuenv/cuenv/releases/download/${version}/${asset}"
 
 tmpdir="$(mktemp -d)"
 cleanup() {

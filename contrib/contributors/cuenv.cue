@@ -40,10 +40,13 @@ import "github.com/cuenv/cuenv/schema"
 			  cuenv_version="latest"
 			fi
 			if [ "$cuenv_version" = "latest" ]; then
-			  cuenv_url="https://github.com/cuenv/cuenv/releases/latest/download/${cuenv_asset}"
-			else
-			  cuenv_url="https://github.com/cuenv/cuenv/releases/download/${cuenv_version}/${cuenv_asset}"
+			  # The newest X.Y.Z tag: GitHub's latest release may be rscue's.
+			  cuenv_version="$(git ls-remote --tags --refs --sort=-v:refname https://github.com/cuenv/cuenv | awk -F/ 'NF == 3 && $3 ~ /^[0-9]+[.][0-9]+[.][0-9]+$/ && !v { v = $3 } END { print v }')"
+			  if [ -z "$cuenv_version" ]; then
+			    echo "Could not find the latest cuenv version" >&2; exit 1
+			  fi
 			fi
+			cuenv_url="https://github.com/cuenv/cuenv/releases/download/${cuenv_version}/${cuenv_asset}"
 			curl -fsSL -o /usr/local/bin/cuenv "$cuenv_url" && chmod +x /usr/local/bin/cuenv && /usr/local/bin/cuenv sync ci
 			"""
 	}]
@@ -72,10 +75,13 @@ import "github.com/cuenv/cuenv/schema"
 			  cuenv_version="latest"
 			fi
 			if [ "$cuenv_version" = "latest" ]; then
-			  cuenv_url="https://github.com/cuenv/cuenv/releases/latest/download/${cuenv_asset}"
-			else
-			  cuenv_url="https://github.com/cuenv/cuenv/releases/download/${cuenv_version}/${cuenv_asset}"
+			  # The newest X.Y.Z tag: GitHub's latest release may be rscue's.
+			  cuenv_version="$(git ls-remote --tags --refs --sort=-v:refname https://github.com/cuenv/cuenv | awk -F/ 'NF == 3 && $3 ~ /^[0-9]+[.][0-9]+[.][0-9]+$/ && !v { v = $3 } END { print v }')"
+			  if [ -z "$cuenv_version" ]; then
+			    echo "Could not find the latest cuenv version" >&2; exit 1
+			  fi
 			fi
+			cuenv_url="https://github.com/cuenv/cuenv/releases/download/${cuenv_version}/${cuenv_asset}"
 			curl -fsSL -o /usr/local/bin/cuenv "$cuenv_url" && chmod +x /usr/local/bin/cuenv && /usr/local/bin/cuenv sync -A
 			"""
 	}]
