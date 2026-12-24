@@ -422,6 +422,16 @@ Useful flags:
 - `--target linux-x64,darwin-arm64` — override the configured targets.
 - `--version <v>` — override the version (defaults to the workspace version).
 
+### Run a failed publish again
+
+If the GitHub upload dies part-way, run the same command again. The retry finds
+the release (a draft too), skips every asset whose bytes already match, removes
+an upload that never finished and redoes it, and uploads the rest. An asset
+that is already on the release with **different** bytes stops the publish: cuenv
+never replaces a published asset, so delete it from the release yourself if that
+is what you want. The Homebrew formula is written only after the GitHub upload
+succeeded, so a failed upload leaves the tap untouched.
+
 ### Never publish a binary tied to Nix
 
 A binary built inside Nix can link against `/nix/store` and then runs only

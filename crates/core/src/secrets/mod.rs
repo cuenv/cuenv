@@ -22,6 +22,6 @@ pub use cuenv_secrets::{
     SecretSpec, compute_secret_fingerprint, global_registry, install_registry_factory,
 };
 pub use error::SecretResolutionError;
-pub use secret_ext::{ExecResolver, SecretExt};
+pub use secret_ext::{ExecResolver, ResolveWithheld, SecretExt};
 
 pub(crate) use cuenv_manifest::secrets::Secret;

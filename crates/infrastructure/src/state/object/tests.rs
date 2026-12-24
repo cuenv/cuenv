@@ -1419,6 +1419,39 @@ async fn a_lock_without_changes_writes_no_history() {
 }
 
 #[tokio::test]
+async fn a_refused_lock_leaves_no_marker_behind() {
+    let server = FakeS3::start().await.unwrap();
+    let store = store(&server);
+    let held = take(&store, None).await;
+    let markers = |server: &FakeS3| -> Vec<String> {
+        server
+            .keys(BUCKET)
+            .into_iter()
+            .filter(|key| key.starts_with("_locks/"))
+            .collect()
+    };
+    assert_eq!(markers(&server).len(), 1);
+
+    // A second run is turned away while the first holds the lock.
+    let refused = StateLock::generate();
+    let outcome = store
+        .acquire_lock(
+            &tenant(),
+            &LockRequest {
+                lock: &refused,
+                holder: "second run",
+                instance: None,
+            },
+        )
+        .await;
+    assert!(outcome.is_err(), "the held lock must refuse a second one");
+
+    let markers = markers(&server);
+    assert_eq!(markers.len(), 1, "{markers:?}");
+    assert!(markers[0].contains(&held.lock_identifier), "{markers:?}");
+}
+
+#[tokio::test]
 async fn stale_markers_are_ignored_and_markers_never_name_a_lock_by_themselves() {
     let server = FakeS3::start().await.unwrap();
     let store = store(&server);

@@ -673,3 +673,19 @@ async fn prepare_secret_providers_reports_failures() {
     assert!(error.contains("'recording'"), "{error}");
     assert_eq!(error.matches("Configuration error").count(), 1, "{error}");
 }
+
+#[tokio::test]
+async fn a_secret_that_fails_to_resolve_is_named_by_its_variable() {
+    let value = EnvValue::Secret(crate::secrets::Secret::new("false".to_string(), Vec::new()));
+
+    let error = Environment::resolve_filtered_with_secrets(
+        &[("API_TOKEN", &value)],
+        &std::collections::BTreeSet::new(),
+    )
+    .await
+    .expect_err("`false` resolves nothing");
+
+    let message = error.to_string();
+    assert!(message.contains("'API_TOKEN'"), "{message}");
+    assert!(!message.contains("'secret'"), "{message}");
+}

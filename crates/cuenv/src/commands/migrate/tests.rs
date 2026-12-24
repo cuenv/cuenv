@@ -475,6 +475,27 @@ fn the_dependency_on_cuenv_moves_to_the_1_0_module_path() {
 }
 
 #[test]
+fn a_module_without_a_project_in_the_package_is_left_alone() {
+    // The project files use another package than the one the run evaluates.
+    let dir = module(&[(
+        "env.cue",
+        &OLD_PROJECT.replace("package cuenv", "package examples"),
+    )]);
+    let module_file = "module: \"example.com/migrate\"\nlanguage: version: \"v0.18.0\"\ndeps: \"github.com/cuenv/cuenv@v0\": v: \"v0.94.0\"\n";
+    std::fs::write(dir.path().join("cue.mod/module.cue"), module_file).expect("module.cue");
+
+    let outcome = run(&dir, DryRun::No);
+
+    assert!(outcome.incomplete, "{}", outcome.report);
+    assert!(outcome.report.contains("--package"), "{}", outcome.report);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("cue.mod/module.cue")).expect("readable"),
+        module_file,
+        "the dependency must not move while no project was migrated"
+    );
+}
+
+#[test]
 fn an_environment_definition_becomes_an_open_struct_and_removed_ones_are_reported() {
     let dir = module(&[
         (
