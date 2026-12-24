@@ -710,7 +710,14 @@ mod tests {
     fn the_cue_module_must_carry_the_major_version_of_the_release() {
         let temp = TempDir::new().unwrap();
         fs::create_dir_all(temp.path().join("cue.mod")).unwrap();
-        let module = |text: &str| fs::write(temp.path().join("cue.mod/module.cue"), text).unwrap();
+        let module = |text: &str| {
+            let language = "language: version: \"v0.18.0\"\n";
+            fs::write(
+                temp.path().join("cue.mod/module.cue"),
+                format!("{language}{text}"),
+            )
+            .unwrap();
+        };
         let release = |text: &str| -> ReleaseConfig {
             serde_json::from_value(serde_json::json!({
                 "backends": {"cue": {}},
