@@ -59,10 +59,16 @@ fn sync_path(request: SyncRequest<'_>, approval_manager: &ApprovalManager) -> Re
     let (steps, pending) = collect_pre_push_steps(&module, &git_root, approval_manager)?;
 
     if steps.is_empty() {
-        let retired = retire_pre_push_hook(&git_root, &options.mode)?;
+        // A project waiting for approval keeps the installed script as it is;
+        // the script is only retired when no project has steps at all.
+        let retired = if pending.is_some() {
+            None
+        } else {
+            retire_pre_push_hook(&git_root, &options.mode)?
+        };
         return Ok(SyncResult::success(match (retired, pending) {
-            (Some(retired), Some(pending)) => format!("{retired}\n{pending}"),
             (Some(message), None) | (None, Some(message)) => message,
+            (Some(retired), Some(pending)) => format!("{retired}\n{pending}"),
             (None, None) => "No pre-push hooks configured in this project.".to_string(),
         }));
     }
@@ -99,10 +105,16 @@ fn sync_workspace(
     let (steps, pending) = collect_pre_push_steps(&module, &git_root, approval_manager)?;
 
     if steps.is_empty() {
-        let retired = retire_pre_push_hook(&git_root, &options.mode)?;
+        // A project waiting for approval keeps the installed script as it is;
+        // the script is only retired when no project has steps at all.
+        let retired = if pending.is_some() {
+            None
+        } else {
+            retire_pre_push_hook(&git_root, &options.mode)?
+        };
         return Ok(SyncResult::success(match (retired, pending) {
-            (Some(retired), Some(pending)) => format!("{retired}\n{pending}"),
             (Some(message), None) | (None, Some(message)) => message,
+            (Some(retired), Some(pending)) => format!("{retired}\n{pending}"),
             (None, None) => "No pre-push hooks configured in any project.".to_string(),
         }));
     }
